@@ -436,12 +436,17 @@ final class S8ThreadsPendingOutboxTests: XCTestCase {
             machineStore: NativePairedMachineStore(backend: InMemoryKeychainBackend(), accessGroup: "test.pending"),
             enableNetworkMonitor: false
         )
-        do {
-            _ = try await liveClient.pendingNewThreadCreations()
-            XCTFail("LiveGoatCoreClient must leave protocol default until bridge supports unscoped outbox listing")
-        } catch GoatCoreError.coreBindingNotAttached {
-            // expected
+        XCTAssertTrue(liveClient.servesPendingNewThreadCreations)
+        liveClient.lock.withLock { liveClient.machineOrder = ["paired"] }
+        for id in ["first", "second"] {
+            _ = try liveBridge.enqueueOutbox(
+                entryID: "new-thread-\(id)", clientRequestID: "cmd-\(id)", environmentID: "paired",
+                scopeID: id, kind: .threadMessage, payloadJSON: #"{"kind":"user","text":"Queued","projectId":"p"}"#,
+                attachmentPaths: []
+            )
         }
+        let liveRows = try await liveClient.pendingNewThreadCreations()
+        XCTAssertEqual(Set(liveRows.map(\.threadRef.threadId)), ["first", "second"])
 
         let preview = makeOfflinePreviewClient(environmentId: "macbookpro2")
         let req = NewTaskEnqueueRequest(
@@ -458,6 +463,7 @@ final class S8ThreadsPendingOutboxTests: XCTestCase {
         XCTAssertEqual(forwarded.map(\.messageId), ["msg-cut-1"])
 
         let lockedGated = CutoverGatedGoatCoreClient(underlying: preview, cutoverGate: makeCutoverGate(unlocked: false))
+        XCTAssertFalse(lockedGated.servesPendingNewThreadCreations)
         do {
             _ = try await lockedGated.pendingNewThreadCreations()
             XCTFail("Locked cutover gate must block pendingNewThreadCreations")

@@ -162,7 +162,7 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
     }
 
     public func enqueueNewThread(_ request: NewTaskEnqueueRequest) async throws -> GoatThreadRef {
-        if let existing = lock.withLock({ newThreadEnqueuedByMessageID[request.messageId] }) {
+        if let existing = try await newThreadEnqueueStatus(messageId: request.messageId) {
             return existing
         }
         let envID = try requireExplicitEnvironmentID(request.environmentId)
@@ -246,6 +246,7 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
             composerConfigByScopedThread[scoped] = enrichedConfig
         }
         frames.catalog.setComposerConfigBaseline(nil, forScopedThread: scoped)
+        notifyPendingOutboxChanged()
         notifyWorkspaceChanged()
         return ref
     }
@@ -255,13 +256,20 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
             return cached
         }
         let targetEntryID = Self.newThreadOutboxEntryID(messageId: messageId)
+        guard let match = try newThreadOutboxRecord(entryID: targetEntryID) else { return nil }
+        let ref = GoatThreadRef(environmentId: match.environmentID, threadId: match.scopeID)
+        lock.withLock { newThreadEnqueuedByMessageID[messageId] = ref }
+        return ref
+    }
+
+    func newThreadOutboxRecord(entryID: String) throws -> NativeOutboxEntryRecord? {
         let envIDs = lock.withLock { machineOrder }
         for envID in envIDs {
-            let entries = (try? bridge.listOutbox(environmentID: envID, scopeID: "")) ?? []
-            if let match = entries.first(where: { $0.entryID == targetEntryID }) {
-                let ref = GoatThreadRef(environmentId: match.environmentID, threadId: match.scopeID)
-                lock.withLock { newThreadEnqueuedByMessageID[messageId] = ref }
-                return ref
+            let entries = try bridge.listOutbox(environmentID: envID, scopeID: "")
+            if let match = entries.first(where: {
+                $0.environmentID == envID && $0.kind == .threadMessage && $0.entryID == entryID
+            }) {
+                return match
             }
         }
         return nil
@@ -453,7 +461,7 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
         return params
     }
 
-    private static func newThreadOutboxEntryID(messageId: String) -> String {
+    static func newThreadOutboxEntryID(messageId: String) -> String {
         "new-thread-\(messageId)"
     }
 

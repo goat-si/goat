@@ -538,9 +538,32 @@ extension LiveGoatCoreClient {
     }
 
     public func retryOutboxMessage(entryID: String) async throws -> ThreadMessageItem {
+        // Capture the original text and time before retry. The next dispatch can remove the
+        // entry immediately, and a thread start must never be replayed as send_input.
+        let creation: OutboxMessageEntry?
+        if Self.newThreadMessageID(entryID: entryID) != nil {
+            guard let record = try newThreadOutboxRecord(entryID: entryID),
+                  let entry = LiveGoatCoreClientProjections.projectOutboxEntries([record]).first else {
+                throw GoatCoreError.rpcFailure(message: "The pending thread is no longer available.")
+            }
+            creation = entry
+        } else {
+            creation = nil
+        }
         let retried = try bridge.retryOutbox(entryID: entryID)
         guard retried else {
             throw GoatCoreError.rpcFailure(message: "Queued message '\(entryID)' could not be retried.")
+        }
+        if let creation {
+            notifyPendingOutboxChanged()
+            let queued = OutboxMessageEntry(
+                id: entryID, threadID: creation.threadID, text: creation.text,
+                attachments: creation.attachments, createdAt: creation.createdAt
+            )
+            return ThreadMessageItem(
+                id: entryID, role: .user, authorLabel: "You", body: queued.text, timestampLabel: "",
+                isStreaming: false, createdAt: queued.createdAt, localTime: .queued(queued)
+            )
         }
         let tracked = lock.withLock { outboxScopeByEntryID[entryID] }
         var resolvedID = entryID
@@ -563,7 +586,14 @@ extension LiveGoatCoreClient {
     }
 
     public func cancelOutboxMessage(entryID: String) async throws {
-        _ = try bridge.cancelOutbox(entryID: entryID)
+        guard try bridge.cancelOutbox(entryID: entryID) else {
+            throw GoatCoreError.rpcFailure(message: "The queued message could not be removed.")
+        }
+        if let messageID = Self.newThreadMessageID(entryID: entryID) {
+            _ = lock.withLock { newThreadEnqueuedByMessageID.removeValue(forKey: messageID) }
+            notifyPendingOutboxChanged()
+            return
+        }
         let tracked = lock.withLock { outboxScopeByEntryID.removeValue(forKey: entryID) }
         if let tracked, lock.withLock({ socketIDByEnv[tracked.environmentID] != nil }) {
             let params = LiveGoatCoreClientProjections.encodeJSON([

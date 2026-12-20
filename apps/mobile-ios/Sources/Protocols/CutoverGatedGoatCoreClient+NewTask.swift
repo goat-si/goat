@@ -52,7 +52,9 @@ extension CutoverGatedGoatCoreClient: GoatCoreNewTaskFleetClient {
         return try await underlying.pendingNewThreadCreations()
     }
 
-    public var servesPendingNewThreadCreations: Bool { underlying.servesPendingNewThreadCreations }
+    public var servesPendingNewThreadCreations: Bool {
+        cutoverGate.allowsClientStartupSync && underlying.servesPendingNewThreadCreations
+    }
 
     public var projectsManagerClient: (any ProjectsManagerClient)? {
         guard cutoverGate.allowsClientStartupSync else { return nil }

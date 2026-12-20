@@ -360,6 +360,7 @@ public struct NativeOutboxEntryRecord: Sendable, Equatable {
     public let status: String
     public let lastError: String?
     public let createdAtMs: UInt64
+    public let attachmentPathCount: Int
 
     public init(
         entryID: String,
@@ -370,7 +371,8 @@ public struct NativeOutboxEntryRecord: Sendable, Equatable {
         payloadJSON: String,
         status: String,
         lastError: String? = nil,
-        createdAtMs: UInt64 = 0
+        createdAtMs: UInt64 = 0,
+        attachmentPathCount: Int = 0
     ) {
         self.entryID = entryID
         self.clientRequestID = clientRequestID
@@ -381,6 +383,7 @@ public struct NativeOutboxEntryRecord: Sendable, Equatable {
         self.status = status
         self.lastError = lastError
         self.createdAtMs = createdAtMs
+        self.attachmentPathCount = attachmentPathCount
     }
 }
 
@@ -441,6 +444,8 @@ public protocol NativeClientBridgeProtocol: AnyObject, Sendable {
         attachmentPaths: [String]
     ) throws -> NativeOutboxEntryRecord
     func listOutbox(environmentID: String, scopeID: String) throws -> [NativeOutboxEntryRecord]
+    /// True while native wake events already publish pending creation changes for this bridge.
+    var publishesPendingOutboxChanges: Bool { get }
     func ackOutboxDelivered(clientRequestID: String) throws
     func cancelOutbox(entryID: String) throws -> Bool
     func retryOutbox(entryID: String) throws -> Bool
@@ -467,6 +472,7 @@ public protocol NativeClientBridgeProtocol: AnyObject, Sendable {
 }
 
 public extension NativeClientBridgeProtocol {
+    var publishesPendingOutboxChanges: Bool { false }
     func compiledRelays() -> [String] { PairingLinkParser.defaultPenRelays }
     func shellSummary() -> NativeShellSummaryRecord? { nil }
     func setInboundFrameHandler(_ handler: (@Sendable (_ environmentID: String, _ socketID: String, _ rawJSON: String) -> Void)?) {}

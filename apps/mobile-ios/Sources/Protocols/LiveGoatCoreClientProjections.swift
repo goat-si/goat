@@ -218,6 +218,7 @@ enum LiveGoatCoreClientProjections {
                 text: text,
                 attachments: decodeOutboxAttachments(payload?["attachments"]),
                 createdAt: createdAt,
+                waitReason: rec.waitReason,
                 status: status
             )
         }
