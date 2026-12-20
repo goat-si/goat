@@ -6,6 +6,8 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteException
 import org.json.JSONException
 import org.json.JSONObject
+import si.goat.mobile.core.UniFFINativeClientBridge
+import si.goat.mobile.core.UniFFIReflectionSupport
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
@@ -31,122 +33,170 @@ data class ValidatedCatalogMetadataEnvelope(
 )
 
 /**
- * Production read-only SQLite reader mirroring iOS `SQLiteHotShellCatalogMetadataProvider` 1:1.
+ * Production catalog metadata & Rust `RS-1` legacy-import provider mirroring iOS
+ * `SQLiteHotShellCatalogMetadataProvider` 1:1.
  *
- * Authoritative precedence order across RN builds:
- * 1. Post-`#6443` RN unified Rust store: `noBackupFilesDir/goat-conversation-cache/conversations.sqlite`,
- *    table `kv_entries` (`key = 'goat.catalog.metadata.v2'`, `value` stored as UTF-8 `BLOB`).
- * 2. Sibling Rust shell store (post-`legacy_import`): `noBackupFilesDir/goat-conversation-cache/shell-store.sqlite`,
- *    table `kv_entries` (`namespace = 'catalog'`, `key = 'goat.catalog.metadata.v2'`, `value` as `TEXT`).
- * 3. Pre-`#6443` legacy `expo-sqlite` store: `filesDir/SQLite/goat-hot-shell.db`,
- *    table `hot_shell_kv` (`key = 'goat.catalog.metadata.v2'`, `value` as `TEXT`),
- *    consulted ONLY when neither Rust DB has the key AND no `#6443` migration sentinel marks legacy DB superseded.
+ * When a Rust `CacheShellHandle` (`rustShellCacheHandle`) is provided, delegates legacy
+ * `conversations.sqlite` + `goat-hot-shell.db` + `goat-client.db` import directly to Rust
+ * `CacheShellHandle::legacy_import_run` (`FfiLegacyImportSources.conversations_db_path`) and reads
+ * `catalog / goat.catalog.metadata.v2` via Rust `kv_get` (zero manual Kotlin SQLite opens).
  *
- * Every database handle is opened strictly read-only (`OPEN_READONLY | NO_LOCALIZED_COLLATORS`)
- * and closed immediately in `use {}` (zero persistent handles across lifecycle suspension).
+ * When no Rust handle is open yet (pre-cutover cold-start secret discovery or JVM tests without
+ * `.so`), falls back to a minimal read-only SQLite query honoring `#6443` precedence and sentinels.
  */
 class SQLiteCatalogMetadataProvider(
     private val conversationsDbFile: File? = null,
     private val shellStoreDbFile: File? = null,
     private val legacyHotShellDbFile: File? = null,
+    private val rustShellCacheHandle: Any? = null,
+    private val ffiPackage: String = UniFFINativeClientBridge.PKG,
     private val nowMs: () -> Long = { System.currentTimeMillis() },
 ) : LocalCatalogMetadataProvider {
 
-    private data class TimestampedEntry(
-        val value: String,
-        val updatedAtMs: Long,
+    /**
+     * Source paths forwarded into Rust `FfiLegacyImportSources` (`RS-1`).
+     */
+    data class LegacyImportDescriptor(
+        val hotShellDbPath: String? = null,
+        val clientDbPath: String? = null,
+        val conversationsDbPath: String? = null,
+        val threadOutboxDir: String? = null,
     )
 
-    private data class ConversationsReadResult(
-        val entry: TimestampedEntry?,
-        val migrationSentinelPresent: Boolean,
-    )
+    fun legacyImportDescriptor(conversationsDbPathOverride: String? = null): LegacyImportDescriptor {
+        val resolvedConv = conversationsDbPathOverride
+            ?: conversationsDbFile?.takeIf { it.isFile }?.absolutePath
+        val resolvedHotShell = legacyHotShellDbFile?.takeIf { it.isFile }?.absolutePath
+        val sqliteDir = legacyHotShellDbFile?.parentFile
+        val resolvedClient = sqliteDir?.let { File(it, LEGACY_CLIENT_DB_NAME) }
+            ?.takeIf { it.isFile }
+            ?.absolutePath
+        val resolvedOutboxDir = sqliteDir?.parentFile?.let { File(it, LEGACY_THREAD_OUTBOX_DIR) }
+            ?.takeIf { it.isDirectory }
+            ?.absolutePath
+        return LegacyImportDescriptor(
+            hotShellDbPath = resolvedHotShell,
+            clientDbPath = resolvedClient,
+            conversationsDbPath = resolvedConv,
+            threadOutboxDir = resolvedOutboxDir,
+        )
+    }
 
     override fun readCatalogMetadataEnvelopeJson(): String? {
         val now = nowMs()
-        val conv = readConversationsKvEntry(now)
-        val shell = readShellStoreKvEntry(now)
-
-        val rustEntry = when {
-            conv.entry != null && shell != null ->
-                if (shell.updatedAtMs > conv.entry.updatedAtMs) shell else conv.entry
-            conv.entry != null -> conv.entry
-            shell != null -> shell
-            else -> null
+        rustShellCacheHandle?.let { shellHandle ->
+            return readViaRustLegacyImport(shellHandle, now)
         }
-        if (rustEntry != null) {
-            return rustEntry.value
-        }
-
-        if (conv.migrationSentinelPresent) {
-            return null
-        }
-
-        return readLegacyHotShellEntry()
+        return readPreCutoverFallback(now)
     }
 
-    private fun readConversationsKvEntry(now: Long): ConversationsReadResult {
-        val file = conversationsDbFile ?: return ConversationsReadResult(null, false)
-        if (!file.exists() || !file.isFile) return ConversationsReadResult(null, false)
+    private fun readViaRustLegacyImport(shellHandle: Any, now: Long): String? {
+        val descriptor = legacyImportDescriptor()
+        val imported = try {
+            runLegacyImportOnShellCache(
+                shellCacheHandle = shellHandle,
+                descriptor = descriptor,
+                nowMs = now,
+                ffiPackage = ffiPackage,
+            )
+        } catch (err: Throwable) {
+            throw CatalogMetadataReadException("Rust legacy_import_run failed.", err)
+        }
+        if (!imported) {
+            throw CatalogMetadataReadException("Rust legacy_import_run did not reach a completed phase.")
+        }
+        return try {
+            val generation = UniFFIReflectionSupport.toLongOrNull(
+                UniFFIReflectionSupport.invokeInstance(shellHandle, "generation"),
+            ) ?: 0L
+            val readClass = UniFFIReflectionSupport.enumConstant(
+                UniFFINativeClientBridge.resolveFfiClassName(ffiPackage, "CacheReadClass"),
+                "REQUIRED",
+            )
+            val entry = UniFFIReflectionSupport.invokeInstance(
+                shellHandle,
+                "kvGet",
+                generation,
+                readClass,
+                SHELL_STORE_CATALOG_NAMESPACE,
+                CATALOG_METADATA_KEY,
+                now,
+            )
+            entry?.let { UniFFIReflectionSupport.readNullableString(it, "value") }
+                ?.takeIf { it.trim().isNotEmpty() }
+        } catch (err: Throwable) {
+            throw CatalogMetadataReadException("Rust shellCache.kvGet failed.", err)
+        }
+    }
 
-        return openReadOnly(file, CONVERSATIONS_DB_NAME).use { db ->
-            val entry = queryTimestampedEntry(
+    private fun readPreCutoverFallback(now: Long): String? {
+        var convValue: String? = null
+        var convUpdatedAt = Long.MIN_VALUE
+        var convSentinel = false
+        queryReadOnly(conversationsDbFile, CONVERSATIONS_DB_NAME) { db ->
+            queryRow(
                 db = db,
                 sql = "SELECT value, updated_at_ms FROM kv_entries WHERE key = ? AND (expires_at_ms IS NULL OR expires_at_ms > ?) LIMIT 1",
                 args = arrayOf(CATALOG_METADATA_KEY, now.toString()),
                 tableLabel = "conversations.sqlite kv_entries",
-            )
-            val sentinelPresent = queryRowExists(
+            ) { cursor ->
+                convValue = readUtf8Column(cursor, 0, "conversations.sqlite kv_entries")
+                if (convValue != null) convUpdatedAt = cursor.getLong(1)
+            }
+            convSentinel = queryRow(
                 db = db,
                 sql = "SELECT 1 FROM kv_entries WHERE key = ? AND (expires_at_ms IS NULL OR expires_at_ms > ?) LIMIT 1",
                 args = arrayOf(RUST_MIGRATION_SENTINEL_KEY, now.toString()),
                 tableLabel = "conversations.sqlite kv_entries",
-            )
-            ConversationsReadResult(entry = entry, migrationSentinelPresent = sentinelPresent)
+            ) { true } ?: false
         }
-    }
 
-    private fun readShellStoreKvEntry(now: Long): TimestampedEntry? {
-        val file = shellStoreDbFile ?: return null
-        if (!file.exists() || !file.isFile) return null
-
-        return openReadOnly(file, SHELL_STORE_DB_NAME).use { db ->
-            queryTimestampedEntry(
+        var shellValue: String? = null
+        var shellUpdatedAt = Long.MIN_VALUE
+        queryReadOnly(shellStoreDbFile, SHELL_STORE_DB_NAME) { db ->
+            queryRow(
                 db = db,
                 sql = "SELECT value, updated_at_ms FROM kv_entries WHERE namespace = ? AND key = ? AND (expires_at_ms IS NULL OR expires_at_ms > ?) LIMIT 1",
                 args = arrayOf(SHELL_STORE_CATALOG_NAMESPACE, CATALOG_METADATA_KEY, now.toString()),
                 tableLabel = "shell-store.sqlite kv_entries",
-            )
+            ) { cursor ->
+                shellValue = readUtf8Column(cursor, 0, "shell-store.sqlite kv_entries")
+                if (shellValue != null) shellUpdatedAt = cursor.getLong(1)
+            }
         }
-    }
 
-    private fun readLegacyHotShellEntry(): String? {
-        val file = legacyHotShellDbFile ?: return null
-        if (!file.exists() || !file.isFile) return null
+        val rustEntry = when {
+            convValue != null && shellValue != null -> if (shellUpdatedAt > convUpdatedAt) shellValue else convValue
+            convValue != null -> convValue
+            shellValue != null -> shellValue
+            else -> null
+        }
+        if (rustEntry != null) return rustEntry
+        if (convSentinel) return null
 
-        return openReadOnly(file, LEGACY_HOT_SHELL_DB_NAME).use { db ->
-            val marker = querySingleValue(
+        return queryReadOnly(legacyHotShellDbFile, LEGACY_HOT_SHELL_DB_NAME) { db ->
+            val marker = queryRow(
                 db = db,
                 sql = "SELECT value FROM hot_shell_kv WHERE key = ? LIMIT 1",
                 args = arrayOf(LEGACY_DB_MIGRATED_MARKER_KEY),
                 tableLabel = "hot_shell_kv",
-            )
-            if (!marker.isNullOrEmpty()) {
-                return@use null
-            }
-            querySingleValue(
+            ) { readUtf8Column(it, 0, "hot_shell_kv") }
+            if (!marker.isNullOrEmpty()) return@queryReadOnly null
+            queryRow(
                 db = db,
                 sql = "SELECT value FROM hot_shell_kv WHERE key = ? LIMIT 1",
                 args = arrayOf(CATALOG_METADATA_KEY),
                 tableLabel = "hot_shell_kv",
-            )
+            ) { readUtf8Column(it, 0, "hot_shell_kv") }
         }
     }
 
+    private inline fun <T> queryReadOnly(file: File?, label: String, block: (SQLiteDatabase) -> T): T? {
+        if (file == null || !file.exists() || !file.isFile) return null
+        return openReadOnly(file, label).use(block)
+    }
+
     private fun openReadOnly(file: File, label: String): SQLiteDatabase {
-        // Open existing WAL-mode DBs with OPEN_READWRITE (no CREATE) + `PRAGMA query_only = ON` so
-        // cleanly closed WAL DBs without `-wal`/`-shm` sidecars initialize cleanly without writes;
-        // fall back to OPEN_READONLY when the directory or file is read-only.
         try {
             val db = SQLiteDatabase.openDatabase(
                 file.path,
@@ -159,16 +209,14 @@ class SQLiteCatalogMetadataProvider(
                 val queryOnlyConfirmed = db.rawQuery("PRAGMA query_only", null).use { cursor ->
                     cursor.moveToFirst() && cursor.getInt(0) == 1
                 }
-                if (!queryOnlyConfirmed) {
-                    throw SQLiteException("PRAGMA query_only = ON did not take effect")
-                }
+                if (!queryOnlyConfirmed) throw SQLiteException("PRAGMA query_only = ON did not take effect")
                 return db
             } catch (err: SQLiteException) {
                 runCatching { db.close() }
                 throw err
             }
         } catch (_: SQLiteException) {
-            // Fall through to OPEN_READONLY below (preserves read-only directory support).
+            // Fall through to OPEN_READONLY (preserves read-only directory support).
         }
         return try {
             SQLiteDatabase.openDatabase(
@@ -181,46 +229,18 @@ class SQLiteCatalogMetadataProvider(
         }
     }
 
-    private fun queryTimestampedEntry(
+    private inline fun <T> queryRow(
         db: SQLiteDatabase,
         sql: String,
         args: Array<String>,
         tableLabel: String,
-    ): TimestampedEntry? = try {
+        reader: (Cursor) -> T,
+    ): T? = try {
         db.rawQuery(sql, args).use { cursor ->
-            if (!cursor.moveToFirst()) return null
-            val value = readUtf8Column(cursor, 0, tableLabel) ?: return null
-            TimestampedEntry(value = value, updatedAtMs = cursor.getLong(1))
+            if (!cursor.moveToFirst()) null else reader(cursor)
         }
     } catch (err: SQLiteException) {
         if (isMissingSchemaError(err)) null
-        else throw CatalogMetadataReadException("Could not query $tableLabel.", err)
-    }
-
-    private fun querySingleValue(
-        db: SQLiteDatabase,
-        sql: String,
-        args: Array<String>,
-        tableLabel: String,
-    ): String? = try {
-        db.rawQuery(sql, args).use { cursor ->
-            if (!cursor.moveToFirst()) return null
-            readUtf8Column(cursor, 0, tableLabel)
-        }
-    } catch (err: SQLiteException) {
-        if (isMissingSchemaError(err)) null
-        else throw CatalogMetadataReadException("Could not query $tableLabel.", err)
-    }
-
-    private fun queryRowExists(
-        db: SQLiteDatabase,
-        sql: String,
-        args: Array<String>,
-        tableLabel: String,
-    ): Boolean = try {
-        db.rawQuery(sql, args).use { cursor -> cursor.moveToFirst() }
-    } catch (err: SQLiteException) {
-        if (isMissingSchemaError(err)) false
         else throw CatalogMetadataReadException("Could not query $tableLabel.", err)
     }
 
@@ -263,6 +283,8 @@ class SQLiteCatalogMetadataProvider(
         const val SHELL_STORE_DB_NAME = "shell-store.sqlite"
         const val LEGACY_HOT_SHELL_DIR = "SQLite"
         const val LEGACY_HOT_SHELL_DB_NAME = "goat-hot-shell.db"
+        const val LEGACY_CLIENT_DB_NAME = "goat-client.db"
+        const val LEGACY_THREAD_OUTBOX_DIR = "thread-outbox"
         const val CATALOG_METADATA_KEY = "goat.catalog.metadata.v2"
         const val SHELL_STORE_CATALOG_NAMESPACE = "catalog"
         const val RUST_MIGRATION_SENTINEL_KEY = "goat2:legacy-hot-shell-migrated:v1"
@@ -271,7 +293,75 @@ class SQLiteCatalogMetadataProvider(
         const val SHARDED_CREDENTIAL_KEY_PREFIX = "goat.secret.cred."
         const val SHARDED_DPOP_KEY_PREFIX = "goat.secret.dpop."
 
-        fun forContext(context: Context): SQLiteCatalogMetadataProvider {
+        /**
+         * Builds UniFFI `FfiLegacyImportSources` passing `conversationsDbPath` (`RS-1`).
+         */
+        fun buildFfiLegacyImportSources(
+            descriptor: LegacyImportDescriptor,
+            appGroupEntries: List<Any> = emptyList(),
+            ffiPackage: String = UniFFINativeClientBridge.PKG,
+        ): Any = UniFFIReflectionSupport.constructRecord(
+            UniFFIReflectionSupport.requireClass(
+                UniFFINativeClientBridge.resolveFfiClassName(ffiPackage, "FfiLegacyImportSources"),
+            ),
+            descriptor.hotShellDbPath,
+            descriptor.clientDbPath,
+            descriptor.conversationsDbPath,
+            descriptor.threadOutboxDir,
+            appGroupEntries,
+        )
+
+        /**
+         * Executes Rust's idempotent `CacheShellHandle::legacy_import_run` with `conversationsDbPath`
+         * when `legacy_import_status` has not yet reached `COMPLETE` or `IMPORTED_PENDING_CLEANUP`.
+         */
+        fun runLegacyImportOnShellCache(
+            shellCacheHandle: Any,
+            descriptor: LegacyImportDescriptor,
+            nowMs: Long = System.currentTimeMillis(),
+            ffiPackage: String = UniFFINativeClientBridge.PKG,
+        ): Boolean {
+            val generation = UniFFIReflectionSupport.toLongOrNull(
+                UniFFIReflectionSupport.invokeInstance(shellCacheHandle, "generation"),
+            ) ?: 0L
+            val readClass = UniFFIReflectionSupport.enumConstant(
+                UniFFINativeClientBridge.resolveFfiClassName(ffiPackage, "CacheReadClass"),
+                "REQUIRED",
+            )
+            val status = UniFFIReflectionSupport.invokeInstance(
+                shellCacheHandle,
+                "legacyImportStatus",
+                generation,
+                readClass,
+                nowMs,
+            )
+            if (isCompletedMigrationPhase(status)) return true
+
+            val ffiSources = buildFfiLegacyImportSources(
+                descriptor = descriptor,
+                ffiPackage = ffiPackage,
+            )
+            val report = UniFFIReflectionSupport.invokeInstance(
+                shellCacheHandle,
+                "legacyImportRun",
+                generation,
+                ffiSources,
+                nowMs,
+            )
+            return isCompletedMigrationPhase(report)
+        }
+
+        private fun isCompletedMigrationPhase(report: Any?): Boolean {
+            val phaseName = report?.let { UniFFIReflectionSupport.readProperty(it, "phase") }
+                ?.toString()
+                ?.uppercase()
+            return phaseName == "COMPLETE" || phaseName == "IMPORTED_PENDING_CLEANUP"
+        }
+
+        fun forContext(
+            context: Context,
+            rustShellCacheHandle: Any? = null,
+        ): SQLiteCatalogMetadataProvider {
             val appCtx = context.applicationContext
             val cacheDir = File(appCtx.noBackupFilesDir, CONVERSATION_CACHE_DIR)
             val legacyDir = File(appCtx.filesDir, LEGACY_HOT_SHELL_DIR)
@@ -279,6 +369,7 @@ class SQLiteCatalogMetadataProvider(
                 conversationsDbFile = File(cacheDir, CONVERSATIONS_DB_NAME),
                 shellStoreDbFile = File(cacheDir, SHELL_STORE_DB_NAME),
                 legacyHotShellDbFile = File(legacyDir, LEGACY_HOT_SHELL_DB_NAME),
+                rustShellCacheHandle = rustShellCacheHandle,
             )
         }
 
