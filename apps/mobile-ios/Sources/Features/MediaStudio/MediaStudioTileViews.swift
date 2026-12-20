@@ -106,6 +106,8 @@ public struct MediaStudioPlatformImage: View {
     public let resolveURL: (@MainActor (String) async -> URL?)?
 
     @State private var resolvedURL: URL?
+    @State private var resolvedSourcePath: String?
+    @State private var resolvedSourceGeneration: UInt64 = 0
     @State private var loadedImage: GoatCachedImage?
     @State private var loadedKey: String?
 
@@ -151,22 +153,35 @@ public struct MediaStudioPlatformImage: View {
         return false
     }
 
-    private var currentCacheKey: String? {
-        if let imageData, !imageData.isEmpty {
-            return GoatImageCache.dataCacheKey(for: imageData, maxPixelDimension: maxPixelDimension)
+    private var trimmedRelativePath: String? {
+        guard let trimmed = urlString?.trimmingCharacters(in: .whitespacesAndNewlines),
+              trimmed.hasPrefix("/") else {
+            return nil
         }
-        if let url = resolvedURL ?? Self.validURL(from: urlString) {
-            return GoatImageCache.urlCacheKey(for: url, maxPixelDimension: maxPixelDimension)
+        return trimmed
+    }
+
+    private var activeURL: URL? {
+        if let direct = Self.validURL(from: urlString) {
+            return direct
+        }
+        if let path = trimmedRelativePath,
+           resolvedSourcePath == path,
+           resolvedSourceGeneration == urlGeneration {
+            return resolvedURL
         }
         return nil
     }
 
-    private var taskIdentity: String {
-        "\(urlString ?? "")|\(urlGeneration)|\(imageData?.count ?? 0)|\(maxPixelDimension ?? 0)"
-    }
-
     public var body: some View {
-        let key = currentCacheKey
+        let dataKey = imageData.flatMap {
+            $0.isEmpty ? nil : GoatImageCache.dataCacheKey(for: $0, maxPixelDimension: maxPixelDimension)
+        }
+        let key: String? = dataKey ?? activeURL.map {
+            GoatImageCache.urlCacheKey(for: $0, maxPixelDimension: maxPixelDimension)
+        }
+        let taskIdentity: String = dataKey.map { "data|\($0)" }
+            ?? "url|\(urlString ?? "")|\(urlGeneration)|\(maxPixelDimension ?? 0)"
         let rendered = (key != nil && loadedKey == key ? loadedImage : nil)
             ?? key.flatMap { GoatImageCache.shared.cachedImage(forKey: $0) }
         Group {
@@ -177,8 +192,9 @@ public struct MediaStudioPlatformImage: View {
             }
         }
         .task(id: taskIdentity) {
-            if let imageData, !imageData.isEmpty {
-                let dataKey = GoatImageCache.dataCacheKey(for: imageData, maxPixelDimension: maxPixelDimension)
+            if let imageData, !imageData.isEmpty, let dataKey {
+                resolvedURL = nil
+                resolvedSourcePath = nil
                 if let hit = GoatImageCache.shared.cachedImage(forKey: dataKey) {
                     loadedKey = dataKey
                     loadedImage = hit
@@ -197,17 +213,25 @@ public struct MediaStudioPlatformImage: View {
 
             let targetURL: URL?
             if let direct = Self.validURL(from: urlString) {
-                targetURL = direct
                 resolvedURL = nil
-            } else if let path = urlString?.trimmingCharacters(in: .whitespacesAndNewlines),
-                      path.hasPrefix("/"),
-                      let resolveURL {
-                let resolved = await resolveURL(path)
-                guard !Task.isCancelled else { return }
-                resolvedURL = resolved
-                targetURL = resolved
+                resolvedSourcePath = nil
+                targetURL = direct
+            } else if let path = trimmedRelativePath, let resolveURL {
+                if resolvedSourcePath == path, resolvedSourceGeneration == urlGeneration, let existing = resolvedURL {
+                    targetURL = existing
+                } else {
+                    resolvedURL = nil
+                    resolvedSourcePath = nil
+                    let resolved = await resolveURL(path)
+                    guard !Task.isCancelled else { return }
+                    resolvedURL = resolved
+                    resolvedSourcePath = path
+                    resolvedSourceGeneration = urlGeneration
+                    targetURL = resolved
+                }
             } else {
                 resolvedURL = nil
+                resolvedSourcePath = nil
                 targetURL = nil
             }
 

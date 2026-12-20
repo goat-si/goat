@@ -1039,10 +1039,10 @@ public enum GoatL10n {
 
     private static func localizedSubbundle(in bundle: Bundle, for locale: Locale) -> Bundle? {
         let normalizedID = locale.identifier.replacingOccurrences(of: "_", with: "-")
-        let supported = GoatSupportedLocale.resolve(from: locale).rawValue
         let languageCode = locale.language.languageCode?.identifier
+        let supported = GoatSupportedLocale.resolve(from: locale).rawValue
         var candidates: [String] = []
-        for raw in [normalizedID, supported, languageCode] {
+        for raw in [normalizedID, languageCode, supported] {
             guard let raw, !raw.isEmpty, !candidates.contains(raw) else { continue }
             candidates.append(raw)
         }

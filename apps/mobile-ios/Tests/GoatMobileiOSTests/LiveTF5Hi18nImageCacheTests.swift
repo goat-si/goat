@@ -230,6 +230,31 @@ final class LiveTF5Hi18nImageCacheTests: XCTestCase {
         XCTAssertTrue(appRootSource.contains("GoatImageCache.shared.trimMemory()"))
     }
 
+    func testGoatL10nPrefersExactLanguageSubbundleBeforeFallbackSupportedLocale() throws {
+        let tempBundleDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("TF5HCustomLproj-\(UUID().uuidString).bundle")
+        let itDir = tempBundleDir.appendingPathComponent("it.lproj", isDirectory: true)
+        let enDir = tempBundleDir.appendingPathComponent("en.lproj", isDirectory: true)
+        try FileManager.default.createDirectory(at: itDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: enDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempBundleDir) }
+
+        try "\"tab_bots\" = \"Bot IT\";\n".write(
+            to: itDir.appendingPathComponent("Localizable.strings"),
+            atomically: true,
+            encoding: .utf8
+        )
+        try "\"tab_bots\" = \"Bots EN\";\n".write(
+            to: enDir.appendingPathComponent("Localizable.strings"),
+            atomically: true,
+            encoding: .utf8
+        )
+
+        let bundle = try XCTUnwrap(Bundle(url: tempBundleDir))
+        XCTAssertEqual(GoatL10n.string(.tabBots, locale: Locale(identifier: "it_IT"), bundle: bundle), "Bot IT")
+        XCTAssertEqual(GoatL10n.string(.tabBots, locale: Locale(identifier: "en_US"), bundle: bundle), "Bots EN")
+    }
+
     // MARK: - Helpers
 
     private static func mobileIOSRoot(filePath: StaticString = #filePath) -> URL {

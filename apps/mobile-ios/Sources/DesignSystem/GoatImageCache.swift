@@ -152,12 +152,13 @@ public final class GoatImageCache: @unchecked Sendable {
     }
 
     /// Evicts all cached decoded bitmaps (wired to UIKit memory warnings and backgrounding).
-    /// Increments `trimGeneration` so in-flight decodes started before the trim do not re-populate the cache.
+    /// Increments `trimGeneration` atomically with cache eviction so in-flight decodes started before the trim
+    /// never re-populate the cache.
     public func trimMemory() {
-        cache.removeAllObjects()
         lock.withLock { state in
             state.trimGeneration &+= 1
             state.stats.trimCount += 1
+            cache.removeAllObjects()
         }
     }
 
@@ -262,17 +263,16 @@ public final class GoatImageCache: @unchecked Sendable {
         image: GoatCachedImage?,
         wasOffMainThread: Bool
     ) {
-        let shouldStore: Bool = lock.withLock { state in
+        lock.withLock { state in
             _ = state.inFlight.removeValue(forKey: key)
-            guard image != nil else { return false }
+            guard let image else { return }
             state.stats.decodeCount += 1
             if wasOffMainThread {
                 state.stats.decodedOffMainThreadCount += 1
             }
-            return state.trimGeneration == generation
-        }
-        if shouldStore, let image, image.costBytes <= totalCostLimit {
-            cache.setObject(GoatCachedImageBox(image), forKey: key as NSString, cost: image.costBytes)
+            if state.trimGeneration == generation, image.costBytes <= totalCostLimit {
+                cache.setObject(GoatCachedImageBox(image), forKey: key as NSString, cost: image.costBytes)
+            }
         }
     }
 

@@ -330,7 +330,11 @@ public struct ThreadMessageAttachmentsView: View {
                 return nil
             }()
             let isRemoteLoading = state == .loading || (localPreviewData == nil && state == .idle && sentAttachmentLoader != nil && resolvedThreadRef != nil)
-            let isRemoteFailed = localPreviewData == nil && state == .failed
+            let isRemoteEmptyLoaded: Bool = {
+                guard localPreviewData == nil, case .loaded(let data) = state else { return false }
+                return data.isEmpty
+            }()
+            let isRemoteFailed = (localPreviewData == nil && state == .failed) || isRemoteEmptyLoaded
             AttachmentCachedDecodedTile(
                 data: activeData,
                 maxPixelDimension: Self.attachmentMaxPixelDimension,

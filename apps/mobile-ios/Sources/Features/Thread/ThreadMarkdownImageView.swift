@@ -254,7 +254,7 @@ private struct ThreadMarkdownCachedThumbnail: View {
 
     var body: some View {
         let cached = (loadedTaskID == taskID ? loadedImage : nil)
-            ?? (revision == 0 ? GoatImageCache.shared.cachedImage(forKey: cacheKey) : nil)
+            ?? (isRetrying ? nil : GoatImageCache.shared.cachedImage(forKey: cacheKey))
         Group {
             if let cached {
                 cached.swiftUIImage
@@ -271,7 +271,7 @@ private struct ThreadMarkdownCachedThumbnail: View {
         }
         .task(id: taskID) {
             let key = cacheKey
-            if revision > 0 {
+            if isRetrying {
                 GoatImageCache.shared.removeCachedImage(forKey: key)
             } else if let hit = GoatImageCache.shared.cachedImage(forKey: key) {
                 loadedTaskID = taskID
