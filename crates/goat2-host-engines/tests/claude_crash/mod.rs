@@ -244,6 +244,7 @@ pub async fn host_child(dir: &Path) {
     let spec = SessionSpec::new(
         ThreadId::from("thread-crash"),
         EngineConfig {
+            additional_workspace_roots: None,
             interaction_mode: None,
             provider_instance_id: ProviderInstanceId::from("claudeAgent"),
             model_selection: ModelSelection {

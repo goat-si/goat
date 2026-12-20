@@ -113,6 +113,59 @@ public struct PenHttpBinaryResponse: Sendable, Equatable {
     }
 }
 
+/// Bounded async concurrency gate matching RN `MAX_PEN_HTTP_CONCURRENCY = 2` (`penHttpTunnel.ts:34`)
+/// and Rust `POOL_MAX_LIVE = 2` (`http_pool.rs:51`) so 4-tile photo collages never storm a cold Pen HTTP pool.
+public actor PenHttpConcurrencyLimiter {
+    public static let shared = PenHttpConcurrencyLimiter(maxConcurrent: 2)
+    public let maxConcurrent: Int
+    private var activeCount: Int = 0
+    private var waiters: [(id: UUID, continuation: CheckedContinuation<Void, any Error>)] = []
+
+    public init(maxConcurrent: Int = 2) {
+        self.maxConcurrent = max(1, maxConcurrent)
+    }
+
+    public func withPermit<T: Sendable>(
+        _ operation: @Sendable () async throws -> T
+    ) async throws -> T {
+        try await acquire()
+        defer { release() }
+        return try await operation()
+    }
+
+    private func acquire() async throws {
+        try Task.checkCancellation()
+        if activeCount < maxConcurrent {
+            activeCount += 1
+            return
+        }
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                waiters.append((id: id, continuation: continuation))
+            }
+        } onCancel: {
+            Task { await self.cancelWaiter(id: id) }
+        }
+    }
+
+    private func cancelWaiter(id: UUID) {
+        if let idx = waiters.firstIndex(where: { $0.id == id }) {
+            let entry = waiters.remove(at: idx)
+            entry.continuation.resume(throwing: CancellationError())
+        }
+    }
+
+    private func release() {
+        if !waiters.isEmpty {
+            let next = waiters.removeFirst()
+            next.continuation.resume()
+        } else {
+            activeCount = max(0, activeCount - 1)
+        }
+    }
+}
+
 /// Pen 2 authenticated HTTP upload bridge backed by UniFFI `PenHttpMedia` (no raw `URLSession`,
 /// zero SSRF/redirect exposure; all attachment uploads travel over Noise-authenticated Pen tunnels).
 extension UniFFINativeClientBridge {
@@ -167,13 +220,30 @@ extension UniFFINativeClientBridge {
         }
     }
 
+    private static func directHintCachePath(channel: PenChannel) -> String? {
+        guard let cachesDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        let dir = cachesDir.appendingPathComponent("goat-pen-direct-hints", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let suffix = channel == .dev ? "dev" : "release"
+        return dir.appendingPathComponent("direct-hints-\(suffix).json").path
+    }
+
     private func ensurePenHttpMedia() -> PenHttpMedia {
         lock.withLock {
             if let existing = penHttpMediaStorage {
                 return existing
             }
             let channel: PenChannel = penChannel == .dev ? .dev : .release
-            let created = PenHttpMedia(config: defaultPenHttpMediaConfig(channel: channel))
+            let config = defaultPenHttpMediaConfig(channel: channel)
+            let created: PenHttpMedia
+            if let path = Self.directHintCachePath(channel: channel),
+               let hintCache = try? penDirectHintCacheOpen(path: path, channel: channel) {
+                created = PenHttpMedia.newWithDirectHintCache(config: config, cache: hintCache)
+            } else {
+                created = PenHttpMedia(config: config)
+            }
             penHttpMediaStorage = created
             return created
         }
@@ -183,36 +253,38 @@ extension UniFFINativeClientBridge {
         request: PenHttpUploadRequest,
         progress: @escaping @Sendable (_ bytesSent: UInt64, _ totalBytes: UInt64) -> Void
     ) async throws -> PenHttpUploadResponse {
-        let payload: [String: Any] = [
-            "requestId": request.requestID,
-            "noiseKey": request.localNoiseKeyB64,
-            "nodeId": request.nodeID,
-            "noisePub": request.remoteNoisePubB64,
-            "relays": request.relays,
-            "direct": request.direct,
-            "service": request.service,
-            "timeoutMs": request.timeoutMs,
-            "method": request.method,
-            "path": request.path,
-            "headers": request.headers,
-            "sourcePath": request.sourcePath,
-        ]
-        let requestJSON = LiveGoatCoreClientProjections.encodeJSON(payload)
-        let media = ensurePenHttpMedia()
-        let requestID = request.requestID
+        try await PenHttpConcurrencyLimiter.shared.withPermit {
+            let payload: [String: Any] = [
+                "requestId": request.requestID,
+                "noiseKey": request.localNoiseKeyB64,
+                "nodeId": request.nodeID,
+                "noisePub": request.remoteNoisePubB64,
+                "relays": request.relays,
+                "direct": request.direct,
+                "service": request.service,
+                "timeoutMs": request.timeoutMs,
+                "method": request.method,
+                "path": request.path,
+                "headers": request.headers,
+                "sourcePath": request.sourcePath,
+            ]
+            let requestJSON = LiveGoatCoreClientProjections.encodeJSON(payload)
+            let media = self.ensurePenHttpMedia()
+            let requestID = request.requestID
 
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                let completion = PenUploadCompletionBox(continuation)
-                let progressAdapter = PenUploadProgressAdapter(progress)
-                media.uploadWithProgress(
-                    requestJson: requestJSON,
-                    progress: progressAdapter,
-                    completion: completion
-                )
+            return try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    let completion = PenUploadCompletionBox(continuation)
+                    let progressAdapter = PenUploadProgressAdapter(progress)
+                    media.uploadWithProgress(
+                        requestJson: requestJSON,
+                        progress: progressAdapter,
+                        completion: completion
+                    )
+                }
+            } onCancel: {
+                _ = media.cancel(requestId: requestID)
             }
-        } onCancel: {
-            _ = media.cancel(requestId: requestID)
         }
     }
 
@@ -262,44 +334,90 @@ extension UniFFINativeClientBridge {
     }
 
     public func penHttpUploadBytes(request: PenHttpRequest, body: Data) async throws -> PenHttpUploadResponse {
-        let requestJSON = LiveGoatCoreClientProjections.encodeJSON(basePenHttpPayload(for: request))
-        let media = ensurePenHttpMedia()
-        let requestID = request.requestID
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                media.uploadBytes(
-                    requestJson: requestJSON,
-                    body: body,
-                    progress: nil,
-                    completion: PenUploadCompletionBox(continuation)
-                )
+        try await PenHttpConcurrencyLimiter.shared.withPermit {
+            let requestJSON = LiveGoatCoreClientProjections.encodeJSON(self.basePenHttpPayload(for: request))
+            let media = self.ensurePenHttpMedia()
+            let requestID = request.requestID
+            return try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    media.uploadBytes(
+                        requestJson: requestJSON,
+                        body: body,
+                        progress: nil,
+                        completion: PenUploadCompletionBox(continuation)
+                    )
+                }
+            } onCancel: {
+                _ = media.cancel(requestId: requestID)
             }
-        } onCancel: {
-            _ = media.cancel(requestId: requestID)
         }
     }
 
     public func penHttpFetchData(request: PenHttpRequest, maxBytes: UInt64) async throws -> PenHttpBinaryResponse {
-        let sinkURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("goat-pen-fetch-\(UUID().uuidString).bin")
-        defer { try? FileManager.default.removeItem(at: sinkURL) }
+        try await PenHttpConcurrencyLimiter.shared.withPermit {
+            let sinkURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("goat-pen-fetch-\(UUID().uuidString).bin")
+            defer { try? FileManager.default.removeItem(at: sinkURL) }
 
-        var payload = basePenHttpPayload(for: request)
-        payload["sinkPath"] = sinkURL.path
-        payload["maxBytes"] = maxBytes
-        let requestJSON = LiveGoatCoreClientProjections.encodeJSON(payload)
-        let media = ensurePenHttpMedia()
-        let requestID = request.requestID
+            var payload = self.basePenHttpPayload(for: request)
+            payload["sinkPath"] = sinkURL.path
+            payload["maxBytes"] = maxBytes
+            let requestJSON = LiveGoatCoreClientProjections.encodeJSON(payload)
+            let media = self.ensurePenHttpMedia()
+            let requestID = request.requestID
 
-        let meta = try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                media.fetchToSink(requestJson: requestJSON, completion: PenUploadCompletionBox(continuation))
+            let meta = try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    media.fetchToSink(requestJson: requestJSON, completion: PenUploadCompletionBox(continuation))
+                }
+            } onCancel: {
+                _ = media.cancel(requestId: requestID)
             }
-        } onCancel: {
-            _ = media.cancel(requestId: requestID)
+            let data = (try? Data(contentsOf: sinkURL)) ?? Data()
+            return PenHttpBinaryResponse(status: meta.status, contentType: meta.contentType, data: data)
         }
-        let data = (try? Data(contentsOf: sinkURL)) ?? Data()
-        return PenHttpBinaryResponse(status: meta.status, contentType: meta.contentType, data: data)
+    }
+
+    public func registerPushDevice(
+        noiseKeyB64: String,
+        baseUrl: String,
+        accountId: String,
+        deviceId: String,
+        platform: String,
+        pushToken: String,
+        environment: String,
+        entitlement: String,
+        timeoutMs: UInt64
+    ) throws {
+        _ = try pairingService.registerPushDevice(
+            noiseKeyB64: noiseKeyB64,
+            baseUrl: baseUrl,
+            accountId: accountId,
+            deviceId: deviceId,
+            platform: platform,
+            pushToken: pushToken,
+            environment: environment,
+            entitlement: entitlement,
+            timeoutMs: timeoutMs
+        )
+    }
+
+    public func unregisterPushDevice(
+        noiseKeyB64: String,
+        baseUrl: String,
+        accountId: String,
+        deviceId: String,
+        entitlement: String,
+        timeoutMs: UInt64
+    ) throws {
+        try pairingService.unregisterPushDevice(
+            noiseKeyB64: noiseKeyB64,
+            baseUrl: baseUrl,
+            accountId: accountId,
+            deviceId: deviceId,
+            entitlement: entitlement,
+            timeoutMs: timeoutMs
+        )
     }
     #endif
 }

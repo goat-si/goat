@@ -42,9 +42,11 @@ struct ThreadSelectableProseText: UIViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
-        let width = proposal.width ?? uiView.window?.windowScene?.screen.bounds.width ?? 390
+        let rawWidth = proposal.width ?? uiView.window?.windowScene?.screen.bounds.width ?? 390
+        let width = (rawWidth.isFinite && rawWidth > 0) ? min(4_096, max(1, rawWidth)) : 390
         let size = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
-        return CGSize(width: width, height: ceil(size.height))
+        let safeHeight = (size.height.isFinite && size.height >= 0) ? ceil(size.height) : 0
+        return CGSize(width: width, height: safeHeight)
     }
 
     @MainActor
@@ -120,19 +122,20 @@ extension ThreadInlineMarkdownRenderer {
                     .foregroundColor: UIColor(palette.foreground.color),
                     .backgroundColor: UIColor(inlineCodeBackground),
                 ])
-            case .link(let label, let href):
+            case .link(let label, let href), .boldLink(let label, let href):
+                let linkFont: UIFont = if case .boldLink = span { bold } else { body }
                 let hasMenu = menuLinks.contains(ThreadFeedLinkMenu.lookupKey(href))
                 switch selectableLinkStyle(href: href, hasMenu: hasMenu, canOpenFeedFile: canOpenFeedFile, canOpenFeedMedia: canOpenFeedMedia) {
                 case .plain:
-                    append(label, [.font: body, .foregroundColor: base])
+                    append(label, [.font: linkFont, .foregroundColor: base])
                 case .menuOnly:
                     // Plain text to the eye; the link attribute only carries the long-press menu.
-                    var attributes: [NSAttributedString.Key: Any] = [.font: body, .foregroundColor: base]
+                    var attributes: [NSAttributedString.Key: Any] = [.font: linkFont, .foregroundColor: base]
                     if let url = URL(string: href) { attributes[.link] = url }
                     append(label, attributes)
                 case .live:
                     var attributes: [NSAttributedString.Key: Any] = [
-                        .font: body, .foregroundColor: UIColor(palette.focus.color), .underlineStyle: NSUnderlineStyle.single.rawValue,
+                        .font: linkFont, .foregroundColor: UIColor(palette.focus.color), .underlineStyle: NSUnderlineStyle.single.rawValue,
                     ]
                     if let url = URL(string: href) { attributes[.link] = url }
                     append(label, attributes)

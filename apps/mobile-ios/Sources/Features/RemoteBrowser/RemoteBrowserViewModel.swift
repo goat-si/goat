@@ -322,7 +322,7 @@ public final class RemoteBrowserViewModel {
         frameTask = Task { [weak self] in
             for await event in frames {
                 guard let self, !Task.isCancelled else { return }
-                self.apply(event, generation: generation)
+                await self.apply(event, generation: generation)
             }
         }
         let controls = service.controlUpdates(surface: surface, threadId: threadId, tabId: activeTabId)
@@ -351,7 +351,7 @@ public final class RemoteBrowserViewModel {
         if resolved != activeTabId { changeActiveTab(to: resolved) }
     }
 
-    private func apply(_ event: RemoteBrowserFrameEvent, generation: Int) {
+    private func apply(_ event: RemoteBrowserFrameEvent, generation: Int) async {
         guard generation == frameGeneration else { return }
         switch event {
         case let .frame(next):
@@ -360,8 +360,13 @@ public final class RemoteBrowserViewModel {
                 return
             }
             lastFrameSeq = next.seq
+            let bytes = next.data
+            let decoded = await Task.detached(priority: .userInitiated) {
+                Self.decode(bytes)
+            }.value
+            guard !Task.isCancelled, generation == frameGeneration else { return }
             frame = next
-            frameImage = Self.decode(next.data)
+            frameImage = decoded
             streamUnavailableReason = nil
         case let .unavailable(reason):
             frame = nil
@@ -431,8 +436,16 @@ public final class RemoteBrowserViewModel {
         return fallback
     }
 
-    static func decode(_ data: Data) -> CGImage? {
-        guard !data.isEmpty, let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-        return CGImageSourceCreateImageAtIndex(source, 0, nil)
+    nonisolated static func decode(_ data: Data) -> CGImage? {
+        guard !data.isEmpty,
+              let source = CGImageSourceCreateWithData(
+                  data as CFData,
+                  [kCGImageSourceShouldCache: false] as CFDictionary
+              ) else { return nil }
+        return CGImageSourceCreateImageAtIndex(
+            source,
+            0,
+            [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
+        )
     }
 }

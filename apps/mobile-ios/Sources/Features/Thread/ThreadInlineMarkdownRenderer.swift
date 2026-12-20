@@ -5,10 +5,95 @@ import UIKit
 import AppKit
 #endif
 
+/// Bounded thread-safe LRU cache for styled `AttributedString` values built from inline markdown
+/// so 120Hz scrolling never rebuilds identical styled prose on the main thread.
+private final class AttributedMarkdownLRUCache: @unchecked Sendable {
+    struct Key: Hashable {
+        let source: String
+        let foreground: GoatHexColor
+        let foregroundMuted: GoatHexColor
+        let focus: GoatHexColor
+        let groupedCard: GoatHexColor
+        let mdCodeBg: GoatHexColor
+        let fontKey: String
+        let baseColorKey: String
+        let codeBgKey: String
+        let canOpenFeedFile: Bool
+        let canOpenFeedMedia: Bool
+    }
+
+    private let lock = NSLock()
+    private let capacity: Int
+    private var storage: [Key: (value: AttributedString, stamp: UInt64)] = [:]
+    private var accessClock: UInt64 = 0
+    private var hits = 0
+    private var misses = 0
+
+    init(capacity: Int = 256) {
+        self.capacity = max(32, capacity)
+    }
+
+    func get(_ key: Key) -> AttributedString? {
+        lock.withLock {
+            guard let entry = storage[key] else {
+                misses += 1
+                return nil
+            }
+            hits += 1
+            accessClock &+= 1
+            storage[key] = (value: entry.value, stamp: accessClock)
+            return entry.value
+        }
+    }
+
+    func set(_ key: Key, value: AttributedString) {
+        lock.withLock {
+            accessClock &+= 1
+            storage[key] = (value: value, stamp: accessClock)
+            if storage.count > capacity, let evicted = storage.min(by: { $0.value.stamp < $1.value.stamp })?.key {
+                storage.removeValue(forKey: evicted)
+            }
+        }
+    }
+
+    func stats() -> (hits: Int, misses: Int, count: Int) {
+        lock.withLock { (hits, misses, storage.count) }
+    }
+
+    func reset() {
+        lock.withLock {
+            storage.removeAll()
+            accessClock = 0
+            hits = 0
+            misses = 0
+        }
+    }
+
+    func trimMemory() {
+        lock.withLock {
+            storage.removeAll()
+        }
+    }
+}
+
 /// Builds styled SwiftUI `AttributedString` values from deterministic `InlineMarkdownParser` spans
 /// with clickable links, `singleTilde: false` strikethrough, inline code wells, and neutral
 /// monochrome `goat-thread://` chips (`INLINE-THREAD-REF-01`, `DESIGN.md §9`).
 public enum ThreadInlineMarkdownRenderer {
+    private static let attributedCache = AttributedMarkdownLRUCache(capacity: 256)
+
+    internal static func attributedCacheStats() -> (hits: Int, misses: Int, count: Int) {
+        attributedCache.stats()
+    }
+
+    internal static func resetAttributedCacheForTesting() {
+        attributedCache.reset()
+    }
+
+    public static func trimMemory() {
+        attributedCache.trimMemory()
+    }
+
     /// Posted when a `goat-thread://` reference is tapped without an explicit SwiftUI closure,
     /// allowing host shells to observe internal navigation while also falling back to system URL handling.
     public static let didRequestOpenThreadReferenceNotification = Notification.Name(
@@ -20,16 +105,38 @@ public enum ThreadInlineMarkdownRenderer {
         palette: GoatColorPalette,
         baseFont: Font = ThreadRNFeedStyle.bodyFont,
         baseColor: Color? = nil,
-        inlineCodeBackground: Color? = nil
+        inlineCodeBackground: Color? = nil,
+        canOpenFeedFile: Bool = true,
+        canOpenFeedMedia: Bool = false
     ) -> AttributedString {
+        let key = AttributedMarkdownLRUCache.Key(
+            source: source,
+            foreground: palette.foreground,
+            foregroundMuted: palette.foregroundMuted,
+            focus: palette.focus,
+            groupedCard: palette.groupedCard,
+            mdCodeBg: ThreadRNFeedStyle.mdCodeBg(for: palette),
+            fontKey: baseFont == ThreadRNFeedStyle.bodyFont ? "body" : String(describing: baseFont),
+            baseColorKey: baseColor.map { String(describing: $0) } ?? "default",
+            codeBgKey: inlineCodeBackground.map { String(describing: $0) } ?? "default",
+            canOpenFeedFile: canOpenFeedFile,
+            canOpenFeedMedia: canOpenFeedMedia
+        )
+        if let cached = attributedCache.get(key) {
+            return cached
+        }
         let spans = InlineMarkdownParser.parseCached(source)
-        return attributedString(
+        let built = attributedString(
             from: spans,
             palette: palette,
             baseFont: baseFont,
             baseColor: baseColor,
-            inlineCodeBackground: inlineCodeBackground
+            inlineCodeBackground: inlineCodeBackground,
+            canOpenFeedFile: canOpenFeedFile,
+            canOpenFeedMedia: canOpenFeedMedia
         )
+        attributedCache.set(key, value: built)
+        return built
     }
 
     /// Builds `AttributedString` directly from already-parsed spans so views never parse a block more than once.
@@ -86,9 +193,10 @@ public enum ThreadInlineMarkdownRenderer {
                 part.backgroundColor = resolvedCodeBg
                 result.append(part)
 
-            case .link(let label, let urlString):
+            case .link(let label, let urlString), .boldLink(let label, let urlString):
+                let isBoldLink: Bool = if case .boldLink = span { true } else { false }
                 var part = AttributedString(label)
-                part.font = baseFont
+                part.font = isBoldLink ? baseFont.weight(.semibold) : baseFont
                 // A file link needs its screen; a media link needs its preview and never falls back to the file screen or the
                 // browser.
                 let inertFile: Bool = switch ThreadFeedLink.classify(urlString) {
@@ -304,7 +412,7 @@ struct ThreadInlineProseView: View {
         } else {
             Text(
                 ThreadInlineMarkdownRenderer.attributedString(
-                    from: spans,
+                    for: source,
                     palette: palette,
                     baseFont: baseFont,
                     baseColor: baseColor,

@@ -129,6 +129,7 @@ fn spec(dir: &Path, target: &ProviderTarget, turn: Option<&str>) -> NativeForkSp
         }),
         target_thread_id: ThreadId::new("goat-fork-target"),
         target_engine: EngineConfig {
+            additional_workspace_roots: None,
             interaction_mode: None,
             provider_instance_id: ProviderInstanceId::new("fork-inst"),
             model_selection: ModelSelection {

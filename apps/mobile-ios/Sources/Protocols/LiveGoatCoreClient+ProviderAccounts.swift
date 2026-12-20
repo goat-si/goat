@@ -1,7 +1,40 @@
 import Foundation
 
 private let providerUnavailable = GoatCoreError.rpcFailure(message: "Provider accounts are unavailable on this machine.")
+private let providerAuthDesktopOnly = GoatCoreError.rpcFailure(message: "Provider sign-in and log-out can only be changed from GOAT on desktop.")
 private let expiredSignIn = GoatCoreError.rpcFailure(message: "This provider sign-in is no longer current.")
+
+private struct ProviderUsageWindowWire: Decodable, Sendable {
+    let id: String
+    let kind: String?
+    let label: String
+    let usedPercent: Double
+    let resetsAt: String?
+    let windowDurationMins: Double?
+    let restoresPercent: Double?
+    let observedAt: String?
+    let exhausted: Bool?
+}
+
+private struct ProviderResetCreditsWire: Decodable, Sendable {
+    let availableCount: Int
+    let expiresIn: String?
+}
+
+private struct ProviderUsageWire: Decodable, Sendable {
+    let providerInstanceId: String?
+    let checkedAt: String?
+    let status: String?
+    let statusDetail: String?
+    let accountKey: String?
+    let accountLabel: String?
+    let plan: String?
+    let releaseAt: String?
+    let note: String?
+    let zeroSpendCap: Bool?
+    let windows: [ProviderUsageWindowWire]?
+    let resetCredits: ProviderResetCreditsWire?
+}
 
 // GOAT 2 ServerProviderEntry carries probe and authFlow separately. Keep catalog provenance and
 // account status separate from the login phase (a warning can mean a sign-in is needed).
@@ -16,6 +49,7 @@ private struct ProviderEntry: Decodable {
         let status: String
         let auth: Auth
         let catalogFreshness: String?
+        let checkedAt: String?
     }
     struct Setup: Decodable {
         let canAuthenticate: Bool
@@ -29,6 +63,8 @@ private struct ProviderEntry: Decodable {
     let probe: Probe
     let capabilityManifest: Manifest?
     let authFlow: ProviderFlow?
+    let usage: ProviderUsageWire?
+    let usageLimits: ProviderUsageWire?
 
     var freshness: String? { capabilityManifest?.catalogFreshness ?? probe.catalogFreshness }
 
@@ -39,11 +75,12 @@ private struct ProviderEntry: Decodable {
             && (authSourceInstanceId == nil || authSourceInstanceId == instanceId)
     }
 
-    var account: SettingsProviderAccount {
-        SettingsProviderAccount(instanceID: instanceId, driver: driver, displayName: displayName,
+    func account(canManageOnPhone: Bool) -> SettingsProviderAccount {
+        let allowAuth = canManageOnPhone && canUseAuth
+        return SettingsProviderAccount(instanceID: instanceId, driver: driver, displayName: displayName,
             enabled: enabled && probe.status != "disabled", installed: probe.installed,
             authStatus: probe.auth.status, authType: probe.auth.type, email: probe.auth.email,
-            canLogout: canUseAuth ? probe.auth.canLogout : false, canAuthenticate: canUseAuth ? setup?.canAuthenticate : false,
+            canLogout: allowAuth ? probe.auth.canLogout : false, canAuthenticate: allowAuth ? setup?.canAuthenticate : false,
             documentationURL: setup?.documentationUrl, modelRoute: nil,
             status: probe.status, freshness: freshness, authSourceInstanceID: authSourceInstanceId)
     }
@@ -52,6 +89,102 @@ private struct ProviderEntry: Decodable {
         authFlow?.state ?? .init(instanceID: instanceId, phase: "idle", flowID: nil,
             authorizationURL: nil, message: nil, methods: nil, interaction: nil)
     }
+
+    func toUsageLimitAccount(machineLabel: String) -> UsageLimitAccount? {
+        let wire: ProviderUsageWire?
+        if let u = usage, u.providerInstanceId == nil || u.providerInstanceId == instanceId {
+            wire = u
+        } else if let ul = usageLimits, ul.providerInstanceId == nil || ul.providerInstanceId == instanceId {
+            wire = ul
+        } else {
+            wire = nil
+        }
+        guard let wire else { return nil }
+        guard let providerKind = LiveGoatCoreClient.mapUsageProviderKind(driver)
+            ?? LiveGoatCoreClient.mapUsageProviderKind(instanceId) else {
+            return nil
+        }
+        let iso = ISO8601DateFormatter()
+        let isoFrac = ISO8601DateFormatter()
+        isoFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        func parseDate(_ raw: String?) -> Date? {
+            guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+            return isoFrac.date(from: raw) ?? iso.date(from: raw)
+        }
+        var seenWindowIDs: Set<String> = []
+        let windows: [UsageLimitWindow] = (wire.windows ?? []).compactMap { w in
+            let wid = w.id.trimmingCharacters(in: .whitespacesAndNewlines)
+            let wlabel = w.label.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !wid.isEmpty, !wlabel.isEmpty, w.usedPercent.isFinite, seenWindowIDs.insert(wid).inserted else {
+                return nil
+            }
+            return UsageLimitWindow(
+                id: wid,
+                label: wlabel,
+                usedPercent: min(100, max(0, w.usedPercent)),
+                resetsAt: parseDate(w.resetsAt),
+                windowDurationMins: w.windowDurationMins,
+                kind: w.kind,
+                restoresPercent: w.restoresPercent,
+                observedAt: parseDate(w.observedAt),
+                exhausted: w.exhausted
+            )
+        }
+        let status: UsageLimitStatus = {
+            if let s = wire.status?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+                switch s {
+                case "ready", "ok", "available":
+                    return windows.contains(where: { $0.exhausted == true || $0.usedPercent >= 100 }) ? .blocked : .ready
+                case "blocked", "exhausted", "limited":
+                    return .blocked
+                case "paused":
+                    return .paused
+                case "reauth", "unauthenticated", "auth_required":
+                    return .reauth
+                case "unavailable":
+                    return .unknown
+                default:
+                    break
+                }
+            }
+            if probe.auth.status.lowercased() == "unauthenticated" { return .reauth }
+            if !windows.isEmpty {
+                return windows.contains(where: { $0.exhausted == true || $0.usedPercent >= 100 }) ? .blocked : .ready
+            }
+            return .unknown
+        }()
+        let accountID = wire.accountKey?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyOrNil ?? instanceId
+        let name = displayName?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyOrNil
+            ?? SettingsProviderAccountsSelection.label(driver: driver, instanceID: nil)
+            ?? instanceId
+        let email = wire.accountLabel?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyOrNil
+            ?? probe.auth.email?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyOrNil
+        let resetCredits = wire.resetCredits.map { rc in
+            // Host exposes no mobile `consume_reset_credit` RPC; keep read-only (`canManage: false`).
+            UsageResetCredits(availableCount: max(0, rc.availableCount), expiresIn: rc.expiresIn, canManage: false)
+        }
+        return UsageLimitAccount(
+            id: accountID,
+            provider: providerKind,
+            name: name,
+            email: email,
+            plan: wire.plan?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyOrNil,
+            status: status,
+            releaseAt: parseDate(wire.releaseAt),
+            note: wire.note?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyOrNil
+                ?? wire.statusDetail?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyOrNil,
+            windows: windows,
+            resetCredits: resetCredits,
+            signedInLabels: machineLabel.isEmpty ? [] : [machineLabel],
+            sourceLabel: machineLabel.isEmpty ? nil : machineLabel,
+            zeroSpendCap: wire.zeroSpendCap,
+            checkedAt: parseDate(wire.checkedAt) ?? parseDate(probe.checkedAt)
+        )
+    }
+}
+
+private extension String {
+    var nonEmptyOrNil: String? { isEmpty ? nil : self }
 }
 
 private struct ProviderFlow: Decodable {
@@ -127,7 +260,7 @@ final class LiveProviderAccountsStore: @unchecked Sendable {
     private var snapshots: [String: ProviderSnapshot] = [:]
 
     func receive(_ root: [String: Any], environmentID: String, socketID: String, label: String,
-                 scopes: Set<String>?) {
+                 scopes: Set<String>?, hostAllowsProviderAuth: Bool = false) {
         guard root["machine"] == nil || root["machine"] is NSNull else { return }
         guard let scopes, scopes.contains("orchestration:read"), !socketID.isEmpty,
               let data = try? JSONSerialization.data(withJSONObject: root),
@@ -138,12 +271,15 @@ final class LiveProviderAccountsStore: @unchecked Sendable {
             clear(environmentID)
             return
         }
-        // Current phone_policy permits direct reads/refresh. Never infer manage from
-        // settings:write or an omitted scope list. No method removal or instance CAS on this wire.
+        // `crates/goat2-host-ws/src/ws/phone_policy.rs:732-748` marks all `ProviderAuth*` mutations
+        // (`provider_auth_start`, `respond`, `cancel`, `complete`, `logout`) as `LocalUiOnly` on
+        // paired phones; only reads (`subscribe_providers`) and `refresh_providers` are permitted unless
+        // a host explicitly advertises `"provider_auth"` in `phone_hello.hello.capabilities` (`P1-27`).
+        let canManageOnPhone = hostAllowsProviderAuth && scopes.contains("providers:manage")
         let environment = SettingsProviderEnvironment(id: environmentID, label: label,
-            canManageProviders: scopes.contains("providers:manage"), canMutateProviderInstance: false,
+            canManageProviders: canManageOnPhone, canMutateProviderInstance: false,
             canRefreshProviders: true, canRemoveAuthMethod: false, supportsProviderInstancePreconditions: false,
-            providerInstances: [:], providers: frame.providers.map(\.account))
+            providerInstances: [:], providers: frame.providers.map { $0.account(canManageOnPhone: canManageOnPhone) })
         let snapshot = ProviderSnapshot(socketID: socketID, entries: frame.providers, environment: environment)
         lock.withLock { snapshots[environmentID] = snapshot }
     }
@@ -155,14 +291,20 @@ final class LiveProviderAccountsStore: @unchecked Sendable {
     fileprivate func snapshot(_ id: String) -> ProviderSnapshot? {
         lock.withLock { snapshots[id] }
     }
+
+    func usageLimits(for environmentID: String, machineLabel: String) -> [UsageLimitAccount] {
+        guard let snap = snapshot(environmentID) else { return [] }
+        return snap.entries.compactMap { $0.toUsageLimitAccount(machineLabel: machineLabel) }
+    }
 }
 
 extension LiveGoatCoreClientFrames {
     func receiveProviderAccounts(_ root: [String: Any], environmentID: String, socketID: String, label: String) {
         guard root["type"] as? String == "providers" else { return }
         let hello = botSettings.snapshot(for: environmentID)
+        let hostAllowsProviderAuth = livePreview.allowsPhoneProviderAuth(for: environmentID)
         providerAccountsStore.receive(root, environmentID: environmentID, socketID: socketID,
-            label: label, scopes: hello.scopes)
+            label: label, scopes: hello.scopes, hostAllowsProviderAuth: hostAllowsProviderAuth)
     }
 }
 
@@ -181,9 +323,11 @@ extension LiveGoatCoreClient {
             return socket
         }
         let hello = frames.botSettings.snapshot(for: id)
+        let expectedManage = frames.livePreview.allowsPhoneProviderAuth(for: id)
+            && (hello.scopes?.contains("providers:manage") == true)
         guard hello.phoneHelloReceived, hello.scopes?.contains("orchestration:read") == true,
               let value = frames.providerAccountsStore.snapshot(id), value.socketID == socket,
-              value.environment.canManageProviders == (hello.scopes?.contains("providers:manage") == true)
+              value.environment.canManageProviders == expectedManage
         else { throw providerUnavailable }
         return value
     }
@@ -259,8 +403,13 @@ extension LiveGoatCoreClient {
         let payload = try JSONSerialization.data(withJSONObject: params)
         try Task.checkCancellation()
         let before = try providerSnapshot(environmentID)
+        guard before.environment.canManageProviders else {
+            throw frames.livePreview.allowsPhoneProviderAuth(for: environmentID)
+                ? providerUnavailable
+                : providerAuthDesktopOnly
+        }
         let entry = try before.entry(instanceID)
-        guard before.environment.canManageProviders, entry.canUseAuth else { throw providerUnavailable }
+        guard entry.canUseAuth else { throw providerUnavailable }
         if let flowID {
             guard !flowID.isEmpty, entry.auth.flowID == flowID,
                   interactionID == nil || entry.auth.interaction?.id == interactionID else { throw expiredSignIn }

@@ -316,8 +316,8 @@ public struct NotesRouteView: View {
     }
 }
 
-/// Stateful route host for `.notes` that retains `NotesRouteViewModel` across parent redraws
-/// and syncs hubs from `WorkspaceViewModel`.
+/// Stateful route host for `.notes` that retains `NotesRouteViewModel` across parent redraws,
+/// syncs hubs from `WorkspaceViewModel`, and loads live hub notes + session outbox drafts/conflicts.
 public struct NotesRouteScreen: View {
     private let workspace: WorkspaceViewModel
     @State private var viewModel: NotesRouteViewModel
@@ -330,7 +330,19 @@ public struct NotesRouteScreen: View {
 
     public var body: some View {
         NotesRouteView(viewModel: viewModel) { hubID, row in
-            if row.sync != .pending, workspace.navigator.canOpen(.note),
+            if row.sync == .pending {
+                let store = GoatNotesOutboxStore.shared
+                if store.entry(environmentID: hubID, path: row.path) == nil {
+                    store.upsert(GoatNoteOutboxEntry(
+                        environmentID: hubID,
+                        path: row.path,
+                        body: "",
+                        status: .idea,
+                        baseRevision: nil
+                    ))
+                }
+            }
+            if workspace.navigator.canOpen(.note),
                workspace.navigator.navigate(.note(environmentId: hubID, path: row.path)) { return }
             draftDetail = row
         }
@@ -345,6 +357,14 @@ public struct NotesRouteScreen: View {
                 .toolbar { Button("Done") { draftDetail = nil } }
             }
         }
+        .task(id: viewModel.selectedHubID) {
+            await loadSelectedHubNotes()
+        }
+        .onAppear {
+            if let hubID = viewModel.selectedHub?.id, !viewModel.isLoading {
+                mergeOutboxRows(for: hubID, base: viewModel.rows.filter { $0.sync == .synced })
+            }
+        }
         .onChange(of: workspace.snapshot?.machines) { _, machines in
             viewModel.hubs = Self.makeHubs(from: machines ?? [], client: workspace.client)
             if viewModel.selectedHub == nil {
@@ -354,14 +374,70 @@ public struct NotesRouteScreen: View {
         }
     }
 
-    // Live machine summaries do not grant notes:write. Only the preview client offers session drafts.
+    @MainActor
+    private func loadSelectedHubNotes() async {
+        guard let hub = viewModel.selectedHub else { return }
+        guard hub.isConnected else {
+            viewModel.isLoading = false
+            viewModel.hostError = nil
+            mergeOutboxRows(for: hub.id, base: [])
+            return
+        }
+        viewModel.isLoading = true
+        viewModel.hostError = nil
+        defer { viewModel.isLoading = false }
+        do {
+            let feed = try await workspace.client.loadNotesFeed(environmentID: hub.id)
+            viewModel.isTruncated = feed.truncated
+            mergeOutboxRows(for: hub.id, base: feed.notes)
+        } catch {
+            viewModel.isTruncated = false
+            viewModel.hostError = error.localizedDescription
+            mergeOutboxRows(for: hub.id, base: [])
+        }
+    }
+
+    @MainActor
+    private func mergeOutboxRows(for hubID: String, base: [NotesListRow]) {
+        var byPath: [String: NotesListRow] = Dictionary(uniqueKeysWithValues: base.map { ($0.path, $0) })
+        for draft in GoatNotesOutboxStore.shared.entries(environmentID: hubID) {
+            let sync: NotesListRow.SyncState = draft.isConflict ? .conflict : .pending
+            let existing = byPath[draft.path]
+            let parts = draft.path.split(separator: "/").map(String.init)
+            let fileName = parts.last ?? draft.path
+            let title = existing?.title ?? (fileName.hasSuffix(".md") ? String(fileName.dropLast(3)) : fileName)
+            let folder = parts.count > 1 ? parts.dropLast().joined(separator: "/") : nil
+            let preview = draft.body
+                .split(whereSeparator: \.isNewline)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first(where: { !$0.isEmpty })
+                .map { String($0.prefix(120)) } ?? existing?.preview
+            byPath[draft.path] = NotesListRow(
+                path: draft.path,
+                title: title,
+                preview: preview,
+                folder: folder,
+                status: draft.status.label,
+                pinned: existing?.pinned ?? false,
+                sync: sync
+            )
+        }
+        viewModel.rows = byPath.values.sorted { lhs, rhs in
+            if lhs.pinned != rhs.pinned { return lhs.pinned }
+            if lhs.groupLabel != rhs.groupLabel { return lhs.groupLabel < rhs.groupLabel }
+            return lhs.path < rhs.path
+        }
+    }
+
     static func makeHubs(from machines: [MachineSummary], client: any GoatCoreClientProtocol) -> [NotesHubOption] {
-        machines.map { machine in
-            NotesHubOption(
+        let canEdit = client.canEditNotes
+        return machines.map { machine in
+            let connected = LibraryTabModel.isConnected(machine)
+            return NotesHubOption(
                 id: machine.id,
                 label: machine.name,
-                isConnected: LibraryTabModel.isConnected(machine),
-                canEdit: client is PreviewGoatCoreClient
+                isConnected: connected,
+                canEdit: canEdit && (client is PreviewGoatCoreClient || connected)
             )
         }
     }

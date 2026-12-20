@@ -185,7 +185,12 @@ public struct ThreadComposerBarView: View {
         case .photoLibrary:
             switch ComposerAttachmentMenuModel.photoLibraryPresentation(staged: viewModel.stagedAttachments.count) {
             case .present:
-                isPhotoPickerPresented = true
+                // Defer presentation by one turn so SwiftUI's Menu UIContextMenuInteraction finishes
+                // dismissing before presenting PHPickerViewController (prevents dropped re-opens on iOS).
+                Task { @MainActor in
+                    await Task.yield()
+                    isPhotoPickerPresented = true
+                }
             case .atLimit(let alert):
                 attachmentLimitAlert = alert
             }
@@ -225,6 +230,32 @@ public struct ThreadComposerBarView: View {
                 liveReconnectStartedAt: viewModel.liveReconnectStartedAt
             )
             ComposerDictationStatusRow(voice: voice)
+            if viewModel.editingQueuedEntry != nil {
+                HStack(spacing: 8) {
+                    Image(systemName: "pencil")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(palette.foregroundMuted.color)
+                    Text("Editing queued message")
+                        .font(GoatTokens.Typography.caption)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    Button("Cancel") {
+                        viewModel.cancelEditingQueuedMessage()
+                    }
+                    .font(GoatTokens.Typography.caption.weight(.medium))
+                    .foregroundStyle(palette.foreground.color)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Cancel editing queued message")
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(palette.recessedTray.color, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+                )
+            }
             if viewModel.awaitingQuestionAnswer && !viewModel.isComposerSlotHidden && !viewModel.draftText.isEmpty {
                 Text("Answer the question above before sending feedback.")
                     .font(GoatTokens.Typography.caption)

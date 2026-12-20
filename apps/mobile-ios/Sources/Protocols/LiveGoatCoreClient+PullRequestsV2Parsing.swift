@@ -18,14 +18,21 @@ extension LiveGoatCoreClient {
         _ root: [String: Any],
         environmentID: String,
         environmentLabel: String,
-        defaultProjectID: String
+        defaultProjectID: String,
+        defaultProjectName: String? = nil
     ) -> (items: [PullRequestListEntry], nextCursor: String?) {
         let container = (root["pullRequestList"] as? [String: Any]) ?? root
         let arr = (container["items"] as? [[String: Any]])
             ?? (container["pullRequests"] as? [[String: Any]])
             ?? []
         let items = arr.compactMap {
-            parsePullRequestEntry($0, environmentID: environmentID, environmentLabel: environmentLabel, defaultProjectID: defaultProjectID)
+            parsePullRequestEntry(
+                $0,
+                environmentID: environmentID,
+                environmentLabel: environmentLabel,
+                defaultProjectID: defaultProjectID,
+                defaultProjectName: defaultProjectName
+            )
         }
         // `PullRequestListResult.nextCursor` is a structured JSON object (`PullRequestListCursor`);
         // serialize it to compact JSON so `loadPullRequestList` round-trips it cleanly as an object.
@@ -46,7 +53,9 @@ extension LiveGoatCoreClient {
         environmentID: String,
         environmentLabel: String,
         defaultProjectID: String,
-        overrideHeadSha: String? = nil
+        defaultProjectName: String? = nil,
+        overrideHeadSha: String? = nil,
+        overrideCanWrite: Bool? = nil
     ) -> PullRequestListEntry? {
         let number = (dict["number"] as? Int) ?? Int(LiveGoatCoreClientProjections.uint64Value(dict["number"]) ?? 0)
         guard number > 0 else { return nil }
@@ -96,7 +105,7 @@ extension LiveGoatCoreClient {
             environmentId: environmentID,
             environmentLabel: environmentLabel,
             projectId: (dict["projectId"] as? String) ?? defaultProjectID,
-            projectName: dict["projectName"] as? String,
+            projectName: (dict["projectName"] as? String) ?? defaultProjectName,
             repository: repo,
             number: number,
             host: dict["host"] as? String,
@@ -120,14 +129,17 @@ extension LiveGoatCoreClient {
             stack: stack,
             createdAtMs: createdAtMs,
             updatedAtMs: updatedAtMs,
-            canWrite: (dict["canWrite"] as? Bool) ?? true
+            canWrite: overrideCanWrite ?? (dict["canWrite"] as? Bool) ?? true
         )
     }
 
     static func parsePullRequestDetailRecord(
         _ root: [String: Any],
         target: GoatPullRequestTarget,
-        environmentLabel: String
+        environmentLabel: String,
+        capabilitiesRoot: [String: Any]? = nil,
+        scopeCanWrite: Bool = true,
+        scopeCanWatch: Bool = true
     ) -> PullRequestDetailRecord {
         let detailObj = (root["pullRequestDetail"] as? [String: Any])
             ?? (root["pullRequest"] as? [String: Any])
@@ -135,12 +147,20 @@ extension LiveGoatCoreClient {
         // `PullRequestDetail` (`crates/goat2-contracts/src/forge.rs:384-510`) nests `PullRequestSummary` inside `summary`.
         let summaryObj = (detailObj["summary"] as? [String: Any]) ?? detailObj
         let detailHeadSha = detailObj["headSha"] as? String
+        let rawEntryCanWrite = (summaryObj["canWrite"] as? Bool) ?? (detailObj["canWrite"] as? Bool) ?? true
+        let parsedCaps = parsePullRequestCapabilities(
+            capabilitiesRoot,
+            fallbackEntryCanWrite: rawEntryCanWrite,
+            scopeCanWrite: scopeCanWrite,
+            scopeCanWatch: scopeCanWatch
+        )
         let entry = parsePullRequestEntry(
             summaryObj,
             environmentID: target.environmentId,
             environmentLabel: environmentLabel,
             defaultProjectID: target.projectId,
-            overrideHeadSha: detailHeadSha
+            overrideHeadSha: detailHeadSha,
+            overrideCanWrite: parsedCaps.capabilities.canWrite
         ) ?? PullRequestListEntry(
             environmentId: target.environmentId,
             environmentLabel: environmentLabel,
@@ -153,7 +173,8 @@ extension LiveGoatCoreClient {
             state: .open,
             headBranch: "",
             baseBranch: "",
-            headSha: detailHeadSha ?? ""
+            headSha: detailHeadSha ?? "",
+            canWrite: parsedCaps.capabilities.canWrite
         )
         // `PullRequestCheck` (`forge.rs:582-621`) uses a single `status` enum:
         // `pending | action-required | success | failure | skipped | neutral | cancelled`.
@@ -203,6 +224,8 @@ extension LiveGoatCoreClient {
             )
         }
         let reactions = parseReactions(detailObj["reactions"] as? [[String: Any]])
+        let autoMergeMethod = parseMergeMethod(detailObj["autoMergeMethod"] as? String)
+            ?? parsedCaps.autoMergeMethod
         return PullRequestDetailRecord(
             entry: entry,
             body: (detailObj["body"] as? String) ?? "",
@@ -210,13 +233,217 @@ extension LiveGoatCoreClient {
             checksUrl: detailObj["checksUrl"] as? String,
             reviewers: reviewers,
             maintainerCanModify: (detailObj["maintainerCanModify"] as? Bool) ?? false,
-            autoMergeMethod: (detailObj["autoMergeMethod"] as? String).flatMap { PrMergeMethod(rawValue: $0.lowercased()) },
+            autoMergeMethod: autoMergeMethod,
             mergeBlockedReason: detailObj["mergeBlockedReason"] as? String,
             behindBy: (detailObj["behindBy"] as? Int) ?? 0,
             reactions: reactions,
-            capabilities: PullRequestCapabilities(canWrite: entry.canWrite),
+            capabilities: parsedCaps.capabilities,
             isConnected: true
         )
+    }
+
+    /// Parses `CommandValue.pullRequestCapabilities` (`PullRequestPermissionsResult` in
+    /// `crates/goat2-contracts/src/forge_pr_write.rs:297-332`). Intersects host capabilities with
+    /// viewer permissions and device write scope, and always disables unsupported mobile WS stubs
+    /// (`supportsStackActions`, `reviewGuidesEnabled`, `canGenerateReviewGuide`).
+    static func parsePullRequestCapabilities(
+        _ root: [String: Any]?,
+        fallbackEntryCanWrite: Bool,
+        scopeCanWrite: Bool,
+        scopeCanWatch: Bool = true
+    ) -> (capabilities: PullRequestCapabilities, autoMergeMethod: PrMergeMethod?) {
+        let baseWrite = scopeCanWrite && fallbackEntryCanWrite
+        guard let root,
+              let container = (root["pullRequestCapabilities"] as? [String: Any])
+                  ?? (root["capabilities"] != nil ? root : nil),
+              let capsObj = container["capabilities"] as? [String: Any] else {
+            // Host did not return `pull_request_capabilities`; fail closed on unsupported stubs
+            // and unverified privileged actions while respecting device write scope.
+            let fallbackReview = PRReviewPermissions(
+                verdicts: baseWrite ? ReviewVerdict.allCases : [],
+                canInlineComment: baseWrite,
+                canReply: baseWrite,
+                canResolve: baseWrite
+            )
+            return (
+                PullRequestCapabilities(
+                    reviewGuidesEnabled: false,
+                    canGenerateReviewGuide: false,
+                    canWrite: baseWrite,
+                    canWatch: scopeCanWatch,
+                    supportsStackActions: false,
+                    canApproveWorkflows: false,
+                    waitingWorkflowsCount: 0,
+                    reviewPermissions: fallbackReview
+                ),
+                nil
+            )
+        }
+
+        let viewerObj = container["viewerPermissions"] as? [String: Any]
+        let hostActions = Set(((capsObj["actions"] as? [String]) ?? []).map { $0.lowercased() })
+        let viewerActions = viewerObj.flatMap { $0["actions"] as? [String] }.map { Set($0.map { $0.lowercased() }) }
+        let effectiveActions = viewerActions.map { hostActions.intersection($0) } ?? hostActions
+
+        let hostMergeMethods: [PrMergeMethod] = ((capsObj["mergeMethods"] as? [String]) ?? [])
+            .compactMap { parseMergeMethod($0) }
+        let allowedMergeMethods = hostMergeMethods.isEmpty ? [.squash, .merge, .rebase] : hostMergeMethods
+
+        let hostUpdateMethods = (capsObj["updateMethods"] as? [String]) ?? []
+        let viewerUpdateMethods = viewerObj?["updateMethods"] as? [String]
+        let allowedUpdateMethods: [String] = {
+            guard let viewerUpdateMethods else { return hostUpdateMethods }
+            let viewerSet = Set(viewerUpdateMethods.map { $0.lowercased() })
+            return hostUpdateMethods.filter { viewerSet.contains($0.lowercased()) }
+        }()
+
+        let reviewObj = capsObj["review"] as? [String: Any]
+        let hostVerdicts = ((reviewObj?["verdicts"] as? [String]) ?? []).compactMap { parseReviewVerdict($0) }
+        let viewerVerdicts = (viewerObj?["verdicts"] as? [String]).map { $0.compactMap { parseReviewVerdict($0) } }
+        let effectiveVerdicts: [ReviewVerdict] = {
+            guard scopeCanWrite else { return [] }
+            if let viewerVerdicts {
+                let hostSet = Set(hostVerdicts)
+                return viewerVerdicts.filter { hostSet.contains($0) }
+            }
+            return hostVerdicts
+        }()
+
+        let hostComment = (capsObj["comment"] as? Bool) ?? false
+        let viewerComment = (viewerObj?["comment"] as? Bool) ?? true
+        let canComment = scopeCanWrite && hostComment && viewerComment
+
+        let hostLabels = (capsObj["labels"] as? Bool) ?? false
+        let viewerLabels = (viewerObj?["labels"] as? Bool) ?? true
+        let canLabels = scopeCanWrite && hostLabels && viewerLabels
+
+        let reviewersObj = capsObj["reviewers"] as? [String: Any]
+        let hostRequestReviewers = (reviewersObj?["request"] as? Bool) ?? false
+        let viewerRequestReviewers = (viewerObj?["requestReviewers"] as? Bool) ?? true
+        let canRequestReviewers = scopeCanWrite && hostRequestReviewers && viewerRequestReviewers
+
+        let editObj = capsObj["edit"] as? [String: Any]
+        let hostEditCR = (editObj?["changeRequest"] as? Bool) ?? false
+        let viewerEditCR = (viewerObj?["editChangeRequest"] as? Bool) ?? true
+        let canEditCR = scopeCanWrite && hostEditCR && viewerEditCR
+
+        let hostMaintainerEdits = (editObj?["maintainerEdits"] as? Bool) ?? false
+        let viewerMaintainerEdits = (viewerObj?["maintainerEdits"] as? Bool) ?? true
+        let canEditMaintainer = scopeCanWrite && hostMaintainerEdits && viewerMaintainerEdits
+
+        let hostResolve = (reviewObj?["resolve"] as? Bool) ?? false
+        let viewerResolve = (viewerObj?["resolve"] as? Bool) ?? true
+        let canResolve = scopeCanWrite && hostResolve && viewerResolve
+
+        let hostReply = (reviewObj?["reply"] as? Bool) ?? false
+        let canReply = scopeCanWrite && hostReply && viewerComment
+        let canInlineComment = scopeCanWrite && ((reviewObj?["inlineComment"] as? Bool) ?? false) && !effectiveVerdicts.isEmpty
+
+        let waitingWorkflows = (container["workflowApprovalsRequired"] as? Int)
+            ?? Int(LiveGoatCoreClientProjections.uint64Value(container["workflowApprovalsRequired"]) ?? 0)
+        let canApproveWorkflows = scopeCanWrite && effectiveActions.contains("approve-workflows")
+        let canAutoMerge = scopeCanWrite
+            && (effectiveActions.contains("enable-auto-merge") || (container["autoMergeEnabled"] as? Bool) == true)
+
+        let autoMergeMethod: PrMergeMethod? = {
+            if (container["autoMergeEnabled"] as? Bool) == false { return nil }
+            return parseMergeMethod(container["autoMergeMethod"] as? String)
+        }()
+
+        let hasAnyWritePerm = !effectiveActions.isEmpty
+            || canComment
+            || canLabels
+            || canRequestReviewers
+            || canEditCR
+            || canResolve
+            || !effectiveVerdicts.isEmpty
+        let effectiveCanWrite = scopeCanWrite && (viewerObj != nil ? hasAnyWritePerm : fallbackEntryCanWrite)
+
+        let viewedFilesMode = ((capsObj["viewedFiles"] as? String) ?? "").lowercased()
+        let canToggleViewed = scopeCanWrite && !viewedFilesMode.isEmpty && viewedFilesMode != "none" && viewedFilesMode != "off"
+
+        let capabilities = PullRequestCapabilities(
+            diff: (capsObj["diff"] as? Bool) ?? true,
+            comment: canComment,
+            labels: canLabels,
+            requestReviewers: canRequestReviewers,
+            listReviewerCandidates: (reviewersObj?["listCandidates"] as? Bool) ?? false,
+            searchReviewerCandidates: (reviewersObj?["searchCandidates"] as? Bool) ?? false,
+            deleteBranch: scopeCanWrite && ((capsObj["deleteBranch"] as? Bool) ?? false) && effectiveActions.contains("delete-branch"),
+            maintainerCanModify: hostMaintainerEdits,
+            mentions: (capsObj["mentions"] as? Bool) ?? true,
+            referenceSigils: (capsObj["referenceSigils"] as? [String]).flatMap { $0.isEmpty ? nil : $0 } ?? ["#"],
+            allowedMergeMethods: allowedMergeMethods,
+            allowedUpdateMethods: allowedUpdateMethods,
+            autoMerge: canAutoMerge,
+            reviewGuidesEnabled: false,
+            canGenerateReviewGuide: false,
+            canEditChangeRequest: canEditCR,
+            canEditMaintainerEdits: canEditMaintainer,
+            canReact: scopeCanWrite && ((capsObj["reactions"] as? Bool) ?? false),
+            canWrite: effectiveCanWrite,
+            canWatch: scopeCanWatch,
+            supportsStackActions: false,
+            canApproveWorkflows: canApproveWorkflows,
+            waitingWorkflowsCount: max(0, waitingWorkflows),
+            canToggleFilesViewed: canToggleViewed,
+            reviewPermissions: PRReviewPermissions(
+                verdicts: effectiveVerdicts,
+                canInlineComment: canInlineComment,
+                canReply: canReply,
+                canResolve: canResolve
+            )
+        )
+        return (capabilities, autoMergeMethod)
+    }
+
+    private static func parseMergeMethod(_ wire: String?) -> PrMergeMethod? {
+        switch wire?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "squash": return .squash
+        case "merge": return .merge
+        case "rebase": return .rebase
+        default: return nil
+        }
+    }
+
+    private static func parseReviewVerdict(_ wire: String) -> ReviewVerdict? {
+        switch wire.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "comment": return .comment
+        case "approve": return .approve
+        case "request-changes", "request_changes": return .requestChanges
+        default: return nil
+        }
+    }
+
+    static func parsePullRequestCheckLog(_ root: [String: Any]) -> PullRequestCheckLogResult {
+        let container = (root["pullRequestCheckLog"] as? [String: Any]) ?? root
+        let log = (container["log"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let detail = (container["detail"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        return PullRequestCheckLogResult(log: log, detail: detail)
+    }
+
+    /// Encodes `PullRequestDiffRevision` (`{ baseSha, headSha }`) as a compact JSON string so
+    /// `PullRequestWithheldFileInfo.revision` carries both SHAs cleanly across routes.
+    static func encodePullRequestDiffRevision(baseSha: String?, headSha: String?) -> String? {
+        guard let base = baseSha?.trimmingCharacters(in: .whitespacesAndNewlines), !base.isEmpty,
+              let head = headSha?.trimmingCharacters(in: .whitespacesAndNewlines), !head.isEmpty else {
+            return nil
+        }
+        return LiveGoatCoreClientProjections.encodeJSON(["baseSha": base, "headSha": head])
+    }
+
+    /// Decodes a serialized `PullRequestDiffRevision` JSON string into a wire dictionary
+    /// (`{ "baseSha": ..., "headSha": ... }`). Returns `nil` for bare SHA strings so callers
+    /// never send an invalid `String` for `ClientFrame::PullRequestDiff.revision`.
+    static func parsePullRequestDiffRevisionObject(_ raw: String?) -> [String: String]? {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              raw.hasPrefix("{"),
+              let obj = LiveGoatCoreClientProjections.parseJSONObject(raw),
+              let base = (obj["baseSha"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !base.isEmpty,
+              let head = (obj["headSha"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !head.isEmpty else {
+            return nil
+        }
+        return ["baseSha": base, "headSha": head]
     }
 
     static func parsePullRequestActivityRecord(_ root: [String: Any]) -> PullRequestActivityRecord {
@@ -321,9 +548,11 @@ extension LiveGoatCoreClient {
     static func parsePullRequestDiffPage(_ root: [String: Any]) -> PullRequestDiffPage {
         let container = (root["pullRequestDiff"] as? [String: Any]) ?? root
         let revisionObj = container["revision"] as? [String: Any]
+        let baseSha = (revisionObj?["baseSha"] as? String) ?? (container["baseSha"] as? String)
         let headSha = (revisionObj?["headSha"] as? String)
             ?? (container["headSha"] as? String)
             ?? ""
+        let pageRevisionJSON = encodePullRequestDiffRevision(baseSha: baseSha, headSha: headSha)
 
         var files: [DiffFileDetail] = []
         if let patchString = container["patch"] as? String, !patchString.isEmpty {
@@ -388,11 +617,24 @@ extension LiveGoatCoreClient {
             guard let path = w["path"] as? String, !path.isEmpty else { return nil }
             let adds = (w["additions"] as? Int) ?? (w["additions"] as? Double).map(Int.init) ?? 0
             let dels = (w["deletions"] as? Int) ?? (w["deletions"] as? Double).map(Int.init) ?? 0
+            let entryRevisionJSON: String? = {
+                if let revDict = w["revision"] as? [String: Any] {
+                    return encodePullRequestDiffRevision(
+                        baseSha: revDict["baseSha"] as? String,
+                        headSha: revDict["headSha"] as? String
+                    )
+                }
+                if let revStr = w["revision"] as? String,
+                   let parsed = parsePullRequestDiffRevisionObject(revStr) {
+                    return encodePullRequestDiffRevision(baseSha: parsed["baseSha"], headSha: parsed["headSha"])
+                }
+                return pageRevisionJSON
+            }()
             return PullRequestWithheldFileInfo(
                 path: path,
                 additions: adds,
                 deletions: dels,
-                revision: (w["revision"] as? String) ?? (headSha.isEmpty ? nil : headSha)
+                revision: entryRevisionJSON
             )
         }
         let truncated = (container["truncated"] as? Bool) ?? false

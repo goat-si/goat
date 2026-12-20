@@ -41,6 +41,12 @@ public enum NotesPathValidator {
         return true
     }
 
+    /// Validates a single top-level notes subfolder name (matching `NotePath`'s 1-folder rule).
+    public static func isValidFolder(_ folder: String) -> Bool {
+        let canonical = folder.precomposedStringWithCanonicalMapping
+        return canonical.utf16.count <= maxFolderLength && isValidSegment(canonical)
+    }
+
     /// Validates a canonical note path matching `packages/contracts/src/notes.ts` `NotePath`:
     /// NFC normalized, <= 300 UTF-16 units, ends with lowercase `.md`, at most one folder (<= 120 UTF-16 units),
     /// non-empty filename stem, no hidden/whitespace-padded/control-char/colon/backslash segments.

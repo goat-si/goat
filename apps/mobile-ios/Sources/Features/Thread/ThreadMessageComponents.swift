@@ -25,11 +25,11 @@ public struct UserBubbleShrinkWrapLayout: Layout {
         cache: inout ()
     ) -> CGSize {
         guard let bubble = subviews.first else { return .zero }
-        let containerWidth = proposal.width
-        let maxBubbleWidth = containerWidth.map { max(1, floor($0 * maxWidthFraction)) } ?? fallbackMaxWidth
+        let finiteContainerWidth = proposal.width.flatMap { ($0.isFinite && $0 > 0) ? $0 : nil }
+        let maxBubbleWidth = finiteContainerWidth.map { max(1, floor($0 * maxWidthFraction)) } ?? fallbackMaxWidth
         let measured = bubble.sizeThatFits(ProposedViewSize(width: maxBubbleWidth, height: nil))
         let clampedBubbleWidth = min(maxBubbleWidth, measured.width)
-        return CGSize(width: containerWidth ?? clampedBubbleWidth, height: measured.height)
+        return CGSize(width: finiteContainerWidth ?? clampedBubbleWidth, height: measured.height)
     }
 
     public func placeSubviews(
@@ -39,7 +39,8 @@ public struct UserBubbleShrinkWrapLayout: Layout {
         cache: inout ()
     ) {
         guard let bubble = subviews.first else { return }
-        let maxBubbleWidth = max(1, floor(bounds.width * maxWidthFraction))
+        let safeWidth = (bounds.width.isFinite && bounds.width > 0) ? bounds.width : fallbackMaxWidth
+        let maxBubbleWidth = max(1, floor(safeWidth * maxWidthFraction))
         let measured = bubble.sizeThatFits(ProposedViewSize(width: maxBubbleWidth, height: nil))
         let bubbleWidth = min(maxBubbleWidth, measured.width)
         let originX = bounds.maxX - bubbleWidth
@@ -93,7 +94,7 @@ public struct StreamingMessageTailView: View {
 /// - `.assistant` / `.system` / `.tool` render directly on the open transparent `L1-Flat` canvas
 ///   (zero outer card box/border), with `16pt / 23pt` prose, single-layer embedded cards, and a `30pt`
 ///   leading footer below when not streaming.
-public struct ThreadMessageCardView: View {
+public struct ThreadMessageCardView: View, Equatable {
     @Environment(\.goatPalette) private var palette
     @Environment(\.goatOpenFeedFile) private var openFeedFile
     @Environment(\.goatActiveThreadRef) private var activeThreadRef
@@ -109,6 +110,19 @@ public struct ThreadMessageCardView: View {
     public let onAnswerAsk: (String, String) -> Void
     /// Retries a queued message by its outbox id (RN offers Retry under a failed upload); nil hides Retry.
     public let onRetryQueued: ((String) -> Void)?
+    private let hasRetryQueued: Bool
+
+    public nonisolated static func == (lhs: ThreadMessageCardView, rhs: ThreadMessageCardView) -> Bool {
+        guard lhs.message.askRequest == nil && rhs.message.askRequest == nil else {
+            return false
+        }
+        return lhs.message == rhs.message
+            && (lhs.streamingTail === rhs.streamingTail)
+            && lhs.isDecisionInFlight == rhs.isDecisionInFlight
+            && lhs.showsAssistantMeta == rhs.showsAssistantMeta
+            && lhs.canReadResponse == rhs.canReadResponse
+            && lhs.hasRetryQueued == rhs.hasRetryQueued
+    }
 
     public init(
         message: ThreadMessageItem,
@@ -130,6 +144,7 @@ public struct ThreadMessageCardView: View {
         self.onResolveApproval = onResolveApproval
         self.onAnswerAsk = onAnswerAsk
         self.onRetryQueued = onRetryQueued
+        self.hasRetryQueued = (onRetryQueued != nil)
     }
 
     public var body: some View {
@@ -222,7 +237,10 @@ public struct ThreadMessageCardView: View {
             }
         }
         // RN pages every image of the message in the viewer (MessageImageGalleryScope.tsx:17-40).
-        .environment(\.threadMessageImageGroup, message.isStreaming ? [] : ThreadMarkdownImage.all(in: message.body))
+        .environment(
+            \.threadMessageImageGroup,
+            (message.isStreaming || !message.body.contains("![")) ? [] : ThreadMarkdownImage.all(in: message.body)
+        )
         // GenUI cards in replies only, never in user bubbles (RN UserMessageContent.tsx:167,198). A thread reply wires only
         // open_file (AssistantMarkdownBlocks.tsx:260), so send, submit and command buttons render disabled here.
         .environment(\.genUiHost, Self.genUiHost(role: message.role, openFile: openFeedFile))

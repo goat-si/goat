@@ -397,3 +397,49 @@ public enum PhysicalIosDeviceEndpoints {
         return encoded.replacingOccurrences(of: " ", with: "+")
     }
 }
+
+/// Allowlisted `/api/device-hub/*` and `/api/device/action` endpoints served by
+/// `crates/goat2-host-device/src/device/hub_proxy.rs` and `proxy.rs` (`P0-18`).
+public enum DeviceHubProxyEndpoints {
+    public static let actionPath = "/api/device/action"
+
+    public static func screenshotPath(
+        platform: DevicePreviewPlatform,
+        deviceId: String,
+        hostId: String? = nil
+    ) -> String {
+        let vendorPath = platform == .ios
+            ? "/api/device-hub/vendor/serve-sim/api/screenshot"
+            : "/api/device-hub/vendor/serve-emu/api/screenshot"
+        var pairs: [(String, String)] = [("device", deviceId)]
+        if let hostId {
+            let trimmed = hostId.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                pairs.append(("hostId", trimmed))
+            }
+        }
+        let search = pairs.map {
+            "\(PhysicalIosDeviceEndpoints.formEncode($0.0))=\(PhysicalIosDeviceEndpoints.formEncode($0.1))"
+        }.joined(separator: "&")
+        return "\(vendorPath)?\(search)"
+    }
+
+    public static func setOrientationBody(
+        hostId: String?,
+        deviceId: String,
+        orientation: String
+    ) -> [String: Any] {
+        var payload: [String: Any] = [
+            "type": "setOrientation",
+            "deviceId": deviceId,
+            "value": orientation,
+        ]
+        if let hostId {
+            let trimmed = hostId.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                payload["hostId"] = trimmed
+            }
+        }
+        return payload
+    }
+}

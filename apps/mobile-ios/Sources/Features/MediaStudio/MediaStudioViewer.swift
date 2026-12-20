@@ -207,19 +207,24 @@ public struct MediaStudioViewer: View {
                 .simultaneousGesture(dragGesture(allowPan: false, viewportSize: viewportSize, fittedSize: nil))
         } else {
             let fittedSize = shown.previewImageData
-                .flatMap { decodedImageAndSize(from: $0)?.1 }
+                .flatMap { GoatImageCache.imagePixelSize(in: $0) }
                 .map { ImageLightboxPhysics.aspectFitSize(imageSize: $0, in: viewportSize) }
-            imageContent(for: shown)
-                .scaleEffect(isCurrent ? gesture.zoomScale : ImageLightboxPhysics.minZoomScale)
-                .offset(isCurrent ? gesture.panOffset : .zero)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .contentShape(Rectangle())
-                .gesture(pinchGesture(viewportSize: viewportSize, fittedSize: fittedSize))
-                .simultaneousGesture(dragGesture(allowPan: true, viewportSize: viewportSize, fittedSize: fittedSize))
-                .onTapGesture(count: 2) {
-                    let next = ImageLightboxPhysics.toggledDoubleTapScale(current: gesture.zoomScale)
-                    withAnimation(settleAnimation) { gesture.setZoom(next) }
-                }
+            MediaStudioViewerCachedImageView(
+                item: shown,
+                resolvedURL: resolvedMediaURL(for: shown),
+                isResolvingURLs: isResolvingURLs && hasRelativeMediaPath(shown),
+                isCurrent: isCurrent
+            )
+            .scaleEffect(isCurrent ? gesture.zoomScale : ImageLightboxPhysics.minZoomScale)
+            .offset(isCurrent ? gesture.panOffset : .zero)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(pinchGesture(viewportSize: viewportSize, fittedSize: fittedSize))
+            .simultaneousGesture(dragGesture(allowPan: true, viewportSize: viewportSize, fittedSize: fittedSize))
+            .onTapGesture(count: 2) {
+                let next = ImageLightboxPhysics.toggledDoubleTapScale(current: gesture.zoomScale)
+                withAnimation(settleAnimation) { gesture.setZoom(next) }
+            }
         }
     }
 
@@ -229,9 +234,14 @@ public struct MediaStudioViewer: View {
             MediaStudioVideoStageView(url: url, isActive: isCurrent).frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if isResolvingURLs && hasRelativeMediaPath(item) {
             ProgressView().tint(Color.white).frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if let data = item.previewImageData, let (img, _) = decodedImageAndSize(from: data) {
+        } else if let data = item.previewImageData, GoatImageCache.hasValidImageHeader(in: data) {
             ZStack {
-                img.resizable().scaledToFit()
+                MediaStudioViewerCachedImageView(
+                    item: item,
+                    resolvedURL: nil,
+                    isResolvingURLs: false,
+                    isCurrent: isCurrent
+                )
                 Image(systemName: "play.circle.fill")
                     .font(.system(size: 48)).foregroundStyle(Color.white.opacity(0.85)).accessibilityHidden(true)
             }
@@ -242,31 +252,6 @@ public struct MediaStudioViewer: View {
                 Text("Media unavailable").font(.system(size: 14)).foregroundStyle(Color.white)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-    }
-
-    @ViewBuilder
-    private func imageContent(for item: MediaLibraryItem) -> some View {
-        if let data = item.previewImageData, let (decoded, _) = decodedImageAndSize(from: data) {
-            decoded.resizable().scaledToFit()
-        } else if let url = resolvedMediaURL(for: item) {
-            if url.isFileURL, let data = try? Data(contentsOf: url), let (decoded, _) = decodedImageAndSize(from: data) {
-                decoded.resizable().scaledToFit()
-            } else {
-                AsyncImage(url: url) { phase in
-                    switch phase {
-                    case .empty: ProgressView().tint(Color.white)
-                    case .success(let image): image.resizable().scaledToFit()
-                    case .failure: Text("Media unavailable").font(.system(size: 14)).foregroundStyle(Color.white)
-                    @unknown default: EmptyView()
-                    }
-                }
-                .id(url)
-            }
-        } else if isResolvingURLs && hasRelativeMediaPath(item) {
-            ProgressView().tint(Color.white)
-        } else {
-            Text("Media unavailable").font(.system(size: 14)).foregroundStyle(Color.white)
         }
     }
 
@@ -349,13 +334,16 @@ public struct MediaStudioViewer: View {
                 if let onShareFile {
                     file = try await onShareFile(item)
                 } else if let data = item.previewImageData, !data.isEmpty {
-                    let dir = FileManager.default.temporaryDirectory
-                        .appendingPathComponent("goat-media-share", isDirectory: true)
-                    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
                     let name = item.fileName.isEmpty ? "\(item.id).png" : item.fileName
-                    let dest = dir.appendingPathComponent(name)
-                    try data.write(to: dest, options: .atomic)
-                    file = MediaDownloadedFile(localFileURL: dest, fileName: name, mimeType: item.mimeType ?? "image/png")
+                    let mime = item.mimeType ?? "image/png"
+                    file = try await Task.detached(priority: .userInitiated) {
+                        let dir = FileManager.default.temporaryDirectory
+                            .appendingPathComponent("goat-media-share", isDirectory: true)
+                        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                        let dest = dir.appendingPathComponent(name)
+                        try data.write(to: dest, options: .atomic)
+                        return MediaDownloadedFile(localFileURL: dest, fileName: name, mimeType: mime)
+                    }.value
                 } else {
                     throw MediaStudioClientError.invalidInput(reason: "Media unavailable")
                 }
@@ -471,16 +459,106 @@ public struct MediaStudioViewer: View {
         guard let raw, let url = URL(string: raw), isAllowedScheme(url) else { return nil }
         return url
     }
+}
 
-    private func decodedImageAndSize(from data: Data) -> (Image, CGSize)? {
-        #if canImport(UIKit) && !os(macOS)
-        guard let uiImage = UIImage(data: data), uiImage.size.width > 0, uiImage.size.height > 0 else { return nil }
-        return (Image(uiImage: uiImage), uiImage.size)
-        #elseif canImport(AppKit)
-        guard let nsImage = NSImage(data: data), nsImage.size.width > 0, nsImage.size.height > 0 else { return nil }
-        return (Image(nsImage: nsImage), nsImage.size)
-        #else
+/// Shared disk-cached URLSession + `GoatImageCache.shared` image renderer for `MediaStudioViewer`.
+private struct MediaStudioViewerCachedImageView: View {
+    let item: MediaLibraryItem
+    let resolvedURL: URL?
+    let isResolvingURLs: Bool
+    let isCurrent: Bool
+
+    @State private var decoded: GoatCachedImage?
+    @State private var decodedKey: String?
+    @State private var failedKey: String?
+    @State private var reloadNonce = 0
+
+    private static let diskCachedSession: URLSession = {
+        let config = URLSessionConfiguration.default
+        let cacheDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("goat-media-studio-urlcache", isDirectory: true)
+        config.urlCache = URLCache(
+            memoryCapacity: 16 * 1024 * 1024,
+            diskCapacity: 64 * 1024 * 1024,
+            directory: cacheDir
+        )
+        config.requestCachePolicy = .returnCacheDataElseLoad
+        return URLSession(configuration: config)
+    }()
+
+    private var cacheKey: String? {
+        if let data = item.previewImageData, !data.isEmpty {
+            return GoatImageCache.dataCacheKey(for: data, maxPixelDimension: nil)
+        }
+        if let resolvedURL {
+            return GoatImageCache.urlCacheKey(for: resolvedURL, maxPixelDimension: nil)
+        }
         return nil
-        #endif
+    }
+
+    var body: some View {
+        let key = cacheKey
+        let taskID = "\(key ?? "")#\(reloadNonce)"
+        let resolved = key.flatMap { k in
+            (decodedKey == k ? decoded : nil) ?? GoatImageCache.shared.cachedImage(forKey: k)
+        }
+        Group {
+            if let resolved {
+                resolved.swiftUIImage
+                    .resizable()
+                    .scaledToFit()
+            } else if let key, failedKey == key {
+                Text("Media unavailable").font(.system(size: 14)).foregroundStyle(Color.white)
+            } else if key != nil || isResolvingURLs {
+                ProgressView().tint(Color.white)
+            } else {
+                Text("Media unavailable").font(.system(size: 14)).foregroundStyle(Color.white)
+            }
+        }
+        .task(id: taskID) {
+            guard let key else { return }
+            if let hit = GoatImageCache.shared.cachedImage(forKey: key) {
+                decodedKey = key
+                decoded = hit
+                failedKey = nil
+                return
+            }
+            let loaded: GoatCachedImage?
+            if let data = item.previewImageData, !data.isEmpty {
+                loaded = await GoatImageCache.shared.decode(data: data, key: key, maxPixelDimension: nil)
+            } else if let resolvedURL {
+                loaded = await GoatImageCache.shared.load(
+                    url: resolvedURL,
+                    key: key,
+                    maxPixelDimension: nil,
+                    session: Self.diskCachedSession
+                )
+            } else {
+                loaded = nil
+            }
+            guard !Task.isCancelled else { return }
+            if let loaded {
+                decodedKey = key
+                decoded = loaded
+                failedKey = nil
+            } else {
+                failedKey = key
+            }
+        }
+        .onChange(of: isCurrent) { _, active in
+            if !active {
+                decoded = nil
+                decodedKey = nil
+            } else if let key = cacheKey,
+                      decodedKey != key,
+                      GoatImageCache.shared.cachedImage(forKey: key) == nil {
+                // Re-trigger `.task(id:)` when swiping back to a page whose cache entry was evicted.
+                reloadNonce &+= 1
+            }
+        }
+        .onDisappear {
+            decoded = nil
+            decodedKey = nil
+        }
     }
 }

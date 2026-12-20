@@ -233,6 +233,7 @@ async fn a_save_lands_only_in_a_workspace_a_thread_uses_and_honours_its_version(
 
     let started = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,
@@ -1185,6 +1186,7 @@ async fn new_folders_are_made_once_and_a_late_repeat_never_makes_them_again() {
 
     let started = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,

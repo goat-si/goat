@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { replaceRemoteReportLinks, trimRemoteReportBody } from "./remoteReportsLinear.ts";
 import {
   findRemoteReportSource,
   parseRemoteReports,
@@ -125,5 +126,49 @@ describe("findRemoteReportSource", () => {
     ).toBeNull();
     expect(remoteReportNamesOtherMachine({ machine: "CC-05" }, ["cc-05"])).toBe(true);
     expect(remoteReportNamesOtherMachine({ machine: "this-mac" }, ["cc-05"])).toBe(false);
+  });
+});
+
+describe("linear remote-report text scans", () => {
+  function vectors(atoms: readonly string[]): string[] {
+    const out = ["", "normal report", "\r\n", "\r", "🙂", "\u2028\u2029"];
+    let seed = 0x2e09;
+    for (let index = 0; index < 500; index += 1) {
+      let value = "";
+      for (let part = 0; part < 90; part += 1) {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        value += atoms[seed % atoms.length] ?? "";
+      }
+      out.push(value);
+    }
+    return out;
+  }
+
+  it("matches the original report-body edge trim", () => {
+    const original = /^\n+|\s+$/g;
+    for (const value of vectors(["\n", "\r", " ", "\t", "x", "🙂", "\u00a0", "\ufeff"])) {
+      const meter = { steps: 0 };
+      expect(trimRemoteReportBody(value, meter)).toBe(value.replace(original, ""));
+      expect(meter.steps).toBeLessThanOrEqual(value.length + 2);
+    }
+    const hostile = " ".repeat(65_000);
+    const meter = { steps: 0 };
+    expect(trimRemoteReportBody(hostile, meter)).toBe("");
+    expect(meter.steps).toBeLessThanOrEqual(hostile.length + 2);
+  });
+
+  it("matches the original global Markdown-link replacement", () => {
+    const original = /\[([^\]]*)\]\([^)]*\)/g;
+    for (const value of vectors(["[", "]", "(", ")", "x", "\r", "\n", "🙂"])) {
+      const meter = { steps: 0 };
+      expect(replaceRemoteReportLinks(value, (label) => label, meter), JSON.stringify(value)).toBe(
+        value.replace(original, "$1"),
+      );
+      expect(meter.steps).toBeLessThanOrEqual(3 * value.length + 3);
+    }
+    const hostile = "[".repeat(65_000);
+    const meter = { steps: 0 };
+    expect(replaceRemoteReportLinks(hostile, (label) => label, meter)).toBe(hostile);
+    expect(meter.steps).toBeLessThanOrEqual(3 * hostile.length + 3);
   });
 });

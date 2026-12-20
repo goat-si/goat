@@ -10,6 +10,7 @@ fn confined_spec(runtime: RuntimeMode, resume: Option<EngineRef>) -> SessionSpec
     let mut spec = SessionSpec::new(
         ThreadId::from("thr-bot-api"),
         EngineConfig {
+            additional_workspace_roots: None,
             interaction_mode: None,
             provider_instance_id: ProviderInstanceId::from("codex"),
             model_selection: ModelSelection {

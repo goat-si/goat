@@ -1,9 +1,39 @@
 import Foundation
 
+/// Pre-parsed, immutable `BotProfile` projection cached across workspace snapshots so 19+ machines ×
+/// rapid `card_changed` frames never re-run `JSONSerialization` for unchanged bot JSON.
+struct ParsedBotProfile: Sendable, Equatable {
+    let id: String
+    let name: String
+    let roleSummary: String
+    let isMain: Bool
+    let sessionThreadRaw: String?
+    let openRawThreadIDs: [String]
+    let fallbackState: BotActivityState
+    let fallbackUnreadCount: Int
+    let isOwnedAgent: Bool
+    let face: BotFaceDescriptor?
+}
+
 /// Pure wire JSON & Rust FFI projection helpers for `LiveGoatCoreClient`.
 /// Aligned 1:1 with `crates/goat2-contracts` (`BotProfile`, `FfiShellCard`, `FfiActivityItem`, `InputMode`).
 enum LiveGoatCoreClientProjections {
     static let maxSafeWireInteger: Int64 = 9_007_199_254_740_991
+
+    private static let perfMetricsLock = NSLock()
+    nonisolated(unsafe) private static var _botJSONParseCount: Int = 0
+
+    static var botJSONParseCount: Int {
+        perfMetricsLock.withLock { _botJSONParseCount }
+    }
+
+    static func resetBotJSONParseCountForTesting() {
+        perfMetricsLock.withLock { _botJSONParseCount = 0 }
+    }
+
+    private static func recordBotJSONParse() {
+        perfMetricsLock.withLock { _botJSONParseCount &+= 1 }
+    }
 
     static func encodeJSON(_ object: [String: Any]) -> String {
         guard JSONSerialization.isValidJSONObject(object),
@@ -83,6 +113,103 @@ enum LiveGoatCoreClientProjections {
     /// - Reads `botId`/`id`, `name`, `purpose`, `sessionThreadId`, open `chatTabs` (uncapped), and binds `machineID`.
     /// - Derives live `activityState`, `needsYou`, `unreadCount`, `ownedAskCount`, `workingStartedAt`,
     ///   and `latestAnswerExcerpt` from the bot's session thread + open chat tabs and live Inbox items.
+    /// Parses a single `BotProfile` JSON string into a reusable `ParsedBotProfile`, recording a parse hit.
+    static func parseBotProfile(json: String?) -> ParsedBotProfile? {
+        guard let json, !json.isEmpty else { return nil }
+        recordBotJSONParse()
+        guard let dict = parseJSONObject(json) else { return nil }
+        return parseBotProfile(from: dict)
+    }
+
+    /// Parses a `list_bots` JSON envelope (`{ "bots": [...] }` or `{ "items": [...] }`) once into
+    /// pre-sorted `ParsedBotProfile` values.
+    static func parseBotProfiles(json: String?) -> [ParsedBotProfile] {
+        guard let json, !json.isEmpty else { return [] }
+        recordBotJSONParse()
+        guard let root = parseJSONObject(json) else { return [] }
+        let items = (root["bots"] as? [[String: Any]])
+            ?? (root["items"] as? [[String: Any]])
+            ?? []
+        return sortParsedBotProfiles(items.compactMap(parseBotProfile(from:)))
+    }
+
+    static func sortParsedBotProfiles(_ profiles: [ParsedBotProfile]) -> [ParsedBotProfile] {
+        profiles.sorted { lhs, rhs in
+            if lhs.isMain != rhs.isMain { return lhs.isMain }
+            let cmp = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
+            if cmp != .orderedSame { return cmp == .orderedAscending }
+            return lhs.id < rhs.id
+        }
+    }
+
+    static func parseBotProfile(from dict: [String: Any]) -> ParsedBotProfile? {
+        if let archived = dict["archivedAt"] as? String,
+           !archived.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return nil
+        }
+        guard let id = ((dict["botId"] as? String) ?? (dict["id"] as? String))?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              !id.isEmpty else {
+            return nil
+        }
+        let name = ((dict["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines))
+            .flatMap { $0.isEmpty ? nil : $0 } ?? id
+        let roleSummary = ((dict["purpose"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines))
+            .flatMap { $0.isEmpty ? nil : $0 }
+            ?? ((dict["role"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines))
+                .flatMap { $0.isEmpty ? nil : $0 }
+            ?? ((dict["description"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines))
+                .flatMap { $0.isEmpty ? nil : $0 }
+            ?? ""
+        let sessionThreadRaw: String? = (
+            ((dict["sessionThreadId"] as? String) ?? (dict["activeThreadId"] as? String))?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        ).flatMap { $0.isEmpty ? nil : $0 }
+        var openRawThreadIDs: [String] = []
+        if let raw = sessionThreadRaw {
+            openRawThreadIDs.append(raw)
+        }
+        if let chatTabs = dict["chatTabs"] as? [[String: Any]] {
+            for tab in chatTabs {
+                if let closedAt = tab["closedAt"] as? String,
+                   !closedAt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    continue
+                }
+                if let tabThread = (tab["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !tabThread.isEmpty,
+                   !openRawThreadIDs.contains(tabThread) {
+                    openRawThreadIDs.append(tabThread)
+                }
+            }
+        }
+        let stateStr = (dict["status"] as? String ?? "idle").lowercased()
+        let fallbackState: BotActivityState
+        switch stateStr {
+        case "working", "running": fallbackState = .working
+        case "needs_attention", "needs_you", "waiting": fallbackState = .needsAttention
+        case "offline": fallbackState = .offline
+        default: fallbackState = .idle
+        }
+        let fallbackUnreadCount = (dict["unreadCount"] as? Int) ?? 0
+        let isMain = isMainBotProfile(dict)
+        let face = BotFaceDescriptor.decode(
+            from: dict["face"] as? [String: Any],
+            isMain: isMain
+        )
+        return ParsedBotProfile(
+            id: id,
+            name: name,
+            roleSummary: roleSummary,
+            isMain: isMain,
+            sessionThreadRaw: sessionThreadRaw,
+            openRawThreadIDs: openRawThreadIDs,
+            fallbackState: fallbackState,
+            fallbackUnreadCount: fallbackUnreadCount,
+            isOwnedAgent: (dict["owned"] as? Bool) ?? true,
+            face: face
+        )
+    }
+
     static func projectBots(
         json: String?,
         environmentID: String,
@@ -90,12 +217,9 @@ enum LiveGoatCoreClientProjections {
         metadataByRawID: [String: LiveThreadCardMetadata] = [:],
         inboxItems: [InboxDecisionItem] = []
     ) -> [BotRosterItem] {
-        guard let root = parseJSONObject(json) else { return [] }
-        let items = (root["bots"] as? [[String: Any]])
-            ?? (root["items"] as? [[String: Any]])
-            ?? []
+        let parsed = parseBotProfiles(json: json)
         return projectBots(
-            profiles: items,
+            parsed: parsed,
             environmentID: environmentID,
             threadsByRawID: threadsByRawID,
             metadataByRawID: metadataByRawID,
@@ -110,70 +234,39 @@ enum LiveGoatCoreClientProjections {
         metadataByRawID: [String: LiveThreadCardMetadata] = [:],
         inboxItems: [InboxDecisionItem] = []
     ) -> [BotRosterItem] {
-        let sortedItems = items.sorted { lhs, rhs in
-            let lMain = isMainBotProfile(lhs)
-            let rMain = isMainBotProfile(rhs)
-            if lMain != rMain { return lMain }
-            let lName = ((lhs["name"] as? String) ?? (lhs["botId"] as? String) ?? (lhs["id"] as? String) ?? "")
-            let rName = ((rhs["name"] as? String) ?? (rhs["botId"] as? String) ?? (rhs["id"] as? String) ?? "")
-            let cmp = lName.localizedCaseInsensitiveCompare(rName)
-            if cmp != .orderedSame { return cmp == .orderedAscending }
-            let lID = ((lhs["botId"] as? String) ?? (lhs["id"] as? String) ?? "")
-            let rID = ((rhs["botId"] as? String) ?? (rhs["id"] as? String) ?? "")
-            return lID < rID
-        }
-        return sortedItems.compactMap { dict in
-            if let archived = dict["archivedAt"] as? String,
-               !archived.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return nil
-            }
-            guard let id = ((dict["botId"] as? String) ?? (dict["id"] as? String))?
-                .trimmingCharacters(in: .whitespacesAndNewlines),
-                  !id.isEmpty else {
-                return nil
-            }
-            let name = ((dict["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines))
-                .flatMap { $0.isEmpty ? nil : $0 } ?? id
-            let roleSummary = ((dict["purpose"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines))
-                .flatMap { $0.isEmpty ? nil : $0 }
-                ?? ((dict["role"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines))
-                    .flatMap { $0.isEmpty ? nil : $0 }
-                ?? ((dict["description"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines))
-                    .flatMap { $0.isEmpty ? nil : $0 }
-                ?? ""
-            let sessionThreadRaw = ((dict["sessionThreadId"] as? String) ?? (dict["activeThreadId"] as? String))?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+        let parsed = sortParsedBotProfiles(items.compactMap(parseBotProfile(from:)))
+        return projectBots(
+            parsed: parsed,
+            environmentID: environmentID,
+            threadsByRawID: threadsByRawID,
+            metadataByRawID: metadataByRawID,
+            inboxItems: inboxItems
+        )
+    }
+
+    /// Zero-JSON-parsing bot roster projection from cached `ParsedBotProfile` values.
+    static func projectBots(
+        parsed profiles: [ParsedBotProfile],
+        environmentID: String,
+        threadsByRawID: [String: ThreadSummary] = [:],
+        metadataByRawID: [String: LiveThreadCardMetadata] = [:],
+        inboxItems: [InboxDecisionItem] = []
+    ) -> [BotRosterItem] {
+        guard !profiles.isEmpty else { return [] }
+        // Pre-filter inbox asks for this environment once (O(I)) instead of scanning all asks per bot.
+        let envAsks: [InboxDecisionItem] = inboxItems.filter { !$0.routedToParent && $0.machineID == environmentID }
+        return profiles.map { profile in
             let sessionThreadID: String?
-            if let raw = sessionThreadRaw, !raw.isEmpty {
+            if let raw = profile.sessionThreadRaw {
                 sessionThreadID = (environmentID.isEmpty || HostScopedThreadID.parse(raw) != nil)
                     ? raw
                     : HostScopedThreadID.format(environmentID: environmentID, threadID: raw)
             } else {
                 sessionThreadID = nil
             }
-
-            // Collect all open chat thread IDs (sessionThreadId + all open chatTabs, uncapped).
-            var openRawThreadIDs: [String] = []
-            if let raw = sessionThreadRaw, !raw.isEmpty {
-                openRawThreadIDs.append(raw)
-            }
-            if let chatTabs = dict["chatTabs"] as? [[String: Any]] {
-                for tab in chatTabs {
-                    if let closedAt = tab["closedAt"] as? String,
-                       !closedAt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        continue
-                    }
-                    if let tabThread = (tab["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                       !tabThread.isEmpty,
-                       !openRawThreadIDs.contains(tabThread) {
-                        openRawThreadIDs.append(tabThread)
-                    }
-                }
-            }
-
-            let sessionCard = sessionThreadRaw.flatMap { threadsByRawID[$0] }
-            let sessionMeta = sessionThreadRaw.flatMap { metadataByRawID[$0] }
-            let openCards = openRawThreadIDs.compactMap { threadsByRawID[$0] }
+            let sessionCard = profile.sessionThreadRaw.flatMap { threadsByRawID[$0] }
+            let sessionMeta = profile.sessionThreadRaw.flatMap { metadataByRawID[$0] }
+            let openCards = profile.openRawThreadIDs.compactMap { threadsByRawID[$0] }
             let state: BotActivityState
             let needsYou: Bool
             let unreadCount: Int
@@ -197,43 +290,34 @@ enum LiveGoatCoreClientProjections {
                 }
                 unreadCount = openCards.reduce(0) { $0 + $1.unreadCount }
             } else {
-                let stateStr = (dict["status"] as? String ?? "idle").lowercased()
-                switch stateStr {
-                case "working", "running": state = .working
-                case "needs_attention", "needs_you", "waiting": state = .needsAttention
-                case "offline": state = .offline
-                default: state = .idle
-                }
+                state = profile.fallbackState
                 needsYou = (state == .needsAttention)
-                unreadCount = (dict["unreadCount"] as? Int) ?? 0
+                unreadCount = profile.fallbackUnreadCount
             }
 
-            // RN `countBotOwnedAsks` (`botOwnedAsks.ts:15-24`): excludes parent-routed asks and attributes
-            // direct session/chat-tab asks and child-thread asks whose lineage parent is one of the bot's chats.
-            let openRawSet = Set(openRawThreadIDs)
-            let openScopedSet = Set(openRawThreadIDs.map { raw in
-                (environmentID.isEmpty || HostScopedThreadID.parse(raw) != nil)
-                    ? raw
-                    : HostScopedThreadID.format(environmentID: environmentID, threadID: raw)
-            })
             let ownedAskCount: Int
-            if !openRawSet.isEmpty {
-                ownedAskCount = inboxItems.filter { ask in
-                    guard !ask.routedToParent, ask.machineID == environmentID else { return false }
-                    if openScopedSet.contains(ask.threadID) { return true }
+            if !profile.openRawThreadIDs.isEmpty && !envAsks.isEmpty {
+                let openRawSet = Set(profile.openRawThreadIDs)
+                let openScopedSet = Set(profile.openRawThreadIDs.map { raw in
+                    (environmentID.isEmpty || HostScopedThreadID.parse(raw) != nil)
+                        ? raw
+                        : HostScopedThreadID.format(environmentID: environmentID, threadID: raw)
+                })
+                ownedAskCount = envAsks.reduce(0) { acc, ask in
+                    if openScopedSet.contains(ask.threadID) { return acc + 1 }
                     let askRaw = HostScopedThreadID.rawThreadID(from: ask.threadID)
-                    if openRawSet.contains(askRaw) { return true }
+                    if openRawSet.contains(askRaw) { return acc + 1 }
                     if let parent = threadsByRawID[askRaw]?.lineageParentThreadID, openRawSet.contains(parent) {
-                        return true
+                        return acc + 1
                     }
-                    return false
-                }.count
+                    return acc
+                }
             } else {
                 ownedAskCount = 0
             }
             let workingStartedAt: Date? = state == .working
                 ? (sessionMeta?.activeRunStartedAt
-                    ?? openRawThreadIDs.compactMap { metadataByRawID[$0]?.activeRunStartedAt }.min()
+                    ?? profile.openRawThreadIDs.compactMap { metadataByRawID[$0]?.activeRunStartedAt }.min()
                     ?? sessionCard?.updatedAt
                     ?? openCards.first(where: { $0.status == .working || $0.status == .waiting })?.updatedAt)
                 : nil
@@ -243,18 +327,19 @@ enum LiveGoatCoreClientProjections {
             }
 
             return BotRosterItem(
-                id: id,
-                name: name,
-                roleSummary: roleSummary,
+                id: profile.id,
+                name: profile.name,
+                roleSummary: profile.roleSummary,
                 machineID: environmentID,
                 activityState: state,
                 needsYou: needsYou,
                 unreadCount: unreadCount,
                 activeThreadID: sessionThreadID,
-                isOwnedAgent: (dict["owned"] as? Bool) ?? true,
+                isOwnedAgent: profile.isOwnedAgent,
                 ownedAskCount: ownedAskCount,
                 workingStartedAt: workingStartedAt,
-                latestAnswerExcerpt: latestAnswerExcerpt
+                latestAnswerExcerpt: latestAnswerExcerpt,
+                face: profile.face
             )
         }
     }

@@ -393,3 +393,21 @@ fn a_feed_serial_is_a_positive_integer_and_a_string_is_refused() {
     assert_eq!(release.serial, Some(150));
     assert_eq!(release.channel.as_deref(), Some("nightly"));
 }
+
+#[test]
+fn desktop_replacement_accepts_only_the_same_build_or_a_forward_release_in_its_train() {
+    let running = "goat2-v0.1.0-nightly.20261210.11";
+    assert!(can_replace_running_host(running, running));
+    assert!(can_replace_running_host(
+        running,
+        "goat2-v0.1.0-nightly.20261213.1"
+    ));
+    assert!(!can_replace_running_host(
+        running,
+        "goat2-v0.1.0-nightly.20261210.2"
+    ));
+    assert!(!can_replace_running_host(running, "goat2-v0.1.1"));
+    assert!(!can_replace_running_host(running, ""));
+    assert!(!can_replace_running_host("0.0.0+old", "0.0.0+new"));
+    assert!(can_replace_running_host("0.0.0+same", "0.0.0+same"));
+}

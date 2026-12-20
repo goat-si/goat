@@ -31,7 +31,20 @@ fn cfg(dir: &std::path::Path) -> HostConfig {
 }
 
 async fn post(port: u16, path: &str, token: Option<&str>) -> (u16, serde_json::Value) {
+    lifecycle_request(port, path, token, "", "").await
+}
+
+async fn lifecycle_request(
+    port: u16,
+    path: &str,
+    token: Option<&str>,
+    instance: &str,
+    target: &str,
+) -> (u16, serde_json::Value) {
     let mut request = reqwest::Client::new().post(format!("http://127.0.0.1:{port}{path}"));
+    request = request
+        .header("x-goat-host-instance", instance)
+        .header("x-goat-replacement-version", target);
     if let Some(token) = token {
         request = request.bearer_auth(token);
     }
@@ -58,6 +71,7 @@ async fn stop_if_idle_needs_the_token_refuses_busy_and_detached_hosts_and_stops_
     let thread = running
         .host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,
@@ -92,7 +106,40 @@ async fn stop_if_idle_needs_the_token_refuses_busy_and_detached_hosts_and_stops_
     }
 
     assert_eq!(post(port, "/lifecycle/stop-if-idle", None).await.0, 401);
-    let (status, body) = post(port, "/lifecycle/stop-if-idle", Some("ui-secret")).await;
+    let route = "/lifecycle/stop-if-idle";
+    let token = Some("ui-secret");
+    let version = goat2_host::server::version();
+    // A pre-contract desktop cannot use its old, unversioned request to retire this host.
+    assert_eq!(post(port, route, token).await.0, 409);
+    assert_eq!(
+        lifecycle_request(port, route, token, "stale-instance", &version)
+            .await
+            .0,
+        409
+    );
+    assert_eq!(
+        lifecycle_request(port, route, token, &running.instance, "unknown")
+            .await
+            .0,
+        409
+    );
+    let release = "/lifecycle/release-for-update";
+    assert_eq!(
+        lifecycle_request(port, release, token, "stale-instance", "")
+            .await
+            .0,
+        409
+    );
+    assert_eq!(
+        lifecycle_request(port, release, token, &running.instance, "")
+            .await
+            .0,
+        200
+    );
+    // The old UI's stdin closing can no longer stop it, but the app still owns its replacement.
+    assert!(running.lifecycle.stop_if_owned().is_err());
+    assert!(!running.lifecycle.detached());
+    let (status, body) = lifecycle_request(port, route, token, &running.instance, &version).await;
     assert_eq!(status, 409, "{body}");
     assert_eq!(body["refused"], "busy");
     assert_eq!(body["busyThreads"], 1);
@@ -103,7 +150,7 @@ async fn stop_if_idle_needs_the_token_refuses_busy_and_detached_hosts_and_stops_
         assert!(Instant::now() < deadline, "the run never finished");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    let (status, body) = post(port, "/lifecycle/stop-if-idle", Some("ui-secret")).await;
+    let (status, body) = lifecycle_request(port, route, token, &running.instance, &version).await;
     assert_eq!(status, 200, "{body}");
     tokio::time::timeout(Duration::from_secs(2), running.lifecycle.stopped())
         .await
@@ -123,7 +170,7 @@ async fn stop_if_idle_needs_the_token_refuses_busy_and_detached_hosts_and_stops_
         post(port, "/lifecycle/detach", Some("ui-secret")).await.0,
         200
     );
-    let (status, body) = post(port, "/lifecycle/stop-if-idle", Some("ui-secret")).await;
+    let (status, body) = lifecycle_request(port, route, token, &detached.instance, &version).await;
     assert_eq!(status, 409, "{body}");
     assert_eq!(body["refused"], "detached");
     detached.shutdown().await;

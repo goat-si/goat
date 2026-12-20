@@ -305,7 +305,7 @@ extension PairingServices {
         }
         return PairingServices(
             pen: GoatCorePenPairingService(client: client),
-            approvalScan: PairingApprovalScan.notWired,
+            approvalScan: PairingApprovalScan.live,
             camera: SystemPairingCameraAccess(),
             clipboard: SystemPairingClipboard(),
             hubStore: GoatCorePairingHubStore(client: client),

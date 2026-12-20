@@ -31,6 +31,7 @@ mod tests;
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, OnceLock};
 
 pub use aggregate::{
@@ -80,7 +81,7 @@ fn load_legacy_no_follow(path: &std::path::Path) -> CursorStore {
 }
 
 use aggregate::{SnapshotAccumulator, WindowAccumulator, infer_offset_from_day_start};
-use ledger_db::LedgerDb;
+use ledger_db::{DbScanError, LedgerDb};
 
 /// Where a ledger's parsed events live.
 #[derive(Debug)]
@@ -282,16 +283,37 @@ impl UsageLedger {
     /// writes only the files that changed (nothing is committed on error). Without a database
     /// nothing is written.
     pub fn scan(&mut self) -> std::io::Result<ScanStats> {
-        self.scan_with_mode(true)
+        self.scan_with_mode(true, &scanner::NEVER_CANCELLED)
+    }
+
+    /// Like [`Self::scan`], checking `cancel` cooperatively across discovery, file reads, and
+    /// database work; returns `ErrorKind::Interrupted` if cancelled, rolling back uncommitted
+    /// SQLite writes cleanly.
+    pub fn scan_with_cancel(&mut self, cancel: &AtomicBool) -> std::io::Result<ScanStats> {
+        self.scan_with_mode(true, cancel)
     }
 
     /// Run a fast incremental tail scan that skips unchanged historical `YYYY/MM/DD` directories
     /// whose mtimes match the persisted directory cache.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn scan_incremental(&mut self) -> std::io::Result<ScanStats> {
-        self.scan_with_mode(false)
+        self.scan_with_mode(false, &scanner::NEVER_CANCELLED)
     }
 
-    fn scan_with_mode(&mut self, full_sweep: bool) -> std::io::Result<ScanStats> {
+    /// Like [`Self::scan_incremental`], checking `cancel` cooperatively and rolling back
+    /// uncommitted SQLite writes cleanly if interrupted.
+    pub(crate) fn scan_incremental_with_cancel(
+        &mut self,
+        cancel: &AtomicBool,
+    ) -> std::io::Result<ScanStats> {
+        self.scan_with_mode(false, cancel)
+    }
+
+    fn scan_with_mode(
+        &mut self,
+        full_sweep: bool,
+        cancel: &AtomicBool,
+    ) -> std::io::Result<ScanStats> {
         self.raw_cache = OnceLock::new();
         match &mut self.backend {
             Backend::Database(db) => db
@@ -300,15 +322,31 @@ impl UsageLedger {
                     &self.config,
                     Some(&self.pricing),
                     full_sweep,
+                    cancel,
                 )
                 .map(|(stats, _)| stats)
-                .map_err(std::io::Error::other),
-            Backend::Memory => Ok(scanner::scan_all_with_pricing(
+                .map_err(|err| match err {
+                    DbScanError::Cancelled => std::io::Error::new(
+                        std::io::ErrorKind::Interrupted,
+                        "usage ledger scan cancelled",
+                    ),
+                    DbScanError::Failed(msg) => std::io::Error::other(msg),
+                }),
+            Backend::Memory => scanner::scan_all_with_hooks_dir_cache_and_cancel(
                 &self.config,
                 &mut self.store,
                 Some(&self.pricing),
+                &mut archive::InMemoryHooks,
+                None,
+                cancel,
             )
-            .0),
+            .map(|(stats, _)| stats)
+            .map_err(|_| {
+                std::io::Error::new(
+                    std::io::ErrorKind::Interrupted,
+                    "usage ledger scan cancelled",
+                )
+            }),
         }
     }
 
@@ -383,11 +421,17 @@ impl UsageLedger {
         now: DateTime<Utc>,
         today_start: DateTime<Utc>,
         tz: &Tz,
+        cancel: &AtomicBool,
     ) -> Result<UsageLedgerSnapshot, String> {
         let snap = match &self.backend {
-            Backend::Database(db) => {
-                db.snapshot_from_rollups(now, today_start, tz, &self.pricing, &self.direct_events)?
-            }
+            Backend::Database(db) => db.snapshot_from_rollups(
+                now,
+                today_start,
+                tz,
+                &self.pricing,
+                &self.direct_events,
+                cancel,
+            )?,
             Backend::Memory => {
                 let mut acc = SnapshotAccumulator::new(now, today_start, tz, Some(&self.pricing));
                 for ev in self.events() {
@@ -426,23 +470,42 @@ impl UsageLedger {
     /// Build a multi-window usage snapshot aligned to the host's local calendar day and timezone.
     pub fn snapshot_local(&self) -> UsageLedgerSnapshot {
         let now = Utc::now();
-        self.snapshot_or_last(now, self.try_snapshot_local_at(now))
+        self.snapshot_or_last(
+            now,
+            self.try_snapshot_local_at(now, &scanner::NEVER_CANCELLED),
+        )
     }
 
     /// [`Self::snapshot_local`], reporting a failed database query instead of serving the last snapshot.
     pub fn try_snapshot_local(&self) -> Result<UsageLedgerSnapshot, String> {
-        self.try_snapshot_local_at(Utc::now())
+        self.try_snapshot_local_at(Utc::now(), &scanner::NEVER_CANCELLED)
     }
 
-    fn try_snapshot_local_at(&self, now: DateTime<Utc>) -> Result<UsageLedgerSnapshot, String> {
-        self.snapshot_in(now, start_of_day_in_tz(now, &Local), &Local)
+    pub(crate) fn try_snapshot_local_with_cancel(
+        &self,
+        cancel: &AtomicBool,
+    ) -> Result<UsageLedgerSnapshot, String> {
+        self.try_snapshot_local_at(Utc::now(), cancel)
+    }
+
+    fn try_snapshot_local_at(
+        &self,
+        now: DateTime<Utc>,
+        cancel: &AtomicBool,
+    ) -> Result<UsageLedgerSnapshot, String> {
+        self.snapshot_in(now, start_of_day_in_tz(now, &Local), &Local, cancel)
     }
 
     /// Build a deterministic multi-window usage snapshot relative to `now` (UTC day).
     pub fn snapshot_at(&self, now: DateTime<Utc>) -> UsageLedgerSnapshot {
         self.snapshot_or_last(
             now,
-            self.snapshot_in(now, start_of_day_in_tz(now, &Utc), &Utc),
+            self.snapshot_in(
+                now,
+                start_of_day_in_tz(now, &Utc),
+                &Utc,
+                &scanner::NEVER_CANCELLED,
+            ),
         )
     }
 
@@ -454,7 +517,10 @@ impl UsageLedger {
         today_start: DateTime<Utc>,
     ) -> UsageLedgerSnapshot {
         let offset = infer_offset_from_day_start(now, today_start);
-        self.snapshot_or_last(now, self.snapshot_in(now, today_start, &offset))
+        self.snapshot_or_last(
+            now,
+            self.snapshot_in(now, today_start, &offset, &scanner::NEVER_CANCELLED),
+        )
     }
 
     fn bucket_in<Tz: TimeZone>(

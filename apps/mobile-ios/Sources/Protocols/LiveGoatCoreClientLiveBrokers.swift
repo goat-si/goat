@@ -59,104 +59,733 @@ struct LiveBackgroundTaskRecord: Sendable, Equatable {
     let waiting: Bool
 }
 
-/// Thread-safe broker delivering live `terminal_output` / `terminal_exited` frames to `subscribeTerminalOutput`,
-/// scoped per `(environmentID, sessionID)` with full cleanup on disconnect.
-final class LiveTerminalOutputBroker: @unchecked Sendable {
+/// Scoped terminal session ID helper preventing multi-machine (`t1`/`t2`) and Fleet remote
+/// collisions while keeping raw host `terminalId` values on the wire (`P0-11`, `P1-14`).
+enum LiveTerminalSessionID: Sendable {
+    static let prefix = "goat2-term::"
+    static let maxTerminalInputUTF16 = 65_536
+
+    struct Components: Sendable, Equatable, Hashable {
+        let environmentID: String
+        let remoteNodeID: String?
+        let rawTerminalID: String
+    }
+
+    static func encode(
+        environmentID: String,
+        remoteNodeID: String?,
+        rawTerminalID: String
+    ) -> String {
+        let raw = rawTerminalIDValue(from: rawTerminalID)
+        let scopeEnv = esc(environmentID)
+        let scopeRemote = esc(remoteNodeID ?? "")
+        let scopeTerm = esc(raw)
+        return "\(prefix)\(scopeEnv)::\(scopeRemote)::\(scopeTerm)"
+    }
+
+    static func decode(_ value: String) -> Components? {
+        guard value.hasPrefix(prefix) else { return nil }
+        let rest = String(value.dropFirst(prefix.count))
+        let parts = rest.components(separatedBy: "::")
+        guard parts.count == 3,
+              let env = unesc(parts[0]), !env.isEmpty,
+              let remote = unesc(parts[1]),
+              let term = unesc(parts[2]), !term.isEmpty else {
+            return nil
+        }
+        return Components(
+            environmentID: env,
+            remoteNodeID: remote.isEmpty ? nil : remote,
+            rawTerminalID: term
+        )
+    }
+
+    static func rawTerminalIDValue(from value: String) -> String {
+        decode(value)?.rawTerminalID ?? value
+    }
+
+    static func compositeKey(environmentID: String, remoteNodeID: String?, rawTerminalID: String) -> String {
+        "\(environmentID)::\(remoteNodeID ?? "")::\(rawTerminalID)"
+    }
+
+    /// Splits large terminal pastes into bounded UTF-16 chunks (`<= 65,536` UTF-16 code units,
+    /// `crates/goat2-contracts/src/limits.rs:251`) without splitting UTF-16 surrogate pairs or scalars.
+    static func splitInputUTF16(_ input: String, maxUTF16Units: Int = maxTerminalInputUTF16) -> [String] {
+        guard !input.isEmpty else { return [] }
+        let limit = max(2, maxUTF16Units)
+        if input.utf16.count <= limit {
+            return [input]
+        }
+        var chunks: [String] = []
+        var chunkStart = input.startIndex
+        var currentUnits = 0
+        var idx = input.startIndex
+        while idx < input.endIndex {
+            let next = input.index(after: idx)
+            let charUnits = input[idx].utf16.count
+            if currentUnits > 0 && currentUnits + charUnits > limit {
+                chunks.append(String(input[chunkStart..<idx]))
+                chunkStart = idx
+                currentUnits = 0
+            }
+            if charUnits > limit {
+                // Degenerate single extended grapheme cluster > limit: split on UnicodeScalar boundaries.
+                var scalarStart = idx
+                var scalarUnits = 0
+                var sIdx = idx
+                while sIdx < next {
+                    let sNext = input.unicodeScalars.index(after: sIdx)
+                    let sUnits = input.unicodeScalars[sIdx].utf16.count
+                    if scalarUnits > 0 && scalarUnits + sUnits > limit {
+                        chunks.append(String(input[scalarStart..<sIdx]))
+                        scalarStart = sIdx
+                        scalarUnits = 0
+                    }
+                    scalarUnits += sUnits
+                    sIdx = sNext
+                }
+                if scalarStart < next {
+                    chunks.append(String(input[scalarStart..<next]))
+                }
+                chunkStart = next
+                currentUnits = 0
+            } else {
+                currentUnits += charUnits
+            }
+            idx = next
+        }
+        if chunkStart < input.endIndex {
+            chunks.append(String(input[chunkStart..<input.endIndex]))
+        }
+        return chunks
+    }
+
+    private static let allowed = CharacterSet(
+        charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.~"
+    )
+
+    private static func esc(_ s: String) -> String {
+        s.addingPercentEncoding(withAllowedCharacters: allowed) ?? s
+    }
+
+    private static func unesc(_ s: String) -> String? {
+        s.removingPercentEncoding
+    }
+}
+
+/// Live terminal lifecycle & stream events projected from host `terminal_*` frames (`P0-13`, `P1-13`).
+public enum LiveTerminalLifecycleEvent: Sendable, Equatable {
+    case resized(cols: Int, rows: Int, leads: Bool?)
+    case statusChanged(status: TerminalStatus, exitCode: Int?)
+    case exited(reason: String, exitCode: Int?)
+    case resumed(cursor: TerminalCursor, resumed: Bool)
+    case transportDisconnected
+    case transportReconnected
+}
+
+enum LiveTerminalStreamEvent: Sendable, Equatable {
+    case output(data: Data, reset: Bool)
+    case lifecycle(LiveTerminalLifecycleEvent)
+}
+
+enum LiveTerminalStreamDisconnectError: Error, Sendable, Equatable {
+    case transportDisconnected
+}
+
+/// Composite-keyed terminal session entry holding both the projected `TerminalSessionItem`
+/// and exact wire routing metadata (`transportEnvironmentID`, `remoteMachine`, `wireThreadID`, `rawTerminalID`).
+struct LiveStoredTerminalSession: Sendable, Equatable {
+    let transportEnvironmentID: String
+    let remoteMachine: RemoteMachineWireTarget?
+    let wireThreadID: String
+    let fullThreadID: String
+    let rawTerminalID: String
+    var item: TerminalSessionItem
+
+    var compositeKey: String {
+        LiveTerminalSessionID.compositeKey(
+            environmentID: transportEnvironmentID,
+            remoteNodeID: remoteMachine?.nodeID,
+            rawTerminalID: rawTerminalID
+        )
+    }
+}
+
+/// Thread-safe composite-keyed terminal session store (`P0-11`, `P0-14`, `P1-13`, `P1-14`).
+/// Eliminates cross-machine `t1`/`t2` cache collisions while remaining compatible with both
+/// raw and scoped `sessionID` lookups.
+final class LiveTerminalSessionStore: @unchecked Sendable {
     private let lock = NSLock()
-    private var continuationsByKey: [String: [UUID: AsyncThrowingStream<Data, any Error>.Continuation]] = [:]
-    private var recentBufferByKey: [String: [Data]] = [:]
+    private var sessionsByCompositeKey: [String: LiveStoredTerminalSession] = [:]
 
-    private static func sessionKey(environmentID: String, sessionID: String) -> String {
-        "\(environmentID)::\(sessionID)"
-    }
-
-    func subscribe(environmentID: String, sessionID: String) -> AsyncThrowingStream<Data, any Error> {
-        let token = UUID()
-        let key = Self.sessionKey(environmentID: environmentID, sessionID: sessionID)
-        return AsyncThrowingStream(bufferingPolicy: .bufferingNewest(256)) { continuation in
-            let buffered: [Data] = self.lock.withLock {
-                var map = self.continuationsByKey[key] ?? [:]
-                map[token] = continuation
-                self.continuationsByKey[key] = map
-                return self.recentBufferByKey[key] ?? []
-            }
-            for chunk in buffered {
-                continuation.yield(chunk)
-            }
-            continuation.onTermination = { [weak self] _ in
-                self?.unsubscribe(key: key, token: token)
-            }
-        }
-    }
-
-    private func unsubscribe(key: String, token: UUID) {
+    func upsert(_ entry: LiveStoredTerminalSession) {
         lock.withLock {
-            continuationsByKey[key]?.removeValue(forKey: token)
-            if continuationsByKey[key]?.isEmpty == true {
-                continuationsByKey.removeValue(forKey: key)
+            sessionsByCompositeKey[entry.compositeKey] = entry
+        }
+    }
+
+    func upsertMany(_ entries: [LiveStoredTerminalSession]) {
+        lock.withLock {
+            for entry in entries {
+                sessionsByCompositeKey[entry.compositeKey] = entry
             }
         }
     }
 
-    func publishOutput(environmentID: String, sessionID: String, data: Data, reset: Bool) {
-        let key = Self.sessionKey(environmentID: environmentID, sessionID: sessionID)
-        let targets: [AsyncThrowingStream<Data, any Error>.Continuation] = lock.withLock {
-            if reset {
-                recentBufferByKey[key] = data.isEmpty ? [] : [data]
-            } else if !data.isEmpty {
-                var arr = recentBufferByKey[key] ?? []
-                arr.append(data)
-                if arr.count > 64 { arr.removeFirst(arr.count - 64) }
-                recentBufferByKey[key] = arr
+    func reconcile(
+        transportEnvironmentID: String,
+        remoteNodeID: String?,
+        wireThreadID: String,
+        entries: [LiveStoredTerminalSession]
+    ) {
+        lock.withLock {
+            let incomingKeys = Set(entries.map(\.compositeKey))
+            for (key, existing) in sessionsByCompositeKey
+                where existing.transportEnvironmentID == transportEnvironmentID
+                    && existing.remoteMachine?.nodeID == remoteNodeID
+                    && existing.wireThreadID == wireThreadID
+                    && !incomingKeys.contains(key) {
+                sessionsByCompositeKey.removeValue(forKey: key)
             }
-            return Array((continuationsByKey[key] ?? [:]).values)
-        }
-        guard !data.isEmpty else { return }
-        for cont in targets {
-            cont.yield(data)
+            for entry in entries {
+                sessionsByCompositeKey[entry.compositeKey] = entry
+            }
         }
     }
 
-    func finishSession(environmentID: String, sessionID: String) {
-        let key = Self.sessionKey(environmentID: environmentID, sessionID: sessionID)
-        let targets: [AsyncThrowingStream<Data, any Error>.Continuation] = lock.withLock {
-            let existing = continuationsByKey.removeValue(forKey: key) ?? [:]
-            recentBufferByKey.removeValue(forKey: key)
-            return Array(existing.values)
+    func replace(oldCompositeKey: String, with entry: LiveStoredTerminalSession) {
+        lock.withLock {
+            sessionsByCompositeKey.removeValue(forKey: oldCompositeKey)
+            sessionsByCompositeKey[entry.compositeKey] = entry
         }
-        for cont in targets {
-            cont.finish()
+    }
+
+    func remove(compositeKey: String) {
+        lock.withLock {
+            _ = sessionsByCompositeKey.removeValue(forKey: compositeKey)
         }
     }
 
     func clearEnvironment(_ environmentID: String) {
-        let prefix = "\(environmentID)::"
-        let targets: [AsyncThrowingStream<Data, any Error>.Continuation] = lock.withLock {
-            var finished: [AsyncThrowingStream<Data, any Error>.Continuation] = []
-            for key in Array(continuationsByKey.keys) where key.hasPrefix(prefix) {
-                if let map = continuationsByKey.removeValue(forKey: key) {
-                    finished.append(contentsOf: map.values)
+        lock.withLock {
+            sessionsByCompositeKey = sessionsByCompositeKey.filter {
+                $0.value.transportEnvironmentID != environmentID
+            }
+        }
+    }
+
+    func clearAll() {
+        lock.withLock {
+            sessionsByCompositeKey.removeAll()
+        }
+    }
+
+    func lookup(sessionID: String, preferredEnvironmentID: String? = nil) -> LiveStoredTerminalSession? {
+        lock.withLock {
+            if let decoded = LiveTerminalSessionID.decode(sessionID) {
+                let key = LiveTerminalSessionID.compositeKey(
+                    environmentID: decoded.environmentID,
+                    remoteNodeID: decoded.remoteNodeID,
+                    rawTerminalID: decoded.rawTerminalID
+                )
+                if let exact = sessionsByCompositeKey[key] {
+                    return exact
                 }
             }
-            for key in Array(recentBufferByKey.keys) where key.hasPrefix(prefix) {
-                recentBufferByKey.removeValue(forKey: key)
+            if let exactByItemID = sessionsByCompositeKey.values.first(where: { $0.item.sessionID == sessionID }) {
+                return exactByItemID
             }
-            return finished
+            let rawMatches = sessionsByCompositeKey.values.filter { $0.rawTerminalID == sessionID }
+            if rawMatches.count == 1 {
+                return rawMatches[0]
+            }
+            if let preferredEnvironmentID,
+               let preferred = rawMatches.first(where: { $0.transportEnvironmentID == preferredEnvironmentID && $0.remoteMachine == nil })
+                ?? rawMatches.first(where: { $0.transportEnvironmentID == preferredEnvironmentID }) {
+                return preferred
+            }
+            return rawMatches.first
         }
-        for cont in targets {
-            cont.finish()
+    }
+
+    func lookupByWire(
+        transportEnvironmentID: String,
+        remoteNodeID: String?,
+        rawTerminalID: String
+    ) -> LiveStoredTerminalSession? {
+        lock.withLock {
+            let exactKey = LiveTerminalSessionID.compositeKey(
+                environmentID: transportEnvironmentID,
+                remoteNodeID: remoteNodeID,
+                rawTerminalID: rawTerminalID
+            )
+            if let exact = sessionsByCompositeKey[exactKey] {
+                return exact
+            }
+            if remoteNodeID == nil {
+                return sessionsByCompositeKey.values.first {
+                    $0.transportEnvironmentID == transportEnvironmentID && $0.rawTerminalID == rawTerminalID
+                }
+            }
+            return nil
+        }
+    }
+
+    func allEntries() -> [LiveStoredTerminalSession] {
+        lock.withLock { Array(sessionsByCompositeKey.values) }
+    }
+
+    func allItems() -> [TerminalSessionItem] {
+        lock.withLock { sessionsByCompositeKey.values.map(\.item) }
+    }
+
+    func updateStatus(
+        transportEnvironmentID: String,
+        remoteNodeID: String?,
+        rawTerminalID: String,
+        status: TerminalStatus,
+        exitCode: Int?
+    ) -> LiveStoredTerminalSession? {
+        lock.withLock {
+            guard let existing = findLocked(
+                transportEnvironmentID: transportEnvironmentID,
+                remoteNodeID: remoteNodeID,
+                rawTerminalID: rawTerminalID
+            ) else { return nil }
+            let resolvedExitCode: Int? = (status == .running || status == .starting || status == .reconnecting)
+                ? nil
+                : (exitCode ?? existing.item.exitCode)
+            var updated = existing
+            updated.item = TerminalSessionItem(
+                sessionID: existing.item.sessionID,
+                environmentID: existing.item.environmentID,
+                threadID: existing.item.threadID,
+                cwd: existing.item.cwd,
+                status: status,
+                exitCode: resolvedExitCode,
+                dimensions: existing.item.dimensions,
+                metadata: existing.item.metadata,
+                reconnectGeneration: existing.item.reconnectGeneration,
+                cursor: existing.item.cursor,
+                outputLines: existing.item.outputLines
+            )
+            sessionsByCompositeKey[updated.compositeKey] = updated
+            return updated
+        }
+    }
+
+    func updateDimensions(
+        transportEnvironmentID: String,
+        remoteNodeID: String?,
+        rawTerminalID: String,
+        cols: Int,
+        rows: Int
+    ) -> LiveStoredTerminalSession? {
+        lock.withLock {
+            guard let existing = findLocked(
+                transportEnvironmentID: transportEnvironmentID,
+                remoteNodeID: remoteNodeID,
+                rawTerminalID: rawTerminalID
+            ) else { return nil }
+            var updated = existing
+            updated.item = TerminalSessionItem(
+                sessionID: existing.item.sessionID,
+                environmentID: existing.item.environmentID,
+                threadID: existing.item.threadID,
+                cwd: existing.item.cwd,
+                status: existing.item.status,
+                exitCode: existing.item.exitCode,
+                dimensions: TerminalDimensions(cols: cols, rows: rows),
+                metadata: existing.item.metadata,
+                reconnectGeneration: existing.item.reconnectGeneration,
+                cursor: existing.item.cursor,
+                outputLines: existing.item.outputLines
+            )
+            sessionsByCompositeKey[updated.compositeKey] = updated
+            return updated
+        }
+    }
+
+    func updateCursor(
+        transportEnvironmentID: String,
+        remoteNodeID: String?,
+        rawTerminalID: String,
+        cursor: TerminalCursor
+    ) -> LiveStoredTerminalSession? {
+        lock.withLock {
+            guard let existing = findLocked(
+                transportEnvironmentID: transportEnvironmentID,
+                remoteNodeID: remoteNodeID,
+                rawTerminalID: rawTerminalID
+            ) else { return nil }
+            var updated = existing
+            updated.item = TerminalSessionItem(
+                sessionID: existing.item.sessionID,
+                environmentID: existing.item.environmentID,
+                threadID: existing.item.threadID,
+                cwd: existing.item.cwd,
+                status: existing.item.status,
+                exitCode: existing.item.exitCode,
+                dimensions: existing.item.dimensions,
+                metadata: existing.item.metadata,
+                reconnectGeneration: existing.item.reconnectGeneration,
+                cursor: cursor,
+                outputLines: existing.item.outputLines
+            )
+            sessionsByCompositeKey[updated.compositeKey] = updated
+            return updated
+        }
+    }
+
+    private func findLocked(
+        transportEnvironmentID: String,
+        remoteNodeID: String?,
+        rawTerminalID: String
+    ) -> LiveStoredTerminalSession? {
+        let exactKey = LiveTerminalSessionID.compositeKey(
+            environmentID: transportEnvironmentID,
+            remoteNodeID: remoteNodeID,
+            rawTerminalID: rawTerminalID
+        )
+        if let exact = sessionsByCompositeKey[exactKey] {
+            return exact
+        }
+        if remoteNodeID == nil {
+            return sessionsByCompositeKey.values.first {
+                $0.transportEnvironmentID == transportEnvironmentID && $0.rawTerminalID == rawTerminalID
+            }
+        }
+        return nil
+    }
+}
+
+/// Thread-safe broker delivering live `terminal_output` / `terminal_exited` / `terminal_resized` /
+/// `terminal_status` / `terminal_resume` frames scoped strictly by `subId` (with legacy fallback
+/// when `subId` is absent), preserving empty `reset: true` clears and cursor positions across WS drops.
+final class LiveTerminalOutputBroker: @unchecked Sendable {
+    private enum Sink {
+        case data(AsyncThrowingStream<Data, any Error>.Continuation)
+        case event(AsyncThrowingStream<LiveTerminalStreamEvent, any Error>.Continuation)
+    }
+
+    private struct SubscriptionRecord {
+        let subID: String
+        let environmentID: String
+        let remoteNodeID: String?
+        let rawTerminalID: String
+        let sink: Sink
+        let onCancel: @Sendable () -> Void
+
+        var compositeKey: String {
+            LiveTerminalSessionID.compositeKey(
+                environmentID: environmentID,
+                remoteNodeID: remoteNodeID,
+                rawTerminalID: rawTerminalID
+            )
+        }
+    }
+
+    private let lock = NSLock()
+    private var subscriptionsBySubID: [String: SubscriptionRecord] = [:]
+    private var cursorByCompositeKey: [String: TerminalCursor] = [:]
+
+    func subscribe(
+        environmentID: String,
+        sessionID: String
+    ) -> AsyncThrowingStream<Data, any Error> {
+        let subID = "legacy-sub-\(UUID().uuidString)"
+        return subscribeData(
+            subID: subID,
+            environmentID: environmentID,
+            remoteNodeID: nil,
+            rawTerminalID: sessionID,
+            onCancel: {}
+        )
+    }
+
+    func subscribeData(
+        subID: String,
+        environmentID: String,
+        remoteNodeID: String?,
+        rawTerminalID: String,
+        onCancel: @escaping @Sendable () -> Void
+    ) -> AsyncThrowingStream<Data, any Error> {
+        AsyncThrowingStream(bufferingPolicy: .bufferingNewest(256)) { continuation in
+            let record = SubscriptionRecord(
+                subID: subID,
+                environmentID: environmentID,
+                remoteNodeID: remoteNodeID,
+                rawTerminalID: rawTerminalID,
+                sink: .data(continuation),
+                onCancel: onCancel
+            )
+            self.lock.withLock {
+                self.subscriptionsBySubID[subID] = record
+            }
+            continuation.onTermination = { [weak self] _ in
+                self?.unsubscribe(subID: subID)
+            }
+        }
+    }
+
+    func subscribeEvents(
+        subID: String,
+        environmentID: String,
+        remoteNodeID: String?,
+        rawTerminalID: String,
+        onCancel: @escaping @Sendable () -> Void
+    ) -> AsyncThrowingStream<LiveTerminalStreamEvent, any Error> {
+        AsyncThrowingStream(bufferingPolicy: .bufferingNewest(256)) { continuation in
+            let record = SubscriptionRecord(
+                subID: subID,
+                environmentID: environmentID,
+                remoteNodeID: remoteNodeID,
+                rawTerminalID: rawTerminalID,
+                sink: .event(continuation),
+                onCancel: onCancel
+            )
+            self.lock.withLock {
+                self.subscriptionsBySubID[subID] = record
+            }
+            continuation.onTermination = { [weak self] _ in
+                self?.unsubscribe(subID: subID)
+            }
+        }
+    }
+
+    private func unsubscribe(subID: String) {
+        let removed: SubscriptionRecord? = lock.withLock {
+            subscriptionsBySubID.removeValue(forKey: subID)
+        }
+        removed?.onCancel()
+    }
+
+    func remoteNodeID(forSubID subID: String?) -> String? {
+        guard let subID, !subID.isEmpty else { return nil }
+        return lock.withLock { subscriptionsBySubID[subID]?.remoteNodeID }
+    }
+
+    func recordCursor(
+        environmentID: String,
+        remoteNodeID: String?,
+        rawTerminalID: String,
+        cursor: TerminalCursor
+    ) {
+        let key = LiveTerminalSessionID.compositeKey(
+            environmentID: environmentID,
+            remoteNodeID: remoteNodeID,
+            rawTerminalID: rawTerminalID
+        )
+        lock.withLock {
+            cursorByCompositeKey[key] = cursor
+        }
+    }
+
+    func savedCursor(
+        environmentID: String,
+        remoteNodeID: String?,
+        rawTerminalID: String
+    ) -> TerminalCursor? {
+        let key = LiveTerminalSessionID.compositeKey(
+            environmentID: environmentID,
+            remoteNodeID: remoteNodeID,
+            rawTerminalID: rawTerminalID
+        )
+        return lock.withLock { cursorByCompositeKey[key] }
+    }
+
+    func forgetCursor(
+        environmentID: String,
+        remoteNodeID: String?,
+        rawTerminalID: String
+    ) {
+        let key = LiveTerminalSessionID.compositeKey(
+            environmentID: environmentID,
+            remoteNodeID: remoteNodeID,
+            rawTerminalID: rawTerminalID
+        )
+        lock.withLock {
+            _ = cursorByCompositeKey.removeValue(forKey: key)
+        }
+    }
+
+    func publishOutput(
+        subID: String? = nil,
+        environmentID: String,
+        sessionID: String,
+        data: Data,
+        reset: Bool,
+        gap: Bool = false,
+        cursor: TerminalCursor? = nil
+    ) {
+        let shouldReset = reset || (gap && !data.isEmpty)
+        guard shouldReset || !data.isEmpty else { return }
+        let targets: [SubscriptionRecord] = lock.withLock {
+            let matched = matchingLocked(subID: subID, environmentID: environmentID, rawTerminalID: sessionID)
+            if let cursor {
+                if matched.isEmpty {
+                    let key = LiveTerminalSessionID.compositeKey(
+                        environmentID: environmentID,
+                        remoteNodeID: nil,
+                        rawTerminalID: sessionID
+                    )
+                    cursorByCompositeKey[key] = cursor
+                } else {
+                    for sub in matched {
+                        cursorByCompositeKey[sub.compositeKey] = cursor
+                    }
+                }
+            }
+            return matched
+        }
+        for target in targets {
+            switch target.sink {
+            case .data(let cont):
+                if shouldReset {
+                    // Empty reset (`terminal_clear`) yields a 0-byte reset marker; reset+replay yields
+                    // the 0-byte reset marker followed by the replay bytes so nothing is ever dropped.
+                    cont.yield(Data())
+                    if !data.isEmpty {
+                        cont.yield(data)
+                    }
+                } else {
+                    cont.yield(data)
+                }
+            case .event(let cont):
+                cont.yield(.output(data: data, reset: shouldReset))
+            }
+        }
+    }
+
+    func publishLifecycle(
+        subID: String? = nil,
+        environmentID: String,
+        sessionID: String,
+        event: LiveTerminalLifecycleEvent
+    ) {
+        let targets: [SubscriptionRecord] = lock.withLock {
+            matchingLocked(subID: subID, environmentID: environmentID, rawTerminalID: sessionID)
+        }
+        for target in targets {
+            if case .event(let cont) = target.sink {
+                cont.yield(.lifecycle(event))
+            }
+        }
+    }
+
+    /// Removes a subscription without clearing its saved resume cursor (used when a reconnect
+    /// `sendRawText` fails so the subsequent retry still resumes from the last delivered position).
+    func cancelSubscriptionWithoutClearingCursor(subID: String) {
+        let removed: SubscriptionRecord? = lock.withLock {
+            subscriptionsBySubID.removeValue(forKey: subID)
+        }
+        guard let removed else { return }
+        switch removed.sink {
+        case .data(let cont): cont.finish()
+        case .event(let cont): cont.finish()
+        }
+    }
+
+    /// Surfaces a subscription-scoped `HostFrame::Error` (e.g. when `core_disconnected` permanently
+    /// gives up) to the matching terminal subscriber and closes that subscription.
+    func failSubscription(subID: String, environmentID: String, message: String) {
+        let removed: SubscriptionRecord? = lock.withLock {
+            guard let existing = subscriptionsBySubID[subID],
+                  existing.environmentID == environmentID else {
+                return nil
+            }
+            subscriptionsBySubID.removeValue(forKey: subID)
+            cursorByCompositeKey.removeValue(forKey: existing.compositeKey)
+            return existing
+        }
+        guard let removed else { return }
+        let error = GoatCoreError.rpcFailure(message: message)
+        switch removed.sink {
+        case .data(let cont): cont.finish(throwing: error)
+        case .event(let cont): cont.finish(throwing: error)
+        }
+    }
+
+    func finishSession(subID: String? = nil, environmentID: String, sessionID: String) {
+        let targets: [SubscriptionRecord] = lock.withLock {
+            let matched = matchingLocked(subID: subID, environmentID: environmentID, rawTerminalID: sessionID)
+            for sub in matched {
+                subscriptionsBySubID.removeValue(forKey: sub.subID)
+                cursorByCompositeKey.removeValue(forKey: sub.compositeKey)
+            }
+            // Only clear the local (`remoteNodeID: nil`) fallback cursor when `subID` is absent
+            // so a remote peer's `t1` exit never clobbers a local machine's `t1` resume cursor.
+            if subID == nil {
+                let fallbackKey = LiveTerminalSessionID.compositeKey(
+                    environmentID: environmentID,
+                    remoteNodeID: nil,
+                    rawTerminalID: sessionID
+                )
+                cursorByCompositeKey.removeValue(forKey: fallbackKey)
+            }
+            return matched
+        }
+        for target in targets {
+            switch target.sink {
+            case .data(let cont): cont.finish()
+            case .event(let cont): cont.finish()
+            }
+        }
+    }
+
+    /// Socket dropped: fail active subscribers with a recoverable disconnect error while keeping
+    /// saved cursors so `TerminalOutputSubscription` can resubscribe with `after: cursor` on reconnect.
+    func clearEnvironment(_ environmentID: String) {
+        let targets: [SubscriptionRecord] = lock.withLock {
+            var removed: [SubscriptionRecord] = []
+            for key in Array(subscriptionsBySubID.keys) {
+                if subscriptionsBySubID[key]?.environmentID == environmentID,
+                   let rec = subscriptionsBySubID.removeValue(forKey: key) {
+                    removed.append(rec)
+                }
+            }
+            return removed
+        }
+        for target in targets {
+            switch target.sink {
+            case .data(let cont):
+                cont.finish()
+            case .event(let cont):
+                cont.yield(.lifecycle(.transportDisconnected))
+                cont.finish(throwing: LiveTerminalStreamDisconnectError.transportDisconnected)
+            }
         }
     }
 
     func finishAll() {
-        let targets: [AsyncThrowingStream<Data, any Error>.Continuation] = lock.withLock {
-            let all = continuationsByKey.values.flatMap(\.values)
-            continuationsByKey.removeAll()
-            recentBufferByKey.removeAll()
-            return Array(all)
+        let targets: [SubscriptionRecord] = lock.withLock {
+            let all = Array(subscriptionsBySubID.values)
+            subscriptionsBySubID.removeAll()
+            cursorByCompositeKey.removeAll()
+            return all
         }
-        for cont in targets {
-            cont.finish()
+        for target in targets {
+            switch target.sink {
+            case .data(let cont): cont.finish()
+            case .event(let cont): cont.finish()
+            }
+        }
+    }
+
+    private func matchingLocked(
+        subID: String?,
+        environmentID: String,
+        rawTerminalID: String
+    ) -> [SubscriptionRecord] {
+        if let subID, !subID.isEmpty {
+            guard let exact = subscriptionsBySubID[subID],
+                  exact.environmentID == environmentID else {
+                return []
+            }
+            return [exact]
+        }
+        return subscriptionsBySubID.values.filter {
+            $0.environmentID == environmentID && $0.rawTerminalID == rawTerminalID
         }
     }
 }
@@ -758,6 +1387,24 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
     }
 
     // MARK: - Queries
+
+    func projectScripts(environmentID: String, projectID: String) -> [LiveProjectScriptRecord] {
+        lock.withLock {
+            projectScriptsByEnvAndProject[environmentID]?[projectID] ?? []
+        }
+    }
+
+    func setProjectScripts(environmentID: String, projectID: String, scripts: [LiveProjectScriptRecord]) {
+        lock.withLock {
+            var envMap = projectScriptsByEnvAndProject[environmentID] ?? [:]
+            if scripts.isEmpty {
+                envMap.removeValue(forKey: projectID)
+            } else {
+                envMap[projectID] = scripts
+            }
+            projectScriptsByEnvAndProject[environmentID] = envMap
+        }
+    }
 
     func projectScript(environmentID: String, projectID: String?, scriptID: String) -> LiveProjectScriptRecord? {
         lock.withLock {

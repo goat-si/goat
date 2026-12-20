@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { trimEdgeChars } from "./linearText.ts";
 import { readGoatVizOpenLink, readHtmlRenderLinkRequest } from "./htmlRender.ts";
 
 const APP_ORIGIN = "https://app.goat.test";
@@ -14,6 +15,28 @@ function jsonRpcOpenLink(url: unknown, extra: Record<string, unknown> = {}) {
 }
 
 describe("htmlRender host link guards (G2-SEC-2)", () => {
+  it("matches the original ASCII control/space edge trim with bounded scanning", () => {
+    const original = /^[\u0000-\u0020]+|[\u0000-\u0020]+$/g;
+    const trim = (value: string, meter?: { steps: number }) =>
+      trimEdgeChars(value, (ch) => ch.charCodeAt(0) <= 0x20, meter);
+    const atoms = ["\u0000", " ", "\r", "\n", "x", "🙂", "\u00a0", "\ufeff"];
+    const vectors = ["", "normal link", "\r\n", "\r", "🙂", " ".repeat(65_000)];
+    let seed = 0x11a7;
+    for (let index = 0; index < 500; index += 1) {
+      let value = "";
+      for (let part = 0; part < 80; part += 1) {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        value += atoms[seed % atoms.length] ?? "";
+      }
+      vectors.push(value);
+    }
+    for (const value of vectors) {
+      const meter = { steps: 0 };
+      expect(trim(value, meter)).toBe(value.replace(original, ""));
+      expect(meter.steps).toBeLessThanOrEqual(value.length + 2);
+    }
+  });
+
   it("allows legitimate external http(s) URLs and trims only ASCII edges", () => {
     expect(
       readGoatVizOpenLink({ type: "goat/open-link", href: "https://example.com" }),

@@ -1,4 +1,9 @@
 import { githubHeadingSlug } from "./markdownFragments";
+import {
+  leadingRunEnd,
+  trailingRunStart,
+  type LinearScanMeter,
+} from "@goat2/client/linear-text";
 
 // Definitions, footnotes, raw HTML, container directives and display math can tie blocks together.
 // Definitions can appear in containers; false matches only disable block splitting.
@@ -9,12 +14,95 @@ const CONTINUATION_PATTERN = /^(?:[ \t]|(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$))/;
 // Claude insight fences render as one callout, so they stay in one block until the closing rule.
 const INSIGHT_OPEN_PATTERN = /^( {0,3})(`?)★ Insight[ \t]+─{3,}\2[ \t]*$/u;
 const INSIGHT_CLOSE_PATTERN = /^( {0,3})(`?)─{3,}\2[ \t]*$/u;
-// An ATX heading, also inside a list item or blockquote; group 1 is its text.
-const ATX_HEADING_PATTERN =
-  /^(?:[ \t]*(?:>|[-*+](?=[ \t])|\d{1,9}[.)](?=[ \t])))*[ \t]*#{1,6}(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/;
 // Setext headings may span a paragraph and containers, so leave their parsing to the renderer.
 const SETEXT_UNDERLINE_PATTERN =
   /^(?:[ \t]*(?:>|[-*+](?=[ \t])|\d{1,9}[.)](?=[ \t])))*[ \t]*(?:=+|-+)[ \t]*$/;
+
+export interface AtxHeadingMatch {
+  readonly full: string;
+  readonly headingText: string | undefined;
+  readonly index: 0;
+}
+
+function isHorizontalSpace(ch: string): boolean {
+  return ch === " " || ch === "\t";
+}
+
+function isDigit(ch: string): boolean {
+  return ch >= "0" && ch <= "9";
+}
+
+/**
+ * Linear replacement for ATX_HEADING_PATTERN. Container prefixes and heading text each move
+ * forward once; trailing spaces and a possible closing hash run are then located backwards.
+ */
+export function matchAtxHeading(line: string, meter?: LinearScanMeter): AtxHeadingMatch | null {
+  let position = 0;
+  while (position < line.length) {
+    position = leadingRunEnd(line, " \t", position, meter);
+    const ch = line.charAt(position);
+    if (ch === ">") {
+      position += 1;
+      continue;
+    }
+    if (
+      (ch === "-" || ch === "*" || ch === "+") &&
+      isHorizontalSpace(line.charAt(position + 1))
+    ) {
+      position += 1;
+      continue;
+    }
+    if (isDigit(ch)) {
+      const digitStart = position;
+      while (position < line.length && isDigit(line.charAt(position))) {
+        if (meter) meter.steps += 1;
+        position += 1;
+      }
+      if (
+        position - digitStart > 9 ||
+        (line.charAt(position) !== "." && line.charAt(position) !== ")") ||
+        !isHorizontalSpace(line.charAt(position + 1))
+      ) {
+        return null;
+      }
+      position += 1;
+      continue;
+    }
+    break;
+  }
+  position = leadingRunEnd(line, " \t", position, meter);
+  const hashStart = position;
+  while (position < line.length && position - hashStart < 6 && line.charAt(position) === "#") {
+    if (meter) meter.steps += 1;
+    position += 1;
+  }
+  if (position === hashStart || line.charAt(position) === "#") return null;
+  if (position === line.length) return { full: line, headingText: undefined, index: 0 };
+  if (!isHorizontalSpace(line.charAt(position))) return null;
+
+  for (let i = position; i < line.length; i += 1) {
+    if (meter) meter.steps += 1;
+    const ch = line.charAt(i);
+    if (ch === "\n" || ch === "\r" || ch === "\u2028" || ch === "\u2029") return null;
+  }
+  const contentStart = leadingRunEnd(line, " \t", position, meter);
+  const trailingStart = trailingRunStart(line, " \t", meter);
+  let contentEnd = Math.max(contentStart, trailingStart);
+  if (line.charAt(trailingStart - 1) === "#") {
+    let hashRunStart = trailingStart - 1;
+    while (hashRunStart > 0 && line.charAt(hashRunStart - 1) === "#") {
+      if (meter) meter.steps += 1;
+      hashRunStart -= 1;
+    }
+    let closingStart = hashRunStart;
+    while (closingStart > 0 && isHorizontalSpace(line.charAt(closingStart - 1))) {
+      if (meter) meter.steps += 1;
+      closingStart -= 1;
+    }
+    if (closingStart >= contentStart && closingStart < hashRunStart) contentEnd = closingStart;
+  }
+  return { full: line, headingText: line.slice(contentStart, contentEnd), index: 0 };
+}
 
 /**
  * Cuts Markdown at blank lines that close every open block, so each piece renders exactly as it
@@ -45,7 +133,7 @@ export function splitMarkdownBlocks(text: string): string[] | null {
   };
   const headingNeedsWholeDocument = (line: string, mayUnderline = true) =>
     (mayUnderline && SETEXT_UNDERLINE_PATTERN.test(line)) ||
-    needsWholeHeading(ATX_HEADING_PATTERN.exec(line)?.[1]);
+    needsWholeHeading(matchAtxHeading(line)?.headingText);
   // Only a line right after paragraph text can underline it; elsewhere "---" is a thematic break.
   let afterContentLine = false;
   for (const line of text.split("\n")) {

@@ -48,11 +48,16 @@ public enum SettingsHubModel {
         return sections.compactMap { section in
             let rows = section.rows.filter { row in
                 let aliases: String = switch row.request.name {
-                case .settingsEnvironments: "machines devices fleet pair environments"
-                case .settingsAppearance: "theme dark mode light mode font size"
-                case .settingsNotifications: "push alerts live activity"
-                case .settingsAccount: "sign in sign out login"
-                case .settingsThreads: "snooze auto-settle tool calls"
+                case .settingsEnvironments: "machines devices fleet pair environments 연결된 호스트 기기 컴퓨터 페어링"
+                case .settingsAppearance: "theme dark mode light mode font size 모양 테마 다크 라이트 글꼴 크기"
+                case .settingsNotifications: "push alerts live activity 알림 푸시"
+                case .settingsAccount: "sign in sign out login 계정 로그인 로그아웃"
+                case .settingsThreads: "snooze auto-settle tool calls 스레드 동작 스누즈"
+                case .settingsLanguage: "language locale 언어 한국어"
+                case .settingsKeyboard: "keyboard 키보드"
+                case .settingsMicrophone: "microphone voice 마이크 음성"
+                case .settingsArchive: "archived 보관"
+                case .settingsMemory: "memory 메모리"
                 default: ""
                 }
                 let label = [section.title, row.title, row.value, aliases].compactMap { $0 }.joined(separator: " ")
@@ -62,82 +67,93 @@ public enum SettingsHubModel {
         }
     }
 
-    public static func sections(_ input: SettingsHubInput) -> [SettingsHubSection] {
+    public static func sections(_ input: SettingsHubInput, locale: Locale? = nil) -> [SettingsHubSection] {
+        let effectiveLocale = locale ?? GoatL10n.activeLocale
+        let isKorean = GoatL10n.isKoreanLocale(effectiveLocale)
         let capabilities = input.capabilities
         // RN selectedTargets: connected environments inside the scope (settings-environment-filter.tsx:123-130).
         let scopedMachines = input.machines.filter { $0.isOnline && input.scope.includes($0.id) }
         func page(_ name: SettingsRouteName, _ symbol: String, _ title: String, value: String? = nil) -> SettingsHubRow {
             SettingsHubRow(id: name.rawValue, symbol: symbol, title: title, value: value, request: SettingsRouteRequest(name))
         }
+        func localized(_ key: GoatL10nKey) -> String {
+            GoatL10n.string(key, locale: effectiveLocale)
+        }
+        func copy(en: String, ko: String) -> String {
+            isKorean ? ko : en
+        }
 
         // Connections (SettingsRouteScreen.tsx:139-147).
         var connections: [SettingsHubRow] = []
         if capabilities.account == true {
-            connections.append(page(.settingsAccount, "person.crop.circle", "Account"))
+            connections.append(page(.settingsAccount, "person.crop.circle", localized(.settingsAccount)))
         }
-        connections.append(page(.settingsEnvironments, "desktopcomputer", "Paired hosts",
-                                value: pairedHostsValue(paired: input.machines.count, fleet: capabilities.fleetMachineCount)))
-        connections.append(page(.settingsNotifications, "bell.badge", "Notifications"))
+        connections.append(page(.settingsEnvironments, "desktopcomputer", copy(en: "Paired hosts", ko: "연결된 호스트"),
+                                value: pairedHostsValue(paired: input.machines.count, fleet: capabilities.fleetMachineCount, locale: effectiveLocale)))
+        connections.append(page(.settingsNotifications, "bell.badge", localized(.notificationsTitle)))
 
         // Interface (SettingsRouteScreen.tsx:313-326).
         var interface = [
-            page(.settingsAppearance, "paintbrush", "Appearance"),
-            page(.settingsLanguage, "globe", "Language", value: languageValue(input.preferences.resolvedLanguage)),
+            page(.settingsAppearance, "paintbrush", localized(.settingsAppearance)),
+            page(.settingsLanguage, "globe", localized(.settingsLanguage), value: languageValue(input.preferences.resolvedLanguage, locale: effectiveLocale)),
         ]
         if input.navigationTabCount > 4 {
-            interface.append(page(.settingsNavigation, "line.3.horizontal", "Navigation tabs"))
+            interface.append(page(.settingsNavigation, "line.3.horizontal", copy(en: "Navigation tabs", ko: "탐색 탭")))
         }
-        interface.append(page(.settingsKeyboard, "keyboard", "Keyboard"))
-        interface.append(page(.settingsMicrophone, "mic", "Microphone"))
+        interface.append(page(.settingsKeyboard, "keyboard", copy(en: "Keyboard", ko: "키보드")))
+        interface.append(page(.settingsMicrophone, "mic", copy(en: "Microphone", ko: "마이크")))
 
         // Automations (SettingsRouteScreen.tsx:328-339).
         var automations: [SettingsHubRow] = []
         if capabilities.goatBotHomeSupported == true {
             automations.append(page(.settingsGoatBot, "text.bubble", "GOAT Bot"))
-            automations.append(page(.settingsChannels, "bubble.left.and.bubble.right", "Channels"))
-            automations.append(page(.settingsConnectors, "square.grid.2x2", "Connectors"))
+            automations.append(page(.settingsChannels, "bubble.left.and.bubble.right", copy(en: "Channels", ko: "채널")))
+            automations.append(page(.settingsConnectors, "square.grid.2x2", copy(en: "Connectors", ko: "커넥터")))
         }
-        automations.append(page(.settingsDecisionInbox, "questionmark.bubble", "Decision inbox"))
+        automations.append(page(.settingsDecisionInbox, "questionmark.bubble", copy(en: "Decision inbox", ko: "결정 요청함")))
 
         // Projects & threads (SettingsRouteScreen.tsx:341-355).
         var projects: [SettingsHubRow] = []
         if let key = input.scope.selectedProjectKey {
-            let label = capabilities.projectGroups?.first { $0.key == key }?.label ?? "Unavailable project"
-            projects.append(page(.settingsProjectOverview, "folder", "Overview", value: label))
+            let label = capabilities.projectGroups?.first { $0.key == key }?.label ?? copy(en: "Unavailable project", ko: "사용할 수 없는 프로젝트")
+            projects.append(page(.settingsProjectOverview, "folder", copy(en: "Overview", ko: "개요"), value: label))
         }
-        projects.append(page(.settingsOrganization, "folder", "Project grouping"))
-        projects.append(page(.settingsThreads, "text.bubble", "Thread behavior"))
-        projects.append(page(.settingsFollowUp, "arrow.turn.left.up", "Follow-ups"))
-        projects.append(page(.settingsArchive, "archivebox", "Archived threads"))
+        projects.append(page(.settingsOrganization, "folder", copy(en: "Project grouping", ko: "프로젝트 묶기")))
+        projects.append(page(.settingsThreads, "text.bubble", copy(en: "Thread behavior", ko: "스레드 동작")))
+        projects.append(page(.settingsFollowUp, "arrow.turn.left.up", copy(en: "Follow-ups", ko: "후속 메시지")))
+        projects.append(page(.settingsArchive, "archivebox", localized(.threadsArchivedTitle)))
         // GOAT 2 hosts keep Memory with projects (SettingsRouteScreen.tsx:350-351, SettingsMemoryEntryPoints.tsx:40-55).
         if let reachable = capabilities.memoryReachableMachineIDs {
+            let memoryTitle = localized(.memoryTitle)
             for machine in scopedMachines where reachable.contains(machine.id) {
                 projects.append(SettingsHubRow(
-                    id: "memory-\(machine.id)", symbol: "book", title: "Memory · \(machine.label)", value: nil,
+                    id: "memory-\(machine.id)", symbol: "book", title: "\(memoryTitle) · \(machine.label)", value: nil,
                     request: SettingsRouteRequest(.settingsMemory, params: ["environmentId": machine.id])
                 ))
             }
         }
 
         return [
-            SettingsHubSection(id: "connections", title: "Connections", rows: connections),
-            SettingsHubSection(id: "interface", title: "Interface", rows: interface),
-            SettingsHubSection(id: "automations", title: "Automations", rows: automations),
-            SettingsHubSection(id: "projects", title: "Projects & threads", rows: projects),
-            SettingsHubSection(id: "app", title: "App", rows: [page(.settingsAbout, "info.circle", "About GOAT 2")]),
+            SettingsHubSection(id: "connections", title: copy(en: "Connections", ko: "연결"), rows: connections),
+            SettingsHubSection(id: "interface", title: localized(.settingsInterface), rows: interface),
+            SettingsHubSection(id: "automations", title: copy(en: "Automations", ko: "자동화"), rows: automations),
+            SettingsHubSection(id: "projects", title: copy(en: "Projects & threads", ko: "프로젝트 및 스레드"), rows: projects),
+            SettingsHubSection(id: "app", title: copy(en: "App", ko: "앱"), rows: [page(.settingsAbout, "info.circle", copy(en: "About GOAT 2", ko: "GOAT 2 정보"))]),
         ]
     }
 
     /// SettingsRouteScreen.tsx:200-212.
-    static func pairedHostsValue(paired: Int, fleet: Int?) -> String {
-        if paired == 0 { return "None" }
-        if let fleet, fleet > paired { return "\(paired) · \(fleet) in fleet" }
+    static func pairedHostsValue(paired: Int, fleet: Int?, locale: Locale = GoatL10n.activeLocale) -> String {
+        if paired == 0 { return GoatL10n.string(.commonNone, locale: locale) }
+        if let fleet, fleet > paired {
+            return GoatL10n.isKoreanLocale(locale) ? "\(paired) · 플릿 \(fleet)대" : "\(paired) · \(fleet) in fleet"
+        }
         return "\(paired)"
     }
 
     /// SettingsRouteScreen.tsx:316-320: a supported locale shows its own name, anything else "System default".
-    static func languageValue(_ language: String) -> String {
-        nativeLanguageNames[language] ?? "System default"
+    static func languageValue(_ language: String, locale: Locale = GoatL10n.activeLocale) -> String {
+        nativeLanguageNames[language] ?? (GoatL10n.isKoreanLocale(locale) ? "시스템 기본값" : "System default")
     }
 
     /// RN NATIVE_LANGUAGE_NAMES (packages/goat2-client/src/shared/locales.ts:4-14).

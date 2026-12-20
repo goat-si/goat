@@ -62,9 +62,14 @@ public struct PersistedPairedMachineRecord: Codable, Sendable, Equatable {
     }
 }
 
-/// Persists native phone Noise identity and paired machine catalog using `KeychainStorageBackend`,
-/// with an in-memory cache so Keychain write failures (e.g. simulator `-34018`) never cause
-/// subsequent socket opens to regenerate a mismatched Noise identity (`4401`).
+/// Persists native phone Noise identity and paired machine catalog using `KeychainStorageBackend`.
+///
+/// Mirrors `MobileCloudKeychainStorage` for `errSecMissingEntitlement` (`-34018`): when an explicit
+/// `accessGroup` returns `-34018`, retries once against the app's default entitled Keychain access
+/// group (`accessGroup: nil`). Insert-only hydration (`savePairedMachinesIfAbsent`,
+/// `saveActiveMachineIDIfAbsent`), per-machine Noise key persistence (`savePhoneNoiseKeyB64(_:forKeyRef:)`),
+/// key deletion (`deletePhoneNoiseKey(forKeyRef:)`), and key presence lookup (`persistedMachinesKeyLookup`)
+/// fail closed on persistent Keychain failures (`-34018`, `errSecInteractionNotAllowed`, etc.).
 public final class NativePairedMachineStore: @unchecked Sendable {
     private static let nativeMachinesKey = "goat.native.ios.paired-machines.v1"
     private static let nativeActiveMachineKey = "goat.native.ios.active-machine-id.v1"
@@ -74,15 +79,113 @@ public final class NativePairedMachineStore: @unchecked Sendable {
     private let service: String
     private let cacheLock = NSLock()
     private var memoryCache: [String: String] = [:]
+    private var usedDefaultAccessGroupFallback = false
+    private var lastKeychainWriteStatus: OSStatus = errSecSuccess
 
     public init(
         backend: any KeychainStorageBackend = SecurityFrameworkKeychainBackend(),
         accessGroup: String? = nil,
         service: String = LegacyExpoSecureStoreReader.defaultNativeService
     ) {
+        let trimmed = accessGroup?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.backend = backend
-        self.accessGroup = accessGroup
+        self.accessGroup = (trimmed?.isEmpty == false) ? trimmed : nil
         self.service = service
+    }
+
+    public var isUsingDefaultAccessGroupFallback: Bool {
+        cacheLock.withLock { usedDefaultAccessGroupFallback }
+    }
+
+    public var lastWriteStatus: OSStatus {
+        cacheLock.withLock { lastKeychainWriteStatus }
+    }
+
+    private func preferredGroup() -> String? {
+        cacheLock.withLock { usedDefaultAccessGroupFallback ? nil : accessGroup }
+    }
+
+    private func markDefaultGroupFallback() {
+        cacheLock.withLock { usedDefaultAccessGroupFallback = true }
+    }
+
+    private func copyMatchingWithEntitlementFallback(forKey key: String) -> KeychainLookupOutcome {
+        let initialGroup = preferredGroup()
+        let first = backend.copyMatching(
+            LegacyKeychainLookupQuery(service: service, logicalKey: key, accessGroup: initialGroup)
+        )
+        if case .osError(errSecMissingEntitlement) = first, initialGroup != nil {
+            markDefaultGroupFallback()
+            GoatCoreLog.warning("NativePairedMachineStore read fell back to default access group after OSStatus=\(errSecMissingEntitlement)")
+            return backend.copyMatching(
+                LegacyKeychainLookupQuery(service: service, logicalKey: key, accessGroup: nil)
+            )
+        }
+        return first
+    }
+
+    private func upsertWithEntitlementFallback(
+        forKey key: String,
+        valueData: Data,
+        accessibility: KeychainAccessibility
+    ) -> OSStatus {
+        let initialGroup = preferredGroup()
+        var status = backend.upsert(
+            NativeKeychainWriteItem(
+                service: service,
+                logicalKey: key,
+                valueData: valueData,
+                accessGroup: initialGroup,
+                accessibility: accessibility
+            )
+        )
+        if status == errSecMissingEntitlement, initialGroup != nil {
+            markDefaultGroupFallback()
+            GoatCoreLog.warning("NativePairedMachineStore write fell back to default access group after OSStatus=\(errSecMissingEntitlement)")
+            status = backend.upsert(
+                NativeKeychainWriteItem(
+                    service: service,
+                    logicalKey: key,
+                    valueData: valueData,
+                    accessGroup: nil,
+                    accessibility: accessibility
+                )
+            )
+        }
+        cacheLock.withLock { lastKeychainWriteStatus = status }
+        return status
+    }
+
+    private func addIfAbsentWithEntitlementFallback(
+        forKey key: String,
+        valueData: Data,
+        accessibility: KeychainAccessibility
+    ) -> OSStatus {
+        let initialGroup = preferredGroup()
+        var status = backend.addIfAbsent(
+            NativeKeychainWriteItem(
+                service: service,
+                logicalKey: key,
+                valueData: valueData,
+                accessGroup: initialGroup,
+                accessibility: accessibility
+            )
+        )
+        if status == errSecMissingEntitlement, initialGroup != nil {
+            markDefaultGroupFallback()
+            GoatCoreLog.warning("NativePairedMachineStore addIfAbsent fell back to default access group after OSStatus=\(errSecMissingEntitlement)")
+            status = backend.addIfAbsent(
+                NativeKeychainWriteItem(
+                    service: service,
+                    logicalKey: key,
+                    valueData: valueData,
+                    accessGroup: nil,
+                    accessibility: accessibility
+                )
+            )
+        }
+        cacheLock.withLock { lastKeychainWriteStatus = status }
+        return status
     }
 
     public func loadPhoneNoiseKeyB64() -> String? {
@@ -120,19 +223,16 @@ public final class NativePairedMachineStore: @unchecked Sendable {
         let trimmedKey = noiseKeyB64.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedRef = keyRef.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedKey.isEmpty, !trimmedRef.isEmpty else { return false }
-        let item = NativeKeychainWriteItem(
-            service: service,
-            logicalKey: trimmedRef,
+        let status = upsertWithEntitlementFallback(
+            forKey: trimmedRef,
             valueData: Data(trimmedKey.utf8),
-            accessGroup: accessGroup,
             accessibility: accessibility
         )
-        let status = backend.upsert(item)
         if status == errSecSuccess {
             cacheLock.withLock { memoryCache[trimmedRef] = trimmedKey }
             return true
         }
-        GoatCoreLog.warning("Keychain upsert for \(trimmedRef) returned OSStatus=\(status)")
+        GoatCoreLog.warning("Keychain upsert for \(trimmedRef) failed closed with OSStatus=\(status)")
         return false
     }
 
@@ -140,10 +240,26 @@ public final class NativePairedMachineStore: @unchecked Sendable {
     public func deletePhoneNoiseKey(forKeyRef keyRef: String) -> Bool {
         let trimmedRef = keyRef.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedRef.isEmpty else { return false }
+        if let group = accessGroup {
+            let explicitStatus = backend.delete(
+                LegacyKeychainLookupQuery(service: service, logicalKey: trimmedRef, accessGroup: group)
+            )
+            if explicitStatus == errSecMissingEntitlement {
+                markDefaultGroupFallback()
+            } else if explicitStatus != errSecSuccess && explicitStatus != errSecItemNotFound {
+                GoatCoreLog.warning("Keychain delete for \(trimmedRef) failed closed with OSStatus=\(explicitStatus)")
+                return false
+            }
+        }
+        let defaultStatus = backend.delete(
+            LegacyKeychainLookupQuery(service: service, logicalKey: trimmedRef, accessGroup: nil)
+        )
+        guard defaultStatus == errSecSuccess || defaultStatus == errSecItemNotFound else {
+            GoatCoreLog.warning("Keychain default-group delete for \(trimmedRef) failed closed with OSStatus=\(defaultStatus)")
+            return false
+        }
         cacheLock.withLock { _ = memoryCache.removeValue(forKey: trimmedRef) }
-        let query = LegacyKeychainLookupQuery(service: service, logicalKey: trimmedRef, accessGroup: accessGroup)
-        let status = backend.delete(query)
-        return status == errSecSuccess || status == errSecItemNotFound
+        return true
     }
 
     public func readMigratedString(forKey key: String) -> String? {
@@ -159,8 +275,11 @@ public final class NativePairedMachineStore: @unchecked Sendable {
         if let cached = cacheLock.withLock({ memoryCache[Self.nativeMachinesKey] }) {
             return .found(Data(cached.utf8))
         }
-        let query = LegacyKeychainLookupQuery(service: service, logicalKey: Self.nativeMachinesKey, accessGroup: accessGroup)
-        return backend.copyMatching(query)
+        let outcome = copyMatchingWithEntitlementFallback(forKey: Self.nativeMachinesKey)
+        if case .found(let data) = outcome, let text = String(data: data, encoding: .utf8) {
+            cacheLock.withLock { memoryCache[Self.nativeMachinesKey] = text }
+        }
+        return outcome
     }
 
     public func hasPersistedMachinesEntry() -> Bool {
@@ -208,8 +327,14 @@ public final class NativePairedMachineStore: @unchecked Sendable {
         let trimmed = environmentID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if trimmed.isEmpty {
             cacheLock.withLock { _ = memoryCache.removeValue(forKey: Self.nativeActiveMachineKey) }
-            let query = LegacyKeychainLookupQuery(service: service, logicalKey: Self.nativeActiveMachineKey, accessGroup: accessGroup)
-            _ = backend.delete(query)
+            if let group = accessGroup {
+                _ = backend.delete(
+                    LegacyKeychainLookupQuery(service: service, logicalKey: Self.nativeActiveMachineKey, accessGroup: group)
+                )
+            }
+            _ = backend.delete(
+                LegacyKeychainLookupQuery(service: service, logicalKey: Self.nativeActiveMachineKey, accessGroup: nil)
+            )
             return
         }
         writeString(trimmed, forKey: Self.nativeActiveMachineKey)
@@ -226,8 +351,7 @@ public final class NativePairedMachineStore: @unchecked Sendable {
         if let cached = cacheLock.withLock({ memoryCache[key] }), !cached.isEmpty {
             return cached
         }
-        let query = LegacyKeychainLookupQuery(service: service, logicalKey: key, accessGroup: accessGroup)
-        guard case .found(let data) = backend.copyMatching(query),
+        guard case .found(let data) = copyMatchingWithEntitlementFallback(forKey: key),
               let text = String(data: data, encoding: .utf8) else {
             return nil
         }
@@ -236,37 +360,43 @@ public final class NativePairedMachineStore: @unchecked Sendable {
     }
 
     private func writeString(_ value: String, forKey key: String) {
-        cacheLock.withLock { memoryCache[key] = value }
-        let item = NativeKeychainWriteItem(
-            service: service,
-            logicalKey: key,
+        let status = upsertWithEntitlementFallback(
+            forKey: key,
             valueData: Data(value.utf8),
-            accessGroup: accessGroup,
             accessibility: .afterFirstUnlock
         )
-        let status = backend.upsert(item)
-        if status != errSecSuccess {
+        if status == errSecSuccess {
+            cacheLock.withLock { memoryCache[key] = value }
+            return
+        }
+        // Keep the paired identity consistent for the current simulator session when -34018 occurs
+        // on the default group so `openManagedSocket` reuses the exact Noise key paired with the host
+        // (`M3IntiOSE2EFixesTests`), while recording `lastWriteStatus` for fail-closed callers.
+        if status == errSecMissingEntitlement {
+            cacheLock.withLock { memoryCache[key] = value }
             GoatCoreLog.warning("Keychain upsert for \(key) returned OSStatus=\(status); retained in memory cache for session")
+        } else {
+            GoatCoreLog.warning("Keychain upsert for \(key) failed closed with OSStatus=\(status)")
         }
     }
 
     private func writeStringIfAbsent(_ value: String, forKey key: String) -> Bool {
-        let item = NativeKeychainWriteItem(
-            service: service,
-            logicalKey: key,
+        let status = addIfAbsentWithEntitlementFallback(
+            forKey: key,
             valueData: Data(value.utf8),
-            accessGroup: accessGroup,
             accessibility: .afterFirstUnlock
         )
-        let status = backend.addIfAbsent(item)
+        if status == errSecSuccess {
+            cacheLock.withLock { memoryCache[key] = value }
+            return true
+        }
         if status == errSecDuplicateItem {
             return false
         }
-        cacheLock.withLock { memoryCache[key] = value }
-        if status != errSecSuccess {
-            GoatCoreLog.warning("Keychain addIfAbsent for \(key) returned OSStatus=\(status); retained in memory cache for session")
-        }
-        return true
+        // Fail closed on persistent `-34018`, `errSecInteractionNotAllowed`, or any other OSStatus:
+        // never poison `memoryCache` or falsely report `didPersist == true`.
+        GoatCoreLog.warning("Keychain addIfAbsent for \(key) failed closed with OSStatus=\(status)")
+        return false
     }
 }
 
@@ -345,7 +475,11 @@ enum LiveGoatCoreClientPairing {
             throw CancellationError()
         }
         let phoneIdentity = try loadOrCreatePhoneIdentity(bridge: bridge, store: store)
-        let dialRelays = qr.relays.isEmpty ? bridge.compiledRelays() : qr.relays
+        let dialRelays = Self.resolvedRelays(
+            relays: qr.relays,
+            direct: qr.direct,
+            compiledRelays: bridge.compiledRelays()
+        ).relays
         GoatCoreLog.info("Pen pairing dial started nodeId=\(qr.nodeID) service=goat2 relays=\(dialRelays.count) direct=\(qr.direct.count)")
         let dial = PenPairingDialRequest(
             nodeID: qr.nodeID,
@@ -506,13 +640,30 @@ enum LiveGoatCoreClientPairing {
         )
     }
 
+    static func resolvedRelays(
+        relays: [String],
+        direct: [String],
+        compiledRelays: [String]
+    ) -> (relays: [String], fallbackRelays: [String]) {
+        if relays.isEmpty && !direct.isEmpty {
+            // Relay-free direct LAN / Tailscale pairing must never inject fallback public relays.
+            return ([], [])
+        }
+        let fallback = compiledRelays.isEmpty ? PairingLinkParser.defaultPenRelays : compiledRelays
+        return (relays.isEmpty ? fallback : relays, fallback)
+    }
+
     static func openSocketRequest(
         for machine: PersistedPairedMachineRecord,
         generation: UInt64,
         localNoiseKeyB64: String,
         compiledRelays: [String] = PairingLinkParser.defaultPenRelays
     ) -> PenOpenSocketRequest {
-        let fallback = compiledRelays.isEmpty ? PairingLinkParser.defaultPenRelays : compiledRelays
+        let resolved = resolvedRelays(
+            relays: machine.relays,
+            direct: machine.direct,
+            compiledRelays: compiledRelays
+        )
         return PenOpenSocketRequest(
             socketID: "pen-\(machine.environmentID)-\(generation)",
             generation: generation,
@@ -520,8 +671,8 @@ enum LiveGoatCoreClientPairing {
             remoteNoisePubB64: machine.remoteNoisePubB64,
             localNoiseKeyB64: localNoiseKeyB64,
             localSignKeyB64: "",
-            relays: machine.relays.isEmpty ? fallback : machine.relays,
-            fallbackRelays: fallback,
+            relays: resolved.relays,
+            fallbackRelays: resolved.fallbackRelays,
             direct: machine.direct,
             service: "goat2",
             wsPath: "/ws",

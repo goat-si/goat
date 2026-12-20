@@ -95,8 +95,15 @@ public struct BotsTabRoutes {
                 workspace.openThread(id: threadID, machineID: machineID)
             },
             refresh: { await workspace.refresh() },
-            // GoatCoreClientProtocol has no create-bot call yet: Create stays disabled (canCreate false).
-            createBot: nil
+            // Live/cutover clients support `create_bot`; PreviewGoatCoreClient stays nil so Create stays disabled in Preview.
+            createBot: workspace.client is PreviewGoatCoreClient ? nil : { [weak workspace] request in
+                guard let workspace else {
+                    throw GoatCoreError.coreBindingNotAttached(operation: "createBotProfile")
+                }
+                let result = try await workspace.client.createBotProfile(request)
+                await workspace.refresh()
+                return result
+            }
         )
         routes.addEnvironmentAvailable = { navigator.canOpen(.settingsEnvironmentNew) }
         routes.machinesSettingsAvailable = { navigator.canOpen(.settingsEnvironments) }

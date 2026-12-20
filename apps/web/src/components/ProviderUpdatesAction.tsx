@@ -126,7 +126,9 @@ function ProviderUpdatesTrigger({
     onOpenChange?.(nextOpen);
   };
 
-  const label =
+  const restartReady = variant === "sidebar" && desktop.state?.status === "ready" && desktop.state.preStaged === true &&
+    !desktop.state.pendingRestartReason && !desktop.state.errorContext;
+  const label = restartReady ? t("desktop.updates.installAction") :
     variant === "sidebar"
       ? totalCount ? t("fleetUpdates.trigger.availableCount", { count: totalCount }) : t("fleetUpdates.trigger.openModal")
       : variant === "machines"
@@ -184,7 +186,7 @@ function ProviderUpdatesTrigger({
             aria-label={label}
             {...railFooterButton}
             className={cn("relative flex shrink-0 cursor-pointer items-center justify-center rounded-lg text-[var(--goat2-muted)]", className)}
-            onClick={() => handleOpenChange(true)}
+            onClick={() => restartReady ? void desktop.installUpdate() : handleOpenChange(true)}
             onPointerEnter={prefetchDialog}
             onFocus={prefetchDialog}
             data-fleet-update-trigger="sidebar"

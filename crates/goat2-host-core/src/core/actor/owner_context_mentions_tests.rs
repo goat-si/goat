@@ -65,6 +65,7 @@ fn remote_launch() -> LaunchLineage {
 
 fn engine() -> EngineConfig {
     EngineConfig {
+        additional_workspace_roots: None,
         interaction_mode: None,
         provider_instance_id: "codex".into(),
         model_selection: selection(),

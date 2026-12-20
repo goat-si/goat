@@ -21,7 +21,7 @@ it("loads the memory editor when a file is opened, not with the page, and Edit s
     evaluated();
     return importOriginal();
   });
-  const harness = await import("./memoryPageTestHarness.tsx");
+  const harness = await import("./__tests__/memoryPageTestHarness.tsx");
   cleanups = harness.cleanups;
   const { container } = await harness.renderV2ConnectedMemoryPage();
   expect(evaluated).not.toHaveBeenCalled();

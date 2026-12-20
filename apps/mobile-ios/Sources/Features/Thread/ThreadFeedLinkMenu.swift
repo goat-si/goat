@@ -89,7 +89,7 @@ struct ThreadFeedLinkMenu: Equatable, Identifiable {
         return spans.compactMap { span in
             let link: (label: String, href: String)
             switch span {
-            case .link(let label, let href), .threadReference(let label, let href): link = (label, href)
+            case .link(let label, let href), .boldLink(let label, let href), .threadReference(let label, let href): link = (label, href)
             default: return nil
             }
             guard seen.insert(link.href).inserted else { return nil }

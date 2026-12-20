@@ -16,10 +16,15 @@ public struct LibraryTabView: View {
     }
 
     @Environment(\.goatPalette) private var palette
+    @Environment(\.workspaceTabActive) private var isTabActive
     @Bindable public var workspace: WorkspaceViewModel
     @State private var model: LibraryTabModel
     @State private var artifactRefreshKey = 0
     @State private var memoryAccessRevision = 0
+    @State private var lastLoadedCapabilityKey: CapabilityKey?
+    @State private var pendingMemoryAccessRefresh = false
+    @State private var pendingArtifactRefresh = false
+    @State private var latchedDisplayMachine: MachineSummary?
     private let notices = ArtifactNoticeCenter.shared
 
     public init(
@@ -30,11 +35,11 @@ public struct LibraryTabView: View {
         _model = State(initialValue: LibraryTabModel(store: machineStore))
     }
 
-    private var machines: [MachineSummary] { workspace.snapshot?.machines ?? [] }
+    private var machines: [MachineSummary] { workspace.machines }
     private var activeMachine: MachineSummary? {
         let shared = LibrarySharedSelection(workspace: workspace)
         return model.activeMachine(
-            in: machines, sharedID: shared.id, revision: shared.revision, threads: workspace.snapshot?.threads ?? []
+            in: machines, sharedID: shared.id, revision: shared.revision, threads: workspace.untrackedThreads
         )
     }
     private var libraryClient: any GoatLibraryClientProtocol { GoatLibraryClientResolver.resolve(workspace.client) }
@@ -60,6 +65,14 @@ public struct LibraryTabView: View {
 
     public var body: some View {
         let machine = activeMachine
+        // Latch the machine delivered to child segments while hidden so HostMemoryBrowserView and
+        // ArtifactsBrowserView never re-fire background RPCs while Library sits hidden in retained slots.
+        let contentMachine = isTabActive ? machine : latchedDisplayMachine
+        let currentCapabilityKey = CapabilityKey(
+            machineID: machine?.id,
+            connected: machine.map(LibraryTabModel.isConnected) ?? false,
+            accessRevision: memoryAccessRevision
+        )
         VStack(spacing: 0) {
             WorkspaceTabHeader(
                 accountInitials: workspace.accountInitials,
@@ -83,7 +96,7 @@ public struct LibraryTabView: View {
             pathRow(machine: machine)
             LibrarySegmentContent(
                 segment: segment,
-                machine: machine,
+                machine: contentMachine,
                 model: model,
                 libraryClient: libraryClient,
                 artifactsClient: GoatLibraryClientResolver.resolveArtifacts(workspace.client),
@@ -98,6 +111,9 @@ public struct LibraryTabView: View {
         .background(ThreadRNFeedStyle.threadCanvas(for: palette).color.ignoresSafeArea())
         .overlay(alignment: .bottom) { noticeToast }
         .onAppear {
+            if isTabActive {
+                latchedDisplayMachine = machine
+            }
             let model = model
             let owner = workspace
             owner.libraryMachinePick = { [weak owner] id in
@@ -109,25 +125,53 @@ public struct LibraryTabView: View {
                 guard let owner else { return nil }
                 let shared = LibrarySharedSelection(workspace: owner)
                 return model.activeMachine(
-                    in: owner.snapshot?.machines ?? [], sharedID: shared.id, revision: shared.revision,
-                    threads: owner.snapshot?.threads ?? []
+                    in: owner.machines, sharedID: shared.id, revision: shared.revision,
+                    threads: owner.untrackedThreads
                 )?.id
+            }
+        }
+        .onChange(of: isTabActive, initial: true) { _, active in
+            guard active else { return }
+            latchedDisplayMachine = activeMachine
+            if pendingMemoryAccessRefresh {
+                pendingMemoryAccessRefresh = false
+                memoryAccessRevision &+= 1
+            }
+            if pendingArtifactRefresh {
+                pendingArtifactRefresh = false
+                artifactRefreshKey += 1
+            }
+        }
+        .onChange(of: machine) { _, next in
+            if isTabActive {
+                latchedDisplayMachine = next
             }
         }
         .onChange(of: isArtifactOpen) { wasOpen, isOpen in
             // RN reloads the list when Library regains focus (`LibraryTabScreen.tsx:136-137`).
-            if wasOpen, !isOpen { artifactRefreshKey += 1 }
+            if wasOpen, !isOpen {
+                if isTabActive {
+                    artifactRefreshKey += 1
+                } else {
+                    pendingArtifactRefresh = true
+                }
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .goatLiveMemoryAccessDidChange)) { event in
             guard let id = event.object as? String, id == machine?.id else { return }
-            memoryAccessRevision &+= 1
+            if isTabActive {
+                memoryAccessRevision &+= 1
+            } else {
+                pendingMemoryAccessRefresh = true
+            }
         }
-        .task(id: CapabilityKey(machineID: machine?.id, connected: machine.map(LibraryTabModel.isConnected) ?? false,
-                                accessRevision: memoryAccessRevision)) {
-            guard let machine else { return }
+        .task(id: isTabActive ? currentCapabilityKey : nil) {
+            guard isTabActive, let machine, currentCapabilityKey != lastLoadedCapabilityKey else { return }
             await model.loadCapabilities(machineID: machine.id, connected: LibraryTabModel.isConnected(machine), client: libraryClient)
             guard !Task.isCancelled else { return }
             await model.loadProjects(machineID: machine.id, client: libraryClient)
+            guard !Task.isCancelled else { return }
+            lastLoadedCapabilityKey = currentCapabilityKey
         }
         .task(id: notices.message) {
             guard notices.message != nil else { return }

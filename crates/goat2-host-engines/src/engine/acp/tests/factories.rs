@@ -32,6 +32,7 @@ async fn grok_factory_enables_in_app_api_key_auth() {
         ..SessionSpec::new(
             "t".into(),
             goat2_contracts::EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: id.into(),
                 model_selection: goat2_contracts::ModelSelection {
@@ -977,6 +978,7 @@ fn grok_factory_dual_slot_toggle_persists_both_slots_and_marks_idle_stale() {
         ..SessionSpec::new(
             "thr-grok-host".into(),
             goat2_contracts::EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: "grok".into(),
                 model_selection: goat2_contracts::ModelSelection {
@@ -1119,6 +1121,7 @@ fn antigravity_system_login_toggle_updates_launch_env_and_marks_live_sessions_st
         ..SessionSpec::new(
             "thr-agy-host".into(),
             goat2_contracts::EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: "antigravity".into(),
                 model_selection: goat2_contracts::ModelSelection {

@@ -103,6 +103,7 @@ fn spec(dir: &Path, url: &str, env: &[(&str, &str)]) -> SessionSpec {
         ..SessionSpec::new(
             "t".into(),
             EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: "agent".into(),
                 model_selection: selection(),

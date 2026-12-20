@@ -206,7 +206,7 @@ extension LiveGoatCoreClient {
         )
         let res = try await callProactiveRPC(
             environmentID: envID,
-            action: ["action": "run_now", "forceIncludeRecent": false]
+            action: ["action": "run_now", "forceIncludeRecent": true]
         )
         if let msg = LiveGoatCoreClientBotSettingsStore.nonEmpty(res["message"]) {
             return msg
@@ -254,6 +254,278 @@ extension LiveGoatCoreClient {
                 "muted": false,
             ]
         )
+        if var local = frames.botSettings.snapshot(for: envID).proactiveSettings {
+            switch normalizedKind {
+            case "threads": local.mutedProjects.removeAll { $0 == sourceID }
+            case "github": local.mutedRepos.removeAll { $0 == sourceID }
+            case "slack", "discord": local.mutedChannels.removeAll { $0 == sourceID }
+            default: break
+            }
+            frames.botSettings.updateLocalProactiveSettings(environmentID: envID, settings: local)
+        }
+    }
+
+    // MARK: - Proactive Briefings (GOAT Bot Chat Parity)
+
+    /// Thread-safe metadata cache mapping `(environmentID, briefingID, causeKey)` -> `(sourceKind, muteSourceID)`
+    /// so `goatBotMuteBriefingItem` can construct the exact wire `mute_source` payload.
+    private enum ProactiveBriefingMuteMetaCache {
+        private static let lock = NSLock()
+        private static let maxEntries = 256
+        nonisolated(unsafe) private static var entries: [String: (kind: String, sourceID: String)] = [:]
+        nonisolated(unsafe) private static var order: [String] = []
+
+        static func store(
+            environmentID: String,
+            briefingID: String,
+            causeKey: String,
+            kind: String,
+            sourceID: String
+        ) {
+            let key = "\(environmentID)|\(briefingID)|\(causeKey)"
+            lock.withLock {
+                if entries[key] == nil { order.append(key) }
+                entries[key] = (kind: kind, sourceID: sourceID)
+                while order.count > maxEntries {
+                    let evicted = order.removeFirst()
+                    entries.removeValue(forKey: evicted)
+                }
+            }
+        }
+
+        static func lookup(
+            environmentID: String,
+            briefingID: String,
+            causeKey: String
+        ) -> (kind: String, sourceID: String)? {
+            let key = "\(environmentID)|\(briefingID)|\(causeKey)"
+            return lock.withLock { entries[key] }
+        }
+    }
+
+    /// Fetches the latest unread, undismissed proactive briefing for the main bot on `environmentID`
+    /// (`proactive_action` `list_briefings`, RN `MobileProactiveBriefingCard.tsx:39-92`).
+    func fetchActiveProactiveBriefing(environmentID: String, rawBotID: String) async -> GoatBotBriefing? {
+        guard let res = try? await callProactiveRPC(
+            environmentID: environmentID,
+            action: ["action": "list_briefings", "limit": 10]
+        ) else {
+            return nil
+        }
+        let rawList = (res["briefings"] as? [[String: Any]]) ?? []
+        let targetLower = rawBotID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let selected = rawList.first { entry in
+            if let dismissed = entry["dismissedAtMs"], !(dismissed is NSNull) {
+                return false
+            }
+            if let read = entry["readAtMs"], !(read is NSNull) {
+                return false
+            }
+            let entryBotID = (LiveGoatCoreClientBotSettingsStore.nonEmpty(entry["botId"]) ?? "").lowercased()
+            if entryBotID.isEmpty || entryBotID == "goat" || entryBotID == "main" {
+                return true
+            }
+            return entryBotID == targetLower
+        }
+        guard let selected,
+              let briefingID = LiveGoatCoreClientBotSettingsStore.nonEmpty(selected["id"]) else {
+            return nil
+        }
+        let kindRaw = (selected["kind"] as? String)?.lowercased() ?? ""
+        let kind: GoatBotBriefingKind = kindRaw.contains("nudge") ? .contextualNudge : .morningBriefing
+        let triggerRaw = (selected["trigger"] as? String)?.lowercased() ?? ""
+        let trigger: GoatBotBriefingTrigger
+        switch triggerRaw {
+        case "event": trigger = .event
+        case "manual": trigger = .manual
+        default: trigger = .schedule
+        }
+        let title = LiveGoatCoreClientBotSettingsStore.nonEmpty(selected["title"]) ?? kind.label
+        let summary = (selected["summary"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let rawItems = (selected["items"] as? [[String: Any]]) ?? []
+        let items: [GoatBotBriefingItem] = rawItems.compactMap { item in
+            guard let causeKey = LiveGoatCoreClientBotSettingsStore.nonEmpty(item["causeKey"]) else {
+                return nil
+            }
+            let sourceKind = LiveGoatCoreClientBotSettingsStore.nonEmpty(item["sourceKind"])?.lowercased()
+            let muteSourceID = LiveGoatCoreClientBotSettingsStore.nonEmpty(item["muteSourceId"])
+            if let sourceKind, let muteSourceID, Self.allowedProactiveSourceKinds.contains(sourceKind) {
+                ProactiveBriefingMuteMetaCache.store(
+                    environmentID: environmentID,
+                    briefingID: briefingID,
+                    causeKey: causeKey,
+                    kind: sourceKind,
+                    sourceID: muteSourceID
+                )
+            }
+            let sourceLabel = LiveGoatCoreClientBotSettingsStore.nonEmpty(item["sourceLabel"])
+                ?? sourceKind?.capitalized
+                ?? "Update"
+            let itemTitle = LiveGoatCoreClientBotSettingsStore.nonEmpty(item["title"]) ?? causeKey
+            let itemSummary = (item["summary"] as? String) ?? ""
+            let whySurfaced = (item["whySurfaced"] as? String) ?? ""
+            let rawThreadID = LiveGoatCoreClientBotSettingsStore.nonEmpty(item["threadId"])
+            let scopedThreadID = rawThreadID.map { raw in
+                HostScopedThreadID.parse(raw) != nil
+                    ? raw
+                    : HostScopedThreadID.format(environmentID: environmentID, threadID: raw)
+            }
+            let externalURL = LiveGoatCoreClientBotSettingsStore.nonEmpty(item["externalUrl"])
+                .flatMap(URL.init(string:))
+            return GoatBotBriefingItem(
+                causeKey: causeKey,
+                sourceLabel: sourceLabel,
+                title: itemTitle,
+                summary: itemSummary,
+                whySurfaced: whySurfaced,
+                threadID: scopedThreadID,
+                externalURL: externalURL
+            )
+        }
+        let sourcesScanned = (selected["sourcesScanned"] as? [String]) ?? []
+        let incompleteSources = (selected["incompleteSources"] as? [String]) ?? []
+        return GoatBotBriefing(
+            id: briefingID,
+            kind: kind,
+            title: title,
+            summary: summary,
+            items: items,
+            trigger: trigger,
+            sourcesScanned: sourcesScanned,
+            incompleteSources: incompleteSources
+        )
+    }
+
+    public func goatBotDismissBriefing(botID: String, briefingID: String) async throws {
+        let target = try confirmedBotTarget(botID, thread: nil)
+        let envID = try requireOperableBotSettingsEnvironment(
+            target.transportEnvironmentID,
+            message: "Permission required to dismiss proactive briefings."
+        )
+        let trimmed = briefingID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw GoatCoreError.rpcFailure(message: "Invalid briefing ID.")
+        }
+        _ = try await callProactiveRPC(
+            environmentID: envID,
+            action: [
+                "action": "dismiss_briefing",
+                "briefingId": trimmed,
+            ]
+        )
+    }
+
+    public func goatBotSnoozeBriefingItem(
+        botID: String,
+        briefingID: String,
+        causeKey: String,
+        duration: GoatBotSnoozeDuration
+    ) async throws {
+        let target = try confirmedBotTarget(botID, thread: nil)
+        let envID = try requireOperableBotSettingsEnvironment(
+            target.transportEnvironmentID,
+            message: "Permission required to snooze briefing items."
+        )
+        let trimmedKey = causeKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedKey.isEmpty else {
+            throw GoatCoreError.rpcFailure(message: "Invalid briefing item key.")
+        }
+        let untilDate = Self.snoozeUntilDate(duration: duration, now: Date())
+        let untilMs = Int64((untilDate.timeIntervalSince1970 * 1000.0).rounded())
+        _ = try await callProactiveRPC(
+            environmentID: envID,
+            action: [
+                "action": "snooze_item",
+                "causeKey": trimmedKey,
+                "untilMs": untilMs,
+            ]
+        )
+    }
+
+    public func goatBotMuteBriefingItem(botID: String, briefingID: String, causeKey: String) async throws {
+        let target = try confirmedBotTarget(botID, thread: nil)
+        let envID = try requireOperableBotSettingsEnvironment(
+            target.transportEnvironmentID,
+            message: "Permission required to mute proactive sources."
+        )
+        let trimmedKey = causeKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedKey.isEmpty else {
+            throw GoatCoreError.rpcFailure(message: "Invalid briefing item key.")
+        }
+        let resolved: (kind: String, sourceID: String)? =
+            ProactiveBriefingMuteMetaCache.lookup(
+                environmentID: envID,
+                briefingID: briefingID,
+                causeKey: trimmedKey
+            ) ?? Self.inferProactiveMuteTarget(fromCauseKey: trimmedKey)
+        guard let resolved, Self.allowedProactiveSourceKinds.contains(resolved.kind) else {
+            throw GoatCoreError.rpcFailure(message: "Unable to resolve proactive source for mute.")
+        }
+        _ = try await callProactiveRPC(
+            environmentID: envID,
+            action: [
+                "action": "mute_source",
+                "kind": resolved.kind,
+                "sourceId": resolved.sourceID,
+                "muted": true,
+            ]
+        )
+    }
+
+    func goatBotMarkBriefingRead(botID: String, briefingID: String) async throws {
+        let target = try confirmedBotTarget(botID, thread: nil)
+        let envID = try requireOperableBotSettingsEnvironment(
+            target.transportEnvironmentID,
+            message: "Permission required to update proactive briefings."
+        )
+        let trimmed = briefingID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        _ = try await callProactiveRPC(
+            environmentID: envID,
+            action: [
+                "action": "mark_briefing_read",
+                "briefingId": trimmed,
+            ]
+        )
+    }
+
+    private static func snoozeUntilDate(duration: GoatBotSnoozeDuration, now: Date) -> Date {
+        switch duration {
+        case .oneHour:
+            return now.addingTimeInterval(3_600)
+        case .fourHours:
+            return now.addingTimeInterval(4 * 3_600)
+        case .tomorrowMorning:
+            var cal = Calendar.current
+            cal.timeZone = .current
+            if let tomorrow = cal.date(byAdding: .day, value: 1, to: now),
+               let nineAM = cal.date(bySettingHour: 9, minute: 0, second: 0, of: tomorrow) {
+                return nineAM
+            }
+            return now.addingTimeInterval(12 * 3_600)
+        }
+    }
+
+    private static func inferProactiveMuteTarget(fromCauseKey causeKey: String) -> (kind: String, sourceID: String)? {
+        guard let colon = causeKey.firstIndex(of: ":") else { return nil }
+        let rawPrefix = String(causeKey[..<colon]).lowercased()
+        let remainder = String(causeKey[causeKey.index(after: colon)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !remainder.isEmpty else { return nil }
+        let kind: String
+        switch rawPrefix {
+        case "thread", "threads": kind = "threads"
+        case "github", "gh": kind = "github"
+        case "slack": kind = "slack"
+        case "discord": kind = "discord"
+        default: return nil
+        }
+        let sourceID: String
+        if kind == "github", let hash = remainder.firstIndex(of: "#") {
+            sourceID = String(remainder[..<hash])
+        } else {
+            sourceID = remainder
+        }
+        return sourceID.isEmpty ? nil : (kind: kind, sourceID: sourceID)
     }
 
     private func callProactiveRPC(environmentID: String, action: [String: Any]) async throws -> [String: Any] {

@@ -444,6 +444,7 @@ async fn running_thread(owner: &TestHost) -> (ThreadId, String) {
     let id = owner
         .host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             attachments: None,
             context_records: None,
             interaction_mode: None,

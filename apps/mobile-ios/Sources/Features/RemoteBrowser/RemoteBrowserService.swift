@@ -103,4 +103,14 @@ public protocol RemoteBrowserServiceProtocol: Sendable {
     /// A reply whose tabId differs from the request means the host opened the address in a new tab.
     func navigate(threadId: String, tabId: String?, url: String) async throws -> RemoteBrowserControlState?
     func stopBrowserControl(surface: RemoteBrowserSurface, reason: String) async throws
+    /// Thread-scoped stop so remote-machine (`goat2-remote:`) live views forward `machine` to the
+    /// target peer instead of stopping computer use on the local hub (`P1-26`).
+    func stopBrowserControl(surface: RemoteBrowserSurface, threadId: String, reason: String) async throws
+}
+
+public extension RemoteBrowserServiceProtocol {
+    func stopBrowserControl(surface: RemoteBrowserSurface, threadId: String, reason: String) async throws {
+        _ = threadId
+        try await stopBrowserControl(surface: surface, reason: reason)
+    }
 }

@@ -12,7 +12,8 @@ extension WorkspaceViewModel {
                 ThreadDetailView(
                     viewModel: self.detailViewModel(for: ref.threadId, machineID: machineID),
                     destinations: self.threadChromeDestinations(for: ref),
-                    boardService: self.threadBoardService
+                    boardService: self.threadBoardService,
+                    liveSurfaces: self.liveSurfaceClients
                 )
             )
         }

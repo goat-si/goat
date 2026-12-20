@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, TimeZone, Utc};
@@ -32,10 +33,23 @@ use super::ledger_db_rollup::{
     write_cached_wire_snapshot,
 };
 use super::pricing_catalog::PricingCatalog;
-use super::scanner::{DirScanCache, scan_all_with_hooks_and_dir_cache};
+use super::scanner::{
+    DirScanCache, NEVER_CANCELLED, ScanCancelled, is_cancelled,
+    scan_all_with_hooks_dir_cache_and_cancel,
+};
 use super::types::{
     ScanStats, UsageBucketReport, UsageEvent, UsageLedgerConfig, UsageLedgerSnapshot, UsageWindow,
 };
+
+/// Failure mode of a database-backed scan pass.
+#[derive(Debug)]
+pub(crate) enum DbScanError {
+    /// Cooperatively interrupted via the caller's cancellation flag; the transaction was cleanly
+    /// rolled back and persisted state remains untouched.
+    Cancelled,
+    /// Unexpected storage or I/O failure.
+    Failed(String),
+}
 
 /// Schema version stored in `PRAGMA user_version`.
 const DB_SCHEMA_VERSION: i64 = 2;
@@ -374,6 +388,9 @@ pub(crate) struct LedgerDb {
     legacy_path: PathBuf,
     generation: i64,
     known_ids: HashSet<i64>,
+    /// A cleanly rolled-back cancelled scan left `store` mutated in memory; reload metadata from
+    /// SQLite before the next scan while keeping `poisoned = false` so drop marks clean close.
+    store_needs_reload: bool,
     /// A failed scan could not reload the committed state: the in-memory store may hold row ids and
     /// offsets of a rolled-back transaction and must be reloaded before the next scan.
     poisoned: bool,
@@ -452,6 +469,7 @@ impl LedgerDb {
             legacy_path: legacy_path.to_path_buf(),
             generation: 0,
             known_ids: HashSet::new(),
+            store_needs_reload: false,
             poisoned: false,
             #[cfg(test)]
             checked_on_open: opened.checked,
@@ -572,6 +590,7 @@ impl LedgerDb {
             }
         };
         *store = fresh;
+        self.store_needs_reload = false;
         self.poisoned = false;
         Ok(())
     }
@@ -616,30 +635,68 @@ impl LedgerDb {
         read_cached_wire_snapshot(&conn, catalog).ok().flatten()
     }
 
-    /// Scan with explicit `full_sweep` control: when `false`, unchanged historical `YYYY/MM/DD`
-    /// directories whose mtimes match `dir_mtimes` are skipped without reading their entries.
+    /// Scan with explicit `full_sweep` control and cooperative cancellation: when `false`,
+    /// unchanged historical `YYYY/MM/DD` directories whose mtimes match `dir_mtimes` are skipped
+    /// without reading their entries. On cancellation, any active transaction is rolled back
+    /// cleanly so persisted SQLite state stays intact and `Drop` still records a clean close.
     pub(crate) fn scan_with_mode(
         &mut self,
         store: &mut CursorStore,
         config: &UsageLedgerConfig,
         pricing: Option<&PricingCatalog>,
         full_sweep: bool,
-    ) -> Result<(ScanStats, bool), String> {
-        if self.poisoned {
-            self.recover(store)
-                .map_err(|e| format!("usage ledger state not reloaded yet: {e}"))?;
+        cancel: &AtomicBool,
+    ) -> Result<(ScanStats, bool), DbScanError> {
+        if is_cancelled(cancel) {
+            return Err(DbScanError::Cancelled);
         }
-        let result = self.scan_in_txn(store, config, pricing, full_sweep);
+        if self.poisoned {
+            self.recover(store).map_err(|e| {
+                DbScanError::Failed(format!("usage ledger state not reloaded yet: {e}"))
+            })?;
+        } else if self.store_needs_reload {
+            match self.load_store() {
+                Ok(fresh) => {
+                    *store = fresh;
+                    self.store_needs_reload = false;
+                }
+                Err(_) => {
+                    self.recover(store).map_err(|e| {
+                        DbScanError::Failed(format!("usage ledger state not reloaded yet: {e}"))
+                    })?;
+                }
+            }
+        }
+        if is_cancelled(cancel) {
+            return Err(DbScanError::Cancelled);
+        }
+        let result = self.scan_in_txn(store, config, pricing, full_sweep, cancel);
         match result {
             Ok(done) => {
-                self.after_scan_hygiene();
+                if !is_cancelled(cancel) {
+                    self.after_scan_hygiene();
+                }
                 Ok(done)
             }
-            Err(err) => {
-                if let Err(reload) = self.recover(store) {
-                    return Err(format!("{err}; reload failed: {reload}"));
+            Err(DbScanError::Cancelled) => {
+                if !self.conn.is_autocommit() {
+                    let rolled_back =
+                        self.conn.execute_batch("ROLLBACK").is_ok() && self.conn.is_autocommit();
+                    if rolled_back {
+                        self.store_needs_reload = true;
+                    } else {
+                        self.poisoned = true;
+                    }
                 }
-                Err(err)
+                Err(DbScanError::Cancelled)
+            }
+            Err(DbScanError::Failed(err)) => {
+                if let Err(reload) = self.recover(store) {
+                    return Err(DbScanError::Failed(format!(
+                        "{err}; reload failed: {reload}"
+                    )));
+                }
+                Err(DbScanError::Failed(err))
             }
         }
     }
@@ -700,19 +757,36 @@ impl LedgerDb {
         config: &UsageLedgerConfig,
         pricing: Option<&PricingCatalog>,
         full_sweep: bool,
-    ) -> Result<(ScanStats, bool), String> {
+        cancel: &AtomicBool,
+    ) -> Result<(ScanStats, bool), DbScanError> {
+        if is_cancelled(cancel) {
+            return Err(DbScanError::Cancelled);
+        }
         self.conn
             .execute_batch("BEGIN IMMEDIATE")
-            .map_err(|e| format!("begin: {e}"))?;
-        if read_generation(&self.conn).map_err(|e| e.to_string())? != self.generation {
-            *store = self.load_store().map_err(|e| format!("reload: {e}"))?;
+            .map_err(|e| DbScanError::Failed(format!("begin: {e}")))?;
+        if is_cancelled(cancel) {
+            return Err(DbScanError::Cancelled);
+        }
+        if read_generation(&self.conn).map_err(|e| DbScanError::Failed(e.to_string()))?
+            != self.generation
+        {
+            *store = self
+                .load_store()
+                .map_err(|e| DbScanError::Failed(format!("reload: {e}")))?;
+        }
+        if is_cancelled(cancel) {
+            return Err(DbScanError::Cancelled);
         }
         let incremental_rollup = match pricing {
-            Some(cat) => is_rollup_valid(&self.conn, cat).map_err(|e| e.to_string())?,
+            Some(cat) => {
+                is_rollup_valid(&self.conn, cat).map_err(|e| DbScanError::Failed(e.to_string()))?
+            }
             None => false,
         };
         let rollup_pricing = if incremental_rollup { pricing } else { None };
-        let known_dir_mtimes = load_dir_mtimes(&self.conn).map_err(|e| e.to_string())?;
+        let known_dir_mtimes =
+            load_dir_mtimes(&self.conn).map_err(|e| DbScanError::Failed(e.to_string()))?;
         let mut next_dir_mtimes: HashMap<String, (i64, u32)> = HashMap::new();
         let mut skipped_prefixes: Vec<PathBuf> = Vec::new();
         let mut dir_cache = DirScanCache {
@@ -727,42 +801,71 @@ impl LedgerDb {
             rollup_pricing,
             error: None,
         };
-        let (stats, dirty) = scan_all_with_hooks_and_dir_cache(
+        let (stats, dirty) = match scan_all_with_hooks_dir_cache_and_cancel(
             config,
             store,
             pricing,
             &mut hooks,
             Some(&mut dir_cache),
-        );
-        if let Some(err) = hooks.error {
-            return Err(err);
+            cancel,
+        ) {
+            Ok(done) => done,
+            Err(ScanCancelled) => return Err(DbScanError::Cancelled),
+        };
+        if is_cancelled(cancel) {
+            return Err(DbScanError::Cancelled);
         }
-        let archive_changed = self
-            .finalize(store, rollup_pricing)
-            .map_err(|e| format!("write: {e}"))?;
+        if let Some(err) = hooks.error {
+            return Err(DbScanError::Failed(err));
+        }
+        let archive_changed = self.finalize(store, rollup_pricing, cancel)?;
+        if is_cancelled(cancel) {
+            return Err(DbScanError::Cancelled);
+        }
         if let Some(cat) = pricing
             && !incremental_rollup
         {
-            rebuild_rollups(&self.conn, cat).map_err(|e| format!("rollup rebuild: {e}"))?;
+            rebuild_rollups(&self.conn, cat, cancel).map_err(|e| {
+                if e.sqlite_error_code() == Some(ErrorCode::OperationInterrupted)
+                    || is_cancelled(cancel)
+                {
+                    DbScanError::Cancelled
+                } else {
+                    DbScanError::Failed(format!("rollup rebuild: {e}"))
+                }
+            })?;
+        }
+        if is_cancelled(cancel) {
+            return Err(DbScanError::Cancelled);
         }
         if next_dir_mtimes != known_dir_mtimes {
             save_dir_mtimes(&self.conn, &next_dir_mtimes)
-                .map_err(|e| format!("save dir mtimes: {e}"))?;
+                .map_err(|e| DbScanError::Failed(format!("save dir mtimes: {e}")))?;
         }
         if archive_changed {
             // Written before COMMIT and recorded in the same transaction: an archive change commits
             // only together with a checkpoint that holds it. If the export fails nothing commits and
             // the next scan tries again.
-            let fingerprint = export_checkpoint(&self.conn, &self.legacy_path)
-                .map_err(|e| format!("checkpoint export: {e}"))?;
-            meta_set(&self.conn, META_CHECKPOINT, &fingerprint).map_err(|e| e.to_string())?;
+            let fingerprint =
+                export_checkpoint(&self.conn, &self.legacy_path, cancel).map_err(|e| {
+                    if e.kind() == std::io::ErrorKind::Interrupted || is_cancelled(cancel) {
+                        DbScanError::Cancelled
+                    } else {
+                        DbScanError::Failed(format!("checkpoint export: {e}"))
+                    }
+                })?;
+            meta_set(&self.conn, META_CHECKPOINT, &fingerprint)
+                .map_err(|e| DbScanError::Failed(e.to_string()))?;
+        }
+        if !archive_changed && is_cancelled(cancel) {
+            return Err(DbScanError::Cancelled);
         }
         let generation = self.generation + 1;
         meta_set(&self.conn, META_GENERATION, &generation.to_string())
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| DbScanError::Failed(e.to_string()))?;
         self.conn
             .execute_batch("COMMIT")
-            .map_err(|e| format!("commit: {e}"))?;
+            .map_err(|e| DbScanError::Failed(format!("commit: {e}")))?;
         self.generation = generation;
         Ok((stats, dirty))
     }
@@ -773,7 +876,8 @@ impl LedgerDb {
         &mut self,
         store: &mut CursorStore,
         rollup_pricing: Option<&PricingCatalog>,
-    ) -> rusqlite::Result<bool> {
+        cancel: &AtomicBool,
+    ) -> Result<bool, DbScanError> {
         let mut present = HashSet::with_capacity(store.files.len() + store.archived_files.len());
         let mut archive_changed = false;
         let conn = &self.conn;
@@ -797,14 +901,26 @@ impl LedgerDb {
                 Ok(())
             };
         for (key, cursor) in store.files.iter_mut() {
-            write(Placement::Active(key), cursor)?;
+            if is_cancelled(cancel) {
+                return Err(DbScanError::Cancelled);
+            }
+            write(Placement::Active(key), cursor)
+                .map_err(|e| DbScanError::Failed(format!("write: {e}")))?;
         }
         for (ord, cursor) in store.archived_files.iter_mut().enumerate() {
-            write(Placement::Archived(ord), cursor)?;
+            if is_cancelled(cancel) {
+                return Err(DbScanError::Cancelled);
+            }
+            write(Placement::Archived(ord), cursor)
+                .map_err(|e| DbScanError::Failed(format!("write: {e}")))?;
         }
         let gone: Vec<i64> = self.known_ids.difference(&present).copied().collect();
         for id in gone {
-            delete_cursor(conn, id, rollup_pricing)?;
+            if is_cancelled(cancel) {
+                return Err(DbScanError::Cancelled);
+            }
+            delete_cursor(conn, id, rollup_pricing)
+                .map_err(|e| DbScanError::Failed(format!("write: {e}")))?;
             archive_changed = true;
         }
         self.known_ids = present;
@@ -821,7 +937,11 @@ impl LedgerDb {
         tz: &Tz,
         catalog: &PricingCatalog,
         direct: &[UsageEvent],
+        cancel: &AtomicBool,
     ) -> Result<UsageLedgerSnapshot, String> {
+        if is_cancelled(cancel) {
+            return Err("usage ledger scan cancelled".to_owned());
+        }
         if direct.iter().any(|ev| ev.dedup_key.is_some()) {
             let mut acc = SnapshotAccumulator::new(now, today_start, tz, Some(catalog));
             self.visit_snapshot(direct, &mut |ev| acc.add(ev))?;
@@ -844,6 +964,9 @@ impl LedgerDb {
             return finish_txn(&self.conn, result);
         }
         let _ = self.conn.execute_batch("COMMIT");
+        if is_cancelled(cancel) {
+            return Err("usage ledger scan cancelled".to_owned());
+        }
 
         // Rollups are missing or pricing changed: rebuild atomically once, then serve.
         self.conn
@@ -851,7 +974,10 @@ impl LedgerDb {
             .map_err(|e| e.to_string())?;
         let result = (|| -> Result<UsageLedgerSnapshot, String> {
             if !is_rollup_valid(&self.conn, catalog).map_err(|e| e.to_string())? {
-                rebuild_rollups(&self.conn, catalog).map_err(|e| e.to_string())?;
+                rebuild_rollups(&self.conn, catalog, cancel).map_err(|e| e.to_string())?;
+            }
+            if is_cancelled(cancel) {
+                return Err("usage ledger scan cancelled".to_owned());
             }
             query_snapshot_from_rollups(&self.conn, now, today_start, tz, catalog, direct)
                 .map_err(|e| e.to_string())
@@ -904,7 +1030,8 @@ impl LedgerDb {
             .map_err(|e| e.to_string())?;
         let result = (|| -> Result<UsageBucketReport, String> {
             if !is_rollup_valid(&self.conn, catalog).map_err(|e| e.to_string())? {
-                rebuild_rollups(&self.conn, catalog).map_err(|e| e.to_string())?;
+                rebuild_rollups(&self.conn, catalog, &NEVER_CANCELLED)
+                    .map_err(|e| e.to_string())?;
             }
             query_bucket_from_rollups(&self.conn, window, now, today_start, tz, catalog, direct)
                 .map_err(|e| e.to_string())

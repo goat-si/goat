@@ -272,6 +272,11 @@ pub(super) async fn start_launched_codex(
         options,
         spec_thread: spec.thread_id.clone(),
         cwd: spec.engine.cwd.clone(),
+        additional_workspace_roots: spec
+            .engine
+            .additional_workspace_roots
+            .clone()
+            .unwrap_or_default(),
         context: goat_instructions(&spec)
             .and_then(|text| crate::context::additional_context(&text)),
         process_generation: spec.process_generation,
@@ -693,6 +698,13 @@ async fn open_initialized_thread(
         super::skill_scope::check_scope(conn, spec).await?;
     }
     let thread = ThreadOptions {
+        runtime_workspace_roots: spec.engine.additional_workspace_roots.as_ref().map(
+            |additional| {
+                std::iter::once(spec.engine.cwd.clone())
+                    .chain(additional.iter().cloned())
+                    .collect()
+            },
+        ),
         model: Some(spec.engine.model_selection.model.clone()),
         cwd: spec.engine.cwd.clone(),
         approval_policy: bot_api_confined.then(|| "untrusted".to_string()),

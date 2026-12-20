@@ -60,10 +60,11 @@ public final class GoatSuspensionDriver: @unchecked Sendable {
     private let marksScheduler: any SuspensionTimerScheduler
     private let notificationCenter: NotificationCenter
     private let notifications: SuspensionLifecycleNotifications
-    private let onQuiesceMark: (@Sendable (_ markMs: Int, _ lowPowerMode: Bool) -> Void)?
-    private let onLowPowerModeChanged: (@Sendable (_ lowPowerMode: Bool) -> Void)?
+    private let lowPowerModeProvider: @Sendable () -> Bool
 
     private let lock = NSLock()
+    private var onQuiesceMark: (@Sendable (_ markMs: Int, _ lowPowerMode: Bool) -> Void)?
+    private var onLowPowerModeChanged: (@Sendable (_ lowPowerMode: Bool) -> Void)?
     private var observedState: SuspensionLifecycleState = .active
     private var graceGeneration: UInt64 = 0
     private var graceTaskID: Int?
@@ -84,7 +85,8 @@ public final class GoatSuspensionDriver: @unchecked Sendable {
         notificationCenter: NotificationCenter = .default,
         notifications: SuspensionLifecycleNotifications? = nil,
         onQuiesceMark: (@Sendable (_ markMs: Int, _ lowPowerMode: Bool) -> Void)? = nil,
-        onLowPowerModeChanged: (@Sendable (_ lowPowerMode: Bool) -> Void)? = nil
+        onLowPowerModeChanged: (@Sendable (_ lowPowerMode: Bool) -> Void)? = nil,
+        lowPowerModeProvider: @escaping @Sendable () -> Bool = { ProcessInfo.processInfo.isLowPowerModeEnabled }
     ) {
         self.target = target
         self.taskRunner = taskRunner
@@ -103,6 +105,22 @@ public final class GoatSuspensionDriver: @unchecked Sendable {
         }
         self.onQuiesceMark = onQuiesceMark
         self.onLowPowerModeChanged = onLowPowerModeChanged
+        self.lowPowerModeProvider = lowPowerModeProvider
+    }
+
+    /// Replaces the 10s/30s quiesce-mark and Low Power Mode handlers after initialization.
+    public func setQuiesceHandlers(
+        onQuiesceMark: (@Sendable (_ markMs: Int, _ lowPowerMode: Bool) -> Void)?,
+        onLowPowerModeChanged: (@Sendable (_ lowPowerMode: Bool) -> Void)?
+    ) {
+        lock.withLock {
+            self.onQuiesceMark = onQuiesceMark
+            self.onLowPowerModeChanged = onLowPowerModeChanged
+        }
+    }
+
+    public var isLowPowerModeEnabled: Bool {
+        lowPowerModeProvider()
     }
 
     deinit {
@@ -244,8 +262,10 @@ public final class GoatSuspensionDriver: @unchecked Sendable {
                 object: nil,
                 queue: nil
             ) { [weak self] _ in
-                let lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
-                self?.onLowPowerModeChanged?(lowPower)
+                guard let self else { return }
+                let lowPower = self.lowPowerModeProvider()
+                let handler = self.lock.withLock { self.onLowPowerModeChanged }
+                handler?(lowPower)
             },
         ]
 
@@ -325,11 +345,11 @@ public final class GoatSuspensionDriver: @unchecked Sendable {
         for markMs in marks {
             let handle = marksScheduler.schedule(after: TimeInterval(markMs) / 1_000.0) { [weak self] in
                 guard let self else { return }
-                let stillValid = self.lock.withLock {
-                    self.isBackgrounded && self.marksGeneration == generation
+                let (stillValid, handler) = self.lock.withLock {
+                    (self.isBackgrounded && self.marksGeneration == generation, self.onQuiesceMark)
                 }
                 guard stillValid else { return }
-                self.onQuiesceMark?(markMs, ProcessInfo.processInfo.isLowPowerModeEnabled)
+                handler?(markMs, self.lowPowerModeProvider())
             }
             handles.append(handle)
         }

@@ -17,7 +17,7 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
-use super::git::{Git, GitOptions, complete};
+use super::git::{Git, GitCommandError, GitOptions, complete};
 
 /// v1 `maxOutputBytes: 16 * 1024 * 1024`.
 const SNAPSHOT_STDOUT_CAP: usize = 16 << 20;
@@ -86,20 +86,28 @@ impl Run<'_> {
                 },
             )
             .await
-            .map_err(|e| self.capture_failed(&e.detail))?;
+            .map_err(|e| self.capture_failed_git(&e))?;
         if out.stdout_truncated {
             return Err(self.fail("Git output exceeded snapshot inspection limit"));
         }
-        complete("worktree.snapshot", self.cwd, &out)
-            .map_err(|e| self.capture_failed(&e.detail))?;
+        complete("worktree.snapshot", self.cwd, &out).map_err(|e| self.capture_failed_git(&e))?;
         Ok(out.stdout)
     }
 
-    /// v1 maps every unexpected git failure to the fixed "snapshot capture failed" (it becomes
-    /// the reason cleanup kept the worktree); the command and git's text go to the log only.
-    fn capture_failed(&self, detail: &str) -> SnapshotError {
-        tracing::warn!(worktree = %self.cwd.display(), detail, "worktree snapshot git call failed");
-        self.fail("snapshot capture failed")
+    /// Maps an unexpected git failure to "snapshot capture failed (...)" carrying the exit status
+    /// and already-redacted stderr summary so cleanup refusals remain diagnosable (#6726).
+    fn capture_failed_git(&self, err: &GitCommandError) -> SnapshotError {
+        tracing::warn!(
+            worktree = %self.cwd.display(),
+            exit_code = ?err.exit_code,
+            detail = %err.detail,
+            "worktree snapshot git call failed"
+        );
+        let detail = match err.exit_code {
+            Some(code) => format!("snapshot capture failed (exit {code}: {})", err.detail),
+            None => format!("snapshot capture failed ({})", err.detail),
+        };
+        self.fail(detail)
     }
 
     async fn plain(&self, args: &[&str]) -> Result<String, SnapshotError> {
@@ -360,7 +368,26 @@ pub async fn capture(git: &Git, cwd: &Path) -> Result<Captured, SnapshotError> {
         .await?
         .trim()
         .to_string();
-    let index_tree_sha = run.plain(&["write-tree"]).await?.trim().to_string();
+    let index_path = run.plain(&["rev-parse", "--git-path", "index"]).await?;
+    let index_path = cwd.join(index_path.trim());
+    let tmp =
+        TempDir::new().map_err(|e| run.fail(format!("snapshot capture failed (temp dir: {e})")))?;
+    let temp_index = tmp.0.join("index");
+    copy_index(&index_path, &temp_index)
+        .map_err(|e| run.fail(format!("snapshot capture failed (copy index: {e})")))?;
+    // Run `git write-tree` against a private copy rather than the live worktree index:
+    // `git write-tree` takes `<index>.lock` even under GIT_OPTIONAL_LOCKS=0 and would race with
+    // concurrent index refreshes (#6726). Copy from `temp_index` so both trees capture the same
+    // index snapshot while `temp_index` keeps its original mtime for the racy-entry check below.
+    let temp_index_ro = tmp.0.join("index-ro");
+    std::fs::copy(&temp_index, &temp_index_ro)
+        .map_err(|e| run.fail(format!("snapshot capture failed (copy index-ro: {e})")))?;
+    let env_ro = identity(Some(("GIT_INDEX_FILE", &temp_index_ro)));
+    let index_tree_sha = run
+        .git(&["write-tree"], &env_ro, None)
+        .await?
+        .trim()
+        .to_string();
     let index_sha = run
         .git(
             &[
@@ -377,11 +404,6 @@ pub async fn capture(git: &Git, cwd: &Path) -> Result<Captured, SnapshotError> {
         .await?
         .trim()
         .to_string();
-    let index_path = run.plain(&["rev-parse", "--git-path", "index"]).await?;
-    let index_path = cwd.join(index_path.trim());
-    let tmp = TempDir::new().map_err(|_| run.fail("snapshot capture failed"))?;
-    let temp_index = tmp.0.join("index");
-    copy_index(&index_path, &temp_index).map_err(|_| run.fail("snapshot capture failed"))?;
     let env = identity(Some(("GIT_INDEX_FILE", &temp_index)));
     // A sparse checkout's tracked files outside its patterns are left out by a plain add.
     let sparse = run

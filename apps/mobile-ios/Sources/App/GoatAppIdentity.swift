@@ -119,7 +119,10 @@ public struct GoatAppIdentity: Sendable, Equatable {
         }
 
         let displayName = nonEmptyString(infoDictionary?["CFBundleDisplayName"]) ?? defaultTemplate.displayName
-        let urlScheme = nonEmptyString(infoDictionary?["GOATURLScheme"]) ?? defaultTemplate.urlScheme
+        let urlScheme = resolvedURLScheme(
+            infoDictionary: infoDictionary,
+            fallback: defaultTemplate.urlScheme
+        )
         let keychainGroup = normalizedKeychainAccessGroup(
             infoDictionary?["GOATKeychainAccessGroup"],
             bundleIdentifier: resolvedBundleID
@@ -153,10 +156,30 @@ public struct GoatAppIdentity: Sendable, Equatable {
         return candidate
     }
 
+    private static func resolvedURLScheme(infoDictionary: [String: Any]?, fallback: String) -> String {
+        if let explicit = nonEmptyString(infoDictionary?["GOATURLScheme"]) {
+            return explicit.lowercased()
+        }
+        if let legacy = nonEmptyString(infoDictionary?["GOATAppURLScheme"]) {
+            return legacy.lowercased()
+        }
+        if let urlTypes = infoDictionary?["CFBundleURLTypes"] as? [[String: Any]] {
+            for entry in urlTypes {
+                guard let schemes = entry["CFBundleURLSchemes"] as? [String] else { continue }
+                for raw in schemes {
+                    if let scheme = nonEmptyString(raw) {
+                        return scheme.lowercased()
+                    }
+                }
+            }
+        }
+        return fallback.lowercased()
+    }
+
     private static func nonEmptyString(_ raw: Any?) -> String? {
         guard let value = raw as? String else { return nil }
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !trimmed.hasPrefix("$(") else { return nil }
+        guard !trimmed.isEmpty, !trimmed.contains("$(") else { return nil }
         return trimmed
     }
 }

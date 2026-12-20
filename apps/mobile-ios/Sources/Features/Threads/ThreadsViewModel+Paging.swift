@@ -19,12 +19,53 @@ extension ThreadsViewModel {
     }
 
     /// The workspace's threads changed: ask the host again, keeping the page on screen (RN `storeRevision` in the
-    /// request key, `useRustShellQueries.ts:360-363`).
+    /// request key, `useRustShellQueries.ts:360-363`). Ignores pure streaming-heartbeat ticks (`updatedAt` /
+    /// `previewText` on already-active running threads, matching RN `STREAMING_SHELL_IGNORED_KEYS`) and defers
+    /// bumps while the Threads tab is hidden off-screen.
     public func noteWorkspace(_ snapshot: WorkspaceSnapshot?) {
-        let threads = snapshot?.threads
+        noteWorkspaceThreads(snapshot?.threads)
+    }
+
+    /// Domain-sliced equivalent of `noteWorkspace(_:)` observing only `workspace.threads` so
+    /// unrelated bots/inbox/machines updates never trigger pager checks.
+    public func noteWorkspaceThreads(_ threads: [ThreadSummary]?) {
         guard threads != workspaceThreads else { return }
+        let previous = workspaceThreads
         workspaceThreads = threads
+        guard Self.requiresHostPageReload(previous: previous, next: threads) else { return }
+        guard isTabActive else {
+            pendingWorkspaceRefreshOnActivate = true
+            return
+        }
         hostRevision &+= 1
+    }
+
+    private static func requiresHostPageReload(previous: [ThreadSummary]?, next: [ThreadSummary]?) -> Bool {
+        guard let previous, let next, previous.count == next.count else { return true }
+        for (lhs, rhs) in zip(previous, next) {
+            if lhs == rhs { continue }
+            guard lhs.id == rhs.id,
+                  (lhs.status == .working || lhs.status == .waiting),
+                  (rhs.status == .working || rhs.status == .waiting),
+                  lhs.status == rhs.status,
+                  lhs.runState == rhs.runState,
+                  lhs.title == rhs.title,
+                  lhs.projectName == rhs.projectName,
+                  lhs.projectID == rhs.projectID,
+                  lhs.projectTitle == rhs.projectTitle,
+                  lhs.machineID == rhs.machineID,
+                  lhs.unreadCount == rhs.unreadCount,
+                  lhs.isPinned == rhs.isPinned,
+                  lhs.isArchived == rhs.isArchived,
+                  lhs.isOwnedAgent == rhs.isOwnedAgent,
+                  lhs.providerID == rhs.providerID,
+                  lhs.lineageParentThreadID == rhs.lineageParentThreadID,
+                  lhs.lineageRelationship == rhs.lineageRelationship,
+                  lhs.botSession == rhs.botSession else {
+                return true
+            }
+        }
+        return false
     }
 
     /// The page on hand belongs to another machine or query; RN shows an empty, pending page until the new one
@@ -37,24 +78,104 @@ extension ThreadsViewModel {
         await pager.load(scope: pagerScope, pageLimit: pageLimit, fetch: fetch)
     }
 
-    /// The threads the list partitions: the host page, then while browsing the held Priority rows, the selected
-    /// thread and queued sends the page missed (RN exemptions, `threadListV2.ts:530-553`). Exemptions keep RN's
-    /// `inScope`: never archived and on the chosen machine; the partition applies the project rule.
+    /// The threads the list partitions: the host page overlaid with fresher live `ThreadSummary` entries from
+    /// `snapshot.threads` (so live `card_changed` status transitions like `idle` -> `working` render immediately
+    /// without waiting for an async pager round-trip), plus browsing exemptions (held Priority rows, selected
+    /// thread, queued sends, live active work, and foldable child threads of listed parents).
     public func listedThreads(snapshot: WorkspaceSnapshot?, selectedThreadID: String? = nil) -> [ThreadSummary] {
-        var listed = pageIsStale ? [] : pager.threads
-        guard browsing, let snapshot else { return listed }
+        listedThreads(workspaceThreads: snapshot?.threads, selectedThreadID: selectedThreadID)
+    }
+
+    /// Domain-sliced variant taking `workspace.threads` directly so `ThreadsTabView` never observes
+    /// monolithic `workspace.snapshot`. Preserves FTS match snippets (`previewText`) while searching
+    /// and defensively deduplicates relayed-vs-direct rows by canonical `(machineID, rawThreadID)`.
+    public func listedThreads(workspaceThreads: [ThreadSummary]?, selectedThreadID: String? = nil) -> [ThreadSummary] {
+        guard !pageIsStale, !pager.failed else { return [] }
+        func canonicalDedupKey(_ t: ThreadSummary) -> String {
+            "\(t.machineID)\u{0000}\(HostScopedThreadID.rawThreadID(from: t.id))"
+        }
+        var seenCanonical = Set<String>()
+        var listed: [ThreadSummary] = []
+        listed.reserveCapacity(pager.threads.count)
+        for row in pager.threads where seenCanonical.insert(canonicalDedupKey(row)).inserted {
+            listed.append(row)
+        }
+        guard let liveThreads = workspaceThreads else { return listed }
+        let liveByID = Dictionary(
+            liveThreads.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        // Overlay fresher live ThreadSummary values in-place (O(N)) so Working/NeedsYou/Unread/ChildCounts
+        // update on the very same frame `workspace.threads` changes. While searching (`!browsing`),
+        // preserve the server FTS match snippet in `row.previewText` instead of clobbering it with `latestAnswerExcerpt`.
+        if !listed.isEmpty && !liveByID.isEmpty {
+            let preserveSearchSnippet = !browsing
+            listed = listed.compactMap { row -> ThreadSummary? in
+                guard let fresher = liveByID[row.id] else { return row }
+                if fresher.isArchived { return nil }
+                if preserveSearchSnippet && !row.previewText.isEmpty && fresher.previewText != row.previewText {
+                    return ThreadSummary(
+                        id: fresher.id,
+                        title: fresher.title,
+                        projectName: fresher.projectName,
+                        machineName: fresher.machineName,
+                        previewText: row.previewText,
+                        runState: fresher.runState,
+                        unreadCount: fresher.unreadCount,
+                        isPinned: fresher.isPinned,
+                        isArchived: fresher.isArchived,
+                        isOwnedAgent: fresher.isOwnedAgent,
+                        machineID: fresher.machineID,
+                        status: fresher.status,
+                        projectID: fresher.projectID,
+                        projectTitle: fresher.projectTitle,
+                        projectWorkspaceRoot: fresher.projectWorkspaceRoot,
+                        updatedAt: fresher.updatedAt,
+                        providerID: fresher.providerID,
+                        botSession: fresher.botSession,
+                        botWorkKind: fresher.botWorkKind,
+                        launchedBy: fresher.launchedBy,
+                        lineageParentThreadID: fresher.lineageParentThreadID,
+                        lineageRelationship: fresher.lineageRelationship,
+                        sideChatOfThreadID: fresher.sideChatOfThreadID,
+                        parentThreadID: fresher.parentThreadID,
+                        launchOrigin: fresher.launchOrigin,
+                        organizedParent: fresher.organizedParent,
+                        childCounts: fresher.childCounts
+                    )
+                }
+                return fresher
+            }
+        }
+        guard browsing else { return listed }
         var seen = Set(listed.map(\.id))
-        let candidates = snapshot.threads.filter { thread in
+        let candidates = liveThreads.filter { thread in
             !thread.isArchived && (selectedMachineID == nil || thread.machineID == selectedMachineID)
         }
         func add(where include: (ThreadSummary) -> Bool) {
-            for thread in candidates where include(thread) && seen.insert(thread.id).inserted {
+            for thread in candidates
+                where include(thread)
+                    && seen.insert(thread.id).inserted
+                    && seenCanonical.insert(canonicalDedupKey(thread)).inserted {
                 listed.append(thread)
             }
         }
         add { priorityHolds[$0.id] != nil }
         if let selectedThreadID { add { $0.id == selectedThreadID } }
         add { lifecycle.lifecycle(for: $0.id).hasQueuedSend }
+        // Only overlay new live active/child cards once the host page has hydrated at least one row
+        // (or when the host page finished non-pending with empty/partial data), preserving fail-closed tests.
+        if !pager.isPending || !pager.threads.isEmpty {
+            add { [.approval, .input, .working, .waiting].contains($0.status) }
+            // C-Gate P1-2: resolve only foldable descendants whose ancestor is already in `listed`
+            // (spanning machines so cross-machine children stay attached to their launcher when a
+            // machine filter is active, without injecting orphaned/detached children past pagination).
+            let descendants = ThreadListPartition.collectFoldableDescendants(of: listed, from: liveThreads)
+            for child in descendants
+                where seen.insert(child.id).inserted && seenCanonical.insert(canonicalDedupKey(child)).inserted {
+                listed.append(child)
+            }
+        }
         return listed
     }
 
@@ -118,8 +239,12 @@ extension ThreadsViewModel {
 
     /// RN `hasAnyThreads` (`HomeScreen.tsx:775-778`): any thread at all, a settled row, or a page to load.
     public func hasAnyThreads(layout: ThreadListLayout, snapshot: WorkspaceSnapshot) -> Bool {
+        hasAnyThreads(layout: layout, threads: snapshot.threads)
+    }
+
+    public func hasAnyThreads(layout: ThreadListLayout, threads: [ThreadSummary]) -> Bool {
         let hidesBots = !appPreferences.document.resolvedShowGoatBotThreads
-        let listable = snapshot.threads.contains { thread in
+        let listable = threads.contains { thread in
             !thread.isArchived && !(hidesBots && ThreadGoatBotVisibility.isGoatBotThread(id: thread.id))
         }
         return layout.hasAnyThreads || listable || layout.settledCount > 0

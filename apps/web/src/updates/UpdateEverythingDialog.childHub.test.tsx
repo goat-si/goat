@@ -155,7 +155,7 @@ describe("UpdateEverythingDialog on a Child that reads the fleet through its Hub
       "This machine sees the rest of the fleet through mbp-hub, its Hub, which cannot be reached right now. Only this machine is shown; check again.",
     );
     expect(notice.textContent).not.toContain("offline.");
-    expect(el('[data-fleet-row="local:server"]').textContent).toContain("This machine");
+    expect(el('[data-fleet-row="local:server"]').textContent).toContain("GOAT server");
     // The Hub answers for every other machine: its Retry checks the whole fleet again.
     act(() => { notice.querySelector<HTMLButtonElement>("button")?.click(); });
     expect(transport.checks().at(-1)).toMatchObject({ force: true });

@@ -785,6 +785,7 @@ async fn eventually(what: &str, f: impl Fn() -> bool) {
 async fn start_thread(t: &T, key: &str) -> ThreadId {
     t.host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,
@@ -1266,6 +1267,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         remote_panels: false,
         remote_mark_read: false,
         remote_delete_archive: false,
+        multi_folder_threads: false,
         remote_side_chat_fork: false,
         checkpoint_restore_plan: false,
         remote_more_thread_commands: false,

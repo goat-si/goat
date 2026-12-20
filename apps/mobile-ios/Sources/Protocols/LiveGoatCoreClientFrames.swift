@@ -5,6 +5,486 @@ public extension Notification.Name {
     static let goatLiveWorkspaceDidChange = Notification.Name("si.goat.native.liveWorkspaceDidChange")
     /// Posted when live `thread_event`, `thread_event_batch`, `thread_reset`, or streaming delta arrives for a thread.
     static let goatLiveThreadDidChange = Notification.Name("si.goat.native.liveThreadDidChange")
+    /// Posted when a terminal opens, closes, exits, or changes status so `ThreadsTabView` updates its Terminals chip live.
+    static let goatLiveTerminalsDidChange = Notification.Name("si.goat.native.liveTerminalsDidChange")
+    /// Posted when a validated `HostFrame::PhoneAlert` arrives over a live Pen WebSocket.
+    static let goatLivePhoneAlertDidReceive = Notification.Name("si.goat.native.livePhoneAlertDidReceive")
+}
+
+/// Zero-allocation, lock-free pure-Swift RFC 3339 & `YYYY-MM-DD` parser/formatter replacing
+/// per-call `ISO8601DateFormatter` / `DateFormatter` allocations on 21-host startup hot paths.
+enum RFC3339FastParser {
+    static func parseEpochMs(_ raw: String?) -> Int64? {
+        guard let raw else { return nil }
+        let bytes = Array(raw.utf8)
+        var start = 0
+        var end = bytes.count
+        while start < end, isASCIIWhitespace(bytes[start]) { start += 1 }
+        while end > start, isASCIIWhitespace(bytes[end - 1]) { end -= 1 }
+        let len = end - start
+        // Minimum: "YYYY-MM-DDTHH:MM:SSZ" (20 bytes)
+        guard len >= 20 else { return nil }
+
+        guard let year = parseDigits(bytes, start, 4),
+              bytes[start + 4] == 0x2D, // '-'
+              let month = parseDigits(bytes, start + 5, 2),
+              bytes[start + 7] == 0x2D, // '-'
+              let day = parseDigits(bytes, start + 8, 2),
+              month >= 1, month <= 12,
+              day >= 1, day <= daysInMonth(year: year, month: month) else {
+            return nil
+        }
+
+        let sep = bytes[start + 10]
+        guard sep == 0x54 || sep == 0x74 || sep == 0x20 else { return nil } // 'T', 't', ' '
+
+        guard let hour = parseDigits(bytes, start + 11, 2),
+              bytes[start + 13] == 0x3A, // ':'
+              let minute = parseDigits(bytes, start + 14, 2),
+              bytes[start + 16] == 0x3A, // ':'
+              let second = parseDigits(bytes, start + 17, 2),
+              hour <= 23, minute <= 59, second <= 60 else {
+            return nil
+        }
+
+        var idx = start + 19
+        var millis: Int64 = 0
+        if idx < end, bytes[idx] == 0x2E { // '.'
+            idx += 1
+            var fracCount = 0
+            var scale: Int64 = 100
+            while idx < end {
+                let b = bytes[idx]
+                guard b >= 0x30 && b <= 0x39 else { break }
+                if scale > 0 {
+                    millis += Int64(b - 0x30) * scale
+                    scale /= 10
+                }
+                fracCount += 1
+                idx += 1
+            }
+            guard fracCount > 0 else { return nil }
+        }
+
+        guard idx < end else { return nil }
+        let tzOffsetSeconds: Int64
+        let tzByte = bytes[idx]
+        if tzByte == 0x5A || tzByte == 0x7A { // 'Z' or 'z'
+            idx += 1
+            tzOffsetSeconds = 0
+        } else if tzByte == 0x2B || tzByte == 0x2D { // '+' or '-'
+            let sign: Int64 = (tzByte == 0x2B) ? 1 : -1
+            idx += 1
+            let remaining = end - idx
+            if remaining == 5, bytes[idx + 2] == 0x3A,
+               let tzH = parseDigits(bytes, idx, 2),
+               let tzM = parseDigits(bytes, idx + 3, 2),
+               tzH <= 23, tzM <= 59 {
+                tzOffsetSeconds = sign * (Int64(tzH) * 3600 + Int64(tzM) * 60)
+                idx += 5
+            } else if remaining == 4,
+                      let tzH = parseDigits(bytes, idx, 2),
+                      let tzM = parseDigits(bytes, idx + 2, 2),
+                      tzH <= 23, tzM <= 59 {
+                tzOffsetSeconds = sign * (Int64(tzH) * 3600 + Int64(tzM) * 60)
+                idx += 4
+            } else {
+                return nil
+            }
+        } else {
+            return nil
+        }
+        guard idx == end else { return nil }
+
+        let days = daysFromCivil(year: Int64(year), month: Int64(month), day: Int64(day))
+        let clampedSec = Int64(second == 60 ? 59 : second)
+        let extraSec: Int64 = second == 60 ? 1 : 0
+        let totalSeconds = days * 86_400 + Int64(hour) * 3600 + Int64(minute) * 60 + clampedSec + extraSec - tzOffsetSeconds
+        return totalSeconds * 1000 + millis
+    }
+
+    static func parseDate(_ raw: String?) -> Date? {
+        parseEpochMs(raw).map { Date(timeIntervalSince1970: Double($0) / 1000.0) }
+    }
+
+    static func parseYMDToEpochDays(_ raw: String) -> Int64? {
+        let bytes = Array(raw.utf8)
+        var start = 0
+        var end = bytes.count
+        while start < end, isASCIIWhitespace(bytes[start]) { start += 1 }
+        while end > start, isASCIIWhitespace(bytes[end - 1]) { end -= 1 }
+        guard end - start == 10,
+              let year = parseDigits(bytes, start, 4),
+              bytes[start + 4] == 0x2D,
+              let month = parseDigits(bytes, start + 5, 2),
+              bytes[start + 7] == 0x2D,
+              let day = parseDigits(bytes, start + 8, 2),
+              month >= 1, month <= 12,
+              day >= 1, day <= daysInMonth(year: year, month: month) else {
+            return nil
+        }
+        return daysFromCivil(year: Int64(year), month: Int64(month), day: Int64(day))
+    }
+
+    static func formatUTC(_ date: Date) -> String {
+        let epochSec = Int64(floor(date.timeIntervalSince1970))
+        var days = epochSec / 86_400
+        var rem = epochSec % 86_400
+        if rem < 0 {
+            rem += 86_400
+            days -= 1
+        }
+        let hour = Int(rem / 3600)
+        let minute = Int((rem % 3600) / 60)
+        let second = Int(rem % 60)
+        let (year, month, day) = civilFromDays(days)
+        return String(
+            format: "%04lld-%02d-%02dT%02d:%02d:%02dZ",
+            year, month, day, hour, minute, second
+        )
+    }
+
+    private static func isASCIIWhitespace(_ b: UInt8) -> Bool {
+        b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D
+    }
+
+    private static func parseDigits(_ bytes: [UInt8], _ offset: Int, _ count: Int) -> Int? {
+        var value = 0
+        for i in 0..<count {
+            let b = bytes[offset + i]
+            guard b >= 0x30 && b <= 0x39 else { return nil }
+            value = value * 10 + Int(b - 0x30)
+        }
+        return value
+    }
+
+    private static func daysInMonth(year: Int, month: Int) -> Int {
+        switch month {
+        case 1, 3, 5, 7, 8, 10, 12: return 31
+        case 4, 6, 9, 11: return 30
+        case 2:
+            let leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+            return leap ? 29 : 28
+        default: return 0
+        }
+    }
+
+    /// Howard Hinnant's civil-to-days algorithm (exact proleptic Gregorian).
+    private static func daysFromCivil(year: Int64, month: Int64, day: Int64) -> Int64 {
+        let yr = month <= 2 ? year - 1 : year
+        let era = (yr >= 0 ? yr : yr - 399) / 400
+        let yoe = yr - era * 400
+        let doy = (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + day - 1
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+        return era * 146_097 + doe - 719_468
+    }
+
+    /// Howard Hinnant's days-to-civil inverse algorithm.
+    private static func civilFromDays(_ zInput: Int64) -> (year: Int64, month: Int, day: Int) {
+        let z = zInput + 719_468
+        let era = (z >= 0 ? z : z - 146_096) / 146_097
+        let doe = z - era * 146_097
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365
+        let y = yoe + era * 400
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+        let mp = (5 * doy + 2) / 153
+        let d = doy - (153 * mp + 2) / 5 + 1
+        let m = mp + (mp < 10 ? 3 : -9)
+        return (y + (m <= 2 ? 1 : 0), Int(m), Int(d))
+    }
+}
+
+/// Validated `HostFrame::PhoneAlert` payload matching `crates/goat2-contracts/src/subscribe/host_frame_status.rs:909-923`
+/// and RN `apps/mobile/src/features/agent-awareness/phoneAlerts.ts`.
+public struct HostPhoneAlertEvent: Sendable, Equatable {
+    public enum Kind: String, Sendable, Equatable {
+        case needsYou = "needs_you"
+        case botReply = "bot_reply"
+        case turnCompleted = "turn_completed"
+        case turnFailed = "turn_failed"
+    }
+
+    public let environmentID: String
+    public let eventID: String
+    public let kind: Kind
+    public let threadID: String
+    public let botID: String?
+    public let requestID: String?
+    public let preview: String?
+    public let viaPush: Bool
+
+    public init(
+        environmentID: String,
+        eventID: String,
+        kind: Kind,
+        threadID: String,
+        botID: String? = nil,
+        requestID: String? = nil,
+        preview: String? = nil,
+        viaPush: Bool = false
+    ) {
+        self.environmentID = environmentID
+        self.eventID = eventID
+        self.kind = kind
+        self.threadID = threadID
+        self.botID = botID
+        self.requestID = requestID
+        self.preview = preview
+        self.viaPush = viaPush
+    }
+
+    static func parse(from root: [String: Any], environmentID: String) -> HostPhoneAlertEvent? {
+        guard let rawKind = root["kind"] as? String,
+              let kind = Kind(rawValue: rawKind),
+              let eventID = validatedID(root["eventId"]),
+              let threadID = validatedID(root["threadId"]),
+              let viaPush = root["viaPush"] as? Bool else {
+            return nil
+        }
+        let botID = validatedID(root["botId"])
+        let requestID = validatedID(root["requestId"])
+        let preview = (root["preview"] as? String).flatMap(sanitizePreviewLine)
+        return HostPhoneAlertEvent(
+            environmentID: environmentID,
+            eventID: eventID,
+            kind: kind,
+            threadID: threadID,
+            botID: botID,
+            requestID: requestID,
+            preview: preview,
+            viaPush: viaPush
+        )
+    }
+
+    private static func validatedID(_ raw: Any?) -> String? {
+        guard let str = raw as? String else { return nil }
+        let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 256 else { return nil }
+        guard !trimmed.unicodeScalars.contains(where: { CharacterSet.whitespacesAndNewlines.contains($0) }) else {
+            return nil
+        }
+        return trimmed
+    }
+
+    /// Strips markdown headings, quotes, bullets, fenced code blocks, inline links, and control chars,
+    /// clamping to 160 characters (RN `alertPreviewLine` in `phoneAlerts.ts`).
+    static func sanitizePreviewLine(_ raw: String) -> String? {
+        var inCodeFence = false
+        var nonFenceLines: [String] = []
+        var fencedContentLines: [String] = []
+        for rawLine in raw.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
+                inCodeFence.toggle()
+                continue
+            }
+            guard !trimmed.isEmpty else { continue }
+            if inCodeFence {
+                fencedContentLines.append(trimmed)
+            } else {
+                nonFenceLines.append(trimmed)
+            }
+        }
+        guard var line = (nonFenceLines.first ?? fencedContentLines.first) else { return nil }
+        line = line.replacingOccurrences(of: "`", with: "")
+        while let range = line.range(of: #"^(?:#{1,6}\s+|>\s+|[-*+]\s+|\d+\.\s+)"#, options: .regularExpression) {
+            line.removeSubrange(range)
+        }
+        line = line.replacingOccurrences(of: #"\[([^\]]+)\]\([^\)]+\)"#, with: "$1", options: .regularExpression)
+        line = line.replacingOccurrences(of: #"[*_~]+"#, with: "", options: .regularExpression)
+        let scalars = line.unicodeScalars.map { CharacterSet.controlCharacters.contains($0) ? UnicodeScalar(0x20)! : $0 }
+        let collapsed = String(String.UnicodeScalarView(scalars))
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !collapsed.isEmpty else { return nil }
+        return String(collapsed.prefix(160))
+    }
+}
+
+/// Formatted local notification output produced from a `HostPhoneAlertEvent`, matching RN `phoneAlerts.ts`.
+public struct PhoneAlertNotificationPayload: Sendable, Equatable {
+    public let identifier: String
+    public let collapseID: String
+    public let title: String
+    public let body: String
+    public let kind: String
+    public let eventID: String
+    public let environmentID: String
+    public let threadID: String
+    public let botID: String?
+    public let requestID: String?
+
+    public var userInfo: [String: Any] {
+        var info: [String: Any] = [
+            "v": 1,
+            "kind": kind,
+            "eventId": eventID,
+            "environmentId": environmentID,
+            "threadId": threadID,
+            "local": true,
+        ]
+        if let botID { info["botId"] = botID }
+        if let requestID { info["requestId"] = requestID }
+        return info
+    }
+}
+
+/// Coordinates `phone_alert` deduplication (`claimAlertEvent` LRU 256), foreground/push suppression,
+/// privacy-mode copy formatting, and APNs collapse-ID parity (`phoneAlerts.ts`).
+final class PhoneAlertCoordinator: @unchecked Sendable {
+    private static let maxClaimedEvents = 256
+    private let lock = NSLock()
+    private var claimedSet: Set<String> = []
+    private var claimedOrder: [String] = []
+
+    /// Claims `eventID` once (bounded LRU 256). Returns `true` if first seen, `false` if duplicate.
+    func claimAlertEvent(_ eventID: String) -> Bool {
+        let key = eventID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return false }
+        return lock.withLock {
+            if claimedSet.contains(key) {
+                return false
+            }
+            claimedSet.insert(key)
+            claimedOrder.append(key)
+            while claimedOrder.count > Self.maxClaimedEvents {
+                let evicted = claimedOrder.removeFirst()
+                claimedSet.remove(evicted)
+            }
+            return true
+        }
+    }
+
+    /// RN `phoneShowsAlert` + `goatBotLocalAlerts.ts:136`: suppress banners while app is active in foreground,
+    /// and suppress background local alert when the host already sent APNs push to this registered phone.
+    static func shouldShowAlert(
+        _ alert: HostPhoneAlertEvent,
+        appActive: Bool,
+        pushRegistered: Bool
+    ) -> Bool {
+        if appActive { return false }
+        if alert.viaPush && pushRegistered { return false }
+        return true
+    }
+
+    static func collapseIdentifier(for alert: HostPhoneAlertEvent) -> String {
+        switch alert.kind {
+        case .botReply:
+            return "goat-bot-reply"
+        case .turnCompleted, .turnFailed:
+            let candidate = "goat-turn:\(alert.threadID)"
+            if candidate.count <= 64 {
+                return candidate
+            }
+            return "local-\(alert.environmentID)-\(alert.eventID)"
+        case .needsYou:
+            return "local-\(alert.environmentID)-\(alert.eventID)"
+        }
+    }
+
+    static func buildPayload(
+        alert: HostPhoneAlertEvent,
+        privacy: NotificationPrivacyMode,
+        threadTitle: String?,
+        localeIdentifier: String = Locale.current.identifier
+    ) -> PhoneAlertNotificationPayload {
+        let collapseID = collapseIdentifier(for: alert)
+        let title: String
+        let body: String
+        switch privacy {
+        case .safeGeneric:
+            title = "GOAT"
+            body = localizedGenericCopy(kind: alert.kind, localeIdentifier: localeIdentifier)
+        case .senderAndTitle:
+            let status = statusLabel(kind: alert.kind)
+            let cleanedTitle = threadTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            title = cleanedTitle.isEmpty ? status : "\(String(cleanedTitle.prefix(36))) · \(status)"
+            body = localizedGenericCopy(kind: alert.kind, localeIdentifier: localeIdentifier)
+        case .fullPreview:
+            let status = statusLabel(kind: alert.kind)
+            let cleanedTitle = threadTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if cleanedTitle.isEmpty {
+                title = status
+            } else {
+                title = "\(String(cleanedTitle.prefix(36))) · \(status)"
+            }
+            body = alert.preview ?? ""
+        }
+        return PhoneAlertNotificationPayload(
+            identifier: collapseID,
+            collapseID: collapseID,
+            title: title,
+            body: body,
+            kind: alert.kind.rawValue,
+            eventID: alert.eventID,
+            environmentID: alert.environmentID,
+            threadID: alert.threadID,
+            botID: alert.botID,
+            requestID: alert.requestID
+        )
+    }
+
+    private static func statusLabel(kind: HostPhoneAlertEvent.Kind) -> String {
+        switch kind {
+        case .needsYou: return "Needs your input"
+        case .botReply: return "Bot replied"
+        case .turnCompleted: return "Finished"
+        case .turnFailed: return "Needs attention"
+        }
+    }
+
+    private static func localizedGenericCopy(kind: HostPhoneAlertEvent.Kind, localeIdentifier: String) -> String {
+        let lower = localeIdentifier.lowercased()
+        let lang: String = {
+            if lower.hasPrefix("pt") { return "pt-BR" }
+            if lower.hasPrefix("zh") { return "zh" }
+            if lower.hasPrefix("ko") { return "ko" }
+            if lower.hasPrefix("ja") { return "ja" }
+            if lower.hasPrefix("es") { return "es" }
+            if lower.hasPrefix("fr") { return "fr" }
+            if lower.hasPrefix("de") { return "de" }
+            if lower.hasPrefix("ru") { return "ru" }
+            return "en"
+        }()
+        switch (lang, kind) {
+        case ("ko", .needsYou): return "확인이 필요한 요청이 있습니다."
+        case ("ko", .botReply): return "봇이 새 답장을 보냈습니다."
+        case ("ko", .turnCompleted): return "작업이 완료되었습니다."
+        case ("ko", .turnFailed): return "작업이 중단되어 확인이 필요합니다."
+        case ("ja", .needsYou): return "確認が必要なリクエストがあります。"
+        case ("ja", .botReply): return "ボットから新しい返信があります。"
+        case ("ja", .turnCompleted): return "タスクが完了しました。"
+        case ("ja", .turnFailed): return "タスクで注意が必要です。"
+        case ("zh", .needsYou): return "有需要您确认的请求。"
+        case ("zh", .botReply): return "机器人发来新回复。"
+        case ("zh", .turnCompleted): return "任务已完成。"
+        case ("zh", .turnFailed): return "任务需要关注。"
+        case ("es", .needsYou): return "Una solicitud necesita tu respuesta."
+        case ("es", .botReply): return "Un bot envió una nueva respuesta."
+        case ("es", .turnCompleted): return "Una tarea ha finalizado."
+        case ("es", .turnFailed): return "Una tarea necesita atención."
+        case ("pt-BR", .needsYou): return "Uma solicitação precisa da sua resposta."
+        case ("pt-BR", .botReply): return "Um bot enviou uma nova resposta."
+        case ("pt-BR", .turnCompleted): return "Uma tarefa foi concluída."
+        case ("pt-BR", .turnFailed): return "Uma tarefa precisa de atenção."
+        case ("fr", .needsYou): return "Une demande attend votre réponse."
+        case ("fr", .botReply): return "Un bot a envoyé une nouvelle réponse."
+        case ("fr", .turnCompleted): return "Une tâche est terminée."
+        case ("fr", .turnFailed): return "Une tâche nécessite votre attention."
+        case ("de", .needsYou): return "Eine Anfrage wartet auf deine Eingabe."
+        case ("de", .botReply): return "Ein Bot hat geantwortet."
+        case ("de", .turnCompleted): return "Eine Aufgabe wurde abgeschlossen."
+        case ("de", .turnFailed): return "Eine Aufgabe erfordert Aufmerksamkeit."
+        case ("ru", .needsYou): return "Запрос ожидает вашего ответа."
+        case ("ru", .botReply): return "Бот отправил новый ответ."
+        case ("ru", .turnCompleted): return "Задача завершена."
+        case ("ru", .turnFailed): return "Задача требует внимания."
+        case (_, .needsYou): return "A thread needs your input."
+        case (_, .botReply): return "A bot sent a new reply."
+        case (_, .turnCompleted): return "A task finished."
+        case (_, .turnFailed): return "A task needs attention."
+        }
+    }
 }
 
 /// Host-authoritative metadata retained per `InboxDecisionItem.id` from `HostFrame::Inbox` so
@@ -16,8 +496,24 @@ struct InboxResolutionMeta: Sendable {
     let threadID: String
     let requestID: String
     let source: String
+    let requestKind: String
     let firstQuestionID: String?
     let options: [(id: String, label: String)]
+    let remoteMachineNodeID: String?
+    let remoteMachineName: String?
+    let secretRequestKind: InboxSecretRequestKind?
+
+    var remoteMachineWire: [String: Any]? {
+        guard let nodeID = remoteMachineNodeID?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !nodeID.isEmpty else {
+            return nil
+        }
+        let name = remoteMachineName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return [
+            "nodeId": nodeID,
+            "name": (name?.isEmpty == false ? name! : nodeID),
+        ]
+    }
 }
 
 struct LiveProjectRecord: Sendable {
@@ -49,35 +545,138 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     struct CardEntry {
         let summary: ThreadSummary
         let updatedMs: Int64
+        let appliedSeq: UInt64
+        let activeRunID: String?
         let metadata: LiveThreadCardMetadata
+        let isDirect: Bool
+        let transportEnvironmentID: String
+        let pinOrderKey: String?
+
+        init(
+            summary: ThreadSummary,
+            updatedMs: Int64,
+            appliedSeq: UInt64 = 0,
+            activeRunID: String? = nil,
+            metadata: LiveThreadCardMetadata,
+            isDirect: Bool = true,
+            transportEnvironmentID: String = "",
+            pinOrderKey: String? = nil
+        ) {
+            self.summary = summary
+            self.updatedMs = updatedMs
+            self.appliedSeq = appliedSeq
+            self.activeRunID = activeRunID
+            self.metadata = metadata
+            self.isDirect = isDirect
+            self.transportEnvironmentID = transportEnvironmentID
+            self.pinOrderKey = pinOrderKey
+        }
+    }
+
+    private struct TransportLifecycleEntry {
+        let record: LiveThreadCardLifecycleRecord
+        let isDirect: Bool
+        let appliedSeq: UInt64
+        let updatedMs: Int64
+        let transportEnvironmentID: String
     }
 
     let lock = NSLock()
     let threadList = LiveThreadListCatalogStore()
-    var cardsByEnv: [String: [String: CardEntry]] = [:]
+    var cardsByEnv: [String: [String: CardEntry]] = [:] {
+        didSet { invalidateLiveThreadsCacheLocked() }
+    }
+    private var lifecyclesByTransportAndScoped: [String: [String: TransportLifecycleEntry]] = [:]
+    private var cardsRevision: UInt64 = 0
+    private var cachedAllLiveThreads: (revision: UInt64, threads: [ThreadSummary])?
+    private var cachedLiveThreadsByEnv: [String: (revision: UInt64, threads: [ThreadSummary])] = [:]
+    private var cachedLiveThreadsIndex: (
+        revision: UInt64,
+        byMachineAndRaw: [String: [String: ThreadSummary]],
+        metadataByEnvAndRaw: [String: [String: LiveThreadCardMetadata]]
+    )?
     private var projectsByEnv: [String: [String: LiveProjectRecord]] = [:]
     private var inboxByEnv: [String: [InboxDecisionItem]] = [:]
     private var inboxMetaByID: [String: InboxResolutionMeta] = [:]
     private var threadRequestTargetsByID: [String: (environmentID: String, threadID: String)] = [:]
     private var pendingInboxParts: [String: PendingInboxParts] = [:]
     private var hostLabelsByEnv: [String: String] = [:]
+    private var phoneIDByEnv: [String: String] = [:]
+    private var phoneAlertsSupportedByEnv: [String: Bool] = [:]
+    private var cardsCaughtUpEnvs: Set<String> = []
+    private var bufferedPhoneAlerts: [(environmentID: String, socketID: String, event: HostPhoneAlertEvent)] = []
+    private var _onPhoneAlert: (@Sendable (_ environmentID: String, _ socketID: String, _ event: HostPhoneAlertEvent) -> Void)?
+    private static let maxBufferedPhoneAlerts = 64
+    private var _perfFallbackJSONParseCount: Int = 0
     let catalog = LiveHostCatalogStore()
     let botSettings = LiveGoatCoreClientBotSettingsStore()
     let memory = LiveMemoryStore()
     let providerAccountsStore = LiveProviderAccountsStore()
+    let livePreview = LivePreviewRelayBroker()
+
+    var perfFallbackJSONParseCount: Int {
+        lock.withLock { _perfFallbackJSONParseCount }
+    }
+
+    func resetPerfCounters() {
+        lock.withLock { _perfFallbackJSONParseCount = 0 }
+    }
+
+    private func invalidateLiveThreadsCacheLocked() {
+        cardsRevision &+= 1
+        cachedAllLiveThreads = nil
+        cachedLiveThreadsByEnv.removeAll(keepingCapacity: true)
+        cachedLiveThreadsIndex = nil
+    }
 
     var onPhoneHello: (@Sendable (_ environmentID: String, _ socketID: String) -> Void)?
     var onWorkspaceChanged: (@Sendable () -> Void)?
     var onThreadChanged: (@Sendable (_ environmentID: String, _ rawThreadID: String) -> Void)?
+    var onCardsCaughtUp: (@Sendable (_ environmentID: String) -> Void)?
+    var onPushTargetUpdated: (@Sendable (_ environmentID: String, _ target: HostPushTarget) -> Void)?
+    var onNotificationDismissed: (@Sendable (_ environmentID: String, _ socketID: String, _ event: HostNotificationDismissEvent) -> Void)?
+    var onPhoneAlert: (@Sendable (_ environmentID: String, _ socketID: String, _ event: HostPhoneAlertEvent) -> Void)? {
+        get { lock.withLock { _onPhoneAlert } }
+        set {
+            let drained: [(environmentID: String, socketID: String, event: HostPhoneAlertEvent)] = lock.withLock {
+                _onPhoneAlert = newValue
+                guard newValue != nil else { return [] }
+                let out = bufferedPhoneAlerts
+                bufferedPhoneAlerts.removeAll()
+                return out
+            }
+            if let handler = newValue {
+                for item in drained {
+                    handler(item.environmentID, item.socketID, item.event)
+                }
+            }
+        }
+    }
+
+    func caughtUpCardEnvironments() -> Set<String> {
+        lock.withLock { cardsCaughtUpEnvs }
+    }
+
+    func supportsPhoneAlerts(for environmentID: String) -> Bool {
+        lock.withLock { phoneAlertsSupportedByEnv[environmentID] ?? false }
+    }
+
+    static func buildPongReplyIfPing(root: [String: Any]) -> String? {
+        guard (root["type"] as? String) == "ping" else { return nil }
+        let at = (root["at"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? currentRFC3339UTC()
+        return LiveGoatCoreClientProjections.encodeJSON(["type": "pong", "at": at])
+    }
 
     static func buildPongReplyIfPing(_ rawJSON: String) -> String? {
         guard rawJSON.contains("\"ping\""),
-              let obj = LiveGoatCoreClientProjections.parseJSONObject(rawJSON),
-              (obj["type"] as? String) == "ping" else {
+              let obj = LiveGoatCoreClientProjections.parseJSONObject(rawJSON) else {
             return nil
         }
-        let at = (obj["at"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? currentRFC3339UTC()
-        return LiveGoatCoreClientProjections.encodeJSON(["type": "pong", "at": at])
+        return buildPongReplyIfPing(root: obj)
+    }
+
+    func phoneID(for environmentID: String) -> String? {
+        lock.withLock { phoneIDByEnv[environmentID] }
     }
 
     func inboxResolutionMeta(for itemID: String) -> InboxResolutionMeta? {
@@ -112,20 +711,290 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         }
     }
 
+    private var parsedBotProfilesByEnv: [String: [String: (rawJSON: String, parsed: ParsedBotProfile?)]] = [:]
+    private var parsedBotBundlesByKey: [String: (rawJSON: String, parsed: [ParsedBotProfile])] = [:]
+
+    func hasLiveThreads() -> Bool {
+        lock.withLock {
+            cardsByEnv.values.contains { !$0.isEmpty }
+        }
+    }
+
+    /// Deterministic card precedence for relayed-vs-direct & multi-hub deduplication:
+    /// direct paired host ALWAYS beats relayed copy; among relayed copies prefer higher appliedSeq,
+    /// then newer updatedMs, then lexicographically smallest transport environment ID.
+    private static func shouldPreferCard(_ lhs: CardEntry, over rhs: CardEntry) -> Bool {
+        if lhs.isDirect != rhs.isDirect { return lhs.isDirect }
+        if lhs.appliedSeq != rhs.appliedSeq { return lhs.appliedSeq > rhs.appliedSeq }
+        if lhs.updatedMs != rhs.updatedMs { return lhs.updatedMs > rhs.updatedMs }
+        return lhs.transportEnvironmentID < rhs.transportEnvironmentID
+    }
+
+    private static func shouldPreferLifecycle(
+        _ lhs: TransportLifecycleEntry,
+        over rhs: TransportLifecycleEntry
+    ) -> Bool {
+        if lhs.isDirect != rhs.isDirect { return lhs.isDirect }
+        if lhs.appliedSeq != rhs.appliedSeq { return lhs.appliedSeq > rhs.appliedSeq }
+        if lhs.updatedMs != rhs.updatedMs { return lhs.updatedMs > rhs.updatedMs }
+        return lhs.transportEnvironmentID < rhs.transportEnvironmentID
+    }
+
+    private static func sortCardEntries(_ entries: [CardEntry]) -> [ThreadSummary] {
+        entries.sorted { lhs, rhs in
+            if lhs.summary.isPinned != rhs.summary.isPinned {
+                return lhs.summary.isPinned
+            }
+            if lhs.summary.isPinned {
+                switch (lhs.pinOrderKey, rhs.pinOrderKey) {
+                case let (lKey?, rKey?) where lKey != rKey:
+                    return lKey < rKey
+                case (_?, nil):
+                    return true
+                case (nil, _?):
+                    return false
+                default:
+                    break
+                }
+            }
+            return lhs.updatedMs > rhs.updatedMs
+        }.map(\.summary)
+    }
+
+    func pinOrderKey(forScopedID scopedID: String) -> String? {
+        lock.withLock {
+            var best: CardEntry?
+            for envCards in cardsByEnv.values {
+                guard let entry = envCards[scopedID] else { continue }
+                if let current = best {
+                    if Self.shouldPreferCard(entry, over: current) { best = entry }
+                } else {
+                    best = entry
+                }
+            }
+            return best?.pinOrderKey
+        }
+    }
+
+    /// Returns pinned threads with their `pinOrderKey`s in display order for an owning machine.
+    func pinnedEntriesInOrder(forMachineID machineID: String) -> [(scopedID: String, pinOrderKey: String?)] {
+        lock.withLock {
+            var deduped: [String: CardEntry] = [:]
+            for envCards in cardsByEnv.values {
+                for (scopedID, entry) in envCards where entry.summary.isPinned && !entry.summary.isArchived {
+                    let owner = entry.summary.machineID.isEmpty ? entry.transportEnvironmentID : entry.summary.machineID
+                    guard owner == machineID else { continue }
+                    if let existing = deduped[scopedID] {
+                        if Self.shouldPreferCard(entry, over: existing) { deduped[scopedID] = entry }
+                    } else {
+                        deduped[scopedID] = entry
+                    }
+                }
+            }
+            let sorted = deduped.sorted { lhs, rhs in
+                switch (lhs.value.pinOrderKey, rhs.value.pinOrderKey) {
+                case let (lKey?, rKey?) where lKey != rKey:
+                    return lKey < rKey
+                case (_?, nil):
+                    return true
+                case (nil, _?):
+                    return false
+                default:
+                    break
+                }
+                if lhs.value.updatedMs != rhs.value.updatedMs {
+                    return lhs.value.updatedMs > rhs.value.updatedMs
+                }
+                return lhs.key < rhs.key
+            }
+            return sorted.map { ($0.key, $0.value.pinOrderKey) }
+        }
+    }
+
+    /// Seeds a provisional relayed lifecycle record (e.g., right after `startFleetThread` or federated FTS search)
+    /// without overwriting an existing direct lifecycle record for the same scoped thread ID.
+    func seedProvisionalLifecycle(_ record: LiveThreadCardLifecycleRecord, forScopedID scopedID: String) {
+        let entry = TransportLifecycleEntry(
+            record: record,
+            isDirect: record.remoteMachineNodeID == nil,
+            appliedSeq: record.appliedSeq,
+            updatedMs: record.updatedAtMs,
+            transportEnvironmentID: record.transportEnvironmentID
+        )
+        let winner = lock.withLock { () -> LiveThreadCardLifecycleRecord? in
+            if lifecyclesByTransportAndScoped[record.transportEnvironmentID]?[scopedID] == nil {
+                lifecyclesByTransportAndScoped[record.transportEnvironmentID, default: [:]][scopedID] = entry
+            }
+            return winningLifecycleLocked(forScopedID: scopedID)?.record
+        }
+        if let winner {
+            threadList.recordLifecycle(winner, forScopedID: scopedID)
+        }
+    }
+
+    private func winningLifecycleLocked(forScopedID scopedID: String) -> TransportLifecycleEntry? {
+        var best: TransportLifecycleEntry?
+        for byScoped in lifecyclesByTransportAndScoped.values {
+            guard let candidate = byScoped[scopedID] else { continue }
+            if let current = best {
+                if Self.shouldPreferLifecycle(candidate, over: current) {
+                    best = candidate
+                }
+            } else {
+                best = candidate
+            }
+        }
+        return best
+    }
+
     func liveThreads(environmentID: String? = nil) -> [ThreadSummary] {
         lock.withLock {
-            let entries: [CardEntry]
             if let environmentID {
-                entries = Array((cardsByEnv[environmentID] ?? [:]).values)
-            } else {
-                entries = cardsByEnv.values.flatMap(\.values)
-            }
-            return entries.sorted { lhs, rhs in
-                if lhs.summary.isPinned != rhs.summary.isPinned {
-                    return lhs.summary.isPinned
+                if let cached = cachedLiveThreadsByEnv[environmentID], cached.revision == cardsRevision {
+                    return cached.threads
                 }
-                return lhs.updatedMs > rhs.updatedMs
-            }.map(\.summary)
+                var deduped: [String: CardEntry] = [:]
+                for entry in (cardsByEnv[environmentID] ?? [:]).values {
+                    let canonicalKey = entry.summary.id
+                    if let existing = deduped[canonicalKey] {
+                        if Self.shouldPreferCard(entry, over: existing) { deduped[canonicalKey] = entry }
+                    } else {
+                        deduped[canonicalKey] = entry
+                    }
+                }
+                let sorted = Self.sortCardEntries(Array(deduped.values))
+                cachedLiveThreadsByEnv[environmentID] = (revision: cardsRevision, threads: sorted)
+                return sorted
+            }
+            if let cached = cachedAllLiveThreads, cached.revision == cardsRevision {
+                return cached.threads
+            }
+            var deduped: [String: CardEntry] = [:]
+            for envCards in cardsByEnv.values {
+                for entry in envCards.values {
+                    let canonicalKey = entry.summary.id
+                    if let existing = deduped[canonicalKey] {
+                        if Self.shouldPreferCard(entry, over: existing) {
+                            deduped[canonicalKey] = entry
+                        }
+                    } else {
+                        deduped[canonicalKey] = entry
+                    }
+                }
+            }
+            let sorted = Self.sortCardEntries(Array(deduped.values))
+            cachedAllLiveThreads = (revision: cardsRevision, threads: sorted)
+            return sorted
+        }
+    }
+
+    /// Single-pass O(N) cached index of live threads and card metadata grouped by environment + raw thread ID,
+    /// applying direct-beats-relayed deduplication and eliminating per-machine O(M×N) rescans inside `projectWorkspaceBots`.
+    func liveThreadsIndexForBots() -> (
+        byMachineAndRaw: [String: [String: ThreadSummary]],
+        metadataByEnvAndRaw: [String: [String: LiveThreadCardMetadata]]
+    ) {
+        lock.withLock {
+            if let cached = cachedLiveThreadsIndex, cached.revision == cardsRevision {
+                return (cached.byMachineAndRaw, cached.metadataByEnvAndRaw)
+            }
+            var byMachine: [String: [String: ThreadSummary]] = [:]
+            var bestEntryByMachine: [String: [String: CardEntry]] = [:]
+            var metaByEnv: [String: [String: LiveThreadCardMetadata]] = [:]
+            for (envID, envCards) in cardsByEnv {
+                var envMeta: [String: LiveThreadCardMetadata] = [:]
+                envMeta.reserveCapacity(envCards.count)
+                for (scopedID, entry) in envCards {
+                    let raw = HostScopedThreadID.rawThreadID(from: scopedID)
+                    envMeta[raw] = entry.metadata
+                    let machineKey = entry.summary.machineID.isEmpty ? envID : entry.summary.machineID
+                    var machineMap = byMachine[machineKey] ?? [:]
+                    var machineEntries = bestEntryByMachine[machineKey] ?? [:]
+                    if let prev = machineEntries[raw] {
+                        if Self.shouldPreferCard(entry, over: prev) {
+                            machineMap[raw] = entry.summary
+                            machineEntries[raw] = entry
+                            byMachine[machineKey] = machineMap
+                            bestEntryByMachine[machineKey] = machineEntries
+                        }
+                    } else {
+                        machineMap[raw] = entry.summary
+                        machineEntries[raw] = entry
+                        byMachine[machineKey] = machineMap
+                        bestEntryByMachine[machineKey] = machineEntries
+                    }
+                    if machineKey != envID {
+                        var transportMap = byMachine[envID] ?? [:]
+                        var transportEntries = bestEntryByMachine[envID] ?? [:]
+                        if let prev = transportEntries[raw] {
+                            if Self.shouldPreferCard(entry, over: prev) {
+                                transportMap[raw] = entry.summary
+                                transportEntries[raw] = entry
+                                byMachine[envID] = transportMap
+                                bestEntryByMachine[envID] = transportEntries
+                            }
+                        } else {
+                            transportMap[raw] = entry.summary
+                            transportEntries[raw] = entry
+                            byMachine[envID] = transportMap
+                            bestEntryByMachine[envID] = transportEntries
+                        }
+                    }
+                }
+                metaByEnv[envID] = envMeta
+            }
+            cachedLiveThreadsIndex = (revision: cardsRevision, byMachineAndRaw: byMachine, metadataByEnvAndRaw: metaByEnv)
+            return (byMachine, metaByEnv)
+        }
+    }
+
+    /// Incrementally caches `ParsedBotProfile` per `(envID, botID, rawJSON)` so unchanged bot profiles are
+    /// never re-parsed via `JSONSerialization` on subsequent workspace snapshots (0 parses on card updates).
+    func parsedBotProfiles(environmentID: String, botsByID: [String: String]) -> [ParsedBotProfile] {
+        guard !botsByID.isEmpty else { return [] }
+        let existing = lock.withLock { parsedBotProfilesByEnv[environmentID] ?? [:] }
+        var nextCache: [String: (rawJSON: String, parsed: ParsedBotProfile?)] = [:]
+        nextCache.reserveCapacity(botsByID.count)
+        var profiles: [ParsedBotProfile] = []
+        profiles.reserveCapacity(botsByID.count)
+        for (botID, rawJSON) in botsByID {
+            if let hit = existing[botID], hit.rawJSON == rawJSON {
+                nextCache[botID] = hit
+                if let parsed = hit.parsed { profiles.append(parsed) }
+            } else {
+                let parsed = LiveGoatCoreClientProjections.parseBotProfile(json: rawJSON)
+                nextCache[botID] = (rawJSON: rawJSON, parsed: parsed)
+                if let parsed { profiles.append(parsed) }
+            }
+        }
+        lock.withLock {
+            parsedBotProfilesByEnv[environmentID] = nextCache
+        }
+        return LiveGoatCoreClientProjections.sortParsedBotProfiles(profiles)
+    }
+
+    /// Incrementally caches parsed `list_bots` JSON bundles keyed by `(bundleKey, rawJSON)`.
+    func parsedBotBundle(bundleKey: String, rawJSON: String) -> [ParsedBotProfile] {
+        if let hit = lock.withLock({ parsedBotBundlesByKey[bundleKey] }), hit.rawJSON == rawJSON {
+            return hit.parsed
+        }
+        let parsed = LiveGoatCoreClientProjections.parseBotProfiles(json: rawJSON)
+        lock.withLock {
+            parsedBotBundlesByKey[bundleKey] = (rawJSON: rawJSON, parsed: parsed)
+        }
+        return parsed
+    }
+
+    func clearParsedBotCaches(forEnvironment environmentID: String? = nil) {
+        lock.withLock {
+            if let environmentID {
+                parsedBotProfilesByEnv.removeValue(forKey: environmentID)
+                parsedBotBundlesByKey.removeValue(forKey: "env:\(environmentID)")
+                parsedBotBundlesByKey.removeValue(forKey: "hub:\(environmentID)")
+            } else {
+                parsedBotProfilesByEnv.removeAll()
+                parsedBotBundlesByKey.removeAll()
+            }
         }
     }
 
@@ -147,53 +1016,91 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     }
 
     func clearEnvironment(_ environmentID: String) {
-        lock.withLock {
+        let survivingLifecycles: [(scopedID: String, record: LiveThreadCardLifecycleRecord)] = lock.withLock {
+            let removedKeys = Array((lifecyclesByTransportAndScoped.removeValue(forKey: environmentID) ?? [:]).keys)
             cardsByEnv.removeValue(forKey: environmentID)
             projectsByEnv.removeValue(forKey: environmentID)
             inboxByEnv.removeValue(forKey: environmentID)
             pendingInboxParts.removeValue(forKey: environmentID)
+            phoneIDByEnv.removeValue(forKey: environmentID)
+            phoneAlertsSupportedByEnv.removeValue(forKey: environmentID)
+            cardsCaughtUpEnvs.remove(environmentID)
+            parsedBotProfilesByEnv.removeValue(forKey: environmentID)
+            parsedBotBundlesByKey.removeValue(forKey: "env:\(environmentID)")
+            parsedBotBundlesByKey.removeValue(forKey: "hub:\(environmentID)")
             inboxMetaByID = inboxMetaByID.filter { $0.value.environmentID != environmentID }
             threadRequestTargetsByID = threadRequestTargetsByID.filter { $0.value.environmentID != environmentID }
+            return removedKeys.compactMap { scoped in
+                winningLifecycleLocked(forScopedID: scoped).map { (scoped, $0.record) }
+            }
         }
         threadList.clearEnvironment(environmentID)
+        for item in survivingLifecycles {
+            threadList.recordLifecycle(item.record, forScopedID: item.scopedID)
+        }
         catalog.clearEnvironment(environmentID)
         botSettings.clearEnvironment(environmentID)
         memory.clear(environmentID)
         providerAccountsStore.clear(environmentID)
+        livePreview.clearEnvironment(environmentID)
     }
 
     func handleInboundFrame(
         environmentID: String,
         socketID: String = "",
         rawJSON: String,
+        preParsedRoot: [String: Any]? = nil,
         machineNameLookup: (String) -> String
     ) {
-        guard let root = LiveGoatCoreClientProjections.parseJSONObject(rawJSON),
-              let frameType = root["type"] as? String else {
+        let root: [String: Any]
+        if let preParsedRoot {
+            root = preParsedRoot
+        } else {
+            lock.withLock { _perfFallbackJSONParseCount += 1 }
+            guard let parsed = LiveGoatCoreClientProjections.parseJSONObject(rawJSON) else { return }
+            root = parsed
+        }
+        guard let frameType = root["type"] as? String else {
             return
         }
         memory.handle(frameType, root: root, environmentID: environmentID, socketID: socketID)
-        if botSettings.handleFrame(frameType, root: root, environmentID: environmentID) {
-            onWorkspaceChanged?()
-        }
+        livePreview.handleFrame(frameType, root: root, environmentID: environmentID)
+        var workspaceChanged = botSettings.handleFrame(frameType, root: root, environmentID: environmentID)
+        var changedThreadsToNotify: [(environmentID: String, rawThreadID: String)] = []
+        var cardsCaughtUpEnv: String?
         switch frameType {
         case "phone_hello":
             let reportedEnv = (root["environmentId"] as? String) ?? ""
             let label = (root["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             GoatCoreLog.info("Received phone_hello env=\(environmentID) reportedEnv=\(reportedEnv) label=\(label)")
             if !label.isEmpty { lock.withLock { hostLabelsByEnv[environmentID] = label } }
+            if let phoneID = (root["phoneId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !phoneID.isEmpty {
+                lock.withLock { phoneIDByEnv[environmentID] = phoneID }
+            }
             if let nodeID = (root["nodeId"] as? String) ?? (reportedEnv.isEmpty ? nil : reportedEnv) {
                 catalog.recordLocalNodeID(nodeID, forTransport: environmentID)
             }
+            let helloObj = root["hello"] as? [String: Any]
+            let capabilities = (root["capabilities"] as? [String]) ?? (helloObj?["capabilities"] as? [String]) ?? []
+            lock.withLock {
+                phoneAlertsSupportedByEnv[environmentID] = capabilities.contains("phone_alerts/1")
+            }
             catalog.updateBotChatTabsSupport(from: root, environmentID: environmentID)
+            if let pushObj = root["push"] as? [String: Any],
+               let baseURL = (pushObj["baseUrl"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+               let accountID = (pushObj["accountId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty {
+                let entitlement = (pushObj["entitlement"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                onPushTargetUpdated?(environmentID, HostPushTarget(baseURL: baseURL, accountID: accountID, entitlement: entitlement))
+            }
             onPhoneHello?(environmentID, socketID)
             memory.notifyAccessChanged(environmentID)
-            onWorkspaceChanged?()
+            workspaceChanged = true
 
         case "projects":
             handleProjectsFrame(root, environmentID: environmentID)
             catalog.updateProjects(from: root, environmentID: environmentID)
-            onWorkspaceChanged?()
+            workspaceChanged = true
 
         case "providers":
             catalog.updateProviders(from: root, environmentID: environmentID)
@@ -201,111 +1108,195 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
                 backPatchProviderDrivers(for: environmentID)
             }
             receiveProviderAccounts(root, environmentID: environmentID, socketID: socketID, label: machineNameLookup(environmentID))
-            onWorkspaceChanged?()
+            workspaceChanged = true
 
         case "fleet":
             catalog.updateFleet(from: root, transportEnvironmentID: environmentID)
-            onWorkspaceChanged?()
+            workspaceChanged = true
 
         case "fleet_summary":
             catalog.updateFleetSummary(from: root, transportEnvironmentID: environmentID)
-            onWorkspaceChanged?()
+            workspaceChanged = true
 
         case "fleet_delta":
             catalog.updateFleetDelta(from: root, transportEnvironmentID: environmentID)
-            onWorkspaceChanged?()
+            workspaceChanged = true
 
         case "bot_upsert":
             if botSettings.handleFrame("bot_changed", root: root, environmentID: environmentID) {
-                onWorkspaceChanged?()
+                workspaceChanged = true
             }
 
         case "bot_delete":
             if botSettings.handleFrame("bot_removed", root: root, environmentID: environmentID) {
-                onWorkspaceChanged?()
+                workspaceChanged = true
             }
 
         case "bot_profiles":
             let list = (root["bots"] as? [[String: Any]]) ?? (root["profiles"] as? [[String: Any]]) ?? []
             for botObj in list { botSettings.upsertBotProfileObject(environmentID: environmentID, botObject: botObj) }
-            if !list.isEmpty { onWorkspaceChanged?() }
+            if !list.isEmpty { workspaceChanged = true }
 
         case "host_status":
             threadList.updateHostStatus(from: root, environmentID: environmentID)
             catalog.updatePoolOwner(from: root, environmentID: environmentID)
             catalog.updateBotChatTabsSupport(from: root, environmentID: environmentID)
-            onWorkspaceChanged?()
+            workspaceChanged = true
 
         case "cards_reset":
-            let remoteNode = ((root["machine"] as? [String: Any])?["nodeId"] as? String)?
+            let rawRemoteNode = ((root["machine"] as? [String: Any])?["nodeId"] as? String)?
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            lock.withLock {
-                if remoteNode.isEmpty {
-                    cardsByEnv.removeValue(forKey: environmentID)
+            let canonicalRemote = rawRemoteNode.isEmpty
+                ? ""
+                : (catalog.transportEnvironmentID(forLocalNodeID: rawRemoteNode) ?? rawRemoteNode)
+            let (removedKeys, surviving): ([String], [(scopedID: String, record: LiveThreadCardLifecycleRecord)]) = lock.withLock {
+                var removed: [String] = []
+                if canonicalRemote.isEmpty {
+                    removed = Array((cardsByEnv.removeValue(forKey: environmentID) ?? [:]).keys)
+                    lifecyclesByTransportAndScoped.removeValue(forKey: environmentID)
                 } else {
-                    cardsByEnv[environmentID] = cardsByEnv[environmentID]?.filter {
-                        $0.value.summary.machineID != remoteNode
+                    if let current = cardsByEnv[environmentID] {
+                        removed = current.compactMap { ($0.value.summary.machineID == canonicalRemote || $0.value.summary.machineID == rawRemoteNode) ? $0.key : nil }
+                        cardsByEnv[environmentID] = current.filter {
+                            $0.value.summary.machineID != canonicalRemote && $0.value.summary.machineID != rawRemoteNode
+                        }
+                    }
+                    if var transportLife = lifecyclesByTransportAndScoped[environmentID] {
+                        for key in removed { transportLife.removeValue(forKey: key) }
+                        lifecyclesByTransportAndScoped[environmentID] = transportLife
                     }
                 }
+                let survivors = removed.compactMap { scoped in
+                    winningLifecycleLocked(forScopedID: scoped).map { (scoped, $0.record) }
+                }
+                return (removed, survivors)
             }
-            threadList.clearCards(transportEnvironmentID: environmentID, remoteNodeID: remoteNode.nilIfEmpty)
-            onWorkspaceChanged?()
+            let survivorKeys = Set(surviving.map(\.scopedID))
+            for key in removedKeys where !survivorKeys.contains(key) {
+                threadList.removeLifecycle(forScopedID: key)
+            }
+            for item in surviving {
+                threadList.recordLifecycle(item.record, forScopedID: item.scopedID)
+            }
+            workspaceChanged = true
 
         case "card_changed":
             if let card = root["card"] as? [String: Any] {
-                upsertCards([card], environmentID: environmentID, machineNameLookup: machineNameLookup)
-                onWorkspaceChanged?()
+                changedThreadsToNotify = upsertCards([card], environmentID: environmentID, machineNameLookup: machineNameLookup)
+                workspaceChanged = true
             }
 
         case "cards_changed":
             if let cards = root["cards"] as? [[String: Any]], !cards.isEmpty {
-                upsertCards(cards, environmentID: environmentID, machineNameLookup: machineNameLookup)
-                onWorkspaceChanged?()
+                changedThreadsToNotify = upsertCards(cards, environmentID: environmentID, machineNameLookup: machineNameLookup)
+                workspaceChanged = true
             }
 
         case "card_removed":
             if let threadID = (root["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
                !threadID.isEmpty {
-                let targetEnv = ((root["machine"] as? [String: Any])?["nodeId"] as? String)?
-                    .trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? environmentID
-                let scoped = HostScopedThreadID.format(environmentID: targetEnv, threadID: threadID)
-                _ = lock.withLock { cardsByEnv[environmentID]?.removeValue(forKey: scoped) }
-                threadList.removeLifecycle(forScopedID: scoped)
-                catalog.setComposerConfigBaseline(nil, forScopedThread: scoped)
-                onWorkspaceChanged?()
+                let rawTargetEnv = ((root["machine"] as? [String: Any])?["nodeId"] as? String)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+                let canonicalEnv = rawTargetEnv.flatMap { catalog.transportEnvironmentID(forLocalNodeID: $0) }
+                    ?? rawTargetEnv
+                    ?? environmentID
+                let scoped = HostScopedThreadID.format(environmentID: canonicalEnv, threadID: threadID)
+                let survivingWinner: LiveThreadCardLifecycleRecord? = lock.withLock {
+                    _ = cardsByEnv[environmentID]?.removeValue(forKey: scoped)
+                    _ = lifecyclesByTransportAndScoped[environmentID]?.removeValue(forKey: scoped)
+                    if let rawTargetEnv, rawTargetEnv != canonicalEnv {
+                        let legacyScoped = HostScopedThreadID.format(environmentID: rawTargetEnv, threadID: threadID)
+                        _ = cardsByEnv[environmentID]?.removeValue(forKey: legacyScoped)
+                        _ = lifecyclesByTransportAndScoped[environmentID]?.removeValue(forKey: legacyScoped)
+                    }
+                    return winningLifecycleLocked(forScopedID: scoped)?.record
+                }
+                if let survivingWinner {
+                    threadList.recordLifecycle(survivingWinner, forScopedID: scoped)
+                } else {
+                    threadList.removeLifecycle(forScopedID: scoped)
+                    catalog.setComposerConfigBaseline(nil, forScopedThread: scoped)
+                }
+                workspaceChanged = true
             }
 
         case "cards_caught_up":
-            let count = lock.withLock { cardsByEnv[environmentID]?.count ?? 0 }
+            let count = lock.withLock { () -> Int in
+                cardsCaughtUpEnvs.insert(environmentID)
+                return cardsByEnv[environmentID]?.count ?? 0
+            }
             GoatCoreLog.info("Cards caught up env=\(environmentID) count=\(count)")
-            onWorkspaceChanged?()
+            workspaceChanged = true
+            cardsCaughtUpEnv = environmentID
 
         case "inbox":
             handleInboxFrame(root, environmentID: environmentID, machineNameLookup: machineNameLookup)
-            onWorkspaceChanged?()
+            workspaceChanged = true
 
         case "thread_event":
             if let rawThreadID = (root["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
                !rawThreadID.isEmpty {
+                let targetEnv = ((root["machine"] as? [String: Any])?["nodeId"] as? String)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? environmentID
                 if let line = root["line"] as? [String: Any] {
-                    registerInlineRequestTargets(in: [line], environmentID: environmentID, rawThreadID: rawThreadID)
+                    registerInlineRequestTargets(in: [line], environmentID: targetEnv, rawThreadID: rawThreadID)
                 }
-                onThreadChanged?(environmentID, rawThreadID)
+                onThreadChanged?(targetEnv, rawThreadID)
             }
 
         case "thread_event_batch":
             if let rawThreadID = (root["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
                !rawThreadID.isEmpty {
+                let targetEnv = ((root["machine"] as? [String: Any])?["nodeId"] as? String)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? environmentID
                 if let lines = root["lines"] as? [[String: Any]] {
-                    registerInlineRequestTargets(in: lines, environmentID: environmentID, rawThreadID: rawThreadID)
+                    registerInlineRequestTargets(in: lines, environmentID: targetEnv, rawThreadID: rawThreadID)
                 }
-                onThreadChanged?(environmentID, rawThreadID)
+                onThreadChanged?(targetEnv, rawThreadID)
             }
 
-        case "thread_reset":
+        case "thread_reset", "thread_caught_up", "item_started":
             if let rawThreadID = (root["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
                !rawThreadID.isEmpty {
-                onThreadChanged?(environmentID, rawThreadID)
+                let targetEnv = ((root["machine"] as? [String: Any])?["nodeId"] as? String)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? environmentID
+                onThreadChanged?(targetEnv, rawThreadID)
+            }
+
+        case "notification_dismissed":
+            if let threadID = (root["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !threadID.isEmpty,
+               let seq = LiveGoatCoreClientProjections.uint64Value(root["sequence"]),
+               let rawReason = (root["reason"] as? String)?.lowercased(),
+               let reason = HostNotificationDismissEvent.Reason(rawValue: rawReason) {
+                let requestID = (root["requestId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+                let openAsks = UInt32(clamping: LiveGoatCoreClientProjections.uint64Value(root["threadOpenAsks"]) ?? 0)
+                let badgeCount = LiveGoatCoreClientProjections.uint64Value(root["badgeCount"]).map { UInt32(clamping: $0) }
+                let event = HostNotificationDismissEvent(
+                    environmentID: environmentID,
+                    sequence: seq,
+                    threadID: threadID,
+                    requestID: requestID,
+                    reason: reason,
+                    threadOpenAsks: openAsks,
+                    badgeCount: badgeCount
+                )
+                onNotificationDismissed?(environmentID, socketID, event)
+            }
+
+        case "phone_alert":
+            if let alert = HostPhoneAlertEvent.parse(from: root, environmentID: environmentID) {
+                let handler: (@Sendable (_ environmentID: String, _ socketID: String, _ event: HostPhoneAlertEvent) -> Void)? = lock.withLock {
+                    if let existing = _onPhoneAlert {
+                        return existing
+                    }
+                    bufferedPhoneAlerts.append((environmentID, socketID, alert))
+                    if bufferedPhoneAlerts.count > Self.maxBufferedPhoneAlerts {
+                        bufferedPhoneAlerts.removeFirst(bufferedPhoneAlerts.count - Self.maxBufferedPhoneAlerts)
+                    }
+                    return nil
+                }
+                handler?(environmentID, socketID, alert)
             }
 
         case "error":
@@ -317,6 +1308,15 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
 
         default:
             break
+        }
+        if workspaceChanged {
+            onWorkspaceChanged?()
+        }
+        if let cardsCaughtUpEnv {
+            onCardsCaughtUp?(cardsCaughtUpEnv)
+        }
+        for changed in changedThreadsToNotify {
+            onThreadChanged?(changed.environmentID, changed.rawThreadID)
         }
     }
 
@@ -347,21 +1347,17 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         lock.withLock {
             projectsByEnv[environmentID] = map
             guard var envCards = cardsByEnv[environmentID] else { return }
+            var changed = false
             for (key, entry) in envCards {
                 guard let pid = entry.metadata.projectID, let proj = map[pid] else { continue }
                 let s = entry.summary
                 let joinedTitle = proj.title ?? s.projectTitle
                 let joinedRoot = proj.workspaceRoot ?? s.projectWorkspaceRoot
                 guard joinedTitle != s.projectTitle || joinedRoot != s.projectWorkspaceRoot else { continue }
-                let updated = ThreadSummary(
-                    id: s.id, title: s.title, projectName: joinedTitle ?? "", machineName: s.machineName,
-                    previewText: s.previewText, runState: s.runState, unreadCount: s.unreadCount,
-                    isPinned: s.isPinned, isArchived: s.isArchived, isOwnedAgent: s.isOwnedAgent,
-                    machineID: s.machineID, status: s.status, projectID: s.projectID,
-                    projectTitle: joinedTitle, projectWorkspaceRoot: joinedRoot, updatedAt: s.updatedAt,
-                    providerID: s.providerID, botSession: s.botSession, botWorkKind: s.botWorkKind,
-                    launchedBy: s.launchedBy, lineageParentThreadID: s.lineageParentThreadID,
-                    lineageRelationship: s.lineageRelationship, sideChatOfThreadID: s.sideChatOfThreadID
+                let updated = s.copying(
+                    projectName: joinedTitle ?? "",
+                    projectTitle: joinedTitle,
+                    projectWorkspaceRoot: joinedRoot
                 )
                 let nextMeta = LiveThreadCardMetadata(
                     projectID: entry.metadata.projectID,
@@ -372,22 +1368,35 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
                     activeRunStartedAt: entry.metadata.activeRunStartedAt,
                     engine: entry.metadata.engine
                 )
-                envCards[key] = CardEntry(summary: updated, updatedMs: entry.updatedMs, metadata: nextMeta)
+                envCards[key] = CardEntry(
+                    summary: updated,
+                    updatedMs: entry.updatedMs,
+                    appliedSeq: entry.appliedSeq,
+                    activeRunID: entry.activeRunID,
+                    metadata: nextMeta,
+                    isDirect: entry.isDirect,
+                    transportEnvironmentID: entry.transportEnvironmentID,
+                    pinOrderKey: entry.pinOrderKey
+                )
+                changed = true
             }
-            cardsByEnv[environmentID] = envCards
+            if changed {
+                cardsByEnv[environmentID] = envCards
+            }
         }
     }
 
+    @discardableResult
     private func upsertCards(
         _ cards: [[String: Any]],
         environmentID: String,
         machineNameLookup: (String) -> String
-    ) {
+    ) -> [(environmentID: String, rawThreadID: String)] {
         let (cachedLabel, projects) = lock.withLock {
             (hostLabelsByEnv[environmentID], projectsByEnv[environmentID] ?? [:])
         }
         let defaultName = cachedLabel ?? machineNameLookup(environmentID)
-        var parsed: [(key: String, entry: CardEntry)] = []
+        var parsed: [(key: String, entry: CardEntry, lifecycle: LiveThreadCardLifecycleRecord)] = []
         parsed.reserveCapacity(cards.count)
         for obj in cards {
             if let item = parseThreadCard(
@@ -396,14 +1405,48 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
                 parsed.append(item)
             }
         }
-        guard !parsed.isEmpty else { return }
-        lock.withLock {
+        guard !parsed.isEmpty else { return [] }
+        let (changedThreads, winningLifecycles) = lock.withLock {
+            () -> ([(environmentID: String, rawThreadID: String)], [(scopedID: String, record: LiveThreadCardLifecycleRecord)]) in
             var envCards = cardsByEnv[environmentID] ?? [:]
+            var transportLifecycles = lifecyclesByTransportAndScoped[environmentID] ?? [:]
+            var changed: [(environmentID: String, rawThreadID: String)] = []
+            var winners: [(scopedID: String, record: LiveThreadCardLifecycleRecord)] = []
             for item in parsed {
+                let previous = envCards[item.key]
                 envCards[item.key] = item.entry
+                transportLifecycles[item.key] = TransportLifecycleEntry(
+                    record: item.lifecycle,
+                    isDirect: item.entry.isDirect,
+                    appliedSeq: item.entry.appliedSeq,
+                    updatedMs: item.entry.updatedMs,
+                    transportEnvironmentID: environmentID
+                )
+                let progressed = previous == nil
+                    || item.entry.appliedSeq != previous?.appliedSeq
+                    || item.entry.summary.runState != previous?.summary.runState
+                    || item.entry.summary.status != previous?.summary.status
+                    || item.entry.activeRunID != previous?.activeRunID
+                    || item.entry.updatedMs > (previous?.updatedMs ?? 0)
+                if progressed {
+                    let rawID = HostScopedThreadID.rawThreadID(from: item.key)
+                    let targetEnv = item.entry.summary.machineID.isEmpty ? environmentID : item.entry.summary.machineID
+                    changed.append((environmentID: targetEnv, rawThreadID: rawID))
+                }
             }
             cardsByEnv[environmentID] = envCards
+            lifecyclesByTransportAndScoped[environmentID] = transportLifecycles
+            for item in parsed {
+                if let winner = winningLifecycleLocked(forScopedID: item.key) {
+                    winners.append((item.key, winner.record))
+                }
+            }
+            return (changed, winners)
         }
+        for winner in winningLifecycles {
+            threadList.recordLifecycle(winner.record, forScopedID: winner.scopedID)
+        }
+        return changedThreads
     }
 
     private func handleInboxFrame(
@@ -472,14 +1515,16 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         environmentID: String,
         defaultEnvName: String,
         projects: [String: LiveProjectRecord]
-    ) -> (key: String, entry: CardEntry)? {
+    ) -> (key: String, entry: CardEntry, lifecycle: LiveThreadCardLifecycleRecord)? {
         guard let rawID = (obj["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
               !rawID.isEmpty else {
             return nil
         }
         let remoteMachine = obj["machine"] as? [String: Any]
-        let envID = (remoteMachine?["nodeId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            .nilIfEmpty ?? environmentID
+        let rawRemoteNodeID = (remoteMachine?["nodeId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let canonicalPairedEnv = rawRemoteNodeID.flatMap { catalog.transportEnvironmentID(forLocalNodeID: $0) }
+        let envID = canonicalPairedEnv ?? rawRemoteNodeID ?? environmentID
+        let isDirect = (envID == environmentID)
         let envName = (remoteMachine?["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             .nilIfEmpty ?? defaultEnvName
         let title = (obj["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -540,7 +1585,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         )
 
         let scopedID = HostScopedThreadID.format(environmentID: envID, threadID: rawID)
-        let lifecycleRecord = LiveThreadListCatalogStore.parseLifecycleRecord(
+        let parsedLifecycle = LiveThreadListCatalogStore.parseLifecycleRecord(
             from: obj,
             transportEnvironmentID: environmentID,
             rawThreadID: rawID,
@@ -549,17 +1594,52 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
             providerInstanceID: resolvedProvider.rawInstanceID,
             updatedAtMs: parsedUpdatedMs ?? 0
         )
-        threadList.recordLifecycle(lifecycleRecord, forScopedID: scopedID)
+        let lifecycleRecord: LiveThreadCardLifecycleRecord = if isDirect && parsedLifecycle.remoteMachineNodeID != nil {
+            LiveThreadCardLifecycleRecord(
+                transportEnvironmentID: environmentID,
+                rawThreadID: parsedLifecycle.rawThreadID,
+                appliedSeq: parsedLifecycle.appliedSeq,
+                settled: parsedLifecycle.settled,
+                snoozedUntil: parsedLifecycle.snoozedUntil,
+                snoozedAtMs: parsedLifecycle.snoozedAtMs,
+                wokeAt: parsedLifecycle.wokeAt,
+                wokeAtMs: parsedLifecycle.wokeAtMs,
+                unread: parsedLifecycle.unread,
+                openAsks: parsedLifecycle.openAsks,
+                isWorking: parsedLifecycle.isWorking,
+                isWaiting: parsedLifecycle.isWaiting,
+                needsInput: parsedLifecycle.needsInput,
+                hasOpenApprovalOrOtherRequest: parsedLifecycle.hasOpenApprovalOrOtherRequest,
+                hasChildAttention: parsedLifecycle.hasChildAttention,
+                isQueuedOnHost: parsedLifecycle.isQueuedOnHost,
+                needsYouAtMs: parsedLifecycle.needsYouAtMs,
+                latestFailedAtMs: parsedLifecycle.latestFailedAtMs,
+                latestUserMessageAtMs: parsedLifecycle.latestUserMessageAtMs,
+                latestRunCompletedAtMs: parsedLifecycle.latestRunCompletedAtMs,
+                updatedAtMs: parsedLifecycle.updatedAtMs,
+                branch: parsedLifecycle.branch,
+                remoteMachineNodeID: nil,
+                remoteMachineName: nil,
+                autoSettleDisabled: parsedLifecycle.autoSettleDisabled,
+                providerInstanceID: parsedLifecycle.providerInstanceID
+            )
+        } else {
+            parsedLifecycle
+        }
 
+        let foldMeta = LiveThreadCardFoldMetadata.parse(from: obj, catalog: catalog)
+        let latestAnswerExcerpt = (obj["latestAnswerExcerpt"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let pinOrderKey = (obj["pinOrderKey"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
         let summary = ThreadSummary(
             id: scopedID,
             title: title,
             projectName: projectTitle ?? "",
             machineName: envName,
-            previewText: "",
+            previewText: latestAnswerExcerpt ?? "",
             runState: status.runState,
             unreadCount: unreadCount,
-            isPinned: ((obj["pinnedAt"] as? String)?.nilIfEmpty != nil),
+            isPinned: ((obj["pinnedAt"] as? String)?.nilIfEmpty != nil) || (pinOrderKey != nil),
             isArchived: ((obj["archivedAt"] as? String)?.nilIfEmpty != nil),
             isOwnedAgent: (kindStr != "worker"),
             machineID: envID,
@@ -574,10 +1654,12 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
             launchedBy: launchedBy,
             lineageParentThreadID: lineageParent,
             lineageRelationship: lineageRelationship,
-            sideChatOfThreadID: sideChatOf
+            sideChatOfThreadID: sideChatOf,
+            parentThreadID: foldMeta.parentThreadID,
+            launchOrigin: foldMeta.launchOrigin,
+            organizedParent: foldMeta.organizedParent,
+            childCounts: foldMeta.childCounts
         )
-        let latestAnswerExcerpt = (obj["latestAnswerExcerpt"] as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
         let activeRunStartedAt = Self.parseRFC3339Ms(obj["activeRunStartedAt"] as? String)
             .map { Date(timeIntervalSince1970: Double($0) / 1000.0) }
         let meta = LiveThreadCardMetadata(
@@ -589,7 +1671,22 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
             activeRunStartedAt: activeRunStartedAt,
             engine: LiveThreadEngineConfig.parse(from: obj)
         )
-        return (scopedID, CardEntry(summary: summary, updatedMs: parsedUpdatedMs ?? 0, metadata: meta))
+        let appliedSeq = LiveGoatCoreClientProjections.uint64Value(obj["appliedSeq"]) ?? 0
+        let activeRunID = (obj["activeRunId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        return (
+            scopedID,
+            CardEntry(
+                summary: summary,
+                updatedMs: parsedUpdatedMs ?? 0,
+                appliedSeq: appliedSeq,
+                activeRunID: activeRunID,
+                metadata: meta,
+                isDirect: isDirect,
+                transportEnvironmentID: environmentID,
+                pinOrderKey: pinOrderKey
+            ),
+            lifecycleRecord
+        )
     }
 
     /// Rejects raw UUID project IDs (RN `projectFolderLabel` in `contracts-rs/src/folderPlacement.ts:55-77`).
@@ -598,20 +1695,15 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     }
 
     static func parseRFC3339Ms(_ raw: String?) -> Int64? {
-        guard let text = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = fractional.date(from: text) { return Int64(date.timeIntervalSince1970 * 1000.0) }
-        let plain = ISO8601DateFormatter()
-        plain.formatOptions = [.withInternetDateTime]
-        return plain.date(from: text).map { Int64($0.timeIntervalSince1970 * 1000.0) }
+        RFC3339FastParser.parseEpochMs(raw)
+    }
+
+    static func formatRFC3339UTC(_ date: Date) -> String {
+        RFC3339FastParser.formatUTC(date)
     }
 
     private static func currentRFC3339UTC() -> String {
-        let fmt = ISO8601DateFormatter()
-        fmt.timeZone = TimeZone(secondsFromGMT: 0)
-        fmt.formatOptions = [.withInternetDateTime]
-        return fmt.string(from: Date())
+        RFC3339FastParser.formatUTC(Date())
     }
 }
 

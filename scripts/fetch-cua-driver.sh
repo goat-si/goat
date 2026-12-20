@@ -81,7 +81,7 @@ case "$PLATFORM" in
     ;;
   windows-x86_64)
     EXT=zip
-    SHA256=974730c6febde2e8a0a2be55aa64cdec73a0c2c84a2ad74b965008d46d35729a
+    SHA256=974730c6febde2e8a0a2be55aa64cdec73a0c2c84a2ad74b965008d46d37529a
     ;;
   windows-arm64)
     EXT=zip

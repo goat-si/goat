@@ -28,25 +28,47 @@ if hasLocalGoatClientCore {
     packageTargets.append(
         .target(
             name: "GoatClientCore",
-            dependencies: ["GoatClientCoreFFI"],
+            dependencies: [.target(name: "GoatClientCoreFFI", condition: .when(platforms: [.iOS]))],
             path: "Vendor/GoatClientCore",
             swiftSettings: [
                 .swiftLanguageMode(.v5),
             ]
         )
     )
-    coreDependencies.append("GoatClientCore")
+    coreDependencies.append(.target(name: "GoatClientCore", condition: .when(platforms: [.iOS])))
+}
+
+var coreExcludes: [String] = [
+    "Configs",
+    "README.md",
+    "Resources/Assets.xcassets",
+    "Sources/AppEntry",
+    "SupportingFiles",
+    "Tests",
+    "project.yml",
+    "scripts",
+]
+for optionalEntry in ["Vendor", "DerivedData"] {
+    if FileManager.default.fileExists(atPath: packageDir.appendingPathComponent(optionalEntry).path) {
+        coreExcludes.append(optionalEntry)
+    }
+}
+if let rootEntries = try? FileManager.default.contentsOfDirectory(atPath: packageDir.path) {
+    for entry in rootEntries where entry.hasSuffix(".xcodeproj") || entry.hasSuffix(".xcworkspace") {
+        coreExcludes.append(entry)
+    }
 }
 
 packageTargets.append(
     .target(
         name: "GoatMobileiOSCore",
         dependencies: coreDependencies,
-        path: "Sources",
-        exclude: [
-            "AppEntry",
+        path: ".",
+        exclude: coreExcludes,
+        resources: [
+            .process("Sources/Resources"),
+            .process("Resources/Localizable.xcstrings"),
         ],
-        resources: [.process("Resources")],
         swiftSettings: [
             .enableUpcomingFeature("ExistentialAny"),
         ],

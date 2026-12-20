@@ -18,6 +18,7 @@ struct GoatBotComposerBar: View {
     @State private var showsFiles = false
     @State private var showsCamera = false
     @State private var cameraGeneration = 0
+    @State private var voiceDraftRevision = 0
     @State private var voice: VoiceInputViewModel = ComposerDictationEngine.makeVoiceInput()
 
     private var title: String { viewModel.bot?.name ?? "" }
@@ -32,6 +33,9 @@ struct GoatBotComposerBar: View {
             composerCapsule
                 // The box keeps its height; the menu above it gives way (P11O-06).
                 .fixedSize(horizontal: false, vertical: true)
+        }
+        .onChange(of: viewModel.composerText) { _, _ in
+            voiceDraftRevision &+= 1
         }
     }
 
@@ -209,14 +213,17 @@ struct GoatBotComposerBar: View {
         }
     }
 
-    /// RN GoatBotModelPill (iconOnly in 1-row compact capsule): provider glyph + chevron.down.
+    /// RN GoatBotModelPill (iconOnly in 1-row compact capsule): real active provider glyph + chevron.down.
+    /// Opens the Model/Effort Picker sheet (NEVER Bot Home / Routines).
     private var modelPillButton: some View {
-        Button {
-            viewModel.navigation.openHome()
+        let enabled = viewModel.canOpenModelPicker
+        let label = viewModel.activeModelLabel.map { "Choose model, \($0)" } ?? "Choose model"
+        return Button {
+            viewModel.presentModelPicker()
         } label: {
             HStack(spacing: 4) {
                 GoatProviderGlyph(
-                    provider: nil,
+                    provider: viewModel.activeProviderID,
                     size: 16,
                     renderingMode: .monochrome,
                     decorative: true
@@ -232,9 +239,10 @@ struct GoatBotComposerBar: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(!viewModel.chatCanSend)
-        .opacity(viewModel.chatCanSend ? 1 : 0.45)
-        .accessibilityLabel("Bot model and settings")
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.45)
+        .accessibilityLabel(label)
+        .accessibilityHint("Chooses the model")
     }
 
     @ViewBuilder
@@ -264,7 +272,7 @@ struct GoatBotComposerBar: View {
             text: viewModel.composerText,
             selectionStart: count,
             selectionEnd: count,
-            revision: 0
+            revision: voiceDraftRevision
         )
     }
 

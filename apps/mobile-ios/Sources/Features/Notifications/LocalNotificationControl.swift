@@ -32,9 +32,16 @@ public protocol LocalNotificationControlling: AnyObject {
 #if os(iOS) && canImport(UserNotifications)
 public final class SystemLocalNotificationCenter: LocalNotificationControlling {
     private let center: UNUserNotificationCenter
+    private let registerForRemoteNotifications: @MainActor () -> Void
 
-    public init(center: UNUserNotificationCenter = .current()) {
+    public init(
+        center: UNUserNotificationCenter = .current(),
+        registerForRemoteNotifications: @escaping @MainActor () -> Void = {
+            UIApplication.shared.registerForRemoteNotifications()
+        }
+    ) {
         self.center = center
+        self.registerForRemoteNotifications = registerForRemoteNotifications
     }
 
     public func currentPermission() async -> SettingsNotificationPermission {
@@ -47,16 +54,27 @@ public final class SystemLocalNotificationCenter: LocalNotificationControlling {
     }
 
     /// RN requestAgentNotificationPermission: already granted stays granted, a denied status is not asked again.
+    /// Triggers APNs remote notification registration immediately once permission is granted so cold-start
+    /// `.notDetermined` installs receive their APNs device token without requiring a relaunch.
     public func requestPermission() async -> LocalNotificationRequestOutcome {
         switch await currentPermission() {
-        case .enabled: return .granted
-        case .disabled: return .denied
-        case .unsupported: return .unsupported
-        case .checking, .undetermined: break
+        case .enabled:
+            registerForRemoteNotifications()
+            return .granted
+        case .disabled:
+            return .denied
+        case .unsupported:
+            return .unsupported
+        case .checking, .undetermined:
+            break
         }
         do {
             let granted = try await center.requestAuthorization(options: [.alert, .badge, .sound])
-            return granted ? .granted : .denied
+            if granted {
+                registerForRemoteNotifications()
+                return .granted
+            }
+            return .denied
         } catch {
             return .failed
         }

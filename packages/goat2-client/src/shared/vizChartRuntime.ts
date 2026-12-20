@@ -2,11 +2,10 @@
 // into `live-html` / `html.render` documents that use `new Chart(...)`, `GoatViz`, or
 // external Chart.js CDN script tags. Zero eval / new Function / MutationObserver / network egress.
 
+import { removeExternalChartScripts } from "./vizChartRuntimeLinear.ts";
+
 const CHART_RUNTIME_SIGNAL_RE =
   /\b(?:new\s+(?:window\.)?Chart\s*\(|Chart\.register\b|Chart\.defaults\b|GoatViz\b)|(?:cdn\.jsdelivr\.net\/npm\/chart\.js|cdnjs\.cloudflare\.com\/ajax\/libs\/Chart\.js|unpkg\.com\/chart\.js|chart(?:\.umd)?(?:\.min)?\.js)/i;
-
-const EXTERNAL_CHART_SCRIPT_RE =
-  /<script\b[^>]*\bsrc\s*=\s*(?:"[^"]*(?:cdn\.jsdelivr\.net\/npm\/chart\.js|cdnjs\.cloudflare\.com\/ajax\/libs\/Chart\.js|unpkg\.com\/chart\.js|chart(?:\.umd)?(?:\.min)?\.js)[^"]*"|'[^']*(?:cdn\.jsdelivr\.net\/npm\/chart\.js|cdnjs\.cloudflare\.com\/ajax\/libs\/Chart\.js|unpkg\.com\/chart\.js|chart(?:\.umd)?(?:\.min)?\.js)[^']*')[^>]*>\s*<\/script>/gi;
 
 export function needsChartRuntime(html: string): boolean {
   if (!html) return false;
@@ -20,7 +19,7 @@ export function needsChartRuntime(html: string): boolean {
  */
 export function rewriteExternalChartScripts(html: string): string {
   if (!html) return html;
-  return html.replace(EXTERNAL_CHART_SCRIPT_RE, "");
+  return removeExternalChartScripts(html);
 }
 
 /**

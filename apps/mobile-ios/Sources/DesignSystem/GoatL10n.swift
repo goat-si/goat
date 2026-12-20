@@ -1,4 +1,5 @@
 import Foundation
+import os
 import SwiftUI
 
 /// The 9 canonical locales shipped across GOAT 2 Native (iOS & Android) in parity with RN catalogs.
@@ -884,7 +885,77 @@ public enum GoatL10n {
     /// Minimum readable typography floor across Desktop & Mobile (`12pt`, `FE-TYPO-FLOOR-01`).
     public static let minimumReadableFontSize: CGFloat = 12
 
+    /// Canonical resource bundle containing compiled `Resources/Localizable.xcstrings` tables.
+    public static var resourceBundle: Bundle { .module }
+
     private static let missingKeySentinel = "\u{0000}__GOAT_L10N_MISSING__\u{0000}"
+    private static let activeLocaleLock = OSAllocatedUnfairLock<Locale>(initialState: Locale(identifier: GoatSupportedLocale.defaultLocale.rawValue))
+    private static let lprojBundleCache = OSAllocatedUnfairLock<[String: Bundle]>(initialState: [:])
+
+    // MARK: - Active App Locale
+
+    /// Active app locale synchronized from `SettingsPreferences.app.document.resolvedLanguage`.
+    public static var activeLocale: Locale {
+        activeLocaleLock.withLock { $0 }
+    }
+
+    /// Updates the active app locale used when callers omit an explicit `locale`.
+    public static func setActiveLocale(_ locale: Locale) {
+        activeLocaleLock.withLock { $0 = locale }
+    }
+
+    /// Synchronizes `activeLocale` without redundant writes when already matching.
+    @discardableResult
+    public static func syncActiveLocaleIfNeeded(_ locale: Locale) -> Bool {
+        activeLocaleLock.withLock { current in
+            guard current.identifier != locale.identifier else { return false }
+            current = locale
+            return true
+        }
+    }
+
+    /// Resolves a stored language preference (`"system"`, `"en"`, `"ko"`, `"pt-BR"`, etc.) to a `Locale`
+    /// matching RN `resolveLocaleSelection` (`packages/goat2-client/src/shared/locales.ts:43-53`).
+    public static func resolveAppLocale(
+        preference: String,
+        systemLocales: [String] = Locale.preferredLanguages
+    ) -> Locale {
+        let trimmed = preference.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let exact = GoatSupportedLocale.allCases.first(where: { $0.rawValue.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+            return Locale(identifier: exact.rawValue)
+        }
+        for tag in systemLocales {
+            if let matched = matchSupportedSystemLocale(tag) {
+                return Locale(identifier: matched.rawValue)
+            }
+        }
+        return Locale(identifier: GoatSupportedLocale.defaultLocale.rawValue)
+    }
+
+    private static func matchSupportedSystemLocale(_ tag: String) -> GoatSupportedLocale? {
+        let normalized = tag
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "_", with: "-")
+            .lowercased()
+        guard !normalized.isEmpty else { return nil }
+        if let exact = GoatSupportedLocale.allCases.first(where: { $0.rawValue.lowercased() == normalized }) {
+            return exact
+        }
+        let parts = normalized.split(separator: "-").map(String.init)
+        // RN `TRADITIONAL_CHINESE`: our `zh` catalog is Simplified, so Traditional tags do not match `zh`.
+        if parts.first == "zh", parts.count >= 2, ["hant", "tw", "hk", "mo"].contains(parts[1]) {
+            return nil
+        }
+        if let language = parts.first {
+            if let byLanguage = GoatSupportedLocale.allCases.first(where: { $0.rawValue.lowercased() == language }) {
+                return byLanguage
+            }
+            if language == "pt", parts.contains("br") {
+                return .ptBR
+            }
+        }
+        return nil
+    }
 
     // MARK: - Strongly-Typed Lookup
 
@@ -893,7 +964,8 @@ public enum GoatL10n {
     /// Rejects blank/whitespace or raw-key custom `fallback` overrides in favor of `key.defaultValue`.
     public static func string(
         _ key: GoatL10nKey,
-        bundle: Bundle = .main,
+        locale: Locale? = nil,
+        bundle: Bundle = GoatL10n.resourceBundle,
         tableName: String? = nil,
         fallback: String? = nil
     ) -> String {
@@ -911,6 +983,7 @@ public enum GoatL10n {
         return string(
             forKey: key.rawValue,
             defaultValue: effectiveFallback,
+            locale: locale,
             bundle: bundle,
             tableName: tableName
         )
@@ -920,10 +993,17 @@ public enum GoatL10n {
     public static func string(
         forKey key: String,
         defaultValue: String,
-        bundle: Bundle = .main,
+        locale: Locale? = nil,
+        bundle: Bundle = GoatL10n.resourceBundle,
         tableName: String? = nil
     ) -> String {
-        let resolved = bundle.localizedString(forKey: key, value: missingKeySentinel, table: tableName)
+        let effectiveLocale = locale ?? activeLocale
+        let resolved = lookupInBundle(
+            forKey: key,
+            locale: effectiveLocale,
+            bundle: bundle,
+            tableName: tableName
+        )
         let trimmed = resolved.trimmingCharacters(in: .whitespacesAndNewlines)
         if resolved == missingKeySentinel || trimmed.isEmpty || (resolved == key && key != defaultValue) {
             let trimmedDefault = defaultValue.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -932,16 +1012,65 @@ public enum GoatL10n {
         return resolved
     }
 
+    private static func lookupInBundle(
+        forKey key: String,
+        locale: Locale,
+        bundle: Bundle,
+        tableName: String?
+    ) -> String {
+        if let lprojBundle = localizedSubbundle(in: bundle, for: locale) {
+            let candidate = lprojBundle.localizedString(forKey: key, value: missingKeySentinel, table: tableName)
+            if candidate != missingKeySentinel {
+                return candidate
+            }
+        }
+        let table = tableName ?? "Localizable"
+        if bundle.url(forResource: table, withExtension: "loctable") != nil {
+            let resource = LocalizedStringResource(
+                String.LocalizationValue(stringLiteral: key),
+                table: tableName,
+                locale: locale,
+                bundle: .atURL(bundle.bundleURL)
+            )
+            return String(localized: resource)
+        }
+        return bundle.localizedString(forKey: key, value: missingKeySentinel, table: tableName)
+    }
+
+    private static func localizedSubbundle(in bundle: Bundle, for locale: Locale) -> Bundle? {
+        let normalizedID = locale.identifier.replacingOccurrences(of: "_", with: "-")
+        let languageCode = locale.language.languageCode?.identifier
+        let supported = GoatSupportedLocale.resolve(from: locale).rawValue
+        var candidates: [String] = []
+        for raw in [normalizedID, languageCode, supported] {
+            guard let raw, !raw.isEmpty, !candidates.contains(raw) else { continue }
+            candidates.append(raw)
+        }
+        for candidate in candidates {
+            let cacheKey = "\(bundle.bundlePath)|\(candidate)"
+            if let cached = lprojBundleCache.withLock({ $0[cacheKey] }) {
+                return cached
+            }
+            if let path = bundle.path(forResource: candidate, ofType: "lproj"),
+               let subbundle = Bundle(path: path) {
+                lprojBundleCache.withLock { $0[cacheKey] = subbundle }
+                return subbundle
+            }
+        }
+        return nil
+    }
+
     /// Formats a localized string key with `CVarArg` arguments using the target `locale`.
     public static func format(
         _ key: GoatL10nKey,
-        locale: Locale = .current,
-        bundle: Bundle = .main,
+        locale: Locale? = nil,
+        bundle: Bundle = GoatL10n.resourceBundle,
         tableName: String? = nil,
         _ arguments: any CVarArg...
     ) -> String {
-        let template = string(key, bundle: bundle, tableName: tableName)
-        return String(format: template, locale: locale, arguments: arguments)
+        let effectiveLocale = locale ?? activeLocale
+        let template = string(key, locale: effectiveLocale, bundle: bundle, tableName: tableName)
+        return String(format: template, locale: effectiveLocale, arguments: arguments)
     }
 
     /// SwiftUI `LocalizedStringKey` bridge for `Text(...)` surfaces.

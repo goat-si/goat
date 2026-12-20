@@ -42,8 +42,11 @@ import type { ServerProviderEntry } from "../providers/wire.ts";
 import { item as makeItem } from "../host/fakeHost.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { selectCodexModel } from "./testSelectModel.ts";
+// V1ComposerTriggerMenu lazy-loads ComposerTriggerMenu; preloading it keeps dynamic import latency out of slash tests (#6777).
+import "../composer/ComposerTriggerMenu.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+vi.setConfig({ testTimeout: 30_000 });
 
 const origRangeRect = Range.prototype.getBoundingClientRect;
 const origMatchMedia = window.matchMedia;
@@ -419,9 +422,17 @@ it("selects /plan and /default from the slash menu", async () => {
   const { host, changeCommands } = mountThreadColumn({});
   for (const mode of ["plan", "default"] as const) {
     act(() => editor!.insertText(`/${mode}`));
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 100)); });
-    const option = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find((e) => e.textContent?.includes(`/${mode}`));
-    expect(option).toBeTruthy();
+    let option: HTMLElement | undefined;
+    await vi.waitFor(
+      async () => {
+        await act(async () => {});
+        option = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find((e) =>
+          e.textContent?.includes(`/${mode}`),
+        );
+        expect(option).toBeTruthy();
+      },
+      { timeout: 5_000 },
+    );
     await act(async () => { option!.click(); await Promise.resolve(); });
     expect(changeCommands().at(-1)?.interactionMode).toBe(mode);
     expect(editor!.getValue()).toBe("");
@@ -565,7 +576,13 @@ describe("production plan switch (owner 2026-12-05: Plan mode is off everywhere)
     selectCodexModel(host);
     expect(modeButton(host)).toBeNull();
     act(() => editor!.insertText("/pl"));
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 100)); });
+    await vi.waitFor(
+      async () => {
+        await act(async () => {});
+        expect(document.querySelector('[data-composer-trigger-menu="true"]')).not.toBeNull();
+      },
+      { timeout: 5_000 },
+    );
     const options = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).map((e) => e.textContent ?? "");
     expect(options.some((text) => text.includes("/plan"))).toBe(false);
     write("start a thread");

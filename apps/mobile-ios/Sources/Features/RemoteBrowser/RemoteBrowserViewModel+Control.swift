@@ -133,7 +133,7 @@ extension RemoteBrowserViewModel {
             return await enqueueControl { await self.releaseOrRecord(tabId: lease.tabId) }
         }
         do {
-            try await service.stopBrowserControl(surface: surface, reason: surface.stopReason)
+            try await service.stopBrowserControl(surface: surface, threadId: threadId, reason: surface.stopReason)
             browserStoppedNotice = surface == .browser ? Self.browserStoppedMessage : "Computer use stopped"
             log("stop browser control")
             let released = await releaseTask.value

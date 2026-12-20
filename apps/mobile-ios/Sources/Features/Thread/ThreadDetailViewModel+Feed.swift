@@ -26,6 +26,68 @@ extension ThreadDetailViewModel {
         }
     }
 
+    /// Applies a `VisibleThreadDelta` / `text_append` chunk onto the unified `"streaming-tail"` row
+    /// using UTF-16 offset semantics so mid-stream `read_page` refreshes never split bubbles and
+    /// late-join/reconnect snapshot resyncs (`offset == 0` or overlapping prefix) never duplicate text.
+    public func applyStreamingDelta(_ text: String, offsetUTF16: UInt64?, itemID: String?) {
+        let rowID = "streaming-tail"
+        let isNewItem = itemID != nil && activeDeltaItemID != nil && itemID != activeDeltaItemID
+        if let itemID {
+            activeDeltaItemID = itemID
+        }
+        if streamingTail.messageID != rowID {
+            if let previousID = streamingTail.messageID, previousID != rowID {
+                commitStreamingMessageToLoadedState(
+                    messageID: previousID,
+                    text: streamingTail.text,
+                    clearAllStreamingFlags: false
+                )
+            }
+            let existingBody = ensureStreamingRowExists(messageID: rowID)
+            if offsetUTF16 == 0 || isNewItem || existingBody.isEmpty {
+                streamingTail.reset(messageID: rowID, initialText: text)
+            } else {
+                streamingTail.reset(messageID: rowID, initialText: Self.spliceUTF16(existing: existingBody, offset: offsetUTF16, incoming: text))
+            }
+        } else if offsetUTF16 == 0 || isNewItem {
+            streamingTail.reset(messageID: rowID, initialText: text)
+        } else if let offsetUTF16 {
+            let currentUTF16 = UInt64(streamingTail.text.utf16.count)
+            if offsetUTF16 == currentUTF16 {
+                streamingTail.appendChunk(text)
+            } else if offsetUTF16 < currentUTF16 {
+                let spliced = Self.spliceUTF16(existing: streamingTail.text, offset: offsetUTF16, incoming: text)
+                streamingTail.reset(messageID: rowID, initialText: spliced)
+            } else {
+                // Gap detected (missed earlier UTF-16 bytes): append what arrived and reconcile from read_page.
+                streamingTail.appendChunk(text)
+                requestLiveRefresh(debounceMs: 100)
+            }
+        } else {
+            streamingTail.appendChunk(text)
+        }
+
+        if !scrollState.isPinnedToBottom, detachedCountedMessageIDs.insert(rowID).inserted {
+            scrollState.unreadWhileDetachedCount += 1
+        }
+    }
+
+    private static func spliceUTF16(existing: String, offset: UInt64?, incoming: String) -> String {
+        guard let offset else { return existing + incoming }
+        if offset == 0 || existing.isEmpty { return incoming }
+        let utf16 = existing.utf16
+        var clampedOffset = min(Int(clamping: offset), utf16.count)
+        var utf16Index = utf16.index(utf16.startIndex, offsetBy: clampedOffset)
+        while clampedOffset > 0, utf16Index.samePosition(in: existing) == nil {
+            clampedOffset -= 1
+            utf16Index = utf16.index(utf16.startIndex, offsetBy: clampedOffset)
+        }
+        guard let stringIndex = utf16Index.samePosition(in: existing) else {
+            return incoming
+        }
+        return String(existing[..<stringIndex]) + incoming
+    }
+
     public func finalizeStreamingTail() {
         let activeID = streamingTail.messageID
         let tailText = streamingTail.text
@@ -36,13 +98,20 @@ extension ThreadDetailViewModel {
             clearAllStreamingFlags: true
         )
         streamingTail.reset(messageID: nil, initialText: "")
+        activeDeltaItemID = nil
     }
 
     public func updateScrollPinnedToBottom(_ isPinned: Bool) {
-        scrollState.isPinnedToBottom = isPinned
+        if scrollState.isPinnedToBottom != isPinned {
+            scrollState.isPinnedToBottom = isPinned
+        }
         if isPinned {
-            scrollState.unreadWhileDetachedCount = 0
-            detachedCountedMessageIDs.removeAll()
+            if scrollState.unreadWhileDetachedCount != 0 {
+                scrollState.unreadWhileDetachedCount = 0
+            }
+            if !detachedCountedMessageIDs.isEmpty {
+                detachedCountedMessageIDs.removeAll()
+            }
         }
     }
 
@@ -50,7 +119,8 @@ extension ThreadDetailViewModel {
     /// the feed follows the end (RN shows the button only when the reader is away from the end, `ThreadFeed.tsx:855-856`).
     public func updateFeedEnd(contentFits: Bool, nearEnd: Bool, following: Bool) {
         let pinned = contentFits || nearEnd || following
-        guard pinned != scrollState.isPinnedToBottom || pinned else { return }
+        let needsUnreadClear = pinned && (scrollState.unreadWhileDetachedCount > 0 || !detachedCountedMessageIDs.isEmpty)
+        guard pinned != scrollState.isPinnedToBottom || needsUnreadClear else { return }
         updateScrollPinnedToBottom(pinned)
     }
 
@@ -161,10 +231,81 @@ extension ThreadDetailViewModel {
         )
     }
 
+    func recordSentAttachmentPreviews(from message: ThreadMessageItem) {
+        for att in message.attachments {
+            guard att.kind == .image, let data = att.localPreviewData, !data.isEmpty else { continue }
+            storeSentAttachmentPreview(id: att.id, name: att.name, sizeBytes: att.sizeBytes, data: data)
+        }
+    }
+
+    func storeSentAttachmentPreview(id: String, name: String, sizeBytes: Int, data: Data) {
+        guard !id.isEmpty, !data.isEmpty, data.count <= Self.maxSentAttachmentPreviewTotalBytes else { return }
+        if let existing = sentAttachmentPreviewByID.removeValue(forKey: id) {
+            sentAttachmentPreviewTotalBytes = max(0, sentAttachmentPreviewTotalBytes - existing.count)
+            sentAttachmentPreviewOrder.removeAll { $0 == id }
+        }
+        sentAttachmentPreviewByID[id] = data
+        sentAttachmentPreviewOrder.append(id)
+        sentAttachmentPreviewTotalBytes += data.count
+        if !name.isEmpty, sizeBytes > 0 {
+            sentAttachmentPreviewByFingerprint[AttachmentPreviewFingerprint(name: name, sizeBytes: sizeBytes)] = data
+        }
+        while sentAttachmentPreviewOrder.count > Self.maxSentAttachmentPreviewEntries
+            || sentAttachmentPreviewTotalBytes > Self.maxSentAttachmentPreviewTotalBytes
+        {
+            guard let evictedID = sentAttachmentPreviewOrder.first else { break }
+            sentAttachmentPreviewOrder.removeFirst()
+            if let removed = sentAttachmentPreviewByID.removeValue(forKey: evictedID) {
+                sentAttachmentPreviewTotalBytes = max(0, sentAttachmentPreviewTotalBytes - removed.count)
+            }
+        }
+        if sentAttachmentPreviewByFingerprint.count > Self.maxSentAttachmentPreviewEntries * 2 {
+            let liveBytes = Set(sentAttachmentPreviewByID.values)
+            sentAttachmentPreviewByFingerprint = sentAttachmentPreviewByFingerprint.filter { liveBytes.contains($0.value) }
+        }
+    }
+
     /// `requestedAt` is the `beginSnapshotRequest()` number taken when the fetch started; 0 means older than any queue.
     func applyLoadedDetail(_ detail: ThreadDetailSnapshot, requestedAt: UInt64 = 0) {
         feedUpdateGeneration &+= 1
-        var merged = Self.deduplicatedMessages(detail.messages)
+        // Preserve already-loaded local preview image bytes across server refreshes so newly sent photos
+        // never flicker to a spinner or "Image unavailable" when the server echo omits inline bytes
+        // or rewrites remote-forwarded attachment IDs (`remote_attachments::forward`).
+        var existingPreviewsByAttachmentID = sentAttachmentPreviewByID
+        var existingPreviewsByFingerprint = sentAttachmentPreviewByFingerprint
+        func collectPreviews(from msg: ThreadMessageItem) {
+            for att in msg.attachments {
+                guard att.kind == .image, let data = att.localPreviewData, !data.isEmpty else { continue }
+                existingPreviewsByAttachmentID[att.id] = data
+                if !att.name.isEmpty, att.sizeBytes > 0 {
+                    existingPreviewsByFingerprint[AttachmentPreviewFingerprint(name: att.name, sizeBytes: att.sizeBytes)] = data
+                }
+            }
+        }
+        if case .loaded(let current) = loadState {
+            for msg in current.messages { collectPreviews(from: msg) }
+            if let currentFeed = current.feed {
+                for entry in currentFeed.entries {
+                    if case .message(let feedMsg) = entry { collectPreviews(from: feedMsg.item) }
+                }
+            }
+        }
+        for confirmed in recentlyConfirmedMessages { collectPreviews(from: confirmed) }
+        for incoming in detail.messages { collectPreviews(from: incoming) }
+
+        var merged = Self.deduplicatedMessages(detail.messages).map { message -> ThreadMessageItem in
+            let hydrated = Self.preservingLocalPreviews(
+                in: message,
+                previewsByAttachmentID: existingPreviewsByAttachmentID,
+                previewsByFingerprint: existingPreviewsByFingerprint
+            )
+            // Cache any newly matched server attachment IDs (e.g. remote-forwarded `att_*` IDs) so
+            // subsequent refreshes hit O(1) by ID even after `recentlyConfirmedMessages` is pruned.
+            if hydrated.role == .user {
+                recordSentAttachmentPreviews(from: hydrated)
+            }
+            return hydrated
+        }
         // Drop confirmed entries that the server snapshot now contains; retain any not yet visible in a stale load.
         let serverIDs = Set(merged.map(\.id))
         recentlyConfirmedMessages.removeAll { serverIDs.contains($0.id) }
@@ -188,7 +329,38 @@ extension ThreadDetailViewModel {
         } else {
             mergedOutbox = outboxEntries
         }
-        let normalizedDetail = detail.replacing(
+        let hydratedFeed = Self.preservingLocalPreviews(
+            inFeed: detail.feed,
+            previewsByAttachmentID: sentAttachmentPreviewByID.merging(existingPreviewsByAttachmentID) { current, _ in current },
+            previewsByFingerprint: existingPreviewsByFingerprint
+        )
+        let detailWithFeed: ThreadDetailSnapshot
+        if hydratedFeed != detail.feed {
+            detailWithFeed = ThreadDetailSnapshot(
+                summary: detail.summary,
+                messages: detail.messages,
+                activeModelLabel: detail.activeModelLabel,
+                composerConfig: detail.composerConfig,
+                availableModels: detail.availableModels,
+                autocompleteItems: detail.autocompleteItems,
+                outboxEntries: detail.outboxEntries,
+                isStreamingActive: detail.isStreamingActive,
+                isMachineOffline: detail.isMachineOffline,
+                runState: detail.runState,
+                connection: detail.connection,
+                pendingApprovalSupportsFeedback: detail.pendingApprovalSupportsFeedback,
+                attachmentCapabilities: detail.attachmentCapabilities,
+                providerSlashCommands: detail.providerSlashCommands,
+                sideChatAllowed: detail.sideChatAllowed,
+                feed: hydratedFeed,
+                workspaceRoot: detail.workspaceRoot,
+                hasMoreHistory: detail.hasMoreHistory,
+                oldestHistorySeq: detail.oldestHistorySeq
+            )
+        } else {
+            detailWithFeed = detail
+        }
+        let normalizedDetail = detailWithFeed.replacing(
             messages: merged,
             activeModelLabel: detail.activeModelLabel,
             composerConfig: detail.composerConfig,
@@ -201,6 +373,14 @@ extension ThreadDetailViewModel {
         composerConfig = detail.composerConfig
         confirmedComposerConfig = detail.composerConfig
         outboxEntries = mergedOutbox
+        if let editing = editingQueuedEntry, !mergedOutbox.contains(where: { $0.id == editing.id }) {
+            editingQueuedEntry = nil
+            let stashed = stashedDraftBeforeQueuedEdit
+            stashedDraftBeforeQueuedEdit = nil
+            if draftText == editing.text {
+                draftText = stashed ?? ""
+            }
+        }
         runState = detail.runState
         liveReconnectStartedAt = ComposerConnectionNotice.liveReconnectStart(
             previous: hasAppliedDetail ? connection.phase : nil,
@@ -216,6 +396,9 @@ extension ThreadDetailViewModel {
             }
         } else {
             streamingTail.reset(messageID: nil, initialText: "")
+            activeDeltaItemID = nil
+            lastAppliedZeroRevDeltaSignature = nil
+            lastAppliedDeltaRevision = 0
         }
     }
 
@@ -244,14 +427,29 @@ extension ThreadDetailViewModel {
     func replaceOptimisticMessage(optimisticID: String, with confirmed: ThreadMessageItem) {
         guard case .loaded(let existing) = loadState else { return }
         var nextMessages = existing.messages
+        let effectiveConfirmed: ThreadMessageItem
+        if let existingServer = nextMessages.first(where: { $0.id == confirmed.id && $0.id != optimisticID }),
+           !existingServer.attachments.isEmpty
+        {
+            // A live refresh already delivered the host's authoritative attachment IDs (e.g. remote-forwarded
+            // `att_*` IDs); keep the host IDs while hydrating local preview bytes from `confirmed`.
+            effectiveConfirmed = Self.preservingLocalPreviews(
+                in: existingServer,
+                previewsByAttachmentID: sentAttachmentPreviewByID,
+                previewsByFingerprint: sentAttachmentPreviewByFingerprint
+            )
+            recordSentAttachmentPreviews(from: effectiveConfirmed)
+        } else {
+            effectiveConfirmed = confirmed
+        }
         nextMessages.removeAll { $0.id == confirmed.id && $0.id != optimisticID }
         if let idx = nextMessages.firstIndex(where: { $0.id == optimisticID }) {
-            nextMessages[idx] = confirmed
+            nextMessages[idx] = effectiveConfirmed
         } else {
-            nextMessages.append(confirmed)
+            nextMessages.append(effectiveConfirmed)
         }
         if detachedCountedMessageIDs.remove(optimisticID) != nil {
-            detachedCountedMessageIDs.insert(confirmed.id)
+            detachedCountedMessageIDs.insert(effectiveConfirmed.id)
         }
         loadState = .loaded(
             existing.replacing(
@@ -280,6 +478,91 @@ extension ThreadDetailViewModel {
                 isStreamingActive: existing.isStreamingActive,
                 runState: existing.runState
             )
+        )
+    }
+
+    static func preservingLocalPreviews(
+        in message: ThreadMessageItem,
+        previewsByAttachmentID: [String: Data],
+        previewsByFingerprint: [AttachmentPreviewFingerprint: Data] = [:]
+    ) -> ThreadMessageItem {
+        guard (!previewsByAttachmentID.isEmpty || !previewsByFingerprint.isEmpty),
+              !message.attachments.isEmpty else { return message }
+        var changed = false
+        let nextAttachments = message.attachments.map { att -> ThreadMessageAttachment in
+            guard att.kind == .image, att.localPreviewData == nil else {
+                return att
+            }
+            let preview = previewsByAttachmentID[att.id]
+                ?? (message.role == .user && !att.name.isEmpty && att.sizeBytes > 0
+                    ? previewsByFingerprint[AttachmentPreviewFingerprint(name: att.name, sizeBytes: att.sizeBytes)]
+                    : nil)
+            guard let preview else { return att }
+            changed = true
+            return ThreadMessageAttachment(
+                id: att.id,
+                kind: att.kind,
+                name: att.name,
+                mimeType: att.mimeType,
+                sizeBytes: att.sizeBytes,
+                source: att.source,
+                localPreviewData: preview
+            )
+        }
+        guard changed else { return message }
+        return ThreadMessageItem(
+            id: message.id,
+            role: message.role,
+            authorLabel: message.authorLabel,
+            body: message.body,
+            timestampLabel: message.timestampLabel,
+            isStreaming: message.isStreaming,
+            createdAt: message.createdAt,
+            updatedAt: message.updatedAt,
+            localTime: message.localTime,
+            toolCalls: message.toolCalls,
+            diffPreview: message.diffPreview,
+            inlineApproval: message.inlineApproval,
+            askRequest: message.askRequest,
+            attachments: nextAttachments,
+            inlineAttachmentIDs: message.inlineAttachmentIDs
+        )
+    }
+
+    static func preservingLocalPreviews(
+        inFeed feed: ThreadFeedSource?,
+        previewsByAttachmentID: [String: Data],
+        previewsByFingerprint: [AttachmentPreviewFingerprint: Data] = [:]
+    ) -> ThreadFeedSource? {
+        guard let feed, (!previewsByAttachmentID.isEmpty || !previewsByFingerprint.isEmpty) else { return feed }
+        var changed = false
+        let nextEntries: [ThreadFeedSourceEntry] = feed.entries.map { entry in
+            guard case .message(let msg) = entry else { return entry }
+            let hydrated = preservingLocalPreviews(
+                in: msg.item,
+                previewsByAttachmentID: previewsByAttachmentID,
+                previewsByFingerprint: previewsByFingerprint
+            )
+            guard hydrated != msg.item else { return entry }
+            changed = true
+            return .message(ThreadFeedMessage(
+                item: hydrated,
+                runID: msg.runID,
+                intent: msg.intent,
+                phase: msg.phase,
+                createdAt: msg.createdAt,
+                updatedAt: msg.updatedAt,
+                checkpoint: msg.checkpoint,
+                artifacts: msg.artifacts,
+                attachmentCount: msg.attachmentCount
+            ))
+        }
+        guard changed else { return feed }
+        return ThreadFeedSource(
+            entries: nextEntries,
+            latestRun: feed.latestRun,
+            activeWorkStartedAt: feed.activeWorkStartedAt,
+            runlessWorkActive: feed.runlessWorkActive
         )
     }
 

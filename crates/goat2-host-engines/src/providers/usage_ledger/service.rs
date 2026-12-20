@@ -16,7 +16,7 @@
 //!   totals instead of waiting on a first full scan.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -92,6 +92,10 @@ pub fn cap_wire_hours(mut rows: Vec<WireHourlyRow>) -> Vec<WireHourlyRow> {
 /// The cursor file holds everything needed to reopen it on the next scan.
 pub const DEFAULT_RELEASE_AFTER: Duration = Duration::from_secs(120);
 
+/// Maximum time [`UsageLedgerService::shutdown_and_wait`] waits asynchronously for in-flight
+/// blocking ledger workers to unwind after cooperative cancellation is signalled.
+const SHUTDOWN_WAIT_BUDGET: Duration = Duration::from_secs(2);
+
 /// Non-blocking host service wrapping [`UsageLedger`].
 #[derive(Clone)]
 pub struct UsageLedgerService {
@@ -128,12 +132,41 @@ struct Inner {
     bg_pricing_task: Mutex<Option<tokio::task::AbortHandle>>,
     pricing_in_flight: AtomicBool,
     last_pricing_attempt: Mutex<Option<Instant>>,
+    /// Set by `shutdown()` so in-flight scans cancel cooperatively and no new scans start.
+    shutting_down: AtomicBool,
+    /// Number of active ledger-touching `spawn_blocking` workers; reaches 0 when all have unwound.
+    active_blocking: AtomicUsize,
+    /// Notified whenever `active_blocking` drops to 0.
+    workers_done: Notify,
     /// Test hook run once by the next scan after it has read the disk, before it publishes.
     #[cfg(test)]
     scan_gate: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
+/// RAII tracker for an active ledger-touching `spawn_blocking` worker.
+struct BlockingGuard(Arc<Inner>);
+
+impl BlockingGuard {
+    fn enter(inner: &Arc<Inner>) -> Self {
+        inner.active_blocking.fetch_add(1, Ordering::SeqCst);
+        Self(inner.clone())
+    }
+}
+
+impl Drop for BlockingGuard {
+    fn drop(&mut self) {
+        if self.0.active_blocking.fetch_sub(1, Ordering::SeqCst) == 1 {
+            self.0.workers_done.notify_waiters();
+        }
+    }
+}
+
 impl Inner {
+    #[inline]
+    fn is_shutting_down(&self) -> bool {
+        self.shutting_down.load(Ordering::SeqCst)
+    }
+
     /// Marks the resident ledger used now. With no subscriber this also wakes the idle background
     /// loop, which may be parked with nothing resident and must arm the release timer (a peer's
     /// fresh query or a pricing change opens the ledger without subscribing).
@@ -301,6 +334,9 @@ impl UsageLedgerService {
                 bg_pricing_task: Mutex::new(None),
                 pricing_in_flight: AtomicBool::new(false),
                 last_pricing_attempt: Mutex::new(None),
+                shutting_down: AtomicBool::new(false),
+                active_blocking: AtomicUsize::new(0),
+                workers_done: Notify::new(),
                 #[cfg(test)]
                 scan_gate: Mutex::new(None),
             }),
@@ -309,8 +345,11 @@ impl UsageLedgerService {
 
     /// Start the single background refresh loop (idempotent). Must be called inside a tokio runtime.
     pub fn start_background(&self) {
+        if self.inner.is_shutting_down() {
+            return;
+        }
         let mut slot = self.inner.bg_task.lock().unwrap_or_else(|e| e.into_inner());
-        if slot.is_some() {
+        if slot.is_some() || self.inner.is_shutting_down() {
             return;
         }
         if tokio::runtime::Handle::try_current().is_err() {
@@ -332,7 +371,7 @@ impl UsageLedgerService {
     ///
     /// Offline hosts degrade gracefully to cached or pinned pricing without failing startup.
     pub fn start_pricing_refresh(&self) {
-        if self.inner.config.pricing_url.trim().is_empty() {
+        if self.inner.is_shutting_down() || self.inner.config.pricing_url.trim().is_empty() {
             return;
         }
         let mut slot = self
@@ -340,7 +379,7 @@ impl UsageLedgerService {
             .bg_pricing_task
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        if slot.is_some() {
+        if slot.is_some() || self.inner.is_shutting_down() {
             return;
         }
         if tokio::runtime::Handle::try_current().is_err() {
@@ -353,8 +392,11 @@ impl UsageLedgerService {
         *slot = Some(handle.abort_handle());
     }
 
-    /// Cancel the background refresh and pricing tasks cleanly (called by `Host::shutdown`).
+    /// Signal cooperative cancellation for any in-flight blocking scan and abort the background
+    /// refresh and pricing loops cleanly.
     pub fn shutdown(&self) {
+        self.inner.shutting_down.store(true, Ordering::SeqCst);
+        self.inner.wake.notify_waiters();
         if let Some(handle) = self
             .inner
             .bg_task
@@ -373,6 +415,48 @@ impl UsageLedgerService {
         {
             handle.abort();
         }
+    }
+
+    /// Signal cooperative cancellation and wait asynchronously (bounded by
+    /// [`SHUTDOWN_WAIT_BUDGET`], zero polling) for in-flight blocking ledger workers to unwind,
+    /// then drop any resident ledger cleanly off the async worker thread so SQLite records a clean
+    /// close before `Host::shutdown` returns.
+    pub async fn shutdown_and_wait(&self) {
+        self.shutdown();
+        let deadline = tokio::time::Instant::now() + SHUTDOWN_WAIT_BUDGET;
+        loop {
+            let notified = self.inner.workers_done.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.inner.active_blocking.load(Ordering::SeqCst) == 0 {
+                break;
+            }
+            if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                tracing::warn!(
+                    active = self.inner.active_blocking.load(Ordering::SeqCst),
+                    "usage ledger blocking workers did not finish within shutdown budget"
+                );
+                return;
+            }
+        }
+        let resident = match self.inner.ledger.try_lock() {
+            Ok(mut guard) => guard.take(),
+            Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner().take(),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        };
+        if let Some(ledger) = resident {
+            let _ = tokio::time::timeout_at(
+                deadline,
+                tokio::task::spawn_blocking(move || drop(ledger)),
+            )
+            .await;
+        }
+    }
+
+    /// True once [`Self::shutdown`] or [`Self::shutdown_and_wait`] has signalled cancellation.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn is_shutting_down(&self) -> bool {
+        self.inner.is_shutting_down()
     }
 
     /// Sets how long a ledger with no subscriber may sit unused before its events are released.
@@ -484,8 +568,16 @@ impl UsageLedgerService {
             return Some(self.snapshot());
         }
         self.inner.config.cursor_path.as_ref()?;
+        let blocking_guard = BlockingGuard::enter(&self.inner);
+        if self.inner.is_shutting_down() {
+            return None;
+        }
         let inner = self.inner.clone();
         let cached = tokio::task::spawn_blocking(move || {
+            let _blocking = blocking_guard;
+            if inner.is_shutting_down() {
+                return None;
+            }
             UsageLedger::read_cached_wire_snapshot_fast(&inner.config)
         })
         .await
@@ -628,13 +720,26 @@ impl UsageLedgerService {
     /// Record a direct engine-emitted usage event (for providers without local session logs),
     /// persisting it to SQLite and refreshing the resident wire snapshot in the background.
     pub fn record_direct_event(&self, event: UsageEvent) {
-        if event.tokens.is_zero() && event.reported_cost_usd.is_none() {
+        if (event.tokens.is_zero() && event.reported_cost_usd.is_none())
+            || self.inner.is_shutting_down()
+        {
             return;
         }
         let inner = self.inner.clone();
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let blocking_guard = BlockingGuard::enter(&self.inner);
+            if self.inner.is_shutting_down() {
+                return;
+            }
             handle.spawn_blocking(move || {
+                let _blocking = blocking_guard;
+                if inner.is_shutting_down() {
+                    return;
+                }
                 let mut guard = inner.ledger.lock().unwrap_or_else(|e| e.into_inner());
+                if inner.is_shutting_down() {
+                    return;
+                }
                 let ledger = guard.get_or_insert_with(|| UsageLedger::open(inner.config.clone()));
                 ledger.record_event(event);
                 inner.touch_ledger();
@@ -680,12 +785,20 @@ impl UsageLedgerService {
         &self,
         overrides: BTreeMap<String, ModelPriceOverride>,
     ) -> Result<(), String> {
+        let _blocking = BlockingGuard::enter(&self.inner);
+        if self.inner.is_shutting_down() {
+            return Err("usage ledger service shutting down".to_owned());
+        }
         let mut guard = self.inner.ledger.lock().unwrap_or_else(|e| e.into_inner());
+        if self.inner.is_shutting_down() {
+            return Err("usage ledger service shutting down".to_owned());
+        }
         let ledger = guard.get_or_insert_with(|| UsageLedger::open(self.inner.config.clone()));
         self.inner.touch_ledger();
         ledger.set_pricing_overrides(overrides)?;
-        if self.has_scanned() {
-            let wire = to_wire_snapshot(&ledger.snapshot_local());
+        if self.has_scanned() && !self.inner.is_shutting_down() {
+            let snap = ledger.try_snapshot_local_with_cancel(&self.inner.shutting_down)?;
+            let wire = to_wire_snapshot(&snap);
             ledger.save_cached_wire_snapshot(&wire);
             let _pub_guard = self
                 .inner
@@ -740,14 +853,28 @@ impl UsageLedgerService {
         url: &str,
         fetcher: &dyn PricingFetcher,
     ) -> Result<usize, String> {
+        if self.inner.is_shutting_down() {
+            return Err("usage ledger service shutting down".to_owned());
+        }
         let body = fetcher.fetch(url)?;
+        if self.inner.is_shutting_down() {
+            return Err("usage ledger service shutting down".to_owned());
+        }
         let parsed = parse_litellm_catalog(&body)?;
+        let _blocking = BlockingGuard::enter(&self.inner);
+        if self.inner.is_shutting_down() {
+            return Err("usage ledger service shutting down".to_owned());
+        }
         let mut guard = self.inner.ledger.lock().unwrap_or_else(|e| e.into_inner());
+        if self.inner.is_shutting_down() {
+            return Err("usage ledger service shutting down".to_owned());
+        }
         let ledger = guard.get_or_insert_with(|| UsageLedger::open(self.inner.config.clone()));
         self.inner.touch_ledger();
         let count = ledger.install_pricing_entries(url, parsed)?;
-        if self.has_scanned() {
-            let wire = to_wire_snapshot(&ledger.snapshot_local());
+        if self.has_scanned() && !self.inner.is_shutting_down() {
+            let snap = ledger.try_snapshot_local_with_cancel(&self.inner.shutting_down)?;
+            let wire = to_wire_snapshot(&snap);
             ledger.save_cached_wire_snapshot(&wire);
             let _pub_guard = self
                 .inner
@@ -776,17 +903,26 @@ impl UsageLedgerService {
     /// Refresh the LiteLLM pricing catalog if the cache is stale and not currently in-flight or
     /// within the error retry backoff window. Returns `Ok(None)` when skipped.
     pub async fn refresh_pricing_if_stale(&self) -> Result<Option<usize>, String> {
-        if self.inner.config.pricing_url.trim().is_empty() {
+        if self.inner.is_shutting_down() || self.inner.config.pricing_url.trim().is_empty() {
             return Ok(None);
         }
         // Run `pricing_status()` on the blocking pool so an in-progress cold disk scan holding the
         // ledger mutex (or initial pricing cache read from disk) never stalls a Tokio worker.
+        let blocking_guard = BlockingGuard::enter(&self.inner);
+        if self.inner.is_shutting_down() {
+            return Ok(None);
+        }
         let service_for_status = self.clone();
-        let cache_stale =
-            tokio::task::spawn_blocking(move || service_for_status.pricing_status().cache_stale)
-                .await
-                .unwrap_or(false);
-        if !cache_stale {
+        let cache_stale = tokio::task::spawn_blocking(move || {
+            let _blocking = blocking_guard;
+            if service_for_status.inner.is_shutting_down() {
+                return false;
+            }
+            service_for_status.pricing_status().cache_stale
+        })
+        .await
+        .unwrap_or(false);
+        if !cache_stale || self.inner.is_shutting_down() {
             return Ok(None);
         }
         {
@@ -910,9 +1046,16 @@ impl UsageLedgerService {
                         tokio::select! {
                             _ = self.inner.wake.notified() => {}
                             _ = tokio::time::sleep(delay) => {
+                                let blocking_guard = BlockingGuard::enter(&self.inner);
+                                if self.inner.is_shutting_down() {
+                                    return;
+                                }
                                 let inner = self.inner.clone();
-                                let _ = tokio::task::spawn_blocking(move || inner.release_if_idle())
-                                    .await;
+                                let _ = tokio::task::spawn_blocking(move || {
+                                    let _blocking = blocking_guard;
+                                    inner.release_if_idle()
+                                })
+                                .await;
                                 continue;
                             }
                         }
@@ -952,9 +1095,15 @@ impl UsageLedgerService {
     /// have read the disk before the caller's writes: it waits for that scan to finish, then runs
     /// or joins the next one. Other callers (background loop, first load) join the in-flight scan.
     async fn run_single_flight_scan(&self, fresh: bool) -> WireSnapshot {
+        if self.inner.is_shutting_down() {
+            return self.snapshot();
+        }
         // Number of finished scans after which this caller's snapshot is good enough.
         let mut needed: Option<u64> = None;
         loop {
+            if self.inner.is_shutting_down() {
+                return self.snapshot();
+            }
             let mut rx = {
                 let mut slot = self
                     .inner
@@ -962,7 +1111,7 @@ impl UsageLedgerService {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
                 let rx = self.inner.scan_done_tx.subscribe();
-                if needed.is_some_and(|n| *rx.borrow() >= n) {
+                if needed.is_some_and(|n| *rx.borrow() >= n) || self.inner.is_shutting_down() {
                     return self.snapshot();
                 }
                 if !slot.busy {
@@ -1013,24 +1162,58 @@ impl UsageLedgerService {
                 }
             }
         }
-        let mut busy_guard = BusyGuard {
+        let busy_guard = BusyGuard {
             inner: self.inner.clone(),
             active: true,
         };
+        let blocking_guard = BlockingGuard::enter(&self.inner);
+        if self.inner.is_shutting_down() {
+            return self.snapshot();
+        }
 
         let inner = self.inner.clone();
         let scanned = tokio::task::spawn_blocking(move || {
+            let _blocking = blocking_guard;
+            let mut busy_guard = busy_guard;
+            if inner.is_shutting_down() {
+                return None;
+            }
             let mut guard = inner.ledger.lock().unwrap_or_else(|e| e.into_inner());
+            if inner.is_shutting_down() {
+                let released = guard.take();
+                drop(guard);
+                drop(released);
+                return None;
+            }
             let ledger = guard.get_or_insert_with(|| UsageLedger::open(inner.config.clone()));
             let scan_result = if fresh {
-                ledger.scan()
+                ledger.scan_with_cancel(&inner.shutting_down)
             } else {
-                ledger.scan_incremental()
+                ledger.scan_incremental_with_cancel(&inner.shutting_down)
             };
-            if let Err(err) = scan_result {
-                // Cleared only by a successful save: a later unchanged scan does not save again.
-                inner.cursor_unsaved.store(true, Ordering::Release);
-                tracing::debug!(error = %err, "usage ledger cursor save skipped");
+            match scan_result {
+                Err(err)
+                    if err.kind() == std::io::ErrorKind::Interrupted
+                        || inner.is_shutting_down() =>
+                {
+                    tracing::debug!("usage ledger scan cancelled on shutdown");
+                    let released = guard.take();
+                    drop(guard);
+                    drop(released);
+                    return None;
+                }
+                Err(err) => {
+                    // Cleared only by a successful save: a later unchanged scan does not save again.
+                    inner.cursor_unsaved.store(true, Ordering::Release);
+                    tracing::debug!(error = %err, "usage ledger cursor save skipped");
+                }
+                Ok(_) if inner.is_shutting_down() => {
+                    let released = guard.take();
+                    drop(guard);
+                    drop(released);
+                    return None;
+                }
+                Ok(_) => {}
             }
             inner.touch_ledger();
             #[cfg(test)]
@@ -1041,6 +1224,12 @@ impl UsageLedgerService {
                 .take()
             {
                 gate();
+            }
+            if inner.is_shutting_down() {
+                let released = guard.take();
+                drop(guard);
+                drop(released);
+                return None;
             }
             let snap = ledger.snapshot_local();
             let wire = to_wire_snapshot(&snap);
@@ -1066,13 +1255,13 @@ impl UsageLedgerService {
                 }
             }
             inner.scan_done_tx.send_modify(|g| *g = g.wrapping_add(1));
-            wire
+            Some(wire)
         })
         .await;
 
         match scanned {
-            Ok(wire) => wire,
-            Err(_) => self.snapshot(),
+            Ok(Some(wire)) => wire,
+            Ok(None) | Err(_) => self.snapshot(),
         }
     }
 }

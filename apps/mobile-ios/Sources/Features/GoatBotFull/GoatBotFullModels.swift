@@ -34,16 +34,36 @@ public struct GoatBotClock: Sendable {
         ).day ?? 0
         if days == 0 { return "Today" }
         if days == 1 { return "Yesterday" }
-        let formatter = DateFormatter()
-        formatter.calendar = calendar
-        formatter.timeZone = calendar.timeZone
-        formatter.locale = locale
-        if days > 1 && days <= 6 {
-            formatter.setLocalizedDateFormatFromTemplate("EEEE")
-        } else {
-            formatter.setLocalizedDateFormatFromTemplate("EEEMMMd")
+        let template = (days > 1 && days <= 6) ? "EEEE" : "EEEMMMd"
+        return Self.cachedDayFormatter(
+            calendar: calendar,
+            locale: locale,
+            template: template
+        ).string(from: date)
+    }
+
+    private static let formatterLock = NSLock()
+    nonisolated(unsafe) private static var dayFormatters: [String: DateFormatter] = [:]
+
+    private static func cachedDayFormatter(
+        calendar: Calendar,
+        locale: Locale,
+        template: String
+    ) -> DateFormatter {
+        let key = "\(calendar.identifier)|\(calendar.timeZone.identifier)|\(locale.identifier)|\(template)"
+        return formatterLock.withLock {
+            if let existing = dayFormatters[key] { return existing }
+            let formatter = DateFormatter()
+            formatter.calendar = calendar
+            formatter.timeZone = calendar.timeZone
+            formatter.locale = locale
+            formatter.setLocalizedDateFormatFromTemplate(template)
+            if dayFormatters.count > 32 {
+                dayFormatters.removeAll(keepingCapacity: true)
+            }
+            dayFormatters[key] = formatter
+            return formatter
         }
-        return formatter.string(from: date)
     }
 }
 
@@ -255,6 +275,29 @@ public struct GoatBotChat: Identifiable, Sendable, Equatable, Hashable {
     }
 }
 
+public struct GoatBotModelState: Sendable, Equatable, Hashable {
+    public let providerID: String?
+    public let configuration: ComposerConfiguration
+    public let availableModels: [ComposerModelOption]
+    public let canChange: Bool
+    /// Whether the bot/chat supports editing `runtimeMode` (false for remote Pool Hub relay per `phone_roster.rs`).
+    public let canUpdateRuntime: Bool
+
+    public init(
+        providerID: String?,
+        configuration: ComposerConfiguration,
+        availableModels: [ComposerModelOption] = [],
+        canChange: Bool = true,
+        canUpdateRuntime: Bool = true
+    ) {
+        self.providerID = providerID
+        self.configuration = configuration
+        self.availableModels = availableModels
+        self.canChange = canChange
+        self.canUpdateRuntime = canUpdateRuntime
+    }
+}
+
 public struct GoatBotFullBot: Identifiable, Sendable, Equatable, Hashable {
     public let id: String
     public let name: String
@@ -272,6 +315,10 @@ public struct GoatBotFullBot: Identifiable, Sendable, Equatable, Hashable {
     public let maxUploadBytes: Int?
     /// The chat's machine (RN `environmentId`): the stable identity artifacts open on. Nil when the host did not say.
     public let machineID: String?
+    /// Custom face preset, color, emoji, or uploaded avatar image (`BotProfile.face`).
+    public let face: BotFaceDescriptor?
+    /// Active provider/model/effort configuration and selectable catalog for the bot composer picker.
+    public let modelState: GoatBotModelState?
 
     public init(
         id: String,
@@ -283,7 +330,9 @@ public struct GoatBotFullBot: Identifiable, Sendable, Equatable, Hashable {
         chatTabsSupported: Bool = true,
         isMain: Bool = false,
         acceptsAttachments: Bool = true,
-        maxUploadBytes: Int? = 50_000_000
+        maxUploadBytes: Int? = 50_000_000,
+        face: BotFaceDescriptor? = nil,
+        modelState: GoatBotModelState? = nil
     ) {
         self.id = id
         self.name = name
@@ -295,6 +344,8 @@ public struct GoatBotFullBot: Identifiable, Sendable, Equatable, Hashable {
         self.isMain = isMain
         self.acceptsAttachments = acceptsAttachments
         self.maxUploadBytes = maxUploadBytes
+        self.face = face
+        self.modelState = modelState
     }
 }
 
@@ -359,6 +410,8 @@ public enum GoatBotStreamEvent: Sendable, Equatable {
 }
 
 public struct GoatBotChatSnapshot: Sendable, Equatable {
+    public static let maxCachedRows = 400
+
     public let botID: String
     public let chatID: String
     public let rows: [GoatBotChatRow]
@@ -367,6 +420,11 @@ public struct GoatBotChatSnapshot: Sendable, Equatable {
     public let turnRunning: Bool
     /// The unread proactive briefing; only the main bot's main chat has one.
     public let briefing: GoatBotBriefing?
+    /// Active model/provider state for this specific chat tab, when known by the host.
+    public let modelState: GoatBotModelState?
+    /// Pagination metadata from `HostFrame::Page`.
+    public let hasMoreHistory: Bool
+    public let oldestSeq: UInt64?
 
     public init(
         botID: String,
@@ -375,7 +433,10 @@ public struct GoatBotChatSnapshot: Sendable, Equatable {
         approvals: [GoatBotApproval] = [],
         liveStatus: GoatBotLivePhase? = nil,
         turnRunning: Bool = false,
-        briefing: GoatBotBriefing? = nil
+        briefing: GoatBotBriefing? = nil,
+        modelState: GoatBotModelState? = nil,
+        hasMoreHistory: Bool = false,
+        oldestSeq: UInt64? = nil
     ) {
         self.botID = botID
         self.chatID = chatID
@@ -384,6 +445,9 @@ public struct GoatBotChatSnapshot: Sendable, Equatable {
         self.liveStatus = liveStatus
         self.turnRunning = turnRunning
         self.briefing = briefing
+        self.modelState = modelState
+        self.hasMoreHistory = hasMoreHistory
+        self.oldestSeq = oldestSeq
     }
 }
 

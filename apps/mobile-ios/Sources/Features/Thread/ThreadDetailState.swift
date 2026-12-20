@@ -285,6 +285,7 @@ public enum MarkdownInlineSpan: Sendable, Equatable {
     case strikethrough(String)
     case inlineCode(String)
     case link(label: String, urlString: String)
+    case boldLink(label: String, urlString: String)
     case threadReference(label: String, urlString: String)
 }
 
@@ -294,8 +295,8 @@ public enum MarkdownInlineSpan: Sendable, Equatable {
 private final class InlineMarkdownLRUCache: @unchecked Sendable {
     private let lock = NSLock()
     private let capacity: Int
-    private var storage: [String: [MarkdownInlineSpan]] = [:]
-    private var order: [String] = []
+    private var storage: [String: (value: [MarkdownInlineSpan], stamp: UInt64)] = [:]
+    private var accessClock: UInt64 = 0
     private var lastKey: String = ""
     private var lastSpans: [MarkdownInlineSpan] = []
     private var hits: Int = 0
@@ -345,7 +346,7 @@ private final class InlineMarkdownLRUCache: @unchecked Sendable {
                     var canExtend = true
                     if let last = lastSpans.last {
                         switch last {
-                        case .link, .threadReference:
+                        case .link, .boldLink, .threadReference:
                             canExtend = false
                         case .bold, .italic, .boldItalic, .strikethrough, .inlineCode:
                             if let first = suffix.first, first.isLetter || first.isNumber {
@@ -364,7 +365,7 @@ private final class InlineMarkdownLRUCache: @unchecked Sendable {
                                    !prev.contains(where: \.isWhitespace)
                                 {
                                     switch lastSpans[lastSpans.count - 2] {
-                                    case .link, .threadReference:
+                                    case .link, .boldLink, .threadReference:
                                         canExtend = false
                                     default:
                                         break
@@ -388,16 +389,14 @@ private final class InlineMarkdownLRUCache: @unchecked Sendable {
                     }
                 }
             }
-            // Fast path 3: settled LRU cache hit (for static message blocks on scroll/re-render)
-            if let value = storage[key] {
+            // Fast path 3: O(1) settled LRU cache hit (for static message blocks on scroll/re-render)
+            if let entry = storage[key] {
                 hits += 1
+                accessClock &+= 1
+                storage[key] = (value: entry.value, stamp: accessClock)
                 lastKey = key
-                lastSpans = value
-                if let idx = order.firstIndex(of: key), idx != order.count - 1 {
-                    order.remove(at: idx)
-                    order.append(key)
-                }
-                return value
+                lastSpans = entry.value
+                return entry.value
             }
             misses += 1
             return nil
@@ -413,18 +412,9 @@ private final class InlineMarkdownLRUCache: @unchecked Sendable {
     }
 
     private func storeLocked(_ key: String, value: [MarkdownInlineSpan]) {
-        if storage[key] != nil {
-            storage[key] = value
-            if let idx = order.firstIndex(of: key) {
-                order.remove(at: idx)
-                order.append(key)
-            }
-            return
-        }
-        storage[key] = value
-        order.append(key)
-        if order.count > capacity {
-            let evicted = order.removeFirst()
+        accessClock &+= 1
+        storage[key] = (value: value, stamp: accessClock)
+        if storage.count > capacity, let evicted = storage.min(by: { $0.value.stamp < $1.value.stamp })?.key {
             storage.removeValue(forKey: evicted)
         }
     }
@@ -436,11 +426,19 @@ private final class InlineMarkdownLRUCache: @unchecked Sendable {
     func reset() {
         lock.withLock {
             storage.removeAll()
-            order.removeAll()
+            accessClock = 0
             lastKey = ""
             lastSpans = []
             hits = 0
             misses = 0
+        }
+    }
+
+    func trimMemory() {
+        lock.withLock {
+            storage.removeAll()
+            lastKey = ""
+            lastSpans = []
         }
     }
 }
@@ -480,6 +478,10 @@ public enum InlineMarkdownParser {
 
     internal static func resetCacheForTesting() {
         cache.reset()
+    }
+
+    public static func trimMemory() {
+        cache.trimMemory()
     }
 
     /// Fast O(N) UTF-8 byte scan checking whether `source` contains any inline markdown trigger
@@ -649,17 +651,19 @@ public enum InlineMarkdownParser {
             // 3. Markdown link [label](url)
             if ch == "[" {
                 if linkMatches == nil { linkMatches = LinkMatches(chars, counter: &counter) }
-                if let matches = linkMatches, let (label, urlStr, nextIdx) = markdownLink(in: chars, from: index, matches: matches) {
+                if let matches = linkMatches, let (rawLabel, urlStr, nextIdx) = markdownLink(in: chars, from: index, matches: matches) {
+                    let (label, labelWasBold) = Self.stripOuterEmphasisDelimiters(from: rawLabel)
+                    let isBoldLink = style.contains(.bold) || labelWasBold
                     if let scheme = extractLowercasedScheme(from: urlStr), allowedSchemes.contains(scheme) {
                         if scheme == "goat-thread" {
                             appendSpan(.threadReference(label: label, urlString: urlStr))
                         } else {
-                            appendSpan(.link(label: label, urlString: urlStr))
+                            appendSpan(isBoldLink ? .boldLink(label: label, urlString: urlStr) : .link(label: label, urlString: urlStr))
                         }
                     } else if case .file = ThreadFeedLink.classify(urlStr) {
                         // A workspace path or file: URL stays a link; the renderer decides whether it can open it
                         // (RN resolveMarkdownLinkPresentation, lib/markdownLinks.ts).
-                        appendSpan(.link(label: label, urlString: urlStr))
+                        appendSpan(isBoldLink ? .boldLink(label: label, urlString: urlStr) : .link(label: label, urlString: urlStr))
                     } else {
                         // Reject unsafe schemes (e.g. javascript:) as plain non-clickable text
                         plainBuffer.append(label)
@@ -778,6 +782,27 @@ public enum InlineMarkdownParser {
 
         flushPlain()
         return spans
+    }
+
+    /// Strips matching outer emphasis delimiters from a Markdown link label (`[**bold**](url)` -> `("bold", true)`)
+    /// so raw `**` / `__` / `***` markers never leak into rendered link text while preserving bold weight.
+    private static func stripOuterEmphasisDelimiters(from raw: String) -> (label: String, isBold: Bool) {
+        var current = raw
+        var isBold = false
+        for marker in ["***", "**", "__", "~~"] {
+            while current.count > marker.count * 2,
+                  current.hasPrefix(marker),
+                  current.hasSuffix(marker)
+            {
+                let inner = String(current.dropFirst(marker.count).dropLast(marker.count))
+                guard inner.first != " ", inner.last != " ", !inner.isEmpty else { break }
+                if marker == "***" || marker == "**" || marker == "__" {
+                    isBold = true
+                }
+                current = inner
+            }
+        }
+        return (current, isBold)
     }
 
     private static func isEscapablePunctuation(_ ch: Character) -> Bool {
@@ -1112,8 +1137,8 @@ private final class MarkdownBlockLRUCache: @unchecked Sendable {
             hasher.combine(text)
         }
     }
-    private var storage: [Source: [MarkdownBlock]] = [:]
-    private var order: [Source] = []
+    private var storage: [Source: (value: [MarkdownBlock], stamp: UInt64)] = [:]
+    private var accessClock: UInt64 = 0
     private var hits: Int = 0
     private var misses: Int = 0
 
@@ -1124,34 +1149,23 @@ private final class MarkdownBlockLRUCache: @unchecked Sendable {
     func get(_ text: String) -> [MarkdownBlock]? {
         let key = Source(text: text)
         return lock.withLock {
-            guard let value = storage[key] else {
+            guard let entry = storage[key] else {
                 misses += 1
                 return nil
             }
             hits += 1
-            if let idx = order.firstIndex(of: key), idx != order.count - 1 {
-                order.remove(at: idx)
-                order.append(key)
-            }
-            return value
+            accessClock &+= 1
+            storage[key] = (value: entry.value, stamp: accessClock)
+            return entry.value
         }
     }
 
     func set(_ text: String, value: [MarkdownBlock]) {
         let key = Source(text: text)
         lock.withLock {
-            if storage[key] != nil {
-                storage[key] = value
-                if let idx = order.firstIndex(of: key) {
-                    order.remove(at: idx)
-                    order.append(key)
-                }
-                return
-            }
-            storage[key] = value
-            order.append(key)
-            if order.count > capacity {
-                let evicted = order.removeFirst()
+            accessClock &+= 1
+            storage[key] = (value: value, stamp: accessClock)
+            if storage.count > capacity, let evicted = storage.min(by: { $0.value.stamp < $1.value.stamp })?.key {
                 storage.removeValue(forKey: evicted)
             }
         }
@@ -1164,9 +1178,15 @@ private final class MarkdownBlockLRUCache: @unchecked Sendable {
     func reset() {
         lock.withLock {
             storage.removeAll()
-            order.removeAll()
+            accessClock = 0
             hits = 0
             misses = 0
+        }
+    }
+
+    func trimMemory() {
+        lock.withLock {
+            storage.removeAll()
         }
     }
 }
@@ -1216,6 +1236,10 @@ public enum MarkdownBlockParser {
 
     internal static func resetCacheForTesting() {
         cache.reset()
+    }
+
+    public static func trimMemory() {
+        cache.trimMemory()
     }
 
     /// Splits a markdown buffer into a stable completed prefix (all blocks before the last blank-line

@@ -144,6 +144,7 @@ export async function proveReplaceable(options: {
   const health = await healthOf(record, timeoutMs);
   if (
     health === null ||
+    health.version !== record.version ||
     health.ownerId !== ownerId ||
     health.owner !== "app" ||
     health.pgid !== record.pgid ||
@@ -153,22 +154,9 @@ export async function proveReplaceable(options: {
   ) {
     return refused("the server on its port does not report the start its records name.");
   }
-  let busyThreads: number | null = null;
-  try {
-    const response = await fetch(`http://127.0.0.1:${record.port}/lifecycle`, {
-      headers: { authorization: `Bearer ${record.token}` },
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    if (response.status === 200) {
-      const body = (await response.json()) as { busyThreads?: unknown };
-      if (typeof body.busyThreads === "number") busyThreads = body.busyThreads;
-    } else {
-      await response.body?.cancel();
-    }
-  } catch {
-    // Unknown below.
-  }
-  if (busyThreads === null) return refused("it did not say whether work is running.");
-  if (busyThreads > 0) return { kind: "busy", record: proven, busyThreads };
+  const { readBusyThreads } = await import("./hostLifecycleClient.ts");
+  const work = await readBusyThreads(record.port, record.token, timeoutMs);
+  if (!work) return refused("it did not say whether work is running.");
+  if (work.busyThreads > 0) return { kind: "busy", record: proven, busyThreads: work.busyThreads };
   return { kind: "proven", record: proven };
 }

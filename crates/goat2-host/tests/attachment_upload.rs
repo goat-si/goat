@@ -115,6 +115,7 @@ impl T {
     async fn thread(&self, key: &str) -> ThreadId {
         self.host
             .command(ClientFrame::StartThread {
+                additional_workspace_roots: None,
                 context_records: None,
                 interaction_mode: None,
                 machine: None,
@@ -940,6 +941,7 @@ impl T {
     ) -> Result<goat2_contracts::CommandValue, goat2_contracts::CommandError> {
         self.host
             .command(ClientFrame::StartThread {
+                additional_workspace_roots: None,
                 context_records: None,
                 interaction_mode: None,
                 machine: None,

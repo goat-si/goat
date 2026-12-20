@@ -5,7 +5,28 @@ enum LiveSurfaceThreadIds {
     static let remoteMachinePrefix = "goat2-remote:"
 
     static func isRemoteMachineThread(_ threadId: String) -> Bool {
-        threadId.hasPrefix(remoteMachinePrefix)
+        if threadId.hasPrefix(remoteMachinePrefix) { return true }
+        if let parsed = HostScopedThreadID.parse(threadId) {
+            return parsed.threadID.hasPrefix(remoteMachinePrefix)
+        }
+        return false
+    }
+
+    /// Parses `goat2-remote:<nodeId>:<rawThreadId>` (including inside a `host:<env>::...` wrapper).
+    static func parseRemoteMachineThread(_ threadId: String) -> (nodeId: String, rawThreadId: String)? {
+        let candidate: String
+        if let parsed = HostScopedThreadID.parse(threadId) {
+            candidate = parsed.threadID
+        } else {
+            candidate = threadId
+        }
+        guard candidate.hasPrefix(remoteMachinePrefix) else { return nil }
+        let remainder = candidate.dropFirst(remoteMachinePrefix.count)
+        guard let colon = remainder.firstIndex(of: ":") else { return nil }
+        let nodeId = String(remainder[..<colon]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawThreadId = String(remainder[remainder.index(after: colon)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !nodeId.isEmpty, !rawThreadId.isEmpty else { return nil }
+        return (nodeId, rawThreadId)
     }
 }
 
@@ -32,10 +53,11 @@ struct LiveDevicePreviewRoute: View {
     init(ref: GoatThreadRef, client: any DevicePreviewClientProtocol, focus: LivePreviewFocus?, onClose: @escaping () -> Void) {
         var deviceKey: String?
         if case .device(let key)? = focus { deviceKey = key }
+        let scopedClient = (client as? any EnvironmentScopingDevicePreviewClient)?.scoped(to: ref.environmentId) ?? client
         _model = State(initialValue: DevicePreviewViewModel(
             threadId: ref.threadId,
             isRemoteThread: LiveSurfaceThreadIds.isRemoteMachineThread(ref.threadId),
-            client: client,
+            client: scopedClient,
             initialDeviceKey: deviceKey
         ))
         self.onClose = onClose
@@ -59,8 +81,9 @@ struct LiveBrowserPreviewRoute: View {
             tabId = tab
             surface = chosen
         }
+        let scopedService = (service as? any EnvironmentScopingRemoteBrowserService)?.scoped(to: ref.environmentId) ?? service
         _model = State(initialValue: RemoteBrowserViewModel(
-            service: service, threadId: ref.threadId, surface: surface, initialTabId: tabId
+            service: scopedService, threadId: ref.threadId, surface: surface, initialTabId: tabId
         ))
         self.onClose = onClose
     }
@@ -82,10 +105,11 @@ public struct LiveDeviceInspectorView: View {
         ref: GoatThreadRef, client: any DevicePreviewClientProtocol, initialDeviceKey: String? = nil,
         onClose: @escaping () -> Void, onMaximize: @escaping (String?) -> Void
     ) {
+        let scopedClient = (client as? any EnvironmentScopingDevicePreviewClient)?.scoped(to: ref.environmentId) ?? client
         _model = State(initialValue: DevicePreviewViewModel(
             threadId: ref.threadId,
             isRemoteThread: LiveSurfaceThreadIds.isRemoteMachineThread(ref.threadId),
-            client: client,
+            client: scopedClient,
             initialDeviceKey: initialDeviceKey
         ))
         self.onClose = onClose

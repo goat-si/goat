@@ -39,12 +39,21 @@ public struct SettingsTabRootView: View {
             scope: scopeStore
         ))
         let router = SettingsRouter(destinations: resolved, ownsStack: embedsNavigationStack, onRoute: onRoute)
+        // Dynamic loader: evaluates `client.canLoadProjectOverview` (or awaits post-cutover live resolution)
+        // at async load/refresh time rather than capturing it synchronously pre-cutover.
+        let projectGroupsLoader: (@MainActor () async throws -> [SettingsProjectGroup]) = {
+            let snapshot = try await client.loadProjectOverviewSnapshot()
+            return snapshot.groups.map {
+                SettingsProjectGroup(key: $0.key, label: $0.label, archived: $0.archived)
+            }
+        }
         let model = SettingsHubViewModel(
             loadMachines: SettingsHubViewModel.machinesLoader(client: client),
             preferences: preferences,
             capabilities: capabilities,
             permissionReader: SettingsTabRootView.permissionReader,
             probeBotHome: { try await client.loadBotSettingsHome().supported },
+            loadProjectGroups: projectGroupsLoader,
             probeMemoryReachability: { try await client.loadMemoryReachability() },
             canOpen: canOpenRoute ?? { resolved.canOpen($0) },
             scopeStore: scopeStore,
@@ -59,6 +68,12 @@ public struct SettingsTabRootView: View {
     }
 
     public var body: some View {
+        let resolvedLocale = GoatL10n.resolveAppLocale(preference: model.preferences.document.resolvedLanguage)
+        let _ = {
+            if model.preferences === SettingsPreferences.app {
+                GoatL10n.syncActiveLocaleIfNeeded(resolvedLocale)
+            }
+        }()
         Group {
             if embedsNavigationStack {
                 NavigationStack(path: $router.path) {
@@ -85,6 +100,7 @@ public struct SettingsTabRootView: View {
                 SettingsHubView(model: model)
             }
         }
+        .environment(\.locale, resolvedLocale)
         .settingsScopeSession(scopeStore)
         // The workspace keeps this tab mounted while hidden, so closing is a change of isOpen, not a disappear.
         .onChange(of: isOpen) { _, open in

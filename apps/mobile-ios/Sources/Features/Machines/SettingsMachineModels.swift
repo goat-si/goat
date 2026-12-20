@@ -476,24 +476,135 @@ public protocol SettingsHostExecutionMachineServing: AnyObject {
     func save(machineID: String) async throws -> Bool
 }
 
+/// Persists phone-local Paired Hosts overrides (enable/disable, user-added direct LAN/Tailnet
+/// addresses, and selected Hub environment) across navigations and app launches (`P1-27`).
+@MainActor
+public final class SettingsMachineDeviceOverridesStore {
+    public static let shared = SettingsMachineDeviceOverridesStore()
+
+    private struct StoredAddress: Codable, Equatable {
+        let id: String
+        let address: String
+        let subtitle: String
+    }
+
+    private let defaults: UserDefaults
+    private let keyPrefix: String
+
+    public init(defaults: UserDefaults = .standard, keyPrefix: String = "goat.native.ios.machines.v1.") {
+        self.defaults = defaults
+        self.keyPrefix = keyPrefix
+    }
+
+    private var disabledKey: String { keyPrefix + "disabled" }
+    private var addressesKey: String { keyPrefix + "directAddresses" }
+    private var hubKey: String { keyPrefix + "selectedHubId" }
+
+    public func isEnabled(environmentID: String) -> Bool {
+        let disabled = Set(defaults.stringArray(forKey: disabledKey) ?? [])
+        return !disabled.contains(environmentID)
+    }
+
+    public func setEnabled(_ enabled: Bool, for environmentID: String) {
+        var disabled = Set(defaults.stringArray(forKey: disabledKey) ?? [])
+        if enabled {
+            disabled.remove(environmentID)
+        } else {
+            disabled.insert(environmentID)
+        }
+        defaults.set(disabled.sorted(), forKey: disabledKey)
+    }
+
+    public func directAddresses(for environmentID: String) -> [SettingsDirectAddressEntry] {
+        guard let data = defaults.data(forKey: addressesKey),
+              let map = try? JSONDecoder().decode([String: [StoredAddress]].self, from: data),
+              let rows = map[environmentID] else {
+            return []
+        }
+        return rows.map {
+            SettingsDirectAddressEntry(id: $0.id, address: $0.address, subtitle: $0.subtitle, isUserAdded: true)
+        }
+    }
+
+    public func saveDirectAddresses(_ entries: [SettingsDirectAddressEntry], for environmentID: String) {
+        var map: [String: [StoredAddress]] = [:]
+        if let data = defaults.data(forKey: addressesKey),
+           let decoded = try? JSONDecoder().decode([String: [StoredAddress]].self, from: data) {
+            map = decoded
+        }
+        let userOnly = entries.filter(\.isUserAdded).map {
+            StoredAddress(id: $0.id, address: $0.address, subtitle: $0.subtitle)
+        }
+        if userOnly.isEmpty {
+            map.removeValue(forKey: environmentID)
+        } else {
+            map[environmentID] = userOnly
+        }
+        if let encoded = try? JSONEncoder().encode(map) {
+            defaults.set(encoded, forKey: addressesKey)
+        }
+    }
+
+    public var selectedHubID: String? {
+        let raw = defaults.string(forKey: hubKey)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (raw?.isEmpty == false) ? raw : nil
+    }
+
+    public func setSelectedHubID(_ environmentID: String?) {
+        let trimmed = environmentID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let trimmed, !trimmed.isEmpty {
+            defaults.set(trimmed, forKey: hubKey)
+        } else {
+            defaults.removeObject(forKey: hubKey)
+        }
+    }
+
+    public func forget(environmentID: String) {
+        setEnabled(true, for: environmentID)
+        saveDirectAddresses([], for: environmentID)
+        if selectedHubID == environmentID {
+            setSelectedHubID(nil)
+        }
+    }
+}
+
 /// Workspace snapshot machines. removeMachine and reconnectMachine are the client calls this page can make.
 @MainActor
 public final class GoatCoreMachinesClient: SettingsMachinesClienting {
     private let client: any GoatCoreClientProtocol
+    private let overridesStore: SettingsMachineDeviceOverridesStore
 
-    public init(client: any GoatCoreClientProtocol) {
+    public init(
+        client: any GoatCoreClientProtocol,
+        overridesStore: SettingsMachineDeviceOverridesStore = .shared
+    ) {
         self.client = client
+        self.overridesStore = overridesStore
     }
 
     public func loadMachines() async throws -> [SettingsMachineRecord] {
-        try await client.loadWorkspaceSnapshot().machines.map(SettingsMachineRecord.init(summary:))
+        var records = try await client.loadWorkspaceSnapshot().machines.map { summary -> SettingsMachineRecord in
+            var record = SettingsMachineRecord(summary: summary)
+            record.enabled = overridesStore.isEnabled(environmentID: summary.id)
+            return record
+        }
+        if let live = try? await mobileLiveClient(client) {
+            records = await live.enrichSettingsMachineRecords(records)
+        }
+        return records
     }
 
     public func removeMachine(id: String) async throws {
         _ = try await client.removeMachine(id: id)
+        overridesStore.forget(environmentID: id)
     }
 
     public func reconnectMachine(id: String) async throws -> SettingsMachineRecord {
-        SettingsMachineRecord(summary: try await client.reconnectMachine(id: id))
+        var record = SettingsMachineRecord(summary: try await client.reconnectMachine(id: id))
+        record.enabled = overridesStore.isEnabled(environmentID: id)
+        if let live = try? await mobileLiveClient(client) {
+            record = (await live.enrichSettingsMachineRecords([record])).first ?? record
+        }
+        return record
     }
 }

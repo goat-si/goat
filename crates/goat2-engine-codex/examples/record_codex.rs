@@ -42,6 +42,7 @@ fn spec(
         ..SessionSpec::new(
             ThreadId::new("goat-thread-1"),
             EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: ProviderInstanceId::new("codex"),
                 model_selection: selection(model),
