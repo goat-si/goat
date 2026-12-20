@@ -24,17 +24,20 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.CallMerge
 import androidx.compose.material.icons.rounded.AccountTree
-import androidx.compose.material.icons.rounded.CallMerge
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -62,6 +65,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -75,6 +80,9 @@ import si.goat.mobile.R
 import si.goat.mobile.core.CoreConnectionState
 import si.goat.mobile.core.DiffScope
 import si.goat.mobile.core.GoatCoreClient
+import si.goat.mobile.core.ThreadFeedItem
+import si.goat.mobile.core.ThreadMessageKind
+import si.goat.mobile.features.agentawareness.SubagentFloatingCapsule
 import si.goat.mobile.features.composerattach.ComposerAttachmentMenuButton
 import si.goat.mobile.features.composerattach.ComposerAttachmentStrip
 import si.goat.mobile.features.composerattach.resolve
@@ -85,8 +93,12 @@ import si.goat.mobile.features.terminal.TerminalScreen
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
+import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.ui.components.GoatFeedbackBanner
+import si.goat.mobile.ui.components.GoatHeaderCircleButton
+import si.goat.mobile.ui.components.goatFloatingSurface
+import si.goat.mobile.ui.theme.GoatLayout
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
@@ -142,6 +154,38 @@ fun ThreadDetailScreen(
         ?: (workspace.connectionState as? CoreConnectionState.Connected)?.environmentId.orEmpty()
     val navigator = LocalGoatNavigator.current
     val wave11f = rememberWave11FThreadSurfaces(coreClient, environmentId, threadId) // Hook for Wave 11F (N5-201)
+    val boardBinding by wave11f.board.collectAsStateWithLifecycle()
+    LaunchedEffect(viewModel, boardBinding != null) {
+        viewModel.setHasBoard(boardBinding != null)
+    }
+    val computerUseHistoryEntries = remember(state.items) {
+        state.items.asReversed().mapNotNull { item ->
+            val tool = item.toolCall ?: return@mapNotNull null
+            val glyph = resolveWorkLogGlyph(item)
+            if (glyph == WorkLogMicroGlyphKind.COMPUTER ||
+                glyph == WorkLogMicroGlyphKind.BROWSER ||
+                glyph == WorkLogMicroGlyphKind.PHONE
+            ) {
+                "${item.timestampLabel} · ${resolveWorkLogRowLabel(item, expanded = false)}"
+            } else {
+                null
+            }
+        }
+    }
+    val findScrollItems = remember(state.presentationRows) {
+        state.presentationRows.map { row ->
+            when (row) {
+                is ThreadFeedPresentationRow.Message -> row.item
+                else -> ThreadFeedItem(
+                    id = row.stableKey,
+                    kind = ThreadMessageKind.TOOL,
+                    authorLabel = "",
+                    body = "",
+                    timestampLabel = "",
+                )
+            }
+        }
+    }
     val framePacedStreamState = rememberFramePacedStreamingText(viewModel.streamingDelta)
     var activeDevSheet by rememberSaveable(threadId) { mutableStateOf<ThreadDevSurfaceSheet?>(null) }
     var pendingDiffScope by rememberSaveable(threadId) { mutableStateOf(DiffScope.WORKING_TREE) }
@@ -184,6 +228,15 @@ fun ThreadDetailScreen(
 
     // Keyed strictly per (coreClient, threadId) so scroll position never bleeds across threads.
     val listState = remember(coreClient, threadId) { LazyListState() }
+    var pendingRevealRowKey by remember(coreClient, threadId) { mutableStateOf<String?>(null) }
+    LaunchedEffect(pendingRevealRowKey, state.presentationRows) {
+        val targetKey = pendingRevealRowKey ?: return@LaunchedEffect
+        val idx = state.presentationRows.indexOfFirst { it.stableKey == targetKey }
+        if (idx >= 0) {
+            pendingRevealRowKey = null
+            listState.animateScrollToItem(idx)
+        }
+    }
     val showJumpToBottom by remember(listState) {
         derivedStateOf { listState.canScrollBackward }
     }
@@ -205,6 +258,13 @@ fun ThreadDetailScreen(
             .navigationBarsPadding()
             .imePadding(),
     ) {
+        val onOpenGitControls: (() -> Unit)? = if (
+            state.localWorkspaceAvailable && environmentId.isNotBlank() && navigator.canOpen(GoatRouteName.GitOverview)
+        ) {
+            { navigator.navigate(GoatRoute.GitOverview(GoatThreadRef(environmentId, threadId))) }
+        } else {
+            null
+        }
         ThreadDetailHeader(
             title = state.title,
             subtitle = if (state.hasSnapshot) {
@@ -214,35 +274,33 @@ fun ThreadDetailScreen(
             },
             isStreaming = state.isStreaming,
             onNavigateBack = onNavigateBack,
-            trailing = { Wave11FThreadActionsButton(wave11f) }, // Hook for Wave 11F (N5-201): Thread actions
+            trailing = {
+                ThreadHeaderActionCapsule(
+                    actionsMenu = {
+                        Wave11FThreadActionsButton(
+                            surfaces = wave11f,
+                            threadTitle = state.title,
+                            onCopyThreadFeedback = viewModel::showFeedback,
+                            onOpenSideChat = viewModel::prepareSideChat,
+                            computerUseHistoryEntries = computerUseHistoryEntries,
+                        )
+                    },
+                    onOpenTerminal = { activeDevSheet = ThreadDevSurfaceSheet.TERMINAL },
+                    onOpenFiles = { activeDevSheet = ThreadDevSurfaceSheet.FILES },
+                    onOpenDiff = {
+                        pendingDiffScope = DiffScope.WORKING_TREE
+                        activeDevSheet = ThreadDevSurfaceSheet.DIFF
+                    },
+                    onOpenGitControls = onOpenGitControls,
+                    onOpenPullRequests = onOpenPullRequests,
+                )
+            }, // Hook for Wave 11F (N5-201): Thread actions
         )
-
-        HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
 
         Wave11FAutomationStripSlot(wave11f) // Hook for Wave 11F (N5-201): RN ThreadDetailScreen.tsx:1456-1467
 
-        ThreadDevSurfaceToolbarStrip(
-            onOpenDiff = {
-                pendingDiffScope = DiffScope.WORKING_TREE
-                activeDevSheet = ThreadDevSurfaceSheet.DIFF
-            },
-            onOpenFiles = { activeDevSheet = ThreadDevSurfaceSheet.FILES },
-            onOpenTerminal = { activeDevSheet = ThreadDevSurfaceSheet.TERMINAL },
-            onOpenPullRequests = onOpenPullRequests,
-            // RN ThreadHeader.tsx:171-176 "Open git controls" -> ThreadRouteScreen.tsx:674-684 GitOverview on phones.
-            onOpenGitControls = if (
-                state.localWorkspaceAvailable && environmentId.isNotBlank() && navigator.canOpen(GoatRouteName.GitOverview)
-            ) {
-                { navigator.navigate(GoatRoute.GitOverview(GoatThreadRef(environmentId, threadId))) }
-            } else {
-                null
-            },
-        )
-
-        HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
-
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            if (state.items.isEmpty()) {
+            if (state.presentationRows.isEmpty()) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -277,6 +335,22 @@ fun ThreadDetailScreen(
                     }
                 }
             } else {
+                val canDrawChildThread = environmentId.isNotBlank() &&
+                    navigator.canDraw(
+                        GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef(environmentId, threadId))),
+                    )
+                val onOpenChildThread: ((String) -> Unit)? = if (canDrawChildThread) {
+                    { childThreadId ->
+                        val target = GoatRoute.Thread(
+                            GoatThreadTarget.Existing(GoatThreadRef(environmentId, childThreadId)),
+                        )
+                        if (navigator.canDraw(target)) {
+                            navigator.push(target)
+                        }
+                    }
+                } else {
+                    null
+                }
                 LazyColumn(
                     state = listState,
                     reverseLayout = true,
@@ -285,41 +359,90 @@ fun ThreadDetailScreen(
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     items(
-                        items = state.items,
-                        key = { item -> item.compositeKey },
-                        contentType = { item -> item.kind },
-                    ) { item ->
-                        ThreadFeedRow(
-                            item = item,
-                            streamingState = if (item.isStreaming) framePacedStreamState else null,
-                            isToolExpanded = item.id in state.expandedToolCallIds,
-                            draftAskAnswer = item.ask?.let { state.draftAskAnswers[it.askId] }.orEmpty(),
-                            onToggleToolExpanded = { viewModel.toggleToolCallExpanded(item.id) },
-                            onRespondApproval = viewModel::respondToApproval,
-                            onAskDraftChange = viewModel::updateAskDraft,
-                            onSubmitAskAnswer = viewModel::submitAskAnswer,
-                            onCopyCode = { /* clipboard write handled in component */ },
-                            environmentId = environmentId,
-                            hostCalls = coreClient,
-                            draftQuestionAttachments = state.draftQuestionAttachments,
-                            onQuestionAttachmentsAdded = viewModel::addQuestionAttachments,
-                            onRemoveQuestionAttachment = viewModel::removeQuestionAttachment,
-                        )
+                        items = state.presentationRows,
+                        key = { row -> row.stableKey },
+                        contentType = { row -> row.contentType },
+                    ) { row ->
+                        when (row) {
+                            is ThreadFeedPresentationRow.RunFold -> ThreadRunFoldRow(
+                                row = row,
+                                onToggle = { viewModel.toggleRunFold(row.foldId) },
+                            )
+                            is ThreadFeedPresentationRow.WorkGroupToggle -> ThreadWorkGroupRow(
+                                row = row,
+                                expandedToolCallIds = state.expandedToolCallIds,
+                                onToggleGroup = { viewModel.toggleWorkGroup(row.groupId) },
+                                onToggleToolCall = viewModel::toggleToolCallExpanded,
+                            )
+                            is ThreadFeedPresentationRow.WorkActivity -> ThreadWorkActivityRow(
+                                row = row,
+                                expanded = row.item.id in state.expandedToolCallIds,
+                                onToggleExpanded = { viewModel.toggleToolCallExpanded(row.item.id) },
+                            )
+                            is ThreadFeedPresentationRow.SubagentGroup -> ThreadSubagentGroupView(
+                                row = row,
+                                onToggleExpanded = { viewModel.toggleSubagentGroup(row.groupId) },
+                                onOpenChildThread = onOpenChildThread,
+                            )
+                            is ThreadFeedPresentationRow.Message -> ThreadFeedRow(
+                                item = row.item,
+                                streamingState = if (row.item.isStreaming) framePacedStreamState else null,
+                                isToolExpanded = row.item.id in state.expandedToolCallIds,
+                                draftAskAnswer = row.item.ask?.let { state.draftAskAnswers[it.askId] }.orEmpty(),
+                                onToggleToolExpanded = { viewModel.toggleToolCallExpanded(row.item.id) },
+                                onRespondApproval = viewModel::respondToApproval,
+                                onAskDraftChange = viewModel::updateAskDraft,
+                                onSubmitAskAnswer = viewModel::submitAskAnswer,
+                                onCopyCode = { /* clipboard write handled in component */ },
+                                environmentId = environmentId,
+                                hostCalls = coreClient,
+                                draftQuestionAttachments = state.draftQuestionAttachments,
+                                onQuestionAttachmentsAdded = viewModel::addQuestionAttachments,
+                                onRemoveQuestionAttachment = viewModel::removeQuestionAttachment,
+                                showAssistantFooter = row.showAssistantFooter,
+                            )
+                        }
                     }
                 }
             }
 
-            if (showJumpToBottom || state.unreadBelowCount > 0) {
-                JumpToBottomPill(
-                    unreadCount = state.unreadBelowCount,
-                    onClick = {
-                        viewModel.markScrolledToBottom()
-                        uiScope.launch { listState.animateScrollToItem(0) }
-                    },
+            if (state.subagentPill != null || showJumpToBottom || state.unreadBelowCount > 0) {
+                Row(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(16.dp),
-                )
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (state.subagentPill != null) {
+                        SubagentFloatingCapsule(
+                            pill = state.subagentPill,
+                            statusLabel = null,
+                            stopAction = null,
+                            onOpenAgents = {
+                                val targetKey = viewModel.revealLatestSubagents()
+                                if (targetKey != null) {
+                                    val immediateIdx = state.presentationRows.indexOfFirst { it.stableKey == targetKey }
+                                    if (immediateIdx >= 0) {
+                                        uiScope.launch { listState.animateScrollToItem(immediateIdx) }
+                                    } else {
+                                        pendingRevealRowKey = targetKey
+                                    }
+                                }
+                            },
+                            onStop = {},
+                        )
+                    }
+                    if (showJumpToBottom || state.unreadBelowCount > 0) {
+                        JumpToBottomPill(
+                            unreadCount = state.unreadBelowCount,
+                            onClick = {
+                                viewModel.markScrolledToBottom()
+                                uiScope.launch { listState.animateScrollToItem(0) }
+                            },
+                        )
+                    }
+                }
             }
 
             // RN ThreadRouteScreen.tsx:1220-1224 GitActionProgressOverlay: git actions report here after their sheet closes.
@@ -332,7 +455,7 @@ fun ThreadDetailScreen(
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                 )
             }
-            Wave11FFeedOverlays(wave11f, state.items, listState) // Hook for Wave 11F (N5-201): browser cards, find bar
+            Wave11FFeedOverlays(wave11f, findScrollItems, listState) // Hook for Wave 11F (N5-201): browser cards, find bar
         }
 
         if (state.outbox.isNotEmpty()) {
@@ -343,10 +466,17 @@ fun ThreadDetailScreen(
             )
         }
 
-        if (state.autocompleteSuggestions.isNotEmpty()) {
-            ComposerAutocompletePanel(
-                suggestions = state.autocompleteSuggestions,
-                onSelect = viewModel::applySuggestion,
+        val popover = state.popoverState
+        if (popover != null && popover.isVisible) {
+            ThreadComposerPopover(
+                state = popover,
+                onSelect = { row ->
+                    viewModel.selectPopoverRow(
+                        row = row,
+                        onOpenBoard = { wave11f.openBoard() },
+                    )
+                },
+                onDismiss = viewModel::dismissPopover,
             )
         }
 
@@ -411,22 +541,17 @@ private fun ThreadDetailHeader(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         if (onNavigateBack != null) {
-            IconButton(
+            GoatHeaderCircleButton(
+                icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                contentDescription = stringResource(R.string.action_back),
                 onClick = onNavigateBack,
-                modifier = Modifier.size(GoatTokens.MinTouchTarget),
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = stringResource(R.string.action_back),
-                    tint = colors.foreground,
-                )
-            }
+            )
         }
 
         Column(
             modifier = Modifier
                 .weight(1f)
-                .padding(horizontal = 8.dp),
+                .padding(horizontal = 6.dp),
         ) {
             Text(
                 text = title,
@@ -448,54 +573,72 @@ private fun ThreadDetailHeader(
 }
 
 @Composable
-private fun ThreadDevSurfaceToolbarStrip(
-    onOpenDiff: () -> Unit,
-    onOpenFiles: () -> Unit,
+private fun ThreadHeaderActionCapsule(
+    actionsMenu: @Composable () -> Unit,
     onOpenTerminal: () -> Unit,
-    onOpenPullRequests: (() -> Unit)?,
+    onOpenFiles: () -> Unit,
+    onOpenDiff: () -> Unit,
     onOpenGitControls: (() -> Unit)?,
+    onOpenPullRequests: (() -> Unit)?,
 ) {
+    val colors = GoatTheme.colors
     Row(
         modifier = Modifier
-            .fillMaxWidth()
+            .widthIn(max = 244.dp)
+            .goatFloatingSurface(colors = colors, shape = CircleShape)
             .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+            .padding(horizontal = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        DevToolPillButton("Diff", Icons.Rounded.Code, onOpenDiff)
-        DevToolPillButton("Files", Icons.Rounded.Folder, onOpenFiles)
-        DevToolPillButton("Terminal", Icons.Rounded.Terminal, onOpenTerminal)
+        actionsMenu()
+        HeaderCapsuleIconButton(Icons.Rounded.Terminal, "Open Terminal", onOpenTerminal)
+        HeaderCapsuleIconButton(Icons.Rounded.Folder, "Open Files", onOpenFiles)
+        HeaderCapsuleIconButton(Icons.Rounded.Code, "Open Diff", onOpenDiff)
         if (onOpenGitControls != null) {
-            DevToolPillButton("Git", Icons.Rounded.AccountTree, onOpenGitControls, contentDescription = "Open git controls")
+            HeaderCapsuleIconButton(
+                icon = Icons.Rounded.AccountTree,
+                contentDescription = "Open git controls",
+                onClick = onOpenGitControls,
+                shortLabel = "Git",
+            )
         }
-        if (onOpenPullRequests != null) DevToolPillButton("PRs", Icons.Rounded.CallMerge, onOpenPullRequests)
+        if (onOpenPullRequests != null) {
+            HeaderCapsuleIconButton(
+                icon = Icons.AutoMirrored.Rounded.CallMerge,
+                contentDescription = "Open PRs",
+                onClick = onOpenPullRequests,
+                shortLabel = "PRs",
+            )
+        }
     }
 }
 
 @Composable
-private fun DevToolPillButton(
-    label: String,
+private fun HeaderCapsuleIconButton(
     icon: ImageVector,
+    contentDescription: String,
     onClick: () -> Unit,
-    contentDescription: String = "Open $label",
+    shortLabel: String? = null,
 ) {
     val colors = GoatTheme.colors
-    Surface(
+    IconButton(
         onClick = onClick,
-        shape = RoundedCornerShape(20.dp),
-        color = colors.groupedCard,
-        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-        modifier = Modifier.height(GoatTokens.MinTouchTarget),
+        modifier = Modifier
+            .sizeIn(minWidth = GoatLayout.MinTouchTarget, minHeight = GoatLayout.MinTouchTarget)
+            .let { base ->
+                if (shortLabel != null) {
+                    base.semantics { this.contentDescription = shortLabel }
+                } else {
+                    base
+                }
+            },
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Icon(icon, contentDescription = contentDescription, tint = colors.foreground, modifier = Modifier.size(16.dp))
-            Text(label, style = MaterialTheme.typography.labelLarge, color = colors.foreground)
-        }
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = colors.foreground,
+            modifier = Modifier.size(18.dp),
+        )
     }
 }
 

@@ -21,6 +21,7 @@ import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.InlineApprovalPayload
 import si.goat.mobile.core.InlineDecisionState
 import si.goat.mobile.core.ThreadDetailSnapshot
+import si.goat.mobile.features.agentawareness.ComposerTriggerAction
 import si.goat.mobile.features.composerattach.ComposerAttachText
 import si.goat.mobile.features.composerattach.QuestionAttachmentKey
 import si.goat.mobile.features.composerattach.otherQuestionsAttachmentCount
@@ -71,6 +72,8 @@ class ThreadViewModel(
         val feedbackMessage: String? = null,
         val isRetryingLoad: Boolean = false,
         val loadErrorMessage: String? = null,
+        val dismissedPopoverTrigger: ActiveTriggerQuery? = null,
+        val hasBoard: Boolean = false,
     )
 
     private val chrome = MutableStateFlow(EphemeralChromeState())
@@ -95,10 +98,43 @@ class ThreadViewModel(
             else -> cacheState.snapshot
         }
         val trigger = detectActiveComposerTrigger(draft.draftText)
-        val suggestions = filterComposerSuggestions(
-            suggestions = effectiveSnapshot?.suggestions.orEmpty(),
-            activeTrigger = trigger,
+        val popoverActive = trigger != null && trigger != chromeState.dismissedPopoverTrigger
+        val suggestions = if (popoverActive) {
+            filterComposerSuggestions(
+                suggestions = effectiveSnapshot?.suggestions.orEmpty(),
+                activeTrigger = trigger,
+            )
+        } else {
+            emptyList()
+        }
+        val popoverState = if (popoverActive) {
+            buildComposerPopoverState(
+                activeTrigger = trigger,
+                suggestions = effectiveSnapshot?.suggestions.orEmpty(),
+                hasBoard = chromeState.hasBoard,
+                offersSideChat = true,
+                offersClear = true,
+                offersFork = false,
+                offersPlanMode = effectiveSnapshot?.availableModels?.any { model ->
+                    model.modes.any { it.equals("plan", ignoreCase = true) }
+                } == true,
+            )
+        } else {
+            null
+        }
+        val items = effectiveSnapshot?.items.orEmpty()
+        val runBoundaries = effectiveSnapshot?.runBoundaries.orEmpty()
+        val isStreaming = liveSnapshot?.isStreaming ?: false
+        val presentationRows = buildThreadFeedPresentation(
+            itemsNewestFirst = items,
+            runBoundaries = runBoundaries,
+            isStreaming = isStreaming,
+            expandedRunFoldIds = draft.expandedRunFoldIds,
+            expandedWorkGroupIds = draft.expandedWorkGroupIds,
+            expandedSubagentGroupIds = draft.expandedSubagentGroupIds,
+            expandedToolCallIds = draft.expandedToolCallIds,
         )
+        val subagentPill = deriveThreadSubagentPill(items)
         val feedLoadState = resolveFeedLoadState(
             effectiveSnapshot = effectiveSnapshot,
             cacheInvalidationReason = if (cacheState.invalidated) cacheState.invalidationReason else null,
@@ -113,10 +149,10 @@ class ThreadViewModel(
             title = effectiveSnapshot?.title ?: "Thread",
             environmentName = effectiveSnapshot?.environmentName.orEmpty(),
             modelLabel = effectiveSnapshot?.modelLabel.orEmpty(),
-            isStreaming = liveSnapshot?.isStreaming ?: false,
+            isStreaming = isStreaming,
             isOffline = liveSnapshot?.isOffline ?: (effectiveSnapshot != null),
             isSending = draft.isSending,
-            items = effectiveSnapshot?.items.orEmpty(),
+            items = items,
             unreadBelowCount = effectiveSnapshot?.unreadBelowCount ?: 0,
             outbox = effectiveSnapshot?.outbox.orEmpty(),
             draftText = draft.draftText,
@@ -125,7 +161,14 @@ class ThreadViewModel(
             availableModels = effectiveSnapshot?.availableModels.orEmpty(),
             activeTrigger = trigger,
             autocompleteSuggestions = suggestions,
+            popoverState = popoverState,
             expandedToolCallIds = draft.expandedToolCallIds,
+            expandedRunFoldIds = draft.expandedRunFoldIds,
+            expandedWorkGroupIds = draft.expandedWorkGroupIds,
+            expandedSubagentGroupIds = draft.expandedSubagentGroupIds,
+            runBoundaries = runBoundaries,
+            presentationRows = presentationRows,
+            subagentPill = subagentPill,
             draftAskAnswers = draft.draftAskAnswers,
             draftQuestionAttachments = draft.draftQuestionAttachments,
             showModelPickerSheet = chromeState.showModelPickerSheet,
@@ -155,6 +198,9 @@ class ThreadViewModel(
                 draftText = initialDraft.draftText,
                 attachments = initialDraft.attachments,
                 expandedToolCallIds = initialDraft.expandedToolCallIds,
+                expandedRunFoldIds = initialDraft.expandedRunFoldIds,
+                expandedWorkGroupIds = initialDraft.expandedWorkGroupIds,
+                expandedSubagentGroupIds = initialDraft.expandedSubagentGroupIds,
                 draftAskAnswers = initialDraft.draftAskAnswers,
                 draftQuestionAttachments = initialDraft.draftQuestionAttachments,
                 inFlightActionIds = initialDraft.inFlightActionIds,
@@ -190,13 +236,100 @@ class ThreadViewModel(
     }
 
     fun updateDraftText(value: String) {
-        chrome.update { it.copy(feedbackMessage = null) }
+        chrome.update { it.copy(feedbackMessage = null, dismissedPopoverTrigger = null) }
         store.mutate(threadId) { current ->
             current.copy(
                 draftText = value,
                 draftRevision = current.draftRevision + 1L,
             )
         }
+    }
+
+    fun dismissPopover() {
+        val currentTrigger = uiState.value.activeTrigger ?: return
+        chrome.update { it.copy(dismissedPopoverTrigger = currentTrigger) }
+    }
+
+    fun selectPopoverRow(
+        row: ComposerPopoverRow,
+        onOpenBoard: (() -> Unit)? = null,
+    ) {
+        chrome.update { it.copy(feedbackMessage = null, dismissedPopoverTrigger = null) }
+        if (row.action != null) {
+            store.mutate(threadId) { current ->
+                val trigger = detectActiveComposerTrigger(current.draftText)
+                val nextDraft = if (trigger != null) {
+                    current.draftText.substring(0, trigger.startIndex)
+                } else {
+                    current.draftText
+                }
+                current.copy(
+                    draftText = nextDraft,
+                    draftRevision = current.draftRevision + 1L,
+                )
+            }
+            when (row.action) {
+                ComposerTriggerAction.OPEN_MODEL_PICKER -> openModelPicker()
+                ComposerTriggerAction.OPEN_STATUS -> {
+                    val state = uiState.value
+                    val modeText = state.composerSelection.mode.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+                    val effortText = state.composerSelection.effort.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+                    val conn = if (state.isOffline) "Offline" else "Connected"
+                    showFeedback("${state.composerSelection.modelLabel}$effortText$modeText · $conn")
+                }
+                ComposerTriggerAction.OPEN_BOARD -> onOpenBoard?.invoke()
+                ComposerTriggerAction.SET_PLAN_MODE -> {
+                    updateComposerSelection(uiState.value.composerSelection.copy(mode = "Plan"))
+                }
+                ComposerTriggerAction.SET_DEFAULT_MODE -> {
+                    val defaultMode = uiState.value.availableModels
+                        .firstOrNull { it.id == uiState.value.composerSelection.modelId }
+                        ?.modes?.firstOrNull() ?: "Code"
+                    updateComposerSelection(uiState.value.composerSelection.copy(mode = defaultMode))
+                }
+                ComposerTriggerAction.FORK -> showFeedback("Use /fork when connected to a live host.")
+                ComposerTriggerAction.CLEAR -> {
+                    store.mutate(threadId) { it.copy(draftText = "", attachments = emptyList(), draftRevision = it.draftRevision + 1L) }
+                    showFeedback("Composer cleared.")
+                }
+            }
+            return
+        }
+        store.mutate(threadId) { current ->
+            val trigger = detectActiveComposerTrigger(current.draftText)
+            val nextDraft = if (trigger != null) {
+                current.draftText.substring(0, trigger.startIndex) + row.insertText
+            } else {
+                current.draftText + row.insertText
+            }
+            current.copy(
+                draftText = nextDraft,
+                draftRevision = current.draftRevision + 1L,
+            )
+        }
+    }
+
+    fun prepareSideChat() {
+        chrome.update { it.copy(feedbackMessage = null, dismissedPopoverTrigger = null) }
+        store.mutate(threadId) { current ->
+            val existing = current.draftText.trimStart()
+            val next = if (existing.startsWith("/side ") || existing.startsWith("/btw ")) {
+                current.draftText
+            } else if (existing.isEmpty()) {
+                "/side "
+            } else {
+                "/side $existing"
+            }
+            current.copy(draftText = next, draftRevision = current.draftRevision + 1L)
+        }
+    }
+
+    fun showFeedback(message: String) {
+        chrome.update { it.copy(feedbackMessage = message) }
+    }
+
+    fun setHasBoard(available: Boolean) {
+        chrome.update { if (it.hasBoard == available) it else it.copy(hasBoard = available) }
     }
 
     fun applySuggestion(suggestion: ComposerSuggestion) {
@@ -306,6 +439,78 @@ class ThreadViewModel(
             }
             current.copy(expandedToolCallIds = next)
         }
+    }
+
+    fun toggleRunFold(foldId: String) {
+        store.mutate(threadId) { current ->
+            val next = if (foldId in current.expandedRunFoldIds) {
+                current.expandedRunFoldIds - foldId
+            } else {
+                current.expandedRunFoldIds + foldId
+            }
+            current.copy(expandedRunFoldIds = next)
+        }
+    }
+
+    fun toggleWorkGroup(groupId: String) {
+        store.mutate(threadId) { current ->
+            val next = if (groupId in current.expandedWorkGroupIds) {
+                current.expandedWorkGroupIds - groupId
+            } else {
+                current.expandedWorkGroupIds + groupId
+            }
+            current.copy(expandedWorkGroupIds = next)
+        }
+    }
+
+    fun toggleSubagentGroup(groupId: String) {
+        store.mutate(threadId) { current ->
+            val next = if (groupId in current.expandedSubagentGroupIds) {
+                current.expandedSubagentGroupIds - groupId
+            } else {
+                current.expandedSubagentGroupIds + groupId
+            }
+            current.copy(expandedSubagentGroupIds = next)
+        }
+    }
+
+    /**
+     * Expands the enclosing [ThreadFeedPresentationRow.RunFold] (if folded) and the latest turn's
+     * [ThreadFeedPresentationRow.SubagentGroup] in one atomic state update so tapping the floating
+     * subagents capsule reveals the subagents immediately. Returns the target subagent group's
+     * `stableKey` so the caller can scroll to it.
+     */
+    fun revealLatestSubagents(): String? {
+        val state = uiState.value
+        val latestSubagentItem = state.items.firstOrNull { it.subagent != null } ?: return null
+        val targetRunId = latestSubagentItem.runId
+        // Find the group anchor (earliest contiguous subagent item in the same run in chronological order).
+        val chrono = state.items.asReversed()
+        val latestIdx = chrono.indexOfLast { it.subagent != null }
+        if (latestIdx < 0) return null
+        var anchorIdx = latestIdx
+        while (anchorIdx > 0 && chrono[anchorIdx - 1].subagent != null && chrono[anchorIdx - 1].runId == targetRunId) {
+            anchorIdx -= 1
+        }
+        val groupId = "sub:${chrono[anchorIdx].id}"
+
+        // Find any enclosing RunFold matching this turn if currently collapsed.
+        val foldToExpand = state.presentationRows
+            .filterIsInstance<ThreadFeedPresentationRow.RunFold>()
+            .firstOrNull { !it.expanded && (targetRunId == null || it.runId == targetRunId) }
+            ?.foldId
+
+        store.mutate(threadId) { current ->
+            current.copy(
+                expandedRunFoldIds = if (foldToExpand != null) {
+                    current.expandedRunFoldIds + foldToExpand
+                } else {
+                    current.expandedRunFoldIds
+                },
+                expandedSubagentGroupIds = current.expandedSubagentGroupIds + groupId,
+            )
+        }
+        return "subagent-group:$groupId"
     }
 
     fun updateAskDraft(askId: String, text: String) {

@@ -3,6 +3,7 @@ package si.goat.mobile.ui.features.thread
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,12 +16,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Forum
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -31,17 +35,23 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import kotlinx.coroutines.delay
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.LinkInteractionListener
@@ -72,7 +82,7 @@ import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 import kotlin.math.min
 
-private val USER_BUBBLE_RADIUS = 14.dp
+private val USER_BUBBLE_RADIUS = 20.dp
 private val FEED_CARD_RADIUS = 12.dp
 private val CODE_WELL_RADIUS = 10.dp
 private val THREAD_REF_CHIP_RADIUS = 6.dp
@@ -184,6 +194,8 @@ internal fun ThreadFeedRow(
     draftQuestionAttachments: Map<QuestionAttachmentKey, List<ComposerAttachment>> = emptyMap(),
     onQuestionAttachmentsAdded: (String, String, List<ComposerAttachment>) -> Int = { _, _, _ -> 0 },
     onRemoveQuestionAttachment: (String, String, String) -> Unit = { _, _, _ -> },
+    showAssistantFooter: Boolean = false,
+    onForkMessage: ((ThreadFeedItem) -> Unit)? = null,
 ) {
     val plan = resolveThreadFeedRowPlan(item = item, hasStreamingDelta = streamingState != null)
     val localNavigator = LocalThreadLinkNavigator.current
@@ -208,6 +220,8 @@ internal fun ThreadFeedRow(
                 streamingState = streamingState,
                 onCopyCode = onCopyCode,
                 onOpenThreadLink = resolvedThreadLinkHandler,
+                showFooter = showAssistantFooter,
+                onForkMessage = onForkMessage,
             )
         }
         return
@@ -231,6 +245,8 @@ internal fun ThreadFeedRow(
                     streamingState = streamingState,
                     onCopyCode = onCopyCode,
                     onOpenThreadLink = resolvedThreadLinkHandler,
+                    showFooter = showAssistantFooter,
+                    onForkMessage = onForkMessage,
                 )
             }
         }
@@ -333,7 +349,8 @@ internal fun ThreadFeedRow(
 
 /**
  * Assistant and system prose renders directly on the open transparent L1-Flat canvas with zero
- * outer bordered card wrapper (DESIGN.md §2 Surface Decision Tree, §3.4 NO 1).
+ * outer bordered card wrapper (DESIGN.md §2 Surface Decision Tree, §3.4 NO 1). Terminal settled
+ * assistant messages render RN's quiet below-prose copy/fork/timestamp footer (`renderMessageEntry.tsx`).
  */
 @Composable
 private fun OpenCanvasMessage(
@@ -341,32 +358,25 @@ private fun OpenCanvasMessage(
     streamingState: State<String>?,
     onCopyCode: (String) -> Unit,
     onOpenThreadLink: ((String) -> Unit)?,
+    showFooter: Boolean = false,
+    onForkMessage: ((ThreadFeedItem) -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     val isSystem = item.kind == ThreadMessageKind.SYSTEM
+    val clipboard = LocalClipboardManager.current
+    var copied by remember(item.id) { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1_500L)
+            copied = false
+        }
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = item.authorLabel,
-                style = MaterialTheme.typography.labelMedium,
-                color = colors.foregroundMuted,
-            )
-            Text(
-                text = item.timestampLabel,
-                style = GoatTokens.TabularNumericStyle,
-                color = colors.foregroundTertiary,
-            )
-        }
-
         if (item.attachments.isNotEmpty()) {
             ThreadAttachmentStrip(attachments = item.attachments)
         }
@@ -388,12 +398,47 @@ private fun OpenCanvasMessage(
                 mutedProse = isSystem,
             )
         }
+
+        if (showFooter && !isSystem && streamingState == null && item.body.isNotBlank()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.padding(top = 2.dp),
+            ) {
+                FeedFooterIconButton(
+                    icon = if (copied) Icons.Rounded.Check else Icons.Outlined.ContentCopy,
+                    contentDescription = if (copied) "Copied message" else "Copy message",
+                    tint = if (copied) colors.statusOnline else colors.foregroundMuted,
+                    onClick = {
+                        clipboard.setText(AnnotatedString(item.body))
+                        copied = true
+                    },
+                )
+                if (onForkMessage != null) {
+                    FeedFooterIconButton(
+                        icon = Icons.Outlined.AccountTree,
+                        contentDescription = "Fork from message",
+                        tint = colors.foregroundMuted,
+                        onClick = { onForkMessage(item) },
+                    )
+                }
+                if (item.timestampLabel.isNotBlank()) {
+                    Text(
+                        text = item.timestampLabel,
+                        style = GoatTokens.TabularNumericStyle,
+                        color = colors.foregroundMuted,
+                        modifier = Modifier.padding(start = 4.dp),
+                    )
+                }
+            }
+        }
     }
 }
 
 /**
- * User utterances render as a trailing-aligned L2-Bubble (14dp radius, max ~85% width, neutral
- * matte surface with uniform 1dp hairline rim per DESIGN.md §2 & §3.4 YES 3).
+ * User utterances render as a trailing-aligned L2-Bubble (20dp RN pill radius, max ~85% width,
+ * neutral matte surface) with a quiet below-bubble footer row showing tabular timestamp + copy
+ * icon (RN `renderMessageEntry.tsx:314-565`).
  */
 @Composable
 private fun UserMessageBubble(
@@ -403,59 +448,106 @@ private fun UserMessageBubble(
     onOpenThreadLink: ((String) -> Unit)?,
 ) {
     val colors = GoatTheme.colors
-    BoxWithConstraints(
+    val clipboard = LocalClipboardManager.current
+    var copied by remember(item.id) { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1_500L)
+            copied = false
+        }
+    }
+    Column(
         modifier = Modifier.fillMaxWidth(),
-        contentAlignment = Alignment.CenterEnd,
+        horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        val maxBubbleWidth = maxWidth * USER_BUBBLE_MAX_WIDTH_FRACTION
-        Surface(
-            shape = RoundedCornerShape(USER_BUBBLE_RADIUS),
-            color = colors.groupedCard,
-            border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-            modifier = Modifier.widthIn(max = maxBubbleWidth),
+        BoxWithConstraints(
+            modifier = Modifier.fillMaxWidth(),
+            contentAlignment = Alignment.CenterEnd,
         ) {
-            Column(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+            val maxBubbleWidth = maxWidth * USER_BUBBLE_MAX_WIDTH_FRACTION
+            Surface(
+                shape = RoundedCornerShape(USER_BUBBLE_RADIUS),
+                color = colors.groupedCard,
+                border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+                modifier = Modifier.widthIn(max = maxBubbleWidth),
             ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                Column(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Text(
-                        text = item.authorLabel,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = colors.foregroundMuted,
-                    )
-                    Text(
-                        text = item.timestampLabel,
-                        style = GoatTokens.TabularNumericStyle,
-                        color = colors.foregroundTertiary,
-                    )
-                }
+                    if (item.attachments.isNotEmpty()) {
+                        ThreadAttachmentStrip(attachments = item.attachments)
+                    }
 
-                if (item.attachments.isNotEmpty()) {
-                    ThreadAttachmentStrip(attachments = item.attachments)
-                }
-
-                if (streamingState != null) {
-                    StreamingBodyLeaf(
-                        baseBody = item.body,
-                        streamingState = streamingState,
-                        onCopyCode = onCopyCode,
-                        onOpenThreadLink = onOpenThreadLink,
-                        inCardContainer = true,
-                    )
-                } else if (item.body.isNotBlank()) {
-                    MarkdownMessageBody(
-                        markdown = item.body,
-                        onCopyCode = onCopyCode,
-                        onOpenThreadLink = onOpenThreadLink,
-                        inCardContainer = true,
-                    )
+                    if (streamingState != null) {
+                        StreamingBodyLeaf(
+                            baseBody = item.body,
+                            streamingState = streamingState,
+                            onCopyCode = onCopyCode,
+                            onOpenThreadLink = onOpenThreadLink,
+                            inCardContainer = true,
+                        )
+                    } else if (item.body.isNotBlank()) {
+                        MarkdownMessageBody(
+                            markdown = item.body,
+                            onCopyCode = onCopyCode,
+                            onOpenThreadLink = onOpenThreadLink,
+                            inCardContainer = true,
+                        )
+                    }
                 }
             }
         }
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            modifier = Modifier.padding(end = 2.dp),
+        ) {
+            if (item.timestampLabel.isNotBlank()) {
+                Text(
+                    text = item.timestampLabel,
+                    style = GoatTokens.TabularNumericStyle,
+                    color = colors.foregroundMuted,
+                )
+            }
+            if (item.body.isNotBlank()) {
+                FeedFooterIconButton(
+                    icon = if (copied) Icons.Rounded.Check else Icons.Outlined.ContentCopy,
+                    contentDescription = if (copied) "Copied message" else "Copy message",
+                    tint = if (copied) colors.statusOnline else colors.foregroundMuted,
+                    onClick = {
+                        clipboard.setText(AnnotatedString(item.body))
+                        copied = true
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FeedFooterIconButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    tint: androidx.compose.ui.graphics.Color,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .size(GoatTokens.MinTouchTarget)
+            .clip(CircleShape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { this.contentDescription = contentDescription },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(16.dp),
+        )
     }
 }
 

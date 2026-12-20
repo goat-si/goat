@@ -12,6 +12,8 @@ import si.goat.mobile.core.OutboxMessageItem
 import si.goat.mobile.core.SuggestionTrigger
 import si.goat.mobile.core.ThreadDetailSnapshot
 import si.goat.mobile.core.ThreadFeedItem
+import si.goat.mobile.core.ThreadRunBoundary
+import si.goat.mobile.features.agentawareness.SubagentPillSegment
 import si.goat.mobile.features.composerattach.QuestionAttachmentKey
 import java.util.concurrent.atomic.AtomicLong
 
@@ -188,6 +190,9 @@ data class ThreadDraftEntry(
     val sendReservationToken: Long = 0L,
     val nextAttachmentSeq: Int = 1,
     val expandedToolCallIds: Set<String> = emptySet(),
+    val expandedRunFoldIds: Set<String> = emptySet(),
+    val expandedWorkGroupIds: Set<String> = emptySet(),
+    val expandedSubagentGroupIds: Set<String> = emptySet(),
     val draftAskAnswers: Map<String, String> = emptyMap(),
     val draftQuestionAttachments: Map<QuestionAttachmentKey, List<ComposerAttachment>> = emptyMap(),
     val draftAskRevisions: Map<String, Long> = emptyMap(),
@@ -204,6 +209,9 @@ data class ThreadDraftEntry(
             draftText.isEmpty() &&
             attachments.isEmpty() &&
             expandedToolCallIds.isEmpty() &&
+            expandedRunFoldIds.isEmpty() &&
+            expandedWorkGroupIds.isEmpty() &&
+            expandedSubagentGroupIds.isEmpty() &&
             draftAskAnswers.isEmpty() &&
             draftQuestionAttachments.isEmpty() &&
             inFlightActionTokens.isEmpty() &&
@@ -515,7 +523,14 @@ data class ThreadUiState(
     val availableModels: List<ComposerModelOption> = emptyList(),
     val activeTrigger: ActiveTriggerQuery? = null,
     val autocompleteSuggestions: List<ComposerSuggestion> = emptyList(),
+    val popoverState: ComposerPopoverState? = null,
     val expandedToolCallIds: Set<String> = emptySet(),
+    val expandedRunFoldIds: Set<String> = emptySet(),
+    val expandedWorkGroupIds: Set<String> = emptySet(),
+    val expandedSubagentGroupIds: Set<String> = emptySet(),
+    val runBoundaries: List<ThreadRunBoundary> = emptyList(),
+    val presentationRows: List<ThreadFeedPresentationRow> = emptyList(),
+    val subagentPill: SubagentPillSegment? = null,
     val draftAskAnswers: Map<String, String> = emptyMap(),
     val draftQuestionAttachments: Map<QuestionAttachmentKey, List<ComposerAttachment>> = emptyMap(),
     val showModelPickerSheet: Boolean = false,

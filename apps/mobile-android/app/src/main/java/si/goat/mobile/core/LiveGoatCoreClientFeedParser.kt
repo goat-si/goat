@@ -358,6 +358,26 @@ internal object LiveGoatCoreClientFeedParser {
         return if (remSeconds == 0L) "${minutes}m" else "${minutes}m ${remSeconds}s"
     }
 
+    /**
+     * RN-parity worklog/fold duration formatter (`packages/goat2-client/src/shared/orchestrationTiming.ts:51`):
+     * milliseconds below 1s, tenths of a second (`1.1s`..`9.9s`, clamping `9_950..9_999ms` to `10s`)
+     * below 10s, whole seconds below 60s, and `Xm Ys` for minutes.
+     */
+    internal fun formatWorkLogDurationMs(durationMs: Long): String {
+        if (durationMs <= 0L) return ""
+        if (durationMs < 1_000L) return "${durationMs}ms"
+        if (durationMs < 10_000L) {
+            val tenths = (durationMs + 50L) / 100L
+            if (tenths >= 100L) return "10s"
+            return "${tenths / 10L}.${tenths % 10L}s"
+        }
+        val totalSeconds = durationMs / 1_000L
+        if (totalSeconds < 60L) return "${totalSeconds}s"
+        val minutes = totalSeconds / 60L
+        val remSeconds = totalSeconds % 60L
+        return if (remSeconds == 0L) "${minutes}m" else "${minutes}m ${remSeconds}s"
+    }
+
     private fun JSONObject.optNonNullString(key: String): String =
         if (isNull(key)) "" else optString(key, "")
 
