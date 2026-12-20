@@ -833,6 +833,15 @@ impl McpHost for McpSurface {
         self.mcp_thread_wait(caller, args).await
     }
 
+    fn thread_wait_uses_remote_host(&self, caller: &Caller, thread_id: &ThreadId) -> bool {
+        matches!(
+            crate::mcp::remote_dispatch::resolve_target_host_for_thread(
+                self, caller, thread_id, None
+            ),
+            Ok(Some(_))
+        )
+    }
+
     async fn authorize_thread_interrupt(
         &self,
         caller: &Caller,
@@ -850,7 +859,12 @@ impl McpHost for McpSurface {
     }
 
     async fn thread_stop(&self, caller: &Caller, args: ThreadStopArgs) -> SurfaceResult {
-        match crate::mcp::remote_dispatch::resolve_target_host(self, args.host.as_deref()) {
+        match crate::mcp::remote_dispatch::resolve_target_host_for_thread(
+            self,
+            caller,
+            &args.thread_id,
+            args.host.as_deref(),
+        ) {
             Ok(Some(peer_host)) => {
                 return crate::mcp::remote_dispatch::thread_stop_remote(
                     self,
@@ -901,8 +915,20 @@ impl McpHost for McpSurface {
     async fn thread_status(
         &self,
         caller: &Caller,
-        args: crate::api::ThreadStatusArgs,
+        mut args: crate::api::ThreadStatusArgs,
     ) -> SurfaceResult {
+        let resolved_host = match crate::mcp::remote_dispatch::resolve_target_host_for_thread(
+            self,
+            caller,
+            &args.thread_id,
+            args.host.as_deref(),
+        ) {
+            Ok(h) => h,
+            Err(e) => return e,
+        };
+        if let Some(peer_host) = resolved_host {
+            args.host = Some(peer_host);
+        }
         if args.host.is_some()
             && outside_client_for_caller(caller).is_none()
             && !crate::bot::capabilities::effective_thread_capabilities(self, &caller.thread_id)

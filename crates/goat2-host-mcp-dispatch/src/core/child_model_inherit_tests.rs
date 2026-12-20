@@ -170,6 +170,7 @@ async fn a_child_without_a_target_or_with_the_same_model_keeps_the_parents_exact
                 role: None,
                 continue_from: None,
                 isolation: None,
+                workspace_strategy: None,
                 mode: None,
                 timeout_ms: None,
                 client_request_id: None,

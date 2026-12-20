@@ -118,6 +118,7 @@ impl McpSurface {
                     role: args.role,
                     continue_from: None,
                     isolation: args.isolation,
+                    workspace_strategy: None,
                     mode: args.mode,
                     timeout_ms: args.timeout_ms,
                     client_request_id: args.client_request_id,

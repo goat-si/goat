@@ -1447,6 +1447,11 @@ pub trait McpHost: Send + Sync + 'static {
     }
     async fn thread_list(&self, caller: &Caller, args: ThreadListArgs) -> SurfaceResult;
     async fn thread_wait(&self, caller: &Caller, args: ThreadWaitArgs) -> SurfaceResult;
+    /// Returns true when an omitted-`host` `thread.wait` will auto-route to a remote peer launched
+    /// by `caller`, so the MCP edge grants remote timeout headroom.
+    fn thread_wait_uses_remote_host(&self, _caller: &Caller, _thread_id: &ThreadId) -> bool {
+        false
+    }
     /// `thread.replies_inbox` (lane goat2_mcp_reply_delivery S3): the outside MCP client's replies after
     /// its cursor.
     async fn thread_replies_inbox(

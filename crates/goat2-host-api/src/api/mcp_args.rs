@@ -340,6 +340,8 @@ pub struct TaskCreateArgs {
     pub continue_from: Option<goat2_contracts::ProjectText>,
     #[serde(default)]
     pub isolation: Option<goat2_contracts::ThreadStartMcpIsolation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_strategy: Option<goat2_contracts::WorkspaceStrategy>,
     #[serde(default)]
     pub mode: Option<goat2_contracts::StartMode>,
     #[serde(default)]

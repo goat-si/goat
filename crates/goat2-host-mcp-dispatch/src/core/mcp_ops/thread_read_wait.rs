@@ -9,11 +9,20 @@ impl McpSurface {
         caller: &Caller,
         args: ThreadReadArgs,
     ) -> SurfaceResult {
+        let remote_host = match crate::mcp::remote_dispatch::resolve_target_host_for_thread(
+            self,
+            caller,
+            &args.thread_id,
+            args.host.as_deref(),
+        ) {
+            Ok(h) => h,
+            Err(e) => return e,
+        };
         if let Err(denied) = crate::core::cross_thread_access::authorize_history_access(
             self,
             caller,
             &args.thread_id,
-            args.host.is_some(),
+            remote_host.is_some(),
             false,
         )
         .await
@@ -56,11 +65,6 @@ impl McpSurface {
                 "maxCharsPerItem must be at least 1",
             );
         }
-        let remote_host =
-            match crate::mcp::remote_dispatch::resolve_target_host(self, args.host.as_deref()) {
-                Ok(h) => h,
-                Err(e) => return e,
-            };
         if let Some(peer_host) = remote_host {
             return crate::mcp::remote_dispatch::thread_read_remote(self, caller, &peer_host, args)
                 .await;
@@ -167,9 +171,18 @@ impl McpSurface {
     pub(super) async fn mcp_thread_wait(
         &self,
         caller: &Caller,
-        args: ThreadWaitArgs,
+        mut args: ThreadWaitArgs,
     ) -> SurfaceResult {
-        let has_host = args.host.is_some();
+        let remote_host = match crate::mcp::remote_dispatch::resolve_target_host_for_thread(
+            self,
+            caller,
+            &args.thread_id,
+            args.host.as_deref(),
+        ) {
+            Ok(h) => h,
+            Err(e) => return e,
+        };
+        let has_host = remote_host.is_some();
         let used_override = match crate::core::cross_thread_access::authorize_history_access(
             self,
             caller,
@@ -192,13 +205,11 @@ impl McpSurface {
             );
         }
         if args.reply_mode() {
+            if let Some(peer_host) = remote_host {
+                args.host = Some(peer_host);
+            }
             return self.thread_wait_reply(caller, args).await;
         }
-        let remote_host =
-            match crate::mcp::remote_dispatch::resolve_target_host(self, args.host.as_deref()) {
-                Ok(h) => h,
-                Err(e) => return e,
-            };
         if let Some(peer_host) = remote_host {
             let res =
                 crate::mcp::remote_dispatch::thread_wait_remote(self, caller, &peer_host, args)
@@ -241,7 +252,12 @@ impl McpSurface {
         args: &crate::api::ThreadInterruptArgs,
     ) -> Result<(), SurfaceError> {
         // A thread on another machine is authorized there, against its launch binding.
-        match crate::mcp::remote_dispatch::resolve_target_host(self, args.host.as_deref()) {
+        match crate::mcp::remote_dispatch::resolve_target_host_for_thread(
+            self,
+            caller,
+            &args.thread_id,
+            args.host.as_deref(),
+        ) {
             Ok(Some(_)) => return Ok(()),
             Ok(None) => {}
             Err(SurfaceResult::Error { error }) => return Err(error),
@@ -292,7 +308,12 @@ impl McpSurface {
             let m = "stopCascade is for GOAT threads; interrupt without it.";
             return err(ErrorCode::PermissionDenied, "capability_denied", m);
         }
-        match crate::mcp::remote_dispatch::resolve_target_host(self, args.host.as_deref()) {
+        match crate::mcp::remote_dispatch::resolve_target_host_for_thread(
+            self,
+            caller,
+            &args.thread_id,
+            args.host.as_deref(),
+        ) {
             Ok(Some(peer_host)) => {
                 return crate::mcp::remote_dispatch::thread_interrupt_remote(
                     self, caller, &peer_host, args,
