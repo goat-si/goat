@@ -125,7 +125,13 @@ sealed interface SettingsMutation {
     data class SelectBotModel(val model: String, val provider: String) : SettingsMutation
     data class AddBackupModel(val id: String, val model: String, val provider: String) : SettingsMutation
     data class RemoveBackupModel(val id: String) : SettingsMutation
-    data class SetConnectorAccess(val connectorId: String, val access: SettingsConnectorAccess) : SettingsMutation
+    data class SetConnectorAccess(
+        val connectorId: String,
+        val access: SettingsConnectorAccess,
+        val botId: String? = null,
+    ) : SettingsMutation
+    data class CompleteConnectorOAuth(val state: String, val code: String) : SettingsMutation
+    data class SaveConnectorSecret(val connectorId: String, val slotName: String, val value: String) : SettingsMutation
     data class RenameProject(val projectKey: String, val name: String) : SettingsMutation
     data class SetProjectPinned(val projectKey: String, val pinned: Boolean) : SettingsMutation
     data class SetProjectArchived(val projectKey: String, val archived: Boolean) : SettingsMutation
@@ -211,6 +217,8 @@ object SettingsControlIds {
     const val CONNECTOR_ACCESS_PREFIX = "connector.access."
     const val CONNECTOR_TOGGLE_PREFIX = "connector.toggle."
     const val CONNECTOR_RECONSENT_PREFIX = "connector.reconsent."
+    const val CONNECTOR_OAUTH_LOGIN_PREFIX = "connector.oauth.login."
+    const val CONNECTOR_BOT_SELECT_PREFIX = "connector.bot."
     const val ARCHIVED_REFRESH = "archived.refresh"
     const val ARCHIVED_UNARCHIVE_PREFIX = "archived.unarchive."
     const val PROJECT_PIN = "project.pin"

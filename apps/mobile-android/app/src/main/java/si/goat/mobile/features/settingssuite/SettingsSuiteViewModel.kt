@@ -392,6 +392,7 @@ class SettingsSuiteViewModel(
         state.update {
             it.copy(
                 activeMutations = it.activeMutations + 1,
+                actionErrorMessage = null,
                 accountBusyAction = busyAction ?: it.accountBusyAction,
                 revokingDeviceId = revokingDevice?.deviceId ?: it.revokingDeviceId,
             )
