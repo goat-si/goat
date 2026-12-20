@@ -34,6 +34,7 @@ pub mod domains;
 pub mod fleet_projector;
 pub mod indexes;
 pub mod links;
+pub mod mobile_ui_contracts;
 pub mod notifications;
 pub mod outbox_delivery;
 pub mod pipeline;
