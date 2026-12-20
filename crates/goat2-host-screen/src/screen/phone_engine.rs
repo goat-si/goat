@@ -277,6 +277,12 @@ impl Goat2PhoneEngine {
                     .adapter
                     .describe_summary(Some(&binding.device_id))
                     .await;
+                if !summary_has_lock_for(&summary, &binding.device_id)
+                    && let Some(lock) = self.adapter.lock_state(&binding.device_id).await
+                    && let Some(obj) = summary.as_object_mut()
+                {
+                    obj.insert("lock".into(), json!(lock));
+                }
                 let decision = self
                     .access_policy()
                     .check_mutation(&ctx.thread, &binding.device_id)
@@ -295,8 +301,20 @@ impl Goat2PhoneEngine {
                     matches!(decision, PhoneAccessDecision::Denied { .. }),
                     device_stopped,
                 );
+                let policy_paused = matches!(
+                    decision,
+                    PhoneAccessDecision::Denied { code, .. } if is_paused_denial_code(code)
+                );
+                let pause_source = (device_stopped || policy_paused).then(|| {
+                    self.adapter
+                        .pause_source(&binding.device_id)
+                        .unwrap_or(goat2_phone::PauseSource::Operator)
+                });
                 if let Some(obj) = summary.as_object_mut() {
                     obj.insert("collabState".into(), json!(collab.as_str()));
+                    if let Some(src) = pause_source {
+                        obj.insert("pauseSource".into(), json!(src.as_str()));
+                    }
                 }
                 self.diagnostics
                     .attach_last_actions(&binding.device_id, &mut summary);

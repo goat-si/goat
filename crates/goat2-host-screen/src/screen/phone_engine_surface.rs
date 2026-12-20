@@ -71,6 +71,13 @@ impl Goat2PhoneEngine {
         let _ = self.adapter.resume_device_best_effort(device_id).await;
     }
 
+    /// Clears only ephemeral transition pause state for an emulator/simulator after teardown
+    /// (#6793), never overriding operator pause, human takeover, or emergency stop.
+    pub async fn sync_clear_ephemeral_pause(&self, device_id: &str) {
+        self.screenshot_cache.evict_device(device_id);
+        let _ = self.adapter.clear_ephemeral_pause(device_id).await;
+    }
+
     /// Propagates a host-side global emergency-stop resume across all managed phone devices.
     pub async fn sync_resume_all(&self) -> Value {
         match self.adapter.resume_all().await {

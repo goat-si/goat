@@ -156,6 +156,12 @@ impl PhoneEngineBridge for DevicePhoneBridge {
             engine.revoke_device_control(device_id).await;
         }
     }
+
+    async fn clear_ephemeral_pause(&self, device_id: &str) {
+        if let Some(engine) = self.engine.upgrade() {
+            engine.clear_ephemeral_pause(device_id).await;
+        }
+    }
 }
 
 #[derive(Default)]
