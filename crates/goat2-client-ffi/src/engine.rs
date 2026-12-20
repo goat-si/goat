@@ -491,6 +491,12 @@ impl ClientCoreEngine {
     /// transport activity; the others reach
     /// JavaScript, which counts them itself. A thrown error (`Poisoned`) means the engine is gone: pass that frame and
     /// every later one to JavaScript.
+    /// Fast lock-free check used by `MegazordInner` to skip cloning raw frames when no legacy
+    /// routed subscriptions exist.
+    pub(crate) fn has_routes(&self) -> bool {
+        self.route_count.load(Ordering::Relaxed) > 0
+    }
+
     pub fn classify_and_ingest_raw(
         &self,
         raw_utf8: String,
