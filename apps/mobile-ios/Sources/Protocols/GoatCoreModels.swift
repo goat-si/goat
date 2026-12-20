@@ -250,6 +250,14 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
     public let lineageRelationship: String?
     /// Main thread id for a side chat (`sideChatOf`), nil when not a side chat.
     public let sideChatOfThreadID: String?
+    /// Direct parent thread id from `ThreadCard.parent.threadId` (local `task.create` / `thread.start`, never `forkedFrom`).
+    public let parentThreadID: String?
+    /// Full structured launch lineage from `ThreadCard.launchedBy` (same-machine and cross-machine).
+    public let launchOrigin: ThreadLaunchOrigin?
+    /// Manual sidebar organization override from `ThreadCard.organizedParentThreadId`.
+    public let organizedParent: ThreadOrganizedParentOverride
+    /// Host-projected child counts from `ThreadCard.children` (`running`, `total`, `needsYou`, `failed`, `done`).
+    public let childCounts: ThreadChildCounts
 
     public var runState: ThreadRunState { status.runState }
 
@@ -275,6 +283,47 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
         return copy
     }
 
+    /// Returns a copy updating selected metadata fields while preserving lineage, launch, and child-count fields.
+    public func copying(
+        projectName: String? = nil,
+        unreadCount: Int? = nil,
+        isPinned: Bool? = nil,
+        isArchived: Bool? = nil,
+        projectTitle: String?? = nil,
+        projectWorkspaceRoot: String?? = nil,
+        providerID: String?? = nil
+    ) -> ThreadSummary {
+        ThreadSummary(
+            id: id,
+            title: title,
+            projectName: projectName ?? self.projectName,
+            machineName: machineName,
+            previewText: previewText,
+            runState: runState,
+            unreadCount: unreadCount ?? self.unreadCount,
+            isPinned: isPinned ?? self.isPinned,
+            isArchived: isArchived ?? self.isArchived,
+            isOwnedAgent: isOwnedAgent,
+            machineID: machineID,
+            status: status,
+            projectID: projectID,
+            projectTitle: projectTitle ?? self.projectTitle,
+            projectWorkspaceRoot: projectWorkspaceRoot ?? self.projectWorkspaceRoot,
+            updatedAt: updatedAt,
+            providerID: providerID ?? self.providerID,
+            botSession: botSession,
+            botWorkKind: botWorkKind,
+            launchedBy: launchedBy,
+            lineageParentThreadID: lineageParentThreadID,
+            lineageRelationship: lineageRelationship,
+            sideChatOfThreadID: sideChatOfThreadID,
+            parentThreadID: parentThreadID,
+            launchOrigin: launchOrigin,
+            organizedParent: organizedParent,
+            childCounts: childCounts
+        )
+    }
+
     public init(
         id: String,
         title: String,
@@ -298,7 +347,11 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
         launchedBy: String? = nil,
         lineageParentThreadID: String? = nil,
         lineageRelationship: String? = nil,
-        sideChatOfThreadID: String? = nil
+        sideChatOfThreadID: String? = nil,
+        parentThreadID: String? = nil,
+        launchOrigin: ThreadLaunchOrigin? = nil,
+        organizedParent: ThreadOrganizedParentOverride = .unspecified,
+        childCounts: ThreadChildCounts = .zero
     ) {
         self.id = id
         self.title = title
@@ -322,6 +375,10 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
         self.lineageParentThreadID = lineageParentThreadID
         self.lineageRelationship = lineageRelationship
         self.sideChatOfThreadID = sideChatOfThreadID
+        self.parentThreadID = parentThreadID
+        self.launchOrigin = launchOrigin
+        self.organizedParent = organizedParent
+        self.childCounts = childCounts
     }
 }
 

@@ -119,6 +119,8 @@ public final class WorkspaceViewModel {
 
     private var detailViewModels: [ThreadDetailKey: ThreadDetailViewModel] = [:]
     private var workspaceGeneration: UInt64 = 0
+    @ObservationIgnored private let liveRefreshCoalescer = LiveRefreshCoalescer()
+    @ObservationIgnored private var liveWorkspaceObserver: LiveNotificationToken?
 
     public init(
         client: any GoatCoreClientProtocol,
@@ -133,7 +135,11 @@ public final class WorkspaceViewModel {
         let resolvedGate = cutoverGate ?? migrator.map { BootstrapCutoverGate(migrator: $0) }
         self.cutoverGate = resolvedGate
         if let resolvedGate {
-            self.client = CutoverGatedGoatCoreClient(underlying: client, cutoverGate: resolvedGate)
+            if let existingGated = client as? CutoverGatedGoatCoreClient {
+                self.client = existingGated
+            } else {
+                self.client = CutoverGatedGoatCoreClient(underlying: client, cutoverGate: resolvedGate)
+            }
         } else {
             self.client = client
         }
@@ -150,6 +156,38 @@ public final class WorkspaceViewModel {
         #endif
         registerWorkspaceRoutes()
         newTerminalAction = { [weak self] in self?.isNewTerminalLauncherPresented = true }
+        if Self.observesLiveWorkspaceChanges(client) {
+            let token = NotificationCenter.default.addObserver(
+                forName: .goatLiveWorkspaceDidChange,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.scheduleLiveRefresh(debounceMs: 80)
+                }
+            }
+            self.liveWorkspaceObserver = LiveNotificationToken(token)
+        }
+    }
+
+    private static func observesLiveWorkspaceChanges(_ client: any GoatCoreClientProtocol) -> Bool {
+        if let gated = client as? CutoverGatedGoatCoreClient {
+            return observesLiveWorkspaceChanges(gated.underlying)
+        }
+        return client is LiveGoatCoreClient || client is DeferredLiveGoatCoreClient
+    }
+
+    /// Coalesces live workspace change notifications into a single serial `refresh()` on MainActor.
+    public func scheduleLiveRefresh(debounceMs: UInt64 = 80) {
+        guard !isBlockedByCutover else { return }
+        liveRefreshCoalescer.schedule(debounceMs: debounceMs) { [weak self] in
+            await self?.refresh()
+        }
+    }
+
+    /// Awaits any scheduled or in-flight live workspace refresh (deterministic test hook).
+    public func waitForLiveRefreshIdle() async {
+        await liveRefreshCoalescer.waitForIdle()
     }
 
     /// True only when a configured startup Keychain cutover gate cannot finish (U1-16).
@@ -588,4 +626,11 @@ public final class WorkspaceViewModel {
             return validMachineIDs.contains(machineID)
         }
     }
+}
+
+/// Auto-removing NotificationCenter observer wrapper compatible with Swift 6 nonisolated `deinit`.
+private final class LiveNotificationToken: @unchecked Sendable {
+    private let token: any NSObjectProtocol
+    init(_ token: any NSObjectProtocol) { self.token = token }
+    deinit { NotificationCenter.default.removeObserver(token) }
 }

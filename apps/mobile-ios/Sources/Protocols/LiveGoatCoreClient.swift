@@ -117,6 +117,11 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         frames.onThreadChanged = { [weak self] envID, rawThreadID in
             self?.notifyThreadChanged(environmentID: envID, rawThreadID: rawThreadID)
         }
+        frames.botSettings.onTerminalStateChanged = { [weak self] envID, termID, status, exitCode in
+            guard let self else { return }
+            self.updateCachedTerminalStatus(environmentID: envID, sessionID: termID, status: status, exitCode: exitCode)
+            self.notifyTerminalsChanged()
+        }
         bridge.setInboundFrameHandler { [weak self] envID, socketID, rawJSON in
             guard let self else { return }
             guard self.isCurrentSocket(environmentID: envID, socketID: socketID) else { return }

@@ -103,14 +103,16 @@ public struct GoatAppRootView: View {
             .onOpenURL { url in
                 _ = workspaceViewModel.navigator.open(url: url)
             }
-            .onReceive(NotificationCenter.default.publisher(for: .goatLiveWorkspaceDidChange)) { _ in
-                guard !workspaceViewModel.isBlockedByCutover else { return }
-                let workspace = workspaceViewModel
-                workspaceRefreshCoalescer.schedule(debounceMs: 120) {
-                    await workspace.refresh()
-                }
+            .onReceive(
+                NotificationCenter.default.publisher(for: .goatLiveWorkspaceDidChange)
+                    .receive(on: DispatchQueue.main)
+            ) { _ in
+                workspaceViewModel.scheduleLiveRefresh(debounceMs: 80)
             }
-            .onReceive(NotificationCenter.default.publisher(for: .goatLiveThreadDidChange)) { notification in
+            .onReceive(
+                NotificationCenter.default.publisher(for: .goatLiveThreadDidChange)
+                    .receive(on: DispatchQueue.main)
+            ) { notification in
                 guard !workspaceViewModel.isBlockedByCutover,
                       let info = notification.userInfo,
                       let scopedID = info["threadId"] as? String else { return }

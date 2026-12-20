@@ -7,7 +7,13 @@ extension ThreadsViewModel {
     /// Changes whenever the rows' lifecycle and pull request links must be read again: other threads listed, or a
     /// workspace update (RN re-reads the thread shell on every update).
     public func rowDataKey(threads: [ThreadSummary]) -> String {
-        threads.map(\.id).joined(separator: ",") + "|\(hostRevision)|\(rowDataToken)"
+        threads.map(\.id).joined(separator: ",") + "|\(hostRevision)|\(rowDataToken)|\(liveLifecycleToken)"
+    }
+
+    /// Separate key for slower per-thread PR link lookups so rapid live `card_changed` frames refresh
+    /// fast in-memory lifecycle state without cancelling or spamming PR RPCs.
+    public func pullRequestsDataKey(threads: [ThreadSummary]) -> String {
+        threads.map(\.id).joined(separator: ",") + "|\(rowDataToken)"
     }
 
     /// A sheet closed or a pushed screen popped: what it did (link or unlink a pull request, settle, rename) may not

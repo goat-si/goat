@@ -155,6 +155,23 @@ final class LiveHostCatalogStore: @unchecked Sendable {
         }
     }
 
+    func localNodeID(forTransport transportEnvironmentID: String) -> String? {
+        lock.withLock { localNodeIDByTransport[transportEnvironmentID] }
+    }
+
+    /// Resolves a Pen 2 node ID reported on a cross-machine `launchedBy.environmentId` back to the
+    /// paired host's transport `environmentID` when that node is a local paired host.
+    func transportEnvironmentID(forLocalNodeID nodeID: String) -> String? {
+        let trimmed = nodeID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return lock.withLock {
+            for (transportEnv, localNode) in localNodeIDByTransport where localNode == trimmed {
+                return transportEnv
+            }
+            return nil
+        }
+    }
+
     func updatePoolOwner(from root: [String: Any], environmentID: String) {
         guard let ownerObj = root["poolOwner"] as? [String: Any],
               (Self.intValue(ownerObj["v"]) == 1),
@@ -669,5 +686,85 @@ final class LiveHostCatalogStore: @unchecked Sendable {
     private static func parseRuntimeModes(_ capabilities: [String: Any]?) -> [ComposerRuntimeMode] {
         guard let rawModes = capabilities?["supportedRuntimeModes"] as? [String] else { return [] }
         return rawModes.compactMap { ComposerRuntimeMode(rawValue: $0) }
+    }
+}
+
+/// Decodes parent-child / launch-group wire fields from a `ThreadCard` JSON payload
+/// (`crates/goat2-contracts/src/card.rs`: `parent`, `launchedBy`, `organizedParentThreadId`, `children`).
+struct LiveThreadCardFoldMetadata: Sendable, Equatable {
+    let parentThreadID: String?
+    let launchOrigin: ThreadLaunchOrigin?
+    let organizedParent: ThreadOrganizedParentOverride
+    let childCounts: ThreadChildCounts
+
+    static func parse(
+        from obj: [String: Any],
+        catalog: LiveHostCatalogStore
+    ) -> LiveThreadCardFoldMetadata {
+        let parentObj = obj["parent"] as? [String: Any]
+        let parentThreadID = nonEmpty(parentObj?["threadId"])
+
+        let launchOrigin: ThreadLaunchOrigin?
+        if let launchedByObj = obj["launchedBy"] as? [String: Any],
+           let threadID = nonEmpty(launchedByObj["threadId"]) {
+            let kind = nonEmpty(launchedByObj["kind"]) ?? "launch"
+            let rawEnvID = nonEmpty(launchedByObj["environmentId"])
+            let resolvedEnvID = rawEnvID.map { catalog.transportEnvironmentID(forLocalNodeID: $0) ?? $0 }
+            let via = nonEmpty(launchedByObj["via"])
+            let workKind = nonEmpty(launchedByObj["workKind"])
+            launchOrigin = ThreadLaunchOrigin(
+                kind: kind,
+                threadID: threadID,
+                environmentID: resolvedEnvID,
+                via: via,
+                workKind: workKind
+            )
+        } else {
+            launchOrigin = nil
+        }
+
+        let organizedParent: ThreadOrganizedParentOverride
+        if obj.keys.contains("organizedParentThreadId") {
+            if let raw = nonEmpty(obj["organizedParentThreadId"]) {
+                organizedParent = .parent(raw)
+            } else {
+                organizedParent = .detached
+            }
+        } else {
+            organizedParent = .unspecified
+        }
+
+        let childCounts: ThreadChildCounts
+        if let childrenObj = obj["children"] as? [String: Any] {
+            childCounts = ThreadChildCounts(
+                running: intValue(childrenObj["running"]) ?? 0,
+                total: intValue(childrenObj["total"]) ?? 0,
+                needsYou: intValue(childrenObj["needsYou"]) ?? 0,
+                failed: intValue(childrenObj["failed"]) ?? 0,
+                done: intValue(childrenObj["done"]) ?? 0
+            )
+        } else {
+            childCounts = .zero
+        }
+
+        return LiveThreadCardFoldMetadata(
+            parentThreadID: parentThreadID,
+            launchOrigin: launchOrigin,
+            organizedParent: organizedParent,
+            childCounts: childCounts
+        )
+    }
+
+    private static func nonEmpty(_ raw: Any?) -> String? {
+        guard let str = raw as? String else { return nil }
+        let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private static func intValue(_ raw: Any?) -> Int? {
+        if let num = raw as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() {
+            return num.intValue
+        }
+        return raw as? Int
     }
 }

@@ -402,6 +402,7 @@ extension LiveGoatCoreClient {
             )
         )
         rememberTerminalSessions([item])
+        notifyTerminalsChanged()
         if let initialInput, !initialInput.isEmpty {
             _ = try await sendTerminalInput(sessionID: resolvedID, input: initialInput)
         }
@@ -492,6 +493,7 @@ extension LiveGoatCoreClient {
             )
         )
         rememberTerminalSessions([created])
+        notifyTerminalsChanged()
         let all = allCachedTerminalSessions().filter { $0.environmentID == envID }
         return TerminalSnapshot(
             revision: 1,

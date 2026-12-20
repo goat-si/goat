@@ -5,6 +5,8 @@ public extension Notification.Name {
     static let goatLiveWorkspaceDidChange = Notification.Name("si.goat.native.liveWorkspaceDidChange")
     /// Posted when live `thread_event`, `thread_event_batch`, `thread_reset`, or streaming delta arrives for a thread.
     static let goatLiveThreadDidChange = Notification.Name("si.goat.native.liveThreadDidChange")
+    /// Posted when a terminal opens, closes, exits, or changes status so `ThreadsTabView` updates its Terminals chip live.
+    static let goatLiveTerminalsDidChange = Notification.Name("si.goat.native.liveTerminalsDidChange")
 }
 
 /// Host-authoritative metadata retained per `InboxDecisionItem.id` from `HostFrame::Inbox` so
@@ -353,15 +355,10 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
                 let joinedTitle = proj.title ?? s.projectTitle
                 let joinedRoot = proj.workspaceRoot ?? s.projectWorkspaceRoot
                 guard joinedTitle != s.projectTitle || joinedRoot != s.projectWorkspaceRoot else { continue }
-                let updated = ThreadSummary(
-                    id: s.id, title: s.title, projectName: joinedTitle ?? "", machineName: s.machineName,
-                    previewText: s.previewText, runState: s.runState, unreadCount: s.unreadCount,
-                    isPinned: s.isPinned, isArchived: s.isArchived, isOwnedAgent: s.isOwnedAgent,
-                    machineID: s.machineID, status: s.status, projectID: s.projectID,
-                    projectTitle: joinedTitle, projectWorkspaceRoot: joinedRoot, updatedAt: s.updatedAt,
-                    providerID: s.providerID, botSession: s.botSession, botWorkKind: s.botWorkKind,
-                    launchedBy: s.launchedBy, lineageParentThreadID: s.lineageParentThreadID,
-                    lineageRelationship: s.lineageRelationship, sideChatOfThreadID: s.sideChatOfThreadID
+                let updated = s.copying(
+                    projectName: joinedTitle ?? "",
+                    projectTitle: joinedTitle,
+                    projectWorkspaceRoot: joinedRoot
                 )
                 let nextMeta = LiveThreadCardMetadata(
                     projectID: entry.metadata.projectID,
@@ -551,12 +548,15 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         )
         threadList.recordLifecycle(lifecycleRecord, forScopedID: scopedID)
 
+        let foldMeta = LiveThreadCardFoldMetadata.parse(from: obj, catalog: catalog)
+        let latestAnswerExcerpt = (obj["latestAnswerExcerpt"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
         let summary = ThreadSummary(
             id: scopedID,
             title: title,
             projectName: projectTitle ?? "",
             machineName: envName,
-            previewText: "",
+            previewText: latestAnswerExcerpt ?? "",
             runState: status.runState,
             unreadCount: unreadCount,
             isPinned: ((obj["pinnedAt"] as? String)?.nilIfEmpty != nil),
@@ -574,10 +574,12 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
             launchedBy: launchedBy,
             lineageParentThreadID: lineageParent,
             lineageRelationship: lineageRelationship,
-            sideChatOfThreadID: sideChatOf
+            sideChatOfThreadID: sideChatOf,
+            parentThreadID: foldMeta.parentThreadID,
+            launchOrigin: foldMeta.launchOrigin,
+            organizedParent: foldMeta.organizedParent,
+            childCounts: foldMeta.childCounts
         )
-        let latestAnswerExcerpt = (obj["latestAnswerExcerpt"] as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
         let activeRunStartedAt = Self.parseRFC3339Ms(obj["activeRunStartedAt"] as? String)
             .map { Date(timeIntervalSince1970: Double($0) / 1000.0) }
         let meta = LiveThreadCardMetadata(

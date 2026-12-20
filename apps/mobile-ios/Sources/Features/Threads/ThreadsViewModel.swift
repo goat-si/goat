@@ -96,6 +96,14 @@ public final class ThreadsViewModel {
     @ObservationIgnored var linkedPullRequestGeneration: UInt64 = 0
     /// Bumped when a sheet or pushed screen over the list closes, so the rows read their data again.
     public internal(set) var rowDataToken: UInt64 = 0
+    /// Bumped when a live `.goatLiveWorkspaceDidChange` signal arrives so lifecycle refreshes even when summary fields match.
+    public internal(set) var liveLifecycleToken: UInt64 = 0
+    /// Bumped when a live `.goatLiveTerminalsDidChange` signal arrives so the Terminals chip & roster refresh live.
+    public internal(set) var terminalsRevision: UInt64 = 0
+    /// Per-parent session page limits for expanded launch groups (`LaunchFoldConstants.page` = 25 per step).
+    public private(set) var launchGroupLimits: [String: Int] = [:]
+    /// Per-selected-thread route overrides for ancestor groups the user explicitly collapsed while selected.
+    public private(set) var routeCollapsedLaunchGroupsBySelection: [String: Set<String>] = [:]
     @ObservationIgnored var navigationDepth = (presentations: 0, path: 0)
     public private(set) var terminalsLoaded = false
 
@@ -253,8 +261,58 @@ public final class ThreadsViewModel {
         input.priorityHolds = priorityHolds
         input.hidesGoatBotThreads = !appPreferences.document.resolvedShowGoatBotThreads
         input.pageLimit = pageLimit
+        input.expandedLaunchGroups = preferences.expandedLaunchGroups
+        input.launchGroupLimits = launchGroupLimits
+        if let selectedThreadID {
+            input.routeCollapsedLaunchGroups = routeCollapsedLaunchGroupsBySelection[selectedThreadID] ?? []
+        }
         input.now = now()
         return ThreadListPartition.build(input)
+    }
+
+    // MARK: Launch-Group Folding (RN use-thread-list-v2-launch-groups.ts)
+
+    public func toggleLaunchGroup(
+        parentID: String,
+        isExpanded: Bool,
+        onRoute: Bool,
+        selectedThreadID: String? = nil
+    ) {
+        let next = !isExpanded
+        if !next {
+            launchGroupLimits.removeValue(forKey: parentID)
+        }
+        if onRoute, let selectedThreadID {
+            var set = routeCollapsedLaunchGroupsBySelection[selectedThreadID] ?? []
+            if next {
+                set.remove(parentID)
+            } else {
+                set.insert(parentID)
+            }
+            if set.isEmpty {
+                routeCollapsedLaunchGroupsBySelection.removeValue(forKey: selectedThreadID)
+            } else {
+                routeCollapsedLaunchGroupsBySelection[selectedThreadID] = set
+            }
+        }
+        preferences.setLaunchGroupExpanded(parentID, expanded: next)
+    }
+
+    public func showMoreLaunchChildren(parentID: String) {
+        let current = launchGroupLimits[parentID] ?? LaunchFoldConstants.page
+        launchGroupLimits[parentID] = current + LaunchFoldConstants.page
+    }
+
+    public func revealLaunchGroups(_ parentIDs: [String]) {
+        preferences.revealLaunchGroups(parentIDs)
+    }
+
+    public func noteLiveWorkspaceSignal() {
+        liveLifecycleToken &+= 1
+    }
+
+    public func noteTerminalsChanged() {
+        terminalsRevision &+= 1
     }
 
     /// RN holds every row Priority shows until Clear read threads releases it (`threadListPriority.ts:187-205`),

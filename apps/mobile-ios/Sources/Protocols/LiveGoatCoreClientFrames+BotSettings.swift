@@ -115,6 +115,7 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
 
     private let lock = NSLock()
     let terminalOutput = LiveTerminalOutputBroker()
+    var onTerminalStateChanged: (@Sendable (_ environmentID: String, _ terminalID: String, _ status: TerminalStatus, _ exitCode: Int?) -> Void)?
     let boardEvents = LiveBoardEventBroker()
     let gitProgress = LiveGitProgressBroker()
     let runtimeStore = LiveThreadRuntimeStore()
@@ -794,6 +795,31 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
         case "terminal_exited":
             if let termID = Self.nonEmpty(root["terminalId"]) ?? Self.nonEmpty(root["id"]) {
                 terminalOutput.finishSession(environmentID: environmentID, sessionID: termID)
+                let exitCode = (root["exitCode"] as? NSNumber).map {
+                    CFGetTypeID($0) == CFBooleanGetTypeID() ? nil : $0.intValue
+                } ?? nil
+                onTerminalStateChanged?(environmentID, termID, .exited, exitCode)
+            }
+            return false
+
+        case "terminal_status":
+            if let termID = Self.nonEmpty(root["terminalId"]) ?? Self.nonEmpty(root["id"]) {
+                let rawStatus = (root["status"] as? String)?.lowercased()
+                let live = root["live"] as? Bool
+                let status: TerminalStatus
+                if rawStatus == "error" {
+                    status = .error
+                } else if live == false || rawStatus == "exited" {
+                    status = .exited
+                } else if rawStatus == "starting" {
+                    status = .starting
+                } else {
+                    status = .running
+                }
+                let exitCode = (root["exitCode"] as? NSNumber).map {
+                    CFGetTypeID($0) == CFBooleanGetTypeID() ? nil : $0.intValue
+                } ?? nil
+                onTerminalStateChanged?(environmentID, termID, status, exitCode)
             }
             return false
 

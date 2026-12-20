@@ -94,56 +94,65 @@ struct ThreadRowView: View {
     var body: some View {
         // The row opens on tap and is not a Button, so the pull request badge's Button is a sibling target, never
         // nested in the row's (pass 10 P10T2-02).
-        VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: isSlim ? 0 : 4) {
-                titleLine
-                if !isSlim {
-                    let meta = ThreadRowOrigin.meta(for: thread, remoteMachineName: row.lifecycle.remoteMachineName,
-                                                    showsMachine: showsMachineLabel)
-                    HStack(spacing: 6) {
-                        // RN `ProjectFavicon` default folder mark (`ProjectFavicon.tsx:177-184`, `thread-list-v2-items.tsx:988-1002`),
-                        // aligned flush with the row's leading edge directly below the provider icon.
-                        if !meta.origin.isEmpty {
-                            Image(systemName: "folder.fill")
-                                .font(.system(size: 13))
-                                .foregroundStyle(palette.iconMuted.color)
-                                .frame(width: 15, height: 15)
-                                .accessibilityHidden(true)
+        let clampedDepth = min(max(row.depth, 0), LaunchFoldConstants.maxIndent)
+        let indentWidth = CGFloat(clampedDepth * LaunchFoldConstants.indent)
+        return VStack(spacing: 0) {
+            HStack(alignment: .center, spacing: 0) {
+                if clampedDepth > 0 {
+                    LaunchIndentGuideView(depth: clampedDepth)
+                        .padding(.leading, 20)
+                }
+                VStack(alignment: .leading, spacing: isSlim ? 0 : 4) {
+                    titleLine
+                    if !isSlim {
+                        let meta = ThreadRowOrigin.meta(for: thread, remoteMachineName: row.lifecycle.remoteMachineName,
+                                                        showsMachine: showsMachineLabel)
+                        HStack(spacing: 6) {
+                            // RN `ProjectFavicon` default folder mark (`ProjectFavicon.tsx:177-184`, `thread-list-v2-items.tsx:988-1002`),
+                            // aligned flush with the row's leading edge directly below the provider icon.
+                            if !meta.origin.isEmpty {
+                                Image(systemName: "folder.fill")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(palette.iconMuted.color)
+                                    .frame(width: 15, height: 15)
+                                    .accessibilityHidden(true)
+                            }
+                            // RN: the origin is flex-1, so the badge and the machine label sit at the trailing edge.
+                            Text(meta.origin)
+                                .font(.footnote)
+                                .foregroundStyle(palette.foregroundMuted.color)
+                                .lineLimit(1)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            if let pullRequest {
+                                pullRequestBadge(pullRequest)
+                            }
+                            if !meta.environment.isEmpty {
+                                Text(meta.environment)
+                                    .font(.footnote)
+                                    .foregroundStyle(palette.foregroundMuted.color)
+                                    .lineLimit(1)
+                            }
                         }
-                        // RN: the origin is flex-1, so the badge and the machine label sit at the trailing edge.
-                        Text(meta.origin)
-                            .font(.footnote)
-                            .foregroundStyle(palette.foregroundMuted.color)
-                            .lineLimit(1)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        if let pullRequest {
-                            pullRequestBadge(pullRequest)
-                        }
-                        if !meta.environment.isEmpty {
-                            Text(meta.environment)
+                        if showsPreview && !thread.previewText.isEmpty {
+                            Text(thread.previewText)
                                 .font(.footnote)
                                 .foregroundStyle(palette.foregroundMuted.color)
                                 .lineLimit(1)
                         }
                     }
-                    if showsPreview && !thread.previewText.isEmpty {
-                        Text(thread.previewText)
-                            .font(.footnote)
-                            .foregroundStyle(palette.foregroundMuted.color)
-                            .lineLimit(1)
-                    }
                 }
+                .opacity(isReceded ? 0.55 : 1.0)
+                .padding(.leading, clampedDepth > 0 ? 4 : 20)
+                .padding(.trailing, 20)
+                .padding(.vertical, isSlim ? 9 : (row.hasLaunchGroup ? 9 : 11))
+                .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
             }
-            .opacity(isReceded ? 0.55 : 1.0)
-            .padding(.horizontal, 20)
-            .padding(.vertical, isSlim ? 9 : 11)
-            .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
 
-            if !isSlim && showsTrailingDivider {
+            if !isSlim && showsTrailingDivider && !row.hasLaunchGroup {
                 Rectangle()
                     .fill(RNWorkspaceSurfaces.borderSubtle(for: palette))
                     .frame(height: GoatTokens.Layout.hairlineWidth)
-                    .padding(.leading, 20)
+                    .padding(.leading, 20 + indentWidth)
             }
         }
         .contentShape(Rectangle())

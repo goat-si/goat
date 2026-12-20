@@ -110,6 +110,18 @@ public struct ThreadsTabView: View {
         .background(RNWorkspaceSurfaces.listCanvas(for: palette).color.ignoresSafeArea())
         .overlay(alignment: .bottom) { undoToast }
         .modifier(ThreadsDialogs(viewModel: viewModel, client: workspace.client, refresh: refreshAll))
+        .modifier(ThreadsLiveObservers(
+            viewModel: viewModel,
+            workspace: workspace,
+            layout: layout,
+            threads: threads,
+            machines: machines,
+            destinations: destinations,
+            terminalsRefreshKey: terminalsRefreshKey,
+            pendingMachineStatusKey: pendingMachineStatusKey,
+            pendingMissingBranchKey: pendingMissingBranchKey,
+            hostFetch: hostFetch
+        ))
         .alert(draftToDiscard?.destructiveAlertTitle ?? "Discard draft?", isPresented: Binding(
             get: { draftToDiscard != nil }, set: { if !$0 { draftToDiscard = nil } }
         ), presenting: draftToDiscard) { draft in
@@ -126,42 +138,6 @@ public struct ThreadsTabView: View {
             }
         } message: { draft in
             Text(draft.destructiveAlertMessage ?? "“\(draft.title)” will be removed.")
-        }
-        .onChange(of: layout.priorityThreadIDs) { _, ids in viewModel.notePriorityRows(ids) }
-        .onChange(of: workspace.snapshot, initial: true) { _, snapshot in viewModel.noteWorkspace(snapshot) }
-        .onChange(of: viewModel.pager.isPending) { _, pending in
-            if !pending { viewModel.notePriorityRows(layout.priorityThreadIDs) }
-        }
-        .task(id: destinations.openTerminal != nil) {
-            // Without the ThreadTerminal route there is no roster, so a session's Terminals choice reads as All.
-            if destinations.openTerminal == nil && viewModel.showsTerminals { viewModel.toggleTerminals() }
-        }
-        // The Machines sheet's shared selection is this tab's machine filter (lane S1b, home-list-options.ts:76-94).
-        .onAppear { if viewModel.fleetUI !== workspace.fleetUI { viewModel.fleetUI = workspace.fleetUI } }
-        .onChange(of: machines.map(\.id)) { _, ids in viewModel.invalidateForMachineChange(validMachineIDs: Set(ids)) }
-        .task(id: viewModel.rowDataKey(threads: threads)) {
-            await viewModel.refreshRowData(threads: threads, client: workspace.client)
-        }
-        .onChange(of: viewModel.pageWindowScope) { _, _ in viewModel.syncPageWindow() }
-        .onChange(of: [workspace.navigator.presentations.count, workspace.navigator.path.count], initial: true) { _, depth in
-            viewModel.noteNavigation(presentations: depth[0], pathDepth: depth[1])
-        }
-        .task(id: viewModel.pageRequestKey) { await viewModel.loadPage(fetch: hostFetch) }
-        .task(id: viewModel.nextSnoozeWake(threads: threads)) {
-            // RN arms a timer for the earliest snooze so the row wakes on time (`HomeScreen.tsx:525-540`).
-            guard let wake = viewModel.nextSnoozeWake(threads: threads) else { return }
-            try? await Task.sleep(for: .seconds(max(0, wake.timeIntervalSinceNow) + 0.05))
-            if !Task.isCancelled { viewModel.snoozeWakeReached() }
-        }
-        .task {
-            await viewModel.loadTerminals(client: workspace.client)
-        }
-        .task(id: pendingMachineStatusKey) {
-            await workspace.pendingNewTaskDrafts?.refreshSubmissionStates()
-            await workspace.pendingNewTaskDrafts?.loadMissingBranches()
-        }
-        .task(id: pendingMissingBranchKey) {
-            await workspace.pendingNewTaskDrafts?.loadMissingBranches()
         }
     }
 
@@ -205,10 +181,19 @@ public struct ThreadsTabView: View {
         let connected = machines.filter { machine in
             machine.status.countsAsOnline && (viewModel.selectedMachineID == nil || viewModel.selectedMachineID == machine.id)
         }
+        var titles: [String: String] = [:]
+        titles.reserveCapacity(threads.count * 2)
+        for thread in threads {
+            titles[thread.id] = thread.title
+            let raw = HostScopedThreadID.rawThreadID(from: thread.id)
+            if titles[raw] == nil {
+                titles[raw] = thread.title
+            }
+        }
         return ThreadsTerminalsView(
             sessions: viewModel.scopedTerminalSessions(connectedMachineIDs: connectedMachineIDs),
             machines: connected,
-            threadTitles: Dictionary(threads.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first }),
+            threadTitles: titles,
             onNewTerminal: destinations.newTerminal,
             onOpenTerminal: destinations.openTerminal
         )
@@ -363,6 +348,28 @@ public struct ThreadsTabView: View {
             ThreadListShelfHeader(shelf: shelf, count: count, expanded: expanded) { viewModel.toggleShelf(shelf) }
         case .row(let row):
             rowView(row)
+        case .launchGroup(let group):
+            ThreadLaunchGroupRowView(
+                label: group.summary.text,
+                states: group.summary.dots,
+                depth: group.depth,
+                expanded: group.expanded,
+                showsTrailingDivider: !workspace.navigator.usesColumns && !group.expanded,
+                onToggle: {
+                    withAnimation(.snappy(duration: 0.2)) {
+                        viewModel.toggleLaunchGroup(
+                            parentID: group.parentID,
+                            isExpanded: group.expanded,
+                            onRoute: group.onRoute,
+                            selectedThreadID: workspace.selectedThreadID
+                        )
+                    }
+                }
+            )
+        case .launchMore(let parentID, let depth, let hidden):
+            ThreadLaunchMoreRowView(hidden: hidden, depth: depth) {
+                viewModel.showMoreLaunchChildren(parentID: parentID)
+            }
         }
     }
 
@@ -472,6 +479,12 @@ public struct ThreadsTabView: View {
         await viewModel.loadTerminals(client: workspace.client)
     }
 
+    /// Re-runs terminal roster loading when machines come online, when returning from a Terminal/sheet,
+    /// or when live terminal events (`terminal_open`, `terminal_status`, `terminal_exited`, `terminal_close`) arrive.
+    private var terminalsRefreshKey: String {
+        "\(connectedMachineIDs.sorted().joined(separator: ","))|\(viewModel.rowDataToken)|\(viewModel.terminalsRevision)"
+    }
+
     /// Refreshes outbox-backed creations when machine connectivity changes; outbox, workspace, and draft live-state
     /// changes drive `NewTaskPendingDraftList` directly (never gated on visible/filtered row IDs).
     private var pendingMachineStatusKey: String {
@@ -501,6 +514,77 @@ public struct ThreadsTabView: View {
 }
 
 /// Rename prompt, delete confirmation, failure alerts and the custom snooze sheet (`useThreadListActions.ts`).
+private struct ThreadsLiveObservers: ViewModifier {
+    let viewModel: ThreadsViewModel
+    let workspace: WorkspaceViewModel
+    let layout: ThreadListLayout
+    let threads: [ThreadSummary]
+    let machines: [MachineSummary]
+    let destinations: ThreadsTabDestinations
+    let terminalsRefreshKey: String
+    let pendingMachineStatusKey: String
+    let pendingMissingBranchKey: String
+    let hostFetch: ThreadListPager.Fetch
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: layout.priorityThreadIDs) { _, ids in viewModel.notePriorityRows(ids) }
+            .onChange(of: layout.launchRevealParentIDs, initial: true) { _, ids in
+                if !ids.isEmpty { viewModel.revealLaunchGroups(ids) }
+            }
+            .onChange(of: workspace.snapshot, initial: true) { _, snapshot in viewModel.noteWorkspace(snapshot) }
+            .onChange(of: viewModel.pager.isPending) { _, pending in
+                if !pending { viewModel.notePriorityRows(layout.priorityThreadIDs) }
+            }
+            .onReceive(
+                NotificationCenter.default.publisher(for: .goatLiveWorkspaceDidChange)
+                    .receive(on: DispatchQueue.main)
+            ) { _ in
+                viewModel.noteLiveWorkspaceSignal()
+            }
+            .onReceive(
+                NotificationCenter.default.publisher(for: .goatLiveTerminalsDidChange)
+                    .receive(on: DispatchQueue.main)
+            ) { _ in
+                viewModel.noteTerminalsChanged()
+            }
+            .task(id: destinations.openTerminal != nil) {
+                // Without the ThreadTerminal route there is no roster, so a session's Terminals choice reads as All.
+                if destinations.openTerminal == nil && viewModel.showsTerminals { viewModel.toggleTerminals() }
+            }
+            // The Machines sheet's shared selection is this tab's machine filter (lane S1b, home-list-options.ts:76-94).
+            .onAppear { if viewModel.fleetUI !== workspace.fleetUI { viewModel.fleetUI = workspace.fleetUI } }
+            .onChange(of: machines.map(\.id)) { _, ids in viewModel.invalidateForMachineChange(validMachineIDs: Set(ids)) }
+            .task(id: viewModel.rowDataKey(threads: threads)) {
+                await viewModel.loadLifecycle(threads: threads, client: workspace.client)
+            }
+            .task(id: viewModel.pullRequestsDataKey(threads: threads)) {
+                await viewModel.loadLinkedPullRequests(threads: threads, client: workspace.client)
+            }
+            .onChange(of: viewModel.pageWindowScope) { _, _ in viewModel.syncPageWindow() }
+            .onChange(of: [workspace.navigator.presentations.count, workspace.navigator.path.count], initial: true) { _, depth in
+                viewModel.noteNavigation(presentations: depth[0], pathDepth: depth[1])
+            }
+            .task(id: viewModel.pageRequestKey) { await viewModel.loadPage(fetch: hostFetch) }
+            .task(id: viewModel.nextSnoozeWake(threads: threads)) {
+                // RN arms a timer for the earliest snooze so the row wakes on time (`HomeScreen.tsx:525-540`).
+                guard let wake = viewModel.nextSnoozeWake(threads: threads) else { return }
+                try? await Task.sleep(for: .seconds(max(0, wake.timeIntervalSinceNow) + 0.05))
+                if !Task.isCancelled { viewModel.snoozeWakeReached() }
+            }
+            .task(id: terminalsRefreshKey) {
+                await viewModel.loadTerminals(client: workspace.client)
+            }
+            .task(id: pendingMachineStatusKey) {
+                await workspace.pendingNewTaskDrafts?.refreshSubmissionStates()
+                await workspace.pendingNewTaskDrafts?.loadMissingBranches()
+            }
+            .task(id: pendingMissingBranchKey) {
+                await workspace.pendingNewTaskDrafts?.loadMissingBranches()
+            }
+    }
+}
+
 private struct ThreadsDialogs: ViewModifier {
     @Bindable var viewModel: ThreadsViewModel
     let client: any GoatCoreClientProtocol
