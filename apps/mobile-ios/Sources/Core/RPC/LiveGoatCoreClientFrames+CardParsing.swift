@@ -48,11 +48,11 @@ extension LiveGoatCoreClientFrames {
             ?? Self.parseRFC3339Ms(obj["updatedAt"] as? String)
             ?? parsedUpdatedMs
         let promptedMs: Int64? = {
-            if obj.keys.contains("latestUserAuthoredMessageAt") {
-                return Self.parseRFC3339Ms(obj["latestUserAuthoredMessageAt"] as? String)
+            if let value = obj["latestUserAuthoredMessageAt"], !(value is NSNull) {
+                return Self.parseRFC3339Ms(value as? String)
             }
-            if obj.keys.contains("latestUserMessageAt") {
-                return Self.parseRFC3339Ms(obj["latestUserMessageAt"] as? String)
+            if let value = obj["latestUserMessageAt"], !(value is NSNull) {
+                return Self.parseRFC3339Ms(value as? String)
             }
             return Self.parseRFC3339Ms(obj["lastActivityAt"] as? String)
         }()

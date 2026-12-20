@@ -23,8 +23,7 @@ extension LiveGoatCoreClientFrames {
             memory.handle(frameType, root: root, environmentID: environmentID, socketID: socketID)
             livePreview.handleFrame(frameType, root: root, environmentID: environmentID)
         }
-        var workspaceChangedImmediate = botSettings.handleFrame(frameType, root: root, environmentID: environmentID)
-        var workspaceChangedBurst = false
+        var workspaceChanged = botSettings.handleFrame(frameType, root: root, environmentID: environmentID)
         var changedThreadsToNotify: [(environmentID: String, rawThreadID: String)] = []
         var cardsCaughtUpEnv: String?
         switch frameType {
@@ -59,12 +58,12 @@ extension LiveGoatCoreClientFrames {
             memory.handle(frameType, root: root, environmentID: environmentID, socketID: socketID)
             livePreview.handleFrame(frameType, root: root, environmentID: environmentID)
             memory.notifyAccessChanged(environmentID)
-            workspaceChangedImmediate = true
+            workspaceChanged = true
 
         case "projects":
             handleProjectsFrame(root, environmentID: environmentID)
             catalog.updateProjects(from: root, environmentID: environmentID)
-            workspaceChangedImmediate = true
+            workspaceChanged = true
 
         case "providers":
             catalog.updateProviders(from: root, environmentID: environmentID)
@@ -72,42 +71,42 @@ extension LiveGoatCoreClientFrames {
                 backPatchProviderDrivers(for: environmentID)
             }
             receiveProviderAccounts(root, environmentID: environmentID, socketID: socketID, label: machineNameLookup(environmentID))
-            workspaceChangedImmediate = true
+            workspaceChanged = true
 
         case "fleet":
             catalog.updateFleet(from: root, transportEnvironmentID: environmentID)
             onOfflineSummaryInvalidated?()
-            workspaceChangedImmediate = true
+            workspaceChanged = true
 
         case "fleet_summary":
             catalog.updateFleetSummary(from: root, transportEnvironmentID: environmentID)
-            workspaceChangedImmediate = true
+            workspaceChanged = true
 
         case "fleet_delta":
             catalog.updateFleetDelta(from: root, transportEnvironmentID: environmentID)
             onOfflineSummaryInvalidated?()
-            workspaceChangedImmediate = true
+            workspaceChanged = true
 
         case "bot_upsert":
             if botSettings.handleFrame("bot_changed", root: root, environmentID: environmentID) {
-                workspaceChangedImmediate = true
+                workspaceChanged = true
             }
 
         case "bot_delete":
             if botSettings.handleFrame("bot_removed", root: root, environmentID: environmentID) {
-                workspaceChangedImmediate = true
+                workspaceChanged = true
             }
 
         case "bot_profiles":
             let list = (root["bots"] as? [[String: Any]]) ?? (root["profiles"] as? [[String: Any]]) ?? []
             for botObj in list { botSettings.upsertBotProfileObject(environmentID: environmentID, botObject: botObj) }
-            if !list.isEmpty { workspaceChangedImmediate = true }
+            if !list.isEmpty { workspaceChanged = true }
 
         case "host_status":
             threadList.updateHostStatus(from: root, environmentID: environmentID)
             catalog.updatePoolOwner(from: root, environmentID: environmentID)
             catalog.updateBotChatTabsSupport(from: root, environmentID: environmentID)
-            workspaceChangedImmediate = true
+            workspaceChanged = true
 
         case "cards_reset":
             let rawRemoteNode = ((root["machine"] as? [String: Any])?["nodeId"] as? String)?
@@ -144,18 +143,18 @@ extension LiveGoatCoreClientFrames {
             for item in surviving {
                 threadList.recordLifecycle(item.record, forScopedID: item.scopedID)
             }
-            workspaceChangedBurst = true
+            workspaceChanged = true
 
         case "card_changed":
             if let card = root["card"] as? [String: Any] {
                 changedThreadsToNotify = upsertCards([card], environmentID: environmentID, machineNameLookup: machineNameLookup)
-                workspaceChangedBurst = true
+                workspaceChanged = true
             }
 
         case "cards_changed":
             if let cards = root["cards"] as? [[String: Any]], !cards.isEmpty {
                 changedThreadsToNotify = upsertCards(cards, environmentID: environmentID, machineNameLookup: machineNameLookup)
-                workspaceChangedBurst = true
+                workspaceChanged = true
             }
 
         case "card_removed":
@@ -183,7 +182,7 @@ extension LiveGoatCoreClientFrames {
                     threadList.removeLifecycle(forScopedID: scoped)
                     catalog.setComposerConfigBaseline(nil, forScopedThread: scoped)
                 }
-                workspaceChangedBurst = true
+                workspaceChanged = true
             }
 
         case "cards_caught_up":
@@ -193,12 +192,12 @@ extension LiveGoatCoreClientFrames {
             }
             GoatCoreLog.info("Cards caught up env=\(environmentID) count=\(count)")
             onOfflineSummaryInvalidated?()
-            workspaceChangedImmediate = true
+            workspaceChanged = true
             cardsCaughtUpEnv = environmentID
 
         case "inbox":
             handleInboxFrame(root, environmentID: environmentID, machineNameLookup: machineNameLookup)
-            workspaceChangedImmediate = true
+            workspaceChanged = true
 
         case "thread_event", "thread_event_batch", "thread_reset", "thread_caught_up", "item_started":
             if let (targetEnv, rawThreadID) = Self.extractThreadFrameTarget(from: root, environmentID: environmentID) {
@@ -247,9 +246,7 @@ extension LiveGoatCoreClientFrames {
         default:
             break
         }
-        if workspaceChangedImmediate {
-            onWorkspaceChanged?()
-        } else if workspaceChangedBurst {
+        if workspaceChanged {
             if let burst = onWorkspaceChangedBurst {
                 burst()
             } else {
