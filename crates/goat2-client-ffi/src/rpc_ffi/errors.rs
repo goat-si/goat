@@ -1,7 +1,7 @@
 //! Panic-safe, fixed-reason redacted UniFFI error types for `HostRpcClientHandle` (`M1-B`).
 
 use goat2_client_core::contracts::{CoreContractError, RpcErrorPayload};
-use goat2_client_core::rpc::RpcError;
+use goat2_client_core::rpc::{RpcError, extract_host_error_details};
 use std::fmt;
 
 pub(crate) const SAFE_INVALID_REQUEST: &str = "invalid RPC request parameters";
@@ -105,6 +105,8 @@ impl From<RpcError> for FfiRpcError {
 pub struct FfiRpcErrorPayload {
     pub code: i64,
     pub detail_message: String,
+    pub error_code: Option<String>,
+    pub error_reason: Option<String>,
     pub data_json: Option<String>,
 }
 
@@ -112,6 +114,8 @@ impl fmt::Debug for FfiRpcErrorPayload {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("FfiRpcErrorPayload")
             .field("code", &self.code)
+            .field("has_error_code", &self.error_code.is_some())
+            .field("has_error_reason", &self.error_reason.is_some())
             .field("detail_message", &"[REDACTED]")
             .field("has_data_json", &self.data_json.is_some())
             .finish()
@@ -120,9 +124,12 @@ impl fmt::Debug for FfiRpcErrorPayload {
 
 impl From<RpcErrorPayload> for FfiRpcErrorPayload {
     fn from(payload: RpcErrorPayload) -> Self {
+        let details = extract_host_error_details(&payload);
         Self {
             code: payload.code,
             detail_message: payload.message,
+            error_code: details.error_code,
+            error_reason: details.error_reason,
             data_json: payload.data_json,
         }
     }

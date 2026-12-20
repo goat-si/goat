@@ -23,7 +23,9 @@ public enum GoatMcpAppWire {
     /// `get_turn_item {threadId, itemId, runId?}`: the producing tool call.
     public static func turnItemParams(threadID: String, itemID: String, runID: String?) -> [String: Any] {
         var params: [String: Any] = ["threadId": threadID, "itemId": itemID]
-        if let runID { params["runId"] = runID }
+        if let runID, !runID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            params["runId"] = runID
+        }
         return params
     }
 

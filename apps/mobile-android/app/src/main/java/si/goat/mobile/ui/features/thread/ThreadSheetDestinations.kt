@@ -27,7 +27,10 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import si.goat.mobile.core.GoatCoreClient
+import si.goat.mobile.core.HostScopedThreadId
 import si.goat.mobile.core.SubagentRunStatus
+import si.goat.mobile.core.ThreadExtendedActionsClient
+import si.goat.mobile.core.ThreadsListActionsClient
 import si.goat.mobile.features.agentawareness.SubagentEntry
 import si.goat.mobile.features.agentawareness.SubagentStatus
 import si.goat.mobile.features.agentawareness.ThreadAgentsSheetContent
@@ -63,7 +66,7 @@ internal fun GoatDestinationRegistry.registerThreadSheetDestinations(coreClient:
 
     register(GoatRouteName.ThreadSettingsSheet) { route ->
         val ref = (route as GoatRoute.ThreadSettingsSheet).ref
-        ThreadModelOrSettingsRoute(ref = ref, coreClient = coreClient)
+        ThreadSettingsSheetRoute(ref = ref, coreClient = coreClient)
     }
 
     register(GoatRouteName.ThreadModelPicker) { route ->
@@ -139,8 +142,8 @@ internal fun GoatDestinationRegistry.registerThreadAgentsForClient(coreClient: G
                 )
             },
             onStopSubagent = { entry ->
-                val targetId = entry.childThreadId?.takeIf { it.isNotBlank() } ?: agentsRoute.ref.threadId
-                val targetKey = coreClient.threadKey(agentsRoute.ref.environmentId, targetId)
+                val childId = entry.childThreadId?.takeIf { it.isNotBlank() } ?: return@ThreadAgentsSheetContent
+                val targetKey = coreClient.threadKey(agentsRoute.ref.environmentId, childId)
                 scope.launch { coreClient.stopThreadRun(targetKey) }
             },
         )
@@ -159,6 +162,77 @@ internal fun GoatDestinationRegistry.registerProjectOverviewDestination(coreClie
             route = SettingsRoute.PROJECT_OVERVIEW,
             actions = rememberSettingsActions(),
         )
+    }
+}
+
+@Composable
+private fun ThreadSettingsSheetRoute(ref: GoatThreadRef, coreClient: GoatCoreClient) {
+    val navigator = LocalGoatNavigator.current
+    val colors = GoatTheme.colors
+    val scope = rememberCoroutineScope()
+    val key = remember(coreClient, ref) { coreClient.threadKey(ref.environmentId, ref.threadId) }
+    val thread by coreClient.observeThread(key).collectAsStateWithLifecycle()
+    val selection = thread?.composerSelection ?: si.goat.mobile.core.ComposerSelection()
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.screen)
+            .windowInsetsPadding(WindowInsets.statusBars)
+            .navigationBarsPadding()
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Thread settings", style = MaterialTheme.typography.titleLarge, color = colors.foreground)
+            TextButton(onClick = { navigator.goBack() }) { Text("Close", color = colors.foregroundMuted) }
+        }
+        Text(
+            text = "Model: ${selection.modelLabel.ifBlank { "Default" }}",
+            style = MaterialTheme.typography.bodyMedium,
+            color = colors.foreground,
+        )
+        if (navigator.canOpen(GoatRouteName.ThreadModelPicker)) {
+            TextButton(onClick = { navigator.navigate(GoatRoute.ThreadModelPicker(ref)) }) {
+                Text("Change model")
+            }
+        }
+        HorizontalDivider(color = colors.divider)
+        (coreClient as? ThreadsListActionsClient)?.let { listActions ->
+            TextButton(onClick = {
+                scope.launch {
+                    val (_, newId) = listActions.forkThread(key, newWorktree = false)
+                    navigator.goBack()
+                    if (!newId.isNullOrBlank()) {
+                        val unwrapped = when {
+                            newId.startsWith("::$") -> HostScopedThreadId.parse(newId, ref.environmentId)
+                            newId.startsWith("${ref.environmentId}::") ->
+                                HostScopedThreadId(ref.environmentId, newId.removePrefix("${ref.environmentId}::").ifEmpty { newId })
+                            else -> HostScopedThreadId(ref.environmentId, newId)
+                        }
+                        val targetRef = GoatThreadRef(
+                            environmentId = unwrapped.environmentId.ifBlank { ref.environmentId },
+                            threadId = unwrapped.threadId.ifBlank { newId },
+                        )
+                        navigator.navigate(
+                            GoatRoute.Thread(GoatThreadTarget.Existing(targetRef)),
+                        )
+                    }
+                }
+            }) { Text("Fork thread") }
+        }
+        (coreClient as? ThreadExtendedActionsClient)?.let { ext ->
+            TextButton(onClick = {
+                scope.launch {
+                    ext.clearThreadSession(key)
+                    navigator.goBack()
+                }
+            }) { Text("Clear session", color = colors.danger) }
+        }
     }
 }
 
@@ -217,6 +291,11 @@ private fun ThreadQueueRouteScreen(ref: GoatThreadRef, coreClient: GoatCoreClien
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(item.text, color = colors.foreground)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            (coreClient as? ThreadExtendedActionsClient)?.let { ext ->
+                                TextButton(onClick = { scope.launch { ext.promoteQueuedToSteer(key, item.id) } }) {
+                                    Text("Steer")
+                                }
+                            }
                             TextButton(onClick = { scope.launch { coreClient.retryOutboxItem(key, item.id) } }) {
                                 Text("Retry")
                             }
@@ -275,8 +354,20 @@ private fun ThreadBackgroundWorkRouteScreen(ref: GoatThreadRef, coreClient: Goat
                             color = colors.foreground,
                             modifier = Modifier.weight(1f),
                         )
-                        TextButton(onClick = { scope.launch { coreClient.stopThreadRun(key) } }) {
-                            Text("Stop", color = colors.danger)
+                        val childId = item.subagent?.childThreadId?.takeIf { it.isNotBlank() }
+                        val canStop = childId != null || item.subagent == null
+                        TextButton(
+                            enabled = canStop,
+                            onClick = {
+                                val targetKey = if (childId != null) {
+                                    coreClient.threadKey(ref.environmentId, childId)
+                                } else {
+                                    key
+                                }
+                                scope.launch { coreClient.stopThreadRun(targetKey) }
+                            },
+                        ) {
+                            Text("Stop", color = if (canStop) colors.danger else colors.foregroundMuted)
                         }
                     }
                     HorizontalDivider(color = colors.divider)

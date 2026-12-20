@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="w11f_voice_start_dictation">Начать диктовку</string>
+    <string name="w11f_voice_open_mic_settings">Открыть настройки микрофона</string>
+    <string name="w11f_voice_retry_dictation">Повторить диктовку</string>
+    <string name="w11f_voice_preparing_voice_input">Подготовка голосового ввода</string>
+    <string name="w11f_voice_err_draft_unavailable">Этот черновик больше недоступен.</string>
+    <string name="w11f_voice_err_already_active">Другая запись голоса уже активна.</string>
+    <string name="w11f_voice_err_not_available">Распознавание речи недоступно.</string>
+    <string name="w11f_voice_err_mic_required">Для голосового ввода требуется доступ к микрофону.</string>
+    <string name="w11f_voice_err_busy">Распознавание речи ещё завершается. Попробуйте снова чуть позже.</string>
+    <string name="w11f_voice_err_unsupported_locale">Распознавание речи недоступно для этого языка.</string>
+    <string name="w11f_voice_err_prepare_failed">Не удалось подготовить распознавание речи.</string>
+    <string name="w11f_voice_err_start_failed">Не удалось начать запись голоса.</string>
+    <string name="w11f_voice_err_finish_failed">Не удалось завершить запись голоса.</string>
+    <string name="w11f_voice_err_stale">Черновик изменился во время голосового ввода. Расшифровка не была добавлена.</string>
+    <string name="w11f_voice_err_no_speech">Речь не обнаружена.</string>
+    <string name="w11f_voice_err_transcribe_failed">Не удалось расшифровать эту запись.</string>
+    <string name="w11f_voice_err_background">Голосовой ввод остановлен при переходе приложения в фоновый режим.</string>
+    <string name="w11f_voice_err_interrupted">Запись голоса была прервана.</string>
+</resources>

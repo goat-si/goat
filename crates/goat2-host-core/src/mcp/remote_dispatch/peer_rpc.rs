@@ -232,6 +232,34 @@ pub fn resolve_target_host(
     Ok(Some(trimmed.to_owned()))
 }
 
+/// Resolves `requested` if present, else auto-resolves an omitted `host` from `caller`'s own
+/// dispatched remote launch bindings (local threads always win; multi-peer ambiguity fails closed).
+#[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP dispatch error type across remote_dispatch
+pub fn resolve_target_host_for_thread(
+    host: &Host,
+    caller: &Caller,
+    thread_id: &ThreadId,
+    requested: Option<&str>,
+) -> Result<Option<String>, SurfaceResult> {
+    if requested.is_some() {
+        return resolve_target_host(host, requested);
+    }
+    let is_local = thread_id == &caller.thread_id || host.inner.store.card(thread_id).is_some();
+    let svc = host.inner.mesh.remote_dispatch();
+    let guard = svc.state.lock().unwrap_or_else(|p| p.into_inner());
+    let inferred = goat2_host_ports::mcp::remote_dispatch::auto_resolve_dispatched_peer(
+        &caller.thread_id,
+        thread_id,
+        is_local,
+        guard.persisted.dispatched.values(),
+    )?;
+    drop(guard);
+    match inferred {
+        Some(peer_node_id) => resolve_target_host(host, Some(&peer_node_id)),
+        None => Ok(None),
+    }
+}
+
 /// Returns `None` when `machine` names this local host (`node_id`), or `Some(machine.node_id)`
 /// when targeting a remote peer. Matching strictly on `node_id` avoids silently misrouting a
 /// remote peer whose display `name` happens to equal this host's name.

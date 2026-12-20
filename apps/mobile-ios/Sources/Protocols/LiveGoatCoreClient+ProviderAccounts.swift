@@ -302,7 +302,9 @@ extension LiveGoatCoreClientFrames {
     func receiveProviderAccounts(_ root: [String: Any], environmentID: String, socketID: String, label: String) {
         guard root["type"] as? String == "providers" else { return }
         let hello = botSettings.snapshot(for: environmentID)
-        let hostAllowsProviderAuth = livePreview.allowsPhoneProviderAuth(for: environmentID)
+        // `provider_auth_*` frames are `LocalUiOnly` on paired phone sockets (`phone_policy.rs:735-739`);
+        // require an explicit `"provider_auth"` capability advertisement rather than defaulting open.
+        let hostAllowsProviderAuth = livePreview.hasCapability("provider_auth", for: environmentID)
         providerAccountsStore.receive(root, environmentID: environmentID, socketID: socketID,
             label: label, scopes: hello.scopes, hostAllowsProviderAuth: hostAllowsProviderAuth)
     }
@@ -323,7 +325,7 @@ extension LiveGoatCoreClient {
             return socket
         }
         let hello = frames.botSettings.snapshot(for: id)
-        let expectedManage = frames.livePreview.allowsPhoneProviderAuth(for: id)
+        let expectedManage = frames.livePreview.hasCapability("provider_auth", for: id)
             && (hello.scopes?.contains("providers:manage") == true)
         guard hello.phoneHelloReceived, hello.scopes?.contains("orchestration:read") == true,
               let value = frames.providerAccountsStore.snapshot(id), value.socketID == socket,
@@ -404,7 +406,7 @@ extension LiveGoatCoreClient {
         try Task.checkCancellation()
         let before = try providerSnapshot(environmentID)
         guard before.environment.canManageProviders else {
-            throw frames.livePreview.allowsPhoneProviderAuth(for: environmentID)
+            throw frames.livePreview.hasCapability("provider_auth", for: environmentID)
                 ? providerUnavailable
                 : providerAuthDesktopOnly
         }
@@ -452,8 +454,14 @@ extension LiveGoatCoreClient {
 
     public func respondProviderAuth(environmentID: String, instanceID: String, flowID: String,
                                     interactionID: String, response: SettingsProviderAuthResponse) async throws -> SettingsProviderAuthState {
+        let before = try providerSnapshot(environmentID)
+        guard before.environment.canManageProviders else {
+            throw frames.livePreview.hasCapability("provider_auth", for: environmentID)
+                ? providerUnavailable
+                : providerAuthDesktopOnly
+        }
         let wire: [String: Any]
-        let auth = try providerSnapshot(environmentID).entry(instanceID).auth
+        let auth = try before.entry(instanceID).auth
         switch (auth.interaction, response) {
         case (.browser, .browserAccept): wire = ["type": "browser", "action": "accept"]
         case (.terminal, let .terminal(data)): wire = ["type": "terminal", "data": data]

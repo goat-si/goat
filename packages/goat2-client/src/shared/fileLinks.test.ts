@@ -6,6 +6,59 @@ import {
   splitFilePathPosition,
   resolvePathLinkTarget,
 } from "./fileLinks.ts";
+import { trimEndChars, trimStartChars } from "./linearText.ts";
+import { seededTextCases } from "./linearTextTestUtils.ts";
+
+const ORIGINAL_TRAILING_PATH_SEPARATORS = /[\\/]+$/;
+const ORIGINAL_TRAILING_SLASHES = /\/+$/;
+const ORIGINAL_LEADING_SLASHES = /^\/+/;
+
+describe("linear path-join trims", () => {
+  it("matches the original regexes on fixed and seeded path text", () => {
+    const fixed = [
+      "",
+      "/",
+      "////////",
+      "\\\\",
+      "/repo/src/",
+      "C:\\Users\\me\\",
+      "C:/Users/me/\\//",
+      "\\\\server\\share\\",
+      "/유저/🌐///",
+    ];
+    const random = seededTextCases(0x2345bcde, ["a", "/", "\\", ".", "é", "🌐"]);
+    for (const path of [...fixed, ...random]) {
+      expect(trimEndChars(path, "/\\"), JSON.stringify(path)).toBe(
+        path.replace(ORIGINAL_TRAILING_PATH_SEPARATORS, ""),
+      );
+      expect(trimEndChars(path, "/"), JSON.stringify(path)).toBe(
+        path.replace(ORIGINAL_TRAILING_SLASHES, ""),
+      );
+      expect(trimStartChars(path, "/"), JSON.stringify(path)).toBe(
+        path.replace(ORIGINAL_LEADING_SLASHES, ""),
+      );
+    }
+  });
+
+  it("preserves path resolution with trailing and leading separators", () => {
+    expect(resolvePathLinkTarget("src/index.ts", "/repo///")).toBe("/repo/src/index.ts");
+    expect(resolvePathLinkTarget("~//src/index.ts", "/Users/me///")).toBe(
+      "/Users/me/src/index.ts",
+    );
+    expect(resolvePathLinkTarget("src/index.ts", "C:\\repo\\\\")).toBe(
+      "C:\\repo\\src\\index.ts",
+    );
+  });
+
+  it("bounds trailing-run work on 65,000-character hostile inputs", () => {
+    for (const hostile of ["/".repeat(65_000), "/".repeat(65_000) + "\u0001"]) {
+      const meter = { steps: 0 };
+      trimEndChars(hostile, "/\\", meter);
+      trimStartChars(hostile, "/", meter);
+      expect(meter.steps).toBeLessThanOrEqual(hostile.length * 2 + 2);
+    }
+  });
+});
 
 describe("buildFileLinkParentSuffixByPath", () => {
   it.each([

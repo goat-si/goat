@@ -19,6 +19,7 @@ use super::entitlement::{
 };
 use super::gojson::{self, Raw, b64url_decode};
 use super::gotime::{GoTime, duration_nanos};
+use super::route_auth::valid_route_token_hash;
 use crate::clock::Clock;
 
 const MAX_TOKEN_LEN: usize = 8192;
@@ -423,6 +424,9 @@ impl EntitlementVerifier {
         }
         if !e.vm.is_empty() && !valid_vm_id(&e.vm) {
             return Err(malformed("invalid vm"));
+        }
+        if !e.route_token_hash.is_empty() && !valid_route_token_hash(&e.route_token_hash) {
+            return Err(malformed("invalid routeTokenHash"));
         }
         if e.scopes.len() > MAX_SCOPES {
             return Err(malformed("too many scopes"));

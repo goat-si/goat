@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="review_decisions_title">Bandeja de decisiones</string>
+    <string name="review_decisions_history_a11y">Historial de decisiones</string>
+    <string name="review_decisions_back">Atrás</string>
+    <string name="review_decisions_intro">Decisiones que pidieron tus agentes. Responde las abiertas en la pestaña Inbox.</string>
+    <string name="review_decisions_show_open_only">Mostrar solo abiertas</string>
+    <string name="review_decisions_show_answered_expired">Mostrar respondidas y caducadas</string>
+    <string name="review_decisions_pair_prompt">Vincula una máquina para ver las decisiones que piden sus agentes.</string>
+    <string name="review_decisions_pair_action">Emparejar un equipo</string>
+    <string name="review_decisions_connect_prompt">Las decisiones aparecen aquí cuando una máquina vinculada está conectada.</string>
+    <string name="review_decisions_filter_a11y">Filtrar entornos y proyectos de ajustes</string>
+    <string name="review_decisions_all_connected">Todos los entornos conectados</string>
+    <string name="review_decisions_refresh">Actualizar</string>
+    <string name="review_decisions_loading">Cargando decisiones…</string>
+    <string name="review_decisions_some_hidden">Algunas decisiones no se muestran.</string>
+    <string name="review_decisions_empty_all_title">Aún no hay decisiones.</string>
+    <string name="review_decisions_empty_open_title">No hay decisiones abiertas.</string>
+    <string name="review_decisions_empty_all_body">Las decisiones que soliciten los agentes en este equipo aparecerán aquí.</string>
+    <string name="review_decisions_empty_open_body">Cuando un agente necesite una decisión o aprobación, aparecerá aquí y en la pestaña Bandeja de entrada.</string>
+    <string name="review_decisions_status_open">Abierta</string>
+    <string name="review_decisions_status_answered">Respondida</string>
+    <string name="review_decisions_status_expired">Caducada</string>
+    <string name="review_decisions_status_withdrawn">Retirada</string>
+    <string name="review_inline_ok">Aceptar</string>
+    <string name="review_inline_close">Cerrar</string>
+    <string name="review_inline_add_comment">Añadir comentario</string>
+    <string name="review_inline_select_range_end">Seleccionar fin del rango</string>
+    <string name="review_inline_no_selection">Sin selección</string>
+    <string name="review_inline_select_line_first">Selecciona primero una línea o un rango del diff.</string>
+    <string name="review_inline_comment">Comentar</string>
+    <string name="review_inline_comment_placeholder">Deja un comentario…</string>
+</resources>

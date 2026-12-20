@@ -154,7 +154,11 @@ internal fun AdaptiveSplitHost(
                         .offset(x = panes.contentStart.dp)
                         .width(panes.contentWidth.dp)
                         .fillMaxHeight()
-                        .background(colors.screen),
+                        .background(colors.screen)
+                        .adaptiveSplitPaneDropTarget(
+                            handoff = controller.dragDropHandoff,
+                            enabled = projection.overlays.isEmpty() && !railExpanded,
+                        ),
                 ) {
                     DetailColumn(navigator, router, holder, projection, panes, hubConnected, newThread, hasOpaqueOverlay, homeContent)
                 }

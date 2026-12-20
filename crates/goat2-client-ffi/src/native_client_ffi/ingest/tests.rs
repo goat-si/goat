@@ -1,0 +1,818 @@
+use std::sync::Arc;
+
+use goat2_client_core::pipeline::types::SHELL_SNAPSHOT_NAMESPACE;
+use serde_json::json;
+
+use crate::cache::{CacheReadClass, default_conversation_cache_config};
+use crate::cache_shell_ffi::default_cache_shell_config;
+use crate::native_client_ffi::{
+    FfiNativeClientChange, FfiNativeClientConfig, NativeClientHandle, default_native_client_config,
+};
+use crate::rpc_ffi::FfiRpcRequestSpec;
+use crate::thread_session_ffi::{
+    FfiActivityBucket, FfiActivityFilter, FfiActivityItemInput, FfiActivityItemKey,
+    FfiActivityItemKind, FfiActivityTab, FfiClientSurface,
+};
+
+fn test_handle(dir: &tempfile::TempDir) -> Arc<NativeClientHandle> {
+    let conv = dir.path().join("conversations.sqlite");
+    let mut cfg: FfiNativeClientConfig =
+        default_native_client_config(conv.to_string_lossy().into_owned());
+    cfg.conversation_cache = default_conversation_cache_config();
+    cfg.shell_cache = default_cache_shell_config();
+    NativeClientHandle::new(cfg).expect("new handle")
+}
+
+#[test]
+fn shell_frames_persist_atomically_per_env_and_feed_shell_cards_summary() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let handle = test_handle(&dir);
+    let e1 = handle
+        .attach_socket("env-1".into(), "sock-1".into(), 100)
+        .expect("attach env-1")
+        .attachment_epoch;
+    let e2 = handle
+        .attach_socket("env-2".into(), "sock-2".into(), 100)
+        .expect("attach env-2")
+        .attachment_epoch;
+
+    // Seed offline env-2 cards first.
+    handle
+        .ingest_raw_frame(
+            "env-2".into(),
+            "sock-2".into(),
+            e2,
+            json!({
+                "type": "cards",
+                "subId": "s2",
+                "cards": [
+                    {"id": "off-1", "title": "Offline One", "status": "idle", "updatedAt": "2026-12-20T00:00:00Z"},
+                    {"id": "off-2", "title": "Offline Two", "status": "needs_you", "openAsks": 2, "updatedAt": "2026-12-20T00:00:01Z"}
+                ]
+            })
+            .to_string(),
+            200,
+        )
+        .expect("ingest env-2 cards");
+
+    // Ingest cards, card_changed, cards_changed, bot_roster, inbox, projects, fleet,
+    // fleet_summary, host_status, usage, settings on env-1.
+    let frames = [
+        json!({
+            "type": "cards",
+            "subId": "s1",
+            "cards": [
+                {"id": "t1", "title": "Thread One", "status": "running", "updatedAt": "2026-12-20T00:01:00Z"},
+                {"id": "t-stale", "title": "Stale", "status": "idle", "updatedAt": "2026-12-20T00:00:10Z"}
+            ]
+        }),
+        json!({
+            "type": "cards",
+            "subId": "s1",
+            "cards": [
+                {"id": "t1", "title": "Thread One Updated", "status": "running", "updatedAt": "2026-12-20T00:02:00Z"}
+            ]
+        }),
+        json!({
+            "type": "card_changed",
+            "subId": "s1",
+            "card": {"id": "t2", "title": "Thread Two", "status": "needs_you", "openAsks": 1, "updatedAt": "2026-12-20T00:03:00Z"}
+        }),
+        json!({
+            "type": "cards_changed",
+            "subId": "s1",
+            "cards": [
+                {"id": "t3", "title": "Thread Three", "status": "idle", "updatedAt": "2026-12-20T00:04:00Z"}
+            ]
+        }),
+        json!({
+            "type": "bot_roster",
+            "subId": "s-bot",
+            "bots": [
+                {"botId": "main", "name": "GOAT", "pinned": true, "unreadCount": 1}
+            ]
+        }),
+        json!({"type": "inbox", "subId": "s-in", "items": [{"id": "ask-1"}]}),
+        json!({"type": "projects", "subId": "s-pr", "projects": [{"id": "p1", "title": "Repo"}]}),
+        json!({"type": "fleet", "subId": "s-fl", "snapshot": {"machines": [{"nodeId": "env-1"}]}}),
+        json!({"type": "fleet_summary", "subId": "s-fs", "seq": 1, "machines": [], "alertCount": 0}),
+        json!({"type": "host_status", "subId": "s-hs", "pressure": {"level": "normal"}}),
+        json!({"type": "usage", "subId": "s-us", "snapshot": {"windows": []}}),
+        json!({"type": "settings", "subId": "s-st", "settings": {"lanConnections": true}}),
+    ];
+
+    for (idx, frame) in frames.iter().enumerate() {
+        handle
+            .ingest_raw_frame(
+                "env-1".into(),
+                "sock-1".into(),
+                e1,
+                frame.to_string(),
+                300 + idx as u64,
+            )
+            .expect("ingest frame");
+    }
+
+    // Verify t-stale was pruned by env-1's second `cards` snapshot, while env-2 is untouched!
+    let shell_gen = handle.shell_cache().generation();
+    assert!(
+        handle
+            .shell_cache()
+            .cards_get(
+                shell_gen,
+                CacheReadClass::Required,
+                "env-1".into(),
+                "t-stale".into()
+            )
+            .expect("cards_get")
+            .is_none(),
+        "stale env-1 card must be pruned by atomic env sync"
+    );
+    assert!(
+        handle
+            .shell_cache()
+            .cards_get(
+                shell_gen,
+                CacheReadClass::Required,
+                "env-2".into(),
+                "off-1".into()
+            )
+            .expect("cards_get")
+            .is_some(),
+        "offline env-2 cards must NEVER be wiped by env-1 sync"
+    );
+
+    // Verify ALL snapshot KV keys exist in shell-store.sqlite!
+    for key in [
+        "inbox:env-1",
+        "projects:env-1",
+        "fleet:env-1",
+        "fleet_summary:env-1",
+        "host_status:env-1",
+        "bot_roster:env-1",
+        "usage:env-1",
+        "settings:env-1",
+    ] {
+        assert!(
+            handle
+                .shell_cache()
+                .kv_get(
+                    shell_gen,
+                    CacheReadClass::Required,
+                    SHELL_SNAPSHOT_NAMESPACE.into(),
+                    key.into(),
+                    1_000,
+                )
+                .expect("kv_get")
+                .is_some(),
+            "expected persisted shell snapshot key {key}"
+        );
+    }
+
+    // Verify authoritative shell_cards_summary() on NativeClientHandle!
+    // env-2: 2 thread cards (unread=2); env-1: 3 thread cards (unread=1) + 1 bot card (unread=1) => total 6, unread 4.
+    let summary = handle.shell_cards_summary().expect("shell_cards_summary");
+    assert_eq!(summary.total, 6);
+    assert_eq!(summary.unread_total, 4);
+    assert_eq!(summary.by_environment.len(), 2);
+
+    // cards_reset on env-1 wipes env-1 thread cards ONLY, preserving env-1 bots AND offline env-2!
+    handle
+        .ingest_raw_frame(
+            "env-1".into(),
+            "sock-1".into(),
+            e1,
+            json!({"type": "cards_reset", "subId": "s1", "reason": "epoch_changed", "epoch": "ep-3"}).to_string(),
+            500,
+        )
+        .expect("cards_reset env-1");
+
+    let after_reset = handle.shell_cards_summary().expect("summary after reset");
+    assert_eq!(
+        after_reset.total, 3,
+        "env-2 (2 thread cards) + env-1 (1 bot card) must survive env-1 thread cards_reset"
+    );
+}
+
+#[test]
+fn r_p0_1_preserves_activity_user_metadata_and_suppresses_unchanged_inbox_wakes() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let handle = test_handle(&dir);
+    let epoch = handle
+        .attach_socket("env-1".into(), "sock-1".into(), 100)
+        .expect("attach")
+        .attachment_epoch;
+
+    // Pre-seed a pinned, snoozed, read Priority Inbox item.
+    handle
+        .thread_session()
+        .upsert_activity_item(
+            FfiActivityItemInput {
+                key: FfiActivityItemKey {
+                    environment_id: "env-1".into(),
+                    item_id: "thr-bg".into(),
+                },
+                kind: FfiActivityItemKind::Thread,
+                tab: FfiActivityTab::Threads,
+                title: "Pinned Custom Title".into(),
+                owned_by_current_user: true,
+                has_pending_approvals: false,
+                has_pending_user_input: false,
+                pending_user_input_at_ms: None,
+                has_pending_subagent_request: false,
+                pending_guest_message_count: 0,
+                has_actionable_proposed_plan: false,
+                is_running: false,
+                is_failed: false,
+                failed_at_ms: None,
+                has_runtime_error: false,
+                is_settled: true,
+                is_archived: true,
+                is_pinned: true,
+                snoozed_at_ms: Some(90),
+                snoozed_until_ms: Some(9_000),
+                last_activity_at_ms: 95,
+                last_read_at_ms: Some(95),
+            },
+            100,
+        )
+        .expect("seed activity");
+    let _ = handle.drain_changes(0).expect("drain setup");
+
+    // Stream 10 rapid offscreen tokens within 100ms; user metadata MUST be preserved and
+    // unchanged summary must NOT spam InboxSummaryUpdated wakes!
+    for i in 0..10u64 {
+        handle
+            .ingest_raw_frame(
+                "env-1".into(),
+                "sock-1".into(),
+                epoch,
+                json!({
+                    "type": "text_append",
+                    "threadId": "thr-bg",
+                    "itemId": "i1",
+                    "offset": i,
+                    "text": "x"
+                })
+                .to_string(),
+                200 + i * 10,
+            )
+            .expect("ingest offscreen");
+    }
+
+    let items = handle
+        .thread_session()
+        .list_activity_items(
+            FfiActivityFilter {
+                tab: FfiActivityTab::All,
+                owned_agents_only: false,
+                include_snoozed: true,
+                include_settled: true,
+                include_archived: true,
+                environment_id: Some("env-1".into()),
+            },
+            300,
+        )
+        .expect("list");
+    let item = items
+        .iter()
+        .find(|it| it.key.item_id == "thr-bg")
+        .expect("thr-bg present");
+    assert!(item.is_pinned, "is_pinned must be preserved");
+    assert!(item.is_archived, "is_archived must be preserved");
+    assert_eq!(
+        item.title, "Pinned Custom Title",
+        "explicit user title must be preserved"
+    );
+    assert_eq!(
+        item.last_read_at_ms,
+        Some(95),
+        "last_read_at_ms must be preserved"
+    );
+    assert_eq!(
+        item.snooze
+            .as_ref()
+            .map(|s| (s.snoozed_until_ms, s.previous_is_settled)),
+        Some((9_000, true)),
+        "snooze & settled metadata must be preserved"
+    );
+    assert_ne!(item.bucket, FfiActivityBucket::NeedsYou);
+
+    // Drain first summary, then send another offscreen token at >= 500ms with SAME summary -> 0 changes!
+    let _ = handle.drain_changes(0).expect("drain first");
+    handle
+        .ingest_raw_frame(
+            "env-1".into(),
+            "sock-1".into(),
+            epoch,
+            json!({
+                "type": "text_append",
+                "threadId": "thr-bg",
+                "itemId": "i1",
+                "offset": 10,
+                "text": "y"
+            })
+            .to_string(),
+            1_000,
+        )
+        .expect("ingest later");
+    let second_batch = handle.drain_changes(0).expect("drain second");
+    assert!(
+        second_batch.changes.is_empty(),
+        "unchanged inbox summary must emit zero InboxSummaryUpdated changes: {:?}",
+        second_batch.changes
+    );
+}
+
+#[test]
+fn p0_08_tags_stream_kind_replace_and_remote_machine_without_leaking_to_markdown() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let handle = test_handle(&dir);
+    let epoch = handle
+        .attach_socket("env-hub".into(), "sock-hub".into(), 100)
+        .expect("attach hub")
+        .attachment_epoch;
+
+    // Focus a REMOTE machine's thread relayed over hub socket `env-hub`!
+    handle
+        .set_active_surface(
+            FfiClientSurface::Thread {
+                environment_id: "node-remote".into(),
+                thread_id: "thr-rem".into(),
+            },
+            110,
+        )
+        .expect("focus remote thread");
+    let _ = handle.drain_changes(0).expect("drain setup");
+
+    // 1. Non-assistant `command_output` with `replace: true` + `machine.nodeId` MUST propagate
+    //    `stream_kind`, `replace = true`, and `machine_node_id` WITHOUT touching `active_markdown`!
+    handle
+        .ingest_raw_frame(
+            "env-hub".into(),
+            "sock-hub".into(),
+            epoch,
+            json!({
+                "type": "text_append",
+                "machine": {"nodeId": "node-remote", "name": "Mac Studio"},
+                "threadId": "thr-rem",
+                "itemId": "cmd-1",
+                "offset": 0,
+                "streamKind": "command_output",
+                "text": "$ cargo test\n",
+                "replace": true
+            })
+            .to_string(),
+            120,
+        )
+        .expect("ingest remote command_output");
+
+    assert!(
+        handle.active_markdown_snapshot().expect("snap").is_none(),
+        "non-assistant command_output must NEVER enter active_markdown"
+    );
+
+    // 2. Non-assistant `reasoning_text` and `widget_html` also stay out of `active_markdown`.
+    handle
+        .ingest_raw_frame(
+            "env-hub".into(),
+            "sock-hub".into(),
+            epoch,
+            json!({
+                "type": "text_append",
+                "machine": {"nodeId": "node-remote"},
+                "threadId": "thr-rem",
+                "itemId": "reason-1",
+                "offset": 0,
+                "streamKind": "reasoning_text",
+                "text": "thinking...",
+                "replace": false
+            })
+            .to_string(),
+            130,
+        )
+        .expect("ingest reasoning");
+    handle.flush_coalesced(200).expect("flush reasoning");
+    assert!(
+        handle.active_markdown_snapshot().expect("snap").is_none(),
+        "reasoning_text must NEVER enter active_markdown"
+    );
+
+    let batch = handle.drain_changes(0).expect("drain deltas");
+    let cmd_delta = batch.changes.iter().find_map(|c| match c {
+        FfiNativeClientChange::VisibleThreadDelta {
+            environment_id,
+            item_id,
+            text,
+            stream_kind,
+            replace,
+            machine_node_id,
+            ..
+        } if item_id == "cmd-1" => Some((
+            environment_id.clone(),
+            text.clone(),
+            stream_kind.clone(),
+            *replace,
+            machine_node_id.clone(),
+        )),
+        _ => None,
+    });
+    assert_eq!(
+        cmd_delta,
+        Some((
+            "node-remote".to_owned(),
+            "$ cargo test\n".to_owned(),
+            Some("command_output".to_owned()),
+            true,
+            Some("node-remote".to_owned()),
+        )),
+        "VisibleThreadDelta must preserve stream_kind, replace=true, and remote machine_node_id"
+    );
+
+    let reason_delta = batch.changes.iter().find_map(|c| match c {
+        FfiNativeClientChange::VisibleThreadDelta {
+            item_id,
+            stream_kind,
+            replace,
+            machine_node_id,
+            ..
+        } if item_id == "reason-1" => {
+            Some((stream_kind.clone(), *replace, machine_node_id.clone()))
+        }
+        _ => None,
+    });
+    assert_eq!(
+        reason_delta,
+        Some((
+            Some("reasoning_text".to_owned()),
+            false,
+            Some("node-remote".to_owned()),
+        ))
+    );
+}
+
+#[test]
+fn p1_22_rpc_rejection_preserves_structured_host_error_code_and_message() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let handle = test_handle(&dir);
+    let epoch = handle
+        .attach_socket("env-1".into(), "sock-1".into(), 100)
+        .expect("attach")
+        .attachment_epoch;
+
+    let outbound = handle
+        .send_rpc_request(
+            FfiRpcRequestSpec {
+                environment_id: "env-1".into(),
+                method: "start_thread".into(),
+                params_json: "{}".into(),
+                timeout_ms: Some(5_000),
+            },
+            "sock-1".into(),
+            epoch,
+            Some("cid-err-1".into()),
+            false,
+            110,
+        )
+        .expect("begin rpc");
+    let req_id = outbound.request_id.expect("request_id");
+    let _ = handle.drain_changes(0).expect("drain setup");
+
+    // Real host CommandResult rejection frame with structured CommandError {code, message}.
+    let rejection = json!({
+        "type": "command_result",
+        "reqId": req_id,
+        "ok": false,
+        "error": {
+            "code": "forbidden",
+            "message": "Not allowed to operate on this host"
+        }
+    })
+    .to_string();
+    handle
+        .ingest_raw_frame("env-1".into(), "sock-1".into(), epoch, rejection, 120)
+        .expect("ingest rejection");
+
+    let batch = handle.drain_changes(0).expect("drain");
+    let resp = batch.changes.iter().find_map(|c| match c {
+        FfiNativeClientChange::RpcResponseReceived {
+            request_id,
+            ok,
+            error_code,
+            error_message,
+            ..
+        } if request_id == &req_id => Some((*ok, error_code.clone(), error_message.clone())),
+        _ => None,
+    });
+    assert_eq!(
+        resp,
+        Some((
+            false,
+            Some("forbidden".to_owned()),
+            Some("Not allowed to operate on this host".to_owned()),
+        )),
+        "RpcResponseReceived must preserve structured host CommandError code and message"
+    );
+}
+
+#[test]
+fn p1_1_live_streaming_and_caught_up_never_clobber_authoritative_shell_cards() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let handle = test_handle(&dir);
+    let epoch = handle
+        .attach_socket("env-1".into(), "sock-1".into(), 100)
+        .expect("attach")
+        .attachment_epoch;
+
+    // 1. Seed an authoritative read ThreadCard with real project_id, unread=false, pinnedAt, effectiveCwd.
+    handle
+        .ingest_raw_frame(
+            "env-1".into(),
+            "sock-1".into(),
+            epoch,
+            json!({
+                "type": "card_changed",
+                "subId": "s1",
+                "card": {
+                    "id": "thr-auth",
+                    "title": "Authoritative Card",
+                    "projectId": "proj-real",
+                    "status": "idle",
+                    "unread": false,
+                    "pinnedAt": "2026-12-20T00:00:00Z",
+                    "effectiveCwd": "/repo/real",
+                    "updatedAt": "2026-12-20T00:00:00Z"
+                }
+            })
+            .to_string(),
+            150,
+        )
+        .expect("card_changed");
+
+    // 2. Stream a live text_append + run.finished on thr-auth.
+    handle
+        .ingest_raw_frame(
+            "env-1".into(),
+            "sock-1".into(),
+            epoch,
+            json!({
+                "type": "text_append",
+                "threadId": "thr-auth",
+                "itemId": "a1",
+                "offset": 0,
+                "text": "Live preview update"
+            })
+            .to_string(),
+            200,
+        )
+        .expect("text_append");
+    handle
+        .ingest_raw_frame(
+            "env-1".into(),
+            "sock-1".into(),
+            epoch,
+            json!({
+                "type": "thread_event",
+                "threadId": "thr-auth",
+                "line": {"seq": 2, "type": "run.finished", "runId": "r1", "outcome": "completed"}
+            })
+            .to_string(),
+            250,
+        )
+        .expect("run.finished");
+
+    let shell_gen = handle.shell_cache().generation();
+    let after_live = handle
+        .shell_cache()
+        .cards_get(
+            shell_gen,
+            CacheReadClass::Required,
+            "env-1".into(),
+            "thr-auth".into(),
+        )
+        .expect("cards_get")
+        .expect("card present");
+    assert_eq!(after_live.project_id, "proj-real");
+    assert_eq!(after_live.unread_count, 0);
+    assert_eq!(after_live.status, "idle");
+    assert!(after_live.json_blob.contains("pinnedAt"));
+    assert!(after_live.json_blob.contains("/repo/real"));
+
+    // 3. thread_caught_up with full card MUST NOT overwrite it with a synthetic stub in Step 6b!
+    handle
+        .ingest_raw_frame(
+            "env-1".into(),
+            "sock-1".into(),
+            epoch,
+            json!({
+                "type": "thread_caught_up",
+                "threadId": "thr-auth",
+                "cursor": {"epoch": "e1", "seq": 5},
+                "fold": {"activeRunId": null, "openRequests": []},
+                "card": {
+                    "id": "thr-auth",
+                    "title": "CaughtUp Card",
+                    "projectId": "proj-caught",
+                    "status": "idle",
+                    "unread": false,
+                    "effectiveCwd": "/repo/caught",
+                    "updatedAt": "2026-12-20T00:05:00Z"
+                }
+            })
+            .to_string(),
+            300,
+        )
+        .expect("thread_caught_up");
+    let after_caught = handle
+        .shell_cache()
+        .cards_get(
+            shell_gen,
+            CacheReadClass::Required,
+            "env-1".into(),
+            "thr-auth".into(),
+        )
+        .expect("cards_get")
+        .expect("card present");
+    assert_eq!(after_caught.project_id, "proj-caught");
+    assert_eq!(after_caught.unread_count, 0);
+    assert!(after_caught.json_blob.contains("/repo/caught"));
+}
+
+#[test]
+fn p1_3_tokio_offload_serializes_dirty_flushes_and_cards_reset_without_resurrection() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let handle = test_handle(&dir);
+    let epoch = handle
+        .attach_socket("env-1".into(), "sock-1".into(), 100)
+        .expect("attach")
+        .attachment_epoch;
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+
+    for iter in 0..20u64 {
+        let base_ts = 200 + iter * 100;
+        let h = Arc::clone(&handle);
+        let del_id = format!("thr-del-{iter}");
+        let after_id = format!("thr-after-{iter}");
+        rt.block_on(async move {
+            // Enqueue text_append (dirty shell card) followed immediately by cards_reset on Tokio!
+            h.ingest_raw_frame(
+                "env-1".into(),
+                "sock-1".into(),
+                epoch,
+                json!({
+                    "type": "text_append",
+                    "threadId": del_id,
+                    "itemId": "a1",
+                    "offset": 0,
+                    "text": "soon deleted",
+                    "isFinal": true
+                })
+                .to_string(),
+                base_ts,
+            )
+            .expect("ingest text_append on tokio");
+            h.ingest_raw_frame(
+                "env-1".into(),
+                "sock-1".into(),
+                epoch,
+                json!({
+                    "type": "cards_reset",
+                    "subId": "s1",
+                    "reason": "epoch_changed",
+                    "epoch": format!("ep-{iter}")
+                })
+                .to_string(),
+                base_ts + 10,
+            )
+            .expect("ingest cards_reset on tokio");
+            // A newer card arriving AFTER cards_reset must survive the queued reset!
+            h.ingest_raw_frame(
+                "env-1".into(),
+                "sock-1".into(),
+                epoch,
+                json!({
+                    "type": "text_append",
+                    "threadId": after_id,
+                    "itemId": "a2",
+                    "offset": 0,
+                    "text": "arrived after reset",
+                    "isFinal": true
+                })
+                .to_string(),
+                base_ts + 20,
+            )
+            .expect("ingest post-reset text_append on tokio");
+        });
+
+        // shell_cards_summary() drains FIFO queue synchronously -> ONLY `thr-after-{iter}` exists!
+        let summary = handle.shell_cards_summary().expect("shell_cards_summary");
+        assert_eq!(
+            summary.total, 1,
+            "FIFO shell write queue must drop thr-del-{iter} and keep thr-after-{iter}"
+        );
+        let shell_gen = handle.shell_cache().generation();
+        assert!(
+            handle
+                .shell_cache()
+                .cards_get(
+                    shell_gen,
+                    CacheReadClass::Required,
+                    "env-1".into(),
+                    format!("thr-del-{iter}"),
+                )
+                .expect("cards_get del")
+                .is_none(),
+            "deleted card must never resurrect"
+        );
+        assert!(
+            handle
+                .shell_cache()
+                .cards_get(
+                    shell_gen,
+                    CacheReadClass::Required,
+                    "env-1".into(),
+                    format!("thr-after-{iter}"),
+                )
+                .expect("cards_get after")
+                .is_some(),
+            "post-reset card must survive queued cards_reset"
+        );
+    }
+}
+
+#[test]
+fn p1_7_same_item_id_with_mismatched_stream_kind_never_coalesces_into_markdown() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let handle = test_handle(&dir);
+    let epoch = handle
+        .attach_socket("env-1".into(), "sock-1".into(), 100)
+        .expect("attach")
+        .attachment_epoch;
+
+    handle
+        .set_active_surface(
+            FfiClientSurface::Thread {
+                environment_id: "env-1".into(),
+                thread_id: "thr-1".into(),
+            },
+            110,
+        )
+        .expect("focus");
+    let _ = handle.drain_changes(0).expect("drain setup");
+
+    // Assistant text chunk buffered inside 48ms OPT-7 coalescing window.
+    handle
+        .ingest_raw_frame(
+            "env-1".into(),
+            "sock-1".into(),
+            epoch,
+            json!({
+                "type": "text_append",
+                "threadId": "thr-1",
+                "itemId": "shared-id",
+                "offset": 0,
+                "streamKind": "assistant_text",
+                "text": "Assistant prose"
+            })
+            .to_string(),
+            200,
+        )
+        .expect("assistant chunk");
+
+    // Non-assistant command_output with the SAME item_id 5ms later MUST split instead of
+    // coalescing into the assistant buffer or leaking into active_markdown!
+    handle
+        .ingest_raw_frame(
+            "env-1".into(),
+            "sock-1".into(),
+            epoch,
+            json!({
+                "type": "text_append",
+                "threadId": "thr-1",
+                "itemId": "shared-id",
+                "offset": 0,
+                "streamKind": "command_output",
+                "text": "$ rm -rf /nope\n"
+            })
+            .to_string(),
+            205,
+        )
+        .expect("cmd chunk");
+    handle.flush_coalesced(300).expect("flush");
+
+    let snap = handle
+        .active_markdown_snapshot()
+        .expect("snap")
+        .expect("assistant markdown present");
+    let joined = format!("{:?} {:?}", snap.committed_blocks, snap.tail_blocks);
+    assert!(joined.contains("Assistant prose"));
+    assert!(
+        !joined.contains("rm -rf"),
+        "command_output with colliding item_id must NEVER leak into active_markdown: {joined}"
+    );
+}

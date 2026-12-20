@@ -353,6 +353,7 @@ impl From<FfiLegacyImportSources> for LegacyImportSources {
         Self {
             hot_shell_db_path: s.hot_shell_db_path.map(PathBuf::from),
             client_db_path: s.client_db_path.map(PathBuf::from),
+            conversations_db_path: s.conversations_db_path.map(PathBuf::from),
             thread_outbox_dir: s.thread_outbox_dir.map(PathBuf::from),
             app_group_entries: s.app_group_entries.into_iter().map(Into::into).collect(),
         }

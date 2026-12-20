@@ -139,6 +139,9 @@ mod tests {
                 mime_type: "application/octet-stream".into(),
                 size_bytes: 0,
                 blob: None,
+                duration_ms: None,
+                width: None,
+                height: None,
             });
         }
         let mut items = vec![];

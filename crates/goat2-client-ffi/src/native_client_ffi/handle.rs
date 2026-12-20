@@ -3,8 +3,8 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
-use crate::cache::ConversationCache;
-use crate::cache_shell_ffi::CacheShellHandle;
+use crate::cache::{CacheReadClass, ConversationCache};
+use crate::cache_shell_ffi::{CacheShellHandle, FfiShellCardCountFilter, FfiShellCardCounts};
 use crate::composer_outbox_ffi::ComposerOutboxHandle;
 use crate::core_platform_ffi::{
     DeepLinkRouterHandle, DiagnosticsCollectorHandle, PreferencesStoreHandle,
@@ -320,6 +320,31 @@ impl NativeClientHandle {
         guard_ffi(|| {
             self.inner
                 .active_markdown_snapshot_for_internal(&environment_id, &thread_id)
+        })
+    }
+
+    /// Read authoritative global and per-environment shell card counts directly from
+    /// `shell-store.sqlite` (`cards_counts`) so callers share one authoritative shell store.
+    pub fn shell_cards_summary(&self) -> Result<FfiShellCardCounts, FfiNativeClientError> {
+        self.inner.metrics.inc_ffi_call();
+        guard_ffi(|| {
+            let _ = self.inner.flush_dirty_shell_cards_sync();
+            let shell_gen = self.inner.shell_cache.generation();
+            self.inner
+                .shell_cache
+                .cards_counts(
+                    shell_gen,
+                    CacheReadClass::Required,
+                    FfiShellCardCountFilter {
+                        environment_id: None,
+                        kind: None,
+                        owned_only: false,
+                    },
+                )
+                .map_err(|e| FfiNativeClientError::SubsystemFailed {
+                    subsystem: "shell_cache".into(),
+                    reason: e.to_string(),
+                })
         })
     }
 

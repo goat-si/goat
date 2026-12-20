@@ -687,3 +687,84 @@ fn gcp_account_and_science_plan_labels_are_mapped() {
         Some("ChatGPT Science Plus Subscription")
     );
 }
+
+#[test]
+fn persistent_reasoning_effort_label_and_model_capabilities_are_preserved() {
+    assert_eq!(
+        models::label_for(&models::REASONING_LABELS, "persistent"),
+        "Persistent",
+        "REASONING_LABELS must map persistent -> Persistent"
+    );
+
+    // Mixed model: ordinary efforts keep their select descriptor + labels, and "persistent"
+    // produces the opt-in persistenceMode boolean descriptor with supports_reasoning = true.
+    let mixed_raw = json!({
+        "id": "gpt-6-persistent",
+        "model": "gpt-6-persistent",
+        "displayName": "gpt-6-persistent",
+        "description": "Mixed reasoning model",
+        "hidden": false,
+        "isDefault": false,
+        "defaultReasoningEffort": "medium",
+        "supportedReasoningEfforts": [
+            {"reasoningEffort": "low", "description": ""},
+            {"reasoningEffort": "medium", "description": ""},
+            {"reasoningEffort": "persistent", "description": ""}
+        ]
+    });
+    assert!(decodes_as::<models::ModelShape>(&mixed_raw).is_ok());
+    let mixed = model_from_codex(&mixed_raw).expect("mixed model parses");
+    let mixed_caps = mixed.capabilities.expect("capabilities");
+    assert_eq!(mixed_caps.supports_reasoning, Some(true));
+    let descriptors = mixed_caps.option_descriptors.expect("descriptors");
+    assert!(descriptors.iter().any(|d| matches!(
+        d,
+        ProviderOptionDescriptor::Boolean { id, .. }
+            if id == goat2_contracts::PERSISTENCE_MODE_OPTION
+    )));
+    let reasoning = descriptors.iter().find_map(|d| match d {
+        ProviderOptionDescriptor::Select { id, options, .. } if id == "reasoningEffort" => {
+            Some(options)
+        }
+        _ => None,
+    });
+    let reasoning_ids: Vec<&str> = reasoning
+        .expect("reasoningEffort select")
+        .iter()
+        .map(|o| o.id.as_str())
+        .collect();
+    assert_eq!(reasoning_ids, vec!["low", "medium"]);
+
+    // Persistent-only model: must decode, expose persistenceMode, and preserve supports_reasoning = Some(true).
+    let persistent_only_raw = json!({
+        "id": "gpt-6-persist-only",
+        "model": "gpt-6-persist-only",
+        "displayName": "gpt-6-persist-only",
+        "description": "Persistent-only model",
+        "hidden": false,
+        "isDefault": false,
+        "defaultReasoningEffort": "persistent",
+        "supportedReasoningEfforts": [
+            {"reasoningEffort": "persistent", "description": ""}
+        ]
+    });
+    assert!(decodes_as::<models::ModelShape>(&persistent_only_raw).is_ok());
+    let persistent_only =
+        model_from_codex(&persistent_only_raw).expect("persistent-only model parses");
+    let caps = persistent_only.capabilities.expect("capabilities");
+    assert_eq!(
+        caps.supports_reasoning,
+        Some(true),
+        "persistent-only model must still report supports_reasoning = Some(true)"
+    );
+    assert!(
+        caps.option_descriptors
+            .unwrap_or_default()
+            .iter()
+            .any(|d| matches!(
+                d,
+                ProviderOptionDescriptor::Boolean { id, .. }
+                    if id == goat2_contracts::PERSISTENCE_MODE_OPTION
+            ))
+    );
+}

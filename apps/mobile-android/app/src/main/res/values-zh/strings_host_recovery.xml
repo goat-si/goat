@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="host_pair_again">请重新配对 %1$s 以重新连接。</string>
+</resources>

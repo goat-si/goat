@@ -22,6 +22,8 @@ goat2-host-channels.workspace = true
 goat2-host-core.workspace = true
 goat2-host-gateway.workspace = true
 goat2-host-kit.workspace = true
+# B-15: the `goat://mcp/events` bus that fires `mcp_event` scheduled tasks (layer 5).
+goat2-host-mcp.workspace = true
 goat2-host-ports.workspace = true
 goat2-host-projects.workspace = true
 goat2-host-store.workspace = true
@@ -29,6 +31,7 @@ goat2-secret-redaction.workspace = true
 goat2-thread-store.workspace = true
 async-trait.workspace = true
 chrono.workspace = true
+regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

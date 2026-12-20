@@ -1,9 +1,11 @@
 package si.goat.mobile.core
 
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -13,6 +15,12 @@ import java.util.concurrent.ConcurrentHashMap
  * Live implementation of [GoatLibraryClient], [GoatMemoryClient], and [GoatBotLibraryClient]
  * over canonical GOAT 2 `memory_*`, `subscribe_memory`, `list_bot_notes`, `artifact_list`,
  * `artifact_read_text`, and `workspace_read_file` RPCs.
+ *
+ * Wire discipline (`P1-17`, `S5-06`, `S5-07`):
+ * - All `memory_*` RPCs are strictly 1-hop (`machine` is NEVER sent; remote fleet peers fail cleanly).
+ * - `memoryStatus()` awaits the initial `memory_status` frame after subscribing (bounded wait).
+ * - `memoryWriteFile()` passes `baseRevision` for optimistic conflict detection.
+ * - `readBotLibraryFile()` never falls back to relative `cwd = "."`.
  */
 internal class LiveLibraryAndMemoryClients(
     private val runtime: LiveGoatCoreClientRuntime,
@@ -27,6 +35,7 @@ internal class LiveLibraryAndMemoryClients(
 
     private val botArtifactsByKey = ConcurrentHashMap<Pair<String, String>, ArtifactLookupEntry>()
     private val subscribedMemorySocketByEnv = ConcurrentHashMap<String, String>()
+    private val lastMemoryRevisionByKey = ConcurrentHashMap<Pair<String, String>, String>()
 
     private fun freshCid(): String = "crq-${UUID.randomUUID()}"
 
@@ -58,22 +67,40 @@ internal class LiveLibraryAndMemoryClients(
     override val libraryPhoneCapabilities: StateFlow<Map<String, LibraryPhoneCapabilities>>
         get() = runtime.frames.phoneCapabilities
 
-    // ---- GoatMemoryClient ----
+    // ---- GoatMemoryClient (strictly 1-hop: machine = None) ----
+
+    private fun requireDirectMemoryEnv(environmentId: String): String {
+        val envId = environmentId.trim()
+        if (envId.isEmpty() || runtime.resolveAttachedSocket(envId) == null) {
+            throw MemoryClientException(
+                message = "Memory requires a direct connection to this computer.",
+                code = "not_available",
+            )
+        }
+        return envId
+    }
 
     override suspend fun memoryStatus(environmentId: String): MemoryStatus? {
-        val currentSocket = runtime.resolveAttachedSocket(environmentId)?.socketId
-        if (currentSocket != null && subscribedMemorySocketByEnv.put(environmentId, currentSocket) != currentSocket) {
-            runtime.subscribeOnHost("ws:memory:$environmentId", environmentId, "subscribe_memory", null)
+        val envId = environmentId.trim()
+        val currentSocket = runtime.resolveAttachedSocket(envId)?.socketId ?: return null
+        val newlySubscribed = subscribedMemorySocketByEnv.put(envId, currentSocket) != currentSocket
+        if (newlySubscribed) {
+            runtime.subscribeOnHost("ws:memory:$envId", envId, "subscribe_memory", null)
         }
-        return runtime.frames.memoryStatusFor(environmentId)
+        runtime.frames.memoryStatusFor(envId)?.let { return it }
+        return withTimeoutOrNull(MEMORY_STATUS_AWAIT_MS) {
+            while (runtime.resolveAttachedSocket(envId)?.socketId == currentSocket) {
+                runtime.frames.memoryStatusFor(envId)?.let { return@withTimeoutOrNull it }
+                delay(MEMORY_STATUS_POLL_MS)
+            }
+            null
+        }
     }
 
     override suspend fun memoryListFiles(environmentId: String): List<MemoryFile> {
-        val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(environmentId)
-        val params = JSONObject().put("includeConflicts", true).apply {
-            machineRef?.let { put("machine", it) }
-        }
-        return when (val res = runtime.performCanonicalRpc(transportEnv, "memory_list_files", params, freshCid())) {
+        val envId = requireDirectMemoryEnv(environmentId)
+        val params = JSONObject().put("includeConflicts", true)
+        return when (val res = runtime.performCanonicalRpc(envId, "memory_list_files", params, freshCid())) {
             is CoreValueResult.Failure -> throw MemoryClientException(
                 message = res.message,
                 code = if (res.isUnavailable) "not_available" else null,
@@ -106,11 +133,9 @@ internal class LiveLibraryAndMemoryClients(
     }
 
     override suspend fun memoryReadFile(environmentId: String, path: String): MemoryDocument {
-        val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(environmentId)
-        val params = JSONObject().put("path", path).apply {
-            machineRef?.let { put("machine", it) }
-        }
-        return when (val res = runtime.performCanonicalRpc(transportEnv, "memory_read_file", params, freshCid())) {
+        val envId = requireDirectMemoryEnv(environmentId)
+        val params = JSONObject().put("path", path)
+        return when (val res = runtime.performCanonicalRpc(envId, "memory_read_file", params, freshCid())) {
             is CoreValueResult.Failure -> throw MemoryClientException(
                 message = res.message,
                 code = if (res.isUnavailable) "not_available" else null,
@@ -121,10 +146,100 @@ internal class LiveLibraryAndMemoryClients(
                 val content = doc.optNonNullString("content")
                 val resolvedPath = doc.optNonNullString("path").ifBlank { path }
                 val bytes = doc.optLong("bytes", content.toByteArray(Charsets.UTF_8).size.toLong())
+                val rev = doc.optNonNullString("revision").ifBlank { doc.optNonNullString("baseRevision") }
+                if (rev.isNotBlank()) {
+                    lastMemoryRevisionByKey[envId to resolvedPath] = rev
+                }
                 MemoryDocument(path = resolvedPath, content = content, bytes = bytes)
             }
         }
     }
+
+    fun lastKnownMemoryRevision(environmentId: String, path: String): String? =
+        lastMemoryRevisionByKey[environmentId.trim() to path]
+
+    /** Writes a memory file strictly 1-hop (`machine: None`) with optimistic `baseRevision` concurrency guard (`P1-17`). */
+    suspend fun memoryWriteFile(
+        environmentId: String,
+        path: String,
+        content: String,
+        baseRevision: String? = lastKnownMemoryRevision(environmentId, path),
+    ): JSONObject {
+        val envId = requireDirectMemoryEnv(environmentId)
+        val params = JSONObject()
+            .put("path", path)
+            .put("content", content)
+            .apply {
+                val rev = baseRevision?.trim()
+                if (!rev.isNullOrEmpty()) put("baseRevision", rev)
+            }
+        return when (val res = runtime.performCanonicalRpc(envId, "memory_write_file", params, freshCid())) {
+            is CoreValueResult.Failure -> throw MemoryClientException(
+                message = res.message,
+                code = res.errorCode ?: if (res.isUnavailable) "not_available" else null,
+            )
+            is CoreValueResult.Success -> {
+                val root = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
+                val newRev = root.optJSONObject("memoryEdit")?.optNonNullString("revision").orEmpty()
+                    .ifBlank { root.optJSONObject("value")?.optJSONObject("memoryEdit")?.optNonNullString("revision").orEmpty() }
+                    .ifBlank { root.optNonNullString("revision") }
+                    .ifBlank { root.optJSONObject("memoryWrite")?.optNonNullString("revision").orEmpty() }
+                if (newRev.isNotBlank()) {
+                    lastMemoryRevisionByKey[envId to path] = newRev
+                }
+                root
+            }
+        }
+    }
+
+    /** Forgets memory entries strictly 1-hop (`MemoryForget` rejects unknown fields like `baseRevision`). */
+    suspend fun memoryForget(
+        environmentId: String,
+        path: String? = null,
+        memoryId: String? = null,
+        sentence: String? = null,
+        sourceId: String? = null,
+    ): JSONObject {
+        val envId = requireDirectMemoryEnv(environmentId)
+        val params = JSONObject().apply {
+            path?.trim()?.takeIf { it.isNotEmpty() }?.let { put("path", it) }
+            memoryId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("memoryId", it) }
+            sentence?.trim()?.takeIf { it.isNotEmpty() }?.let { put("sentence", it) }
+            sourceId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("sourceId", it) }
+        }
+        return runDirectMemoryRpc(envId, "memory_forget", params)
+    }
+
+    suspend fun memorySearch(environmentId: String, query: String, limit: Int = 20): JSONObject {
+        val envId = requireDirectMemoryEnv(environmentId)
+        val params = JSONObject().put("query", query).put("limit", limit.coerceIn(1, 100))
+        return runDirectMemoryRpc(envId, "memory_search", params)
+    }
+
+    suspend fun memoryListHistoryRuns(environmentId: String, limit: Int = 20): JSONObject {
+        val envId = requireDirectMemoryEnv(environmentId)
+        val params = JSONObject().put("limit", limit.coerceIn(1, 100))
+        return runDirectMemoryRpc(envId, "memory_list_history_runs", params)
+    }
+
+    suspend fun memoryEffectivePrompt(environmentId: String): JSONObject {
+        val envId = requireDirectMemoryEnv(environmentId)
+        return runDirectMemoryRpc(envId, "memory_effective_prompt", JSONObject())
+    }
+
+    suspend fun memoryExternalSources(environmentId: String): JSONObject {
+        val envId = requireDirectMemoryEnv(environmentId)
+        return runDirectMemoryRpc(envId, "memory_external_sources", JSONObject())
+    }
+
+    private suspend fun runDirectMemoryRpc(envId: String, method: String, params: JSONObject): JSONObject =
+        when (val res = runtime.performCanonicalRpc(envId, method, params, freshCid())) {
+            is CoreValueResult.Failure -> throw MemoryClientException(
+                message = res.message,
+                code = res.errorCode ?: if (res.isUnavailable) "not_available" else null,
+            )
+            is CoreValueResult.Success -> runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
+        }
 
     override suspend fun listBotNotes(environmentId: String): BotNotes {
         val botId = resolveMainBotId(environmentId)
@@ -208,7 +323,9 @@ internal class LiveLibraryAndMemoryClients(
                 )
             }
         }
-        val params = JSONObject().put("cwd", ".").put("relativePath", relativePath)
+        val absoluteRoot = resolveAbsoluteWorkspaceRoot(environmentId)
+            ?: throw IllegalStateException("File '$relativePath' is not available on this host.")
+        val params = JSONObject().put("cwd", absoluteRoot).put("relativePath", relativePath)
         return when (val res = runtime.performCanonicalRpc(environmentId, LiveGoatCoreClientDevSurfaces.METHOD_WORKSPACE_READ_FILE, params, freshCid())) {
             is CoreValueResult.Failure -> throw IllegalStateException(res.message)
             is CoreValueResult.Success -> {
@@ -221,6 +338,21 @@ internal class LiveLibraryAndMemoryClients(
                 )
             }
         }
+    }
+
+    private fun resolveAbsoluteWorkspaceRoot(environmentId: String): String? {
+        val candidate = runtime.frames.allProjects()
+            .firstOrNull { (envId, proj) ->
+                envId == environmentId && !proj.archived && isAbsolutePath(proj.workspaceRoot)
+            }?.second?.workspaceRoot
+        return candidate?.takeIf(::isAbsolutePath)
+    }
+
+    private fun isAbsolutePath(path: String?): Boolean {
+        val trimmed = path?.trim().orEmpty()
+        if (trimmed.isEmpty() || trimmed == "." || trimmed == "/") return false
+        if (trimmed.startsWith("/")) return true
+        return trimmed.length >= 3 && trimmed[0].isLetter() && trimmed[1] == ':' && (trimmed[2] == '\\' || trimmed[2] == '/')
     }
 
     private fun mimeTypeForArtifactKind(kind: String, path: String): String = when (kind.lowercase()) {
@@ -251,5 +383,7 @@ internal class LiveLibraryAndMemoryClients(
     companion object {
         // GOAT 2 names the host's main bot "goat" (packages/client-runtime/src/goat2/botMethods.ts:1278).
         private const val DEFAULT_MAIN_BOT_ID = "goat"
+        private const val MEMORY_STATUS_AWAIT_MS: Long = 1_500L
+        private const val MEMORY_STATUS_POLL_MS: Long = 25L
     }
 }

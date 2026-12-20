@@ -137,7 +137,10 @@ internal fun resolvePriorityRank(
     return when {
         status == ThreadListStatus.APPROVAL || status == ThreadListStatus.INPUT -> 0
         status == ThreadListStatus.WORKING || status == ThreadListStatus.WAITING -> 1
-        isThreadUnread(thread, meta) || isThreadWoke(meta) || lift == ThreadListV2LaunchLift.UNSEEN -> 2
+        status == ThreadListStatus.FAILED ||
+            isThreadUnread(thread, meta) ||
+            isThreadWoke(meta) ||
+            lift == ThreadListV2LaunchLift.UNSEEN -> 2
         else -> null
     }
 }

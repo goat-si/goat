@@ -71,12 +71,13 @@ fun InboxScreen(
     val workspace by coreClient.workspace.collectAsStateWithLifecycle()
     val client = coreClient as? InboxQueueClient
     val navigator = LocalGoatNavigator.current
+    val biometricAuthorizer = LocalInboxBiometricAuthorizer.current
     val sharedActions = remember(viewModel, coreClient) { viewModel?.queueViewModelFor(coreClient) }
     val actionScope = remember(client, sharedActions) {
         if (client != null && sharedActions == null) CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) else null
     }
-    val actions = remember(client, sharedActions, actionScope) {
-        sharedActions ?: client?.let { InboxQueueViewModel(it, requireNotNull(actionScope)) }
+    val actions = remember(client, sharedActions, actionScope, biometricAuthorizer) {
+        sharedActions ?: client?.let { InboxQueueViewModel(it, requireNotNull(actionScope), biometricAuthorizer = biometricAuthorizer) }
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(actions, lifecycle) {

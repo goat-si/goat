@@ -1,5 +1,60 @@
 import SwiftUI
 
+/// Fence-aware Pull Request description segmenter (`P0-03`).
+/// Keeps Markdown blocks intact (tables, fenced code blocks, Korean CJK emphasis) while extracting
+/// interactive `- [ ]` / `- [x]` task items strictly OUTSIDE fenced code blocks with exact source line indices.
+public enum PullRequestMarkdownDescriptionParser {
+    public enum Segment: Sendable, Equatable {
+        case markdown(String)
+        case taskItem(lineIndex: Int, checked: Bool, label: String)
+    }
+
+    public static func parse(_ body: String) -> [Segment] {
+        guard !body.isEmpty else { return [] }
+        let normalized = body.replacingOccurrences(of: "\r\n", with: "\n")
+        let lines = normalized.components(separatedBy: "\n")
+        var segments: [Segment] = []
+        var buffer: [String] = []
+        var openFenceChar: Character?
+        var openFenceLen: Int = 0
+
+        func flushBuffer() {
+            let chunk = buffer.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !chunk.isEmpty {
+                segments.append(.markdown(chunk))
+            }
+            buffer.removeAll(keepingCapacity: true)
+        }
+
+        for (index, line) in lines.enumerated() {
+            if let fenceChar = openFenceChar {
+                buffer.append(line)
+                if MarkdownBlockParser.isClosingFence(line, char: fenceChar, minLength: openFenceLen) {
+                    openFenceChar = nil
+                    openFenceLen = 0
+                }
+                continue
+            }
+            if let fence = MarkdownBlockParser.parseOpeningFence(line) {
+                openFenceChar = fence.char
+                openFenceLen = fence.length
+                buffer.append(line)
+                continue
+            }
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("- [ ] ") || trimmed.hasPrefix("- [x] ") || trimmed.hasPrefix("- [X] ") {
+                flushBuffer()
+                let checked = trimmed.hasPrefix("- [x] ") || trimmed.hasPrefix("- [X] ")
+                segments.append(.taskItem(lineIndex: index, checked: checked, label: String(trimmed.dropFirst(6))))
+            } else {
+                buffer.append(line)
+            }
+        }
+        flushBuffer()
+        return segments
+    }
+}
+
 /// Non-scrolling Overview tab body for `PullRequestDetailView`.
 /// Kept free of `ScrollView` so `ImageRenderer` snapshot tests can render it directly.
 public struct PullRequestOverviewContentView: View {
@@ -329,7 +384,7 @@ public struct PullRequestOverviewContentView: View {
                 if canEditLabels {
                     Button { navigator?.navigate(.pullRequestLabels(viewModel.target)) } label: {
                         HStack(spacing: 4) {
-                            Image(systemName: labels.isEmpty ? "tag" : "pencil").font(.system(size: 11, weight: .medium))
+                            Image(systemName: labels.isEmpty ? "tag" : "pencil").font(.system(size: 12, weight: .medium))
                             Text(labels.isEmpty ? "Add labels" : "Edit").font(GoatTokens.Typography.caption)
                         }
                         .foregroundStyle(palette.foregroundMuted.color).padding(.horizontal, 10).padding(.vertical, 4)
@@ -352,10 +407,45 @@ public struct PullRequestOverviewContentView: View {
             if trimmed.isEmpty {
                 Text("No description provided.").font(GoatTokens.Typography.body).foregroundStyle(palette.foregroundMuted.color)
             } else {
-                let displayed = (isLong && !isDescriptionExpanded) ? Array(lines.prefix(8)) : lines
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(Array(displayed.enumerated()), id: \.offset) { index, line in
-                        descriptionLineView(line, lineIndex: index, canToggle: detail.capabilities.canEditChangeRequest && viewModel.canWrite)
+                let displayedBody = (isLong && !isDescriptionExpanded) ? lines.prefix(8).joined(separator: "\n") : detail.body
+                let segments = PullRequestMarkdownDescriptionParser.parse(displayedBody)
+                let canToggle = detail.capabilities.canEditChangeRequest && viewModel.canWrite
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
+                        switch segment {
+                        case .markdown(let chunk):
+                            ThreadMarkdownRendererView(
+                                markdown: chunk,
+                                isMutedProse: false,
+                                insideBorderedSurface: true
+                            )
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        case .taskItem(let lineIndex, let checked, let label):
+                            Button {
+                                guard canToggle else { return }
+                                Task { await viewModel.toggleTaskItem(lineIndex: lineIndex) }
+                            } label: {
+                                HStack(alignment: .top, spacing: 8) {
+                                    Image(systemName: checked ? "checkmark.square.fill" : "square")
+                                        .font(.system(size: 14, weight: .medium))
+                                        .foregroundStyle(checked ? palette.statusOnline.color : palette.iconMuted.color)
+                                        .padding(.top, 2)
+                                    Text(
+                                        ThreadInlineMarkdownRenderer.attributedString(
+                                            for: label,
+                                            palette: palette,
+                                            baseFont: GoatTokens.Typography.body,
+                                            baseColor: palette.foreground.color
+                                        )
+                                    )
+                                    .strikethrough(checked, color: palette.foregroundMuted.color)
+                                    .multilineTextAlignment(.leading)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(!canToggle)
+                        }
                     }
                 }
                 if isLong {
@@ -368,30 +458,6 @@ public struct PullRequestOverviewContentView: View {
             }
         }
         .padding(GoatTokens.Layout.cardPadding).frame(maxWidth: .infinity, alignment: .leading).goatCardStyle(palette)
-    }
-
-    @ViewBuilder
-    private func descriptionLineView(_ line: String, lineIndex: Int, canToggle: Bool) -> some View {
-        let trimmed = line.trimmingCharacters(in: .whitespaces)
-        if trimmed.hasPrefix("- [ ] ") || trimmed.hasPrefix("- [x] ") || trimmed.hasPrefix("- [X] ") {
-            let checked = trimmed.hasPrefix("- [x] ") || trimmed.hasPrefix("- [X] ")
-            Button {
-                guard canToggle else { return }
-                Task { await viewModel.toggleTaskItem(lineIndex: lineIndex) }
-            } label: {
-                HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: checked ? "checkmark.square.fill" : "square")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(checked ? palette.statusOnline.color : palette.iconMuted.color).padding(.top, 2)
-                    Text(LocalizedStringKey(String(trimmed.dropFirst(6))))
-                        .font(GoatTokens.Typography.body).foregroundStyle(palette.foreground.color)
-                        .strikethrough(checked, color: palette.foregroundMuted.color).multilineTextAlignment(.leading)
-                }
-            }
-            .buttonStyle(.plain).disabled(!canToggle)
-        } else if !trimmed.isEmpty {
-            Text(LocalizedStringKey(line)).font(GoatTokens.Typography.body).foregroundStyle(palette.foreground.color).fixedSize(horizontal: false, vertical: true)
-        }
     }
 
     // MARK: - 5. Changed Files
@@ -478,7 +544,7 @@ public struct PullRequestOverviewContentView: View {
                     }
                     Spacer(minLength: 4)
                     PullRequestDiffStatsView(additions: file.summary.additions, deletions: file.summary.deletions)
-                    Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(palette.iconMuted.color)
+                    Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(palette.iconMuted.color)
                 }
                 .contentShape(Rectangle())
             }
@@ -575,7 +641,7 @@ public struct PullRequestChecksRow: View {
                                 Spacer(minLength: 4)
                                 if check.detailsURL != nil {
                                     Image(systemName: onViewCheckLog != nil ? "doc.text" : "arrow.up.right")
-                                        .font(.system(size: 11, weight: .medium))
+                                        .font(.system(size: 12, weight: .medium))
                                         .foregroundStyle(palette.iconMuted.color)
                                 }
                             }

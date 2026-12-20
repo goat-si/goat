@@ -1,5 +1,6 @@
 package si.goat.mobile.features.diffviewer
 
+import si.goat.mobile.core.DiffCommitItem
 import si.goat.mobile.core.DiffFileDetail
 import si.goat.mobile.core.DiffFileSummaryItem
 import si.goat.mobile.core.DiffHunkItem
@@ -8,6 +9,7 @@ import si.goat.mobile.core.DiffLineKind
 import si.goat.mobile.core.DiffScope
 import si.goat.mobile.core.DiffSnapshot
 import si.goat.mobile.core.PrReviewCommentItem
+import java.util.concurrent.atomic.AtomicReference
 
 const val MAX_DIFF_ROW_WIDTH_DP = 4096f
 const val MAX_DIFF_LINE_DISPLAY_COLUMNS = 240
@@ -250,6 +252,9 @@ fun estimateDiffLineColumns(content: String): Int {
 
 data class DiffViewerUiState(
     val selectedScope: DiffScope = DiffScope.WORKING_TREE,
+    val selectedRunId: String? = null,
+    val selectedCommitSha: String? = null,
+    val commits: List<DiffCommitItem> = emptyList(),
     val searchQuery: String = "",
     val reviewFilter: DiffReviewFilter = DiffReviewFilter.ALL,
     val selectedFilePath: String? = null,
@@ -257,6 +262,7 @@ data class DiffViewerUiState(
     val snapshotState: DiffViewerLoadState = DiffViewerLoadState.Idle,
     val fileState: DiffFileLoadState = DiffFileLoadState.Idle,
     val reviewComments: List<PrReviewCommentItem> = emptyList(),
+    val isSubmittingComment: Boolean = false,
     val actionBannerMessage: String? = null,
     val lastCopiedText: String? = null,
 ) {
@@ -316,4 +322,101 @@ object DiffClipboardFormatter {
         }
         return out.joinToString("\n")
     }
+}
+
+/**
+ * Shared active review-comment target across `DiffViewerScreen` and `GoatRoute.ThreadReviewComment`
+ * (mirrors RN `reviewCommentSelection.ts` `useReviewCommentTarget()`).
+ */
+data class ActiveReviewCommentSelection(
+    val target: DiffLineCommentTarget? = null,
+    val filePath: String? = null,
+    val scopeTitle: String = "Working tree",
+    val scopeId: String = "working-tree",
+)
+
+object ReviewCommentSelectionStore {
+    private val current = AtomicReference<ActiveReviewCommentSelection?>(null)
+
+    fun set(selection: ActiveReviewCommentSelection?) {
+        current.set(selection)
+    }
+
+    fun get(): ActiveReviewCommentSelection? = current.get()
+
+    fun clear() {
+        current.set(null)
+    }
+}
+
+/**
+ * Formats line and header review comments in the canonical RN `<review_comment ...>` block format
+ * (`apps/mobile/src/features/review/reviewCommentSelection.ts:formatReviewCommentContext`).
+ */
+object ReviewCommentFormatter {
+    fun format(
+        scopeId: String,
+        scopeTitle: String,
+        filePath: String?,
+        target: DiffLineCommentTarget?,
+        commentBody: String,
+    ): String {
+        val trimmed = commentBody.trim()
+        val resolvedPath = target?.filePath?.takeIf { it.isNotBlank() }
+            ?: filePath?.takeIf { it.isNotBlank() }
+            ?: scopeTitle
+        val line = target?.line
+        val lineNum = target?.unifiedLineNumber
+        val marker = when (line?.kind) {
+            DiffLineKind.ADDITION -> "+"
+            DiffLineKind.DELETION -> "-"
+            else -> ""
+        }
+        val rangeLabel = when {
+            lineNum != null -> "$marker$lineNum"
+            !filePath.isNullOrBlank() -> "file"
+            else -> "review"
+        }
+        val startIdx = (lineNum ?: 0).coerceAtLeast(0)
+        val headerAttrs = buildString {
+            append("<review_comment")
+            append(" sectionId=\"").append(escapeAttr(scopeId)).append('"')
+            append(" sectionTitle=\"").append(escapeAttr(scopeTitle)).append('"')
+            append(" filePath=\"").append(escapeAttr(resolvedPath)).append('"')
+            append(" startIndex=\"").append(startIdx).append('"')
+            append(" endIndex=\"").append(startIdx).append('"')
+            append(" rangeLabel=\"").append(escapeAttr(rangeLabel)).append('"')
+            append(">")
+        }
+        if (line == null) {
+            return "$headerAttrs\n$trimmed\n</review_comment>"
+        }
+        val oldStart = line.oldLine ?: 0
+        val oldCount = if (line.oldLine != null) 1 else 0
+        val newStart = line.newLine ?: 0
+        val newCount = if (line.newLine != null) 1 else 0
+        val diffPrefix = when (line.kind) {
+            DiffLineKind.ADDITION -> "+"
+            DiffLineKind.DELETION -> "-"
+            DiffLineKind.CONTEXT -> " "
+            DiffLineKind.NO_NEWLINE -> "\\"
+        }
+        val diffBlock = "@@ -$oldStart,$oldCount +$newStart,$newCount @@\n$diffPrefix${line.content}"
+        val longestBacktickRun = Regex("`+").findAll(diffBlock).maxOfOrNull { it.value.length } ?: 0
+        val fence = "`".repeat(maxOf(3, longestBacktickRun + 1))
+        return buildString {
+            append(headerAttrs).append('\n')
+            append(trimmed).append('\n')
+            append(fence).append("diff\n")
+            append(diffBlock).append('\n')
+            append(fence).append('\n')
+            append("</review_comment>")
+        }
+    }
+
+    private fun escapeAttr(value: String): String = value
+        .replace("&", "&amp;")
+        .replace("\"", "&quot;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
 }

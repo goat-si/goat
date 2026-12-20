@@ -71,6 +71,22 @@ internal fun BotsRosterContent(
     }
 }
 
+/**
+ * Partitions pinned bots into visually balanced centered rows (Build 5 parity):
+ * - 1 bot -> [1] (centered hero)
+ * - 2 bots -> [2] (balanced pair)
+ * - 3 bots -> [3]
+ * - 4 bots -> [2, 2] (balanced 2x2 instead of lopsided 3+1)
+ * - 5 bots -> [3, 2] (centered second row)
+ * - 6 bots -> [3, 3]
+ */
+internal fun pinnedBotRows(pinned: List<BotRosterEntry>): List<List<BotRosterEntry>> = when {
+    pinned.isEmpty() -> emptyList()
+    pinned.size <= 3 -> listOf(pinned)
+    pinned.size == 4 -> listOf(pinned.subList(0, 2), pinned.subList(2, 4))
+    else -> pinned.chunked(3)
+}
+
 internal fun LazyListScope.botsRosterItems(
     sections: RosterSections,
     computer: String,
@@ -86,7 +102,7 @@ internal fun LazyListScope.botsRosterItems(
     environmentId: String? = null,
 ) {
     val allCount = sections.pinned.size + sections.unpinned.size
-    val pinnedRows = sections.pinned.chunked(3)
+    val pinnedRows = pinnedBotRows(sections.pinned)
     val itemSemantics = if (enabled) Modifier else Modifier.clearAndSetSemantics { }
 
     items(
@@ -94,9 +110,15 @@ internal fun LazyListScope.botsRosterItems(
         key = { line -> "pinned-row:${line.joinToString(",") { it.id }}" },
         contentType = { "pinned-row" },
     ) { line ->
+        val arrangement = when (line.size) {
+            1 -> Arrangement.Center
+            2 -> Arrangement.spacedBy(24.dp, Alignment.CenterHorizontally)
+            else -> Arrangement.SpaceEvenly
+        }
         Row(
             itemSemantics.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
+            horizontalArrangement = arrangement,
+            verticalAlignment = Alignment.Top,
         ) {
             line.forEach { bot ->
                 val status = localizedBotStatus(bot, computer, nowMs)
@@ -104,11 +126,15 @@ internal fun LazyListScope.botsRosterItems(
                 val openLabel = if (allCount == 1) stringResource(R.string.bot_roster_open_name_status, bot.name, status.subtitle)
                     else if (status.needsYou) stringResource(R.string.bot_roster_open_name_needs, bot.name)
                     else stringResource(R.string.bot_roster_open_name, bot.name)
+                val tileModifier = if (line.size == 1) {
+                    Modifier.widthIn(min = 96.dp, max = if (allCount == 1) 280.dp else 140.dp)
+                } else if (line.size == 2) {
+                    Modifier.widthIn(min = 104.dp, max = 140.dp)
+                } else {
+                    Modifier.weight(1f).widthIn(min = 96.dp, max = 112.dp)
+                }
                 Column(
-                    Modifier.weight(1f, fill = false).widthIn(
-                        min = if (allCount == 1) 66.dp else 96.dp,
-                        max = if (allCount == 1) 280.dp else 112.dp,
-                    ),
+                    tileModifier,
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Column(

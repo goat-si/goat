@@ -61,7 +61,7 @@ pub use spill_types::{
 };
 pub use upload_body::{MAX_INLINE_UPLOAD_BODY_BYTES, PenHttpUploadProgress};
 
-use crate::PenDirectHintCache;
+use crate::{PenChannel, PenDirectHintCache};
 use dialer::{DialConfig, DialShared, PenPoolDialer, context_key};
 use futures_util::FutureExt as _;
 use goat2_mobile_transport::pen::identity::{PenIdentity, decode_key_32, valid_node_id};
@@ -92,6 +92,35 @@ const MAX_EARLY_CANCELS: usize = 256;
 /// Hard ceiling on simultaneously tracked in-flight HTTP/media requests so runaway callers cannot OOM.
 const MAX_RUNNING_OPS: usize = 256;
 const RUNTIME_SHUTDOWN_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
+
+struct SharedDirectHintCaches {
+    release: Option<Arc<PenDirectHintCache>>,
+    dev: Option<Arc<PenDirectHintCache>>,
+}
+
+static SHARED_DIRECT_HINT_CACHES: Mutex<SharedDirectHintCaches> =
+    Mutex::new(SharedDirectHintCaches {
+        release: None,
+        dev: None,
+    });
+
+/// Register the process-wide `PenDirectHintCache` for `channel` so `PenHttpMedia::new` inherits it
+/// automatically instead of falling back to `None`.
+pub(crate) fn set_shared_direct_hint_cache(channel: PenChannel, cache: Arc<PenDirectHintCache>) {
+    let mut caches = lock(&SHARED_DIRECT_HINT_CACHES);
+    match channel {
+        PenChannel::Release => caches.release = Some(cache),
+        PenChannel::Dev => caches.dev = Some(cache),
+    }
+}
+
+fn shared_direct_hint_cache(channel: PenChannel) -> Option<Arc<PenDirectHintCache>> {
+    let caches = lock(&SHARED_DIRECT_HINT_CACHES);
+    match channel {
+        PenChannel::Release => caches.release.clone(),
+        PenChannel::Dev => caches.dev.clone(),
+    }
+}
 
 fn shutdown_runtime_safely(rt: Runtime) {
     if Handle::try_current().is_ok() {
@@ -143,6 +172,7 @@ struct Inner {
     shut: Arc<AtomicBool>,
     runtime: Mutex<Option<Runtime>>,
     owners: Arc<OwnerRegistry>,
+    hint_cache: Option<Arc<PenDirectHintCache>>,
     dialer: Arc<DialShared>,
     pool: HttpPool,
     proxy: Arc<tokio::sync::OnceCell<MediaProxy>>,
@@ -276,7 +306,7 @@ impl PenHttpMedia {
                 allow_loopback_direct: config.allow_loopback_direct,
                 enforce_relay_allowlist: config.enforce_relay_allowlist,
             },
-            hints,
+            hints.clone(),
         );
         let owners = OwnerRegistry::new();
         let pool = HttpPool::new(
@@ -289,6 +319,7 @@ impl PenHttpMedia {
                 shut: Arc::new(AtomicBool::new(false)),
                 runtime: Mutex::new(None),
                 owners,
+                hint_cache: hints,
                 dialer,
                 pool,
                 proxy: Arc::new(tokio::sync::OnceCell::new()),
@@ -297,6 +328,18 @@ impl PenHttpMedia {
                 callback_faults: Arc::new(AtomicU64::new(0)),
             }),
         })
+    }
+
+    /// Whether this HTTP service is wired to a persistent `PenDirectHintCache` (tests and diagnostics).
+    #[doc(hidden)]
+    pub fn has_direct_hint_cache(&self) -> bool {
+        self.inner.hint_cache.is_some()
+    }
+
+    /// The `PenDirectHintCache` wired into this HTTP service, if any (tests and diagnostics).
+    #[doc(hidden)]
+    pub fn direct_hint_cache(&self) -> Option<Arc<PenDirectHintCache>> {
+        self.inner.hint_cache.clone()
     }
 
     /// Dials in progress (tests).
@@ -380,7 +423,8 @@ impl PenHttpMedia {
 impl PenHttpMedia {
     #[uniffi::constructor]
     pub fn new(config: PenHttpMediaConfig) -> Arc<Self> {
-        Self::build(config, None)
+        let hints = shared_direct_hint_cache(config.channel);
+        Self::build(config, hints)
     }
 
     /// Reads the process's direct hint store (when Rust owns it) for every dial, read only.

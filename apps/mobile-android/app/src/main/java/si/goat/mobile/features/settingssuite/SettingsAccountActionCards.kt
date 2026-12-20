@@ -25,9 +25,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import si.goat.mobile.R
 import si.goat.mobile.ui.theme.GoatLayout
 import si.goat.mobile.ui.theme.GoatRadius
 import si.goat.mobile.ui.theme.GoatTheme
@@ -47,7 +49,7 @@ internal fun AccountSessionCard(
     val signOut = SettingsConfirmation.SignOut(account.displayName.ifBlank { account.email.ifBlank { "this account" } }, machineLabel)
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
-            "Session",
+            stringResource(R.string.settings_suite_account_session),
             style = MaterialTheme.typography.labelLarge,
             color = colors.foregroundMuted,
             modifier = Modifier.padding(horizontal = 8.dp),
@@ -73,12 +75,15 @@ internal fun AccountSessionCard(
                     )
                     Column(Modifier.weight(1f)) {
                         Text(
-                            if (busyAction == SettingsAccountBusyAction.LOGOUT) "Signing out\u2026" else "Sign out",
+                            stringResource(
+                                if (busyAction == SettingsAccountBusyAction.LOGOUT) R.string.settings_suite_account_signing_out
+                                else R.string.settings_suite_account_sign_out,
+                            ),
                             style = MaterialTheme.typography.bodyLarge,
                             color = colors.foreground,
                         )
                         Text(
-                            "Signs out this machine only; local projects and threads stay.",
+                            stringResource(R.string.settings_suite_account_sign_out_subtitle),
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.foregroundMuted,
                         )
@@ -103,7 +108,7 @@ internal fun AccountSessionCard(
                         tint = colors.foreground,
                         modifier = Modifier.size(20.dp),
                     )
-                    Text("Refresh status", style = MaterialTheme.typography.bodyLarge, color = colors.foreground, modifier = Modifier.weight(1f))
+                    Text(stringResource(R.string.settings_suite_account_refresh_status), style = MaterialTheme.typography.bodyLarge, color = colors.foreground, modifier = Modifier.weight(1f))
                     Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = colors.foregroundTertiary)
                 }
             }
@@ -125,12 +130,12 @@ internal fun AccountNotSignedInCard(deletionHold: Boolean) {
     ) {
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
-                "Not signed in",
+                stringResource(R.string.settings_suite_account_not_signed_in),
                 style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
                 color = colors.foreground,
             )
             Text(
-                "Sign in on your GOAT desktop app to connect your cloud account and relay.",
+                stringResource(R.string.settings_suite_account_not_signed_in_detail),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.foregroundMuted,
             )

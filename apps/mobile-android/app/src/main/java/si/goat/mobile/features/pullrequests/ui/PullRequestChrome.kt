@@ -309,23 +309,24 @@ fun PullRequestCardGroup(modifier: Modifier = Modifier, content: @Composable Col
     GoatCard(modifier = modifier.fillMaxWidth(), contentPadding = PaddingValues(0.dp), content = content)
 }
 
-/** Open, Draft, Merged or Closed pill with the PR state tokens. */
+/** Open, Draft, Merged or Closed pill with WCAG 2.2 AA (>= 4.5:1) PR state tokens. */
 @Composable
 fun PullRequestStatePill(state: PullRequestState, isDraft: Boolean, modifier: Modifier = Modifier) {
     val colors = GoatTheme.colors
-    val (label, fg, bg) = when {
-        state == PullRequestState.MERGED -> Triple("Merged", colors.prMerged, colors.prMergedSurface)
-        state == PullRequestState.CLOSED -> Triple("Closed", colors.prClosed, colors.prClosedSurface)
-        isDraft -> Triple("Draft", colors.prDraft, colors.prDraftSurface)
-        else -> Triple("Open", colors.prOpen, colors.prOpenSurface)
+    val (label, tone) = when {
+        state == PullRequestState.MERGED -> "Merged" to si.goat.mobile.features.pullrequests.data.PullRequestStateTone.MERGED
+        state == PullRequestState.CLOSED -> "Closed" to si.goat.mobile.features.pullrequests.data.PullRequestStateTone.CLOSED
+        isDraft -> "Draft" to si.goat.mobile.features.pullrequests.data.PullRequestStateTone.DRAFT
+        else -> "Open" to si.goat.mobile.features.pullrequests.data.PullRequestStateTone.OPEN
     }
+    val badge = pullRequestStateBadgeColors(colors, tone)
     Text(
         label,
         style = MaterialTheme.typography.labelMedium,
-        color = fg,
+        color = badge.foreground,
         modifier = modifier
             .clip(RoundedCornerShape(50))
-            .background(bg)
+            .background(badge.background)
             .padding(horizontal = 8.dp, vertical = 2.dp),
     )
 }

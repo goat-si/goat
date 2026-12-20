@@ -130,6 +130,18 @@ pub struct ThreadForkParams {
     pub cwd: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime_workspace_roots: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approval_policy: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub config: Option<Map<String, Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub developer_instructions: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ephemeral: Option<bool>,
     /// Always true: GOAT reads only the new thread's id.
     pub exclude_turns: bool,
 }
@@ -699,6 +711,25 @@ impl ThreadOptions {
             sandbox: self.sandbox.clone(),
             config: self.config(),
             developer_instructions: self.developer_instructions.clone(),
+            exclude_turns: true,
+        }
+    }
+
+    /// `thread/fork` params preserving every workspace, sandbox, approval, MCP, and confinement
+    /// override from [ThreadOptions] when falling back from a `modelProviderMismatch` on resume.
+    pub fn fork_params(&self, thread_id: &str) -> ThreadForkParams {
+        ThreadForkParams {
+            thread_id: thread_id.into(),
+            last_turn_id: None,
+            cwd: Some(self.cwd.clone()),
+            model: self.model.clone(),
+            runtime_workspace_roots: self.runtime_workspace_roots.clone(),
+            approval_policy: self.approval_policy.clone().map(Value::String),
+            sandbox: self.sandbox.clone(),
+            config: self.config(),
+            developer_instructions: self.developer_instructions.clone(),
+            ephemeral: (self.strict_mcp_only_tools.is_some() && !self.bot_api_confined)
+                .then_some(true),
             exclude_turns: true,
         }
     }

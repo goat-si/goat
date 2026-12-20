@@ -33,6 +33,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.rounded.Add
@@ -46,7 +47,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -59,6 +59,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.StateFlow
+import si.goat.mobile.features.richcontent.ProvideRichContent
+import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
@@ -90,8 +92,10 @@ fun GoatBotChatScreen(
     onOpenThread: ((environmentId: String, threadId: String) -> Unit)? = null,
     /** True when hosted inside [si.goat.mobile.navigation.GoatNavigationHost]; standalone callers get a no-op fallback navigator for Markdown links. */
     useAmbientNavigator: Boolean = false,
+    /** Rich content scope for inline images, LiveHTML, and GenUI actions inside GOAT Bot replies (`S5-05`). */
+    richContentScope: RichContentScope? = null,
 ) {
-    if (useAmbientNavigator) {
+    val body: @Composable () -> Unit = {
         GoatBotChatScreenContent(
             viewModel = viewModel,
             modifier = modifier,
@@ -104,21 +108,20 @@ fun GoatBotChatScreen(
             canOpenThread = canOpenThread,
             onOpenThread = onOpenThread,
         )
+    }
+    val wrappedBody: @Composable () -> Unit = {
+        if (richContentScope != null) {
+            ProvideRichContent(richContentScope) { body() }
+        } else {
+            body()
+        }
+    }
+    if (useAmbientNavigator) {
+        wrappedBody()
     } else {
         val fallbackNavigator = remember { GoatNavigator(GoatNavigationState(), GoatDestinationRegistry()) }
         CompositionLocalProvider(LocalGoatNavigator provides fallbackNavigator) {
-            GoatBotChatScreenContent(
-                viewModel = viewModel,
-                modifier = modifier,
-                onBack = onBack,
-                onOpenArtifact = onOpenArtifact,
-                onEditBot = onEditBot,
-                onCustomize = onCustomize,
-                onRoutineEdit = onRoutineEdit,
-                onPairComputer = onPairComputer,
-                canOpenThread = canOpenThread,
-                onOpenThread = onOpenThread,
-            )
+            wrappedBody()
         }
     }
 }
@@ -207,6 +210,7 @@ private fun GoatBotChatScreenContent(
             .imePadding(),
     ) {
         GoatBotChatHeader(
+            botId = snapshot?.botId,
             botName = botName,
             isMember = snapshot?.isMember == true,
             avatar = snapshot?.avatar.orEmpty(),
@@ -238,7 +242,9 @@ private fun GoatBotChatScreenContent(
                 tabs = chatTabs,
                 activeTabId = snapshot?.activeChatTabId,
                 switching = state.isSwitchingChat,
+                canClose = snapshot?.chatTabsSupported == true,
                 onSelect = viewModel::selectChatTab,
+                onCloseTab = viewModel::closeChatTab,
             )
         }
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -262,6 +268,9 @@ private fun GoatBotChatScreenContent(
                     onAnswer = viewModel::answerQuestion,
                     onRespond = viewModel::respondToApproval,
                     onResolve = viewModel::resolveProposal,
+                    onRetryMessage = viewModel::retryMessage,
+                    onEditMessage = viewModel::editFailedMessage,
+                    onDiscardMessage = viewModel::discardMessage,
                 )
             }
         }
@@ -293,6 +302,7 @@ private fun GoatBotChatScreenContent(
  */
 @Composable
 private fun GoatBotChatHeader(
+    botId: String?,
     botName: String,
     isMember: Boolean,
     avatar: String,
@@ -355,6 +365,7 @@ private fun GoatBotChatHeader(
                             size = 26.dp,
                             botName = botName,
                             isMember = isMember,
+                            botId = botId,
                             avatar = avatar,
                             avatarColor = avatarColor,
                             avatarImageUrl = avatarImageUrl,
@@ -439,16 +450,19 @@ private fun GoatBotChatHeader(
     }
 }
 
-/** Horizontally scrollable chat-tab switcher supporting >32 bot chat tabs with zero client cap. */
+/** Horizontally scrollable chat-tab switcher supporting >32 bot chat tabs with zero client cap and close affordance (`S3-04`). */
 @Composable
 internal fun GoatBotChatTabStrip(
     tabs: List<GoatBotChatTab>,
     activeTabId: String?,
     switching: Boolean,
+    canClose: Boolean = false,
     onSelect: (tabId: String, threadId: String) -> Unit,
+    onCloseTab: ((threadId: String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
+    val primaryThreadId = tabs.firstOrNull()?.threadId
     LazyRow(
         modifier = modifier.fillMaxWidth().padding(vertical = 4.dp),
         contentPadding = PaddingValues(horizontal = 16.dp),
@@ -456,6 +470,7 @@ internal fun GoatBotChatTabStrip(
     ) {
         items(items = tabs, key = { it.tabId }) { tab ->
             val selected = tab.tabId == activeTabId
+            val closeable = canClose && onCloseTab != null && tab.threadId != primaryThreadId
             Surface(
                 shape = CircleShape,
                 color = if (selected) colors.primary else colors.groupedCard,
@@ -463,9 +478,15 @@ internal fun GoatBotChatTabStrip(
                     .heightIn(min = 32.dp)
                     .clickable(enabled = !switching, role = Role.Tab) { onSelect(tab.tabId, tab.threadId) },
             ) {
-                Box(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    contentAlignment = Alignment.Center,
+                Row(
+                    modifier = Modifier.padding(
+                        start = 12.dp,
+                        end = if (closeable) 6.dp else 12.dp,
+                        top = 6.dp,
+                        bottom = 6.dp,
+                    ),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(
                         text = tab.title,
@@ -474,6 +495,24 @@ internal fun GoatBotChatTabStrip(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (closeable) {
+                        Box(
+                            modifier = Modifier
+                                .size(20.dp)
+                                .clickable(enabled = !switching, role = Role.Button) {
+                                    onCloseTab?.invoke(tab.threadId)
+                                }
+                                .semantics { contentDescription = "Close ${tab.title}" },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = null,
+                                tint = if (selected) colors.onPrimary else colors.foregroundMuted,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -492,6 +531,9 @@ private fun GoatBotTranscript(
     onAnswer: (String, Int) -> Unit,
     onRespond: (String, String) -> Unit,
     onResolve: (String, Boolean) -> Unit,
+    onRetryMessage: (String) -> Unit,
+    onEditMessage: (String) -> Unit,
+    onDiscardMessage: (String) -> Unit,
 ) {
     val listState = rememberLazyListState()
     val rows = transcript.settledRows
@@ -500,16 +542,18 @@ private fun GoatBotTranscript(
     var prevLastKey by remember { mutableStateOf<String?>(null) }
     var prevRowCount by remember { mutableIntStateOf(0) }
     var initialScrollSettled by remember { mutableStateOf(false) }
+    var lastRequestedOlderKey by remember { mutableStateOf<String?>(null) }
 
     val totalCount = rows.size + if (transcript.hasStreaming) 1 else 0
+    val firstKey = rows.firstOrNull()?.key
     val tailKey = transcript.streamingId ?: rows.lastOrNull()?.key
-    LaunchedEffect(rows.firstOrNull()?.key, tailKey, totalCount) {
-        val firstKey = rows.firstOrNull()?.key
+    LaunchedEffect(firstKey, tailKey, totalCount) {
         val addedCount = totalCount - prevRowCount
         val prependedOlder = prevFirstKey != null && firstKey != prevFirstKey && tailKey == prevLastKey && addedCount > 0
         if (prependedOlder) {
             val anchorIdx = (listState.firstVisibleItemIndex + addedCount).coerceIn(0, (totalCount - 1).coerceAtLeast(0))
             listState.scrollToItem(anchorIdx, listState.firstVisibleItemScrollOffset)
+            lastRequestedOlderKey = null
         } else if (tailKey != prevLastKey && totalCount > 0 && focusedEntryId == null) {
             listState.scrollToItem(totalCount - 1)
         }
@@ -522,8 +566,20 @@ private fun GoatBotTranscript(
     val nearTop by remember(listState) {
         derivedStateOf { listState.layoutInfo.totalItemsCount > 0 && listState.firstVisibleItemIndex <= 1 }
     }
-    LaunchedEffect(initialScrollSettled, nearTop, transcript.hasMoreHistory, transcript.isLoadingOlderHistory, rows.firstOrNull()?.key) {
-        if (initialScrollSettled && nearTop && transcript.hasMoreHistory && !transcript.isLoadingOlderHistory) {
+    LaunchedEffect(nearTop) {
+        if (!nearTop) lastRequestedOlderKey = null
+    }
+    // Never depend on `isLoadingOlderHistory` to re-trigger for the same `firstKey` (prevents infinite pagination loop!).
+    LaunchedEffect(initialScrollSettled, nearTop, transcript.hasMoreHistory, firstKey) {
+        if (
+            initialScrollSettled &&
+            nearTop &&
+            transcript.hasMoreHistory &&
+            !transcript.isLoadingOlderHistory &&
+            firstKey != null &&
+            firstKey != lastRequestedOlderKey
+        ) {
+            lastRequestedOlderKey = firstKey
             onLoadOlderHistory()
         }
     }
@@ -551,6 +607,7 @@ private fun GoatBotTranscript(
                             botName = botName, canAnswer = transcript.canAnswer, state = bodyState,
                             loadAvatarImage = loadAvatarImage, onOpenArtifact = onOpenArtifact,
                             onAnswer = onAnswer, onRespond = onRespond, onResolve = onResolve,
+                            onRetryMessage = onRetryMessage, onEditMessage = onEditMessage, onDiscardMessage = onDiscardMessage,
                         )
                     }
                 }
@@ -562,6 +619,7 @@ private fun GoatBotTranscript(
                     streamingFlow = streamingFlow, botName = botName, canAnswer = transcript.canAnswer,
                     bodyState = bodyState, loadAvatarImage = loadAvatarImage, onOpenArtifact = onOpenArtifact,
                     onAnswer = onAnswer, onRespond = onRespond, onResolve = onResolve,
+                    onRetryMessage = onRetryMessage, onEditMessage = onEditMessage, onDiscardMessage = onDiscardMessage,
                 )
             }
         }
@@ -579,6 +637,9 @@ private fun GoatBotStreamingTailRow(
     onAnswer: (String, Int) -> Unit,
     onRespond: (String, String) -> Unit,
     onResolve: (String, Boolean) -> Unit,
+    onRetryMessage: (String) -> Unit,
+    onEditMessage: (String) -> Unit,
+    onDiscardMessage: (String) -> Unit,
 ) {
     val entry by streamingFlow.collectAsStateWithLifecycle()
     val current = entry ?: return
@@ -588,6 +649,7 @@ private fun GoatBotStreamingTailRow(
             botName = botName, canAnswer = canAnswer, state = bodyState,
             loadAvatarImage = loadAvatarImage, onOpenArtifact = onOpenArtifact,
             onAnswer = onAnswer, onRespond = onRespond, onResolve = onResolve,
+            onRetryMessage = onRetryMessage, onEditMessage = onEditMessage, onDiscardMessage = onDiscardMessage,
         )
     }
 }

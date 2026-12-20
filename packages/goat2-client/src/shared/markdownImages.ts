@@ -11,6 +11,7 @@ import {
   splitMarkdownLinkSearchAndHash,
 } from "./markdownLinks.ts";
 import { parseFileUrlHref } from "./fileLinks.ts";
+import { trimEndChars, trimStartChars } from "./linearText.ts";
 
 const DIRECT_IMAGE_SOURCE_PATTERN = /^(?:https?:|data:|blob:|\/\/)/i;
 const URI_SCHEME_PATTERN = /^[A-Za-z][A-Za-z0-9+.-]*:/;
@@ -26,8 +27,9 @@ export function markdownImageSourceFragment(source: string): string {
 
 function joinWorkspacePath(workspaceRoot: string, relativePath: string): string {
   const separator = isWindowsAbsolutePath(workspaceRoot) ? "\\" : "/";
-  const root = workspaceRoot.replace(/[\\/]+$/, "");
-  const path = relativePath.replace(/[\\/]/g, separator).replace(/^[\\/]+/, "");
+  // Bounded forward and backward scans replace the two unanchored separator trims.
+  const root = trimEndChars(workspaceRoot, "/\\");
+  const path = trimStartChars(relativePath.replace(/[\\/]/g, separator), "/\\");
   return `${root}${separator}${path}`;
 }
 

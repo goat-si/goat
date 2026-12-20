@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="w11f_mount_thread_actions">스레드 작업</string>
+    <string name="w11f_mount_copy_thread">스레드 복사</string>
+    <string name="w11f_mount_open_side_chat">사이드 채팅 열기</string>
+    <string name="w11f_mount_computer_use_history">컴퓨터 사용 기록</string>
+    <string name="w11f_mount_view_device">기기 보기</string>
+    <string name="w11f_mount_view_browser">브라우저 보기</string>
+    <string name="w11f_mount_view_prefix">보기</string>
+    <string name="w11f_mount_devices_word">기기</string>
+    <string name="w11f_mount_browser_tabs_words">브라우저 탭</string>
+</resources>

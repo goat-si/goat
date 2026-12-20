@@ -428,6 +428,9 @@ async fn remote_start_rejects_unowned_or_forged_attachments_fail_closed() {
         mime_type: "text/plain".into(),
         size_bytes: 10,
         blob: None,
+        duration_ms: None,
+        width: None,
+        height: None,
     };
     let err = sender
         .host

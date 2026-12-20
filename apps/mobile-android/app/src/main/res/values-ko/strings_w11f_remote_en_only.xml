@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="w11f_device_default_iphone">iPhone</string>
+    <string name="w11f_device_default_ios_simulator">iOS 시뮬레이터</string>
+    <string name="w11f_device_default_android_physical">Android 기기</string>
+    <string name="w11f_device_default_android_emulator">Android 에뮬레이터</string>
+    <string name="w11f_device_screen_iphone">iPhone 화면</string>
+    <string name="w11f_device_screen_ios_simulator">iOS 시뮬레이터 화면</string>
+    <string name="w11f_device_screen_android_physical">Android 기기 화면</string>
+    <string name="w11f_device_screen_android_emulator">Android 에뮬레이터 화면</string>
+    <string name="w11f_device_reconnecting_controls">기기 제어 다시 연결 중…</string>
+    <string name="w11f_device_ok">확인</string>
+    <string name="w11f_device_tools_ownership">이 환경의 GOAT 서버가 자체 및 SSH 호스트의 기기 도구 버전을 결정합니다. 새 도구 버전을 받으려면 해당 서버를 업데이트하세요. 브라우저나 모바일 앱만 업데이트해도 원격 서버는 업데이트되지 않습니다.</string>
+    <string name="w11f_device_tools_policy_unchecked">버전을 아직 확인하지 않았습니다. 호스트를 다시 연결하고 버전을 확인하세요.</string>
+    <string name="w11f_device_tools_policy_update_pending">업데이트 대기 중입니다. 필요한 도구는 다음에 사용할 때 자동으로 설치됩니다. 호스트에 네트워크 연결이 필요하며 이전 버전으로 대체되지 않습니다.</string>
+    <string name="w11f_device_tools_policy_auto">필요한 도구는 사용할 때 자동으로 설치됩니다. 버전을 확인해도 설치나 실행은 시작되지 않습니다.</string>
+    <string name="w11f_device_tools_not_checked">기기 도구 버전을 아직 확인하지 않았습니다.</string>
+    <string name="w11f_device_tools_hub_name">기기 허브</string>
+    <string name="w11f_device_tools_agent_name">에이전트 도구</string>
+    <string name="w11f_device_tools_none">없음</string>
+    <string name="w11f_device_tools_installed_word">설치됨</string>
+    <string name="w11f_device_tools_required_word">필수</string>
+    <string name="w11f_device_tools_running_word">실행 중</string>
+    <string name="w11f_remote_could_not_release_control">제어권을 해제할 수 없습니다.</string>
+    <string name="w11f_remote_could_not_take_control">제어권을 가져올 수 없습니다.</string>
+</resources>
