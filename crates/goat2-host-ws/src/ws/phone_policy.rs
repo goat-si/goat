@@ -170,10 +170,11 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::MemoryRemoveFile { machine: Some(_), .. }
         | ClientFrame::MemorySemanticAction { machine: Some(_), .. }
         | ClientFrame::MemoryEffectivePrompt { machine: Some(_), .. } => PhoneFramePolicy::LocalUiOnly,
-        // Generic Bots & Channels settings remain desktop-only. The paired reader's
-        // Hub roster, and an owner phone's model-only change of a Pool-mapped Hub bot, are
-        // admitted separately (PhoneSession::frame_allowed) and served in phone_roster.rs
-        // with live authority.
+        // Generic Bots & Channels settings remain desktop-only. The paired reader's Hub roster,
+        // an owner phone's model-only change of a Pool-mapped Hub bot, and relayed Hub bot actions
+        // (BotChatTab, ResetBotMemory, ClearSession) are admitted separately
+        // (PhoneSession::frame_allowed via roster::is_hub_relay_frame / hub_relay_admitted) and
+        // served in phone_roster.rs with live authority.
         ClientFrame::ListBots { .. }
         | ClientFrame::BotChatTab { machine: Some(_), .. }
         | ClientFrame::CreateBot {

@@ -26,6 +26,7 @@ fn thread(kind: ThreadKind) -> (ThreadCard, Fold) {
         parent: None,
         launched_by: None,
         engine: EngineConfig {
+            additional_workspace_roots: None,
             interaction_mode: None,
             provider_instance_id: "codex".into(),
             model_selection: ModelSelection {
@@ -1274,6 +1275,7 @@ mod promote_and_delete_receipt_tests {
                 client_request_id: None,
                 request_hash: None,
                 engine: EngineConfig {
+                    additional_workspace_roots: None,
                     interaction_mode: None,
                     provider_instance_id: "fake".into(),
                     model_selection: ModelSelection {
@@ -2085,6 +2087,7 @@ mod promote_and_delete_receipt_tests {
         host.start(&[]).await.unwrap();
 
         let mk_engine = || EngineConfig {
+            additional_workspace_roots: None,
             interaction_mode: None,
             provider_instance_id: "codex".into(),
             model_selection: ModelSelection {
@@ -2776,6 +2779,7 @@ async fn restore_deleted_channel_and_unlinked_bot_threads_never_pollutes_chat_ta
     .unwrap();
 
     let mk_engine = || EngineConfig {
+        additional_workspace_roots: None,
         provider_instance_id: selection.instance_id.clone(),
         model_selection: selection.clone(),
         runtime_mode: RuntimeMode::FullAccess,

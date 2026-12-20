@@ -104,12 +104,22 @@ pub struct Prepared {
 }
 
 async fn read(git: &Git, cwd: &Path, args: &[&str]) -> Option<String> {
+    read_with_env(git, cwd, args, Vec::new()).await
+}
+
+async fn read_with_env(
+    git: &Git,
+    cwd: &Path,
+    args: &[&str],
+    env: Vec<(String, String)>,
+) -> Option<String> {
     let out = git
         .run(
             "worktree.removal",
             cwd,
             args,
             GitOptions {
+                env,
                 allow_non_zero_exit: true,
                 ..Default::default()
             },
@@ -191,15 +201,24 @@ pub async fn prepare(
     if admin_dir.join("locked").exists() {
         return keep("the worktree is locked");
     }
+    // Isolate read-only git index probes on a private copy so removal preparation never contends
+    // on `.git/index.lock` or mutates the live worktree index.
+    let Ok(isolated) =
+        crate::worktree::isolated_index::IsolatedGitIndex::for_repo_async(path.to_path_buf()).await
+    else {
+        return keep("its index could not be isolated");
+    };
+    let index_env = vec![isolated.env_pair()];
     // Snapshots and the re-hash record a submodule's commit only, so its own work would be lost;
     // worktrees with submodules wait for the cleanup run's submodule check (review P2).
-    let Some(stage) = read(git, path, &["ls-files", "-s", "-z"]).await else {
+    let Some(stage) = read_with_env(git, path, &["ls-files", "-s", "-z"], index_env.clone()).await
+    else {
         return keep("its files could not be listed");
     };
     if stage.split('\0').any(|e| e.starts_with("160000 ")) {
         return keep("it has submodules, which cleanup does not remove yet");
     }
-    let Some(status) = read(
+    let Some(status) = read_with_env(
         git,
         path,
         &[
@@ -208,6 +227,7 @@ pub async fn prepare(
             "--untracked-files=all",
             "--ignore-submodules=none",
         ],
+        index_env,
     )
     .await
     else {
@@ -435,8 +455,20 @@ pub async fn finish(
     moved: &Path,
     scratch: &Path,
 ) -> RemovalOutcome {
-    finish_with_deleter(git, prepared, moved, scratch, DELETE_WAIT, |path| {
-        std::fs::remove_dir_all(path)
+    finish_in_trash(git, prepared, moved, scratch, None).await
+}
+
+pub(crate) async fn finish_in_trash(
+    git: &Git,
+    prepared: &Prepared,
+    moved: &Path,
+    scratch: &Path,
+    trash_root: Option<&Path>,
+) -> RemovalOutcome {
+    let allowed_root = trash_root.map(Path::to_path_buf);
+    finish_with_deleter(git, prepared, moved, scratch, DELETE_WAIT, move |path| {
+        goat2_host_kit::safe_delete::safe_remove_dir_all(&path, allowed_root.as_deref())
+            .map_err(|e| std::io::Error::other(e.to_string()))
     })
     .await
 }
@@ -618,7 +650,14 @@ pub(crate) async fn remove_within(
                 };
             }
         }
-        finish(&git, &prepared, &moved, &removal_scratch(&input.trash_root)).await
+        finish_in_trash(
+            &git,
+            &prepared,
+            &moved,
+            &removal_scratch(&input.trash_root),
+            Some(&input.trash_root),
+        )
+        .await
     });
     match tokio::time::timeout(bound, rest).await {
         Ok(Ok(outcome)) => outcome,

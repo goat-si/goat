@@ -16,7 +16,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
-pub use goat2_fleet::memory::{KernelPressure, Psi};
+pub use goat2_fleet::linux_pressure::{
+    FixtureLinuxPressureReader, FsLinuxPressureReader, LinuxPressureReader, LinuxPressureReading,
+    read_linux_pressure,
+};
+pub use goat2_fleet::memory::{CpuPsi, KernelPressure, Psi};
 
 /// v1 HostPressureLevel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -87,6 +91,11 @@ pub struct Settings {
     /// percent. 0 turns the check off.
     pub elevated_memory_psi_some_percent: f64,
     pub critical_memory_psi_full_percent: f64,
+    /// Linux CPU PSI (`/proc/pressure/cpu` and cgroup v2 `cpu.pressure`): share of the last minute
+    /// (`some avg60`, elevated) and last 10 s (`some avg10`, critical) in which runnable tasks
+    /// waited for CPU, in percent. 0 turns the check off.
+    pub elevated_cpu_psi_some_percent: f64,
+    pub critical_cpu_psi_some_percent: f64,
     /// Windows: the commit charge as a percent of the commit limit (RAM plus paging files).
     /// Allocations fail at 100%; Windows grows a system-managed paging file past 90%. 0 turns the
     /// check off.
@@ -117,6 +126,8 @@ impl Default for Settings {
             critical_swap_mib_per_sec: 128.0,
             elevated_memory_psi_some_percent: 10.0,
             critical_memory_psi_full_percent: 20.0,
+            elevated_cpu_psi_some_percent: 25.0,
+            critical_cpu_psi_some_percent: 60.0,
             elevated_commit_percent: 90.0,
             critical_commit_percent: 97.0,
             elevated_disk_free_gib: 50.0,
@@ -169,6 +180,8 @@ pub struct Sample {
     pub swap_bytes_per_sec: Option<f64>,
     /// Linux: memory pressure stall information.
     pub memory_psi: Option<Psi>,
+    /// Linux: CPU pressure stall information (`/proc/pressure/cpu` and cgroup v2 `cpu.pressure`).
+    pub cpu_psi: Option<CpuPsi>,
     /// Windows: its low-memory event (LowMemoryResourceNotification) is signalled.
     pub low_memory: Option<bool>,
     /// Windows: the commit charge as a share of the commit limit, 0 to 1.
@@ -201,10 +214,17 @@ impl Sample {
             kernel_memory_pressure: reading.kernel_memory_pressure,
             swap_bytes_per_sec,
             memory_psi: reading.memory_psi,
+            cpu_psi: reading.cpu_psi,
             low_memory: reading.low_memory,
             commit_ratio: reading.commit_ratio,
             thermal_critical: None,
         }
+    }
+
+    /// Construct a [`Sample`] directly from an injectable Linux procfs / cgroup v2 reader.
+    pub fn from_linux_reader(reader: &dyn LinuxPressureReader) -> Option<Self> {
+        let reading = read_linux_pressure(reader)?.to_fleet_reading();
+        Some(Self::from_reading(&reading, None))
     }
 
     /// This reading as goat2-fleet's machine reading (fleet sample, lane R-E).
@@ -219,6 +239,7 @@ impl Sample {
             kernel_memory_pressure: self.kernel_memory_pressure,
             mac_vm: None,
             memory_psi: self.memory_psi,
+            cpu_psi: self.cpu_psi,
             low_memory: self.low_memory,
             commit_ratio: self.commit_ratio,
             machine_memory: None,
@@ -425,6 +446,24 @@ pub fn classify(sample: &Sample, s: &Settings, scale: f64) -> (Level, Vec<Reason
                 num(s.elevated_cpu_percent)
             );
             reasons.push(reason(Signal::Cpu, Level::Elevated, message));
+        }
+    }
+    if let Some(psi) = sample.cpu_psi {
+        let reached = |v: f64, t: f64| t > 0.0 && v.is_finite() && v >= t * scale;
+        if reached(psi.some_avg10, s.critical_cpu_psi_some_percent) {
+            let m = format!(
+                "CPU stalls work {}% of the last 10 s (threshold {}%)",
+                num(round1(psi.some_avg10)),
+                num(s.critical_cpu_psi_some_percent)
+            );
+            reasons.push(reason(Signal::Cpu, Level::Critical, m));
+        } else if reached(psi.some_avg60, s.elevated_cpu_psi_some_percent) {
+            let m = format!(
+                "CPU stalls work {}% of the last minute (threshold {}%)",
+                num(round1(psi.some_avg60)),
+                num(s.elevated_cpu_psi_some_percent)
+            );
+            reasons.push(reason(Signal::Cpu, Level::Elevated, m));
         }
     }
     if sample.macos || sample.kernel_memory_pressure.is_some() {
@@ -701,7 +740,11 @@ impl State {
         let soft = |scale| {
             let (_, mut reasons) = classify(sample, s, scale);
             if s.hard_admission_enabled {
-                reasons.retain(|r| r.level != Level::Critical || r.signal == Signal::Load);
+                reasons.retain(|r| {
+                    r.level != Level::Critical
+                        || r.signal == Signal::Load
+                        || r.signal == Signal::Cpu
+                });
             }
             (
                 reasons.iter().map(|r| r.level).max().unwrap_or(Level::Ok),
@@ -2305,3 +2348,7 @@ mod tests {
         assert_eq!(held(&stalled).level, Level::Critical);
     }
 }
+
+#[cfg(test)]
+#[path = "pressure_linux_tests.rs"]
+mod pressure_linux_tests;

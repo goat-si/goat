@@ -146,6 +146,10 @@ fn typescript_output_has_the_wire_shape() {
     assert!(ts("AssetUrl").contains("fileRevision?: string"));
     assert!(ts("ImageDimensions").contains("width: number"));
     assert!(ts("ImageDimensions").contains("height: number"));
+    let chat_attachment = ts("ChatAttachment");
+    assert!(chat_attachment.contains("durationMs?: number"));
+    assert!(chat_attachment.contains("width?: number"));
+    assert!(chat_attachment.contains("height?: number"));
     let limits = &files[&format!("{TS_DIR}/limits.ts")];
     assert!(limits.contains("export const MAX_SAFE_WIRE_INTEGER = 9007199254740991;"));
     assert!(limits.contains("\"input.changed\""));

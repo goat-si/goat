@@ -164,7 +164,9 @@ async fn a_peer_close_is_echoed_and_ends_the_connection() {
     p.push(0xff);
     peer.write_all(&frame(0x80 | OP_CLOSE, &p)).await.unwrap();
     assert_eq!(rd.next_message(MESSAGE_MAX).await, Read::Closed(4000));
-    assert_eq!(server_frame(&mut peer).await, (OP_CLOSE, p));
+    let mut expected = 4000u16.to_be_bytes().to_vec();
+    expected.extend_from_slice("\u{fffd}".as_bytes());
+    assert_eq!(server_frame(&mut peer).await, (OP_CLOSE, expected));
     assert!(abort.is_aborted());
 }
 
@@ -195,11 +197,11 @@ async fn protocol_errors_write_coder_s_1002_and_nothing_after() {
         ),
         (
             frame(0x88, &999u16.to_be_bytes()),
-            "received invalid close payload: invalid status code StatusCode(999)",
+            "received invalid close payload: invalid close status code StatusCode(999)",
         ),
         (
             frame(0x88, &1005u16.to_be_bytes()),
-            "received invalid close payload: invalid status code StatusNoStatusRcvd",
+            "received invalid close payload: invalid close status code StatusNoStatusRcvd",
         ),
     ];
     for (bytes, reason) in cases {

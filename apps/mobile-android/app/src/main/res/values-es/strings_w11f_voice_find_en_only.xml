@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="w11f_voice_start_dictation">Iniciar dictado</string>
+    <string name="w11f_voice_open_mic_settings">Abrir ajustes del micrófono</string>
+    <string name="w11f_voice_retry_dictation">Reintentar dictado</string>
+    <string name="w11f_voice_preparing_voice_input">Preparando entrada de voz</string>
+    <string name="w11f_voice_err_draft_unavailable">Este borrador ya no está disponible.</string>
+    <string name="w11f_voice_err_already_active">Ya hay otra grabación de voz activa.</string>
+    <string name="w11f_voice_err_not_available">La transcripción de voz no está disponible.</string>
+    <string name="w11f_voice_err_mic_required">Se requiere acceso al micrófono para la entrada de voz.</string>
+    <string name="w11f_voice_err_busy">La transcripción de voz aún está terminando. Inténtalo de nuevo en breve.</string>
+    <string name="w11f_voice_err_unsupported_locale">La transcripción de voz no está disponible para este idioma.</string>
+    <string name="w11f_voice_err_prepare_failed">No se pudo preparar la transcripción de voz.</string>
+    <string name="w11f_voice_err_start_failed">No se pudo iniciar la grabación de voz.</string>
+    <string name="w11f_voice_err_finish_failed">No se pudo finalizar la grabación de voz.</string>
+    <string name="w11f_voice_err_stale">El borrador cambió mientras la entrada de voz estaba activa. No se añadió la transcripción.</string>
+    <string name="w11f_voice_err_no_speech">No se detectó ninguna voz.</string>
+    <string name="w11f_voice_err_transcribe_failed">No se pudo transcribir esta grabación.</string>
+    <string name="w11f_voice_err_background">La entrada de voz se detuvo al pasar la app a segundo plano.</string>
+    <string name="w11f_voice_err_interrupted">La grabación de voz fue interrumpida.</string>
+</resources>

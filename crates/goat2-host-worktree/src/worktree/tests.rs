@@ -4721,17 +4721,59 @@ mod snapshot_fix_tests {
         assert_eq!(left, ["kept"]);
         assert!(!snapshot_refs(&root).contains(&a.snapshot_ref));
 
-        // An unexpected git failure reads as v1's fixed reason, never git's text.
+        // An unexpected git failure carries the "snapshot capture failed" prefix plus exit status
+        // and redacted stderr tail so failures can be diagnosed from cleanup logs (#6726).
         let plain = dir.path().join("not-a-repo");
         std::fs::create_dir_all(&plain).unwrap();
         let e = capture(&git, &plain).await.unwrap_err();
-        assert_eq!(e.detail, "snapshot capture failed");
+        assert!(
+            e.detail.starts_with("snapshot capture failed (exit "),
+            "expected exit status in detail, got: {}",
+            e.detail
+        );
+        assert!(
+            e.detail.contains("not a git repository"),
+            "expected stderr tail in detail, got: {}",
+            e.detail
+        );
     }
 }
 
 mod snapshot_racy_tests {
     use super::*;
     use crate::worktree::snapshot::*;
+
+    // #6726: a concurrent git/index-refresh process holding the worktree's index.lock must not
+    // fail snapshot capture (previously `git write-tree` ran against the live index and collided
+    // with deferred_refresh's index.lock).
+    #[tokio::test]
+    async fn capture_succeeds_while_real_index_lock_is_held() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repo(dir.path(), "project");
+        let git = Git::default();
+        let (_l, sink) = collect();
+        let created = create_worktree(&git, &input(&root, dir.path(), "r/index-lock"), &sink)
+            .await
+            .unwrap();
+        release_worktree(&git, &root, &created).await;
+        std::fs::write(created.path.join("README.md"), "dirty edit\n").unwrap();
+        let index_path = created
+            .path
+            .join(sh(&created.path, &["rev-parse", "--git-path", "index"]));
+        let mut lock_os = index_path.into_os_string();
+        lock_os.push(".lock");
+        let lock_path = PathBuf::from(lock_os);
+        std::fs::write(&lock_path, b"held by concurrent refresh").unwrap();
+
+        let captured = capture(&git, &created.path)
+            .await
+            .expect("snapshot capture must not lock the live worktree index");
+        assert!(
+            lock_path.exists(),
+            "snapshot capture must leave live index.lock untouched"
+        );
+        assert_ne!(captured.tree_sha, captured.index_tree_sha);
+    }
 
     // cc-03 P1 on 686327b07bb: a same-size edit in the same clock tick as its index entry. Made
     // deterministic: ctime ignored (core.trustctime false), the edited file and the index both

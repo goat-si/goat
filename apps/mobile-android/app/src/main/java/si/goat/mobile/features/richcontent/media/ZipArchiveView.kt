@@ -61,10 +61,10 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import si.goat.mobile.R
-import si.goat.mobile.core.HostMediaPayload
+import si.goat.mobile.core.media.HostMediaPayload
 import si.goat.mobile.features.richcontent.RichContentScope
-import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
 
 /**
  * ZIP archive browser matching RN `features/files/ZipArchiveView.tsx`.

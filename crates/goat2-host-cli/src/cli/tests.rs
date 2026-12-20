@@ -2425,23 +2425,18 @@ async fn config_keys_lists_all_31_settings_offline() {
     let parsed: Value = serde_json::from_str(&json_out.stdout).unwrap();
     assert_eq!(parsed["status"], "ok");
     let keys = parsed["keys"].as_array().unwrap();
-    // + githubAccountChoices (#4224, person only) + providerOrder (#4257, person only) + pullRequestWatchPolicy (person only).
-    // + mcpLazyStartServers (#4455, agent writable).
-    // + enableAgentBrowserAccess (Part 6A-4, person only).
-    // + directMode (TS-1, person only).
-    // + remoteLiveAccess (owner 2026-12-09 opt-out, person only).
-    // + blockedBrowserHosts (Track 6A-2, person only).
-    // + notifications (#4885, person only).
-    // + mcpEagerServers (Perf-R5, agent writable).
-    // + finalConfirm (person only).
-    // + proactiveBot (#5428, person only).
-    // + promptSuggestions (#5496, agent writable).
-    // + memoryDreamAuthorizedProviders (#5494, person only) + memoryDreamModel (#5506, person only).
-    // + allowedModelProviders (PRD Part 2, person only).
-    // + enableComputerScreenCapture (Part 90 G-01) and defaultExecutionMachine (#6216), both person only.
-    // + modelFavorites (#6330, person only).
-    // + penImpl (Phase 4a-1, #6514, person only).
-    assert_eq!(keys.len(), 58);
+    // Derive expected totals from the single contract catalog (SETTINGS_SCHEMA) so adding a new
+    // HostSettings field cannot leave a stale hardcoded count across CLI and host tests (#6675).
+    let schema = &goat2_host_ports::mcp::control_extended::SETTINGS_SCHEMA;
+    let expected_agent_count = schema
+        .iter()
+        .filter(|spec| spec.writable_by == "agent")
+        .count();
+    let expected_person_only_count = schema
+        .iter()
+        .filter(|spec| spec.writable_by == "person_only")
+        .count();
+    assert_eq!(keys.len(), schema.len());
 
     let agent_count = keys
         .iter()
@@ -2451,18 +2446,8 @@ async fn config_keys_lists_all_31_settings_offline() {
         .iter()
         .filter(|entry| entry["scope"] == "person_only" && entry["agentWritable"] == false)
         .count();
-    // mcpLazyStartServers (#4455) is the 19th agent-writable key, mcpEagerServers (Perf-R5) the 20th,
-    // promptSuggestions (#5496) the 21st.
-    assert_eq!(agent_count, 21);
-    // Memory v2 adds four person-only keys; automatic updates add two; proxy routing adds three;
-    // lanConnections and cuaStrictInputGuards add two; githubAccountChoices (#4224) adds one;
-    // providerOrder (#4257) adds one; enableAgentBrowserAccess (Part 6A-4) adds one; directMode (TS-1) adds one; remoteLiveAccess adds one;
-    // blockedBrowserHosts (Track 6A-2) adds one; notifications (#4885) adds one; finalConfirm adds one; proactiveBot (#5428) adds one;
-    // memoryDreamAuthorizedProviders (#5494) and memoryDreamModel (#5506) add two;
-    // allowedModelProviders (PRD Part 2) adds one.
-    // modelFavorites (#6330) adds one.
-    // penImpl (Phase 4a-1, #6514) adds one.
-    assert_eq!(person_only_count, 37);
+    assert_eq!(agent_count, expected_agent_count);
+    assert_eq!(person_only_count, expected_person_only_count);
     assert!(
         keys.iter()
             .any(|entry| entry["key"] == "automaticGitFetchInterval" && entry["scope"] == "agent"),

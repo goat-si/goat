@@ -45,6 +45,8 @@ public final class PairingViewModel: Identifiable {
 
     /// Opens 12C's approval sheet with the raw scanned or pasted string.
     @ObservationIgnored public var onApprovalQR: ((String) -> Void)?
+    /// Builds 12C's `QrApprovalViewModel` when `AddEnvironmentView` presents `QrApprovalSheetView` directly (`P0-19`).
+    @ObservationIgnored public var makeApprovalViewModel: (@MainActor (String) -> QrApprovalViewModel?)?
     /// Leaves Add Environment after a finished pairing (RN leaveSettingsPage / replace Home).
     @ObservationIgnored public var onFinished: (() -> Void)?
     /// Runs when the paired machines change after the first load (a pairing, a replaced hub), so the workspace and
@@ -63,6 +65,7 @@ public final class PairingViewModel: Identifiable {
     var scannerLocked = false
     var approvalParked = false
     public private(set) var approvalSheetOpen = false
+    public private(set) var activeApprovalViewModel: QrApprovalViewModel?
     public var showsCameraAccessAlert = false
     public private(set) var pastingClipboard = false
 
@@ -118,7 +121,7 @@ public final class PairingViewModel: Identifiable {
         self.route = route
         self.services = services ?? PairingServices(
             pen: UnattachedPenPairingService(),
-            approvalScan: PairingApprovalScan.notWired,
+            approvalScan: PairingApprovalScan.live,
             camera: SystemPairingCameraAccess(),
             clipboard: SystemPairingClipboard(),
             hubStore: UnattachedPairingHubStore(),
@@ -287,6 +290,13 @@ public final class PairingViewModel: Identifiable {
 
     public func approvalSheetClosed() {
         approvalSheetOpen = false
+        activeApprovalViewModel = nil
+    }
+
+    public func approvalDidComplete(kind: QrApprovalKind) {
+        _ = kind
+        signal(.success)
+        Task { await refreshPairedMachines() }
     }
 
     public func pastePairingLink() async {
@@ -310,13 +320,26 @@ public final class PairingViewModel: Identifiable {
     func handleClassifiedInput(_ raw: String, source: InputSource) async -> Bool {
         switch services.approvalScan(raw) {
         case .approval:
-            approvalParked = true
-            penError = nil
-            scanComplete = true
-            scannerLocked = false
-            approvalSheetOpen = true
-            onApprovalQR?(raw)
-            return true
+            if let onApprovalQR {
+                approvalParked = true
+                penError = nil
+                scanComplete = true
+                scannerLocked = false
+                approvalSheetOpen = true
+                onApprovalQR(raw)
+                return true
+            }
+            if let approvalVM = makeApprovalViewModel?(raw) {
+                approvalParked = true
+                penError = nil
+                scanComplete = true
+                scannerLocked = false
+                approvalSheetOpen = true
+                activeApprovalViewModel = approvalVM
+                return true
+            }
+            showPenError(PairingCopy.approvalInvalid)
+            return false
         case .expired(let target):
             showPenError(PairingCopy.approvalExpired(target))
             return false

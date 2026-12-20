@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="review_decisions_title">Decision inbox</string>
+    <string name="review_decisions_history_a11y">Decision history</string>
+    <string name="review_decisions_back">Back</string>
+    <string name="review_decisions_intro">Decisions your agents asked for. Answer open decisions in the Inbox tab.</string>
+    <string name="review_decisions_show_open_only">Show open only</string>
+    <string name="review_decisions_show_answered_expired">Show answered and expired</string>
+    <string name="review_decisions_pair_prompt">Pair a machine to see the decisions its agents ask for.</string>
+    <string name="review_decisions_pair_action">Pair a machine</string>
+    <string name="review_decisions_connect_prompt">Decisions show here when a paired machine is connected.</string>
+    <string name="review_decisions_filter_a11y">Filter settings environments and projects</string>
+    <string name="review_decisions_all_connected">All connected environments</string>
+    <string name="review_decisions_refresh">Refresh</string>
+    <string name="review_decisions_loading">Loading decisions…</string>
+    <string name="review_decisions_some_hidden">Some decisions are not shown.</string>
+    <string name="review_decisions_empty_all_title">No decisions yet.</string>
+    <string name="review_decisions_empty_open_title">No open decisions.</string>
+    <string name="review_decisions_empty_all_body">Decisions requested by agents on this machine will appear here.</string>
+    <string name="review_decisions_empty_open_body">When an agent needs a choice or approval, it appears here and in the Inbox tab.</string>
+    <string name="review_decisions_status_open">Open</string>
+    <string name="review_decisions_status_answered">Answered</string>
+    <string name="review_decisions_status_expired">Expired</string>
+    <string name="review_decisions_status_withdrawn">Withdrawn</string>
+    <string name="review_inline_ok">OK</string>
+    <string name="review_inline_close">Close</string>
+    <string name="review_inline_add_comment">Add Comment</string>
+    <string name="review_inline_select_range_end">Select range end</string>
+    <string name="review_inline_no_selection">No selection</string>
+    <string name="review_inline_select_line_first">Select a diff line or range first.</string>
+    <string name="review_inline_comment">Comment</string>
+    <string name="review_inline_comment_placeholder">Leave a comment…</string>
+</resources>

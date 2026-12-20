@@ -6,6 +6,11 @@ import {
   isSameOriginRendererNavigation,
   isUntrustedSandboxShellPathname,
 } from "./rendererNavigation.ts";
+import {
+  isAllowedDesktopSubframeUrl,
+  isAllowedSubframeNavigation,
+  loopbackHttpOriginFromWsUrl,
+} from "./subframeNavigationPolicy.ts";
 
 describe("isSameOriginRendererNavigation", () => {
   it("allows trusted same-origin app routes", () => {
@@ -33,7 +38,14 @@ describe("isSameOriginRendererNavigation", () => {
       "goat2://app//live-visual-shell.html",
       "goat2://app/%6cive-visual-shell.html",
       "goat2://app/live-visual-shell.html/",
+      "goat2://app/.%2flive-visual-shell.html",
+      "goat2://app/a%2f..%2flive-visual-shell.html",
+      "goat2://app/%5clive-visual-shell.html",
+      "goat2://app/%2e%2fartifact-shell.html",
+      "goat2://app/%2e%2fdoc-viewer-shell.html",
+      "goat2://app/artifact-shell.html",
       "http://localhost:5733/live-visual-shell.html",
+      "http://localhost:5733/.%2flive-visual-shell.html",
     ]) {
       assert.equal(
         isSameOriginRendererNavigation({
@@ -125,5 +137,168 @@ describe("main window navigation guard (OS-LAUNCH)", () => {
     subframeGuard({ preventDefault: () => { subEvilPrevented = true; }, isMainFrame: false, url: "https://evil.example/" });
     assert.equal(subEvilPrevented, true);
     assert.equal(logs.length, 1);
+  });
+
+  it("permits exact same-origin sandbox shells and active local host render routes in subframes while blocking variants and external origins (#6835)", () => {
+    const hostHttpOrigin = loopbackHttpOriginFromWsUrl("ws://127.0.0.1:3873/ws");
+    assert.equal(hostHttpOrigin, "http://127.0.0.1:3873");
+    assert.equal(loopbackHttpOriginFromWsUrl("wss://localhost:3873/ws"), "https://localhost:3873");
+    assert.equal(loopbackHttpOriginFromWsUrl("ws://[::1]:3873/ws"), "http://[::1]:3873");
+    assert.equal(loopbackHttpOriginFromWsUrl("ws://evil.example:3873/ws"), null);
+    assert.equal(loopbackHttpOriginFromWsUrl("ws://user:pass@127.0.0.1:3873/ws"), null);
+    assert.equal(loopbackHttpOriginFromWsUrl("javascript:alert(1)"), null);
+    assert.equal(loopbackHttpOriginFromWsUrl(null), null);
+
+    // Packaged custom schemes (goat2, goat2-nightly, goat2-dev) and dev server origin.
+    for (const applicationUrl of [
+      "goat2://app/",
+      "goat2-nightly://app/",
+      "goat2-dev://app/?safeAppearance=1",
+      "http://localhost:5733/",
+    ]) {
+      const origin = new URL(applicationUrl).protocol + "//" + new URL(applicationUrl).host;
+      for (const allowedUrl of [
+        `${origin}/live-visual-shell.html`,
+        `${origin}/live-visual-shell.html?compact=1#goat-theme=%7B%7D`,
+        `${origin}/live-visual-shell.html#goat-theme=%7B%22appearance%22%3A%22dark%22%7D`,
+        `${origin}/doc-viewer-shell.html#0123456789abcdef0123456789abcdef`,
+        `${origin}/artifact-shell.html`,
+        "http://127.0.0.1:3873/api/assets/tok-123/report.html#goat-theme=%7B%7D",
+        "http://127.0.0.1:3873/api/assets/tok-123",
+        "http://127.0.0.1:3873/api/artifacts/render/tok-abc/index.html",
+        "about:srcdoc",
+      ]) {
+        assert.equal(
+          isAllowedSubframeNavigation({ applicationUrl, navigationUrl: allowedUrl, hostHttpOrigin }),
+          true,
+          `expected subframe allow for ${allowedUrl} under ${applicationUrl}`,
+        );
+        // Main-frame invariant: none of these sandbox/host URLs are ever trusted top-level app URLs.
+        assert.equal(
+          isSameOriginRendererNavigation({ applicationUrl, navigationUrl: allowedUrl }),
+          false,
+          `top-level navigation must keep blocking ${allowedUrl}`,
+        );
+      }
+
+      // Non-canonical variants, credentials, traversal, wrong host/port/scheme, and arbitrary routes remain blocked.
+      for (const blockedUrl of [
+        `${origin}/LIVE-VISUAL-SHELL.HTML`,
+        `${origin}/%6cive-visual-shell.html`,
+        `${origin}//live-visual-shell.html`,
+        `${origin}/live-visual-shell.html/`,
+        `${origin}/live-visual-shell.html/extra`,
+        `${origin}/foo/../live-visual-shell.html`,
+        `${origin}/.%2flive-visual-shell.html`,
+        `${origin}/a%2f..%2flive-visual-shell.html`,
+        `${origin}/%5clive-visual-shell.html`,
+        ` ${origin}/live-visual-shell.html`,
+        `${origin}/DOC-VIEWER-SHELL.HTML`,
+        `${origin}/%64oc-viewer-shell.html`,
+        `${origin}/%2e%2fdoc-viewer-shell.html`,
+        `${origin}/doc-viewer-shell.html/`,
+        `${origin}/ARTIFACT-SHELL.HTML`,
+        `${origin}/%61rtifact-shell.html`,
+        `${origin}/%2e%2fartifact-shell.html`,
+        `${origin}/artifact-shell.html/`,
+        `${origin}/artifact-shell.html/extra`,
+        `${new URL(applicationUrl).protocol}//user:pass@${new URL(applicationUrl).host}/live-visual-shell.html`,
+        "https://evil.example/live-visual-shell.html",
+        "https://evil.example/doc-viewer-shell.html",
+        "https://evil.example/artifact-shell.html",
+        "https://evil.example/api/assets/tok-123",
+        "https://evil.example/api/artifacts/render/tok-abc/index.html",
+        "goat2-other://app/live-visual-shell.html",
+        "http://127.0.0.1:9999/api/assets/tok-123",
+        "http://127.0.0.1:9999/api/artifacts/render/tok-abc/index.html",
+        "http://127.0.0.1:3873/",
+        "http://127.0.0.1:3873/health",
+        "http://127.0.0.1:3873/ws",
+        "http://127.0.0.1:3873/api/assets/",
+        "http://127.0.0.1:3873/api/assets/../health",
+        "http://127.0.0.1:3873/api/assets/%2e%2e/health",
+        "http://127.0.0.1:3873/api/assets/tok/..%2f..%2fhealth",
+        "http://127.0.0.1:3873/api/assets/tok//file.html",
+        "http://127.0.0.1:3873/api/artifacts/render/",
+        "http://127.0.0.1:3873/api/artifacts/render/../storage/get",
+        "http://user:pass@127.0.0.1:3873/api/assets/tok-123",
+        "about:srcdoc?x=1",
+        "about:srcdoc#x",
+        "about:blank",
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "data:text/html,<script>alert(1)</script>",
+      ]) {
+        assert.equal(
+          isAllowedSubframeNavigation({ applicationUrl, navigationUrl: blockedUrl, hostHttpOrigin }),
+          false,
+          `expected subframe block for ${blockedUrl} under ${applicationUrl}`,
+        );
+      }
+    }
+
+    // Fail closed on local host routes when hostHttpOrigin is absent; convenience helper matches.
+    assert.equal(
+      isAllowedSubframeNavigation({
+        applicationUrl: "goat2://app/",
+        navigationUrl: "http://127.0.0.1:3873/api/assets/tok-123",
+        hostHttpOrigin: null,
+      }),
+      false,
+    );
+    assert.equal(isAllowedDesktopSubframeUrl("goat2://app/", "goat2://app/live-visual-shell.html", null), true);
+    assert.equal(isAllowedDesktopSubframeUrl("goat2://app/", "http://127.0.0.1:3873/api/artifacts/render/tok/index.html", null), false);
+    assert.equal(
+      isAllowedDesktopSubframeUrl("goat2://app/", "http://127.0.0.1:3873/api/artifacts/render/tok/index.html", "ws://127.0.0.1:3873/ws"),
+      true,
+    );
+    assert.equal(isAllowedDesktopSubframeUrl("goat2://app/", undefined, "ws://127.0.0.1:3873/ws"), false);
+
+    // Guard permits trusted subframe targets and blocks untrusted ones with logging.
+    const logs: string[] = [];
+    const subframeGuard = createSubframeNavigationGuard({
+      isAppUrl: (url) => isSameOriginRendererNavigation({ applicationUrl: "goat2://app/", navigationUrl: url }),
+      isAllowedSubframeUrl: (url) =>
+        isAllowedSubframeNavigation({ applicationUrl: "goat2://app/", navigationUrl: url, hostHttpOrigin }),
+      log: (msg) => logs.push(msg),
+    });
+
+    for (const allowedUrl of [
+      "goat2://app/live-visual-shell.html#goat-theme=%7B%7D",
+      "goat2://app/live-visual-shell.html?compact=1#goat-theme=%7B%7D",
+      "goat2://app/doc-viewer-shell.html#0123456789abcdef0123456789abcdef",
+      "http://127.0.0.1:3873/api/assets/tok-123#goat-theme=%7B%7D",
+      "http://127.0.0.1:3873/api/artifacts/render/tok-123/index.html",
+    ]) {
+      let prevented = false;
+      subframeGuard({ preventDefault: () => { prevented = true; }, isMainFrame: false, url: allowedUrl });
+      assert.equal(prevented, false, `subframe guard must allow ${allowedUrl}`);
+    }
+    assert.equal(logs.length, 0);
+
+    let blockedVariant = false;
+    subframeGuard({
+      preventDefault: () => { blockedVariant = true; },
+      isMainFrame: false,
+      url: "goat2://app/LIVE-VISUAL-SHELL.HTML",
+    });
+    assert.equal(blockedVariant, true);
+
+    let blockedExtraPath = false;
+    subframeGuard({
+      preventDefault: () => { blockedExtraPath = true; },
+      isMainFrame: false,
+      url: "goat2://app/live-visual-shell.html/extra",
+    });
+    assert.equal(blockedExtraPath, true);
+
+    let blockedExternal = false;
+    subframeGuard({
+      preventDefault: () => { blockedExternal = true; },
+      isMainFrame: false,
+      url: "https://evil.example/live-visual-shell.html",
+    });
+    assert.equal(blockedExternal, true);
+    assert.equal(logs.length, 3);
   });
 });

@@ -545,6 +545,7 @@ pub async fn run_agentic_dream_with_factory(
     };
     let thread_id = ThreadId::new(format!("dream-{}", uuid::Uuid::new_v4()));
     let engine_config = EngineConfig {
+        additional_workspace_roots: None,
         interaction_mode: None,
         provider_instance_id: ProviderInstanceId::new(provider_instance_id),
         model_selection: model_selection.clone(),

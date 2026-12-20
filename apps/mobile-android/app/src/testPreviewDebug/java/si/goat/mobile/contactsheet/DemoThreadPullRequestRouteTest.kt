@@ -11,11 +11,11 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.features.pullrequests.thread.ThreadPullRequestsSheet
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.features.prs.thread.ThreadPullRequestsSheet
 import si.goat.mobile.navigation.*
-import si.goat.mobile.ui.theme.GoatNativeTheme
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-xhdpi")

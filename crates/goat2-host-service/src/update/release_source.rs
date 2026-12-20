@@ -113,6 +113,19 @@ fn release_order(tag: &str) -> Option<(u64, u64, u64, bool, u64, u64)> {
     Some((major, minor, patch, pre.is_none(), date, number))
 }
 
+/// An automatic replacement (or the desktop's Restart Host action) may reinstall exactly
+/// this build or advance within its train. Commit hashes and unknown tags cannot be ordered.
+pub fn can_replace_running_host(current: &str, target: &str) -> bool {
+    if current.is_empty() || target.is_empty() {
+        return false;
+    }
+    current == target
+        || (channel_of(current) == channel_of(target)
+            && release_order(current)
+                .zip(release_order(target))
+                .is_some_and(|(old, next)| next > old))
+}
+
 /// A `latest` release older than the running build is refused: an unsigned feed or `latest`
 /// pointer could otherwise replay an older signed release. Versions that are not release tags are
 /// not compared. The fleet updater's offer filter uses it; an update itself goes through

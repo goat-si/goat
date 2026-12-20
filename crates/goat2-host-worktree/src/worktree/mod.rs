@@ -22,6 +22,7 @@ pub mod carry;
 pub mod cleanup_core;
 pub mod cleanup_fs;
 pub mod cleanup_preview;
+pub mod cow_seed;
 pub mod create;
 pub mod default_branch;
 pub mod directory;
@@ -37,6 +38,7 @@ pub mod home_path;
 pub mod include;
 pub mod index_refresh;
 pub mod inventory_core;
+pub mod isolated_index;
 pub mod lease;
 pub mod lease_registry;
 pub mod list;
@@ -62,6 +64,8 @@ pub mod thread_cwd;
 pub use goat2_engine_api::verbatim;
 
 // The tests drive real git, sh and Unix permissions.
+#[cfg(all(test, unix))]
+mod cow_seed_tests;
 #[cfg(all(test, unix))]
 mod folder_access_tests;
 // Real git on every OS: the index refresh matters most on Windows.

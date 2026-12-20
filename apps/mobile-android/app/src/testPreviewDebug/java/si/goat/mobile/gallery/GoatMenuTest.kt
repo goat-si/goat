@@ -32,12 +32,12 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import si.goat.mobile.ui.components.GoatHeaderCircleButton
-import si.goat.mobile.ui.components.GoatHeaderMenuButton
-import si.goat.mobile.ui.components.GoatMenuAction
-import si.goat.mobile.ui.components.GoatMenuGroup
-import si.goat.mobile.ui.components.GoatMenuPanel
-import si.goat.mobile.ui.theme.GoatTheme
+import si.goat.mobile.designsystem.components.GoatHeaderCircleButton
+import si.goat.mobile.designsystem.components.GoatHeaderMenuButton
+import si.goat.mobile.designsystem.components.GoatMenuAction
+import si.goat.mobile.designsystem.components.GoatMenuGroup
+import si.goat.mobile.designsystem.components.GoatMenuPanel
+import si.goat.mobile.designsystem.theme.GoatTheme
 
 /**
  * The shared header menu (RN AppBarMenu, iOS toolbar Menu): inline sections with headings, check

@@ -40,6 +40,7 @@ async fn memory_host(
     host.secrets_state().memory().rebuild_index().await.unwrap();
     let created = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,

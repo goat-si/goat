@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="w11f_voice_start_dictation">开始听写</string>
+    <string name="w11f_voice_open_mic_settings">打开麦克风设置</string>
+    <string name="w11f_voice_retry_dictation">重试听写</string>
+    <string name="w11f_voice_preparing_voice_input">正在准备语音输入</string>
+    <string name="w11f_voice_err_draft_unavailable">此草稿已不再可用。</string>
+    <string name="w11f_voice_err_already_active">另一项语音录制正在进行中。</string>
+    <string name="w11f_voice_err_not_available">语音转录不可用。</string>
+    <string name="w11f_voice_err_mic_required">语音输入需要麦克风权限。</string>
+    <string name="w11f_voice_err_busy">语音转录仍在完成中，请稍后重试。</string>
+    <string name="w11f_voice_err_unsupported_locale">当前语言不支持语音转录。</string>
+    <string name="w11f_voice_err_prepare_failed">无法准备语音转录。</string>
+    <string name="w11f_voice_err_start_failed">无法开始语音录制。</string>
+    <string name="w11f_voice_err_finish_failed">无法结束语音录制。</string>
+    <string name="w11f_voice_err_stale">语音输入期间草稿已更改，未添加转录文本。</string>
+    <string name="w11f_voice_err_no_speech">未检测到语音。</string>
+    <string name="w11f_voice_err_transcribe_failed">无法转录此录音。</string>
+    <string name="w11f_voice_err_background">应用切至后台，语音输入已停止。</string>
+    <string name="w11f_voice_err_interrupted">语音录制已中断。</string>
+</resources>

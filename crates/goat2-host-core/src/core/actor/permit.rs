@@ -545,6 +545,16 @@ impl Actor {
             // The thread's provider instance picks the driver (the factory registry).
             let fenced = host.inner.store.card(&spec.thread_id);
             let result = match host.inner.providers.start_factory(&instance, fenced) {
+                Ok((_, _, driver))
+                    if spec
+                        .engine
+                        .additional_workspace_roots
+                        .as_ref()
+                        .is_some_and(|roots| !roots.is_empty())
+                        && !matches!(driver.as_str(), "codex" | "claudeAgent") =>
+                {
+                    Err("Additional workspace folders require Codex or Claude".to_owned())
+                }
                 Ok((factory, mut target, driver)) => {
                     let mut spec = spec;
                     spec.provider_catalog_epoch = provider_catalog_epoch;

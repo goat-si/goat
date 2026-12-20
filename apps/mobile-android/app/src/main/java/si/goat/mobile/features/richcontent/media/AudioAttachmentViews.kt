@@ -34,7 +34,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,16 +62,16 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import si.goat.mobile.R
-import si.goat.mobile.core.HostCallResult
-import si.goat.mobile.core.MessageAttachmentRef
+import si.goat.mobile.core.media.HostCallResult
+import si.goat.mobile.core.media.MessageAttachmentRef
 import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.features.richcontent.RichContentSharing
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.LocalGoatNavigator
-import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
 
 private val INLINE_AUDIO_CARD_MAX_WIDTH = 280.dp
 private const val AUDIO_PROGRESS_POLL_MS = 250L
@@ -97,7 +97,7 @@ internal fun AudioFilePreviewBody(
     val controller = remember(context, retryKey) {
         AudioPlaybackController(cacheDir = context.cacheDir)
     }
-    val state by controller.state.collectAsState()
+    val state by controller.state.collectAsStateWithLifecycle()
 
     LaunchedEffect(controller, bytes, fileName) {
         withContext(dispatchers.io) {
@@ -250,7 +250,7 @@ internal fun ThreadInlineFilePreviewCard(
     val controller = remember(context, attachment.attachmentId) {
         AudioPlaybackController(cacheDir = context.cacheDir)
     }
-    val state by controller.state.collectAsState()
+    val state by controller.state.collectAsStateWithLifecycle()
     var sharing by remember(attachment.attachmentId) { mutableStateOf(false) }
     var alertMessage by remember { mutableStateOf<String?>(null) }
 

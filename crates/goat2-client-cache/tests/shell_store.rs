@@ -838,3 +838,303 @@ fn search_promotes_older_exact_title_match_ahead_of_hundreds_of_newer_substring_
     ids.insert(chunk2.cards[0].thread_id.clone());
     assert_eq!(ids.len(), 257);
 }
+
+#[test]
+fn cjk_two_char_queries_use_conditional_fts5_bigram_index_with_zero_ascii_overhead() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("shell_cjk.sqlite");
+    let cache = ClientCache::open(&db_path, 1, CacheConfig::default()).expect("open");
+    let mut ko_deploy = sample_card(0, 1);
+    ko_deploy.thread_id = "thr-ko-deploy".into();
+    ko_deploy.title = "긴급 배포 및 프리즈 점검".into();
+    ko_deploy.archived = false;
+
+    let mut ko_nfd_search = sample_card(0, 2);
+    ko_nfd_search.thread_id = "thr-ko-nfd".into();
+    ko_nfd_search.title = "검색 인덱스 튜닝".into();
+    ko_nfd_search.archived = false;
+
+    let mut ja_settings = sample_card(0, 3);
+    ja_settings.thread_id = "thr-ja-settings".into();
+    ja_settings.title = "環境設定とテスト確認".into();
+    ja_settings.archived = false;
+
+    let mut zh_search = sample_card(0, 4);
+    zh_search.thread_id = "thr-zh-search".into();
+    zh_search.title = "中文搜索性能优化".into();
+    zh_search.archived = false;
+
+    let mut en_only = sample_card(0, 5);
+    en_only.thread_id = "thr-en-only".into();
+    en_only.title = "Deploy Freeze Search Pipeline".into();
+    en_only.archived = false;
+
+    let mut mixed = sample_card(0, 6);
+    mixed.thread_id = "thr-mixed".into();
+    mixed.title = "urgent deploy 배포 checklist".into();
+    mixed.archived = false;
+
+    cache
+        .write(
+            1,
+            WriteClass::Essential,
+            CacheWrite::UpsertShellCards {
+                cards: vec![
+                    ko_deploy.clone(),
+                    ko_nfd_search,
+                    ja_settings,
+                    zh_search,
+                    en_only,
+                    mixed,
+                ],
+            },
+        )
+        .expect("seed CJK + English cards");
+
+    // 1. 2-char Korean/Japanese/Chinese queries must drive from the conditional FTS5 bigram index
+    //    (NOT full-table SCAN c) and return exact matches, including NFD Hangul.
+    for (query, expected) in [
+        ("배포", vec!["thr-ko-deploy", "thr-mixed"]),
+        ("검색", vec!["thr-ko-nfd"]),
+        ("設定", vec!["thr-ja-settings"]),
+        ("搜索", vec!["thr-zh-search"]),
+    ] {
+        let filter = CardQueryFilter {
+            archived: Some(false),
+            search_query: Some(query.into()),
+            ..CardQueryFilter::default()
+        };
+        let plan = cache
+            .explain_query_plan(1, ReadClass::Required, &filter, None, 20)
+            .expect("explain")
+            .value;
+        let joined = plan.join(" | ");
+        assert!(
+            plan.iter()
+                .any(|line| line.contains("shell_cards_cjk_bigram_fts VIRTUAL TABLE INDEX")),
+            "2-char CJK query `{query}` must use shell_cards_cjk_bigram_fts: {joined}"
+        );
+        assert!(
+            plan.iter()
+                .any(|line| line.contains("SEARCH c USING INTEGER PRIMARY KEY")),
+            "2-char CJK query `{query}` must lookup shell_cards by rowid: {joined}"
+        );
+        let page = cache
+            .query_cards(1, ReadClass::Required, &filter, None, 20)
+            .expect("query")
+            .value;
+        let mut got: Vec<&str> = page.cards.iter().map(|c| c.thread_id.as_str()).collect();
+        got.sort_unstable();
+        let mut want = expected;
+        want.sort_unstable();
+        assert_eq!(got, want, "2-char CJK query `{query}`");
+    }
+
+    // 2. 3-char CJK ("프리즈"), mixed English+CJK, and English queries work with zero regressions.
+    for (query, expected) in [
+        ("프리즈", vec!["thr-ko-deploy"]),
+        ("urgent deploy 배포", vec!["thr-mixed"]),
+        ("deploy", vec!["thr-en-only", "thr-mixed"]),
+        ("Freeze", vec!["thr-en-only"]),
+    ] {
+        let filter = CardQueryFilter {
+            archived: Some(false),
+            search_query: Some(query.into()),
+            ..CardQueryFilter::default()
+        };
+        let page = cache
+            .query_cards(1, ReadClass::Required, &filter, None, 20)
+            .expect("query")
+            .value;
+        let mut got: Vec<&str> = page.cards.iter().map(|c| c.thread_id.as_str()).collect();
+        got.sort_unstable();
+        let mut want = expected;
+        want.sort_unstable();
+        assert_eq!(got, want, "query `{query}`");
+    }
+
+    // 3. Conditional trigger invariant: English/ASCII rows keep cjk_bigrams NULL and pay ZERO
+    //    rows in shell_cards_cjk_bigram_fts.
+    let conn = rusqlite::Connection::open(&db_path).expect("inspect sqlite");
+    let en_bigram: Option<String> = conn
+        .query_row(
+            "SELECT cjk_bigrams FROM shell_cards WHERE thread_id = 'thr-en-only'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("cjk_bigrams column exists");
+    assert!(
+        en_bigram.is_none(),
+        "English row must have NULL cjk_bigrams"
+    );
+    let bigram_rows: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM shell_cards_cjk_bigram_fts_docsize",
+            [],
+            |r| r.get(0),
+        )
+        .expect("count bigram fts docs");
+    assert_eq!(
+        bigram_rows, 5,
+        "only the 5 CJK-containing cards should occupy shell_cards_cjk_bigram_fts (0 for English)"
+    );
+
+    // 4. Updating a CJK card to pure English removes its bigram entry via conditional triggers.
+    let mut updated = ko_deploy;
+    updated.title = "English only after rename".into();
+    updated.updated_at_ms += 10_000;
+    cache
+        .write(
+            1,
+            WriteClass::Essential,
+            CacheWrite::UpsertShellCards {
+                cards: vec![updated],
+            },
+        )
+        .expect("rename CJK -> English");
+    let after_rename: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM shell_cards_cjk_bigram_fts_docsize",
+            [],
+            |r| r.get(0),
+        )
+        .expect("count after rename");
+    assert_eq!(after_rename, 4);
+    let page = cache
+        .query_cards(
+            1,
+            ReadClass::Required,
+            &CardQueryFilter {
+                archived: Some(false),
+                search_query: Some("배포".into()),
+                ..CardQueryFilter::default()
+            },
+            None,
+            20,
+        )
+        .expect("query after rename")
+        .value;
+    assert_eq!(
+        page.cards
+            .iter()
+            .map(|c| c.thread_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["thr-mixed"]
+    );
+}
+
+#[test]
+fn schema_v2_migrates_to_v3_and_backfills_cjk_bigrams_leaving_ascii_null() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("legacy_v2.sqlite");
+    {
+        let conn = rusqlite::Connection::open(&db_path).expect("seed v2");
+        conn.execute_batch(
+            "CREATE TABLE scopes (
+                scope TEXT PRIMARY KEY NOT NULL,
+                baseline_seq INTEGER NOT NULL,
+                baseline BLOB NOT NULL,
+                cursor_seq INTEGER NOT NULL,
+                generation INTEGER NOT NULL
+            );
+            CREATE TABLE deltas (
+                scope TEXT NOT NULL,
+                seq INTEGER NOT NULL,
+                payload BLOB NOT NULL,
+                generation INTEGER NOT NULL,
+                PRIMARY KEY (scope, seq)
+            ) WITHOUT ROWID;
+            CREATE TABLE kv_entries (
+                namespace TEXT NOT NULL,
+                key TEXT NOT NULL,
+                value_json TEXT NOT NULL,
+                version INTEGER NOT NULL DEFAULT 1,
+                updated_at_ms INTEGER NOT NULL,
+                expires_at_ms INTEGER,
+                PRIMARY KEY (namespace, key)
+            ) WITHOUT ROWID;
+            CREATE TABLE shell_cards (
+                machine_id TEXT NOT NULL,
+                thread_id TEXT NOT NULL,
+                project_id TEXT NOT NULL,
+                parent_thread_id TEXT,
+                title TEXT NOT NULL,
+                title_folded TEXT NOT NULL,
+                status TEXT NOT NULL,
+                running INTEGER NOT NULL DEFAULT 0,
+                needs_you INTEGER NOT NULL DEFAULT 0,
+                archived INTEGER NOT NULL DEFAULT 0,
+                updated_at_ms INTEGER NOT NULL,
+                card_seq INTEGER NOT NULL DEFAULT 0,
+                payload BLOB NOT NULL DEFAULT X'',
+                generation INTEGER NOT NULL,
+                UNIQUE (machine_id, thread_id)
+            );
+            CREATE TABLE shell_machine_counts (
+                machine_id TEXT PRIMARY KEY NOT NULL,
+                total_count INTEGER NOT NULL DEFAULT 0,
+                archived_count INTEGER NOT NULL DEFAULT 0,
+                running_count INTEGER NOT NULL DEFAULT 0,
+                needs_you_count INTEGER NOT NULL DEFAULT 0,
+                latest_updated_at_ms INTEGER NOT NULL DEFAULT 0
+            ) WITHOUT ROWID;
+            CREATE VIRTUAL TABLE shell_cards_fts USING fts5(
+                title, content='shell_cards', content_rowid='rowid', tokenize='trigram remove_diacritics 1'
+            );
+            INSERT INTO shell_cards (machine_id, thread_id, project_id, title, title_folded, status, updated_at_ms, generation)
+            VALUES
+              ('m1', 't-cjk', 'p1', '배포 설정 확인', '배포 설정 확인', 'idle', 2000, 1),
+              ('m1', 't-en', 'p1', 'English deploy note', 'english deploy note', 'idle', 1000, 1);
+            INSERT INTO shell_machine_counts (machine_id, total_count, latest_updated_at_ms)
+            VALUES ('m1', 2, 2000);
+            PRAGMA user_version = 2;",
+        )
+        .expect("seed v2 schema");
+    }
+
+    let cache =
+        ClientCache::open(&db_path, 1, CacheConfig::default()).expect("open migrates v2->v3");
+    let page = cache
+        .query_cards(
+            1,
+            ReadClass::Required,
+            &CardQueryFilter {
+                archived: Some(false),
+                search_query: Some("배포".into()),
+                ..CardQueryFilter::default()
+            },
+            None,
+            20,
+        )
+        .expect("query migrated CJK")
+        .value;
+    assert_eq!(
+        page.cards
+            .iter()
+            .map(|c| c.thread_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["t-cjk"]
+    );
+
+    let conn = rusqlite::Connection::open(&db_path).expect("inspect migrated");
+    let version: i64 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .expect("user_version");
+    assert_eq!(version, 3);
+    let en_bigrams: Option<String> = conn
+        .query_row(
+            "SELECT cjk_bigrams FROM shell_cards WHERE thread_id = 't-en'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("read ascii row");
+    assert!(en_bigrams.is_none());
+    let fts_docs: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM shell_cards_cjk_bigram_fts_docsize",
+            [],
+            |r| r.get(0),
+        )
+        .expect("count bigram fts docs");
+    assert_eq!(fts_docs, 1);
+}

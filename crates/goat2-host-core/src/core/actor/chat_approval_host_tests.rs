@@ -42,6 +42,7 @@ fn host() -> (tempfile::TempDir, Host, ThreadId) {
             parent: None,
             launched_by: None,
             engine: goat2_contracts::EngineConfig {
+                additional_workspace_roots: None,
                 provider_instance_id: "codex".into(),
                 model_selection: ModelSelection {
                     instance_id: "codex".into(),

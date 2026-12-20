@@ -38,6 +38,7 @@ async fn host_in(dir: &std::path::Path) -> crate::core::Host {
 
 async fn user_thread(host: &crate::core::Host, key: &str) -> ThreadId {
     host.command(goat2_contracts::ClientFrame::StartThread {
+        additional_workspace_roots: None,
         context_records: None,
         interaction_mode: None,
         attachments: None,

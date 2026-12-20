@@ -4,10 +4,11 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import si.goat.mobile.core.FleetSelectionStore
-import si.goat.mobile.core.InMemoryFleetKeyValueStore
-import si.goat.mobile.core.InboxQueueItem
-import si.goat.mobile.core.InboxQueueKind
+import si.goat.mobile.core.transport.FleetSelectionStore
+import si.goat.mobile.core.transport.InMemoryFleetKeyValueStore
+import si.goat.mobile.features.inbox.InboxQueueItem
+import si.goat.mobile.features.inbox.InboxQueueKind
+import si.goat.mobile.features.inbox.InboxQueueState
 
 @RunWith(RobolectricTestRunner::class)
 @org.robolectric.annotation.Config(sdk = [35])

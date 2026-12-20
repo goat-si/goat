@@ -1,0 +1,545 @@
+package si.goat.mobile.features.bots.chat
+
+import android.content.Context
+import android.net.Uri
+import android.os.Build
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import java.util.UUID
+import si.goat.mobile.features.threads.AttachmentKind
+import si.goat.mobile.features.threads.ComposerAttachment
+import si.goat.mobile.features.threads.ComposerModelOption
+import si.goat.mobile.features.threads.ComposerSelection
+import si.goat.mobile.features.threads.attach.ComposerAttachmentStrip
+import si.goat.mobile.features.threads.attach.isImageMimeOrExtension
+import si.goat.mobile.designsystem.components.GoatComposerCapsule
+import si.goat.mobile.designsystem.components.GoatComposerFieldText
+import si.goat.mobile.designsystem.components.GoatComposerSendButton
+import si.goat.mobile.designsystem.components.GoatProviderKind
+import si.goat.mobile.features.threads.detail.CameraCaptureUriStore
+import si.goat.mobile.features.threads.detail.ComposerCompactModelTrigger
+import si.goat.mobile.features.threads.detail.ComposerModelChip
+import si.goat.mobile.features.threads.detail.ComposerModelPickerSheet
+import si.goat.mobile.designsystem.theme.GoatLayout
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
+
+private const val MAX_ATTACHMENT_PICK_COUNT = 8
+
+/**
+ * Resolves the active [ComposerModelOption] for the GOAT Bot composer chip so the real active
+ * provider glyph (never hardcoded null or generic CPU) is shown both before and after the host's
+ * full provider catalog arrives.
+ */
+internal fun resolveBotComposerModelOption(
+    selection: ComposerSelection,
+    availableModels: List<ComposerModelOption>,
+): ComposerModelOption {
+    val exact = availableModels.firstOrNull { option ->
+        option.id == selection.modelId &&
+            (selection.providerInstanceId.isNullOrBlank() || option.providerInstanceId == selection.providerInstanceId)
+    } ?: availableModels.firstOrNull { it.id == selection.modelId }
+    val resolvedProvider = exact?.provider?.takeIf { it.isNotBlank() }
+        ?: selection.providerInstanceId?.takeIf { it.isNotBlank() }
+            ?.let { inst ->
+                val kind = GoatProviderKind.resolve(inst, selection.modelId)
+                if (kind != GoatProviderKind.GENERIC) kind.displayName else inst
+            }
+        ?: GoatProviderKind.resolve(null, selection.modelId)
+            .takeIf { it != GoatProviderKind.GENERIC }
+            ?.displayName
+        ?: ""
+    return exact?.copy(provider = resolvedProvider) ?: ComposerModelOption(
+        id = selection.modelId,
+        label = selection.modelLabel.ifBlank { selection.modelId },
+        provider = resolvedProvider,
+        efforts = selection.effort.takeIf { it.isNotBlank() }?.let(::listOf).orEmpty(),
+        modes = emptyList(),
+        providerInstanceId = selection.providerInstanceId,
+    )
+}
+
+internal fun goatBotComposerPlaceholder(state: GoatBotFullUiState): String {
+    val hasPendingApproval = state.rows.any { row ->
+        row is GoatBotChatRow.Item &&
+            row.entry is GoatBotEntry.Approval &&
+            row.entry.request.requestId !in state.closedApprovalIds
+    }
+    return if (hasPendingApproval) "Decline with feedback" else "Ask anything"
+}
+
+/**
+ * GOAT Bot chat composer matching RN `GoatBotComposer.tsx:310-420` and `GoatBotComposerMenu.tsx:37-61`
+ * styled as the iOS trunk 27dp floating capsule (`GoatBotComposerViews.swift:10-220`):
+ * - Attachment strip above the editor row
+ * - `+` menu (Photo Library, Take Photo, Choose Files, New routine, Reset session, destructive Reset bot memory)
+ * - Borderless editor inside the 27dp capsule
+ * - Reused lane A3 `ComposerModelChip` + `ComposerModelPickerSheet` when models are available
+ * - Dictation mic hidden on Android (`apps/mobile/src/native/voiceTranscription.ts:3-12` returns null)
+ * - Circular danger Stop replacing circular primary Send while a turn is active and the draft is empty
+ */
+@Composable
+internal fun GoatBotComposerBar(
+    state: GoatBotFullUiState,
+    botName: String,
+    viewModel: GoatBotFullViewModel,
+    modifier: Modifier = Modifier,
+) {
+    val colors = GoatTheme.colors
+    val context = LocalContext.current
+    val snapshot = state.snapshot
+    val canSend = snapshot?.isOnline == true
+    val oversize = GoatBotComposerRules.isOversize(state.composerText)
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(MAX_ATTACHMENT_PICK_COUNT),
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.addAttachments(uris.map { resolveAttachmentFromUri(context, it, isImage = true) })
+        }
+    }
+    // Full-resolution capture into an owned pending MediaStore row (lane A3 CameraCaptureUriStore): the
+    // attachment carries the photo's content URI and real size for the uploader (review round 1 #3).
+    var pendingCaptureUri by rememberSaveable { mutableStateOf<String?>(null) }
+    val cameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture(),
+    ) { saved ->
+        val uri = pendingCaptureUri?.let(Uri::parse) ?: return@rememberLauncherForActivityResult
+        pendingCaptureUri = null
+        if (saved && CameraCaptureUriStore.finalizePendingCaptureUri(context, uri)) {
+            viewModel.addAttachments(listOf(resolveAttachmentFromUri(context, uri, isImage = true)))
+        } else {
+            CameraCaptureUriStore.deletePendingCaptureUri(context, uri)
+        }
+    }
+    val filePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.addAttachments(uris.map { resolveAttachmentFromUri(context, it, isImage = false) })
+        }
+    }
+
+    val expanded = state.attachments.isNotEmpty() || state.composerText.contains('\n')
+    val selectedModel = snapshot?.selectedModel
+    val availableModels = snapshot?.availableModels.orEmpty()
+    val hasModelPicker = selectedModel != null && availableModels.isNotEmpty()
+    val showModelChip = selectedModel != null
+    val showPlusButton = state.composerMenuActions.isNotEmpty() ||
+        (!canSend && snapshot?.attachmentsSupported == true)
+    val stopLabel = if (state.isStoppingRun) {
+        "Stopping $botName's current turn"
+    } else {
+        "Stop $botName's current turn"
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = GoatLayout.ComposerScreenInset)
+            .padding(top = 4.dp, bottom = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (oversize) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                color = colors.dangerSurface,
+                border = BorderStroke(GoatTokens.BorderWidth, colors.dangerBorder),
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp,
+            ) {
+                Text(
+                    text = GoatBotComposerRules.oversizeMessage(state.composerText),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.danger,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                )
+            }
+        }
+
+        // Dictation mic stays hidden on Android because RN `native/voiceTranscription.ts` returns null.
+        @Suppress("SimplifyBooleanWithConstants")
+        if (GoatBotVoiceSupport.TRANSCRIBER_AVAILABLE_ANDROID) {
+            // Intentionally unreachable on Android until native transcriber support lands.
+        }
+
+        GoatComposerCapsule(
+            modifier = Modifier.fillMaxWidth(),
+            expanded = expanded,
+            leading = {
+                if (showPlusButton) {
+                    GoatBotComposerPlusMenu(
+                        // Take Photo needs a pending MediaStore row, which Android offers from API 29.
+                        actions = state.composerMenuActions.filter {
+                            it != GoatBotComposerMenuAction.TAKE_PHOTO || Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                        },
+                        disabled = !canSend,
+                        onAction = { action ->
+                            when (action) {
+                                GoatBotComposerMenuAction.PHOTO_LIBRARY -> runCatching {
+                                    photoPickerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                    )
+                                }.onFailure {
+                                    viewModel.reportAttachmentError("Could not open Photo Library.")
+                                }
+                                GoatBotComposerMenuAction.TAKE_PHOTO -> {
+                                    val uri = CameraCaptureUriStore.createPendingCaptureUri(context)
+                                    if (uri == null) {
+                                        viewModel.reportAttachmentError("Camera is unavailable on this device.")
+                                    } else {
+                                        pendingCaptureUri = uri.toString()
+                                        runCatching { cameraLauncher.launch(uri) }.onFailure {
+                                            pendingCaptureUri = null
+                                            CameraCaptureUriStore.deletePendingCaptureUri(context, uri)
+                                            viewModel.reportAttachmentError("Camera is unavailable on this device.")
+                                        }
+                                    }
+                                }
+                                GoatBotComposerMenuAction.CHOOSE_FILES -> runCatching {
+                                    filePickerLauncher.launch(arrayOf("*/*"))
+                                }.onFailure {
+                                    viewModel.reportAttachmentError("Could not open file picker.")
+                                }
+                                GoatBotComposerMenuAction.NEW_ROUTINE -> viewModel.requestNewRoutineDraft()
+                                GoatBotComposerMenuAction.RESET_SESSION -> viewModel.resetSession()
+                                GoatBotComposerMenuAction.RESET_BOT_MEMORY -> viewModel.requestResetBotMemory()
+                            }
+                        },
+                    )
+                } else {
+                    Spacer(Modifier.width(14.dp))
+                }
+            },
+            accessory = if (state.attachments.isEmpty()) {
+                null
+            } else {
+                {
+                    GoatBotAttachmentStrip(
+                        attachments = state.attachments,
+                        onRemove = viewModel::removeAttachment,
+                    )
+                }
+            },
+            field = {
+                GoatComposerFieldText(
+                    value = state.composerText,
+                    onValueChange = viewModel::updateComposer,
+                    placeholder = goatBotComposerPlaceholder(state),
+                    enabled = canSend,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { if (state.canSubmit) viewModel.send() }),
+                )
+            },
+            rail = if (!showModelChip) {
+                null
+            } else {
+                {
+                    val activeSelection = selectedModel!!
+                    val modelOption = resolveBotComposerModelOption(activeSelection, availableModels)
+                    if (expanded) {
+                        ComposerModelChip(
+                            selection = activeSelection,
+                            model = modelOption,
+                            onClick = { if (hasModelPicker && canSend) viewModel.openModelPicker() },
+                        )
+                    } else {
+                        ComposerCompactModelTrigger(
+                            selection = activeSelection,
+                            model = modelOption,
+                            enabled = hasModelPicker && canSend,
+                            onClick = viewModel::openModelPicker,
+                        )
+                    }
+                }
+            },
+            action = {
+                GoatComposerSendButton(
+                    canSend = state.canSubmit && !state.isSending,
+                    isRunning = state.showsStopAction,
+                    onSend = viewModel::send,
+                    onStop = viewModel::stopActiveRun,
+                    stopPending = state.isStoppingRun,
+                    sendContentDescription = "Send message",
+                    stopContentDescription = stopLabel,
+                )
+            },
+        )
+    }
+}
+
+@Composable
+private fun GoatBotComposerPlusMenu(
+    actions: List<GoatBotComposerMenuAction>,
+    disabled: Boolean,
+    onAction: (GoatBotComposerMenuAction) -> Unit,
+) {
+    val colors = GoatTheme.colors
+    var expanded by remember { mutableStateOf(false) }
+    val canOpen = !disabled && actions.isNotEmpty()
+    Box {
+        IconButton(
+            onClick = { if (canOpen) expanded = true },
+            enabled = canOpen,
+            modifier = Modifier
+                .size(GoatTokens.MinTouchTarget)
+                .alpha(if (canOpen) 1f else 0.5f),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Add,
+                contentDescription = "Add to message",
+                tint = colors.foreground,
+                modifier = Modifier.size(22.dp),
+            )
+        }
+        DropdownMenu(
+            expanded = expanded && canOpen,
+            onDismissRequest = { expanded = false },
+            containerColor = colors.card,
+        ) {
+            actions.forEach { action ->
+                val tint = if (action.destructive) colors.danger else colors.foreground
+                val icon = when (action) {
+                    GoatBotComposerMenuAction.PHOTO_LIBRARY -> Icons.Outlined.Image
+                    GoatBotComposerMenuAction.TAKE_PHOTO -> Icons.Outlined.PhotoCamera
+                    GoatBotComposerMenuAction.CHOOSE_FILES -> Icons.Outlined.FolderOpen
+                    GoatBotComposerMenuAction.NEW_ROUTINE -> Icons.Outlined.Schedule
+                    GoatBotComposerMenuAction.RESET_SESSION -> Icons.Outlined.Refresh
+                    GoatBotComposerMenuAction.RESET_BOT_MEMORY -> Icons.Outlined.DeleteOutline
+                }
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = action.label,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = tint,
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = tint,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    },
+                    onClick = {
+                        expanded = false
+                        onAction(action)
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GoatBotAttachmentStrip(
+    attachments: List<GoatBotDraftAttachment>,
+    onRemove: (String) -> Unit,
+) {
+    val mapped = remember(attachments) {
+        attachments.map { item ->
+            val isImg = item.isImage || isImageMimeOrExtension(item.name, item.mimeType)
+            ComposerAttachment(
+                id = item.id,
+                name = item.name,
+                kind = if (isImg) AttachmentKind.IMAGE else AttachmentKind.FILE,
+                sizeLabel = item.sizeLabel,
+                uriString = item.uriString,
+                mimeType = item.mimeType,
+                sizeBytes = item.sizeBytes,
+            )
+        }
+    }
+    Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) {
+        ComposerAttachmentStrip(
+            attachments = mapped,
+            onRemove = onRemove,
+        )
+    }
+}
+
+/** Confirmation dialogs and model sheet owned by the GOAT Bot composer (`GoatBotScreen.tsx:1355`, `GoatBotComposerPane.tsx:345`). */
+@Composable
+internal fun GoatBotComposerDialogs(
+    state: GoatBotFullUiState,
+    botName: String,
+    viewModel: GoatBotFullViewModel,
+) {
+    val colors = GoatTheme.colors
+    if (state.pendingResetMemoryConfirmation) {
+        AlertDialog(
+            onDismissRequest = viewModel::cancelResetBotMemory,
+            containerColor = colors.card,
+            titleContentColor = colors.foreground,
+            textContentColor = colors.foreground,
+            title = {
+                Text(
+                    text = GoatBotResetMemoryCopy.title(botName),
+                    style = MaterialTheme.typography.titleMedium,
+                )
+            },
+            text = {
+                Text(
+                    text = GoatBotResetMemoryCopy.message(botName),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = viewModel::confirmResetBotMemory,
+                    modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+                ) {
+                    Text(
+                        text = GoatBotResetMemoryCopy.CONFIRM,
+                        color = colors.danger,
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = viewModel::cancelResetBotMemory,
+                    modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+                ) {
+                    Text(
+                        text = GoatBotResetMemoryCopy.CANCEL,
+                        color = colors.foreground,
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            },
+        )
+    }
+
+    if (state.draftOccupiedAlertVisible) {
+        AlertDialog(
+            onDismissRequest = viewModel::dismissDraftOccupiedAlert,
+            containerColor = colors.card,
+            titleContentColor = colors.foreground,
+            textContentColor = colors.foreground,
+            title = {
+                Text(
+                    text = GoatBotDraftGuardCopy.DRAFT_OCCUPIED_TITLE,
+                    style = MaterialTheme.typography.titleMedium,
+                )
+            },
+            text = {
+                Text(
+                    text = GoatBotDraftGuardCopy.DRAFT_OCCUPIED_MESSAGE,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = viewModel::dismissDraftOccupiedAlert,
+                    modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+                ) {
+                    Text(
+                        text = GoatBotDraftGuardCopy.OK,
+                        color = colors.foreground,
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            },
+        )
+    }
+
+    val snapshot = state.snapshot
+    if (state.modelPickerOpen && snapshot != null && snapshot.availableModels.isNotEmpty() && snapshot.selectedModel != null) {
+        ComposerModelPickerSheet(
+            models = snapshot.availableModels,
+            selection = snapshot.selectedModel,
+            onSelect = viewModel::selectModel,
+            onDismiss = viewModel::closeModelPicker,
+        )
+    }
+}
+
+private fun resolveAttachmentFromUri(
+    context: Context,
+    uri: Uri,
+    isImage: Boolean,
+): GoatBotDraftAttachment {
+    var name = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+        ?: if (isImage) "photo.jpg" else "file"
+    var size = 0L
+    val mimeType = context.contentResolver.getType(uri)
+        ?: if (isImage) "image/jpeg" else "application/octet-stream"
+    runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
+            ?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (nameIdx >= 0) {
+                        cursor.getString(nameIdx)?.takeIf { it.isNotBlank() }?.let { name = it }
+                    }
+                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                        size = cursor.getLong(sizeIdx).coerceAtLeast(0L)
+                    }
+                }
+            }
+    }
+    return GoatBotDraftAttachment(
+        id = "${uri}-${UUID.randomUUID()}",
+        name = name,
+        mimeType = mimeType,
+        sizeBytes = size,
+        uriString = uri.toString(),
+        isImage = isImage || mimeType.startsWith("image/", ignoreCase = true),
+    )
+}

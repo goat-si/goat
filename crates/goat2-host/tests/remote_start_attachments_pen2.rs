@@ -247,6 +247,7 @@ fn start_frame(
     project_id: Option<ProjectId>,
 ) -> ClientFrame {
     ClientFrame::StartThread {
+        additional_workspace_roots: None,
         req_id: key.into(),
         client_request_id: key.into(),
         kind: ThreadKind::User,
@@ -462,6 +463,9 @@ async fn remote_start_rejects_unowned_or_forged_attachments_fail_closed() {
         mime_type: "text/plain".into(),
         size_bytes: 10,
         blob: None,
+        duration_ms: None,
+        width: None,
+        height: None,
     };
     let err = sender
         .host

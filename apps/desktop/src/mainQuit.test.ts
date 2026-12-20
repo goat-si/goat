@@ -1,0 +1,368 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import type { DesktopPowerGuard } from "./app/DesktopPowerGuard.ts";
+import type { HostSupervisor } from "./hostSupervisor.ts";
+import { classifyMacTccQuitEvent, type MacQuitSenderIdentity } from "./macTccQuitFilter.ts";
+import { createMainQuit, type MainQuitContext } from "./mainQuit.ts";
+
+interface FakeQuitEvent {
+  defaultPrevented: boolean;
+  preventDefault(): void;
+  reason?: string;
+  spid?: number;
+  appleEvent?: Record<string, unknown>;
+}
+
+function makeQuitEvent(extra: Partial<Omit<FakeQuitEvent, "defaultPrevented" | "preventDefault">> = {}): FakeQuitEvent {
+  const evt: FakeQuitEvent = {
+    defaultPrevented: false,
+    preventDefault() {
+      evt.defaultPrevented = true;
+    },
+    ...extra,
+  };
+  return evt;
+}
+
+function createHarness(overrides: {
+  readonly platform?: NodeJS.Platform;
+  readonly ownPid?: number;
+  readonly busyThreads?: number;
+  readonly dialogHandler?: () => Promise<{ readonly response: number }>;
+  readonly resolveProcessIdentity?: (pid: number) => MacQuitSenderIdentity | null;
+  readonly isMacTccPermissionGuideOpen?: () => boolean;
+  readonly hasFocusedWindow?: () => boolean;
+} = {}) {
+  const listeners = new Map<string, Array<(event: Electron.Event) => void>>();
+  const logs: string[] = [];
+  let dialogCalls = 0;
+  let hostStopCalls = 0;
+  let shellStopCalls = 0;
+  let installOnQuitCalls = 0;
+  let cancelHandOffCalls = 0;
+  let quitCalls = 0;
+  const exitCodes: number[] = [];
+
+  const app = {
+    on(event: string, listener: (event: Electron.Event) => void) {
+      const list = listeners.get(event) ?? [];
+      list.push(listener);
+      listeners.set(event, list);
+      return app;
+    },
+    quit() {
+      quitCalls += 1;
+      const evt = makeQuitEvent();
+      for (const listener of listeners.get("before-quit") ?? []) {
+        listener(evt as unknown as Electron.Event);
+      }
+      if (!evt.defaultPrevented) {
+        const willEvt = makeQuitEvent();
+        mainQuit.finishWillQuit(willEvt as unknown as Electron.Event);
+      }
+    },
+    exit(code = 0) {
+      exitCodes.push(code);
+    },
+  };
+
+  const dialog = {
+    showMessageBox: async () => {
+      dialogCalls += 1;
+      if (overrides.dialogHandler) return overrides.dialogHandler();
+      return { response: 2, checkboxChecked: false };
+    },
+  } as unknown as MainQuitContext["dialog"];
+
+  const supervisor = {
+    state: { phase: "ready", mode: "owned", pid: 4242 },
+    workStatus: async () => ({ busyThreads: overrides.busyThreads ?? 2 }),
+    detachAndRelease: async () => true,
+    stop: async () => {
+      hostStopCalls += 1;
+    },
+  } as unknown as HostSupervisor;
+
+  const powerGuard = { releaseAll() {} } as unknown as DesktopPowerGuard;
+
+  const platform = overrides.platform ?? "darwin";
+  const ownPid = overrides.ownPid ?? 1000;
+  const mainQuit = createMainQuit({
+    app,
+    dialog,
+    platform,
+    onSignal: () => {},
+    classifyMacTccQuit: (event) =>
+      classifyMacTccQuitEvent(event, {
+        platform,
+        ownPid,
+        ...(overrides.resolveProcessIdentity ? { resolveProcessIdentity: overrides.resolveProcessIdentity } : {}),
+        permissionGuideOpen: overrides.isMacTccPermissionGuideOpen?.() ?? false,
+        appFocused: overrides.hasFocusedWindow?.() ?? false,
+      }),
+    log: (line) => logs.push(line),
+    isInstalled: () => true,
+    abandonSubsystems: () => {},
+    supervisor,
+    mainWindow: () => undefined,
+    powerGuard,
+    backgroundThrottling: { releaseAll() {} },
+    updater: () => ({
+      clearQuittingForUpdate() {},
+      cancelHandOff: async () => {
+        cancelHandOffCalls += 1;
+      },
+      isQuittingForUpdate: () => false,
+      preservedHost: () => null,
+      dispose() {},
+      installOnQuit: async () => {
+        installOnQuitCalls += 1;
+        return true;
+      },
+    }),
+    passkey: () => ({ dispose() {} }),
+    cua: () => ({ dispose() {} }),
+    shell: () => ({
+      stop() {
+        shellStopCalls += 1;
+      },
+    }),
+    screenRelay: () => ({ stop() {} }),
+    permissionDock: () => ({ destroy() {} }),
+    browserDownloads: () => ({ dispose() {} }),
+    macSnapShot: () => ({ dispose() {} }),
+    localPreview: () => ({ revokeAll() {} }),
+    previewManager: () => ({ destroy: async () => {} }),
+  });
+
+  mainQuit.registerBeforeQuit();
+
+  const emitBeforeQuit = (evt: FakeQuitEvent) => {
+    for (const listener of listeners.get("before-quit") ?? []) {
+      listener(evt as unknown as Electron.Event);
+    }
+  };
+
+  return {
+    mainQuit,
+    emitBeforeQuit,
+    logs,
+    counts: () => ({
+      dialogCalls,
+      hostStopCalls,
+      shellStopCalls,
+      installOnQuitCalls,
+      cancelHandOffCalls,
+      quitCalls,
+      exitCodes: [...exitCodes],
+    }),
+  };
+}
+
+async function flushMicrotasks(): Promise<void> {
+  for (let i = 0; i < 32; i += 1) {
+    await Promise.resolve();
+  }
+}
+
+describe("macTccQuitFilter", () => {
+  it("identifies macOS System Settings and TCC senders via 'spid' AppleEvent and explicit reasons", () => {
+    const fromBundleId = classifyMacTccQuitEvent(
+      { appleEvent: { attributeDescriptorForKeyword: (k: string | number) => (k === "spid" ? { int32Value: 512 } : null) } },
+      {
+        platform: "darwin",
+        ownPid: 1000,
+        resolveProcessIdentity: (pid) => (pid === 512 ? { bundleId: "com.apple.systempreferences" } : null),
+      },
+    );
+    assert.equal(fromBundleId.isTccQuit, true);
+    assert.equal(fromBundleId.source, "spid");
+
+    const fromExtensionPath = classifyMacTccQuitEvent(
+      { appleEvent: { [String(0x73706964)]: 615 } },
+      {
+        platform: "darwin",
+        ownPid: 1000,
+        resolveProcessIdentity: (pid) =>
+          pid === 615
+            ? {
+                processPath:
+                  "/System/Library/ExtensionKit/Extensions/PrivacyAndSecuritySettingsExtension.appex/Contents/MacOS/PrivacyAndSecuritySettingsExtension",
+              }
+            : null,
+      },
+    );
+    assert.equal(fromExtensionPath.isTccQuit, true);
+    assert.equal(fromExtensionPath.source, "spid");
+
+    const fromTccd = classifyMacTccQuitEvent(
+      { spid: 77 },
+      {
+        platform: "darwin",
+        ownPid: 1000,
+        resolveProcessIdentity: (pid) =>
+          pid === 77 ? { processPath: "/System/Library/PrivateFrameworks/TCC.framework/Support/tccd" } : null,
+      },
+    );
+    assert.equal(fromTccd.isTccQuit, true);
+    assert.equal(fromTccd.source, "spid");
+
+    const fromReason = classifyMacTccQuitEvent(
+      { reason: "tcc-permission-toggle" },
+      { platform: "darwin", ownPid: 1000 },
+    );
+    assert.equal(fromReason.isTccQuit, true);
+    assert.equal(fromReason.source, "reason");
+
+    const fromGuideBackground = classifyMacTccQuitEvent(
+      {},
+      { platform: "darwin", ownPid: 1000, permissionGuideOpen: true, appFocused: false },
+    );
+    assert.equal(fromGuideBackground.isTccQuit, true);
+    assert.equal(fromGuideBackground.source, "permission-guide-background");
+  });
+
+  it("fails closed on user, Dock, Finder, self, unknown, focused, and non-macOS quits", () => {
+    for (const [label, event, opts] of [
+      ["non-darwin linux", { reason: "tcc-permission-toggle" }, { platform: "linux" as const }],
+      ["non-darwin win32", { reason: "tcc-permission-toggle" }, { platform: "win32" as const }],
+      ["self spid", { spid: 1000 }, { platform: "darwin" as const, ownPid: 1000, permissionGuideOpen: true, appFocused: false }],
+      [
+        "Dock spid overrides open guide",
+        { spid: 222 },
+        {
+          platform: "darwin" as const,
+          ownPid: 1000,
+          permissionGuideOpen: true,
+          appFocused: false,
+          resolveProcessIdentity: () => ({ bundleId: "com.apple.dock" }),
+        },
+      ],
+      [
+        "Finder spid",
+        { spid: 333 },
+        {
+          platform: "darwin" as const,
+          ownPid: 1000,
+          resolveProcessIdentity: () => ({ bundleId: "com.apple.finder" }),
+        },
+      ],
+      [
+        "unknown pid",
+        { spid: 9999 },
+        { platform: "darwin" as const, ownPid: 1000, resolveProcessIdentity: () => null },
+      ],
+      [
+        "explicit user reason overrides open guide",
+        { reason: "user" },
+        { platform: "darwin" as const, ownPid: 1000, permissionGuideOpen: true, appFocused: false },
+      ],
+      [
+        "focused app Cmd+Q while guide open",
+        {},
+        { platform: "darwin" as const, ownPid: 1000, permissionGuideOpen: true, appFocused: true },
+      ],
+    ] as const) {
+      const verdict = classifyMacTccQuitEvent(event, opts);
+      assert.equal(verdict.isTccQuit, false, `expected non-TCC for ${label}`);
+    }
+  });
+});
+
+describe("mainQuit macOS System Settings TCC quit filter", () => {
+  it("skips confirmQuit modal and skips installOnQuit on macOS System Settings 'spid' quit", async () => {
+    const h = createHarness({
+      platform: "darwin",
+      busyThreads: 3,
+      resolveProcessIdentity: (pid) =>
+        pid === 808 ? { processPath: "/System/Applications/System Settings.app/Contents/MacOS/System Settings" } : null,
+    });
+
+    const evt = makeQuitEvent({ appleEvent: { spid: 808 } });
+    h.emitBeforeQuit(evt);
+    await flushMicrotasks();
+
+    const c = h.counts();
+    assert.equal(evt.defaultPrevented, true);
+    assert.equal(c.dialogCalls, 0, "TCC quit must not trap behind confirmQuit modal");
+    assert.equal(c.hostStopCalls, 1);
+    assert.equal(c.shellStopCalls, 1);
+    assert.equal(c.installOnQuitCalls, 0, "TCC restart must not run installOnQuit");
+    assert.deepEqual(c.exitCodes, [0]);
+    assert.ok(h.logs.some((l) => l.includes("trigger=restart") && l.includes("phase=before-quit")));
+    assert.ok(h.logs.some((l) => l.includes("phase=update-install") && l.includes("skipped:tcc")));
+  });
+
+  it("still prompts confirmQuit on normal user or Dock quit and resets state cleanly on cancel", async () => {
+    let response = 2; // Cancel first, then Stop
+    const h = createHarness({
+      platform: "darwin",
+      busyThreads: 2,
+      dialogHandler: async () => ({ response }),
+      resolveProcessIdentity: (pid) => (pid === 404 ? { bundleId: "com.apple.dock" } : null),
+    });
+
+    const dockQuit = makeQuitEvent({ appleEvent: { spid: 404 } });
+    h.emitBeforeQuit(dockQuit);
+    await flushMicrotasks();
+    assert.equal(h.counts().dialogCalls, 1);
+    assert.equal(h.counts().cancelHandOffCalls, 1);
+    assert.equal(h.counts().hostStopCalls, 0);
+
+    // Subsequent user quit succeeds cleanly because cancel reset quit state.
+    response = 1; // Stop
+    h.emitBeforeQuit(makeQuitEvent());
+    await flushMicrotasks();
+    assert.equal(h.counts().dialogCalls, 2);
+    assert.equal(h.counts().hostStopCalls, 1);
+    assert.equal(h.counts().installOnQuitCalls, 1);
+    assert.deepEqual(h.counts().exitCodes, [0]);
+  });
+
+  it("preempts a pending confirmQuit modal when a macOS System Settings TCC quit arrives without corrupting state", async () => {
+    let resolveModal!: (value: { readonly response: number }) => void;
+    const h = createHarness({
+      platform: "darwin",
+      busyThreads: 2,
+      dialogHandler: () =>
+        new Promise((resolve) => {
+          resolveModal = resolve;
+        }),
+      resolveProcessIdentity: (pid) => (pid === 909 ? { bundleId: "com.apple.systempreferences" } : null),
+    });
+
+    // User initiates quit -> confirmQuit modal opens and blocks.
+    h.emitBeforeQuit(makeQuitEvent());
+    await flushMicrotasks();
+    assert.equal(h.counts().dialogCalls, 1);
+    assert.equal(h.counts().hostStopCalls, 0);
+
+    // System Settings sends TCC permission-toggle quit while modal is still open.
+    h.emitBeforeQuit(makeQuitEvent({ appleEvent: { spid: 909 } }));
+    await flushMicrotasks();
+
+    assert.equal(h.counts().hostStopCalls, 1);
+    assert.equal(h.counts().installOnQuitCalls, 0);
+    assert.deepEqual(h.counts().exitCodes, [0]);
+
+    // Stale modal later resolving as Cancel must NOT reset state or call cancelHandOff.
+    resolveModal({ response: 2 });
+    await flushMicrotasks();
+    assert.equal(h.counts().cancelHandOffCalls, 0);
+  });
+
+  it("handles direct will-quit TCC event cleanly without orphaning owned host or running installOnQuit", async () => {
+    const h = createHarness({ platform: "darwin", busyThreads: 1 });
+    const willEvt = makeQuitEvent({ reason: "system-settings-tcc" });
+    h.mainQuit.finishWillQuit(willEvt as unknown as Electron.Event);
+    await flushMicrotasks();
+
+    const c = h.counts();
+    assert.equal(willEvt.defaultPrevented, true);
+    assert.equal(c.hostStopCalls, 1, "direct will-quit must still stop owned host");
+    assert.equal(c.shellStopCalls, 1);
+    assert.equal(c.installOnQuitCalls, 0);
+    assert.deepEqual(c.exitCodes, [0]);
+    assert.ok(h.logs.some((l) => l.includes("trigger=restart") && l.includes("phase=will-quit")));
+  });
+});

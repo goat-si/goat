@@ -44,6 +44,11 @@ use crate::ws::{InboxWires, Tx, WsOptions, connection, error, phone_app, send};
 #[path = "phone_denial.rs"]
 mod denial;
 pub(super) use denial::{deny_frame, deny_raw_frame};
+#[path = "phone_device_preview.rs"]
+mod device_preview;
+#[path = "phone_host_port.rs"]
+mod host_port;
+pub use host_port::live_host_bound_port;
 #[path = "phone_live_view.rs"]
 mod live_view;
 #[path = "phone_live_voice.rs"]
@@ -79,6 +84,12 @@ pub const VOICE_TRANSCRIBE_MAX_BODY_BYTES: usize = 22 * 1024 * 1024;
 /// `/api/voice/transcribe`): GOAT 1 voice input requires `orchestration:operate`
 /// (`apps/server/src/voiceTranscription.ts:446`).
 pub const PHONE_SPEECH_SCOPE: &str = "orchestration:operate";
+
+/// The scope read-only phone HTTP routes need (bot avatars, Media Studio capabilities/library/file).
+pub const PHONE_READ_SCOPE: &str = "orchestration:read";
+
+/// The scope mutating phone HTTP routes need (bot avatar uploads, Media Studio generation/writes).
+pub const PHONE_OPERATE_SCOPE: &str = "orchestration:operate";
 
 /// The scopes a phone needs to set a project's scripts (create with scripts, or update them).
 const PROJECT_SCRIPT_EDIT_SCOPES: &[&str] = &["orchestration:operate", "settings:write"];
@@ -327,7 +338,7 @@ pub fn accept_temp_web_delivery(
 }
 
 #[derive(Debug, Clone)]
-struct PhoneAddr(Arc<PhoneDeliveryClient>);
+pub(super) struct PhoneAddr(pub(super) Arc<PhoneDeliveryClient>);
 
 struct PhoneListener {
     rx: mpsc::Receiver<(PeerIo, PhoneDeliveryClient)>,
@@ -364,10 +375,10 @@ impl axum::serve::Listener for PhoneListener {
 }
 
 #[derive(Clone)]
-struct PhoneAuth {
-    phones: Arc<Phones>,
-    temp_web: Arc<TemporaryWebSessions>,
-    gate: PhoneGate,
+pub(super) struct PhoneAuth {
+    pub(super) phones: Arc<Phones>,
+    pub(super) temp_web: Arc<TemporaryWebSessions>,
+    pub(super) gate: PhoneGate,
 }
 
 #[derive(Clone)]
@@ -471,18 +482,22 @@ pub fn phone_router_with_services_and_mode(
         .artifacts
         .clone()
         .map(|r| r.route_layer(axum::middleware::from_fn(temporary_web_read_only_http)));
-    let connectors_phone_routes = services
+    let host_data_dir = services
         .account_data_dir
         .clone()
-        .or_else(|| host.files_internal_dir())
-        .map(|dir| {
-            crate::connectors_http::phone_router(host.clone(), dir).route_layer(
-                axum::middleware::from_fn_with_state(
-                    auth.clone(),
-                    require_owner_phone_account_access,
-                ),
-            )
-        });
+        .or_else(|| host.files_internal_dir());
+    let host_bound_port = services.host_bound_port.or_else(|| {
+        host_data_dir
+            .as_deref()
+            .and_then(|dir| live_host_bound_port(dir, &host.ui_token()))
+    });
+    let connectors_phone_routes = host_data_dir.clone().map(|dir| {
+        crate::connectors_http::phone_router_with_bound_port(host.clone(), dir, host_bound_port)
+            .route_layer(axum::middleware::from_fn_with_state(
+                auth.clone(),
+                require_owner_phone_account_access,
+            ))
+    });
     let account_routes = services
         .account_router
         .clone()
@@ -498,17 +513,37 @@ pub fn phone_router_with_services_and_mode(
                 require_owner_phone_account_access,
             ))
         });
-    let media_gen_routes = match (services.assets.clone(), services.account_data_dir.clone()) {
+    let media_gen_read_routes = match (services.assets.clone(), services.account_data_dir.clone()) {
         (Some(assets), Some(data_dir)) => Some(
-            crate::media_gen_http::phone_router(host.clone(), assets, data_dir.clone())
-                .merge(crate::bot_avatar_http::phone_router(host.clone(), data_dir))
+            crate::media_gen_http::phone_read_router(host.clone(), assets, data_dir.clone())
+                .merge(crate::bot_avatar_http::phone_read_router(
+                    host.clone(),
+                    data_dir,
+                ))
                 .route_layer(axum::middleware::from_fn_with_state(
                     auth.clone(),
-                    require_phone_speech_scope,
+                    require_phone_read_scope,
                 )),
         ),
         _ => None,
     };
+    let media_gen_write_routes = match (services.assets.clone(), services.account_data_dir.clone())
+    {
+        (Some(assets), Some(data_dir)) => Some(
+            crate::media_gen_http::phone_write_router(host.clone(), assets, data_dir.clone())
+                .merge(crate::bot_avatar_http::phone_write_router(
+                    host.clone(),
+                    data_dir,
+                ))
+                .route_layer(axum::middleware::from_fn_with_state(
+                    auth.clone(),
+                    require_phone_operate_scope,
+                )),
+        ),
+        _ => None,
+    };
+    let device_preview_routes =
+        device_preview::router(host.clone(), auth.clone(), host_data_dir, host_bound_port);
     let app = PhoneApp {
         host,
         phones,
@@ -575,9 +610,13 @@ pub fn phone_router_with_services_and_mode(
     let mut router = Router::new()
         .route(PHONE_WS_PATH, axum::routing::get(upgrade))
         .with_state(app)
-        .merge(speech_routes);
-    if let Some(media_gen) = media_gen_routes {
-        router = router.merge(media_gen);
+        .merge(speech_routes)
+        .merge(device_preview_routes);
+    if let Some(media_gen_read) = media_gen_read_routes {
+        router = router.merge(media_gen_read);
+    }
+    if let Some(media_gen_write) = media_gen_write_routes {
+        router = router.merge(media_gen_write);
     }
     if let Some(assets) = assets_router {
         router = router.merge(assets);
@@ -666,9 +705,90 @@ async fn temporary_web_read_only_http(
     next.run(req).await
 }
 
-fn has_phone_speech_scope(phones: &Phones, client: &PhoneDeliveryClient) -> bool {
+fn has_phone_scope(phones: &Phones, client: &PhoneDeliveryClient, scope: &str) -> bool {
     delivery_session_grant(phones, client)
-        .is_some_and(|(_, scopes)| scopes.iter().any(|s| s == PHONE_SPEECH_SCOPE))
+        .is_some_and(|(_, scopes)| scopes.iter().any(|s| s == scope))
+}
+
+fn has_phone_speech_scope(phones: &Phones, client: &PhoneDeliveryClient) -> bool {
+    has_phone_scope(phones, client, PHONE_SPEECH_SCOPE)
+}
+
+/// Runs after [require_paired_phone] on read-only media-gen and bot-avatar HTTP routes:
+/// the client's effective scopes must hold [PHONE_READ_SCOPE], and ephemeral `TemporaryWeb`
+/// sessions may never pivot via `?machine=` peer proxying.
+async fn require_phone_read_scope(
+    State(auth): State<PhoneAuth>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let Some(ConnectInfo(PhoneAddr(client))) = req.extensions().get::<ConnectInfo<PhoneAddr>>()
+    else {
+        return crate::account_http::json_response(
+            StatusCode::FORBIDDEN,
+            json!({
+                "error": {
+                    "code": "forbidden",
+                    "message": format!("This endpoint requires {PHONE_READ_SCOPE}.")
+                }
+            }),
+        );
+    };
+    if !has_phone_scope(&auth.phones, client, PHONE_READ_SCOPE) {
+        return crate::account_http::json_response(
+            StatusCode::FORBIDDEN,
+            json!({
+                "error": {
+                    "code": "forbidden",
+                    "message": format!("This endpoint requires {PHONE_READ_SCOPE}.")
+                }
+            }),
+        );
+    }
+    if client.is_temporary_web()
+        && req
+            .uri()
+            .query()
+            .is_some_and(|q| url::form_urlencoded::parse(q.as_bytes()).any(|(k, _)| k == "machine"))
+    {
+        return crate::account_http::json_response(
+            StatusCode::FORBIDDEN,
+            json!({
+                "error": {
+                    "code": "temporary_web_forbidden",
+                    "message": "Temporary web sessions cannot proxy requests to peer machines."
+                }
+            }),
+        );
+    }
+    next.run(req).await
+}
+
+/// Runs after [require_paired_phone] on mutating media-gen and bot-avatar HTTP routes:
+/// the client's effective scopes must hold [PHONE_OPERATE_SCOPE] (and never `TemporaryWeb`).
+async fn require_phone_operate_scope(
+    State(auth): State<PhoneAuth>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let allowed = req
+        .extensions()
+        .get::<ConnectInfo<PhoneAddr>>()
+        .is_some_and(|ConnectInfo(PhoneAddr(client))| {
+            !client.is_temporary_web() && has_phone_scope(&auth.phones, client, PHONE_OPERATE_SCOPE)
+        });
+    if !allowed {
+        return crate::account_http::json_response(
+            StatusCode::FORBIDDEN,
+            json!({
+                "error": {
+                    "code": "forbidden",
+                    "message": format!("This endpoint requires {PHONE_OPERATE_SCOPE}.")
+                }
+            }),
+        );
+    }
+    next.run(req).await
 }
 
 /// Runs after [require_paired_phone] on the speech routes: the client's effective scopes (the
@@ -856,6 +976,10 @@ impl PhoneSession {
                     return !c.account_verified
                         && roster::model_writer(trust_level, &scopes)
                         && roster::phone_model_change(frame);
+                }
+                if roster::is_hub_relay_frame(frame) {
+                    return !c.account_verified
+                        && roster::hub_relay_admitted(frame, trust_level, &scopes);
                 }
                 if !self.mobile_live_view.admits(frame) {
                     return false;

@@ -75,7 +75,8 @@
         "incompleteReasons": { "type": "array" },
         "scannedFiles": { "type": "integer" }
       },
-      "required": ["query", "hits", "incomplete", "incompleteReasons", "scannedFiles"]
+      "required": ["query", "hits", "incomplete", "incompleteReasons", "scannedFiles"],
+      "additionalProperties": false
     },
     "examples": [
       {
@@ -129,7 +130,8 @@
         "history": { "type": "array" },
         "conflicts": { "type": "array" }
       },
-      "required": ["path", "kind", "content", "revision", "bytes", "updatedAt", "synced", "virtualMerged", "conflicts"]
+      "required": ["path", "kind", "content", "revision", "bytes", "updatedAt", "synced", "virtualMerged", "conflicts"],
+      "additionalProperties": false
     },
     "examples": [
       {
@@ -197,7 +199,8 @@
         "bytes": { "type": "integer" },
         "created": { "type": "boolean" }
       },
-      "required": ["path", "revision", "bytes", "created"]
+      "required": ["path", "revision", "bytes", "created"],
+      "additionalProperties": false
     },
     "examples": [
       {
@@ -299,7 +302,8 @@
         "replaced": { "type": "boolean" },
         "category": { "type": "string" }
       },
-      "required": ["memoryId", "path", "revision", "scope", "replaced"]
+      "required": ["memoryId", "path", "revision", "scope", "replaced"],
+      "additionalProperties": false
     },
     "examples": [
       {
@@ -371,9 +375,11 @@
         "scrubbedHistoryEntries": { "type": "integer" },
         "purgedOps": { "type": "integer" },
         "removedConflicts": { "type": "integer" },
-        "noop": { "type": "boolean" }
+        "noop": { "type": "boolean" },
+        "externalUntouched": { "type": "array", "items": { "type": "string" } }
       },
-      "required": ["tombstoneId", "removedFiles", "updatedFiles", "scrubbedHistoryEntries", "purgedOps", "removedConflicts", "noop"]
+      "required": ["tombstoneId", "removedFiles", "updatedFiles", "scrubbedHistoryEntries", "purgedOps", "removedConflicts", "noop"],
+      "additionalProperties": false
     },
     "examples": [
       {
@@ -418,7 +424,8 @@
         "revision": { "type": "string" },
         "sources": { "type": "array" }
       },
-      "required": ["path", "revision", "sources"]
+      "required": ["path", "revision", "sources"],
+      "additionalProperties": false
     },
     "examples": [
       {
@@ -478,9 +485,19 @@
         "dreamLastRunAt": { "type": "string" },
         "dreamStage": { "type": "string" },
         "hasGitDir": { "type": "boolean" },
-        "pendingL1Approval": { "type": "object" }
+        "pendingL1Approval": { "type": "object" },
+        "pendingL1Approvals": { "type": "array", "items": { "type": "object" } },
+        "dreamModel": { "type": "object" },
+        "dreamResolvedModel": { "type": "string" },
+        "dreamResolvedMode": { "type": "string" },
+        "dreamFallbackReason": { "type": "string" },
+        "dreamLastRunTier": { "type": "string" },
+        "dreamLastRunModel": { "type": "string" },
+        "dreamLastRunSummary": { "type": "string" },
+        "tombstonePurgeProgress": { "type": "array", "items": { "type": "object" } }
       },
-      "required": ["enabled", "syncEnabled", "deviceId", "fileCount", "conflictCount", "tombstoneCount", "indexState", "budget", "sync", "updatedAt"]
+      "required": ["enabled", "syncEnabled", "deviceId", "fileCount", "conflictCount", "tombstoneCount", "indexState", "budget", "sync", "updatedAt"],
+      "additionalProperties": false
     },
     "examples": [
       {

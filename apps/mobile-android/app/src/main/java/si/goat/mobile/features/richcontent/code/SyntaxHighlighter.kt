@@ -3,14 +3,100 @@ package si.goat.mobile.features.richcontent.code
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * Deterministic, pure-Kotlin syntax tokenizer and Compose [AnnotatedString] highlighter covering
  * every language ID in [HIGHLIGHTS_LANGUAGE_IDS] and [NATIVE_HIGHLIGHT_FENCES]. Unknown languages,
  * disabled (streaming) fences, code above [MAX_CHAT_HIGHLIGHT_CHARACTERS], and single lines longer
  * than [MAX_HIGHLIGHTED_LINE_LENGTH] remain plain text.
+ *
+ * Results are cached in bounded LRUs keyed by normalized `(code, languageId, isDark)` so 120Hz
+ * LazyColumn recycling hits memory in O(1), and [highlightAsync] offloads cache misses off main.
  */
 object SyntaxHighlighter {
+    internal const val MAX_HIGHLIGHT_ENTRIES: Int = 128
+    internal const val MAX_HIGHLIGHT_LINES_ENTRIES: Int = 32
+
+    private data class HighlightCacheKey(
+        val code: String,
+        val languageId: Int,
+        val isDark: Boolean,
+    )
+
+    private val cacheLock = Any()
+    private val highlightLru = object : LinkedHashMap<HighlightCacheKey, AnnotatedString>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<HighlightCacheKey, AnnotatedString>?): Boolean =
+            size > MAX_HIGHLIGHT_ENTRIES
+    }
+    private val highlightLinesLru =
+        object : LinkedHashMap<HighlightCacheKey, List<AnnotatedString>>(16, 0.75f, true) {
+            override fun removeEldestEntry(
+                eldest: MutableMap.MutableEntry<HighlightCacheKey, List<AnnotatedString>>?,
+            ): Boolean = size > MAX_HIGHLIGHT_LINES_ENTRIES
+        }
+
+    internal var highlightComputeCount: Long = 0L
+        private set
+
+    fun clearCache() {
+        synchronized(cacheLock) {
+            highlightLru.clear()
+            highlightLinesLru.clear()
+        }
+    }
+
+    internal fun clearCacheForTests() {
+        synchronized(cacheLock) {
+            highlightLru.clear()
+            highlightLinesLru.clear()
+            highlightComputeCount = 0L
+        }
+    }
+
+    internal fun cachedEntryCountForTests(): Int = synchronized(cacheLock) { highlightLru.size }
+
+    /**
+     * Returns an instant [AnnotatedString] if highlighting is unnecessary (disabled, empty, over
+     * cap, or unknown language) or already present in the bounded LRU cache; returns `null` on a
+     * highlightable cache miss so UI callers can offload work via [highlightAsync].
+     */
+    fun cachedHighlightOrNull(
+        code: String,
+        language: String?,
+        isDark: Boolean,
+        enabled: Boolean = true,
+    ): AnnotatedString? {
+        if (!enabled || code.isEmpty() || code.length > MAX_CHAT_HIGHLIGHT_CHARACTERS) {
+            return AnnotatedString(code)
+        }
+        val languageId = highlightLanguageId(resolveHighlightLanguage(language = language))
+        if (languageId == 0) return AnnotatedString(code)
+        val key = HighlightCacheKey(code = code, languageId = languageId, isDark = isDark)
+        return synchronized(cacheLock) { highlightLru[key] }
+    }
+
+    /**
+     * Highlights [code] off the main thread on cache misses (defaulting to [Dispatchers.Default])
+     * and populates the bounded LRU so subsequent scroll recycles resolve synchronously in O(1).
+     */
+    suspend fun highlightAsync(
+        code: String,
+        language: String?,
+        isDark: Boolean,
+        enabled: Boolean = true,
+        dispatcher: CoroutineDispatcher = Dispatchers.Default,
+    ): AnnotatedString {
+        cachedHighlightOrNull(code = code, language = language, isDark = isDark, enabled = enabled)?.let {
+            return it
+        }
+        return withContext(dispatcher) {
+            highlight(code = code, language = language, isDark = isDark, enabled = enabled)
+        }
+    }
+
     fun highlight(
         code: String,
         language: String?,
@@ -20,19 +106,33 @@ object SyntaxHighlighter {
         if (!enabled || code.isEmpty() || code.length > MAX_CHAT_HIGHLIGHT_CHARACTERS) {
             return AnnotatedString(code)
         }
-        val tokens = tokenize(code, language)
-        if (tokens.isEmpty()) return AnnotatedString(code)
-        val palette = SyntaxColorPalette.forTheme(isDark)
-        return buildAnnotatedString {
-            append(code)
-            for (token in tokens) {
-                addStyle(
-                    style = SpanStyle(color = palette.colorFor(token.kind)),
-                    start = token.start,
-                    end = token.end,
-                )
+        val languageId = highlightLanguageId(resolveHighlightLanguage(language = language))
+        if (languageId == 0) return AnnotatedString(code)
+        val key = HighlightCacheKey(code = code, languageId = languageId, isDark = isDark)
+        synchronized(cacheLock) {
+            highlightLru[key]?.let { return it }
+        }
+        val tokens = tokenizeForLanguageId(code, languageId)
+        val styled = if (tokens.isEmpty()) {
+            AnnotatedString(code)
+        } else {
+            val palette = SyntaxColorPalette.forTheme(isDark)
+            buildAnnotatedString {
+                append(code)
+                for (token in tokens) {
+                    addStyle(
+                        style = SpanStyle(color = palette.colorFor(token.kind)),
+                        start = token.start,
+                        end = token.end,
+                    )
+                }
             }
         }
+        synchronized(cacheLock) {
+            highlightComputeCount += 1L
+            highlightLru[key] = styled
+        }
+        return styled
     }
 
     /**
@@ -46,56 +146,70 @@ object SyntaxHighlighter {
         isDark: Boolean,
         enabled: Boolean = true,
     ): List<AnnotatedString> {
+        if (!enabled || code.isEmpty() || code.length > MAX_CHAT_HIGHLIGHT_CHARACTERS) {
+            return code.split('\n').map { AnnotatedString(it.removeSuffix("\r")) }
+        }
+        val languageId = highlightLanguageId(resolveHighlightLanguage(language = language))
+        if (languageId == 0) {
+            return code.split('\n').map { AnnotatedString(it.removeSuffix("\r")) }
+        }
+        val key = HighlightCacheKey(code = code, languageId = languageId, isDark = isDark)
+        synchronized(cacheLock) {
+            highlightLinesLru[key]?.let { return it }
+        }
         val rawLines = code.split('\n')
         val cleanLines = rawLines.map { it.removeSuffix("\r") }
-        if (!enabled || code.isEmpty() || code.length > MAX_CHAT_HIGHLIGHT_CHARACTERS) {
-            return cleanLines.map(::AnnotatedString)
-        }
-        val tokens = tokenize(code, language)
-        if (tokens.isEmpty()) return cleanLines.map(::AnnotatedString)
-        val palette = SyntaxColorPalette.forTheme(isDark)
+        val tokens = tokenizeForLanguageId(code, languageId)
+        val result = if (tokens.isEmpty()) {
+            cleanLines.map(::AnnotatedString)
+        } else {
+            val palette = SyntaxColorPalette.forTheme(isDark)
+            val linesOut = ArrayList<AnnotatedString>(rawLines.size)
+            var lineStart = 0
+            var tokenIdx = 0
+            val tokenCount = tokens.size
+            for (index in rawLines.indices) {
+                val rawLine = rawLines[index]
+                val cleanLine = cleanLines[index]
+                val cleanEnd = lineStart + cleanLine.length
+                val nextLineStart = lineStart + rawLine.length + 1
 
-        val result = ArrayList<AnnotatedString>(rawLines.size)
-        var lineStart = 0
-        var tokenIdx = 0
-        val tokenCount = tokens.size
-        for (index in rawLines.indices) {
-            val rawLine = rawLines[index]
-            val cleanLine = cleanLines[index]
-            val cleanEnd = lineStart + cleanLine.length
-            val nextLineStart = lineStart + rawLine.length + 1
-
-            while (tokenIdx < tokenCount && tokens[tokenIdx].end <= lineStart) {
-                tokenIdx++
-            }
-            if (cleanLine.isEmpty() || tokenIdx >= tokenCount || tokens[tokenIdx].start >= cleanEnd) {
-                result.add(AnnotatedString(cleanLine))
-            } else {
-                var scan = tokenIdx
-                val styled = buildAnnotatedString {
-                    append(cleanLine)
-                    while (scan < tokenCount && tokens[scan].start < cleanEnd) {
-                        val token = tokens[scan]
-                        val spanStart = maxOf(token.start, lineStart) - lineStart
-                        val spanEnd = minOf(token.end, cleanEnd) - lineStart
-                        if (spanStart < spanEnd) {
-                            addStyle(
-                                style = SpanStyle(color = palette.colorFor(token.kind)),
-                                start = spanStart,
-                                end = spanEnd,
-                            )
-                        }
-                        if (token.end <= cleanEnd) {
-                            scan++
-                        } else {
-                            break
+                while (tokenIdx < tokenCount && tokens[tokenIdx].end <= lineStart) {
+                    tokenIdx++
+                }
+                if (cleanLine.isEmpty() || tokenIdx >= tokenCount || tokens[tokenIdx].start >= cleanEnd) {
+                    linesOut.add(AnnotatedString(cleanLine))
+                } else {
+                    var scan = tokenIdx
+                    val styled = buildAnnotatedString {
+                        append(cleanLine)
+                        while (scan < tokenCount && tokens[scan].start < cleanEnd) {
+                            val token = tokens[scan]
+                            val spanStart = maxOf(token.start, lineStart) - lineStart
+                            val spanEnd = minOf(token.end, cleanEnd) - lineStart
+                            if (spanStart < spanEnd) {
+                                addStyle(
+                                    style = SpanStyle(color = palette.colorFor(token.kind)),
+                                    start = spanStart,
+                                    end = spanEnd,
+                                )
+                            }
+                            if (token.end <= cleanEnd) {
+                                scan++
+                            } else {
+                                break
+                            }
                         }
                     }
+                    tokenIdx = scan
+                    linesOut.add(styled)
                 }
-                tokenIdx = scan
-                result.add(styled)
+                lineStart = nextLineStart
             }
-            lineStart = nextLineStart
+            linesOut
+        }
+        synchronized(cacheLock) {
+            highlightLinesLru[key] = result
         }
         return result
     }
@@ -105,6 +219,10 @@ object SyntaxHighlighter {
         val resolved = resolveHighlightLanguage(language = language)
         val id = highlightLanguageId(resolved)
         if (id == 0) return emptyList()
+        return tokenizeForLanguageId(code, id)
+    }
+
+    private fun tokenizeForLanguageId(code: String, id: Int): List<SyntaxToken> {
         val profile = SyntaxLanguageProfiles.forLanguageId(id)
 
         val rawTokens = when (profile.mode) {

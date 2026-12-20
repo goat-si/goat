@@ -1,0 +1,443 @@
+import SwiftUI
+
+/// RN `STATUS_LABEL_BY_STATUS` (`thread-list-v2-row-meta.tsx:23-66`): the word, icon and tone for each host status.
+/// Needs-you states share the focus signal, running work stays muted ink, and ready shows no word (`INV-08`).
+public struct ThreadRowStatusPresentation: Sendable, Equatable {
+    public enum Tone: Sendable, Equatable {
+        case warning
+        case focus
+        case muted
+        case danger
+    }
+
+    public let label: String
+    public let systemImage: String
+    public let tone: Tone
+    /// RN draws Working with a small spinner in place of its icon.
+    public let showsSpinner: Bool
+
+    public init(label: String, systemImage: String, tone: Tone, showsSpinner: Bool = false) {
+        self.label = label
+        self.systemImage = systemImage
+        self.tone = tone
+        self.showsSpinner = showsSpinner
+    }
+
+    public static func presentation(for status: ThreadListStatus) -> ThreadRowStatusPresentation? {
+        switch status {
+        case .approval: return .init(label: "Approval", systemImage: "exclamationmark.shield", tone: .warning)
+        case .input: return .init(label: "Input", systemImage: "questionmark.bubble", tone: .focus)
+        case .request: return .init(label: "Request", systemImage: "person.crop.circle", tone: .focus)
+        case .working: return .init(label: "Working", systemImage: "circle.dashed", tone: .muted, showsSpinner: true)
+        case .waiting: return .init(label: "Waiting", systemImage: "circle.dashed.inset.filled", tone: .muted)
+        case .failed: return .init(label: "Failed", systemImage: "exclamationmark.circle", tone: .danger)
+        case .limited: return .init(label: "Limited", systemImage: "exclamationmark.circle", tone: .warning)
+        case .ready: return nil
+        }
+    }
+
+    func color(_ palette: GoatColorPalette) -> Color {
+        switch tone {
+        case .warning: return palette.warning.color
+        case .focus: return palette.focus.color
+        case .muted: return palette.foregroundMuted.color
+        case .danger: return palette.danger.color
+        }
+    }
+}
+
+/// RN's row mark (`thread-list-v2-items.tsx:1045-1081`): the thread's provider, or nothing when it is unknown.
+enum ThreadRowLeadingMark {
+    static func providerID(for thread: ThreadSummary) -> String? {
+        guard let provider = thread.providerID, !provider.isEmpty else { return nil }
+        return provider
+    }
+}
+
+/// RN `shouldRecedeThreadRow` (`thread-row-emphasis.ts:3-8`): unselected running/waiting rows recede to 0.55
+/// opacity and regular title weight so actionable Input/Approval/unread rows stand out.
+public enum ThreadRowEmphasis {
+    public static func shouldRecede(status: ThreadListStatus, selected: Bool) -> Bool {
+        !selected && (status == .working || status == .waiting)
+    }
+}
+
+/// RN `ThreadListV2Row`: a card row (title, status or time, origin line) or a slim settled/snoozed row,
+/// with RN's left swipe (`swipeActions`) and long-press menu (`contextMenu`).
+struct ThreadRowView: View, Equatable {
+    @Environment(\.goatPalette) private var palette
+    let row: ThreadListRowModel
+    let swipe: ThreadRowSwipe
+    let menu: [ThreadRowMenuEntry]
+    let showsPreview: Bool
+    let snoozeWakeLabel: String?
+    /// RN's pull request badge, present only when its route can open (P6G4-12).
+    var pullRequest: ThreadRowPullRequest?
+    var onOpenPullRequest: (GoatRoute) -> Void = { _ in }
+    /// RN shows the paired machine's label only when more than one machine is connected.
+    var showsMachineLabel = true
+    /// The row can mark its wake read (the Woke label's dismiss action).
+    var canDismissWoke = false
+    /// Selected in split-view sidebar: prevents receding emphasis (RN `shouldRecedeThreadRow`).
+    var isSelected = false
+    /// Phone card rows carry RN's `ml-5 h-px bg-border-subtle` trailing divider (`thread-list-v2-items.tsx:1300-1302`).
+    var showsTrailingDivider = true
+    let onOpen: () -> Void
+    let onAction: (ThreadRowAction) -> Void
+
+    nonisolated static func == (lhs: ThreadRowView, rhs: ThreadRowView) -> Bool {
+        lhs.row == rhs.row
+            && lhs.swipe == rhs.swipe
+            && lhs.menu == rhs.menu
+            && lhs.showsPreview == rhs.showsPreview
+            && lhs.snoozeWakeLabel == rhs.snoozeWakeLabel
+            && lhs.pullRequest?.badge == rhs.pullRequest?.badge
+            && lhs.pullRequest?.route == rhs.pullRequest?.route
+            && lhs.showsMachineLabel == rhs.showsMachineLabel
+            && lhs.canDismissWoke == rhs.canDismissWoke
+            && lhs.isSelected == rhs.isSelected
+            && lhs.showsTrailingDivider == rhs.showsTrailingDivider
+    }
+
+    private var thread: ThreadSummary { row.thread }
+    private var isSlim: Bool { row.variant == .slim }
+    private var isReceded: Bool {
+        !isSlim && ThreadRowEmphasis.shouldRecede(status: ThreadRowVoiceOver.status(row), selected: isSelected)
+    }
+
+    var body: some View {
+        // The row opens on tap and is not a Button, so the pull request badge's Button is a sibling target, never
+        // nested in the row's (pass 10 P10T2-02).
+        let clampedDepth = min(max(row.depth, 0), LaunchFoldConstants.maxIndent)
+        let indentWidth = CGFloat(clampedDepth * LaunchFoldConstants.indent)
+        return VStack(spacing: 0) {
+            HStack(alignment: .center, spacing: 0) {
+                if clampedDepth > 0 {
+                    LaunchIndentGuideView(depth: clampedDepth)
+                        .padding(.leading, 20)
+                }
+                VStack(alignment: .leading, spacing: isSlim ? 0 : 4) {
+                    titleLine
+                    if !isSlim {
+                        let meta = ThreadRowOrigin.meta(for: thread, remoteMachineName: row.lifecycle.remoteMachineName,
+                                                        showsMachine: showsMachineLabel)
+                        HStack(spacing: 6) {
+                            // RN `ProjectFavicon` default folder mark (`ProjectFavicon.tsx:177-184`, `thread-list-v2-items.tsx:988-1002`),
+                            // aligned flush with the row's leading edge directly below the provider icon.
+                            if !meta.origin.isEmpty {
+                                Image(systemName: "folder.fill")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(palette.iconMuted.color)
+                                    .frame(width: 15, height: 15)
+                                    .accessibilityHidden(true)
+                            }
+                            // RN: the origin is flex-1, so the badge and the machine label sit at the trailing edge.
+                            Text(meta.origin)
+                                .font(.footnote)
+                                .foregroundStyle(palette.foregroundMuted.color)
+                                .lineLimit(1)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            if let pullRequest {
+                                pullRequestBadge(pullRequest)
+                            }
+                            if !meta.environment.isEmpty {
+                                Text(meta.environment)
+                                    .font(.footnote)
+                                    .foregroundStyle(palette.foregroundMuted.color)
+                                    .lineLimit(1)
+                            }
+                        }
+                        if showsPreview && !thread.previewText.isEmpty {
+                            Text(thread.previewText)
+                                .font(.footnote)
+                                .foregroundStyle(palette.foregroundMuted.color)
+                                .lineLimit(1)
+                        }
+                    } else if showsPreview && !thread.previewText.isEmpty {
+                        // Settled/snoozed FTS search hits render as `.slim`; keep match snippet visible while searching.
+                        Text(thread.previewText)
+                            .font(.footnote)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                            .lineLimit(1)
+                            .padding(.top, 2)
+                    }
+                }
+                .opacity(isReceded ? 0.55 : 1.0)
+                .padding(.leading, clampedDepth > 0 ? 4 : 20)
+                .padding(.trailing, 20)
+                .padding(.vertical, isSlim ? 9 : (row.hasLaunchGroup ? 9 : 11))
+                .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
+            }
+
+            if !isSlim && showsTrailingDivider && !row.hasLaunchGroup {
+                Rectangle()
+                    .fill(RNWorkspaceSurfaces.borderSubtle(for: palette))
+                    .frame(height: GoatTokens.Layout.hairlineWidth)
+                    .padding(.leading, 20 + indentWidth)
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture(perform: onOpen)
+        // RN keeps the row one accessible element and offers the badge as the row's openPullRequests action, because
+        // VoiceOver cannot focus buttons inside the accessible row (thread-list-v2-items.tsx:588-595,1286-1297).
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityLabel)
+        .accessibilityHint(accessibilityHint)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction(.default) { onOpen() }
+        .threadRowPullRequestAction(pullRequest, open: onOpenPullRequest)
+        .threadRowDismissWokeAction(canDismissWoke && ThreadRowVoiceOver.showsWoke(row) && !isSlim) { onAction(.dismissWoke) }
+        .contextMenu { ThreadRowMenuContent(entries: ThreadRowActionResolver.layoutMenu(menu, nested: true), onAction: onAction) }
+        .swipeActions(edge: .trailing, allowsFullSwipe: swipe.primary != nil) {
+            if let primary = swipe.primary {
+                Button(role: primary.destructive ? .destructive : nil) {
+                    onAction(primary.action)
+                } label: {
+                    Label(primary.label, systemImage: primary.systemImage)
+                }
+                .tint(primary.destructive ? palette.danger.color : Self.swipeTint(palette, primary: true))
+                .accessibilityLabel(primary.accessibilityLabel)
+            }
+            if let snooze = swipe.snooze {
+                Menu {
+                    Section("Snooze until") { ThreadRowMenuContent(entries: snooze, onAction: onAction) }
+                } label: {
+                    Label("Snooze", systemImage: "clock")
+                }
+                .tint(Self.swipeTint(palette, primary: false))
+                .accessibilityLabel("Choose when to snooze \(thread.title)")
+            }
+        }
+    }
+
+    /// System swipe labels are always white, so Dark uses the dark grey surfaces instead of RN's light
+    /// primary circle with dark ink (listed under native look deviations).
+    static func swipeTint(_ palette: GoatColorPalette, primary: Bool) -> Color {
+        if RNWorkspaceSurfaces.isDark(palette) {
+            return primary ? palette.border.color : palette.groupedCard.color
+        }
+        return primary ? palette.primary.color : palette.foregroundMuted.color
+    }
+
+    private var titleLine: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            leadingMark
+            Text(thread.title)
+                .font(isSlim ? .subheadline : .body)
+                .fontWeight(isReceded ? .regular : (isUnread ? .semibold : (isSlim ? .regular : .medium)))
+                .foregroundStyle(isSlim ? palette.foregroundMuted.color : palette.foreground.color)
+                .lineLimit(1)
+                .layoutPriority(1)
+            Spacer(minLength: 8)
+            trailing
+                .fixedSize(horizontal: true, vertical: false)
+        }
+    }
+
+    @ViewBuilder
+    private var trailing: some View {
+        HStack(spacing: 6) {
+            if ThreadRowTrailing.showsQueuedIcon(row) {
+                // RN `QueuedMessageIcon` (`queued-message-icon.tsx`); the row label already says it.
+                Image(systemName: "tray.and.arrow.up")
+                    .font(.caption2)
+                    .foregroundStyle(palette.iconMuted.color)
+                    .accessibilityHidden(true)
+            }
+            if row.pinned {
+                Image(systemName: "pin")
+                    .font(.caption)
+                    .foregroundStyle(palette.iconMuted.color)
+                    .accessibilityLabel("Pinned")
+            }
+            switch ThreadRowTrailing.resolve(row, snoozeWakeLabel: snoozeWakeLabel, canDismissWoke: canDismissWoke) {
+            case .wake(let label):
+                Text(label)
+                    .font(.footnote)
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .goatTabularDigits()
+            case .woke(let dismissible):
+                wokeLabel(dismissible: dismissible)
+            case .status(let status):
+                HStack(spacing: 4) {
+                    Text(status.label)
+                        .font(.footnote.weight(.bold))
+                    if status.showsSpinner {
+                        // RN scales the 20 pt indicator to the 13 pt status icons (`thread-list-v2-row-meta.tsx:68-70`).
+                        // The hidden icon keeps the row's baseline; the spinner draws over it.
+                        Image(systemName: status.systemImage)
+                            .font(.caption.weight(.semibold))
+                            .hidden()
+                            .overlay {
+                                ProgressView()
+                                    .controlSize(.small)
+                                    .scaleEffect(13.0 / 20.0)
+                                    .tint(status.color(palette))
+                            }
+                    } else {
+                        Image(systemName: status.systemImage)
+                            .font(.caption.weight(.semibold))
+                    }
+                }
+                .foregroundStyle(status.color(palette))
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(status.label)
+            case .time:
+                // RN redraws the label when it next changes (`lib/time.ts:32-44`).
+                TimelineView(ThreadRelativeTimeSchedule(since: thread.updatedAt)) { context in
+                    Text(ThreadRelativeTime.label(since: thread.updatedAt, now: context.date))
+                        .font(.footnote)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .goatTabularDigits()
+                }
+            case .none:
+                EmptyView()
+            }
+        }
+    }
+
+    /// RN's Woke label (`thread-list-v2-items.tsx:1106-1135`): bell and bold "Woke" in the warning tone; a tap marks the
+    /// wake read, with RN's touch target grown into the row padding.
+    @ViewBuilder
+    private func wokeLabel(dismissible: Bool) -> some View {
+        let label = HStack(spacing: 4) {
+            Image(systemName: "bell.badge")
+                .font(.caption.weight(.semibold))
+            Text("Woke")
+                .font(.footnote.weight(.bold))
+                .lineLimit(1)
+        }
+        .foregroundStyle(palette.warning.color)
+        if dismissible {
+            Button { onAction(.dismissWoke) } label: {
+                label.padding(10).contentShape(Rectangle()).padding(-10)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Dismiss Woke notification")
+        } else {
+            label
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Woke")
+        }
+    }
+
+    @ViewBuilder
+    private var leadingMark: some View {
+        if let provider = ThreadRowLeadingMark.providerID(for: thread) {
+            GoatProviderGlyph(provider: provider, size: 14)
+                .foregroundStyle(palette.foreground.color)
+                .accessibilityHidden(true)
+        }
+    }
+
+    private var isUnread: Bool { ThreadRowVoiceOver.isUnread(row) }
+
+    /// RN's row pull request badge (`thread-list-v2-items.tsx:1199-1238`): glyph and monospaced label in the state's
+    /// tint; its own tap target inside the row.
+    private func pullRequestBadge(_ pullRequest: ThreadRowPullRequest) -> some View {
+        let badge = pullRequest.badge
+        return Button { onOpenPullRequest(pullRequest.route) } label: {
+            HStack(spacing: 3) {
+                Image(systemName: badge.systemImage)
+                    .font(.caption2.weight(.semibold))
+                Text(badge.label)
+                    .font(.caption.monospaced())
+                    .lineLimit(1)
+            }
+            .foregroundStyle(badge.tint(palette))
+            // RN grows the touch target into the row padding without moving the badge (`thread-list-v2-items.tsx:1199-1203`).
+            .padding(10)
+            .contentShape(Rectangle())
+            .padding(-10)
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(badge.actionAccessibilityLabel)
+    }
+
+    private var accessibilityLabel: String {
+        ThreadRowVoiceOver.label(row, timeLabel: ThreadRelativeTime.label(since: thread.updatedAt, now: Date()),
+                                 snoozeWakeLabel: snoozeWakeLabel)
+    }
+
+    /// RN `swipeAccessibilityHint` (`thread-list-v2-items.tsx:970-977`).
+    private var accessibilityHint: String {
+        guard let primary = swipe.primary else {
+            return swipe.snooze == nil ? "Opens the thread" : "Opens the thread. Swipe left for snooze actions."
+        }
+        let action = primary.label.lowercased()
+        return swipe.snooze == nil
+            ? "Opens the thread. Swipe left to \(action)."
+            : "Opens the thread. Swipe left for \(action) and snooze actions."
+    }
+}
+
+/// Renders `ThreadRowMenuEntry` lists as native menu buttons and nested submenus (`More >`, `Arrange >`, `Snooze >`).
+struct ThreadRowMenuContent: View {
+    let entries: [ThreadRowMenuEntry]
+    let onAction: (ThreadRowAction) -> Void
+
+    var body: some View {
+        ForEach(entries) { entry in
+            if entry.children.isEmpty {
+                button(entry)
+            } else {
+                Menu {
+                    ThreadRowMenuContent(entries: entry.children, onAction: onAction)
+                } label: {
+                    if let image = entry.systemImage { Label(entry.title, systemImage: image) } else { Text(entry.title) }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func button(_ entry: ThreadRowMenuEntry) -> some View {
+        Button(role: entry.destructive ? .destructive : nil) {
+            if let action = entry.action { onAction(action) }
+        } label: {
+            if entry.checked {
+                Label(entry.title, systemImage: "checkmark")
+            } else if let subtitle = entry.subtitle {
+                Text(entry.title)
+                Text(subtitle)
+                if let image = entry.systemImage {
+                    Image(systemName: image)
+                }
+            } else if let image = entry.systemImage {
+                Label(entry.title, systemImage: image)
+            } else {
+                Text(entry.title)
+            }
+        }
+        .disabled(entry.disabled)
+    }
+}
+
+/// The row's VoiceOver actions beyond opening the thread (RN `rowAccessibilityActions`, `thread-list-v2-items.tsx:588-595`).
+enum ThreadRowAccessibility {
+    static func actionNames(pullRequest: ThreadPullRequestBadge?) -> [String] {
+        pullRequest.map { [$0.actionAccessibilityLabel] } ?? []
+    }
+}
+
+extension View {
+    /// RN's `openPullRequests` row action, named with the badge's action label.
+    @ViewBuilder
+    func threadRowPullRequestAction(_ pullRequest: ThreadRowPullRequest?, open: @escaping (GoatRoute) -> Void) -> some View {
+        if let pullRequest, let name = ThreadRowAccessibility.actionNames(pullRequest: pullRequest.badge).first {
+            accessibilityAction(named: Text(name)) { open(pullRequest.route) }
+        } else {
+            self
+        }
+    }
+
+    /// RN's `dismissWoke` row action (`thread-list-v2-items.tsx:588-595,1295`).
+    @ViewBuilder
+    func threadRowDismissWokeAction(_ available: Bool, dismiss: @escaping () -> Void) -> some View {
+        if available {
+            accessibilityAction(named: Text("Dismiss Woke notification"), dismiss)
+        } else {
+            self
+        }
+    }
+}

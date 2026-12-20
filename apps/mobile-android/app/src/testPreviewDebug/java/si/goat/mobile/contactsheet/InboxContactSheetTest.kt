@@ -23,8 +23,12 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.DemoLaunch
-import si.goat.mobile.MainActivity
-import si.goat.mobile.core.*
+import si.goat.mobile.app.MainActivity
+import si.goat.mobile.core.auth.AppThemeMode
+import si.goat.mobile.core.transport.FleetPreferences
+import si.goat.mobile.core.transport.FleetSelectionStore
+import si.goat.mobile.features.inbox.InboxQueueSnapshot
+import si.goat.mobile.preview.PreviewGoatCoreClient
 
 /** RN features/workspace/InboxTabScreen.tsx:812-1330: capture the Inbox inside its shell. */
 @RunWith(RobolectricTestRunner::class)

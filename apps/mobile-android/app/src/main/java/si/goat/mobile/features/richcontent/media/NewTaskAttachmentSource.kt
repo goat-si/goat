@@ -1,7 +1,7 @@
 package si.goat.mobile.features.richcontent.media
 
-import si.goat.mobile.core.HostCallResult
-import si.goat.mobile.core.HostMediaPayload
+import si.goat.mobile.core.media.HostCallResult
+import si.goat.mobile.core.media.HostMediaPayload
 
 /**
  * RN `@goat2/client` `COMPOSER_PASTE_INLINE_UNWRAP_MAX_CHARS` (`packages/goat2-client/src/composerPaste.ts:8`).

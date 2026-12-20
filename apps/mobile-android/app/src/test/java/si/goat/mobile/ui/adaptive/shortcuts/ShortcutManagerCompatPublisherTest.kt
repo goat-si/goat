@@ -15,6 +15,16 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import si.goat.mobile.features.adaptive.shortcuts.EXTRA_SHORTCUT_HREF
+import si.goat.mobile.features.adaptive.shortcuts.LauncherShortcutSyncState
+import si.goat.mobile.features.adaptive.shortcuts.NEW_TASK_SHORTCUT_ID
+import si.goat.mobile.features.adaptive.shortcuts.NEW_TASK_SHORTCUT_TITLE
+import si.goat.mobile.features.adaptive.shortcuts.RecentThreadShortcut
+import si.goat.mobile.features.adaptive.shortcuts.RecentThreadShortcutSync
+import si.goat.mobile.features.adaptive.shortcuts.SharedPreferencesRecentThreadShortcutStore
+import si.goat.mobile.features.adaptive.shortcuts.ShortcutManagerCompatPublisher
+import si.goat.mobile.features.adaptive.shortcuts.buildShortcutActions
+import si.goat.mobile.features.adaptive.shortcuts.launcherShortcutHref
 
 /**
  * Robolectric tests for [ShortcutManagerCompatPublisher],
@@ -53,14 +63,14 @@ class ShortcutManagerCompatPublisherTest {
         assertEquals(NEW_TASK_SHORTCUT_ID, dynamic[0].id)
         assertEquals(NEW_TASK_SHORTCUT_TITLE, dynamic[0].shortLabel.toString())
         assertEquals(Intent.ACTION_VIEW, dynamic[0].intent.action)
-        assertEquals("si.goat.mobile.MainActivity", dynamic[0].intent.component?.className)
+        assertEquals("si.goat.mobile.app.MainActivity", dynamic[0].intent.component?.className)
         assertEquals("/new", dynamic[0].intent.getStringExtra(EXTRA_SHORTCUT_HREF))
         assertEquals("/new", launcherShortcutHref(dynamic[0].intent))
 
         assertEquals("thread:/threads/env%201/thread%2F2", dynamic[1].id)
         assertEquals("Spaced out", dynamic[1].shortLabel.toString())
         assertEquals(Intent.ACTION_VIEW, dynamic[1].intent.action)
-        assertEquals("si.goat.mobile.MainActivity", dynamic[1].intent.component?.className)
+        assertEquals("si.goat.mobile.app.MainActivity", dynamic[1].intent.component?.className)
         assertEquals("/threads/env%201/thread%2F2", dynamic[1].intent.getStringExtra(EXTRA_SHORTCUT_HREF))
         assertEquals("/threads/env%201/thread%2F2", launcherShortcutHref(dynamic[1].intent))
 

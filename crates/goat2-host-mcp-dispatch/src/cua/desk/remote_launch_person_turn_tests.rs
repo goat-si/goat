@@ -89,6 +89,7 @@ mod remote_launch_person_turn {
 
         fn engine_cfg(&self, mode: RuntimeMode) -> EngineConfig {
             EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: "codex".into(),
                 model_selection: ModelSelection {

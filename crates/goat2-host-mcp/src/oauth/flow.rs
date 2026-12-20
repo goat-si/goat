@@ -300,12 +300,36 @@ impl McpOAuthBroker {
         // A record for another URL is signed out before this sign-in asks for tokens (#5560): revoked while its tokens
         // are the only ones, and never replaced unrevoked.
         self.retire_if_stale(&req.server).await?;
-        let d = discovery::discover(&self.guard, &server_url).await?;
-        let scopes = req.scopes.clone().unwrap_or_else(|| d.scopes.clone());
+        let active_challenge = self.pending_challenge(&req.server, req.account_id.as_deref());
+        let d = discovery::discover_with_hint(
+            &self.guard,
+            &server_url,
+            active_challenge
+                .as_ref()
+                .and_then(|c| c.resource_metadata.as_deref()),
+        )
+        .await?;
 
         let storage_key =
             goat2_contracts::oauth_storage_key(&req.server, req.account_id.as_deref());
         let previous = self.store.load(&storage_key).ok().flatten();
+        let scopes = match req.scopes.clone() {
+            Some(explicit) => explicit,
+            None => {
+                let mut merged = d.scopes.clone();
+                if let Some(ref challenge) = active_challenge {
+                    if let Some(ref prev) = previous
+                        && prev.resource_for(&server_url)
+                    {
+                        merged = super::challenge::merge_scopes(&prev.scopes, &merged);
+                    }
+                    if !challenge.scopes.is_empty() {
+                        merged = super::challenge::merge_scopes(&merged, &challenge.scopes);
+                    }
+                }
+                merged
+            }
+        };
         // P1-6 / P1-11: Read BYO OAuth client ID (and optional client secret) from the sealed
         // keychain-backed connector vault first. Fail closed on decrypt/lock errors (NEVER fall
         // back to plaintext FileSecretStore when sealed vault read errors); only check legacy
@@ -369,11 +393,13 @@ impl McpOAuthBroker {
                     TokenEndpointAuth::None,
                     McpOAuthClientKind::Cimd,
                 ),
-                // Reuse this account's earlier dynamic registration when nothing it depends on moved.
+                // Reuse this account's earlier dynamic registration when nothing it depends on moved
+                // and requested scopes have not widened beyond previously registered scopes.
                 (None, Some(prev))
                     if prev.client_kind == McpOAuthClientKind::Dynamic
                         && prev.issuer == d.issuer
-                        && prev.redirect_uri == redirect_uri =>
+                        && prev.redirect_uri == redirect_uri
+                        && scopes.iter().all(|s| prev.scopes.contains(s)) =>
                 {
                     (
                         prev.client_id.clone(),
@@ -586,6 +612,7 @@ impl McpOAuthBroker {
                 return Err(code);
             }
             self.store.save(&record).map_err(map_store_error)?;
+            self.clear_challenge(&p.storage_key);
             self.register_live_secret(
                 &format!("oauth:{}:access", p.storage_key),
                 &record.access_token,
@@ -858,6 +885,7 @@ impl McpOAuthBroker {
             self.bump_server_revoke_generation(server);
         }
         self.drop_server_grants(server);
+        self.clear_challenges_for_server(server);
         if let Some(rec) = rec {
             let pending = self.enqueue_pending_revocation(&rec)?;
             self.store.remove(server).map_err(map_store_error)?;
@@ -934,6 +962,7 @@ impl McpOAuthBroker {
             }
         }
         self.clear_live_secrets_for_storage_key(&storage_key);
+        self.clear_challenge(&storage_key);
         if let Some(svc) = self.connectors_service() {
             svc.mark_oauth_signed_out(server, Some(acct))
                 .map_err(|_| McpOAuthErrorCode::Store)?;

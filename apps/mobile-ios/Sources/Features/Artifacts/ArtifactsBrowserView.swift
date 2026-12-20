@@ -37,10 +37,18 @@ public struct ArtifactsBrowserView: View {
         let refreshKey: Int
     }
 
+    private struct LiveKey: Equatable {
+        let connected: Bool
+        let machineID: String
+    }
+
     public var body: some View {
         content
             .task(id: LoadKey(connected: connected, refreshKey: refreshKey)) {
                 await model.loadList(connected: connected)
+            }
+            .task(id: LiveKey(connected: connected, machineID: model.machineID)) {
+                await model.observeLiveChanges(connected: connected)
             }
     }
 

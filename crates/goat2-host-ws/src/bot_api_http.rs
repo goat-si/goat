@@ -435,15 +435,16 @@ async fn reply_text_at(host: &Host, thread: &ThreadId, seq: u64) -> Result<Strin
                 _ => None,
             })
             .ok_or(())?;
-        match blob {
-            None => Ok(text),
+        let raw = match blob {
+            None => text,
             Some(blob) => {
                 let bytes = store
                     .read_blob_bounded(&id, &blob, REPLY_READ_MAX_BYTES)
                     .map_err(|_| ())?;
-                String::from_utf8(bytes).map_err(|_| ())
+                String::from_utf8(bytes).map_err(|_| ())?
             }
-        }
+        };
+        Ok(goat2_host_kit::genui_sanitize::sanitize_markdown_genui_blocks(&raw).into_owned())
     })
     .await
     .map_err(|_| ())?

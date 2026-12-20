@@ -48,16 +48,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
-import si.goat.mobile.core.ArtifactVersionRecord
+import si.goat.mobile.core.media.ArtifactVersionRecord
 import si.goat.mobile.features.richcontent.chart.NativeChartCard
 import si.goat.mobile.features.richcontent.livehtml.LiveVisualCard
 import si.goat.mobile.features.richcontent.livehtml.LiveVisualMode
 import si.goat.mobile.features.richcontent.markdown.RichMarkdownDocument
-import si.goat.mobile.ui.components.GoatHeaderCircleButton
-import si.goat.mobile.ui.theme.GoatLayout
-import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.theme.GoatTokens
-import si.goat.mobile.ui.theme.GoatType
+import si.goat.mobile.designsystem.components.GoatHeaderCircleButton
+import si.goat.mobile.designsystem.theme.GoatLayout
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.theme.GoatType
 
 @Composable
 internal fun ArtifactViewerTopBar(

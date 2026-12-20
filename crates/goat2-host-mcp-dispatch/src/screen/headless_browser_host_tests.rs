@@ -180,6 +180,7 @@ async fn headless_host_screen_run_routes_tabs_through_the_headless_browser() {
             parent: None,
             launched_by: None,
             engine: EngineConfig {
+                additional_workspace_roots: None,
                 provider_instance_id: "codex".into(),
                 model_selection: ModelSelection {
                     instance_id: "codex".into(),
@@ -265,6 +266,7 @@ async fn headless_only_host(
             parent: None,
             launched_by: None,
             engine: EngineConfig {
+                additional_workspace_roots: None,
                 provider_instance_id: "codex".into(),
                 model_selection: ModelSelection {
                     instance_id: "codex".into(),
@@ -316,6 +318,7 @@ fn device_caller(
             parent: None,
             launched_by: None,
             engine: EngineConfig {
+                additional_workspace_roots: None,
                 provider_instance_id: "codex".into(),
                 model_selection: ModelSelection {
                     instance_id: "codex".into(),

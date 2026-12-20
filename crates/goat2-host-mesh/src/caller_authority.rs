@@ -37,6 +37,12 @@ impl CallerAuthority {
         Self(Arc::new(check))
     }
 
+    /// Evaluates this authority directly without entering the task-local scope (safe to call from
+    /// inside an inner [Self::scope] closure that chains an outer [current] authority).
+    pub fn is_allowed(&self) -> bool {
+        (self.0)()
+    }
+
     /// Runs `fut` with this caller's authority readable through [still_allowed].
     pub async fn scope<F: Future>(self, fut: F) -> F::Output {
         ACTIVE.scope(self, fut).await

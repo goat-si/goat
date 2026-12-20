@@ -5,23 +5,23 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.features.threadboard.BOARD_CHANNEL_ALL
-import si.goat.mobile.features.threadboard.BOARD_CHANNEL_MAIN
-import si.goat.mobile.features.threadboard.BOARD_JUMP_HIGHLIGHT_MS
-import si.goat.mobile.features.threadboard.BoardAuthor
-import si.goat.mobile.features.threadboard.BoardChannel
-import si.goat.mobile.features.threadboard.BoardEvent
-import si.goat.mobile.features.threadboard.BoardEventJumpResolution
-import si.goat.mobile.features.threadboard.BoardEventKind
-import si.goat.mobile.features.threadboard.BoardPlanInput
-import si.goat.mobile.features.threadboard.BoardPostInput
-import si.goat.mobile.features.threadboard.BoardReceiptState
-import si.goat.mobile.features.threadboard.BoardWriteResult
-import si.goat.mobile.features.threadboard.ThreadBoardClient
-import si.goat.mobile.features.threadboard.ThreadBoardViewModel
-import si.goat.mobile.features.threadboard.boardActivityHeaderItemIndex
-import si.goat.mobile.features.threadboard.boardChannelForJump
-import si.goat.mobile.features.threadboard.resolveBoardEventJump
+import si.goat.mobile.features.threads.board.BOARD_CHANNEL_ALL
+import si.goat.mobile.features.threads.board.BOARD_CHANNEL_MAIN
+import si.goat.mobile.features.threads.board.BOARD_JUMP_HIGHLIGHT_MS
+import si.goat.mobile.features.threads.board.BoardAuthor
+import si.goat.mobile.features.threads.board.BoardChannel
+import si.goat.mobile.features.threads.board.BoardEvent
+import si.goat.mobile.features.threads.board.BoardEventJumpResolution
+import si.goat.mobile.features.threads.board.BoardEventKind
+import si.goat.mobile.features.threads.board.BoardPlanInput
+import si.goat.mobile.features.threads.board.BoardPostInput
+import si.goat.mobile.features.threads.board.BoardReceiptState
+import si.goat.mobile.features.threads.board.BoardWriteResult
+import si.goat.mobile.features.threads.board.ThreadBoardClient
+import si.goat.mobile.features.threads.board.ThreadBoardViewModel
+import si.goat.mobile.features.threads.board.boardActivityHeaderItemIndex
+import si.goat.mobile.features.threads.board.boardChannelForJump
+import si.goat.mobile.features.threads.board.resolveBoardEventJump
 
 /**
  * N5-201 behavior tests for Board sheet event jumps (RN MobileBoardHost.tsx:77-97,

@@ -25,20 +25,21 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import si.goat.mobile.features.cloudprojects.CloudAndProjectsViewModel
-import si.goat.mobile.features.cloudprojects.CloudProjectsRepository
-import si.goat.mobile.features.cloudprojects.PreviewCloudProjectsRepository
-import si.goat.mobile.features.cloudprojects.CheckoutKey
-import si.goat.mobile.features.cloudprojects.ProjectThreadRef
-import si.goat.mobile.features.reviewdecisions.DecisionEnvironment
-import si.goat.mobile.features.reviewdecisions.DecisionUnavailableHost
-import si.goat.mobile.features.reviewdecisions.DecisionHistoryPage
-import si.goat.mobile.features.reviewdecisions.DecisionHistoryQuery
-import si.goat.mobile.features.reviewdecisions.DecisionHistoryScreen
-import si.goat.mobile.features.reviewdecisions.PreviewReviewDecisionsRepository
-import si.goat.mobile.features.reviewdecisions.ReviewAndDecisionsViewModel
-import si.goat.mobile.features.reviewdecisions.ReviewDecisionsRepository
-import si.goat.mobile.ui.theme.GoatNativeTheme
+import si.goat.mobile.features.library.projects.CloudAndProjectsViewModel
+import si.goat.mobile.features.library.projects.CloudProjectsRepository
+import si.goat.mobile.features.library.projects.PreviewCloudProjectsRepository
+import si.goat.mobile.features.library.projects.CheckoutKey
+import si.goat.mobile.features.library.projects.ProjectThreadRef
+import si.goat.mobile.features.inbox.DecisionEnvironment
+import si.goat.mobile.features.inbox.DecisionUnavailableHost
+import si.goat.mobile.features.inbox.DecisionHistoryPage
+import si.goat.mobile.features.inbox.DecisionHistoryQuery
+import si.goat.mobile.features.inbox.DecisionHistoryScreen
+import si.goat.mobile.features.inbox.PreviewReviewDecisionsRepository
+import si.goat.mobile.features.prs.review.ReviewAndDecisionsViewModel
+import si.goat.mobile.features.inbox.ReviewDecisionsRepository
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.app.MainActivity
 
 /** apps/mobile/src/features/settings/SettingsDecisionInboxRouteScreen.tsx:61-240. */
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalCoroutinesApi::class)

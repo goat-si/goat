@@ -25,6 +25,7 @@ pub mod ownerslot;
 pub mod proxy;
 pub mod revocation;
 pub mod revstream;
+pub mod route_auth;
 pub mod sockets;
 pub mod verifier;
 pub mod ws_ticket;
@@ -101,6 +102,10 @@ impl fmt::Debug for Token {
 pub struct PolicyConfig {
     /// Refuse uplinks, clients and tunnels without a verified relay-allowed entitlement (`RequireEntitlement`).
     pub require_entitlement: bool,
+    /// Require a valid `rt-*` `X-GOAT-Route-Token` preimage on every `/v1/node/<nodeId>` uplink upgrade
+    /// (`RequireRouteToken`). False (default) preserves rollout compatibility while still protecting any
+    /// live publisher that registered with a route token or entitlement `routeTokenHash`.
+    pub require_route_token: bool,
     /// Neither advertise nor take the in-band entitlement renewal, as a relay from before contract v1.21
     /// (`NoAuthRefresh`).
     pub no_auth_refresh: bool,

@@ -10,10 +10,22 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.*
-import si.goat.mobile.cutover.CutoverPairedMachineRecord
-import si.goat.mobile.cutover.CutoverPairedMachineStore
-import si.goat.mobile.cutover.SecureSecretStore
+import si.goat.mobile.features.bots.BotCreationProfile
+import si.goat.mobile.features.bots.BotCreationResult
+import si.goat.mobile.features.bots.BotRosterPhase
+import si.goat.mobile.core.auth.ConnectionRouteKind
+import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
+import si.goat.mobile.core.rpc.LiveGoatCoreClient
+import si.goat.mobile.core.ffi.LivePenHttp
+import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.core.ffi.PenPhoneIdentityRecord
+import si.goat.mobile.core.transport.PersistedPairedHost
+import si.goat.mobile.core.storage.CutoverPairedMachineRecord
+import si.goat.mobile.core.storage.CutoverPairedMachineStore
+import si.goat.mobile.core.storage.SecureSecretStore
+import si.goat.mobile.app.CutoverMigrationState
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)

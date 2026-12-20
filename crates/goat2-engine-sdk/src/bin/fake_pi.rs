@@ -80,6 +80,7 @@ fn main() {
     let mut background = "";
     let mut background_answer = "missing";
     let mut usage_case = false;
+    let mut high_usage_case = false;
     for line in io::stdin().lock().lines() {
         let Ok(line) = line else { break };
         note(&line);
@@ -166,7 +167,9 @@ fn main() {
             }
             "get_session_stats" => response(
                 &request,
-                if usage_case {
+                if high_usage_case {
+                    json!({"contextUsage":{"tokens":900,"contextWindow":1000}})
+                } else if usage_case {
                     json!({"contextUsage":{"tokens":90,"contextWindow":1000}})
                 } else {
                     json!({})
@@ -183,6 +186,13 @@ fn main() {
             }
             "clear_queue" => response(&request, json!({})),
             "compact" => {
+                if std::env::var("FAKE_PI_COMPACT_UNSUPPORTED").is_ok() {
+                    emit(
+                        json!({"type":"response","id":request["id"],"command":"compact","success":false,"error":"Unknown command: compact (Bearer sk-secret-compact-0123)"}),
+                    );
+                    continue;
+                }
+                high_usage_case = false;
                 let instructions = request
                     .get("customInstructions")
                     .and_then(Value::as_str)
@@ -465,6 +475,14 @@ fn main() {
                         );
                         emit(
                             json!({"type":"message_update","usage":{"totalTokens":80,"input":50,"cacheRead":10,"cacheWrite":5,"output":15}}),
+                        );
+                        finish("done", false);
+                        active = false;
+                    }
+                    "high-usage" => {
+                        high_usage_case = true;
+                        emit(
+                            json!({"type":"message_update","usage":{"totalTokens":900,"input":700,"cacheRead":100,"cacheWrite":0,"output":100},"assistantMessageEvent":{"type":"text_delta","delta":"nearly full"}}),
                         );
                         finish("done", false);
                         active = false;

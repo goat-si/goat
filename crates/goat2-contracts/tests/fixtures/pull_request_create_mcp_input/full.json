@@ -1,5 +1,6 @@
 {
   "threadId": "thr_1",
+  "cwd": "nested/repo",
   "title": "Fix paging",
   "body": "Keep the current filter when loading more results.",
   "head": "fix/paging",

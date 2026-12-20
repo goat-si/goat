@@ -271,3 +271,27 @@ prompt = "From TOML"
         );
     }
 }
+
+#[test]
+fn team_routine_files_cannot_declare_an_mcp_event_schedule_yet() {
+    let spec = r#"
+id = "on-change"
+name = "On change"
+[schedule]
+type = "mcp_event"
+server = "github"
+eventKind = "resources_updated"
+[[steps]]
+id = "a"
+prompt = "A"
+"#;
+    let parsed = parse_team_routine_str(spec);
+    let refused = match parsed {
+        Ok(spec) => spec.validate().map(|_| ()),
+        Err(err) => Err(err),
+    };
+    assert!(
+        matches!(&refused, Err(ScheduleError::InvalidRequest(msg)) if msg.contains("mcp_event")),
+        "{refused:?}"
+    );
+}

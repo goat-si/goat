@@ -23,8 +23,22 @@ data class InlineMarkdownColors(
 /** An inline image in a paragraph (`![alt](src "title")`), with its place in the text. */
 data class InlineImageMatch(val range: IntRange, val source: String, val alt: String, val title: String?)
 
-private val AUTOLINK = Regex("""<(https?://[^>\s]+)>|(?<![\w/])(https?://[^\s<>()]+[^\s<>().,;:!?'"])""")
-private val BARE_THREAD_LINK = Regex("""(?<![\w/])(?:goat-thread|t3-thread)://v1/[^\s<>()\[\]'"`]*[^\s<>()\[\]'"`.,;:!?]""")
+private val ANGLE_AUTOLINK = Regex("""<(https?://[^>\s]+)>""", RegexOption.IGNORE_CASE)
+private val BARE_THREAD_LINK = Regex("""(?<![\w/])(?:goat-thread|t3-thread)://v1/[^\s<>()\[\]'"`\u1100-\u11FF\u3000-\u318F\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF00-\uFFEF]*[^\s<>()\[\]'"`.,;:!?\u1100-\u11FF\u3000-\u318F\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF00-\uFFEF]""")
+private const val MAX_INLINE_DEPTH = 16
+
+internal fun isCjkOrHangulChar(ch: Char): Boolean {
+    val code = ch.code
+    return code in 0x1100..0x11FF ||
+        code in 0x3000..0x318F ||
+        code in 0x3400..0x4DBF ||
+        code in 0x4E00..0x9FFF ||
+        code in 0xAC00..0xD7AF ||
+        code in 0xF900..0xFAFF ||
+        code in 0xFF00..0xFFEF
+}
+
+private fun isAsciiOrLatinWordChar(ch: Char): Boolean = ch.isLetterOrDigit() && !isCjkOrHangulChar(ch)
 
 /** Every inline image of a paragraph, in order. */
 fun findInlineImages(text: String): List<InlineImageMatch> = findMarkdownImageSpans(text).map { span ->
@@ -53,6 +67,14 @@ fun inlineMarkdown(
     canOpenThreadLink: (threadId: String) -> Boolean = { false },
     mathEnabled: Boolean = false,
 ): AnnotatedString {
+    RustRichMarkdownBridge.parseInlineToAnnotatedStringOrNull(
+        text = text,
+        colors = colors,
+        allowFileLinks = allowFileLinks,
+        canOpenAppLink = canOpenAppLink,
+        canOpenThreadLink = canOpenThreadLink,
+        mathEnabled = mathEnabled,
+    )?.let { return it }
     val builder = AnnotatedString.Builder()
     appendInline(builder, text, colors, LinkRules(allowFileLinks, canOpenAppLink, canOpenThreadLink, mathEnabled))
     return builder.toAnnotatedString()
@@ -96,7 +118,12 @@ private fun appendInline(
     text: String,
     colors: InlineMarkdownColors,
     rules: LinkRules,
+    depth: Int = 0,
 ) {
+    if (depth >= MAX_INLINE_DEPTH) {
+        builder.append(text)
+        return
+    }
     var i = 0
     val plain = StringBuilder()
     fun flush() {
@@ -114,8 +141,8 @@ private fun appendInline(
         }
         if (c == '`') {
             val ticks = text.countRun(i, '`')
-            val close = text.indexOf("`".repeat(ticks), i + ticks)
-            if (close > 0) {
+            val close = findClosingBackticks(text, i + ticks, ticks)
+            if (close >= 0) {
                 flush()
                 val code = text.substring(i + ticks, close).let { if (it.startsWith(' ') && it.endsWith(' ') && it.isNotBlank()) it.substring(1, it.length - 1) else it }
                 builder.pushStyle(SpanStyle(fontFamily = FontFamily.Monospace, color = colors.code, background = colors.codeBackground))
@@ -124,6 +151,9 @@ private fun appendInline(
                 i = close + ticks
                 continue
             }
+            plain.append(text, i, i + ticks)
+            i += ticks
+            continue
         }
         if (c == '[') {
             val link = matchLink(text, i)
@@ -132,7 +162,7 @@ private fun appendInline(
                 val threadId = parseThreadLinkHref(link.href)
                 if (threadId != null && rules.canOpenThreadLink(threadId)) {
                     val label = AnnotatedString.Builder()
-                        .apply { appendInline(this, link.label, colors, rules) }
+                        .apply { appendInline(this, link.label, colors, rules, depth + 1) }
                         .toAnnotatedString()
                         .text
                         .ifBlank { threadId }
@@ -144,28 +174,42 @@ private fun appendInline(
                 } else if (isOpenableMarkdownHref(link.href, rules.allowFileLinks, rules.canOpenAppLink, rules.canOpenThreadLink)) {
                     builder.pushStringAnnotation(LINK_TAG, link.href)
                     builder.pushStyle(SpanStyle(color = colors.link))
-                    appendInline(builder, link.label, colors, rules)
+                    appendInline(builder, link.label, colors, rules, depth + 1)
                     builder.pop()
                     builder.pop()
                 } else {
                     // A link the app cannot open (an unopenable file path, an unknown scheme) reads as its plain label.
-                    appendInline(builder, link.label, colors, rules)
+                    appendInline(builder, link.label, colors, rules, depth + 1)
                 }
                 i = link.end
                 continue
             }
         }
-        if (c == '<' || c == 'h') {
-            val auto = AUTOLINK.matchAt(text, i)
-            if (auto != null) {
+        if (c == '<') {
+            val angle = ANGLE_AUTOLINK.matchAt(text, i)
+            if (angle != null) {
                 flush()
-                val href = auto.groupValues[1].ifEmpty { auto.groupValues[2] }
+                val href = angle.groupValues[1]
                 builder.pushStringAnnotation(LINK_TAG, href)
                 builder.pushStyle(SpanStyle(color = colors.link))
                 builder.append(href)
                 builder.pop()
                 builder.pop()
-                i = auto.range.last + 1
+                i = angle.range.last + 1
+                continue
+            }
+        }
+        if (c == 'h' || c == 'H') {
+            val bareEnd = matchBareHttpUrlEnd(text, i)
+            if (bareEnd > i) {
+                flush()
+                val href = text.substring(i, bareEnd)
+                builder.pushStringAnnotation(LINK_TAG, href)
+                builder.pushStyle(SpanStyle(color = colors.link))
+                builder.append(href)
+                builder.pop()
+                builder.pop()
+                i = bareEnd
                 continue
             }
         }
@@ -214,7 +258,7 @@ private fun appendInline(
                         else -> SpanStyle(fontStyle = FontStyle.Italic)
                     },
                 )
-                appendInline(builder, text.substring(i + delimiter.length, close), colors, rules)
+                appendInline(builder, text.substring(i + delimiter.length, close), colors, rules, depth + 1)
                 builder.pop()
                 i = close + delimiter.length
                 continue
@@ -234,26 +278,57 @@ private fun String.countRun(start: Int, char: Char): Int {
     return n
 }
 
-private fun wordBoundaryBefore(text: String, index: Int): Boolean = index == 0 || !text[index - 1].isLetterOrDigit()
+private fun wordBoundaryBefore(text: String, index: Int): Boolean =
+    index == 0 || !isAsciiOrLatinWordChar(text[index - 1])
+
+private fun matchBareHttpUrlEnd(text: String, start: Int): Int {
+    if (start > 0) {
+        val prev = text[start - 1]
+        if (isAsciiOrLatinWordChar(prev) || prev == '_' || prev == '/') return -1
+    }
+    val prefixLen = when {
+        text.regionMatches(start, "https://", 0, 8, ignoreCase = true) -> 8
+        text.regionMatches(start, "http://", 0, 7, ignoreCase = true) -> 7
+        else -> return -1
+    }
+    val n = text.length
+    var end = start + prefixLen
+    var parenDepth = 0
+    while (end < n) {
+        val ch = text[end]
+        if (ch.isWhitespace() || isCjkOrHangulChar(ch) || ch in "<>\"'`[]") break
+        if (ch == '(') {
+            parenDepth++
+        } else if (ch == ')') {
+            if (parenDepth == 0) break
+            parenDepth--
+        }
+        end++
+    }
+    while (end > start + prefixLen && text[end - 1] in ".,;:!?'\"") {
+        end--
+    }
+    return if (end > start + prefixLen) end else -1
+}
 
 private fun findClose(text: String, from: Int, delimiter: String): Int {
     val len = text.length
     val dLen = delimiter.length
+    val single = dLen == 1
+    var unclosedInnerStar = false
     var index = from
     while (index + dLen <= len) {
         val ch = text[index]
-        if (ch == '\\' && index + 1 < len) {
+        if (ch == '\\' && index + 1 < len && text[index + 1] in ESCAPABLE) {
             index += 2
             continue
         }
         // Skip inline code spans so `a**b` or `LiveGoatCoreClient` inside **bold** never breaks delimiter matching.
         if (ch == '`') {
             val ticks = text.countRun(index, '`')
-            val closeTick = text.indexOf("`".repeat(ticks), index + ticks)
-            if (closeTick > index) {
-                index = closeTick + ticks
-                continue
-            }
+            val close = findClosingBackticks(text, index + ticks, ticks)
+            index = if (close >= 0) close + ticks else index + ticks
+            continue
         }
         // Skip full markdown links [label](href) so underscores/asterisks inside URLs (e.g. thr_abc) never break emphasis.
         if (ch == '[') {
@@ -263,18 +338,36 @@ private fun findClose(text: String, from: Int, delimiter: String): Int {
                 continue
             }
         }
+        if (delimiter == "**" && ch == '*' && text.getOrNull(index + 1) != '*') {
+            val canOpen = index + 1 < len && !text[index + 1].isWhitespace()
+            val canClose = index > from && !text[index - 1].isWhitespace()
+            if (!unclosedInnerStar && canOpen) {
+                unclosedInnerStar = true
+            } else if (unclosedInnerStar && canClose) {
+                unclosedInnerStar = false
+            }
+            index++
+            continue
+        }
         if (text.startsWith(delimiter, index)) {
-            val single = dLen == 1
             val doubled = single && (text.getOrNull(index + 1) == delimiter[0] || text.getOrNull(index - 1) == delimiter[0])
             if (index > from && !text[index - 1].isWhitespace() && !doubled &&
-                (delimiter[0] != '_' || index + dLen >= len || !text[index + dLen].isLetterOrDigit())
+                (delimiter[0] != '_' || index + dLen >= len || !isAsciiOrLatinWordChar(text[index + dLen]))
             ) {
-                // For ***bold italic***, prefer the trailing two stars so inner *italic* closes cleanly.
-                if (delimiter == "**" && index + 2 < len && text[index + 2] == '*') {
+                // Only shift for ***bold italic*** or **bold *and italic*** where an inner '*' is open,
+                // never for adjacent spans like **결론:***참고* or **A****B**.
+                if (delimiter == "**" &&
+                    unclosedInnerStar &&
+                    index + 2 < len &&
+                    text[index + 2] == '*' &&
+                    (index + 3 >= len || text[index + 3] != '*')
+                ) {
                     return index + 1
                 }
                 return index
             }
+            index += dLen
+            continue
         }
         index++
     }
@@ -291,11 +384,8 @@ private fun matchLink(text: String, start: Int): LinkMatch? {
             '\\' -> index++
             '`' -> {
                 val ticks = text.countRun(index, '`')
-                val closeTick = text.indexOf("`".repeat(ticks), index + ticks)
-                if (closeTick > index) {
-                    index = closeTick + ticks
-                    continue
-                }
+                val close = findClosingBackticks(text, index + ticks, ticks)
+                index = if (close >= 0) close + ticks - 1 else index + ticks - 1
             }
             '[' -> depth++
             ']' -> {

@@ -8,10 +8,10 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ApplicationProvider
 import org.robolectric.Robolectric
 import si.goat.mobile.DemoLaunch
-import si.goat.mobile.MainActivity
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.features.newtask.NewTaskDraftState
-import si.goat.mobile.features.newtask.NewTaskFlowHolder
+import si.goat.mobile.app.MainActivity
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.threads.newtask.NewTaskDraftState
+import si.goat.mobile.features.threads.newtask.NewTaskFlowHolder
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationHost
 import si.goat.mobile.navigation.GoatNavigationState
@@ -19,9 +19,9 @@ import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatThreadDraft
 import si.goat.mobile.navigation.GoatThreadTarget
-import si.goat.mobile.ui.features.thread.ThreadDraftStore
-import si.goat.mobile.ui.theme.GoatNativeTheme
-import si.goat.mobile.ui.workspace.registerWorkspaceDestinations
+import si.goat.mobile.features.threads.detail.ThreadDraftStore
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.navigation.registerWorkspaceDestinations
 
 /** The running app's registered destinations over [client], for lane A9's pass-6 UI checks. */
 internal class NewTaskUiSession(val ui: ComposeWindowDriver, client: GoatCoreClient, dark: Boolean = false) {

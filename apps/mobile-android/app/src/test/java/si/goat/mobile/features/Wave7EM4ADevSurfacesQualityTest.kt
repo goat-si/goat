@@ -18,50 +18,50 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.DiffFileDetail
-import si.goat.mobile.core.DiffFileStatus
-import si.goat.mobile.core.DiffFileSummaryItem
-import si.goat.mobile.core.DiffHunkItem
-import si.goat.mobile.core.DiffLineItem
-import si.goat.mobile.core.DiffLineKind
-import si.goat.mobile.core.DiffScope
-import si.goat.mobile.core.FileEntryKind
-import si.goat.mobile.core.FileLineItem
-import si.goat.mobile.core.FileLineSliceItem
-import si.goat.mobile.core.FilePreviewMetaItem
-import si.goat.mobile.core.FilePreviewResult
-import si.goat.mobile.core.FileSearchMatchItem
-import si.goat.mobile.core.FileTreeEntryItem
-import si.goat.mobile.core.FilesSnapshot
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.core.TerminalSessionItem
-import si.goat.mobile.core.TerminalStatus
-import si.goat.mobile.features.diffviewer.DiffViewerDestinationStoreHolder
-import si.goat.mobile.features.diffviewer.DiffViewerViewModel
-import si.goat.mobile.features.diffviewer.DiffVirtualItem
-import si.goat.mobile.features.diffviewer.MAX_DIFF_LINE_DISPLAY_COLUMNS
-import si.goat.mobile.features.diffviewer.MAX_DIFF_ROW_WIDTH_DP
-import si.goat.mobile.features.diffviewer.buildDiffVirtualItems
-import si.goat.mobile.features.diffviewer.chunkNormalizedDiffText
-import si.goat.mobile.features.diffviewer.computeDiffHunkRowWidthDp
-import si.goat.mobile.features.diffviewer.estimateDiffLineColumns
-import si.goat.mobile.features.diffviewer.normalizeDiffLineText
-import si.goat.mobile.features.diffviewer.selectDiffMeasurementCandidates
-import si.goat.mobile.features.filesbrowser.FilePreviewLoadState
-import si.goat.mobile.features.filesbrowser.FilesBrowserDestinationStoreHolder
-import si.goat.mobile.features.filesbrowser.FilesBrowserLoadState
-import si.goat.mobile.features.filesbrowser.FilesBrowserViewModel
-import si.goat.mobile.features.terminal.TerminalAnsiColor
-import si.goat.mobile.features.terminal.TerminalAnsiParser
-import si.goat.mobile.features.terminal.TerminalControlSequence
-import si.goat.mobile.features.terminal.TerminalDestinationStoreHolder
-import si.goat.mobile.features.terminal.TerminalPalette
-import si.goat.mobile.features.terminal.TerminalQuickKey
-import si.goat.mobile.features.terminal.TerminalViewModel
-import si.goat.mobile.features.terminal.terminalSessionStatusDotColor
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.devtools.DiffFileDetail
+import si.goat.mobile.features.devtools.DiffFileStatus
+import si.goat.mobile.features.devtools.DiffFileSummaryItem
+import si.goat.mobile.features.devtools.DiffHunkItem
+import si.goat.mobile.features.devtools.DiffLineItem
+import si.goat.mobile.features.devtools.DiffLineKind
+import si.goat.mobile.features.devtools.DiffScope
+import si.goat.mobile.features.devtools.FileEntryKind
+import si.goat.mobile.features.devtools.FileLineItem
+import si.goat.mobile.features.devtools.FileLineSliceItem
+import si.goat.mobile.features.devtools.FilePreviewMetaItem
+import si.goat.mobile.features.devtools.FilePreviewResult
+import si.goat.mobile.features.devtools.FileSearchMatchItem
+import si.goat.mobile.features.devtools.FileTreeEntryItem
+import si.goat.mobile.features.devtools.FilesSnapshot
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.features.devtools.TerminalSessionItem
+import si.goat.mobile.features.devtools.TerminalStatus
+import si.goat.mobile.features.devtools.diff.DiffViewerDestinationStoreHolder
+import si.goat.mobile.features.devtools.diff.DiffViewerViewModel
+import si.goat.mobile.features.devtools.diff.DiffVirtualItem
+import si.goat.mobile.features.devtools.diff.MAX_DIFF_LINE_DISPLAY_COLUMNS
+import si.goat.mobile.features.devtools.diff.MAX_DIFF_ROW_WIDTH_DP
+import si.goat.mobile.features.devtools.diff.buildDiffVirtualItems
+import si.goat.mobile.features.devtools.diff.chunkNormalizedDiffText
+import si.goat.mobile.features.devtools.diff.computeDiffHunkRowWidthDp
+import si.goat.mobile.features.devtools.diff.estimateDiffLineColumns
+import si.goat.mobile.features.devtools.diff.normalizeDiffLineText
+import si.goat.mobile.features.devtools.diff.selectDiffMeasurementCandidates
+import si.goat.mobile.features.devtools.files.FilePreviewLoadState
+import si.goat.mobile.features.devtools.files.FilesBrowserDestinationStoreHolder
+import si.goat.mobile.features.devtools.files.FilesBrowserLoadState
+import si.goat.mobile.features.devtools.files.FilesBrowserViewModel
+import si.goat.mobile.features.devtools.terminal.TerminalAnsiColor
+import si.goat.mobile.features.devtools.terminal.TerminalAnsiParser
+import si.goat.mobile.features.devtools.terminal.TerminalControlSequence
+import si.goat.mobile.features.devtools.terminal.TerminalDestinationStoreHolder
+import si.goat.mobile.features.devtools.terminal.TerminalPalette
+import si.goat.mobile.features.devtools.terminal.TerminalQuickKey
+import si.goat.mobile.features.devtools.terminal.TerminalViewModel
+import si.goat.mobile.features.devtools.terminal.terminalSessionStatusDotColor
+import si.goat.mobile.designsystem.theme.GoatTokens
 import java.io.File
 import java.io.IOException
 import kotlin.math.max
@@ -286,7 +286,7 @@ class Wave7EM4ADevSurfacesQualityTest {
         shouldFail = false
         vm.retryFailedInputs()
         assertEquals(0, vm.uiState.value.activeFailedQueuedCount)
-        assertEquals(listOf("\t", "pwd", "\u0003"), delivered)
+        assertEquals(listOf("\t", "pwd\r", "\u0003"), delivered)
         assertFalse(vm.uiState.value.isSendingInput)
     }
 
@@ -333,11 +333,11 @@ class Wave7EM4ADevSurfacesQualityTest {
                     sessionId: String,
                     input: String,
                 ): CoreValueResult<TerminalSessionItem> = when (input) {
-                    "pwd" -> {
+                    "pwd\r" -> {
                         failGate.await()
                         CoreValueResult.Failure("Write failed")
                     }
-                    "slow-cmd" -> {
+                    "slow-cmd\r" -> {
                         val result = baseClient.sendTerminalInput(sessionId, input)
                         delayedSendGate.await()
                         result
@@ -414,7 +414,7 @@ class Wave7EM4ADevSurfacesQualityTest {
 
                 failTab = false
                 vm.retryFailedInputs()
-                assertEquals(listOf("\t", "pwd", "\u0003"), delivered)
+                assertEquals(listOf("\t", "pwd\r", "\u0003"), delivered)
                 assertEquals(0, vm.uiState.value.activeFailedQueuedCount)
             }
 
@@ -429,7 +429,7 @@ class Wave7EM4ADevSurfacesQualityTest {
                         sessionId: String,
                         input: String,
                     ): CoreValueResult<TerminalSessionItem> {
-                        if (input == "first") {
+                        if (input == "first\r") {
                             gate1.await()
                             return CoreValueResult.Failure("Send failed")
                         }
@@ -475,7 +475,7 @@ class Wave7EM4ADevSurfacesQualityTest {
                 assertEquals(2, ioVm.uiState.value.activeFailedQueuedCount)
                 throwIo = false
                 ioVm.retryFailedInputs()
-                assertEquals(listOf("third", "\u0003"), delivered)
+                assertEquals(listOf("third\r", "\u0003"), delivered)
             }
 
             // R2 P1-3: Clear(slow) -> Send("pwd") preserves the 2 host output lines from "pwd".
@@ -543,7 +543,7 @@ class Wave7EM4ADevSurfacesQualityTest {
                         sessionId: String,
                         input: String,
                     ): CoreValueResult<TerminalSessionItem> {
-                        if (holdFirst && input == "cmd-1") gate.await()
+                        if (holdFirst && input == "cmd-1\r") gate.await()
                         sink.add(input)
                         return delegate.sendTerminalInput(sessionId, input)
                     }
@@ -1022,7 +1022,7 @@ class Wave7EM4ADevSurfacesQualityTest {
         }
 
         val terminalScreen = File(root, "terminal/TerminalScreen.kt").readText()
-        assertTrue("Terminal input must use KeyboardType.Ascii", terminalScreen.contains("KeyboardType.Ascii"))
+        assertFalse("Terminal input must not force KeyboardType.Ascii (breaks Korean/CJK IME)", terminalScreen.contains("KeyboardType.Ascii"))
         assertTrue("Terminal input must disable autoCorrect", terminalScreen.contains("autoCorrectEnabled = false"))
         assertTrue("Terminal input must set ImeAction.Send", terminalScreen.contains("ImeAction.Send"))
         assertTrue("Terminal input must wire KeyboardActions", terminalScreen.contains("onSend"))

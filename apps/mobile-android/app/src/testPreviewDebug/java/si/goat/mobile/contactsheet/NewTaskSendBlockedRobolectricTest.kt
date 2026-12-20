@@ -9,7 +9,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.features.newtask.DelayedNewTaskClient
-import si.goat.mobile.features.newtask.startNewTask
+import si.goat.mobile.features.threads.newtask.startNewTask
 
 /**
  * Pass 6 N7-201 in the running app: RN disables Send while a guard blocks the start (NewTaskDraftScreen.tsx:1216,

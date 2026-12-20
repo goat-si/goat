@@ -3,6 +3,9 @@ package si.goat.mobile.core
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Test
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.features.bots.rosterSections
 
 class PreviewBotRosterTest {
     @Test fun selectingAMachineChangesTheRosterTarget() = runTest {

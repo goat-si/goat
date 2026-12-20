@@ -14,7 +14,9 @@ mod fonts;
 mod parse;
 
 use fonts::{Font, FontKind, Shown, make_font};
-use parse::{Dict, Doc, Lexer, MAX_INPUT_BYTES, Pv, Tok, find, is_ws, name_of, parse_value};
+use parse::{
+    Budget, Dict, Doc, Lexer, MAX_INPUT_BYTES, Pv, Tok, find, is_ws, name_of, parse_value,
+};
 
 const MAX_OPERATORS: usize = 2_000_000;
 const MAX_FORM_DEPTH: usize = 4;
@@ -445,7 +447,7 @@ pub(crate) fn extract(input: &[u8], input_truncated: bool) -> PdfText {
     extract_inner(input, input_truncated).0
 }
 
-fn extract_inner(input: &[u8], input_truncated: bool) -> (PdfText, usize, usize) {
+fn extract_inner(input: &[u8], input_truncated: bool) -> (PdfText, Budget, usize) {
     let mut bytes = input;
     let mut cut = input_truncated;
     if bytes.len() > MAX_INPUT_BYTES {
@@ -461,7 +463,7 @@ fn extract_inner(input: &[u8], input_truncated: bool) -> (PdfText, usize, usize)
                 pages: 0,
                 truncated: cut,
             },
-            0,
+            Budget::default(),
             0,
         );
     }
@@ -478,7 +480,7 @@ fn extract_inner(input: &[u8], input_truncated: bool) -> (PdfText, usize, usize)
                 pages: page_count,
                 truncated: cut || doc.budget.truncated,
             },
-            doc.budget.work,
+            doc.budget,
             0,
         );
     }
@@ -548,7 +550,7 @@ fn extract_inner(input: &[u8], input_truncated: bool) -> (PdfText, usize, usize)
             truncated,
         }
     };
-    (result, doc.budget.work, pages_visited)
+    (result, doc.budget, pages_visited)
 }
 
 #[cfg(test)]

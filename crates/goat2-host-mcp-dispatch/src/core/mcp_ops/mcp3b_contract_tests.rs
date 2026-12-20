@@ -1209,6 +1209,7 @@ async fn mcp_plan_probe_does_not_block_stop_or_other_command() {
                 parent: None,
                 launched_by: None,
                 engine: EngineConfig {
+                    additional_workspace_roots: None,
                     interaction_mode: None,
                     provider_instance_id: "codex".into(),
                     model_selection: ModelSelection {
@@ -1388,6 +1389,7 @@ fn make_host_with_plan(
             parent: None,
             launched_by: None,
             engine: EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: "codex".into(),
                 model_selection: ModelSelection {
@@ -1549,6 +1551,7 @@ fn make_child(
             }),
             launched_by: None,
             engine: EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: "codex".into(),
                 model_selection: ModelSelection {
@@ -1584,6 +1587,7 @@ fn make_top_level(
             parent: None,
             launched_by: None,
             engine: EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: "codex".into(),
                 model_selection: ModelSelection {
@@ -1659,6 +1663,7 @@ async fn escalation_fixture() -> (tempfile::TempDir, Host, ThreadId, ThreadId, C
             parent: None,
             launched_by: None,
             engine: EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: "codex".into(),
                 model_selection: ModelSelection {
@@ -3111,6 +3116,7 @@ async fn plan_worker_can_only_send_to_direct_parent() {
             }),
             launched_by: None,
             engine: EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: Some(goat2_contracts::ProviderInteractionMode::Plan),
                 provider_instance_id: "codex".into(),
                 model_selection: ModelSelection {
@@ -3940,6 +3946,7 @@ async fn task_cancel_cancels_slot_waiting_task_and_prevents_it_from_starting() {
             parent: None,
             launched_by: None,
             engine: EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: "codex".into(),
                 model_selection: ModelSelection {
@@ -4311,6 +4318,7 @@ fn make_thread_with_details(
             parent: None,
             launched_by: None,
             engine: EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: "codex".into(),
                 model_selection: ModelSelection {
@@ -4841,6 +4849,7 @@ async fn outside_client_send_organize_and_interrupt_serialize_with_target_mode_r
             parent: None,
             launched_by: None,
             engine: EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: "codex".into(),
                 model_selection: goat2_contracts::ModelSelection {
@@ -5016,6 +5025,7 @@ async fn outside_client_interrupt_serializes_with_change_thread_and_fence_await(
                 parent: None,
                 launched_by: None,
                 engine: EngineConfig {
+                    additional_workspace_roots: None,
                     interaction_mode: None,
                     provider_instance_id: "codex".into(),
                     model_selection: goat2_contracts::ModelSelection {
@@ -5208,6 +5218,7 @@ async fn watch_for_inbox_is_tracked_aborted_on_shutdown_and_refused_after_shutdo
             parent: None,
             launched_by: None,
             engine: EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: "codex".into(),
                 model_selection: goat2_contracts::ModelSelection {
@@ -5305,6 +5316,7 @@ async fn p2_2_refresh_send_inbox_reattaches_local_external_mailbox_watcher_after
             parent: None,
             launched_by: None,
             engine: EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: "codex".into(),
                 model_selection: goat2_contracts::ModelSelection {
@@ -5894,6 +5906,7 @@ async fn p1_5b_watch_for_external_mailbox_dedups_and_releases_on_shutdown() {
             parent: None,
             launched_by: None,
             engine: EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: "codex".into(),
                 model_selection: goat2_contracts::ModelSelection {
@@ -6084,5 +6097,131 @@ async fn display_parent_requires_cross_thread_read_permission_for_the_destinatio
         host.store().card(&id).unwrap().organized_parent_thread_id,
         None
     );
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn thread_list_client_request_id_reconciles_launch_and_start_read_only_and_isolates_callers()
+{
+    let (dir, host, _parent_id, caller_a) = make_host();
+    let other_id = make_top_level(&host, &dir, "Other caller", None);
+    let caller_b = Caller {
+        thread_id: other_id,
+        run_id: RunId::new("run-other"),
+        process_generation: 1,
+        kind: ThreadKind::User,
+    };
+
+    let ok_val = |res: SurfaceResult| -> serde_json::Value {
+        match res {
+            SurfaceResult::Ok { value, .. } => value,
+            other => panic!("expected SurfaceResult::Ok, got {other:?}"),
+        }
+    };
+
+    // 1. Start a child worker with clientRequestId via thread.start.
+    let start_args: crate::api::ThreadStartMcpInput = serde_json::from_value(json!({
+        "task": "Reconcile me via clientRequestId",
+        "title": "Started Worker",
+        "mode": "async",
+        "clientRequestId": "start-key-42"
+    }))
+    .unwrap();
+    let started = ok_val(host.mcp().thread_start(&caller_a, start_args).await);
+    let started_id = started["started"]["childThreadId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("expected started.childThreadId in {started}"))
+        .to_owned();
+
+    // 2. Launch a sibling thread with clientRequestId via thread.launch.
+    let launch_args: ThreadLaunchArgs = serde_json::from_value(json!({
+        "title": "Launched Thread",
+        "cwd": dir.path(),
+        "clientRequestId": "launch-key-99"
+    }))
+    .unwrap();
+    let launched = ok_val(host.mcp().thread_launch(&caller_a, launch_args).await);
+    let launched_id = launched["threadId"]
+        .as_str()
+        .expect("launched threadId")
+        .to_owned();
+
+    let card_count_before = host.store().cards().len();
+
+    // 3. Reconcile both via thread.list(clientRequestId) + verify contracts-rs schema parity.
+    for (key, expected_id) in [
+        ("start-key-42", &started_id),
+        ("launch-key-99", &launched_id),
+    ] {
+        let payload = json!({ "clientRequestId": key });
+        let contract_input: goat2_contracts::ThreadListMcpInput =
+            serde_json::from_value(payload.clone()).expect("contracts-rs ThreadListMcpInput");
+        assert_eq!(contract_input.client_request_id.as_deref(), Some(key));
+        let args: ThreadListArgs = serde_json::from_value(payload).expect("ThreadListArgs");
+
+        let res = ok_val(host.mcp().thread_list(&caller_a, args).await);
+        assert_eq!(res["total"], 1, "{res}");
+        assert_eq!(res["totalAllProjects"], 1, "{res}");
+        assert!(res.get("hint").is_none(), "no unrelated count hint: {res}");
+        let threads = res["threads"].as_array().unwrap();
+        assert_eq!(threads.len(), 1);
+        assert_eq!(threads[0]["threadId"], expected_id.as_str());
+    }
+
+    // 4. Unknown clientRequestId returns empty and performs ZERO writes.
+    let unknown = ok_val(
+        host.mcp()
+            .thread_list(
+                &caller_a,
+                ThreadListArgs {
+                    client_request_id: Some("never-sent-key".into()),
+                    ..ThreadListArgs::default()
+                },
+            )
+            .await,
+    );
+    assert_eq!(unknown["total"], 0);
+    assert_eq!(unknown["threads"].as_array().unwrap().len(), 0);
+    assert_eq!(
+        host.store().cards().len(),
+        card_count_before,
+        "read-only thread.list must not create or mutate threads"
+    );
+
+    // 5. Cross-caller isolation: caller B cannot see caller A's clientRequestId keys.
+    for key in ["start-key-42", "launch-key-99"] {
+        let isolated = ok_val(
+            host.mcp()
+                .thread_list(
+                    &caller_b,
+                    ThreadListArgs {
+                        client_request_id: Some(key.into()),
+                        all_projects: Some(true),
+                        ..ThreadListArgs::default()
+                    },
+                )
+                .await,
+        );
+        assert_eq!(
+            isolated["total"], 0,
+            "caller B must not observe caller A key {key}: {isolated}"
+        );
+    }
+
+    // 6. Invalid clientRequestId tokens fail closed with invalid_params.
+    for bad in ["", "   ", "bad\nkey"] {
+        let err = host
+            .mcp()
+            .thread_list(
+                &caller_a,
+                ThreadListArgs {
+                    client_request_id: Some(bad.into()),
+                    ..ThreadListArgs::default()
+                },
+            )
+            .await;
+        assert_eq!(err.error().unwrap().reason, "invalid_params", "{bad:?}");
+    }
+
     host.shutdown().await;
 }

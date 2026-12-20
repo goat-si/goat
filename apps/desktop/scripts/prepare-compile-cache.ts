@@ -15,15 +15,17 @@
 // - Used by scripts/release/package-platform-release.ts (Linux and Windows) and scripts/build-dev-app.sh (macOS,
 //   Stage 2 between pre-sign and final re-sign; docs/design/devlog/2026-12-13-p14-7-compile-cache-packaging-index-refresh.md).
 import { spawn } from "node:child_process";
-import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, open, readdir, readFile, realpath, rm, stat } from "node:fs/promises";
 import { machine, tmpdir } from "node:os";
 import { join, posix, resolve, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  BOOT_CHUNKS_FILE,
   COMPILE_CACHE_DIR_NAME,
   PREPARED_DIST_PREFIX,
   PREPARED_MANIFEST_FILE,
   compileCacheVersionKey,
+  parseBootChunks,
   parsePreparedManifest,
 } from "../src/runtime/compileCache.ts";
 import { readAsarHeader } from "./pack-app-asar.ts";
@@ -179,16 +181,43 @@ export type AsarDistChunksResult =
   | { readonly status: "missing" }
   | { readonly status: "error"; readonly message: string };
 
-/** Reads the direct lazy dist/*.js chunks (excluding main.js) straight from a packed app.asar header. */
+const MAX_BOOT_CHUNKS_BYTES = 64 * 1024;
+
+async function readAsarEntryUtf8(asarPath: string, headerSize: number, offset: string, size: number): Promise<string> {
+  const byteOffset = Number(offset);
+  if (!Number.isSafeInteger(byteOffset) || byteOffset < 0 || !Number.isSafeInteger(size) || size < 0 || size > MAX_BOOT_CHUNKS_BYTES) {
+    throw new Error("invalid " + BOOT_CHUNKS_FILE + " entry bounds in app.asar");
+  }
+  const fh = await open(asarPath, "r");
+  try {
+    const buf = Buffer.alloc(size);
+    const { bytesRead } = await fh.read(buf, 0, size, headerSize + byteOffset);
+    if (bytesRead !== size) throw new Error("truncated " + BOOT_CHUNKS_FILE + " in app.asar");
+    return buf.toString("utf8");
+  } finally {
+    await fh.close();
+  }
+}
+
+/** Reads the direct lazy dist/*.js chunks (excluding main.js and any static boot chunks in boot-chunks.json) from app.asar. */
 export async function asarDistChunks(asarPath: string): Promise<AsarDistChunksResult> {
   const present = await stat(asarPath).then((st) => st.isFile(), () => false);
   if (!present) return { status: "missing" };
   try {
-    const { header } = readAsarHeader(asarPath);
+    const { header, headerSize } = readAsarHeader(asarPath);
     const distNode = header.files["dist"];
     if (distNode === undefined || !("files" in distNode)) return { status: "no-dist" };
+    const skip = new Set<string>(["main.js"]);
+    const bootNode = distNode.files[BOOT_CHUNKS_FILE];
+    if (bootNode !== undefined && !("files" in bootNode)) {
+      if (bootNode.offset === undefined) return { status: "error", message: BOOT_CHUNKS_FILE + " is unpacked or has no offset in app.asar" };
+      const text = await readAsarEntryUtf8(asarPath, headerSize, bootNode.offset, bootNode.size);
+      const parsed = parseBootChunks(text);
+      if (parsed === null) return { status: "error", message: "invalid " + BOOT_CHUNKS_FILE + " in app.asar" };
+      for (const name of parsed) skip.add(name);
+    }
     const chunks = Object.entries(distNode.files)
-      .filter(([name, node]) => !("files" in node) && name.endsWith(".js") && name !== "main.js")
+      .filter(([name, node]) => !("files" in node) && name.endsWith(".js") && !skip.has(name))
       .map(([name]) => name)
       .sort();
     return chunks.length > 0 ? { status: "chunks", chunks } : { status: "no-dist" };

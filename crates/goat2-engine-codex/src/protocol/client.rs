@@ -73,6 +73,8 @@ pub struct InitializeResponse {
 #[serde(rename_all = "camelCase")]
 pub struct ThreadStartParams {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime_workspace_roots: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
@@ -97,6 +99,8 @@ pub struct ThreadStartParams {
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadResumeParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime_workspace_roots: Option<Vec<String>>,
     pub thread_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -126,6 +130,18 @@ pub struct ThreadForkParams {
     pub cwd: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime_workspace_roots: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approval_policy: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub config: Option<Map<String, Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub developer_instructions: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ephemeral: Option<bool>,
     /// Always true: GOAT reads only the new thread's id.
     pub exclude_turns: bool,
 }
@@ -476,6 +492,7 @@ pub fn goat_mcp_config(url: &str, token: &str) -> Map<String, Value> {
 /// `thread/resume` params, so recorded frames and driver frames are built the same way.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ThreadOptions {
+    pub runtime_workspace_roots: Option<Vec<String>>,
     pub model: Option<String>,
     pub cwd: String,
     pub approval_policy: Option<String>,
@@ -493,6 +510,8 @@ pub struct ThreadOptions {
     /// The Codex version from `initialize`'s user agent; None leaves out the subagent keys older
     /// Codex rejects.
     pub codex_version: Option<String>,
+    /// Native background pre-compaction config overrides (`crate::compaction`).
+    pub async_compaction_config: Map<String, Value>,
     /// Strict MCP-only sandbox mode (used by Agentic Dreaming): disables all user MCP servers,
     /// shell/plugin/hook/app features, `goat-direct`, and restricts `mcp_servers.goat` strictly
     /// to these tool names.
@@ -624,6 +643,7 @@ impl ThreadOptions {
             )
             .config,
         );
+        config.extend(self.async_compaction_config.clone());
         // Expose the active GOAT thread id to Codex shell commands without legacy env names.
         if let Some(thread_id) = self.thread_id.as_deref().filter(|id| !id.trim().is_empty()) {
             config.insert(
@@ -644,6 +664,7 @@ impl ThreadOptions {
         ThreadStartParams {
             model: self.model.clone(),
             cwd: Some(self.cwd.clone()),
+            runtime_workspace_roots: self.runtime_workspace_roots.clone(),
             approval_policy: self.approval_policy.clone().map(Value::String),
             sandbox: self.sandbox.clone(),
             config: self.config(),
@@ -688,10 +709,30 @@ impl ThreadOptions {
             thread_id: thread_id.into(),
             model: self.model.clone(),
             cwd: Some(self.cwd.clone()),
+            runtime_workspace_roots: self.runtime_workspace_roots.clone(),
             approval_policy: self.approval_policy.clone().map(Value::String),
             sandbox: self.sandbox.clone(),
             config: self.config(),
             developer_instructions: self.developer_instructions.clone(),
+            exclude_turns: true,
+        }
+    }
+
+    /// `thread/fork` params preserving every workspace, sandbox, approval, MCP, and confinement
+    /// override from [ThreadOptions] when falling back from a `modelProviderMismatch` on resume.
+    pub fn fork_params(&self, thread_id: &str) -> ThreadForkParams {
+        ThreadForkParams {
+            thread_id: thread_id.into(),
+            last_turn_id: None,
+            cwd: Some(self.cwd.clone()),
+            model: self.model.clone(),
+            runtime_workspace_roots: self.runtime_workspace_roots.clone(),
+            approval_policy: self.approval_policy.clone().map(Value::String),
+            sandbox: self.sandbox.clone(),
+            config: self.config(),
+            developer_instructions: self.developer_instructions.clone(),
+            ephemeral: (self.strict_mcp_only_tools.is_some() && !self.bot_api_confined)
+                .then_some(true),
             exclude_turns: true,
         }
     }

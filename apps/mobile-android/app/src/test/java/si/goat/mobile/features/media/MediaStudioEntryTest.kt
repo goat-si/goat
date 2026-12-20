@@ -3,6 +3,8 @@ package si.goat.mobile.features.media
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import si.goat.mobile.features.media.studio.isDeviceMediaUri
+import si.goat.mobile.features.media.studio.mediaStudioHostKnown
 
 /** Pass-7 rows N8-303 and N8-302. */
 class MediaStudioEntryTest {

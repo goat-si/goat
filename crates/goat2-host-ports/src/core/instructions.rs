@@ -108,7 +108,7 @@ fn models_rule(path: &str, native: bool) -> String {
     }
 }
 
-const RULE_REMOTE_AGENTS: &str = "- Remote: `host` launch needs cwd/projectId; no remote DBs; `terminal.*` only if asked (no hidden shell); heavy: `host.status {placement:{}}`, avoid critical hosts.";
+const RULE_REMOTE_AGENTS: &str = "- Remote: worktrees need no cwd (auto-infer/`githubRepo`); no remote DBs; `terminal.*` if asked; heavy: `host.status {placement:{}}`, avoid critical hosts.";
 
 const RULE_WAITING: &str = "- Waiting: GOAT wakes on process/child/task end, ask or host loss; no poll/sleep: work or end.";
 
@@ -169,8 +169,8 @@ const RULE_SETTINGS_PATHS: &str = "`environment.settings_read`/`environment.sett
 
 /// Resident visuals rule. The kit, token and CSP spec is served on demand by the `html.render`
 /// catalog guide; R1-L2 removed the 2.3 KB `## Inline Live Visuals` section that repeated it in
-/// every prompt.
-pub const RULE_VISUALS: &str = "- Visuals: lightest first: table -> `mermaid` -> `chart-json` -> fenced `live-html` fragment (or `html.render` for local workspace images); one pass, never external visualizer skills, HTML files or URLs. First read `goat_describe {path:\"html.render\"}` (`chart-json` shape, tokens, kit, CSP).";
+/// every prompt. Interactive GenUI cards (`genui`) load their full schema on demand via `$genui`.
+pub const RULE_VISUALS: &str = "- Visuals: lightest first: table -> `mermaid` -> `chart-json` -> fenced `genui` card (`$genui`) -> fenced `live-html` fragment (or `html.render` for local workspace images); one pass, never external visualizer skills, HTML files or URLs. Read `goat_describe {path:\"html.render\"}` (`chart-json` shape, tokens, kit, CSP).";
 
 /// Most bytes of the resident `<artifacts>` section (PRD P1-B: under 900 B); the full guide is the
 /// lazy `artifacts/SKILL.md`.
@@ -388,15 +388,15 @@ pub fn pull_requests(listed: impl Fn(&str) -> bool) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
     if listed("pull_request.create") {
         parts.push(
-            "Open PRs with `pull_request.create` (host forge, auto-link). No connectors or CLI."
+            "Prefer `pull_request.create` (host forge, auto-link); if `forge_unavailable`/slow/missing op, use `gh` CLI (never block)."
                 .to_owned(),
         );
     }
     if listed("pull_request.link") {
-        parts.push("`pull_request.link` unlinked PRs you create, take over or push to (full URL per layer). Report failures. Skip read-only PRs.".to_owned());
+        parts.push("`pull_request.link` unlinked/`gh` PRs (URL/layer) if forge works; report errors, skip read-only.".to_owned());
     }
     if listed("pull_request.watch") && listed("pull_request.unwatch") {
-        parts.push("`pull_request.watch` to monitor or await CI/reviews, then end turn. Children never watch. `pull_request.unwatch` on handback.".to_owned());
+        parts.push("`pull_request.watch` awaits CI/reviews, end turn (no children); `pull_request.unwatch` on handback.".to_owned());
     }
     let read_paths: Vec<&str> = [
         "pull_request.list",
@@ -413,7 +413,7 @@ pub fn pull_requests(listed: impl Fn(&str) -> bool) -> Option<String> {
     }
     if listed("pull_request.action") {
         // Which states it changes is in its catalog description (goat_describe).
-        parts.push("`pull_request.action` changes state via host forge, never CLI. Pass the head SHA you read. Reconcile unknowns first.".to_owned());
+        parts.push("`pull_request.action` or `gh` CLI (any auth'd id/bot ok until perm error): pass verified head SHA (`--match-head-commit`), obey repo rules, reconcile unknowns, no token logs.".to_owned());
     }
     if parts.is_empty() {
         return None;

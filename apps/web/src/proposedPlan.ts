@@ -1,5 +1,6 @@
 import { stripDisplayedPlanMarkdown, proposedPlanTitle } from "@goat2/shared/proposedPlanText";
 import { DOT_LINE_TERMINATORS, parseFenceOpenerLine } from "@goat2/client/fence-opener";
+import { trimEdgeChars } from "@goat2/client/linear-text";
 
 export function buildCollapsedProposedPlanPreviewMarkdown(
   planMarkdown: string,
@@ -66,11 +67,12 @@ export function buildCollapsedProposedPlanPreviewMarkdown(
 }
 
 function sanitizePlanFileSegment(input: string): string {
-  const sanitized = input
+  const segment = input
     .toLowerCase()
     .replace(/[`'".,!?()[\]{}]+/g, "")
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
+    .replace(/[^a-z0-9]+/g, "-");
+  // The segment contains only ASCII letters, digits and hyphens. Scan each edge once.
+  const sanitized = trimEdgeChars(segment, "-");
   return sanitized.length > 0 ? sanitized : "plan";
 }
 

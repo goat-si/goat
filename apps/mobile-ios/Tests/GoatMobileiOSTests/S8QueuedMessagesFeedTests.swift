@@ -56,7 +56,7 @@ final class S8QueuedMessagesFeedTests: XCTestCase {
         let viewSource = try String(
             contentsOf: URL(fileURLWithPath: #filePath)
                 .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-                .appendingPathComponent("Sources/Features/Thread/ThreadDetailView.swift"),
+                .appendingPathComponent("Sources/Features/Threads/Detail/ThreadDetailView.swift"),
             encoding: .utf8
         )
         let pendingSlot = try XCTUnwrap(viewSource.range(of: "} pending: {")).upperBound

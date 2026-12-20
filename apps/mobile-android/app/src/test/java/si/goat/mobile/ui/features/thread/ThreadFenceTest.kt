@@ -3,6 +3,8 @@ package si.goat.mobile.ui.features.thread
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import si.goat.mobile.features.threads.detail.MarkdownBlock
+import si.goat.mobile.features.threads.detail.parseMarkdownBlocks
 
 /** RN 262794c8b540 fenceOpenerVectors.json V3, V5, V6, V8, V9 and liveVisualBlocks.ts:158-169. */
 class ThreadFenceTest {

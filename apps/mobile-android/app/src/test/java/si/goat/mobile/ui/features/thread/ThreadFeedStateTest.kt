@@ -3,10 +3,22 @@ package si.goat.mobile.ui.features.thread
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.ThreadFeedRun
-import si.goat.mobile.core.ThreadFeedRunStatus
-import si.goat.mobile.core.*
+import si.goat.mobile.features.threads.ThreadFeedRun
+import si.goat.mobile.features.threads.ThreadFeedRunStatus
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.features.threads.ThreadFeedActivity
+import si.goat.mobile.features.threads.ThreadFeedItem
+import si.goat.mobile.features.threads.ThreadFeedItemKind
+import si.goat.mobile.features.threads.ThreadFeedLifecycle
+import si.goat.mobile.features.threads.ThreadFeedMessage
+import si.goat.mobile.features.threads.ThreadFeedSource
+import si.goat.mobile.features.threads.ThreadFeedSourceEntry
+import si.goat.mobile.features.threads.ThreadMessageKind
 import org.junit.Assert.assertEquals
+import si.goat.mobile.features.threads.detail.ThreadFeedDisclosure
+import si.goat.mobile.features.threads.detail.ThreadFeedPresenter
+import si.goat.mobile.features.threads.detail.ThreadFeedRow
+import si.goat.mobile.features.threads.detail.ThreadFeedState
 
 class ThreadFeedStateTest {
     @Test fun foldsStartClosedAndPreviousRunClosesWhenLatestChanges() {

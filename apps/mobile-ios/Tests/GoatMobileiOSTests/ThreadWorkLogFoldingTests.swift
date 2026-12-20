@@ -481,7 +481,7 @@ final class ThreadWorkLogFoldingTests: XCTestCase {
             ThreadMessageItem(
                 id: "a", role: .assistant, authorLabel: "GOAT", body: "Done.", timestampLabel: "12:42", isStreaming: false,
                 toolCalls: [ThreadToolCallCard(id: "t1", toolName: "swift test --filter GoatSuspensionDriverTests", status: .succeeded, durationLabel: "0.08s", argumentsPreview: "", outputPreview: "ok")],
-                diffPreview: ThreadDiffPreview(id: "d1", filePath: "apps/mobile-ios/Sources/Cutover/GoatSuspensionDriver.swift", additions: 6, deletions: 2, unifiedDiff: "@@ -84,4 +84,8 @@")
+                diffPreview: ThreadDiffPreview(id: "d1", filePath: "apps/mobile-ios/Sources/App/GoatSuspensionDriver.swift", additions: 6, deletions: 2, unifiedDiff: "@@ -84,4 +84,8 @@")
             ),
         ]
         let resolved = ThreadFeedSourceResolver.resolve(feed: nil, messages: messages, isStreamingActive: false)
@@ -518,7 +518,7 @@ final class ThreadWorkLogFoldingTests: XCTestCase {
         let withWork = ThreadMessageItem(
             id: "a", role: .assistant, authorLabel: "GOAT", body: "Verified.", timestampLabel: "12:42", isStreaming: false,
             toolCalls: [ThreadToolCallCard(id: "t1", toolName: "swift test --filter GoatSuspensionDriverTests", status: .succeeded, durationLabel: "0.08s", argumentsPreview: "", outputPreview: "ok")],
-            diffPreview: ThreadDiffPreview(id: "d1", filePath: "apps/mobile-ios/Sources/Cutover/GoatSuspensionDriver.swift", additions: 6, deletions: 2, unifiedDiff: "@@ -84,4 +84,8 @@\n- old\n+ new")
+            diffPreview: ThreadDiffPreview(id: "d1", filePath: "apps/mobile-ios/Sources/App/GoatSuspensionDriver.swift", additions: 6, deletions: 2, unifiedDiff: "@@ -84,4 +84,8 @@\n- old\n+ new")
         )
         func height(_ message: ThreadMessageItem) throws -> Int {
             let view = ThreadMessageCardView(message: message, streamingTail: nil, askDraftText: .constant(""), onResolveApproval: { _, _ in }, onAnswerAsk: { _, _ in })

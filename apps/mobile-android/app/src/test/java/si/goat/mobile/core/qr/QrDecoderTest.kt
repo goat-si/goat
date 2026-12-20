@@ -5,8 +5,10 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.ui.features.pairing.QrCameraFrame
+import si.goat.mobile.features.pairing.flow.QrCameraFrame
 import java.io.ByteArrayOutputStream
+import si.goat.mobile.features.pairing.qr.LumaQrFrameDecoder
+import si.goat.mobile.features.pairing.qr.QrDecoder
 
 class QrDecoderTest {
     @Test

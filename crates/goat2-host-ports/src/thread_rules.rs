@@ -377,6 +377,31 @@ pub fn same_board_wake(queued: &QueuedInput, text: &str) -> bool {
     is_board_wake(queued) && goat2_board::wake::wake_joins(&queued.text, text)
 }
 
+/// True when a queued input is a non-board-wake `Followup` turn that establishes an ordering
+/// barrier: board wakes must not steer ahead of pending follow-up turns.
+pub fn is_followup_barrier(queued: &QueuedInput) -> bool {
+    queued.mode == goat2_contracts::InputMode::Followup && !is_board_wake(queued)
+}
+
+/// Select queued board wakes that may steer right now, strictly respecting FIFO ordering barriers
+/// created by pending non-board-wake `Followup` inputs.
+pub fn steerable_wakes_before_barrier(
+    pending: &[QueuedInput],
+    goal_run: bool,
+    urgent_wakes: &[InputId],
+) -> Vec<QueuedInput> {
+    let mut eligible = Vec::new();
+    for q in pending {
+        if is_followup_barrier(q) {
+            break;
+        }
+        if is_board_wake(q) && (goal_run || urgent_wakes.contains(&q.input_id)) {
+            eligible.push(q.clone());
+        }
+    }
+    eligible
+}
+
 /// A person's own `/goal <objective>` or `/goal resume` (source `User`, typed by them): a run that
 /// carries one is a goal run on any engine. Text from a report, a child, another thread or the host
 /// never counts, even when it starts with `/goal`.
@@ -522,5 +547,84 @@ mod board_wake_tests {
             InputSource::User,
             peer
         )));
+    }
+
+    fn board_wake_row(id: &str, board: &str) -> QueuedInput {
+        let row = QueuedInput {
+            input_id: id.into(),
+            text: format!(
+                "{}board {board} has event for you.",
+                goat2_board::wake::BOARD_WAKE_TEXT_PREFIX
+            ),
+            mode: goat2_contracts::InputMode::Followup,
+            source: InputSource::System,
+            attachments: Vec::new(),
+            context_records: Vec::new(),
+            created_by: None,
+            sender_thread_id: None,
+            creation_source: Some(goat2_contracts::CreationSource::Server),
+            model_override: None,
+        };
+        assert!(is_board_wake(&row));
+        row
+    }
+
+    fn user_row(id: &str, mode: goat2_contracts::InputMode) -> QueuedInput {
+        QueuedInput {
+            input_id: id.into(),
+            text: "queued follow-up turn".into(),
+            mode,
+            source: InputSource::User,
+            attachments: Vec::new(),
+            context_records: Vec::new(),
+            created_by: None,
+            sender_thread_id: None,
+            creation_source: None,
+            model_override: None,
+        }
+    }
+
+    #[test]
+    fn pending_followup_blocks_board_wakes_queued_behind_it() {
+        let pending = vec![
+            user_row("user-followup", goat2_contracts::InputMode::Followup),
+            board_wake_row("wake-urgent", "b1"),
+        ];
+        let urgent = vec![InputId::from("wake-urgent")];
+        assert!(
+            steerable_wakes_before_barrier(&pending, false, &urgent).is_empty(),
+            "urgent board wake behind a pending Followup must not steer ahead"
+        );
+        assert!(
+            steerable_wakes_before_barrier(&pending, true, &urgent).is_empty(),
+            "goal-run board wake behind a pending Followup must not steer ahead"
+        );
+    }
+
+    #[test]
+    fn board_wakes_ahead_of_followup_still_steer_while_later_ones_wait() {
+        let pending = vec![
+            board_wake_row("wake-before", "b1"),
+            user_row("user-followup", goat2_contracts::InputMode::Followup),
+            board_wake_row("wake-after", "b2"),
+        ];
+        let urgent = vec![InputId::from("wake-before"), InputId::from("wake-after")];
+        let wakes = steerable_wakes_before_barrier(&pending, false, &urgent);
+        let selected: Vec<&str> = wakes.iter().map(|q| q.input_id.as_str()).collect();
+        assert_eq!(selected, vec!["wake-before"]);
+    }
+
+    #[test]
+    fn routine_board_wake_and_non_followup_inputs_do_not_block_urgent_board_wake() {
+        let pending = vec![
+            board_wake_row("wake-routine", "b1"),
+            user_row("user-steer", goat2_contracts::InputMode::Steer),
+            user_row("user-collect", goat2_contracts::InputMode::Collect),
+            board_wake_row("wake-urgent", "b2"),
+        ];
+        let urgent = vec![InputId::from("wake-urgent")];
+        let wakes = steerable_wakes_before_barrier(&pending, false, &urgent);
+        let selected: Vec<&str> = wakes.iter().map(|q| q.input_id.as_str()).collect();
+        assert_eq!(selected, vec!["wake-urgent"]);
     }
 }

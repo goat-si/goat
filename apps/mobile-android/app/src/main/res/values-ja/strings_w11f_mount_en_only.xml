@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="w11f_mount_thread_actions">スレッド操作</string>
+    <string name="w11f_mount_copy_thread">スレッドをコピー</string>
+    <string name="w11f_mount_open_side_chat">サイドチャットを開く</string>
+    <string name="w11f_mount_computer_use_history">コンピューター操作の履歴</string>
+    <string name="w11f_mount_view_device">デバイスを表示</string>
+    <string name="w11f_mount_view_browser">ブラウザを表示</string>
+    <string name="w11f_mount_view_prefix">表示</string>
+    <string name="w11f_mount_devices_word">デバイス</string>
+    <string name="w11f_mount_browser_tabs_words">ブラウザタブ</string>
+</resources>

@@ -211,9 +211,10 @@ extension GoatRouteName {
     }
 
     /// RN linking aliases (`Stack.tsx:822-828`): `new/draft` opens a Thread draft, `new/project` opens
-    /// Choose project.
+    /// Choose project, and `bot/:environmentId/:botId` / `bots/:environmentId/:botId` target a specific bot.
     public var linkingAliases: [String] {
         switch self {
+        case .goatBot: return ["bot/:environmentId/:botId", "bots/:environmentId/:botId"]
         case .thread: return ["new/draft"]
         case .newTaskProject: return ["new/project"]
         default: return []

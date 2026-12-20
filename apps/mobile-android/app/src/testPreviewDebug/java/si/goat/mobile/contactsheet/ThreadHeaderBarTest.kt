@@ -22,16 +22,16 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowChoreographer
 import org.robolectric.shadows.ShadowTrace
-import si.goat.mobile.core.PreviewGoatCoreClient
+import si.goat.mobile.preview.PreviewGoatCoreClient
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.LocalGoatNavigator
-import si.goat.mobile.ui.components.GoatHapticCue
-import si.goat.mobile.ui.components.LocalGoatHaptics
-import si.goat.mobile.ui.components.RecordingGoatHapticEngine
-import si.goat.mobile.ui.features.thread.ThreadDetailScreen
-import si.goat.mobile.ui.theme.GoatNativeTheme
+import si.goat.mobile.designsystem.components.GoatHapticCue
+import si.goat.mobile.designsystem.components.LocalGoatHaptics
+import si.goat.mobile.designsystem.components.RecordingGoatHapticEngine
+import si.goat.mobile.features.threads.detail.ThreadDetailScreen
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
 
 /**
  * Robolectric Compose verification for the thread header bar mounted in [ThreadDetailScreen]:

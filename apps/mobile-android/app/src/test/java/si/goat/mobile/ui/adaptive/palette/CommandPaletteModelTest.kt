@@ -3,13 +3,17 @@ package si.goat.mobile.ui.adaptive.palette
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Test
-import si.goat.mobile.core.ThreadSummary
+import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
+import si.goat.mobile.features.adaptive.palette.PaletteLabels
+import si.goat.mobile.features.adaptive.palette.PaletteSources
+import si.goat.mobile.features.adaptive.palette.buildCommandPaletteItems
+import si.goat.mobile.features.adaptive.palette.threadSearchMatchKey
 
 /** Pass-4 N5-110: the palette's actions inside a thread, in RN order (features/keyboard/CommandPalette.tsx:340-476). */
 class CommandPaletteModelTest {

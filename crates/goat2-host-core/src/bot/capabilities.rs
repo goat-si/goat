@@ -552,6 +552,7 @@ mod tests {
             project_id: None,
             title: "channel".into(),
             engine: EngineConfig {
+                additional_workspace_roots: None,
                 provider_instance_id: "codex".into(),
                 model_selection: ModelSelection {
                     instance_id: "codex".into(),
@@ -640,6 +641,7 @@ mod tests {
                 project_id: None,
                 title: "sidecar capability".into(),
                 engine: EngineConfig {
+                    additional_workspace_roots: None,
                     provider_instance_id: "codex".into(),
                     model_selection: ModelSelection {
                         instance_id: "codex".into(),
@@ -734,6 +736,7 @@ mod tests {
             project_id: None,
             title: "t".into(),
             engine: EngineConfig {
+                additional_workspace_roots: None,
                 provider_instance_id: "codex".into(),
                 model_selection: ModelSelection {
                     instance_id: "codex".into(),
@@ -846,6 +849,7 @@ mod tests {
                 project_id: None,
                 title: format!("hop {i}"),
                 engine: EngineConfig {
+                    additional_workspace_roots: None,
                     provider_instance_id: "codex".into(),
                     model_selection: selection.clone(),
                     runtime_mode: RuntimeMode::ApprovalRequired,

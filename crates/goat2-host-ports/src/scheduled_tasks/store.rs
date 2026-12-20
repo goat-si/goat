@@ -59,6 +59,11 @@ pub fn catch_up_grace_ms(schedule: &StoredSchedule, due_at_ms: i64) -> Option<i6
             Some((gap / 2).clamp(MIN_INTERVAL_MS as i64, MAX_FIXED_TIME_GRACE_MS))
         }
         StoredSchedule::Webhook { .. } | StoredSchedule::AppEvent { .. } => None,
+        // Only a manual run (`schedule_immediate_run`) makes an MCP or thread event routine due;
+        // let the ticker still dispatch it after a restart within the fixed-time window.
+        StoredSchedule::McpEvent { .. } | StoredSchedule::ThreadEvent { .. } => {
+            Some(MAX_FIXED_TIME_GRACE_MS)
+        }
     }
 }
 
@@ -173,6 +178,13 @@ CREATE TABLE IF NOT EXISTS app_event_threads (
     thread_id TEXT NOT NULL,
     PRIMARY KEY (task_id, conversation_key)
 );
+-- Every thread a task's firings ran in (B-15): a thread_event routine never fires on its own
+-- run threads, however many runs ago they were.
+CREATE TABLE IF NOT EXISTS scheduled_task_threads (
+    task_id TEXT NOT NULL REFERENCES scheduled_tasks(id) ON DELETE CASCADE,
+    thread_id TEXT NOT NULL,
+    PRIMARY KEY (task_id, thread_id)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS webhook_capture_arms (
     task_id TEXT PRIMARY KEY NOT NULL REFERENCES scheduled_tasks(id) ON DELETE CASCADE,
     armed_at_ms INTEGER NOT NULL
@@ -535,6 +547,48 @@ impl ScheduleStore {
         row.transpose()
     }
 
+    /// Every task whose row decodes, oldest first. Unlike [Self::list_tasks], a row whose columns
+    /// do not decode is skipped (logged with its id), so one corrupt row cannot stop the
+    /// event-triggered routines. A SQLite error while stepping still fails the call, so a caller
+    /// never mistakes a partial read for the full list.
+    pub fn list_readable_tasks(&self) -> Result<Vec<TaskRecord>, ScheduleError> {
+        let sql = format!(
+            "SELECT {SELECT_TASK_COLUMNS} FROM scheduled_tasks
+             ORDER BY created_at_ms ASC, id ASC"
+        );
+        let mut stmt = self.conn.prepare(&sql).map_err(db_err)?;
+        let rows = stmt
+            .query_map([], |r| {
+                let id: Option<String> = r.get(0).ok();
+                Ok((id, row_to_task_raw(r)))
+            })
+            .map_err(db_err)?;
+        let mut out = Vec::new();
+        for row in rows {
+            match row {
+                Ok((_, Ok(task))) => out.push(task),
+                Ok((id, Err(err))) => {
+                    tracing::warn!(task_id = id.as_deref().unwrap_or("?"), %err, "skipping unreadable scheduled task row");
+                }
+                Err(err) => return Err(db_err(err)),
+            }
+        }
+        Ok(out)
+    }
+
+    /// Whether one of `task_id`'s firings ran in `thread_id` (recorded at dispatch).
+    pub fn task_owns_thread(&self, task_id: &str, thread_id: &str) -> Result<bool, ScheduleError> {
+        self.conn
+            .query_row(
+                "SELECT 1 FROM scheduled_task_threads WHERE task_id = ?1 AND thread_id = ?2",
+                params![task_id, thread_id],
+                |_| Ok(()),
+            )
+            .optional()
+            .map(|row| row.is_some())
+            .map_err(db_err)
+    }
+
     pub fn list_tasks(&self, project_id: Option<&str>) -> Result<Vec<TaskRecord>, ScheduleError> {
         let mut out = Vec::new();
         match project_id {
@@ -885,6 +939,13 @@ impl ScheduleStore {
             return Ok(None);
         };
 
+        if let Some(thread_id) = last_run.thread_id.as_deref() {
+            tx.execute(
+                "INSERT OR IGNORE INTO scheduled_task_threads (task_id, thread_id) VALUES (?1, ?2)",
+                params![task_id, thread_id],
+            )
+            .map_err(db_err)?;
+        }
         if let Some(tid) = bound_thread_id_update {
             task.bound_thread_id = Some(tid);
         }
@@ -1960,6 +2021,58 @@ mod tests {
                 "{corrupt_id} should record quarantine error, got {err:?}"
             );
         }
+    }
+
+    #[test]
+    fn readable_listing_skips_a_corrupt_row_that_fails_the_full_listing() {
+        let mut store = ScheduleStore::open_in_memory().unwrap();
+        let t0 = 1_796_153_400_000_i64;
+        store
+            .insert_task(&sample_due_task("sched_corrupt", t0))
+            .unwrap();
+        store
+            .insert_task(&sample_due_task("sched_ok", t0 + 1))
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE scheduled_tasks SET schedule_json = '{not valid json' WHERE id = 'sched_corrupt'",
+                [],
+            )
+            .unwrap();
+        assert!(store.list_tasks(None).is_err());
+        let ids: Vec<_> = store
+            .list_readable_tasks()
+            .unwrap()
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(ids, vec!["sched_ok".to_owned()]);
+    }
+
+    #[test]
+    fn a_manually_queued_mcp_event_run_is_claimed_once_and_leaves_no_timer() {
+        let mut store = ScheduleStore::open_in_memory().unwrap();
+        let t0 = 1_796_153_400_000_i64;
+        let mut task = sample_due_task("sched_mcp", t0);
+        task.schedule = StoredSchedule::McpEvent {
+            server: "github".into(),
+            event_kind: super::super::StoredMcpEventKind::Notification,
+            filter: None,
+        };
+        task.next_run_at_ms = None;
+        store.insert_task(&task).unwrap();
+        assert!(store.claim_due_tasks(t0).unwrap().is_empty());
+        // What `goat2 schedule run` does.
+        assert!(store.schedule_immediate_run("sched_mcp", t0).unwrap());
+        let claimed = store.claim_due_tasks(t0 + 1_000).unwrap();
+        assert_eq!(claimed.len(), 1);
+        assert_eq!(claimed[0].next_run_at_ms, None);
+        assert_eq!(
+            store.get_task("sched_mcp").unwrap().unwrap().next_run_at_ms,
+            None
+        );
+        assert!(store.claim_due_tasks(t0 + 2_000).unwrap().is_empty());
     }
 
     #[test]

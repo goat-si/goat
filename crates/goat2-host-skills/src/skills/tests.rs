@@ -544,6 +544,7 @@ fn list_unified_discovers_all_roots_preserves_distinct_harnesses_and_matches_rea
                 Some("phone-use"),
                 true
             ),
+            ("genui", Some(SkillSource::Builtin), Some("genui"), true),
         ]
     );
 

@@ -3,6 +3,8 @@
 // inspection, explicit `http(s)://` authority parsing without a relative base URL, same-origin denial,
 // embedded credential denial, C0/DEL control character denial, and a 32 KiB UTF-8 byte ceiling.
 
+import { trimEdgeChars } from "./linearText.ts";
+
 declare const TextEncoder: new () => { encode(input: string): Uint8Array };
 declare const URL: new (input: string) => {
   readonly href: string;
@@ -20,7 +22,6 @@ export const GOAT_VIZ_OPEN_LINK_TYPE = "goat/open-link";
 export const OPEN_LINK_METHOD = "ui/open-link";
 export const HTML_RENDER_MAX_LINK_BYTES = 32 * 1024;
 
-const ASCII_EDGE_SPACE_OR_C0_RE = /^[\u0000-\u0020]+|[\u0000-\u0020]+$/g;
 const ASCII_TAB_OR_NEWLINE_RE = /[\t\n\r]/g;
 const C0_OR_DEL_CONTROL_RE = /[\u0000-\u001f\u007f]/;
 const ABSOLUTE_HTTP_AUTHORITY_RE = /^https?:\/\/[^/\\]/i;
@@ -105,9 +106,10 @@ export function normalizeSafeExternalHttpUrl(
   }
   if (C0_OR_DEL_CONTROL_RE.test(raw)) return undefined;
 
-  const cleaned = raw
-    .replace(ASCII_EDGE_SPACE_OR_C0_RE, "")
-    .replace(ASCII_TAB_OR_NEWLINE_RE, "");
+  const cleaned = trimEdgeChars(raw, (ch) => ch.charCodeAt(0) <= 0x20).replace(
+    ASCII_TAB_OR_NEWLINE_RE,
+    "",
+  );
   if (cleaned.length === 0 || cleaned.charAt(0) === "#") return undefined;
   if (!ABSOLUTE_HTTP_AUTHORITY_RE.test(cleaned)) return undefined;
   if (hasAuthorityUserinfoMarker(cleaned)) return undefined;

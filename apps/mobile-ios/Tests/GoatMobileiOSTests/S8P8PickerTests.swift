@@ -71,7 +71,7 @@ final class S8P8PickerTests: XCTestCase {
 
     func testP8B1_09_ThreadDetailViewHasNoHardDividerAboveComposer() throws {
         let source = try String(
-            contentsOf: sourcesRoot().appendingPathComponent("Features/Thread/ThreadDetailView.swift"),
+            contentsOf: sourcesRoot().appendingPathComponent("Features/Threads/Detail/ThreadDetailView.swift"),
             encoding: .utf8
         )
         XCTAssertFalse(
@@ -324,11 +324,11 @@ final class S8P8PickerTests: XCTestCase {
 
     func testP8B1_01_ThreadDetailAndComposerBarReadGoatNavigatorForPickerRoutes() throws {
         let detailSource = try String(
-            contentsOf: sourcesRoot().appendingPathComponent("Features/Thread/ThreadDetailView.swift"),
+            contentsOf: sourcesRoot().appendingPathComponent("Features/Threads/Detail/ThreadDetailView.swift"),
             encoding: .utf8
         )
         let barSource = try String(
-            contentsOf: sourcesRoot().appendingPathComponent("Features/Thread/ThreadComposerBarView.swift"),
+            contentsOf: sourcesRoot().appendingPathComponent("Features/Threads/Detail/ThreadComposerBarView.swift"),
             encoding: .utf8
         )
         XCTAssertTrue(

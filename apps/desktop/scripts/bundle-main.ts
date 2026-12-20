@@ -7,7 +7,8 @@
 // The three preloads build as single CommonJS files at the paths main.ts and permissions/showPermissionGuide.ts load.
 //
 // node scripts/bundle-main.ts [--report]   writes dist (and prints the boot chunk's size with --report).
-import { readdir, rm } from "node:fs/promises";
+import { readdir, rm, writeFile } from "node:fs/promises";
+import { BOOT_CHUNKS_FILE } from "../src/runtime/compileCache.ts";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build, type OutputChunk, type RolldownOutput } from "rolldown";
@@ -42,7 +43,7 @@ const sharedOutput = {
 
 /** The main-process build: entry dist/main.js plus one chunk per lazily imported subsystem. */
 export async function bundleMain(write: boolean): Promise<RolldownOutput> {
-  return build({
+  const output = await build({
     ...shared,
     input: { main: join(SRC, "main.ts") },
     write,
@@ -54,6 +55,12 @@ export async function bundleMain(write: boolean): Promise<RolldownOutput> {
       chunkFileNames: "[name]-[hash].js",
     },
   });
+  if (write) {
+    // Record every static boot chunk loaded before main.ts calls enableCompileCache() so warm/prepare skips them.
+    const bootFiles = [...bootChunk(output).files].sort();
+    await writeFile(join(DIST, BOOT_CHUNKS_FILE), JSON.stringify(bootFiles, null, 2) + "\n", "utf8");
+  }
+  return output;
 }
 
 /** The three sandboxed preloads, each one CommonJS file; returns [dist-relative file, code]. */

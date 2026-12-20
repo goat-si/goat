@@ -31,13 +31,17 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
@@ -46,8 +50,10 @@ import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
@@ -66,8 +72,14 @@ import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.navigation.open
-import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
+
+/**
+ * True when an ancestor (such as [RichMarkdownDocument] or [si.goat.mobile.features.threads.detail.ThreadAssistantReader])
+ * already owns a [SelectionContainer], preventing per-paragraph / per-cell nested SelectionContainer explosion.
+ */
+internal val LocalInsideSelectionContainer = staticCompositionLocalOf { false }
 
 /**
  * A whole Markdown document drawn natively: the artifact viewer's markdown body (RN `GoatBotMarkdown`,
@@ -87,23 +99,47 @@ fun RichMarkdownDocument(
     onUseArtifactTemplate: ((CodexArtifactTemplate) -> Unit)? = LocalRichContentScope.current?.onUseArtifactTemplate,
     genUiBudget: GenUiBudget = GENUI_MESSAGE_BUDGET,
 ) {
-    val blocks = remember(markdown, streaming, genUiBudget) {
-        parseRichBlocks(markdown, streaming = streaming, genUiBudget = genUiBudget)
+    val streamingParser = remember(visualScopeId, genUiBudget) {
+        StreamingRichMarkdownParser(initialBudget = genUiBudget)
     }
-    val images = remember(blocks) { collectMarkdownImages(blocks) }
+    DisposableEffect(streamingParser) {
+        onDispose { streamingParser.close() }
+    }
+    val document = if (streaming) {
+        remember(markdown, streamingParser) { streamingParser.update(markdown) }
+    } else {
+        remember(markdown, genUiBudget) { RichMarkdownBlockCache.getOrParse(markdown, genUiBudget) }
+    }
+    val blocks = document.blocks
+    val images = document.images
+    val alreadySelectable = LocalInsideSelectionContainer.current
     // Every block that draws Markdown text reads the document's math setting (RN passes it to the renderer,
     // EnrichedMarkdownText.tsx:314-317), not only the display-math block (N13-101).
-    CompositionLocalProvider(LocalDocumentMathRendering provides mathRenderingEnabled) {
-        Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    val renderBlocks: @Composable (Modifier) -> Unit = { contentModifier ->
+        Column(contentModifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
             blocks.forEach { block ->
-                RichBlockView(
-                    block = block,
-                    streaming = streaming,
-                    visualScopeId = visualScopeId,
-                    gallery = images,
-                    mathRenderingEnabled = mathRenderingEnabled,
-                    onUseArtifactTemplate = onUseArtifactTemplate,
-                )
+                key(block.sourceOffset, block::class) {
+                    RichBlockView(
+                        block = block,
+                        streaming = streaming,
+                        visualScopeId = visualScopeId,
+                        gallery = images,
+                        mathRenderingEnabled = mathRenderingEnabled,
+                        onUseArtifactTemplate = onUseArtifactTemplate,
+                    )
+                }
+            }
+        }
+    }
+    CompositionLocalProvider(
+        LocalDocumentMathRendering provides mathRenderingEnabled,
+        LocalInsideSelectionContainer provides true,
+    ) {
+        if (alreadySelectable) {
+            renderBlocks(modifier)
+        } else {
+            SelectionContainer(modifier) {
+                renderBlocks(Modifier)
             }
         }
     }
@@ -112,7 +148,7 @@ fun RichMarkdownDocument(
 /** The enclosing [RichMarkdownDocument]'s math setting; null outside one, where [MarkdownText] reads the scope. */
 private val LocalDocumentMathRendering = staticCompositionLocalOf<Boolean?> { null }
 
-private fun collectMarkdownImages(blocks: List<RichBlock>): List<MarkdownImageRef> = buildList {
+internal fun collectMarkdownImages(blocks: List<RichBlock>): List<MarkdownImageRef> = buildList {
     for (block in blocks) {
         when (block) {
             is RichBlock.Paragraph -> findInlineImages(block.text).forEach {
@@ -228,23 +264,115 @@ private fun ParagraphView(text: String, style: TextStyle, gallery: List<Markdown
 private fun TableView(table: RichBlock.Table, style: TextStyle) {
     val colors = GoatTheme.colors
     val columns = maxOf(table.header.size, table.rows.maxOfOrNull { it.size } ?: 0)
+    if (columns == 0) return
+    val allRows = remember(table.header, table.rows) { listOf(table.header) + table.rows }
+    val rowCount = allRows.size
+    val shape = RoundedCornerShape(10.dp)
     Box(
         Modifier
-            .border(GoatTokens.BorderWidth, colors.border, RoundedCornerShape(10.dp))
+            .clip(shape)
+            .border(GoatTokens.BorderWidth, colors.border, shape)
             .horizontalScroll(rememberScrollState()),
     ) {
-        Column {
-            listOf(table.header).plus(table.rows).forEachIndexed { rowIndex, row ->
-                Row(Modifier.background(if (rowIndex == 0) colors.groupedCard else colors.card)) {
-                    (0 until columns).forEach { column ->
-                        MarkdownText(
-                            row.getOrElse(column) { "" },
-                            style.copy(fontWeight = if (rowIndex == 0) FontWeight.SemiBold else style.fontWeight),
-                            Modifier.widthIn(min = 96.dp, max = 240.dp).padding(horizontal = 10.dp, vertical = 8.dp),
-                        )
+        Layout(
+            content = {
+                // 1. Row background surfaces (indices 0 until rowCount)
+                for (rowIndex in 0 until rowCount) {
+                    Box(Modifier.background(if (rowIndex == 0) colors.groupedCard else colors.card))
+                }
+                // 2. Row horizontal dividers (indices rowCount until 2 * rowCount - 1)
+                for (rowIndex in 0 until (rowCount - 1)) {
+                    Box(Modifier.background(colors.divider))
+                }
+                // 3. Synchronized table cells in row-major order
+                allRows.forEachIndexed { rowIndex, row ->
+                    for (column in 0 until columns) {
+                        val alignment = table.alignments.getOrElse(column) { TableColumnAlignment.START }
+                        val textAlign = when (alignment) {
+                            TableColumnAlignment.START -> TextAlign.Start
+                            TableColumnAlignment.CENTER -> TextAlign.Center
+                            TableColumnAlignment.END -> TextAlign.End
+                        }
+                        val cellAlignment = when (alignment) {
+                            TableColumnAlignment.START -> Alignment.CenterStart
+                            TableColumnAlignment.CENTER -> Alignment.Center
+                            TableColumnAlignment.END -> Alignment.CenterEnd
+                        }
+                        Box(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            contentAlignment = cellAlignment,
+                        ) {
+                            MarkdownText(
+                                text = row.getOrElse(column) { "" },
+                                style = style.copy(
+                                    fontWeight = if (rowIndex == 0) FontWeight.SemiBold else style.fontWeight,
+                                    textAlign = textAlign,
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                     }
                 }
-                if (rowIndex < table.rows.size) HorizontalDivider(color = colors.divider, thickness = GoatTokens.BorderWidth)
+            },
+        ) { measurables, _ ->
+            val minColPx = 96.dp.roundToPx()
+            val maxColPx = 240.dp.roundToPx()
+            val dividerPx = GoatTokens.BorderWidth.roundToPx().coerceAtLeast(1)
+            val dividerOffset = rowCount
+            val cellOffset = rowCount + (rowCount - 1).coerceAtLeast(0)
+
+            val colWidths = IntArray(columns) { col ->
+                var maxWidth = minColPx
+                for (rowIndex in 0 until rowCount) {
+                    val intrinsic = measurables[cellOffset + rowIndex * columns + col]
+                        .maxIntrinsicWidth(Int.MAX_VALUE)
+                    if (intrinsic > maxWidth) maxWidth = intrinsic
+                }
+                maxWidth.coerceIn(minColPx, maxColPx)
+            }
+
+            val totalWidth = colWidths.sum()
+            val cellPlaceables = Array(rowCount) { rowIndex ->
+                Array(columns) { col ->
+                    measurables[cellOffset + rowIndex * columns + col].measure(
+                        Constraints(
+                            minWidth = colWidths[col],
+                            maxWidth = colWidths[col],
+                            minHeight = 0,
+                            maxHeight = Constraints.Infinity,
+                        ),
+                    )
+                }
+            }
+            val rowHeights = IntArray(rowCount) { rowIndex ->
+                cellPlaceables[rowIndex].maxOfOrNull { it.height } ?: 0
+            }
+            val bgPlaceables = Array(rowCount) { rowIndex ->
+                measurables[rowIndex].measure(Constraints.fixed(totalWidth, rowHeights[rowIndex]))
+            }
+            val dividerPlaceables = Array((rowCount - 1).coerceAtLeast(0)) { idx ->
+                measurables[dividerOffset + idx].measure(Constraints.fixed(totalWidth, dividerPx))
+            }
+            val totalHeight = rowHeights.sum() + dividerPlaceables.size * dividerPx
+
+            layout(totalWidth, totalHeight) {
+                var y = 0
+                for (rowIndex in 0 until rowCount) {
+                    val rowHeight = rowHeights[rowIndex]
+                    bgPlaceables[rowIndex].placeRelative(0, y)
+                    var x = 0
+                    for (col in 0 until columns) {
+                        val cell = cellPlaceables[rowIndex][col]
+                        val cellY = y + ((rowHeight - cell.height) / 2).coerceAtLeast(0)
+                        cell.placeRelative(x, cellY)
+                        x += colWidths[col]
+                    }
+                    y += rowHeight
+                    if (rowIndex < dividerPlaceables.size) {
+                        dividerPlaceables[rowIndex].placeRelative(0, y)
+                        y += dividerPx
+                    }
+                }
             }
         }
     }
@@ -290,7 +418,8 @@ internal fun MarkdownText(text: String, style: TextStyle, modifier: Modifier = M
         } else {
             inlineMath + threadChipLabels.associate { label ->
                 val clipped = if (label.length > 28) label.take(27) + "…" else label
-                val widthEm = (clipped.length * 0.62f + 2.4f).coerceIn(4.2f, 19.5f).em
+                val weightedEm = clipped.sumOf { ch -> if (isCjkOrHangulChar(ch)) 1.05 else 0.62 }.toFloat()
+                val widthEm = (weightedEm + 2.6f).coerceIn(4.2f, 22.0f).em
                 (THREAD_CHIP_ID_PREFIX + label) to InlineTextContent(
                     placeholder = Placeholder(
                         width = widthEm,
@@ -327,7 +456,11 @@ internal fun MarkdownText(text: String, style: TextStyle, modifier: Modifier = M
             }
         }
     }
-    SelectionContainer(modifier) { Text(annotated, style = style, inlineContent = inlineContent) }
+    if (LocalInsideSelectionContainer.current) {
+        Text(annotated, style = style, inlineContent = inlineContent, modifier = modifier)
+    } else {
+        SelectionContainer(modifier) { Text(annotated, style = style, inlineContent = inlineContent) }
+    }
     unavailableThread?.let { target ->
         // RN onMarkdownLinkPress (useThreadFeedMarkdown.tsx:183-189): a link that resolves to no single thread opens nothing.
         AlertDialog(

@@ -146,7 +146,7 @@ final class S12PullRequestsTests: XCTestCase {
 
         XCTAssertTrue(PullRequestFilterRules.isTestOrMockFile("apps/mobile-ios/Tests/GoatMobileiOSTests/FooTests.swift"))
         XCTAssertTrue(PullRequestFilterRules.isTestOrMockFile("src/__mocks__/client.ts"))
-        XCTAssertFalse(PullRequestFilterRules.isTestOrMockFile("apps/mobile-ios/Sources/Features/PullRequests/PullRequestsView.swift"))
+        XCTAssertFalse(PullRequestFilterRules.isTestOrMockFile("apps/mobile-ios/Sources/Features/PRs/PullRequestsView.swift"))
 
         let choices = PullRequestFilterRules.filterChoices(selected: ["ios"], loaded: ["ios", "parity", "bug"], hosted: ["docs", "bug"], query: "")
         XCTAssertEqual(choices, ["ios", "parity", "bug", "docs"])
@@ -334,7 +334,7 @@ final class S12PullRequestsTests: XCTestCase {
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
-            .appendingPathComponent("Sources/Features/PullRequests")
+            .appendingPathComponent("Sources/Features/PRs")
         let listSource = try String(contentsOf: root.appendingPathComponent("PullRequestsView.swift"), encoding: .utf8)
         let componentsSource = try String(contentsOf: root.appendingPathComponent("PullRequestsComponents.swift"), encoding: .utf8)
         let detailSource = try String(contentsOf: root.appendingPathComponent("PullRequestDetailView.swift"), encoding: .utf8)
@@ -577,7 +577,7 @@ final class S12PullRequestsTests: XCTestCase {
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
-            .appendingPathComponent("Sources/Features/PullRequests")
+            .appendingPathComponent("Sources/Features/PRs")
         for filename in [
             "PullRequestsView.swift",
             "PullRequestReviewersView.swift",

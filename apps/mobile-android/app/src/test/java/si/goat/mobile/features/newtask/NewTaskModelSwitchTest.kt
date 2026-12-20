@@ -9,13 +9,20 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.NewTaskModelCatalog
-import si.goat.mobile.core.NewTaskProjectRef
-import si.goat.mobile.core.NewTaskStartRequest
-import si.goat.mobile.core.NewTaskStarted
-import si.goat.mobile.core.PreviewGoatCoreClient
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.models.NewTaskModelCatalog
+import si.goat.mobile.core.models.NewTaskProjectRef
+import si.goat.mobile.core.models.NewTaskStartRequest
+import si.goat.mobile.core.models.NewTaskStarted
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.features.threads.newtask.NewTaskDraftController
+import si.goat.mobile.features.threads.newtask.NewTaskFlowStore
+import si.goat.mobile.features.threads.newtask.NewTaskLoad
+import si.goat.mobile.features.threads.newtask.NewTaskStartOutcome
+import si.goat.mobile.features.threads.newtask.newTaskSendGate
+import si.goat.mobile.features.threads.newtask.resolveEffectiveSelection
+import si.goat.mobile.features.threads.newtask.startNewTask
 
 /**
  * Parity pass 13 N14-101 (P1): switching projects must not send the previous project's model while

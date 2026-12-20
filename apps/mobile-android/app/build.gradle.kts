@@ -45,8 +45,27 @@ val configuredBindingsDir = readConfigValue("goatPenRsBindingsDir", "GOAT_PEN_RS
 val configuredJniLibsDir = readConfigValue("goatPenRsJniLibsDir", "GOAT_PEN_RS_JNILIBS_DIR")
     ?.let { File(it) }
     ?: goatPenRsModuleDir?.let { File(it, "android/src/main/jniLibs") }
-val hasStandaloneUniFfiBindings = configuredBindingsDir != null &&
-    File(configuredBindingsDir, "expo/modules/goatpenrs/core/goat_client_core.kt").isFile
+val standaloneBindingsFile = configuredBindingsDir?.let {
+    File(it, "expo/modules/goatpenrs/core/goat_client_core.kt")
+}
+val hasStandaloneUniFfiBindings = standaloneBindingsFile?.isFile == true
+fun hasWave2AndWave3UniFfiExports(file: File?): Boolean {
+    if (file == null || !file.isFile) return false
+    var hasSettings = false
+    var hasMediaStudio = false
+    var hasDiskCache = false
+    file.useLines { lines ->
+        for (line in lines) {
+            if (!hasSettings && line.contains("open class SettingsSuiteStoreHandle")) hasSettings = true
+            if (!hasMediaStudio && line.contains("open class MediaStudioStoreHandle")) hasMediaStudio = true
+            if (!hasDiskCache && line.contains("open class PenMediaDiskCache")) hasDiskCache = true
+            if (hasSettings && hasMediaStudio && hasDiskCache) return@useLines
+        }
+    }
+    return hasSettings && hasMediaStudio && hasDiskCache
+}
+val hasWave2StandaloneUniFfiBindings = hasStandaloneUniFfiBindings &&
+    hasWave2AndWave3UniFfiExports(standaloneBindingsFile)
 
 // Emulator + physical device ABI matrix: `x86_64` is required for the `goat-dev` Android
 // emulator alongside `arm64-v8a` for physical devices.
@@ -110,6 +129,21 @@ android {
     }
 
     val hasSharedPenCoreModule = rootProject.findProject(":goat-pen-core") != null
+    val sharedPenCoreBindingsFile = if (hasSharedPenCoreModule) {
+        listOfNotNull(
+            configuredBindingsDir?.let { File(it, "expo/modules/goatpenrs/core/goat_client_core.kt") },
+            goatPenRsModuleDir?.let { File(it, "android/bindings/expo/modules/goatpenrs/core/goat_client_core.kt") },
+            goatPenRsModuleDir?.let { File(it, "generated/expo/modules/goatpenrs/core/goat_client_core.kt") },
+        ).firstOrNull { it.isFile }
+    } else {
+        null
+    }
+    val hasWave2SharedUniFfiBindings = hasWave2AndWave3UniFfiExports(sharedPenCoreBindingsFile)
+    val useDirectUniFfiBindings = if (hasSharedPenCoreModule) {
+        hasWave2SharedUniFfiBindings
+    } else {
+        hasWave2StandaloneUniFfiBindings
+    }
 
     sourceSets {
         getByName("main") {
@@ -123,6 +157,12 @@ android {
                     jniLibs.srcDir(configuredJniLibsDir)
                 }
             }
+            // Compile-time Wave-2 UniFFI activation (zero reflection, 100% R8-safe):
+            // compiles direct `expo.modules.goatpenrs.core.*` bindings whenever Wave-2 UniFFI
+            // sources are linked (all signed releases & Wave-2 native builds), and compiles the
+            // no-op stub seam only when Wave-2 UniFFI bindings are absent (headless CI or pre-Wave-2
+            // Rust trees prior to PR #6888).
+            java.srcDir(if (useDirectUniFfiBindings) "src/uniffiDirect/java" else "src/uniffiStub/java")
         }
     }
 
@@ -262,8 +302,48 @@ android {
     }
 }
 
+val composeStabilityConfigFile = layout.buildDirectory.file("generated/compose/stability-config.conf")
+val composeStabilityConfigText = """
+    |// Immutable JDK & Android types passed through Compose state models.
+    |java.time.Instant
+    |java.time.LocalDate
+    |java.time.LocalTime
+    |java.time.LocalDateTime
+    |java.time.OffsetDateTime
+    |java.time.ZonedDateTime
+    |java.time.ZoneId
+    |java.time.Duration
+    |java.util.UUID
+    |android.net.Uri
+    |
+""".trimMargin()
+
+val generateComposeStabilityConfig = tasks.register("generateComposeStabilityConfig") {
+    group = "build"
+    description = "Generates Compose compiler stability configuration for immutable JDK and Android value types."
+    inputs.property("stabilityConfig", composeStabilityConfigText)
+    outputs.file(composeStabilityConfigFile)
+    doLast {
+        val out = composeStabilityConfigFile.get().asFile
+        out.parentFile.mkdirs()
+        out.writeText(composeStabilityConfigText)
+    }
+}
+
+composeCompiler {
+    stabilityConfigurationFiles.add(
+        generateComposeStabilityConfig.flatMap { composeStabilityConfigFile },
+    )
+}
+
+tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
+    dependsOn(generateComposeStabilityConfig)
+}
+
 dependencies {
     implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.core.splashscreen)
+    implementation(libs.androidx.profileinstaller)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)
@@ -322,6 +402,8 @@ val verifyGoatNativeFfiArtifacts = tasks.register("verifyGoatNativeFfiArtifacts"
         val missing = mutableListOf<String>()
         if (!hasStandaloneUniFfiBindings) {
             missing += "Kotlin UniFFI bindings (expo/modules/goatpenrs/core/goat_client_core.kt)"
+        } else if (!hasWave2StandaloneUniFfiBindings) {
+            missing += "Wave-2 UniFFI exports in goat_client_core.kt (SettingsSuiteStoreHandle / wire_rich_ffi missing; build from PR #6888+)"
         }
         val jniDir = configuredJniLibsDir
         for (abi in requiredNativeAbis) {
@@ -402,6 +484,7 @@ val contactSheetTestPatterns = listOf(
 // wedged so later Compose tests never recompose. Run these classes with one JVM per class automatically
 // as part of test<Variant>UnitTest (unless a CLI --tests filter targets specific tests directly).
 val isolatedComposeRobolectricPatterns = listOf(
+    "si.goat.mobile.LiveTF3AndroidGoatBotParityTest",
     "si.goat.mobile.Wave12FHeadlessEvidenceRenderTest",
     "si.goat.mobile.Wave12GDecisionHistoryTest",
     "si.goat.mobile.Wave12GFinalReviewUiTest",

@@ -124,6 +124,18 @@ pub(crate) fn provider_switch(
             format!("provider {wanted} is turned off in settings"),
         ));
     }
+    if card
+        .engine
+        .additional_workspace_roots
+        .as_ref()
+        .is_some_and(|roots| !roots.is_empty())
+        && !matches!(target.driver.as_str(), "codex" | "claudeAgent")
+    {
+        return Err(command_error(
+            Reason::InvalidRequest,
+            "Additional workspace folders require Codex or Claude",
+        ));
+    }
     // The move takes the model with it: one only another driver lists would run under the
     // wrong driver there (as for a move before the first input).
     if let Some(other) = providers.model_elsewhere(&wanted, &selection.model) {
@@ -201,7 +213,19 @@ pub(crate) fn provider_change(
                 Reason::InvalidRequest,
                 format!("provider {wanted} is turned off in settings"),
             )),
-            Some(_) => {
+            Some(instance) => {
+                if card
+                    .engine
+                    .additional_workspace_roots
+                    .as_ref()
+                    .is_some_and(|roots| !roots.is_empty())
+                    && !matches!(instance.driver.as_str(), "codex" | "claudeAgent")
+                {
+                    return Err(command_error(
+                        Reason::InvalidRequest,
+                        "Additional workspace folders require Codex or Claude",
+                    ));
+                }
                 // A move takes the model with it: one only another driver lists would run under
                 // the wrong driver there too (custom ids stay allowed, as for same-instance
                 // changes above).

@@ -20,7 +20,11 @@ pub fn run(options: &Options) -> Result<String, String> {
         |pid| crate::host_process::process_gone(pid) != Some(true),
         |target| switch_launchers(&options.prefix, &bin, target),
     )?;
-    let StagedRelease { version, target } = stage_and_publish(options)?;
+    let StagedRelease {
+        version,
+        target,
+        relocated_host,
+    } = stage_and_publish(options)?;
     if options.stage_only {
         return Ok(format!(
             "Staged {version} at {}; launchers and service unchanged.",
@@ -31,13 +35,88 @@ pub fn run(options: &Options) -> Result<String, String> {
         wait_for_go(|| go.exists(), std::thread::sleep);
     }
     let mut previous = None;
-    let result = activate(options, &bin, &version, &target, &mut previous);
+    let mut activated = false;
+    let result = activate(
+        options,
+        &bin,
+        &version,
+        &target,
+        &mut previous,
+        &mut activated,
+    );
     if result.is_ok() {
-        collect_versions(options, &bin, &version, &target, previous.as_ref());
+        finalize_relocation_handoff(&options.prefix, relocated_host.as_ref(), activated);
+        collect_versions(
+            options,
+            &bin,
+            &version,
+            &target,
+            previous.as_ref(),
+            relocated_host.as_ref(),
+        );
     }
     match recovered {
         Some(note) => result.map(|done| format!("{done} (Earlier: {note}.)")),
         None => result,
+    }
+}
+
+/// Atomically updates `<prefix>/relocated/.active-binary.json` only when activation actually
+/// completed (never on a pending/declined restart) so the pointer never drifts ahead of the
+/// active installation.
+pub(super) fn finalize_relocation_handoff(
+    prefix: &Path,
+    relocated: Option<&relocation::RelocatedBinary>,
+    activated: bool,
+) {
+    if !activated {
+        return;
+    }
+    let Some(relocated) = relocated else {
+        return;
+    };
+    let root = relocation::relocation_root(prefix);
+    if let Err(e) = relocation::handoff_active_pointer(&root, relocated) {
+        tracing::warn!(
+            path = %relocated.path.display(),
+            error = %e,
+            "update: could not update content-addressed active binary pointer"
+        );
+    }
+}
+
+/// Prunes obsolete generations inside `<prefix>/relocated/` independently of Unix service
+/// definition discovery, strictly preserving `current_exe()`, the newly staged target, and
+/// `.active-binary.json` (failing closed on corrupt pointers).
+fn prune_relocated_versions(
+    prefix: &Path,
+    target: &Path,
+    relocated: Option<&relocation::RelocatedBinary>,
+) {
+    let root = relocation::relocation_root(prefix);
+    if !root.is_dir() {
+        return;
+    }
+    let exe = std::env::current_exe().ok();
+    let mut protected: Vec<&Path> = vec![target];
+    protected.extend(exe.as_deref());
+    if let Some(rel) = relocated {
+        protected.push(rel.path.as_path());
+    }
+    let opts = relocation::PruneOptions::for_platform(&protected);
+    let report = relocation::prune_generations(&root, &opts);
+    if report.aborted_unreadable_pointer {
+        tracing::warn!(
+            root = %root.display(),
+            "update: skipped pruning relocated binaries because active binary pointer was unreadable"
+        );
+        return;
+    }
+    for path in &report.removed_files {
+        tracing::info!(path = %path.display(), "update: pruned obsolete relocated binary");
+    }
+    for path in &report.skipped_busy {
+        tracing::info!(path = %path.display(), "update: kept still-busy relocated binary during pruning");
     }
 }
 
@@ -50,7 +129,9 @@ fn collect_versions(
     version: &str,
     target: &Path,
     previous: Option<&activation::LauncherSnapshot>,
+    relocated: Option<&relocation::RelocatedBinary>,
 ) {
+    prune_relocated_versions(&options.prefix, target, relocated);
     let kept = activation::kept_dir(&options.prefix, version);
     if options
         .archive
@@ -98,6 +179,7 @@ fn activate(
     version: &str,
     target: &Path,
     previous: &mut Option<activation::LauncherSnapshot>,
+    activated: &mut bool,
 ) -> Result<String, String> {
     let bin = bin.to_path_buf();
     let installed = format!(
@@ -172,12 +254,14 @@ fn activate(
                 ));
             }
             switched.commit();
+            *activated = true;
             return Ok(format!(
                 "Installed {version} at {}; launchers updated; restarted the running server (no service manager).",
                 target.display()
             ));
         }
         switched.commit();
+        *activated = true;
         return Ok(format!(
             "Installed {version} at {}; launchers updated. No service is installed for this data directory.",
             target.display()
@@ -185,6 +269,7 @@ fn activate(
     }
     if service_is_current(&status, &options.prefix, target, version) {
         switch(activation::OnCrash::Complete, previous)?.commit();
+        *activated = true;
         return Ok(format!(
             "Installed {version} at {}; service already current; launchers updated.",
             target.display()
@@ -301,6 +386,7 @@ fn activate(
     switch(activation::OnCrash::Complete, previous)
         .map_err(|e| format!("Service restarted on {version}.{warnings} {e}"))?
         .commit();
+    *activated = true;
     Ok(format!(
         "Installed {version} at {}; service restarted and launchers updated.{warnings}",
         target.display()

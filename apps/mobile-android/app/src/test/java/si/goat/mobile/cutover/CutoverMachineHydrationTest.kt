@@ -17,9 +17,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import si.goat.mobile.CutoverMigrationState
-import si.goat.mobile.GoatNativeApplication
-import si.goat.mobile.core.ConnectionRouteKind
+import si.goat.mobile.app.CutoverMigrationState
+import si.goat.mobile.app.GoatNativeApplication
+import si.goat.mobile.core.auth.ConnectionRouteKind
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.security.PrivateKey
@@ -29,6 +29,16 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import si.goat.mobile.core.storage.CutoverMachineHydrator
+import si.goat.mobile.core.storage.CutoverPairedMachineStore
+import si.goat.mobile.core.storage.KeyStoreLookup
+import si.goat.mobile.core.storage.LegacyExpoSecureStoreMigrator
+import si.goat.mobile.core.storage.LocalCatalogMetadataProvider
+import si.goat.mobile.core.storage.MigrationFailure
+import si.goat.mobile.core.storage.MigrationFailureReason
+import si.goat.mobile.core.storage.MigrationReport
+import si.goat.mobile.core.storage.SQLiteCatalogMetadataProvider
+import si.goat.mobile.core.storage.SecureSecretStore
 
 /**
  * Class C4 regression suite for Android cutover machine hydration & pre-cutover gating

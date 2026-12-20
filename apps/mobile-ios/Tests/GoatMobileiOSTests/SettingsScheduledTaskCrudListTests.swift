@@ -373,7 +373,7 @@ struct SettingsScheduledTaskCrudListTests {
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
-            .appendingPathComponent("Sources/Features/SettingsSuite/ScheduledTasks/SettingsScheduledTasksPage.swift")
+            .appendingPathComponent("Sources/Features/Settings/ScheduledTasks/SettingsScheduledTasksPage.swift")
         let source = try String(contentsOf: pageURL, encoding: .utf8)
         let menuRange = try #require(source.range(of: "Menu {"))
         let menuSnippet = String(source[menuRange.lowerBound...].prefix(1600))

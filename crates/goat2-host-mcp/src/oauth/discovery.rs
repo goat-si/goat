@@ -167,6 +167,17 @@ fn authorization_server_candidates(issuer: &Url) -> Vec<String> {
 
 /// Discovers and validates the OAuth configuration of the MCP server at `server_url`.
 pub async fn discover(guard: &NetGuard, server_url: &str) -> Result<Discovered, McpOAuthErrorCode> {
+    discover_with_hint(guard, server_url, None).await
+}
+
+/// Discovers and validates the OAuth configuration of the MCP server at `server_url`, preferring
+/// an optional RFC 9728 `resource_metadata` URL learned from a mid-tool challenge when it passes
+/// strict challenge URL validation and `NetGuard`.
+pub async fn discover_with_hint(
+    guard: &NetGuard,
+    server_url: &str,
+    resource_metadata_hint: Option<&str>,
+) -> Result<Discovered, McpOAuthErrorCode> {
     let class = guard
         .server_class(server_url)
         .await
@@ -189,9 +200,15 @@ pub async fn discover(guard: &NetGuard, server_url: &str) -> Result<Discovered, 
         })
         .unwrap_or_default();
     let mut prm_candidates = Vec::new();
+    if let Some(hint) = resource_metadata_hint
+        && let Ok(valid_hint) = super::challenge::validate_challenge_metadata_url(hint, policy)
+    {
+        prm_candidates.push(valid_hint);
+    }
     if let Some(url) = challenge
         .as_deref()
         .and_then(|h| fetch::auth_param(h, "resource_metadata"))
+        && !prm_candidates.iter().any(|existing| existing == &url)
     {
         prm_candidates.push(url);
     }

@@ -37,6 +37,7 @@ fn spec(cwd: &std::path::Path, resume: Option<goat2_contracts::EngineRef>) -> Se
         provider_catalog_epoch: 0,
         thread_id: ThreadId::new("goat-smoke-thread"),
         engine: EngineConfig {
+            additional_workspace_roots: None,
             interaction_mode: None,
             provider_instance_id: ProviderInstanceId::new("codex"),
             model_selection: selection(),

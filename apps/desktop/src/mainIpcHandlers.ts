@@ -47,6 +47,7 @@ export interface MainIpcBindings {
   readonly openExternalIfSafe: (url: unknown) => Promise<boolean>;
   readonly liveAppWindows: () => Electron.BrowserWindow[];
   readonly isAppUrl: (url: string | undefined) => boolean;
+  readonly isAllowedSubframeUrl: (url: string | undefined) => boolean;
   readonly mainWindow: () => Electron.BrowserWindow | undefined;
   readonly createWindow: () => Electron.BrowserWindow;
   readonly windowLoader: () => {
@@ -203,6 +204,7 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
       ...b.threadPopoutWindow,
       applicationUrl: b.applicationUrl,
       isAppUrl: b.isAppUrl,
+      isAllowedSubframeUrl: b.isAllowedSubframeUrl,
       openExternalIfSafe: b.openExternalIfSafe,
       openAppUrl: (url) => {
         openAppLink(url);
@@ -394,7 +396,9 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
 
   let pickFolderInFlight = false;
   const pickFolder = async (event: Electron.IpcMainInvokeEvent, options: unknown) => {
-    if (!b.trustedInvoke(event) || pickFolderInFlight) return null;
+    const multiple = typeof options === "object" && options !== null &&
+      "multiple" in options && options.multiple === true;
+    if (!b.trustedInvoke(event) || pickFolderInFlight) return multiple ? [] : null;
     pickFolderInFlight = true;
     try {
       let defaultPath: string | undefined;
@@ -415,12 +419,13 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
       }
       const owner = BrowserWindow.fromWebContents(event.sender) ?? b.mainWindow();
       const dialogOptions: Electron.OpenDialogOptions = {
-        properties: ["openDirectory", "createDirectory"],
+        properties: multiple ? ["openDirectory", "createDirectory", "multiSelections"] : ["openDirectory", "createDirectory"],
         ...(defaultPath !== undefined ? { defaultPath } : {}),
       };
       const result = await (owner && !owner.isDestroyed()
         ? dialog.showOpenDialog(owner, dialogOptions)
         : dialog.showOpenDialog(dialogOptions));
+      if (multiple) return result.canceled ? [] : result.filePaths;
       return result.canceled ? null : (result.filePaths[0] ?? null);
     } finally {
       pickFolderInFlight = false;
