@@ -127,17 +127,34 @@ interface SettingsSuiteService {
     ): M4CResult<ScheduledTaskRecord> =
         M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("upsertScheduledTask"))
 
+    suspend fun setScheduledTaskEnabled(environmentId: String, taskId: String, enabled: Boolean): M4CResult<Unit> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("setScheduledTaskEnabled"))
+
     suspend fun runScheduledTaskNow(environmentId: String, taskId: String): M4CResult<Unit> =
         M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("runScheduledTaskNow"))
 
     suspend fun deleteScheduledTask(environmentId: String, taskId: String): M4CResult<Unit> =
         M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("deleteScheduledTask"))
 
+    /** Paired update_scheduled_task carries no unchanged fields. */
+    suspend fun updateScheduledTask(environmentId: String, id: String, patch: SettingsTaskPatch): M4CResult<ScheduledTaskRecord> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("updateScheduledTask"))
+
     suspend fun rotateScheduledTaskWebhookToken(
         environmentId: String,
         taskId: String,
     ): M4CResult<ScheduledTaskRecord> =
         M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("rotateScheduledTaskWebhookToken"))
+
+    /**
+     * Rotates a signed webhook routine's signing secret on a GOAT 2 host and returns the new secret once (RN
+     * serverEnvironment.rotateScheduledTaskWebhookSecret, SettingsScheduledTasksRouteScreen.tsx:1077-1080,1180-1198).
+     */
+    suspend fun rotateScheduledTaskWebhookSecret(
+        environmentId: String,
+        taskId: String,
+    ): M4CResult<ScheduledTaskWebhookSecretRotation> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("rotateScheduledTaskWebhookSecret"))
 }
 
 class UnconfiguredSettingsSuiteService : SettingsSuiteService {
@@ -212,7 +229,7 @@ class PreviewSettingsSuiteService(
     private var current = initial
     private var remainingPolls: Int? = null
     private val envDetailPreview = SettingsEnvironmentDetailPreviewStore({ current }, { current = it })
-    private val scheduledTaskPreview = SettingsScheduledTaskPreviewStore({ current }, { current = it })
+    internal val scheduledTaskPreview = SettingsScheduledTaskPreviewStore({ current }, { current = it })
 
     override suspend fun loadSnapshot(): M4CResult<SettingsSuiteSnapshot> {
         val remaining = remainingPolls
@@ -472,14 +489,28 @@ class PreviewSettingsSuiteService(
         input: ScheduledTaskUpsertRequest,
     ): M4CResult<ScheduledTaskRecord> = scheduledTaskPreview.upsert(environmentId, input)
 
+    override suspend fun setScheduledTaskEnabled(environmentId: String, taskId: String, enabled: Boolean): M4CResult<Unit> =
+        when (val result = scheduledTaskPreview.patch(environmentId, taskId, SettingsTaskPatch(enabled = enabled))) {
+            is M4CResult.Success -> M4CResult.Success(Unit)
+            is M4CResult.Failure -> result
+        }
+
     override suspend fun runScheduledTaskNow(environmentId: String, taskId: String): M4CResult<Unit> =
         scheduledTaskPreview.runNow(environmentId, taskId)
 
     override suspend fun deleteScheduledTask(environmentId: String, taskId: String): M4CResult<Unit> =
         scheduledTaskPreview.delete(environmentId, taskId)
 
+    override suspend fun updateScheduledTask(environmentId: String, id: String, patch: SettingsTaskPatch) =
+        scheduledTaskPreview.patch(environmentId, id, patch)
+
     override suspend fun rotateScheduledTaskWebhookToken(
         environmentId: String,
         taskId: String,
     ): M4CResult<ScheduledTaskRecord> = scheduledTaskPreview.rotateWebhookToken(environmentId, taskId)
+
+    override suspend fun rotateScheduledTaskWebhookSecret(
+        environmentId: String,
+        taskId: String,
+    ): M4CResult<ScheduledTaskWebhookSecretRotation> = scheduledTaskPreview.rotateWebhookSecret(environmentId, taskId)
 }

@@ -62,6 +62,7 @@ internal fun GoatBotHomeTabBody(
     onCloseToChat: () -> Unit,
     onNewRoutine: (() -> Unit)?,
     onCustomize: (() -> Unit)?,
+    onRoutineEdit: (() -> Unit)? = null,
     onPairComputer: (() -> Unit)?,
     canOpenThread: (environmentId: String, threadId: String) -> Boolean,
     onOpenThread: ((environmentId: String, threadId: String) -> Unit)?,
@@ -122,6 +123,7 @@ internal fun GoatBotHomeTabBody(
                 state = state,
                 viewModel = viewModel,
                 embedded = true,
+                onRoutineEdit = onRoutineEdit,
             )
         }
     }

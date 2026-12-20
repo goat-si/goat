@@ -9,7 +9,7 @@ import si.goat.mobile.features.pullrequests.data.PreviewPullRequestHosts
 import si.goat.mobile.features.pullrequests.data.PullRequestCoreCalls
 import si.goat.mobile.features.goatbotfull.GoatBotFullFixtures
 import si.goat.mobile.features.goatbotfull.GoatBotFullService
-import si.goat.mobile.features.goatbotfull.PreviewGoatBotFullService
+import si.goat.mobile.features.goatbotfull.previewRoutineService
 import si.goat.mobile.features.settingssuite.PreviewSettingsSuiteService
 import si.goat.mobile.features.settingssuite.SettingsSuiteService
 /**
@@ -122,14 +122,16 @@ class PreviewGoatCoreClient private constructor(
     override val pairingHost: si.goat.mobile.core.pairing.PairingHost = si.goat.mobile.core.pairing.PreviewPairingHost()
     private val sequence = AtomicInteger(100)
     // Demo Settings and GoatBot services: one stable instance each, so state survives screen changes.
-    override val settingsSuite: SettingsSuiteService by lazy { PreviewSettingsSuiteService() }
+    override val settingsSuite: PreviewSettingsSuiteService by lazy { PreviewSettingsSuiteService() }
     private val goatBotServices = HashMap<kotlin.Pair<String?, String?>, GoatBotFullService>()
     override fun goatBotFull(botId: String?, rosterEnvironmentId: String?): GoatBotFullService =
         synchronized(goatBotServices) {
             goatBotServices.getOrPut(botId to rosterEnvironmentId) {
                 val botName = botId?.let { id -> _workspace.value.bots.firstOrNull { it.id == id }?.name }
                     ?: GoatBotFullFixtures.BOT_NAME
-                PreviewGoatBotFullService(initial = GoatBotFullFixtures.snapshot(System.currentTimeMillis()).copy(botName = botName))
+                previewRoutineService(GoatBotFullFixtures.snapshot(System.currentTimeMillis()).copy(
+                    botName = botName, isMember = botId != null, environmentId = rosterEnvironmentId ?: "env-studio",
+                ), settingsSuite, botId)
             }
         }
     private var loadedExtraPage = false

@@ -3,10 +3,16 @@ package si.goat.mobile.features.goatbotfull
 import si.goat.mobile.core.ComposerSelection
 import si.goat.mobile.core.PreviewFixtures
 import si.goat.mobile.features.settings.M4CResult
-import si.goat.mobile.features.settingssuite.PREVIEW_STUDIO_LABEL
+import si.goat.mobile.features.settingssuite.*
 import si.goat.mobile.features.settings.M4CServiceError
 
 interface GoatBotFullService {
+    suspend fun saveCheckIn(context: BotRoutineContext, request: ScheduledTaskUpsertRequest): M4CResult<GoatBotFullSnapshot> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("upsertScheduledTask"))
+
+    suspend fun deleteRoutine(context: BotRoutineContext, routineId: String): M4CResult<GoatBotFullSnapshot> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("deleteScheduledTask"))
+
     suspend fun loadSnapshot(): M4CResult<GoatBotFullSnapshot>
 
     suspend fun sendMessage(text: String): M4CResult<GoatBotFullSnapshot>
@@ -147,6 +153,8 @@ object GoatBotFullFixtures {
         botName = BOT_NAME,
         machineName = MACHINE_NAME,
         environmentId = "env-studio",
+        routineContext = BotRoutineContext("env-studio", "proj-goat", "bot-main", ScheduledTaskModelSelection("codex", "gpt-5"),
+            goat2 = true, mobileRoutineCrud = true, canWrite = true, canOperate = true),
         isOnline = true,
         entries = listOf(
             GoatBotEntry.Bot(
@@ -262,10 +270,44 @@ class PreviewGoatBotFullService(
     private val clock: () -> Long = System::currentTimeMillis,
 ) : GoatBotFullService {
     private var current = initial
+    internal var sharedTasks: SettingsScheduledTaskPreviewStore? = null
+    private val localTasks by lazy { SettingsScheduledTaskPreviewStore({ SettingsSuiteFixtures.snapshot() }, {}) }
+    private val tasks get() = sharedTasks ?: localTasks
+
+    override suspend fun saveCheckIn(context: BotRoutineContext, request: ScheduledTaskUpsertRequest): M4CResult<GoatBotFullSnapshot> {
+        if (context != current.routineContext || !current.canCheckIn || request.id != context.checkInId ||
+            request.threadId != context.threadId || request.projectId != context.projectId) {
+            return M4CResult.Failure(M4CServiceError.ValidationFailed("Cannot save this check-in."))
+        }
+        return when (val result = tasks.upsert(context.environmentId, request)) {
+            is M4CResult.Failure -> result
+            is M4CResult.Success -> {
+                current = current.copy(routines = current.routines + result.value.toBotRoutine())
+                loadSnapshot()
+            }
+        }
+    }
+
+    override suspend fun deleteRoutine(context: BotRoutineContext, routineId: String): M4CResult<GoatBotFullSnapshot> {
+        if (current.routineContext != context || !context.canManage || current.routines.none { it.id == routineId }) {
+            return M4CResult.Failure(M4CServiceError.NotFound("Routine"))
+        }
+        if (sharedTasks != null || routineId == context.checkInId) {
+            val result = tasks.delete(context.environmentId, routineId)
+            if (result is M4CResult.Failure) return result
+        }
+        current = current.copy(routines = current.routines.filterNot { it.id == routineId })
+        return loadSnapshot()
+    }
     private var sequence = 0
     private val closedChats = ArrayDeque<List<GoatBotEntry>>()
 
-    override suspend fun loadSnapshot(): M4CResult<GoatBotFullSnapshot> = M4CResult.Success(current)
+    override suspend fun loadSnapshot(): M4CResult<GoatBotFullSnapshot> {
+        val ctx = current.routineContext
+        if (sharedTasks != null && ctx != null) current = current.copy(routines = tasks.forBot(ctx.environmentId, ctx.threadId)
+            .map { task -> task.toBotRoutine(current.routines.firstOrNull { it.id == task.id }) })
+        return M4CResult.Success(current)
+    }
 
     override suspend fun sendMessage(text: String): M4CResult<GoatBotFullSnapshot> {
         val now = clock()
@@ -330,6 +372,10 @@ class PreviewGoatBotFullService(
     override suspend fun setRoutineEnabled(routineId: String, enabled: Boolean): M4CResult<GoatBotFullSnapshot> {
         if (current.routines.none { it.id == routineId }) {
             return M4CResult.Failure(M4CServiceError.NotFound("Routine"))
+        }
+        current.routineContext?.let { ctx ->
+            val result = sharedTasks?.patch(ctx.environmentId, routineId, SettingsTaskPatch(enabled = enabled))
+            if (result is M4CResult.Failure) return result
         }
         current = current.copy(routines = current.routines.map { routine ->
             if (routine.id == routineId) routine.copy(enabled = enabled) else routine

@@ -700,4 +700,17 @@
     <string name="rich_thread_link_unavailable_title">Тред недоступен</string>
     <string name="rich_thread_link_ambiguous">Тред с этим ID есть на нескольких машинах.</string>
     <string name="rich_thread_link_unplaced">Приложение не может определить, на какой машине работает этот тред.</string>
+    <string name="scheduled_tasks_webhook_signing_secret_title">Секрет подписи вебхука</string>
+    <string name="scheduled_tasks_webhook_secret_once_warning">Этот секрет больше не будет показан. Скопируйте его сейчас.</string>
+    <string name="scheduled_tasks_copy_secret">Скопировать секрет</string>
+    <string name="scheduled_tasks_rotate_signing_secret">Сменить секрет подписи</string>
+    <string name="scheduled_tasks_rotate_signing_secret_title">Сменить секрет подписи?</string>
+    <string name="scheduled_tasks_rotate_signing_secret_detail">Отправители с текущим секретом сразу получают отказ.</string>
+    <string name="scheduled_tasks_rotate_signing_secret_failed">Не удалось сменить секрет подписи</string>
+    <string name="scheduled_tasks_rotate_signing_secret_already_revealed">Эта замена уже выполнена. Замените ещё раз, чтобы получить новый секрет.</string>
+    <string name="scheduled_tasks_fixed_context_note">Запускается с моделью и папкой связанного треда или с моделью по умолчанию этого компьютера в папке проекта.</string>
+    <string name="scheduled_tasks_webhook_schedule_read_only">Этот хост позволяет заменить URL вебхука, но не изменить его расписание.</string>
+    <string name="goat_bot_routine_delete_title">Удалить процедуру?</string>
+    <string name="goat_bot_routine_delete_failed">Не удалось удалить эту процедуру: %1$s</string>
+    <string name="goat_bot_routine_rotate_from_edit">Смените секрет подписи в разделе «Изменить».</string>
 </resources>

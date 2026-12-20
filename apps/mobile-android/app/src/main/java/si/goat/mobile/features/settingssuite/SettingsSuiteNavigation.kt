@@ -25,6 +25,7 @@ sealed interface SettingsTarget {
     data object Legal : SettingsTarget
     data class Url(val url: String) : SettingsTarget
     data object ScheduledTaskNew : SettingsTarget
+    data class CreateTaskOn(val environmentId: String) : SettingsTarget
     data class ScheduledTaskEdit(val taskId: String, val environmentId: String? = null) : SettingsTarget
     data object ScheduledTaskBranch : SettingsTarget
     data object ScheduledTaskModel : SettingsTarget
@@ -107,6 +108,9 @@ object SettingsSuiteRoutes {
         is SettingsTarget.License -> GoatRoute.SettingsOpenSourceLicense(target.entryKey)
         SettingsTarget.Legal -> GoatRoute.SettingsLegal
         is SettingsTarget.Url -> null
+        is SettingsTarget.CreateTaskOn -> GoatRoute.settingsPageRoute(
+            GoatRouteName.SettingsScheduledTaskNew, GoatRouteParams(mapOf(ENVIRONMENT_ID to target.environmentId)),
+        )
         SettingsTarget.ScheduledTaskNew -> ScheduledTaskRoutes.newTaskRoute()
         is SettingsTarget.ScheduledTaskEdit -> ScheduledTaskRoutes.editTaskRoute(target.taskId, target.environmentId)
         SettingsTarget.ScheduledTaskBranch -> ScheduledTaskRoutes.branchPickerRoute()
