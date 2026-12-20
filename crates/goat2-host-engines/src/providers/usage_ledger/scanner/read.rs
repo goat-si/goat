@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
@@ -24,22 +25,37 @@ use crate::providers::usage_ledger::types::{
 };
 
 use super::parse::{parse_claude_line, parse_codex_line};
-use super::{JsonFormat, LineRead, READER_BUFFER_CAPACITY};
+use super::{JsonFormat, LineRead, READER_BUFFER_CAPACITY, ScanCancelled, is_cancelled};
+
+pub(super) struct ScanContext<'a> {
+    pub(super) store: &'a mut CursorStore,
+    pub(super) stats: &'a mut ScanStats,
+    pub(super) hooks: &'a mut dyn ScanHooks,
+    pub(super) cancel: &'a AtomicBool,
+}
 
 pub(super) fn scan_file(
     key: &str,
     path: &Path,
     provider: UsageProvider,
     config: &UsageLedgerConfig,
-    store: &mut CursorStore,
-    stats: &mut ScanStats,
-    hooks: &mut dyn ScanHooks,
-) {
+    ctx: &mut ScanContext<'_>,
+) -> Result<(), ScanCancelled> {
+    let ScanContext {
+        store,
+        stats,
+        hooks,
+        cancel,
+    } = ctx;
+    let cancel = *cancel;
+    if is_cancelled(cancel) {
+        return Err(ScanCancelled);
+    }
     let metadata = match std::fs::metadata(path) {
         Ok(meta) => meta,
         Err(err) => {
             tracing::debug!(error = %err, "failed to stat usage log file; skipping");
-            return;
+            return Ok(());
         }
     };
 
@@ -60,21 +76,24 @@ pub(super) fn scan_file(
         && cursor.dev == current_dev
     {
         stats.files_skipped_unchanged += 1;
-        return;
+        return Ok(());
     }
 
+    if is_cancelled(cancel) {
+        return Err(ScanCancelled);
+    }
     let mut file = match File::open(path) {
         Ok(file) => file,
         Err(err) => {
             tracing::debug!(error = %err, "failed to open usage log file; skipping");
-            return;
+            return Ok(());
         }
     };
     let metadata = match file.metadata() {
         Ok(meta) => meta,
         Err(err) => {
             tracing::debug!(error = %err, "failed to stat opened usage log file; skipping");
-            return;
+            return Ok(());
         }
     };
     let file_len = metadata.len();
@@ -112,7 +131,7 @@ pub(super) fn scan_file(
     stats.files_scanned += 1;
 
     if file.seek(SeekFrom::Start(cursor.offset)).is_err() {
-        return;
+        return Ok(());
     }
 
     let session_fallback = path
@@ -143,14 +162,21 @@ pub(super) fn scan_file(
     };
 
     while bytes_read_this_scan < config.max_bytes_per_file_per_scan {
+        if is_cancelled(cancel) {
+            return Err(ScanCancelled);
+        }
         let read_outcome = match read_next_line_bounded(
             &mut reader,
             &mut line_buf,
             config.max_line_bytes,
             config.max_bytes_per_file_per_scan,
             bytes_read_this_scan,
+            cancel,
         ) {
             Ok(outcome) => outcome,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted && is_cancelled(cancel) => {
+                return Err(ScanCancelled);
+            }
             Err(err) => {
                 tracing::debug!(error = %err, "error reading usage log file; stopping pass");
                 break;
@@ -292,6 +318,7 @@ pub(super) fn scan_file(
         cursor.head_len = target_head_len;
         cursor.head_hash = Some(hash);
     }
+    Ok(())
 }
 
 pub(super) fn scan_whole_json_file<F>(
@@ -299,12 +326,21 @@ pub(super) fn scan_whole_json_file<F>(
     path: &Path,
     format: JsonFormat<F>,
     config: &UsageLedgerConfig,
-    store: &mut CursorStore,
-    stats: &mut ScanStats,
-    hooks: &mut dyn ScanHooks,
-) where
+    ctx: &mut ScanContext<'_>,
+) -> Result<(), ScanCancelled>
+where
     F: Fn(&Value, &str, Option<DateTime<Utc>>) -> Vec<UsageEvent>,
 {
+    let ScanContext {
+        store,
+        stats,
+        hooks,
+        cancel,
+    } = ctx;
+    let cancel = *cancel;
+    if is_cancelled(cancel) {
+        return Err(ScanCancelled);
+    }
     let JsonFormat {
         provider,
         parse: parse_fn,
@@ -313,7 +349,7 @@ pub(super) fn scan_whole_json_file<F>(
         Ok(meta) => meta,
         Err(err) => {
             tracing::debug!(error = %err, "failed to stat usage JSON file; skipping");
-            return;
+            return Ok(());
         }
     };
 
@@ -334,21 +370,24 @@ pub(super) fn scan_whole_json_file<F>(
         && cursor.dev == current_dev
     {
         stats.files_skipped_unchanged += 1;
-        return;
+        return Ok(());
     }
 
+    if is_cancelled(cancel) {
+        return Err(ScanCancelled);
+    }
     let mut file = match File::open(path) {
         Ok(file) => file,
         Err(err) => {
             tracing::debug!(error = %err, "failed to open usage JSON file; skipping");
-            return;
+            return Ok(());
         }
     };
     let metadata = match file.metadata() {
         Ok(meta) => meta,
         Err(err) => {
             tracing::debug!(error = %err, "failed to stat opened usage JSON file; skipping");
-            return;
+            return Ok(());
         }
     };
     let file_len = metadata.len();
@@ -365,13 +404,16 @@ pub(super) fn scan_whole_json_file<F>(
         cursor.dev = current_dev;
         cursor.modified_secs = modified_secs;
         cursor.modified_nanos = modified_nanos;
-        return;
+        return Ok(());
     }
 
     let mut bytes = Vec::with_capacity(usize::try_from(file_len).unwrap_or(0));
     if let Err(err) = file.read_to_end(&mut bytes) {
         tracing::debug!(error = %err, "failed to read usage JSON file; skipping");
-        return;
+        return Ok(());
+    }
+    if is_cancelled(cancel) {
+        return Err(ScanCancelled);
     }
 
     stats.files_scanned += 1;
@@ -401,24 +443,34 @@ pub(super) fn scan_whole_json_file<F>(
     cursor.dev = current_dev;
     cursor.modified_secs = modified_secs;
     cursor.modified_nanos = modified_nanos;
+    Ok(())
 }
 
 pub(super) fn scan_sqlite_file<F>(
     key: &str,
     path: &Path,
     provider: UsageProvider,
-    store: &mut CursorStore,
-    stats: &mut ScanStats,
-    hooks: &mut dyn ScanHooks,
+    ctx: &mut ScanContext<'_>,
     scan_fn: F,
-) where
-    F: Fn(&Path, Option<DateTime<Utc>>) -> Result<Vec<UsageEvent>, String>,
+) -> Result<(), ScanCancelled>
+where
+    F: Fn(&Path, Option<DateTime<Utc>>, &AtomicBool) -> Result<Vec<UsageEvent>, String>,
 {
+    let ScanContext {
+        store,
+        stats,
+        hooks,
+        cancel,
+    } = ctx;
+    let cancel = *cancel;
+    if is_cancelled(cancel) {
+        return Err(ScanCancelled);
+    }
     let metadata = match std::fs::metadata(path) {
         Ok(meta) => meta,
         Err(err) => {
             tracing::debug!(error = %err, "failed to stat usage sqlite db; skipping");
-            return;
+            return Ok(());
         }
     };
 
@@ -445,17 +497,24 @@ pub(super) fn scan_sqlite_file<F>(
         && cursor.head_hash.as_deref() == Some(wal_stamp.as_str())
     {
         stats.files_skipped_unchanged += 1;
-        return;
+        return Ok(());
+    }
+    if is_cancelled(cancel) {
+        return Err(ScanCancelled);
     }
     hooks.load(cursor);
 
-    let parsed = match scan_fn(path, fallback_mtime) {
+    let parsed = match scan_fn(path, fallback_mtime, cancel) {
         Ok(events) => events,
+        Err(_) if is_cancelled(cancel) => return Err(ScanCancelled),
         Err(err) => {
             tracing::debug!(error = %err, "skipping unreadable/invalid usage sqlite db");
-            return;
+            return Ok(());
         }
     };
+    if is_cancelled(cancel) {
+        return Err(ScanCancelled);
+    }
 
     stats.files_scanned += 1;
     stats.bytes_read = stats.bytes_read.saturating_add(file_len);
@@ -469,6 +528,7 @@ pub(super) fn scan_sqlite_file<F>(
     cursor.modified_secs = modified_secs;
     cursor.modified_nanos = modified_nanos;
     cursor.head_hash = Some(wal_stamp);
+    Ok(())
 }
 
 fn sqlite_wal_stamp_with_hint(db_path: &Path, prev_hint: Option<&str>) -> String {
@@ -557,6 +617,7 @@ fn read_next_line_bounded<R: BufRead>(
     max_line_bytes: usize,
     max_bytes_per_scan: u64,
     bytes_read_this_scan: u64,
+    cancel: &AtomicBool,
 ) -> std::io::Result<LineRead> {
     line_buf.clear();
     let enforce_budget = bytes_read_this_scan > 0;
@@ -567,6 +628,12 @@ fn read_next_line_bounded<R: BufRead>(
     let mut oversized = false;
 
     loop {
+        if is_cancelled(cancel) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                "usage ledger scan cancelled",
+            ));
+        }
         let available = match reader.fill_buf() {
             Ok(buf) => buf,
             Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,

@@ -18,6 +18,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -660,6 +661,7 @@ fn read_metadata_table(
     sql: &str,
     page_rows: i64,
     is_step: bool,
+    cancel: &AtomicBool,
 ) -> Result<Vec<(i64, DecodedRowMetadata)>, String> {
     let mut entries = Vec::new();
     let mut after: i64 = i64::MIN;
@@ -668,6 +670,9 @@ fn read_metadata_table(
         .map_err(|e| format!("failed to prepare Antigravity query: {e}"))?;
 
     loop {
+        if cancel.load(Ordering::Acquire) {
+            return Err("cancelled".to_owned());
+        }
         #[cfg(test)]
         tests::note_page_query();
         let mut rows = stmt
@@ -680,6 +685,9 @@ fn read_metadata_table(
             .next()
             .map_err(|e| format!("failed to read Antigravity row: {e}"))?
         {
+            if cancel.load(Ordering::Acquire) {
+                return Err("cancelled".to_owned());
+            }
             batch_count += 1;
             let row_id: i64 = row.get(0).unwrap_or(after);
             last_rowid = row_id;
@@ -710,10 +718,22 @@ fn read_metadata_table(
 
 /// Scan an Antigravity SQLite conversation database in live read-only WAL mode (`mode=ro`,
 /// NEVER `immutable=1`) and return deduplicated normalized [`UsageEvent`]s.
+#[cfg(test)]
 pub fn scan_antigravity_sqlite_db(
     path: &Path,
     fallback_mtime: Option<DateTime<Utc>>,
 ) -> Result<Vec<UsageEvent>, String> {
+    scan_antigravity_sqlite_db_with_cancel(path, fallback_mtime, &super::scanner::NEVER_CANCELLED)
+}
+
+pub(crate) fn scan_antigravity_sqlite_db_with_cancel(
+    path: &Path,
+    fallback_mtime: Option<DateTime<Utc>>,
+    cancel: &AtomicBool,
+) -> Result<Vec<UsageEvent>, String> {
+    if cancel.load(Ordering::Acquire) {
+        return Err("cancelled".to_owned());
+    }
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = Connection::open_with_flags(path, flags)
         .map_err(|e| format!("failed to open Antigravity SQLite DB: {e}"))?;
@@ -750,6 +770,7 @@ pub fn scan_antigravity_sqlite_db(
             "SELECT rowid AS row_id, idx, data FROM gen_metadata WHERE rowid > ?1 ORDER BY rowid LIMIT ?2",
             GENERATION_PAGE_ROWS,
             false,
+            cancel,
         )?
     } else {
         Vec::new()
@@ -779,6 +800,7 @@ pub fn scan_antigravity_sqlite_db(
             "SELECT rowid AS row_id, idx, metadata AS data FROM steps WHERE rowid > ?1 ORDER BY rowid LIMIT ?2",
             STEP_PAGE_ROWS,
             true,
+            cancel,
         )?
     } else {
         Vec::new()
