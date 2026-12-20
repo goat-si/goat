@@ -32,7 +32,7 @@ import si.goat.mobile.ui.features.thread.ThreadDraftStore
 /** Fix-check finding: a retained holder must never outlive the client it talks to. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class PullRequestRetainedClientTest {
-    private val target = PullRequestTarget("env-office", "proj-goat", "goat-si/goat", 6537)
+    private val target = PullRequestTarget("host-mac-lan", "proj-goat", "goat-si/goat", 6537)
     private val scopes = mutableListOf<CoroutineScope>()
 
     @Before

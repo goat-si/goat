@@ -15,7 +15,10 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -78,25 +81,29 @@ fun GoatNavigationHost(
 
     CompositionLocalProvider(LocalGoatNavigator provides navigator) {
         Box(modifier.fillMaxSize()) {
-            Box(Modifier.fillMaxSize().then(if (top != null) Modifier.clearAndSetSemantics {} else Modifier)) {
+            // Nothing under an open route or sheet is reachable by TalkBack (pass-3 N1-06).
+            Box(Modifier.fillMaxSize().then(if (stack.isNotEmpty()) Modifier.clearAndSetSemantics {} else Modifier)) {
                 CompositionLocalProvider(LocalOnBackPressedDispatcherOwner provides router.homeOwner) {
                     holder.SaveableStateProvider(HOME_KEY) { home() }
                 }
             }
             // While the back gesture runs, the screen it returns to shows under the moving card.
-            if (top != null && backProgress > 0f && below != null) {
+            // A gesture on a sheet moves only the sheet; the page under it stays put.
+            val pageGesture = sheets.isEmpty() && backProgress > 0f
+            if (top != null && pageGesture && below != null) {
                 EntryContent(below, navigator, holder, router, fill = true)
             }
             AnimatedContent(
                 targetState = top,
+                modifier = Modifier.fillMaxSize(),
                 contentKey = { it?.key },
                 transitionSpec = { stackTransition(skip = router.poppedByGesture) },
                 label = "goat-stack",
             ) { entry ->
                 if (entry != null) {
                     Box(
-                        Modifier.fillMaxSize().graphicsLayer {
-                            if (entry.key == top?.key && backProgress > 0f) {
+                        Modifier.fillMaxSize().then(if (sheets.isNotEmpty()) Modifier.clearAndSetSemantics {} else Modifier).graphicsLayer {
+                            if (entry.key == top?.key && pageGesture) {
                                 // Material predictive back for an in-app page: the page shrinks and moves aside.
                                 val scale = 1f - 0.1f * backProgress
                                 scaleX = scale
@@ -149,7 +156,17 @@ private fun EntryContent(
     ) {
         holder.SaveableStateProvider(entry.key) {
             if (fill) {
-                Box(Modifier.fillMaxSize().background(GoatTheme.colors.screen)) { navigator.registry.Content(entry.route) }
+                // A pushed card starts below the status bar, as RN's native-stack header does; every card page
+                // paints the screen color there. The padding consumes the inset, so a page that pads the status
+                // bar itself is not pushed down twice. Full-screen modals (a dark lightbox) and sheets keep theirs.
+                val cardInset = if (entry.route.presentation is GoatRoutePresentation.Card) {
+                    Modifier.windowInsetsPadding(WindowInsets.statusBars)
+                } else {
+                    Modifier
+                }
+                Box(Modifier.fillMaxSize().background(GoatTheme.colors.screen).then(cardInset)) {
+                    navigator.registry.Content(entry.route)
+                }
             } else {
                 navigator.registry.Content(entry.route)
             }
@@ -177,5 +194,5 @@ private fun AnimatedContentTransitionScope<GoatStackEntry?>.stackTransition(skip
         else -> slideInHorizontally { -it / 4 } togetherWith slideOutHorizontally { it }
     }
     transform.targetContentZIndex = if (pushing) 1f else -1f
-    return transform
+    return transform.using(null)
 }

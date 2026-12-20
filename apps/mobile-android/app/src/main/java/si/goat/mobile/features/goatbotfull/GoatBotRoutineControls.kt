@@ -1,0 +1,73 @@
+package si.goat.mobile.features.goatbotfull
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import si.goat.mobile.R
+import si.goat.mobile.features.settingssuite.ScheduledTaskTimeRow
+import si.goat.mobile.ui.theme.GoatTheme
+import si.goat.mobile.ui.theme.GoatTokens
+
+@Composable
+internal fun RoutineManagement(snapshot: GoatBotFullSnapshot, edits: RoutineEdits) {
+    val state by edits.state.collectAsStateWithLifecycle()
+    state.pending?.let { row ->
+        AlertDialog(
+            onDismissRequest = edits::cancel,
+            title = { Text(stringResource(R.string.goat_bot_routine_delete_title)) },
+            text = { Text(row.title) },
+            confirmButton = {
+                TextButton(onClick = { edits.confirmDelete(row) }) {
+                    Text("Delete", color = GoatTheme.colors.danger)
+                }
+            },
+            dismissButton = { TextButton(onClick = edits::cancel) { Text("Cancel") } },
+        )
+    }
+    state.deleteError?.let {
+        Text(stringResource(R.string.goat_bot_routine_delete_failed, it), color = GoatTheme.colors.danger,
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+    }
+    if (snapshot.canCheckIn) CheckInForm(edits, state)
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CheckInForm(edits: RoutineEdits, state: RoutineEditState) {
+    var open by remember { mutableStateOf(false) }
+    var time by remember { mutableStateOf("09:00") }
+    var days by remember { mutableStateOf(setOf(1, 2, 3, 4, 5)) }
+    if (!open) {
+        TextButton(onClick = { open = true }, enabled = !state.busy) { Text("Check in on me") }
+        return
+    }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("Check in on me", style = MaterialTheme.typography.titleMedium)
+        ScheduledTaskTimeRow(time, null, !state.busy) { time = it }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            val names = listOf("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
+            for (day in listOf(1, 2, 3, 4, 5, 6, 0)) {
+                FilterChip(
+                    selected = day in days,
+                    enabled = !state.busy,
+                    modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+                    onClick = {
+                        val next = if (day in days) days - day else days + day
+                        if (next.isNotEmpty()) days = next
+                    },
+                    label = { Text(names[day]) },
+                )
+            }
+        }
+        state.createError?.let { Text("Couldn't save the check-in: $it", color = GoatTheme.colors.danger) }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            TextButton(enabled = !state.busy, onClick = { edits.cancel(); open = false }) { Text("Cancel") }
+            TextButton(enabled = !state.busy, onClick = { edits.createCheckIn(time, days) }) { Text("Save") }
+        }
+    }
+}

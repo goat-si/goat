@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="bot_profile_face">Лицо</string>
+    <string name="bot_profile_generate_ai">Создать с ИИ</string>
+    <string name="bot_profile_upload">Загрузить</string>
+    <string name="bot_profile_color">Цвет</string>
+    <string name="bot_profile_neutral">Нейтральный</string>
+    <string name="bot_profile_model">Модель</string>
+    <string name="bot_profile_inherit_model">Как у %1$s</string>
+    <string name="bot_profile_describe">Опишите лицо бота</string>
+    <string name="bot_profile_describe_hint">Опишите персонажа или портрет…</string>
+    <string name="bot_profile_style_minimal">Минимал-маскот</string>
+    <string name="bot_profile_style_soft">Мягкий 3D</string>
+    <string name="bot_profile_style_pixel">Пиксель-арт</string>
+    <string name="bot_profile_style_ink">Тушь</string>
+    <string name="bot_profile_style_watercolor">Акварель</string>
+    <string name="bot_profile_generate">Сгенерировать</string>
+    <string name="bot_profile_apply">Установить как аватар</string>
+    <string name="bot_profile_discard">Удалить</string>
+    <string name="bot_profile_regenerate">Сгенерировать снова</string>
+    <string name="bot_profile_choose_image">Выбрать изображение</string>
+    <string name="bot_profile_use_face">Использовать анимированное лицо</string>
+    <string name="bot_profile_color_zinc">Цинк</string>
+    <string name="bot_profile_color_slate">Сланец</string>
+    <string name="bot_profile_color_stone">Камень</string>
+    <string name="bot_profile_color_clay">Глина</string>
+    <string name="bot_profile_color_ember">Уголёк</string>
+    <string name="bot_profile_color_wheat">Пшеница</string>
+    <string name="bot_profile_color_moss">Мох</string>
+    <string name="bot_profile_color_glacier">Ледник</string>
+    <string name="bot_profile_color_goat">Коза</string>
+    <string name="bot_profile_color_dusk">Сумерки</string>
+    <string name="bot_profile_color_heather">Вереск</string>
+    <string name="bot_profile_image_unavailable">Изображение недоступно</string>
+    <string name="bot_profile_frame">Рамка</string>
+    <string name="bot_profile_circle">Круг</string>
+    <string name="bot_profile_rounded">Скруглённый</string>
+    <string name="bot_profile_square">Квадрат</string>
+    <string name="bot_profile_generating">Генерация…</string>
+    <string name="bot_profile_uploading">Загрузка…</string>
+</resources>

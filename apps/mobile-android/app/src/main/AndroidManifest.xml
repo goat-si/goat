@@ -33,6 +33,14 @@
         android:theme="@style/Theme.GoatNative"
         tools:targetApi="35">
 
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.bot-library"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/bot_library_paths" />
+        </provider>
+
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -48,8 +56,21 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="${appScheme}" />
+                <!-- RN's scheme for this channel (packages/goat2-client/src/shared/mobileAppIdentity.ts:19-49). -->
+                <data android:scheme="${rnAppScheme}" />
             </intent-filter>
         </activity>
+
+        <!-- Lane A12: shares artifact, attachment and MCP app files from the cache (RichContentSharing.kt). -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.richcontent.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/rich_content_paths" />
+        </provider>
 
         <receiver
             android:name=".features.usage.widget.SubscriptionUsageWidgetProvider"

@@ -135,6 +135,7 @@ internal fun GoatBotRoutinesBodyContent(
     state: GoatBotFullUiState,
     viewModel: GoatBotFullViewModel,
     embedded: Boolean,
+    onRoutineEdit: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     when {
@@ -165,14 +166,7 @@ internal fun GoatBotRoutinesBodyContent(
                 modifier = modifier,
             )
         }
-        state.snapshot != null && state.snapshot?.routines.isNullOrEmpty() -> {
-            GoatBotRoutineMessage(
-                headline = GoatBotEmptyCopy.ROUTINES_EMPTY,
-                embedded = embedded,
-                modifier = modifier,
-            )
-        }
-        embedded -> GoatBotRoutineCardBlock(state = state, viewModel = viewModel, modifier = modifier)
+        embedded -> GoatBotRoutineCardBlock(state, viewModel, modifier, onRoutineEdit)
         else -> GoatBotRoutineList(state = state, viewModel = viewModel, modifier = modifier)
     }
 }
@@ -285,16 +279,24 @@ private fun GoatBotRoutineCardBlock(
     state: GoatBotFullUiState,
     viewModel: GoatBotFullViewModel,
     modifier: Modifier = Modifier,
+    onRoutineEdit: (() -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     val nowMillis = state.nowMillis
     val routines = state.visibleRoutines
-    val total = state.snapshot?.routines?.size ?: routines.size
+    val snapshot = state.snapshot ?: return
+    val total = snapshot.routines.size
+    val access = snapshot.routineContext
+    val edits = viewModel.routineEdits
+    val busy = edits.state.collectAsStateWithLifecycle().value.busy
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        state.actionErrorMessage?.let { actionError ->
+        RoutineManagement(snapshot, edits)
+        if (total == 0) Text(GoatBotEmptyCopy.ROUTINES_EMPTY, color = colors.foregroundMuted)
+        // Inside the open Home sheet the error alerts over the sheet (homeSheetAlert), so it is not drawn twice.
+        state.actionErrorMessage?.takeIf { state.homeSheetAlert() == null }?.let { actionError ->
             Text(
                 text = actionError,
                 style = MaterialTheme.typography.bodySmall,
@@ -314,6 +316,10 @@ private fun GoatBotRoutineCardBlock(
                 routines.forEachIndexed { index, routine ->
                     GoatBotRoutineBlock(
                         routine = routine,
+                        access = access,
+                        editing = busy,
+                        onEdit = onRoutineEdit,
+                        onDelete = { edits.requestDelete(routine) },
                         nowMillis = nowMillis,
                         toggling = routine.id in state.togglingRoutineIds,
                         running = routine.id in state.runningRoutineIds,
@@ -325,6 +331,11 @@ private fun GoatBotRoutineCardBlock(
                     }
                 }
             }
+        }
+        if (access?.goat2 == true && !access.canManage) {
+            Text(if (access.showCrud) "Settings write permission is required on this device."
+                else "Edit or delete routines on desktop.", color = colors.foregroundMuted,
+                style = MaterialTheme.typography.bodySmall)
         }
         if (total > GoatBotRoutineFormat.VISIBLE_LIMIT) {
             TextButton(

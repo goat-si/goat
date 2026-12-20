@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -87,12 +88,13 @@ internal class PairingHeaderAction(
     val icon: ImageVector = Icons.Rounded.Check,
     val enabled: Boolean = true,
     val loading: Boolean = false,
+    val circled: Boolean = false,
     val onClick: () -> Unit,
 )
 
 /**
  * The RN Android settings `AppBar` (`AndroidScreenHeader`): "Navigate up", the title and the trailing actions
- * in a 56dp row. RN's `SettingsScreen` shows the bottom border on form sheets only (`hideBottomBorder`).
+ * in a 56dp row.
  */
 @Composable
 internal fun PairingPageHeader(
@@ -100,6 +102,7 @@ internal fun PairingPageHeader(
     onBack: (() -> Unit)?,
     actions: List<PairingHeaderAction> = emptyList(),
     bottomBorder: Boolean = false,
+    centered: Boolean = false,
 ) {
     val colors = GoatTheme.colors
     Row(
@@ -110,13 +113,15 @@ internal fun PairingPageHeader(
                 val stroke = GoatTokens.BorderWidth.toPx()
                 drawLine(colors.border, Offset(0f, size.height - stroke / 2), Offset(size.width, size.height - stroke / 2), stroke)
             } else Modifier)
-            .padding(horizontal = 4.dp),
+            .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (onBack != null) {
             IconButton(onClick = onBack, modifier = Modifier.size(GoatTokens.MinTouchTarget)) {
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Navigate up", tint = colors.foreground)
             }
+        } else if (centered && actions.isNotEmpty()) {
+            Spacer(Modifier.width(GoatTokens.MinTouchTarget * actions.size))
         } else {
             Spacer(Modifier.width(12.dp))
         }
@@ -126,11 +131,15 @@ internal fun PairingPageHeader(
             color = colors.foreground,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            textAlign = if (centered) androidx.compose.ui.text.style.TextAlign.Center else null,
             modifier = Modifier
                 .weight(1f)
                 .padding(horizontal = 4.dp)
                 .semantics { heading() },
         )
+        if (actions.isEmpty() && centered && onBack != null) {
+            Spacer(Modifier.width(GoatTokens.MinTouchTarget))
+        }
         actions.forEach { action ->
             IconButton(
                 onClick = action.onClick,
@@ -145,6 +154,22 @@ internal fun PairingPageHeader(
                         color = colors.foreground,
                         modifier = Modifier.size(20.dp),
                     )
+                } else if (action.circled) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(colors.card)
+                            .border(GoatTokens.BorderWidth, colors.border, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = action.icon,
+                            contentDescription = null,
+                            tint = if (action.enabled) colors.foreground else colors.foregroundTertiary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 } else {
                     Icon(
                         imageVector = action.icon,
@@ -157,7 +182,10 @@ internal fun PairingPageHeader(
     }
 }
 
-/** RN `rounded-[26px] bg-grouped-card`, with the optional `border border-border` of the scan cards. */
+/**
+ * Raised opaque pairing card (`colors.card`: `#FDFDFE` light / `#24262C` dark) resting on the
+ * recessed sheet well (`colors.screen`), matching RN `rounded-[26px] bg-grouped-card`.
+ */
 @Composable
 internal fun PairingCard(
     modifier: Modifier = Modifier,
@@ -178,7 +206,7 @@ internal fun PairingCard(
         modifier = modifier
             .fillMaxWidth()
             .clip(PairingCardShape)
-            .background(colors.groupedCard)
+            .background(colors.card)
             .then(if (stroke != null) Modifier.border(stroke, PairingCardShape) else Modifier)
             .padding(contentPadding),
         verticalArrangement = Arrangement.spacedBy(verticalSpacing),
@@ -186,8 +214,8 @@ internal fun PairingCard(
     )
 }
 
-/** Tone of [PairingPill]: RN `bg-foreground` (primary) or `bg-subtle-strong` (secondary). */
-internal enum class PairingPillTone { Primary, Secondary }
+/** Tone of [PairingPill]: Primary (`colors.foreground`), Secondary (`colors.secondarySurface`), or flat Text. */
+internal enum class PairingPillTone { Primary, Secondary, Text }
 
 /** RN `ScanActionPill` / `ActionButton`: a rounded-full pill with an optional leading icon. */
 @Composable
@@ -200,16 +228,20 @@ internal fun PairingPill(
     enabled: Boolean = true,
 ) {
     val colors = GoatTheme.colors
-    val primary = tone == PairingPillTone.Primary
-    val ink = if (primary) colors.screen else colors.foreground
+    val bgColor = when (tone) {
+        PairingPillTone.Primary -> colors.foreground
+        PairingPillTone.Secondary -> colors.secondarySurface
+        PairingPillTone.Text -> Color.Transparent
+    }
+    val ink = if (tone == PairingPillTone.Primary) colors.screen else colors.foreground
     Row(
         modifier = modifier
             .heightIn(min = GoatTokens.MinTouchTarget)
             .clip(RoundedCornerShape(percent = 50))
-            .background(if (primary) colors.foreground else colors.secondarySurface)
+            .background(bgColor)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .alpha(if (enabled) 1f else 0.5f)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(horizontal = if (tone == PairingPillTone.Primary) 20.dp else 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
     ) {

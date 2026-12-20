@@ -1,0 +1,5 @@
+{
+  "kind": "text_template",
+  "nodeId": "summary_text",
+  "template": "Target: {{env}}"
+}

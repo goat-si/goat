@@ -1,0 +1,483 @@
+package si.goat.mobile.features.artifacts
+
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import si.goat.mobile.core.ArtifactDetail
+import si.goat.mobile.core.ArtifactRecord
+import si.goat.mobile.core.GoatRichContentHost
+import si.goat.mobile.core.HostCallResult
+
+/**
+ * State holder reproducing RN `ScopedArtifacts` (ArtifactsBrowser.tsx:222-534): list/viewer phases,
+ * stale-response sequence guards (`openSeq`, `readSeq`, `listSeq`), denial & missing handling, and
+ * all mutations (pin, rename, star, delete, restore).
+ */
+class ArtifactsController(
+    internal val host: GoatRichContentHost,
+    internal val environmentId: String,
+    internal val cache: ArtifactCache,
+    private val scope: CoroutineScope,
+    internal val strings: ArtifactStrings,
+    private val dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+    private val hasInitialArtifact: Boolean = false,
+    initialActions: Boolean = false,
+    private val onArtifactChange: ((ArtifactRecord) -> Unit)? = null,
+    private val clock: () -> Long = System::currentTimeMillis,
+) {
+    private var listSeq: Int = 0
+    private var readSeq: Int = 0
+    private var openSeq: Int = 0
+    private var selectedVersion: Pair<String, Int>? = null
+
+    internal val mutableState = MutableStateFlow(
+        run {
+            val saved = if (hasInitialArtifact) null else cache.readList()
+            val initialList = if (saved != null) {
+                ArtifactListState.Ready(
+                    records = saved.value,
+                    source = artifactSource(connected = false, liveLoaded = false, cachedSavedAtMs = saved.savedAtMs),
+                )
+            } else {
+                ArtifactListState.Loading
+            }
+            val initialPinned = saved?.let { cache.pinnedIds(it.value) }.orEmpty()
+            ArtifactsUiState(
+                list = initialList,
+                pinnedIds = initialPinned,
+                sheet = if (initialActions) ArtifactSheet.MORE else null,
+            )
+        },
+    )
+    val uiState: StateFlow<ArtifactsUiState> = mutableState.asStateFlow()
+
+    internal fun nowMs(): Long = clock()
+    internal fun currentOpenSeq(): Int = openSeq
+    internal fun bumpReadSeq(): Int = ++readSeq
+
+    fun dispose() {
+        openSeq += 1
+        readSeq += 1
+        listSeq += 1
+    }
+
+    fun setKindFilter(kind: String) {
+        mutableState.update { it.copy(kindFilter = kind) }
+    }
+
+    fun toggleShowSource() {
+        mutableState.update { it.copy(showSource = !it.showSource) }
+    }
+
+    fun setShowSource(showSource: Boolean) {
+        mutableState.update { it.copy(showSource = showSource) }
+    }
+
+    fun openSheet(sheet: ArtifactSheet) {
+        mutableState.update { it.copy(actionError = null, sheet = sheet) }
+    }
+
+    fun closeSheet() {
+        mutableState.update { it.copy(sheet = null, renameOpen = false, confirmDelete = false) }
+    }
+
+    fun openRename() {
+        val currentTitle = mutableState.value.viewer?.artifact?.title ?: return
+        mutableState.update {
+            it.copy(
+                renameValue = currentTitle,
+                renameError = false,
+                renameOpen = true,
+                confirmDelete = false,
+            )
+        }
+    }
+
+    fun closeRename() {
+        mutableState.update { it.copy(renameOpen = false, renameError = false) }
+    }
+
+    fun setRenameValue(value: String) {
+        mutableState.update { it.copy(renameValue = value, renameError = false) }
+    }
+
+    fun openConfirmDelete() {
+        mutableState.update { it.copy(confirmDelete = true, renameOpen = false) }
+    }
+
+    fun closeConfirmDelete() {
+        mutableState.update { it.copy(confirmDelete = false) }
+    }
+
+    fun setActionError(message: String?) {
+        mutableState.update { it.copy(actionError = message) }
+    }
+
+    fun clearActionError() {
+        mutableState.update { it.copy(actionError = null) }
+    }
+
+    fun closeViewer(onBack: (() -> Unit)? = null) {
+        openSeq += 1
+        readSeq += 1
+        selectedVersion = null
+        // An action still in flight belongs to the closed artifact; its late answer no longer touches this state.
+        mutableState.update {
+            it.copy(viewer = null, sheet = null, renameOpen = false, confirmDelete = false, actionBusy = false, actionError = null)
+        }
+        onBack?.invoke()
+    }
+
+    /** RN `loadList` (ArtifactsBrowser.tsx:287-320). */
+    fun loadList(connected: Boolean) {
+        scope.launch(dispatcher) { loadListInternal(connected) }
+    }
+
+    /** Called when `refreshKey` or connection changes in list mode (ArtifactsBrowser.tsx:322-326). */
+    fun refreshList(connected: Boolean) {
+        openSeq += 1
+        readSeq += 1
+        if (!hasInitialArtifact) loadList(connected)
+    }
+
+    /** RN `openArtifact` (ArtifactsBrowser.tsx:365-404). */
+    fun openArtifact(
+        artifact: ArtifactRecord,
+        connected: Boolean,
+        initialVersion: Int? = null,
+    ) {
+        scope.launch(dispatcher) { openArtifactInternal(artifact, connected, initialVersion) }
+    }
+
+    /** RN `showVersion` (ArtifactsBrowser.tsx:328-363). */
+    fun selectVersion(version: Int, connected: Boolean) {
+        val currentViewer = mutableState.value.viewer ?: return
+        scope.launch(dispatcher) {
+            showVersionInternal(currentViewer.artifact, currentViewer.detail, version, connected)
+        }
+    }
+
+    /** RN `togglePin` (ArtifactsBrowser.tsx:406-447). */
+    fun togglePin(version: Int, pinned: Boolean) {
+        val currentViewer = mutableState.value.viewer ?: return
+        scope.launch(dispatcher) { runTogglePin(currentViewer, version, pinned) }
+    }
+
+    /** RN `performRename` (ArtifactsBrowser.tsx:457-472). */
+    fun performRename() {
+        val currentViewer = mutableState.value.viewer ?: return
+        val validTitle = validateArtifactTitle(mutableState.value.renameValue)
+        if (validTitle == null) {
+            mutableState.update { it.copy(renameError = true) }
+            return
+        }
+        scope.launch(dispatcher) { runRename(currentViewer, validTitle) }
+    }
+
+    /** RN `performStar` (ArtifactsBrowser.tsx:474-483). */
+    fun performStar() {
+        val currentViewer = mutableState.value.viewer ?: return
+        scope.launch(dispatcher) { runStar(currentViewer) }
+    }
+
+    /** RN `performDelete` (ArtifactsBrowser.tsx:485-503). */
+    fun performDelete(onDeleted: () -> Unit = {}) {
+        val currentViewer = mutableState.value.viewer ?: return
+        scope.launch(dispatcher) { runDelete(currentViewer, onDeleted) }
+    }
+
+    /** RN `performRestore` (ArtifactsBrowser.tsx:505-524). */
+    fun performRestore(version: Int, connected: Boolean) {
+        val currentViewer = mutableState.value.viewer ?: return
+        scope.launch(dispatcher) { runRestore(currentViewer, version, connected) }
+    }
+
+    internal fun stopOnDenial(result: HostCallResult<*>): Boolean {
+        if (!cache.current()) return true
+        if (result !is HostCallResult.Failure || !result.error.isDenied) return false
+        openSeq += 1
+        readSeq += 1
+        listSeq += 1
+        mutableState.update {
+            it.copy(
+                viewer = null,
+                sheet = null,
+                renameOpen = false,
+                confirmDelete = false,
+                actionBusy = false,
+                list = ArtifactListState.Error(""),
+                denied = true,
+            )
+        }
+        cache.clear()
+        return true
+    }
+
+    private fun stopOnMissing(result: HostCallResult<*>, artifactId: String): Boolean {
+        if (result !is HostCallResult.Failure || !result.error.isNotFound) return false
+        openSeq += 1
+        readSeq += 1
+        listSeq += 1
+        cache.remove(artifactId)
+        mutableState.update { prev ->
+            val nextList = when (val currentList = prev.list) {
+                is ArtifactListState.Ready -> currentList.copy(
+                    records = currentList.records.filter { it.artifactId != artifactId },
+                )
+                else -> ArtifactListState.Error("")
+            }
+            prev.copy(
+                viewer = null,
+                sheet = null,
+                renameOpen = false,
+                confirmDelete = false,
+                list = nextList,
+            )
+        }
+        return true
+    }
+
+    internal fun notePinned(detail: ArtifactDetail) {
+        mutableState.update { prev ->
+            val next = prev.pinnedIds.toMutableSet()
+            if (hasPinnedVersion(detail)) next.add(detail.artifact.artifactId)
+            else next.remove(detail.artifact.artifactId)
+            prev.copy(pinnedIds = next)
+        }
+    }
+
+    internal fun updateRecord(record: ArtifactRecord) {
+        val cached = cache.readList()
+        if (cached != null) {
+            cache.writeList(
+                cached.value.map { if (it.artifactId == record.artifactId) record else it },
+                now = clock(),
+            )
+        }
+        mutableState.update { prev ->
+            val nextList = when (val currentList = prev.list) {
+                is ArtifactListState.Ready -> currentList.copy(
+                    records = currentList.records.map { if (it.artifactId == record.artifactId) record else it },
+                )
+                else -> currentList
+            }
+            val nextViewer = prev.viewer?.let { v ->
+                if (v.artifact.artifactId == record.artifactId) v.copy(artifact = record) else v
+            }
+            prev.copy(list = nextList, viewer = nextViewer)
+        }
+        onArtifactChange?.invoke(record)
+    }
+
+    private suspend fun loadListInternal(connected: Boolean) {
+        val seq = ++listSeq
+        val cached = cache.readList()
+        if (!connected) {
+            mutableState.update { prev ->
+                if (cached == null) {
+                    prev.copy(list = ArtifactListState.Error(""))
+                } else {
+                    prev.copy(
+                        list = ArtifactListState.Ready(
+                            records = cached.value,
+                            source = artifactSource(false, false, cached.savedAtMs),
+                        ),
+                        pinnedIds = cache.pinnedIds(cached.value),
+                    )
+                }
+            }
+            return
+        }
+        if (cached != null) {
+            mutableState.update { prev ->
+                prev.copy(
+                    list = ArtifactListState.Ready(
+                        records = cached.value,
+                        source = artifactSource(false, false, cached.savedAtMs),
+                    ),
+                    pinnedIds = cache.pinnedIds(cached.value),
+                )
+            }
+        } else {
+            mutableState.update { it.copy(list = ArtifactListState.Loading) }
+        }
+        val result = host.listArtifacts(environmentId)
+        if (listSeq != seq || !cache.current()) return
+        if (stopOnDenial(result)) return
+        when (result) {
+            is HostCallResult.Success -> {
+                val (records, complete) = result.value
+                cache.writeList(records, now = clock(), complete = complete)
+                mutableState.update { prev ->
+                    prev.copy(
+                        pinnedIds = cache.pinnedIds(records),
+                        list = ArtifactListState.Ready(records = records, source = ArtifactSource.Live),
+                    )
+                }
+            }
+            is HostCallResult.Failure -> {
+                mutableState.update { prev ->
+                    if (cached == null) {
+                        prev.copy(list = ArtifactListState.Error(result.error.displayMessage.orEmpty()))
+                    } else {
+                        prev.copy(
+                            list = ArtifactListState.Ready(
+                                records = cached.value,
+                                source = artifactSource(false, false, cached.savedAtMs),
+                            ),
+                            pinnedIds = cache.pinnedIds(cached.value),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun openArtifactInternal(
+        artifact: ArtifactRecord,
+        connected: Boolean,
+        initialVersion: Int?,
+    ) {
+        val seq = ++openSeq
+        // Actions on the artifact shown before belong to it: the newly opened one starts idle.
+        mutableState.update { it.copy(actionBusy = false, actionError = null) }
+        val cached = cache.readDetail(artifact.artifactId)
+        val wanted = if (selectedVersion?.first == artifact.artifactId) {
+            selectedVersion?.second
+        } else {
+            initialVersion
+        }
+        val version = cached?.let { selectVersion(it.value.versions, wanted) }
+        val reading = ++readSeq
+        if (openSeq != seq || !cache.current()) return
+        val cachedText = version?.let { cache.readText(artifact.artifactId, it.versionId, it.contentSha256) }
+        mutableState.update { prev ->
+            prev.copy(
+                viewer = ArtifactViewerState(
+                    artifact = cached?.value?.artifact ?: artifact,
+                    detail = cached?.value,
+                    detailSource = artifactSource(false, false, cached?.savedAtMs),
+                    version = version?.version,
+                    text = if (cachedText != null) {
+                        ArtifactTextState.Ready(
+                            text = cachedText.value,
+                            source = artifactSource(false, false, cachedText.savedAtMs),
+                        )
+                    } else {
+                        ArtifactTextState.Loading
+                    },
+                    pinMessage = null,
+                    pinBusy = false,
+                ),
+            )
+        }
+        var detail = cached?.value
+        if (connected) {
+            val result = host.getArtifact(environmentId, artifact.artifactId)
+            if (openSeq != seq || !cache.current()) return
+            if (stopOnDenial(result) || stopOnMissing(result, artifact.artifactId)) return
+            if (result is HostCallResult.Success) {
+                detail = result.value
+                cache.writeDetail(result.value, now = clock())
+                notePinned(result.value)
+                onArtifactChange?.invoke(result.value.artifact)
+                mutableState.update { prev ->
+                    val currentViewer = prev.viewer ?: return@update prev
+                    prev.copy(
+                        viewer = currentViewer.copy(
+                            artifact = result.value.artifact,
+                            detail = result.value,
+                            detailSource = ArtifactSource.Live,
+                        ),
+                    )
+                }
+            }
+        }
+        if (reading == readSeq) {
+            showVersionInternal(artifact, detail, wanted, connected)
+        }
+    }
+
+    internal suspend fun showVersionInternal(
+        artifact: ArtifactRecord,
+        detail: ArtifactDetail?,
+        wanted: Int?,
+        connected: Boolean,
+    ) {
+        val seq = ++readSeq
+        if (wanted != null) selectedVersion = artifact.artifactId to wanted
+        val version = detail?.let { selectVersion(it.versions, wanted) }
+        mutableState.update { prev ->
+            val currentViewer = prev.viewer
+            if (currentViewer == null || currentViewer.artifact.artifactId != artifact.artifactId) return@update prev
+            val keepText = currentViewer.version == version?.version && currentViewer.text is ArtifactTextState.Ready
+            prev.copy(
+                viewer = currentViewer.copy(
+                    detail = detail,
+                    version = version?.version,
+                    text = if (keepText) currentViewer.text else ArtifactTextState.Loading,
+                ),
+            )
+        }
+        if (seq != readSeq || !cache.current()) return
+        val cached = version?.let { cache.readText(artifact.artifactId, it.versionId, it.contentSha256) }
+        if (cached != null) {
+            mutableState.update { prev ->
+                val currentViewer = prev.viewer
+                if (currentViewer == null || currentViewer.artifact.artifactId != artifact.artifactId) return@update prev
+                prev.copy(
+                    viewer = currentViewer.copy(
+                        text = ArtifactTextState.Ready(
+                            text = cached.value,
+                            source = artifactSource(false, false, cached.savedAtMs),
+                        ),
+                    ),
+                )
+            }
+        }
+        var next: ArtifactTextState = ArtifactTextState.Unavailable(null)
+        if (connected && version != null) {
+            val result = host.readArtifactText(environmentId, artifact.artifactId, version.version)
+            if (seq != readSeq || !cache.current()) return
+            if (stopOnDenial(result) || stopOnMissing(result, artifact.artifactId)) return
+            next = when (result) {
+                is HostCallResult.Success -> {
+                    cache.writeText(
+                        artifact.artifactId,
+                        version.versionId,
+                        version.contentSha256,
+                        result.value.text,
+                        now = clock(),
+                    )
+                    ArtifactTextState.Ready(text = result.value.text, source = ArtifactSource.Live)
+                }
+                is HostCallResult.Failure -> {
+                    if (cached == null) {
+                        ArtifactTextState.Unavailable(result.error.displayMessage)
+                    } else {
+                        ArtifactTextState.Ready(
+                            text = cached.value,
+                            source = artifactSource(false, false, cached.savedAtMs),
+                        )
+                    }
+                }
+            }
+        } else if (cached != null) {
+            next = ArtifactTextState.Ready(
+                text = cached.value,
+                source = artifactSource(false, false, cached.savedAtMs),
+            )
+        }
+        if (readSeq != seq) return
+        mutableState.update { prev ->
+            val currentViewer = prev.viewer
+            if (currentViewer == null || currentViewer.artifact.artifactId != artifact.artifactId) return@update prev
+            prev.copy(viewer = currentViewer.copy(text = next))
+        }
+    }
+}

@@ -137,6 +137,7 @@ enum class SettingsDesktopGrace(val label: String) {
 
 data class SettingsNotificationPrefs(
     val botAlertsOnDevice: Boolean = true,
+    val lockScreenHideContent: Boolean = true,
     val permission: SettingsNotificationPermission = SettingsNotificationPermission.NOT_ASKED,
     val quietHoursEnabled: Boolean = false,
     val quietStart: String = "22:00",
@@ -145,7 +146,18 @@ data class SettingsNotificationPrefs(
     val onlyWhenAway: Boolean = false,
     val finishedTurns: SettingsFinishedTurnAlerts = SettingsFinishedTurnAlerts.OFF,
     val desktopGrace: SettingsDesktopGrace = SettingsDesktopGrace.IMMEDIATE,
-)
+    /**
+     * "Alerts from agents" as the GOAT Bot home computer reports it (else the first connected one). Null while that
+     * computer is not connected or its settings were not read, which hides the section (RN AgentAlertScopeSection).
+     */
+    val agentScope: SettingsAgentAlertScope? = null,
+    /** Whether this phone may change the computer's notification settings (RN canWrite). */
+    val canWriteNotifications: Boolean = false,
+) {
+    /** W2A parity alias backed by the single server-read [agentScope] field. */
+    val agentAlertScope: SettingsAgentAlertScope
+        get() = agentScope ?: SettingsAgentAlertScope.ALL_AGENTS
+}
 
 enum class SettingsDecisionState { OPEN, ANSWERED, EXPIRED, WITHDRAWN }
 
@@ -559,6 +571,7 @@ data class SettingsSuiteSnapshot(
     val appearance: SettingsAppearancePrefs = SettingsAppearancePrefs(),
     val dynamicColorAvailable: Boolean = false,
     val locale: SettingsLocale = SettingsLocale.SYSTEM,
+    val keyboard: SettingsKeyboardPrefs = SettingsKeyboardPrefs(),
     val notifications: SettingsNotificationPrefs = SettingsNotificationPrefs(),
     val decisions: List<SettingsDecisionItem> = emptyList(),
     val grouping: SettingsProjectGrouping = SettingsProjectGrouping.REPOSITORY,

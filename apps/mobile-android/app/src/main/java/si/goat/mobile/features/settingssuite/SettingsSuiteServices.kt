@@ -36,6 +36,16 @@ interface SettingsSuiteService {
     /** Send local test notification (RN GoatBotLocalNotificationsSettings.tsx:59, sendTestNotification). */
     suspend fun sendTestNotification(): M4CResult<Unit> =
         M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("sendTestNotification"))
+    /**
+     * Saves "Alerts from agents" on the GOAT Bot home computer, else the first connected one (RN
+     * GoatBotLocalNotificationsSettings.tsx AgentAlertScopeSection): read goat2.notifications.get, send
+     * goat2.notifications.update with that fresh copy and only agentScope changed, then read it back. The snapshot
+     * carries the read-back value (an older computer drops the key and keeps all_agents), or a null agentScope when
+     * it could not be read back. A refused update is a Failure with the computer's message. The delivery controls
+     * ([apply]) likewise send the computer's current agentScope, never an older copy (HostNotificationSettingsSection.tsx).
+     */
+    suspend fun setAgentAlertScope(scope: SettingsAgentAlertScope): M4CResult<SettingsSuiteSnapshot> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("setAgentAlertScope"))
     /** Load environment voice models & speech config (RN VoiceEnvironmentSettings.tsx:224-225). */
     suspend fun loadVoiceModels(environmentId: String): M4CResult<SettingsSuiteSnapshot> =
         M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("loadVoiceModels"))
@@ -51,6 +61,18 @@ interface SettingsSuiteService {
     /** Link existing local voice model files on an environment (RN VoiceEnvironmentSettings.tsx:266, linkEnvironmentSpeechModelsEffect). */
     suspend fun linkVoiceModels(environmentId: String, path: String): M4CResult<SettingsSuiteSnapshot> =
         M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("linkVoiceModels"))
+    /**
+     * Permanently or soft-deletes an archived thread on its host environment.
+     * RN call site: `apps/mobile/src/features/archive/ArchivedThreadsRouteScreen.tsx:66-67,81` ->
+     * `apps/mobile/src/features/home/useThreadListActions.ts:160,219-223,306-312,978-979`
+     * (`threadEnvironment.delete({ environmentId, input: { threadId } })`).
+     */
+    suspend fun deleteArchivedThread(
+        environmentId: String,
+        threadId: String,
+    ): M4CResult<SettingsSuiteSnapshot> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("deleteArchivedThread"))
+
     /** Remove a memory item with backup content for undo (RN Goat2Memory.ts:20-24, readFile + removeFile). */
     suspend fun removeMemoryWithUndo(environmentId: String, memoryId: String): M4CResult<Pair<SettingsSuiteSnapshot, MemoryRemovedBackup>> =
         M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("removeMemoryWithUndo"))
@@ -115,17 +137,34 @@ interface SettingsSuiteService {
     ): M4CResult<ScheduledTaskRecord> =
         M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("upsertScheduledTask"))
 
+    suspend fun setScheduledTaskEnabled(environmentId: String, taskId: String, enabled: Boolean): M4CResult<Unit> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("setScheduledTaskEnabled"))
+
     suspend fun runScheduledTaskNow(environmentId: String, taskId: String): M4CResult<Unit> =
         M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("runScheduledTaskNow"))
 
     suspend fun deleteScheduledTask(environmentId: String, taskId: String): M4CResult<Unit> =
         M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("deleteScheduledTask"))
 
+    /** Paired update_scheduled_task carries no unchanged fields. */
+    suspend fun updateScheduledTask(environmentId: String, id: String, patch: SettingsTaskPatch): M4CResult<ScheduledTaskRecord> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("updateScheduledTask"))
+
     suspend fun rotateScheduledTaskWebhookToken(
         environmentId: String,
         taskId: String,
     ): M4CResult<ScheduledTaskRecord> =
         M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("rotateScheduledTaskWebhookToken"))
+
+    /**
+     * Rotates a signed webhook routine's signing secret on a GOAT 2 host and returns the new secret once (RN
+     * serverEnvironment.rotateScheduledTaskWebhookSecret, SettingsScheduledTasksRouteScreen.tsx:1077-1080,1180-1198).
+     */
+    suspend fun rotateScheduledTaskWebhookSecret(
+        environmentId: String,
+        taskId: String,
+    ): M4CResult<ScheduledTaskWebhookSecretRotation> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("rotateScheduledTaskWebhookSecret"))
 }
 
 class UnconfiguredSettingsSuiteService : SettingsSuiteService {
@@ -165,6 +204,9 @@ class UnconfiguredSettingsSuiteService : SettingsSuiteService {
     override suspend fun sendTestNotification(): M4CResult<Unit> =
         M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("sendTestNotification"))
 
+    override suspend fun setAgentAlertScope(scope: SettingsAgentAlertScope): M4CResult<SettingsSuiteSnapshot> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("setAgentAlertScope"))
+
     override suspend fun loadVoiceModels(environmentId: String): M4CResult<SettingsSuiteSnapshot> =
         M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("loadVoiceModels"))
 
@@ -180,6 +222,12 @@ class UnconfiguredSettingsSuiteService : SettingsSuiteService {
     override suspend fun linkVoiceModels(environmentId: String, path: String): M4CResult<SettingsSuiteSnapshot> =
         M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("linkVoiceModels"))
 
+    override suspend fun deleteArchivedThread(
+        environmentId: String,
+        threadId: String,
+    ): M4CResult<SettingsSuiteSnapshot> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("deleteArchivedThread"))
+
     override suspend fun removeMemoryWithUndo(environmentId: String, memoryId: String): M4CResult<Pair<SettingsSuiteSnapshot, MemoryRemovedBackup>> =
         M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("removeMemoryWithUndo"))
 
@@ -194,7 +242,7 @@ class PreviewSettingsSuiteService(
     private var current = initial
     private var remainingPolls: Int? = null
     private val envDetailPreview = SettingsEnvironmentDetailPreviewStore({ current }, { current = it })
-    private val scheduledTaskPreview = SettingsScheduledTaskPreviewStore({ current }, { current = it })
+    internal val scheduledTaskPreview = SettingsScheduledTaskPreviewStore({ current }, { current = it })
 
     override suspend fun loadSnapshot(): M4CResult<SettingsSuiteSnapshot> {
         val remaining = remainingPolls
@@ -307,6 +355,11 @@ class PreviewSettingsSuiteService(
 
     override suspend fun sendTestNotification(): M4CResult<Unit> = M4CResult.Success(Unit)
 
+    override suspend fun setAgentAlertScope(scope: SettingsAgentAlertScope): M4CResult<SettingsSuiteSnapshot> {
+        current = current.copy(notifications = current.notifications.copy(agentScope = scope))
+        return M4CResult.Success(current)
+    }
+
     override suspend fun loadVoiceModels(environmentId: String): M4CResult<SettingsSuiteSnapshot> {
         val env = current.environments.firstOrNull { it.id == environmentId }
             ?: return M4CResult.Failure(M4CServiceError.NotFound("Environment"))
@@ -383,6 +436,14 @@ class PreviewSettingsSuiteService(
         return M4CResult.Success(current)
     }
 
+    override suspend fun deleteArchivedThread(
+        environmentId: String,
+        threadId: String,
+    ): M4CResult<SettingsSuiteSnapshot> =
+        previewDeleteArchivedThread(current, environmentId, threadId).also {
+            if (it is M4CResult.Success) current = it.value
+        }
+
     override suspend fun removeMemoryWithUndo(environmentId: String, memoryId: String): M4CResult<Pair<SettingsSuiteSnapshot, MemoryRemovedBackup>> =
         PreviewMemoryUndoHelpers.removeWithUndo(current, environmentId, memoryId).also {
             if (it is M4CResult.Success) current = it.value.first
@@ -446,14 +507,28 @@ class PreviewSettingsSuiteService(
         input: ScheduledTaskUpsertRequest,
     ): M4CResult<ScheduledTaskRecord> = scheduledTaskPreview.upsert(environmentId, input)
 
+    override suspend fun setScheduledTaskEnabled(environmentId: String, taskId: String, enabled: Boolean): M4CResult<Unit> =
+        when (val result = scheduledTaskPreview.patch(environmentId, taskId, SettingsTaskPatch(enabled = enabled))) {
+            is M4CResult.Success -> M4CResult.Success(Unit)
+            is M4CResult.Failure -> result
+        }
+
     override suspend fun runScheduledTaskNow(environmentId: String, taskId: String): M4CResult<Unit> =
         scheduledTaskPreview.runNow(environmentId, taskId)
 
     override suspend fun deleteScheduledTask(environmentId: String, taskId: String): M4CResult<Unit> =
         scheduledTaskPreview.delete(environmentId, taskId)
 
+    override suspend fun updateScheduledTask(environmentId: String, id: String, patch: SettingsTaskPatch) =
+        scheduledTaskPreview.patch(environmentId, id, patch)
+
     override suspend fun rotateScheduledTaskWebhookToken(
         environmentId: String,
         taskId: String,
     ): M4CResult<ScheduledTaskRecord> = scheduledTaskPreview.rotateWebhookToken(environmentId, taskId)
+
+    override suspend fun rotateScheduledTaskWebhookSecret(
+        environmentId: String,
+        taskId: String,
+    ): M4CResult<ScheduledTaskWebhookSecretRotation> = scheduledTaskPreview.rotateWebhookSecret(environmentId, taskId)
 }

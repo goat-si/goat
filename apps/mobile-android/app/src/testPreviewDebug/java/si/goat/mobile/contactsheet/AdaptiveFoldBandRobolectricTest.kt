@@ -33,13 +33,18 @@ class AdaptiveFoldBandRobolectricTest {
     fun closeWindows() = support.closeWindows()
 
     private fun tabletop(width: Float, hingeY: Float, hingeHeight: Float = 0f) =
-        WindowFold(FoldRect(0f, hingeY, width, hingeHeight), FoldAxis.HORIZONTAL, halfOpened = true, isSeparating = true, occluding = false)
+        WindowFold(
+            FoldRect(0f, hingeY, width, hingeHeight), FoldAxis.HORIZONTAL,
+            halfOpened = true, isSeparating = true, occluding = false,
+        )
 
-    /** One method: Compose's main dispatcher keeps the first activity's Choreographer (see WorkspaceNavigationRobolectricTest). */
+    /** Compose's main dispatcher keeps the first activity's Choreographer (see WorkspaceNavigationRobolectricTest). */
     @Test
     fun foldBandAndComposerEditing() {
         // A compact window in tabletop posture keeps the phone shell in the upper half, 8dp off the crease.
-        val compact = AdaptiveWorkspaceHarness(PreviewGoatCoreClient(), DpSize(400.dp, 900.dp), fold = tabletop(400f, 450f))
+        val compact = AdaptiveWorkspaceHarness(
+            PreviewGoatCoreClient(), DpSize(400.dp, 900.dp), fold = tabletop(400f, 450f),
+        )
         support.launch(compact)
         assertTrue(support.boundsDp(AdaptiveWorkspaceHarness.COMPACT_CONTENT).bottom <= 442.5f)
 
@@ -51,7 +56,9 @@ class AdaptiveFoldBandRobolectricTest {
         assertEquals(flatTop + 24f, support.boundsDp("Navigation").top, 1f)
 
         // The workspace in the lower half of a fold: the band's padding already covers the status bar.
-        val lower = AdaptiveWorkspaceHarness(PreviewGoatCoreClient(), DpSize(900.dp, 900.dp), fold = tabletop(900f, 200f, 10f))
+        val lower = AdaptiveWorkspaceHarness(
+            PreviewGoatCoreClient(), DpSize(900.dp, 900.dp), fold = tabletop(900f, 200f, 10f),
+        )
         val lowerActivity = support.launch(lower)
         lower.navigator.selectTab(WorkspaceTab.THREADS)
         support.ui.settle()
@@ -65,11 +72,12 @@ class AdaptiveFoldBandRobolectricTest {
         val mediumActivity = support.launch(medium)
         medium.openThread()
         support.ui.settle()
-        support.focus("Custom answer")
+        support.focus("Or type a custom answer")
         val controller = checkNotNull(medium.controller)
         assertFalse(controller.composerEditing)
 
         // The thread's own composer field (ThreadComposerBar) marks itself, so its focus is composer editing.
+        support.ui.click("Dismiss without answering")
         support.focus(COMPOSER_PLACEHOLDER)
         assertTrue(controller.composerEditing)
         mediumActivity.window.decorView.findFocus()?.clearFocus()
@@ -78,7 +86,7 @@ class AdaptiveFoldBandRobolectricTest {
     }
 
     private companion object {
-        /** ThreadComposerBar's placeholder while a connected thread is open. */
-        const val COMPOSER_PLACEHOLDER = "Message GOAT 2 (@mention, /slash)"
+        /** ThreadComposerBar's placeholder while a connected thread has a pending approval. */
+        const val COMPOSER_PLACEHOLDER = "Decline with feedback"
     }
 }

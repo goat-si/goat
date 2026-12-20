@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="decisions_route_title">决策</string>
+    <string name="decisions_route_intro">来自线程的待处理问题、审批和决策。</string>
+    <string name="decisions_route_history">决策收件箱与历史</string>
+    <string name="decisions_route_loading">正在加载决策…</string>
+    <string name="decisions_route_checking_more">正在检查更多决策…</string>
+    <string name="decisions_route_empty">没有待处理的线程请求</string>
+    <string name="decisions_route_empty_detail">来自已连接环境的待处理问题和审批将显示在此处。</string>
+    <string name="decisions_route_checking">正在核对这项决策，请稍候再回答。</string>
+    <string name="decisions_route_loaded">已加载 %1$d 项</string>
+    <string name="decisions_route_one_waiting">1 项待处理决策</string>
+    <string name="decisions_route_waiting">%1$d 项待处理决策</string>
+    <string name="decisions_route_asked_by">由 %1$s 中的智能体提出</string>
+    <string name="decisions_route_status">%1$s · %2$s</string>
+    <string name="decisions_route_position">第 %1$d 项，共 %2$d 项</string>
+    <string name="decisions_route_checking_decision">正在检查决策</string>
+    <string name="decisions_route_parent_handling">%1$s 正在优先处理，你仍可回答。</string>
+    <string name="decisions_route_parent_default">父级智能体正在优先处理，你仍可作答。</string>
+    <string name="decisions_route_handed_by">由 %1$s 转交给您：%2$s</string>
+    <string name="decisions_route_skip">跳过</string>
+    <string name="decisions_route_thread">前往线程</string>
+    <string name="decisions_route_attachments">如需附带附件回复，请打开对话。</string>
+    <string name="decisions_route_error">部分决策无法加载。</string>
+    <string name="decisions_route_fill">填写待处理回答</string>
+</resources>

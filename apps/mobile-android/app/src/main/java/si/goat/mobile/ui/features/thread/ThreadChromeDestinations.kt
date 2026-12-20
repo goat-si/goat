@@ -1,0 +1,112 @@
+package si.goat.mobile.ui.features.thread
+
+import si.goat.mobile.navigation.GoatFilesScope
+import si.goat.mobile.navigation.GoatNavigator
+import si.goat.mobile.navigation.GoatRoute
+import si.goat.mobile.navigation.GoatRouteName
+import si.goat.mobile.navigation.GoatTerminalTarget
+import si.goat.mobile.navigation.GoatThreadRef
+
+/**
+ * Where the thread header controls navigate or dispatch.
+ *
+ * Mirrors iOS `ThreadChromeDestinations`: every destination is nullable, and any action whose
+ * destination is `null` stays hidden so unregistered routes never render dead controls.
+ */
+data class ThreadChromeDestinations(
+    val returnToThread: (() -> Unit)? = null,
+    val openFiles: (() -> Unit)? = null,
+    val closeFiles: (() -> Unit)? = null,
+    val openTerminal: ((terminalId: String?) -> Unit)? = null,
+    val openGitOverview: (() -> Unit)? = null,
+    val mergeBack: (() -> Unit)? = null,
+    val openBoard: (() -> Unit)? = null,
+    val copyThread: (() -> Unit)? = null,
+    val openFind: (() -> Unit)? = null,
+    val runProjectScript: ((scriptId: String) -> Unit)? = null,
+    val openSideChat: (() -> Unit)? = null,
+    val backToMainThread: (() -> Unit)? = null,
+    val archiveSideChat: (() -> Unit)? = null,
+    val openComputerUseHistory: (() -> Unit)? = null,
+    val followThread: (() -> Unit)? = null,
+    val stopFollowing: (() -> Unit)? = null,
+) {
+    /** Fills in local-only actions (Copy thread, Find in thread, Board sheet) unless already provided. */
+    fun withLocalActions(
+        copyThread: (() -> Unit)? = null,
+        openFind: (() -> Unit)? = null,
+        openBoard: (() -> Unit)? = null,
+    ): ThreadChromeDestinations = copy(
+        copyThread = this.copyThread ?: copyThread,
+        openFind = this.openFind ?: openFind,
+        openBoard = this.openBoard ?: openBoard,
+    )
+
+    companion object {
+        val None = ThreadChromeDestinations()
+
+        /**
+         * Builds route-backed destinations through [navigator]. Every destination is populated
+         * only while `navigator.canOpen(routeName)` is true (lane rule: unregistered destinations
+         * stay hidden).
+         *
+         * Host-only actions (`mergeBack`, `openBoard`, side chat, computer-use history, bot follow)
+         * remain `null` until their Android clients exist.
+         */
+        fun routed(
+            navigator: GoatNavigator,
+            ref: GoatThreadRef,
+            cwd: String? = null,
+            projectName: String? = null,
+        ): ThreadChromeDestinations {
+            val hasEnv = ref.environmentId.isNotBlank()
+            val filesOpen = hasEnv && navigator.canOpen(GoatRouteName.ThreadFiles)
+            val terminalOpen = hasEnv && navigator.canOpen(GoatRouteName.ThreadTerminal)
+            val gitOpen = hasEnv && navigator.canOpen(GoatRouteName.GitOverview)
+            return ThreadChromeDestinations(
+                openFiles = if (filesOpen) {
+                    {
+                        navigator.navigate(
+                            GoatRoute.ThreadFiles(
+                                GoatFilesScope(
+                                    environmentId = ref.environmentId,
+                                    threadId = ref.threadId,
+                                    cwd = cwd,
+                                    projectName = projectName,
+                                ),
+                            ),
+                        )
+                    }
+                } else {
+                    null
+                },
+                openTerminal = if (terminalOpen) {
+                    { terminalId ->
+                        val target = terminalId?.let { GoatTerminalTarget.Existing(it) }
+                            ?: GoatTerminalTarget.New
+                        navigator.navigate(GoatRoute.ThreadTerminal(ref, terminal = target))
+                    }
+                } else {
+                    null
+                },
+                runProjectScript = if (terminalOpen) {
+                    { scriptId ->
+                        navigator.navigate(
+                            GoatRoute.ThreadTerminal(
+                                ref,
+                                terminal = GoatTerminalTarget.ProjectScript(scriptId),
+                            ),
+                        )
+                    }
+                } else {
+                    null
+                },
+                openGitOverview = if (gitOpen) {
+                    { navigator.navigate(GoatRoute.GitOverview(ref)) }
+                } else {
+                    null
+                },
+            )
+        }
+    }
+}

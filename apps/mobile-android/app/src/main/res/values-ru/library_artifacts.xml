@@ -1,0 +1,130 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="library_rn_14399b6cb5481930" formatted="false">1 конфликт</string>
+    <string name="library_rn_5107e62199e1334f" formatted="false">1 файл</string>
+    <string name="library_rn_d8b9dcb36aee9207" formatted="false">1 файл памяти</string>
+    <string name="library_rn_045741aa62df51f8" formatted="false">Все</string>
+    <string name="library_rn_b0308ee4fec094fa" formatted="false">Все боты</string>
+    <string name="library_rn_85337a8f34354a48" formatted="false">Вся память</string>
+    <string name="library_rn_6f4688ccf252a697" formatted="false">Артефакты, открытые при подключении, останутся доступны здесь офлайн.</string>
+    <string name="library_rn_e8a964f0f4075d9d" formatted="false">Попросить изменить</string>
+    <string name="library_rn_bd6a35d33bac10f7" formatted="false">Попросить забыть</string>
+    <string name="library_rn_8f3f5c8b489d5c23" formatted="false">Попросите «запомнить для всех ботов», чтобы сохранить общую заметку.</string>
+    <string name="library_rn_ea97530c0bf20ad4" formatted="false">Попросите {botName} запомнить постоянное правило.</string>
+    <string name="library_rn_d894f6cb29f7a3ea" formatted="false">Назад</string>
+    <string name="library_rn_dfc1404fccbaa3c6" formatted="false">Назад ко всем папкам памяти</string>
+    <string name="library_rn_62cbf9043d61cf0c" formatted="false">Назад к списку памяти</string>
+    <string name="library_rn_085f3d64c434cafd" formatted="false">Боты</string>
+    <string name="library_rn_f99900fbf35e23cf" formatted="false">Просмотреть файлы</string>
+    <string name="library_rn_00ad8aeed0a6c461" formatted="false">Отмена</string>
+    <string name="library_rn_701964090d7b3438" formatted="false">Очистить поиск</string>
+    <string name="library_rn_58058320796d28f6" formatted="false">Код</string>
+    <string name="library_rn_53825be0f4dd5a64" formatted="false">Концепции</string>
+    <string name="library_rn_b15b490a6b93f51b" formatted="false">Конфликт</string>
+    <string name="library_rn_de87ddcb250f05ce" formatted="false">Конфликты</string>
+    <string name="library_rn_9b758e625011c0ff" formatted="false">Подключитесь к {machine}, чтобы просматривать память</string>
+    <string name="library_rn_4d9a7f5bf6e64c38" formatted="false">Копировать</string>
+    <string name="library_rn_f51c66a658a2ab6e" formatted="false">Не удалось загрузить память хоста.</string>
+    <string name="library_rn_167518b5b82d649c" formatted="false">Не удалось загрузить память</string>
+    <string name="library_rn_0a31c572c02cd411" formatted="false">Не удалось загрузить файлы памяти.</string>
+    <string name="library_rn_6c726cffd28c555e" formatted="false">Не удалось загрузить версии.</string>
+    <string name="library_rn_c9698cac8e057bc9" formatted="false">Не удалось открыть файл памяти.</string>
+    <string name="library_rn_3d3c8a144a813f3e" formatted="false">Не удалось прочитать файл памяти.</string>
+    <string name="library_rn_da49b8271b9dffa0" formatted="false">Удалить</string>
+    <string name="library_rn_bf5602410d695db3" formatted="false">Удалить</string>
+    <string name="library_rn_429f6530daacc5a2" formatted="false">Внешние источники</string>
+    <string name="library_rn_cba3e832ece50257" formatted="false">Файлы</string>
+    <string name="library_rn_5aec39a4f29af9f7" formatted="false">Файлы недоступны для этого устройства.</string>
+    <string name="library_rn_08a45c3604bb4bbc" formatted="false">Заполнить сообщение</string>
+    <string name="library_rn_e1c705f72a9e64f9" formatted="false">Фильтровать библиотеку</string>
+    <string name="library_rn_77e91b75b4c4bb98" formatted="false">Фильтровать файлы памяти</string>
+    <string name="library_rn_f0a7952b06406d21" formatted="false">Фильтровать проекты по имени или пути</string>
+    <string name="library_rn_b2e5b53847468b52" formatted="false">Скрыть заменённые заметки</string>
+    <string name="library_rn_dcac798c85e5eb1f" formatted="false">Дневник</string>
+    <string name="library_rn_569571a2b12ca3fe" formatted="false">Библиотека</string>
+    <string name="library_rn_727c78648636b42c" formatted="false">Компьютер библиотеки, {machine}. Нажмите дважды, чтобы изменить.</string>
+    <string name="library_rn_425be7ecd878142d" formatted="false">В сети</string>
+    <string name="library_rn_607ae5734d30830f" formatted="false">Загружаем артефакты...</string>
+    <string name="library_rn_130c2f5c7580fd00" formatted="false">Загрузка памяти хоста...</string>
+    <string name="library_rn_2f2aa5aeb3578eab" formatted="false">Загрузка заметок…</string>
+    <string name="library_rn_732335dfdf7e7ef7" formatted="false">Машина не подключена.</string>
+    <string name="library_rn_7f99aaba0befc867" formatted="false">Компьютеры</string>
+    <string name="library_rn_daf2d32015369cd8" formatted="false">Я</string>
+    <string name="library_rn_32f5b805bc37a878" formatted="false">Память, сохранённая на {machine} в ~/.goat2/memory, появится здесь.</string>
+    <string name="library_rn_2f890e1e55af5ae5" formatted="false">Память</string>
+    <string name="library_rn_830837a9da9b58cb" formatted="false">Файл памяти не найден.</string>
+    <string name="library_rn_f938f53ce737dbd1" formatted="false">Файлы памяти в ~/.goat2/memory станут доступны после повторного подключения машины.</string>
+    <string name="library_rn_d1c7b6e7d2c93bbb" formatted="false">Память управляется на {machine}</string>
+    <string name="library_rn_a5d6d6aff21f8d40" formatted="false">Память недоступна для этого устройства.</string>
+    <string name="library_rn_b5efd270578af6bd" formatted="false">Память хранится на вашем компьютере</string>
+    <string name="library_rn_ac80110a499d6b67" formatted="false">Несколько заметок содержат «{text}», поэтому эта формулировка сохранена здесь:</string>
+    <string name="library_rn_30d95fc1f67d25c1" formatted="false">Новая формулировка</string>
+    <string name="library_rn_5d60b606511f3218" formatted="false">Ни одна полная заметка не помещается в последние 64 КБ файла memory.md.</string>
+    <string name="library_rn_b4a5c448f3def6e1" formatted="false">Актуальных заметок нет.</string>
+    <string name="library_rn_399a6665fdabe90a" formatted="false">Нет компьютера</string>
+    <string name="library_rn_a677b4931356c7fb" formatted="false">Нет подходящих папок</string>
+    <string name="library_rn_6cd0eea513018c02" formatted="false">Подходящие файлы памяти не найдены</string>
+    <string name="library_rn_6027b0ed63689f5a" formatted="false">Нет записей памяти, соответствующих \"{query}\".</string>
+    <string name="library_rn_6ba5b1de35dad890" formatted="false">Файлов памяти пока нет</string>
+    <string name="library_rn_540a4e91346c1781" formatted="false">Заметок пока нет</string>
+    <string name="library_rn_92880fb0ef0889ec" formatted="false">Нет рабочей области</string>
+    <string name="library_rn_4e2499cd51f09baa" formatted="false">Нет папок рабочего пространства, соответствующих «{query}».</string>
+    <string name="library_rn_01d5c5f7d2cf1017" formatted="false">Папок рабочей области пока нет</string>
+    <string name="library_rn_5421e0c2951c79e1" formatted="false">Заметки недоступны, пока {botName} не в сети.</string>
+    <string name="library_rn_825e89138d612163" formatted="false">Для заметок требуется более новая версия сервера GOAT.</string>
+    <string name="library_rn_1d4aadeb4a77268c" formatted="false">Замечено {date}</string>
+    <string name="library_rn_568104f333ea9e15" formatted="false">Открываем артефакт...</string>
+    <string name="library_rn_1d4c0ae44d9cb778" formatted="false">Открытие файла...</string>
+    <string name="library_rn_78d53cd4d2eb32e1" formatted="false">Свяжите компьютер, чтобы просматривать файлы</string>
+    <string name="library_rn_cffa34c4e597c358" formatted="false">Свяжите компьютер, чтобы просматривать папки рабочей области и память компьютера.</string>
+    <string name="library_rn_54f2774b81174152" formatted="false">Связать компьютер</string>
+    <string name="library_rn_353b08f4363dbb2c" formatted="false">Ожидает</string>
+    <string name="library_rn_604c0a3435c69c5a" formatted="false">Люди и организации</string>
+    <string name="library_rn_8cf699ae75fd8067" formatted="false">Закреплённые</string>
+    <string name="library_rn_b3d2d4efb06d6ad7" formatted="false">Инструкции</string>
+    <string name="library_rn_bf0f37f53a4e2d62" formatted="false">Прослушать</string>
+    <string name="library_rn_3d3a532aca0660e7" formatted="false">Проекты, открытые на {machine}, появятся здесь.</string>
+    <string name="library_rn_1a6e1eb3c592fd8a" formatted="false">Чтение файлов памяти хоста недоступно при этом подключении.</string>
+    <string name="library_rn_eaa6c91a05d95ce7" formatted="false">Обновить</string>
+    <string name="library_rn_fc76edd6a70035d8" formatted="false">Обновить память</string>
+    <string name="library_rn_8ee5d3e6e86f2e60" formatted="false">Удалённый просмотр памяти не включён на этом хосте. Переключитесь на «Файлы», чтобы просмотреть папки рабочей области.</string>
+    <string name="library_rn_90da6e873fc87564" formatted="false">Заменена более поздней заметкой</string>
+    <string name="library_rn_051e5b1f6777ab02" formatted="false">Заменена на: «{text}»</string>
+    <string name="library_rn_44cd09a6a4a1cba2" formatted="false">Заменено {date}</string>
+    <string name="library_rn_c8c3795f886c2cc6" formatted="false">Заменяет: «{text}»</string>
+    <string name="library_rn_1c79d42e902ff431" formatted="false">Повторить</string>
+    <string name="library_rn_40b12a7caab66a34" formatted="false">Повторить загрузку артефактов</string>
+    <string name="library_rn_5f8c55383576483c" formatted="false">Повторить загрузку памяти</string>
+    <string name="library_rn_8cca4c13be5d306e" formatted="false">Повторить открытие файла памяти</string>
+    <string name="library_rn_762fcce45b65eea9" formatted="false">Сохранить</string>
+    <string name="library_rn_36f32bd159bdc0d1" formatted="false">Сканировать QR-код</string>
+    <string name="library_rn_c08e133553116463" formatted="false">Сканировать QR-код подключения</string>
+    <string name="library_rn_6808a1aa26da6220" formatted="false">Отсканируйте QR-код компьютера, чтобы просматривать папки и файлы рабочей области с телефона.</string>
+    <string name="library_rn_3cc30b3af2b72eb4" formatted="false">Поиск по памяти</string>
+    <string name="library_rn_165511761be2855c" formatted="false">Поиск проектов</string>
+    <string name="library_rn_15d8ad64ebd578a1" formatted="false">Поделиться</string>
+    <string name="library_rn_d295e8ca21981897" formatted="false">Показать заменённые заметки ({count})</string>
+    <string name="library_rn_0c60bd8e25a338fd" formatted="false">Сайты</string>
+    <string name="library_rn_27dcae60ba950bd2" formatted="false">Источник</string>
+    <string name="library_rn_754384019b640542" formatted="false">Источник: {source}</string>
+    <string name="library_rn_2fd1dc283ba77f03" formatted="false">Синхронизация вкл.</string>
+    <string name="library_rn_fae3639874428042" formatted="false">Задачи</string>
+    <string name="library_rn_6800803bb0021e8d" formatted="false">Артефакт изменился. Обновите его и повторите попытку.</string>
+    <string name="library_rn_d1cce44e292a8a7b" formatted="false">Этот бот</string>
+    <string name="library_rn_20312708ce064b93" formatted="false">Этот файл памяти пуст.</string>
+    <string name="library_rn_6d9bf91f0d4b7ba3" formatted="false">Треды</string>
+    <string name="library_rn_fe8ed6127f1d8a28" formatted="false">Попробовать снова</string>
+    <string name="library_rn_bfc0605cc5744282" formatted="false">Версия {version} · {change} · {date}</string>
+    <string name="library_rn_e5181944df63a9e9" formatted="false">Ожидание подключения…</string>
+    <string name="library_rn_b2627dccdc8786b7" formatted="false">Работа и проекты</string>
+    <string name="library_rn_3124a91ed1ef6f7e" formatted="false">Конфликтов: {count}</string>
+    <string name="library_rn_179ef651bab441c9" formatted="false">Файлов: {count}</string>
+    <string name="library_rn_04b4bb600ed315d4" formatted="false">Файлов памяти: {count}</string>
+    <string name="library_rn_40e550b2e0295749" formatted="false">«{text}» изменилась, пока вы писали. Ваша новая формулировка:</string>
+    <string name="library_rn_817047065121ef0c" formatted="false">Артефакты</string>
+    <string name="library_rn_a050f678e33cd9b5" formatted="false">Артефакты хранятся на вашей машине</string>
+    <string name="library_rn_a06bcf36fb37b91d" formatted="false">Поиск артефактов</string>
+    <string name="library_rn_b10e0ade06466967" formatted="false">Фильтр артефактов по названию</string>
+    <string name="library_rn_e3fcb9e22b8fd16d" formatted="false">Артефакты недоступны для этой машины.</string>
+    <string name="library_rn_e64bb3c15cedadda" formatted="false">Подключите машину, чтобы читать страницы, диаграммы и отчёты, сохранённые там вашими агентами.</string>
+</resources>

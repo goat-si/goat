@@ -48,6 +48,18 @@ class OptionAModelPickerTest {
     )
 
     @Test
+    fun sameModelSlugKeepsTheChosenProviderInstance() {
+        val first = sonnet.copy(providerInstanceId = "first")
+        val second = sonnet.copy(providerInstanceId = "second")
+        val initial = ComposerSelection(first.id, first.label, "High", "Code", first.providerInstanceId)
+        val picked = ModelPickerState.open(initial).chooseModel(second)
+        assertEquals("second", picked.committedSelection()?.providerInstanceId)
+        assertFalse(ModelPickerState.rowMarking(first, picked.draft).selectedFill)
+        assertTrue(ModelPickerState.rowMarking(second, picked.draft).selectedFill)
+        assertEquals("second", picked.chooseEffort("Max", second).draft.providerInstanceId)
+    }
+
+    @Test
     fun opensOnStageOneAndSwitchesToTheModelListInTheSameSheet() {
         val state = ModelPickerState.open(initial)
         assertEquals(ModelPickerStage.EFFORT, state.stage)
@@ -305,8 +317,13 @@ class OptionAModelPickerTest {
         assertFalse("rail is one slider, not per-step radio buttons", rail.contains("Role.RadioButton"))
         val sheet = functionBody(sheets, "internal fun ComposerModelPickerSheet(")
         assertTrue("finish always dismisses, even when the commit fails", Regex("""committedSelection\(\)\?\.let\(onSelect\)\s*\n\s*onDismiss\(\)""").containsMatchIn(sheet))
-        assertTrue("Back hides first and finishes only once hidden", sheet.contains("if (!sheetState.isVisible) finish()"))
-        val stageOne = functionBody(sheets, "private fun PickerEffortStage(")
+        assertTrue(
+            "Back hides first and always finishes after hide",
+            sheet.contains("closeAnimated()") &&
+                Regex("""try\s*\{\s*sheetState\.hide\(\)\s*\}\s*finally\s*\{\s*finish\(\)\s*\}""").containsMatchIn(sheet),
+        )
+        // internal since lane A9's NewTaskThreadSettings route hosts it.
+        val stageOne = functionBody(sheets, "internal fun PickerEffortStage(")
         assertTrue("Stage 1 scrolls in short windows", stageOne.contains("verticalScroll("))
     }
 

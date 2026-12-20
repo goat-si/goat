@@ -4,7 +4,10 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use goat2_client_core::activity::{ActivityInboxStore, ThreadSessionCoalescer};
+use goat2_client_core::activity::{
+    ActivityInboxStore, SessionDeltaMeta, TaggedDeltaInput, TaggedEnqueueOutcome,
+    TaggedSessionDeltaPacket, ThreadSessionCoalescer,
+};
 use goat2_client_core::contracts::DEFAULT_DRAIN_BATCH_BYTES;
 
 use crate::thread_session_ffi::session_types::{
@@ -101,6 +104,81 @@ impl ThreadSessionHandle {
                 guard.wake_armed = true;
             }
         }
+    }
+
+    /// Crate-internal atomic tagged enqueue carrying item/stream-kind/epoch metadata inside the
+    /// single coalescer lock (eliminates split-lock TOCTOU between text buffers and metadata).
+    pub(crate) fn enqueue_tagged_session_delta(
+        &self,
+        input: TaggedDeltaInput,
+        now_ms: u64,
+    ) -> Result<TaggedEnqueueOutcome, FfiActivityError> {
+        let mut guard = self.lock_state()?;
+        guard
+            .coalescer
+            .enqueue_tagged_delta(input, now_ms)
+            .map_err(Into::into)
+    }
+
+    /// Crate-internal flush of due sessions returning packets paired atomically with their metadata.
+    pub(crate) fn flush_due_tagged_session_deltas(
+        &self,
+        now_ms: u64,
+    ) -> Result<Vec<TaggedSessionDeltaPacket>, FfiActivityError> {
+        let mut guard = self.lock_state()?;
+        Ok(guard.coalescer.flush_due_tagged(now_ms))
+    }
+
+    /// Crate-internal atomic conditional drain (and optional epoch fence) for one thread session.
+    pub(crate) fn drain_tagged_session_if(
+        &self,
+        environment_id: &str,
+        thread_id: &str,
+        fence_epoch: Option<u64>,
+        predicate: impl FnOnce(&SessionDeltaMeta) -> bool,
+    ) -> Result<Option<TaggedSessionDeltaPacket>, FfiActivityError> {
+        let mut guard = self.lock_state()?;
+        Ok(guard.coalescer.drain_tagged_session_if(
+            environment_id,
+            thread_id,
+            fence_epoch,
+            predicate,
+        ))
+    }
+
+    /// Crate-internal session epoch fence discarding `< epoch` buffered deltas while preserving `>= epoch`.
+    pub(crate) fn fence_session_epoch(
+        &self,
+        environment_id: &str,
+        thread_id: &str,
+        epoch: u64,
+        close_if_stale: bool,
+    ) -> Result<(), FfiActivityError> {
+        let mut guard = self.lock_state()?;
+        guard
+            .coalescer
+            .fence_session_epoch(environment_id, thread_id, epoch, close_if_stale);
+        Ok(())
+    }
+
+    /// Crate-internal environment epoch fence discarding `< epoch` buffered deltas in `environment_id`.
+    pub(crate) fn fence_environment_epoch(
+        &self,
+        environment_id: &str,
+        epoch: u64,
+    ) -> Result<(), FfiActivityError> {
+        let mut guard = self.lock_state()?;
+        guard
+            .coalescer
+            .fence_environment_epoch(environment_id, epoch);
+        Ok(())
+    }
+
+    /// Crate-internal global epoch fence discarding `< epoch` buffered deltas across all sessions.
+    pub(crate) fn fence_global_epoch(&self, epoch: u64) -> Result<(), FfiActivityError> {
+        let mut guard = self.lock_state()?;
+        guard.coalescer.fence_global_epoch(epoch);
+        Ok(())
     }
 }
 

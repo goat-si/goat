@@ -1,0 +1,32 @@
+{
+  "$defs": {
+    "BoardId": {
+      "description": "A board. Anchored to its owner thread's identity (`brd_<ownerThreadId>`), never to a title, a display\nparent or a hub address, so renaming or moving the owner keeps the same board.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Input to `BoardWsAction::Wake` (`goat2 board wake <board-id>`).",
+  "properties": {
+    "boardId": {
+      "$ref": "#/$defs/BoardId"
+    },
+    "member": {
+      "description": "Optional member id, `@alias`, `@owner`, or thread id; defaults to the board owner.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "urgent": {
+      "description": "When true, delivers the wake with urgent/steer priority.",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "boardId"
+  ],
+  "title": "BoardWakeInput",
+  "type": "object"
+}

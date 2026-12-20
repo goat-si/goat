@@ -54,9 +54,27 @@ data class ScheduledTaskEnvironmentCatalog(
     val timeZone: String? = "UTC",
     val supportsThreadModes: Boolean = true,
     val canOperate: Boolean = true,
+    /**
+     * A paired phone on a GOAT 2 host (RN isGoat2PairedPhonePresentation): the host sets where and with what a
+     * routine runs, only signed webhooks rotate (their signing secret), and a webhook's schedule is not edited here.
+     */
+    val goat2Host: Boolean = false,
+    val mobileRoutineCrud: Boolean = false,
+    val settingsWrite: Boolean = false,
     val projects: List<ScheduledTaskProjectOption> = emptyList(),
     val models: List<ScheduledTaskModelOption> = emptyList(),
 )
+
+/**
+ * The answer to a signing-secret rotation (RN rotateScheduledTaskWebhookSecret): the new secret once, or a note that
+ * this rotation already happened and its secret was shown before.
+ */
+data class ScheduledTaskWebhookSecretRotation(
+    val webhookSecretOnce: String?,
+    val secretAlreadyRevealed: Boolean,
+) {
+    override fun toString() = "ScheduledTaskWebhookSecretRotation(redacted)"
+}
 
 data class ScheduledTaskEditorCatalog(
     val environments: List<ScheduledTaskEnvironmentCatalog> = emptyList(),
@@ -79,7 +97,7 @@ data class ScheduledTaskUpsertRequest(
     val runtimeMode: ScheduledTaskRuntimeMode,
 )
 
-/** Preview demo store for Scheduled Task editor and pickers on 'Studio Mac' & 'Build Box'. */
+/** Preview demo store for Scheduled Task editor and pickers on the Preview machines. */
 internal class SettingsScheduledTaskPreviewStore(
     private val snapshotProvider: () -> SettingsSuiteSnapshot,
     private val snapshotUpdater: (SettingsSuiteSnapshot) -> Unit,
@@ -179,7 +197,10 @@ internal class SettingsScheduledTaskPreviewStore(
                 label = env.label,
                 timeZone = if (env.id == "env-studio") "America/Los_Angeles" else "UTC",
                 supportsThreadModes = true,
-                canOperate = true,
+                canOperate = env.canOperateRoutines,
+                goat2Host = env.kind == SettingsEnvironmentKind.GOAT2,
+                mobileRoutineCrud = env.mobileRoutineCrud,
+                settingsWrite = env.settingsWrite,
                 projects = projects,
                 models = defaultModels,
             )
@@ -202,6 +223,9 @@ internal class SettingsScheduledTaskPreviewStore(
         )
     }
 
+    fun forBot(environmentId: String, threadId: String) =
+        tasks.filter { it.environmentId == environmentId && it.threadId == threadId && it.goatBotRoutine }
+
     fun loadCatalog(): M4CResult<ScheduledTaskEditorCatalog> {
         syncSnapshotTasks()
         return M4CResult.Success(ScheduledTaskEditorCatalog(environments = environments(), tasks = tasks.toList()))
@@ -216,8 +240,17 @@ internal class SettingsScheduledTaskPreviewStore(
         return M4CResult.Success(filtered)
     }
 
+    fun patch(environmentId: String, id: String, patch: SettingsTaskPatch): M4CResult<ScheduledTaskRecord> {
+        val index = tasks.indexOfFirst { it.id == id && it.environmentId == environmentId }
+        if (index < 0) return M4CResult.Failure(M4CServiceError.NotFound("Scheduled task"))
+        val saved = patch.applyTo(tasks[index])
+        tasks[index] = saved
+        syncSnapshotTasks()
+        return M4CResult.Success(saved)
+    }
+
     fun upsert(environmentId: String, input: ScheduledTaskUpsertRequest): M4CResult<ScheduledTaskRecord> {
-        val existingIndex = input.id?.let { id -> tasks.indexOfFirst { it.id == id } } ?: -1
+        val existingIndex = input.id?.let { id -> tasks.indexOfFirst { it.id == id && it.environmentId == environmentId } } ?: -1
         if (input.requireExisting && existingIndex < 0) {
             return M4CResult.Failure(M4CServiceError.NotFound("Scheduled task"))
         }
@@ -249,7 +282,7 @@ internal class SettingsScheduledTaskPreviewStore(
             modelSelection = input.modelSelection,
             runtimeMode = input.runtimeMode,
             notificationPolicy = input.notificationPolicy ?: existing?.notificationPolicy ?: "all_runs",
-            goatBotRoutine = existing?.goatBotRoutine == true,
+            goatBotRoutine = existing?.goatBotRoutine ?: (input.threadId != null && input.id?.startsWith("goat-bot-") == true),
             webhookUrl = webhookUrl,
         )
         if (existingIndex >= 0) tasks[existingIndex] = saved else tasks.add(saved)
@@ -281,5 +314,17 @@ internal class SettingsScheduledTaskPreviewStore(
         )
         tasks[index] = updated
         return M4CResult.Success(updated)
+    }
+
+    fun rotateWebhookSecret(environmentId: String, taskId: String): M4CResult<ScheduledTaskWebhookSecretRotation> {
+        val task = tasks.firstOrNull { it.id == taskId && it.environmentId == environmentId }
+            ?: return M4CResult.Failure(M4CServiceError.NotFound("Scheduled task"))
+        val schedule = task.schedule as? ScheduledTaskSchedule.Webhook
+        if (schedule?.signature == null) {
+            return M4CResult.Failure(M4CServiceError.ValidationFailed("This routine has no signing secret."))
+        }
+        return M4CResult.Success(
+            ScheduledTaskWebhookSecretRotation("whsec_preview_${taskId}_${++tokenCounter}", secretAlreadyRevealed = false),
+        )
     }
 }

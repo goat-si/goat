@@ -98,7 +98,7 @@ class Wave12F2RoutesTest {
     fun hubCandidateEvaluationMatchesRnPolicyAndCopy() {
         val studio = EnvironmentDetailSummary(
             environmentId = "env-studio",
-            label = "Studio Mac",
+            label = "Mac Studio (Office)",
             connected = true,
             enabled = true,
             machineKind = "desktop",
@@ -112,7 +112,7 @@ class Wave12F2RoutesTest {
             machineKind = "laptop",
             outdated = false,
         )
-        val disabledBox = studio.copy(environmentId = "env-off", label = "Build Box", enabled = false)
+        val disabledBox = studio.copy(environmentId = "env-off", label = "cc-03 (Linux Builder)", enabled = false)
         val outdatedBox = studio.copy(environmentId = "env-old", label = "Old Box", outdated = true)
         val offlineBox = studio.copy(environmentId = "env-down", label = "Down Box", connected = false)
 
@@ -126,17 +126,17 @@ class Wave12F2RoutesTest {
         assertTrue(laptopEval.canSetAsHub)
         assertTrue(laptopEval.sleepProne)
         assertTrue(isSleepProneMachine("MacBook Air", null))
-        assertFalse(isSleepProneMachine("Studio Mac", "desktop"))
+        assertFalse(isSleepProneMachine("Mac Studio (Office)", "desktop"))
 
         val confirmOnline = hubConfirmDialogCopy(macbook.label, studio.label, laptopEval)
         assertEquals("Set MacBook Air as Hub?", confirmOnline.title)
-        assertTrue(confirmOnline.message.contains("Move primary Hub routing from Studio Mac to MacBook Air?"))
+        assertTrue(confirmOnline.message.contains("Move primary Hub routing from Mac Studio (Office) to MacBook Air?"))
         assertTrue(confirmOnline.message.contains("Laptops sleep when closed."))
 
         val offlineHubEval = evaluateMobileHubCandidate(macbook, studio.copy(connected = false))
         assertTrue(offlineHubEval.currentHubOffline)
         val confirmOffline = hubConfirmDialogCopy(macbook.label, studio.label, offlineHubEval)
-        assertTrue(confirmOffline.message.contains("Studio Mac is currently offline. Make MacBook Air your primary Hub?"))
+        assertTrue(confirmOffline.message.contains("Mac Studio (Office) is currently offline. Make MacBook Air your primary Hub?"))
 
         assertEquals("Enable this machine before setting it as Hub.", hubDisabledReasonCopy(evaluateMobileHubCandidate(disabledBox, studio).disabledReason!!))
         assertEquals("Update GOAT on this machine before setting it as Hub.", hubDisabledReasonCopy(evaluateMobileHubCandidate(outdatedBox, studio).disabledReason!!))
@@ -197,7 +197,7 @@ class Wave12F2RoutesTest {
         val studioVm = SettingsEnvironmentDetailViewModel("env-studio", service)
         studioVm.load()
         advanceUntilIdle()
-        assertEquals("Studio Mac", studioVm.uiState.value.title)
+        assertEquals("Mac Studio (Office)", studioVm.uiState.value.title)
         assertTrue(studioVm.uiState.value.hubCandidate!!.isCurrentHub)
         assertNotNull("Preview is marked seen on load", studioVm.uiState.value.detail?.worktreePreview?.seenAt)
         studioVm.confirmWorktreeCleanupNow()
@@ -213,16 +213,16 @@ class Wave12F2RoutesTest {
         val buildVm = SettingsEnvironmentDetailViewModel("env-build", service)
         buildVm.load()
         advanceUntilIdle()
-        assertEquals("Build Box", buildVm.uiState.value.title)
+        assertEquals("cc-03 (Linux Builder)", buildVm.uiState.value.title)
         assertFalse(buildVm.uiState.value.hubCandidate!!.isCurrentHub)
         assertTrue(buildVm.uiState.value.hubCandidate!!.canSetAsHub)
 
         buildVm.requestSetAsHub()
-        assertEquals("Set Build Box as Hub?", buildVm.uiState.value.pendingHubConfirm?.title)
+        assertEquals("Set cc-03 (Linux Builder) as Hub?", buildVm.uiState.value.pendingHubConfirm?.title)
         buildVm.confirmSetAsHub()
         advanceUntilIdle()
         assertTrue(buildVm.uiState.value.hubCandidate!!.isCurrentHub)
-        assertEquals("Build Box is now your Hub.", buildVm.uiState.value.notice)
+        assertEquals("cc-03 (Linux Builder) is now your Hub.", buildVm.uiState.value.notice)
 
         buildVm.updateWorktreeKeepRecent("12")
         advanceUntilIdle()
@@ -237,7 +237,7 @@ class Wave12F2RoutesTest {
         val available = buildVm.uiState.value.checkedRelease?.targetVersion
         assertEquals("2.0.1", available)
         buildVm.requestServerUpdate()
-        assertEquals("Update Build Box?", buildVm.uiState.value.pendingServerUpdateConfirm?.title)
+        assertEquals("Update cc-03 (Linux Builder)?", buildVm.uiState.value.pendingServerUpdateConfirm?.title)
         buildVm.confirmServerUpdate()
         advanceUntilIdle()
         assertEquals("Updated to 2.0.1.", buildVm.uiState.value.notice)
@@ -458,7 +458,11 @@ class Wave12F2RoutesTest {
             SettingsActionEffect.External(ScheduledTaskControlIds.editTaskKey("task-daily-checks")).target(),
         )
 
-        val service = PreviewSettingsSuiteService()
+        // URL token rotation remains a v1 operation. GOAT 2 rotates the signing secret instead.
+        val fixture = si.goat.mobile.features.settingssuite.SettingsSuiteFixtures.snapshot()
+        val service = PreviewSettingsSuiteService(fixture.copy(environments = fixture.environments.map {
+            it.copy(kind = si.goat.mobile.features.settingssuite.SettingsEnvironmentKind.V1)
+        }))
         val vm = SettingsScheduledTaskEditorViewModel(service)
         vm.openEdit("missing-task-id")
         advanceUntilIdle()

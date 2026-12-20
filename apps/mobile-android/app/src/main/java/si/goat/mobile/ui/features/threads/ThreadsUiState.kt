@@ -1,222 +1,98 @@
 package si.goat.mobile.ui.features.threads
 
 import si.goat.mobile.core.CoreConnectionState
+import si.goat.mobile.core.FleetMachine
+import si.goat.mobile.core.ThreadListActionCall
+import si.goat.mobile.core.ThreadListItemMetadata
 import si.goat.mobile.core.ThreadSummary
+import si.goat.mobile.core.ThreadsShellMachineCounts
+import si.goat.mobile.core.ThreadsTerminalSummary
 
-enum class ThreadGroupingMode(val label: String) {
-    BY_PROJECT("Grouped"),
-    FLAT("Flat"),
-}
-
-enum class ThreadStatusFilter(val label: String) {
-    ACTIVE("Active"),
-    RUNNING("Running"),
-    NEEDS_ATTENTION("Needs you"),
-    ARCHIVED("Archived"),
-}
-
-data class ThreadProjectGroup(
-    val projectName: String,
-    val threads: List<ThreadSummary>,
-)
-
-data class UndoArchiveState(
-    val threadId: String,
-    val title: String,
-    val wasArchived: Boolean,
-    val wasPinnedBeforeChange: Boolean = false,
-)
-
-data class ThreadsEmptyPresentation(
-    val headline: String,
-    val detail: String,
-    val isLoading: Boolean = false,
-    val isError: Boolean = false,
-    val showRetry: Boolean = false,
-    val showPairing: Boolean = false,
-    val retryIsPrimary: Boolean = false,
-)
-
-data class ThreadsConnectionBanner(
-    val message: String,
-    val isDanger: Boolean,
-    val isWarning: Boolean,
-    val actionLabel: String = "Retry",
-)
-
+/**
+ * Threads tab presentation state matching RN `ThreadsTabHeader`, `ThreadListFilters`,
+ * `ThreadsTerminalsView`, `useThreadListV2`, `usePagedThreadList`, and `HomeScreen`
+ * (`features/workspace/ThreadsTabHeader.tsx`, `features/home/ThreadListFilters.tsx`,
+ * `features/threads/useThreadListV2.ts`, `usePagedThreadList.ts`, `features/home/HomeScreen.tsx`).
+ */
 data class ThreadsUiState(
     val connectionState: CoreConnectionState = CoreConnectionState.Disconnected,
+    val isOffline: Boolean = false,
     val isLoading: Boolean = false,
+    val isLoadingConnections: Boolean = false,
+    val hasLoadedShellSnapshot: Boolean = false,
+    val isClientUnsupported: Boolean = false,
+    val isSearchOpen: Boolean = false,
     val searchQuery: String = "",
-    val groupingMode: ThreadGroupingMode = ThreadGroupingMode.BY_PROJECT,
-    val statusFilter: ThreadStatusFilter = ThreadStatusFilter.ACTIVE,
-    val selectedMachine: String? = null,
-    val ownedAgentsOnly: Boolean = false,
-    val availableMachines: List<String> = emptyList(),
+    val isSearchPending: Boolean = false,
+    val searchFailed: Boolean = false,
+    val fleetMachines: List<FleetMachine> = emptyList(),
+    val selectedMachineId: String? = null,
+    val fleetPinnedIds: List<String> = emptyList(),
+    val fleetRecentIds: List<String> = emptyList(),
+    val fleetHubId: String? = null,
+    val availableProjects: List<ThreadProjectOption> = emptyList(),
+    val selectedProjectKey: String? = null,
+    val terminalsSelected: Boolean = false,
+    val runningTerminalsCount: Int? = null,
+    val terminalRoster: List<ThreadsTerminalSummary> = emptyList(),
+    val connectedTerminalMachines: List<FleetMachine> = emptyList(),
     val allThreads: List<ThreadSummary> = emptyList(),
     val flatThreads: List<ThreadSummary> = emptyList(),
-    val projectGroups: List<ThreadProjectGroup> = emptyList(),
+    val listItems: List<ThreadListV2Entry> = emptyList(),
+    val paging: ThreadListV2PagingState = ThreadListV2PagingState(),
     val hasMorePages: Boolean = false,
     val isLoadingMore: Boolean = false,
-    val undoArchive: UndoArchiveState? = null,
+    val isRefreshing: Boolean = false,
+    val shelfPreferencesLoaded: Boolean = true,
+    val workingShelfExpanded: Boolean = false,
+    val snoozedShelfExpanded: Boolean = false,
+    val settledShelfExpanded: Boolean = false,
+    val workingShelfEnabled: Boolean = true,
+    val hasPrioritySeam: Boolean = false,
+    val availableActionCalls: Set<ThreadListActionCall> = emptySet(),
+    val metadataByThreadId: Map<String, ThreadListItemMetadata> = emptyMap(),
+    val rowActions: ThreadsRowActionsUiState = ThreadsRowActionsUiState(),
+    val shellSummaryCounts: Map<String, ThreadsShellMachineCounts> = emptyMap(),
     val feedbackMessage: String? = null,
+    val hubFailoverActiveHubId: String? = null,
+    val hubFailedOver: Boolean = false,
+    val hubFailbackProbeId: String? = null,
 ) {
-    val hasActiveFilters: Boolean
-        get() = searchQuery.isNotBlank() ||
-            selectedMachine != null ||
-            ownedAgentsOnly ||
-            statusFilter != ThreadStatusFilter.ACTIVE
-}
+    val selectedMachineLabel: String?
+        get() = fleetMachines.find { it.id == selectedMachineId }?.label
 
-/**
- * Surfaces an inline cached-data warning + `"Retry"` action whenever Threads still holds cached
- * items while the underlying connection is `Error`, `AuthExpired`, `Disconnected`, or
- * `Reconnecting` (C-Gate R1 P1).
- */
-internal fun resolveThreadsConnectionBanner(
-    connectionState: CoreConnectionState,
-): ThreadsConnectionBanner? = when (connectionState) {
-    is CoreConnectionState.Error -> ThreadsConnectionBanner(
-        message = "Connection interrupted · showing cached threads. ${connectionState.message}",
-        isDanger = true,
-        isWarning = false,
-    )
-    is CoreConnectionState.AuthExpired -> ThreadsConnectionBanner(
-        message = "Session expired on ${connectionState.environmentName} · ${connectionState.message}",
-        isDanger = true,
-        isWarning = false,
-    )
-    CoreConnectionState.Disconnected -> ThreadsConnectionBanner(
-        message = "Host disconnected · showing cached threads.",
-        isDanger = false,
-        isWarning = true,
-    )
-    is CoreConnectionState.Reconnecting -> ThreadsConnectionBanner(
-        message = "Reconnecting to ${connectionState.targetLabel} (attempt ${connectionState.attempt})...",
-        isDanger = false,
-        isWarning = true,
-    )
-    is CoreConnectionState.Connected,
-    is CoreConnectionState.Connecting,
-    is CoreConnectionState.Unbound,
-    -> null
-}
-
-/**
- * Pure presentation mapping for the empty/error Threads state (Audit-N1 P0-6).
- * Always surfaces `Error` / `AuthExpired` + `"Retry"` even when `isLoading == true`.
- */
-internal fun resolveThreadsEmptyPresentation(
-    connectionState: CoreConnectionState,
-    isLoading: Boolean,
-): ThreadsEmptyPresentation = when (connectionState) {
-    is CoreConnectionState.Error -> ThreadsEmptyPresentation(
-        headline = "Connection interrupted",
-        detail = connectionState.message,
-        isLoading = isLoading,
-        isError = true,
-        showRetry = true,
-        showPairing = true,
-        retryIsPrimary = true,
-    )
-    is CoreConnectionState.AuthExpired -> ThreadsEmptyPresentation(
-        headline = "Session expired on ${connectionState.environmentName}",
-        detail = connectionState.message,
-        isLoading = isLoading,
-        isError = true,
-        showRetry = true,
-        showPairing = true,
-        retryIsPrimary = false,
-    )
-    is CoreConnectionState.Unbound -> if (isLoading) {
-        ThreadsEmptyPresentation(
-            headline = "Loading threads",
-            detail = "Fetching recent conversations across paired environments.",
-            isLoading = true,
-        )
-    } else {
-        ThreadsEmptyPresentation(
-            headline = "No host connected",
-            detail = connectionState.reason,
-            showPairing = true,
-        )
-    }
-    CoreConnectionState.Disconnected -> ThreadsEmptyPresentation(
-        headline = "Connect a host to view threads",
-        detail = "Pair a desktop machine or sign in to resume recent conversations and queued runs.",
-        isLoading = isLoading,
-        showRetry = true,
-        showPairing = true,
-        retryIsPrimary = false,
-    )
-    is CoreConnectionState.Connecting -> ThreadsEmptyPresentation(
-        headline = "Connecting to ${connectionState.targetLabel}",
-        detail = "Fetching recent conversations across paired environments.",
-        isLoading = true,
-    )
-    is CoreConnectionState.Reconnecting -> ThreadsEmptyPresentation(
-        headline = "Reconnecting to ${connectionState.targetLabel}",
-        detail = "Restoring connection to sync recent conversations.",
-        isLoading = true,
-        showRetry = true,
-        retryIsPrimary = true,
-    )
-    is CoreConnectionState.Connected -> if (isLoading) {
-        ThreadsEmptyPresentation(
-            headline = "Loading threads",
-            detail = "Fetching recent conversations across paired environments.",
-            isLoading = true,
-        )
-    } else {
-        ThreadsEmptyPresentation(
-            headline = "No threads in ${connectionState.environmentName}",
-            detail = "Start a new thread to run tasks and stream live output.",
-            showPairing = true,
-        )
-    }
-}
-
-internal fun projectThreads(
-    threads: List<ThreadSummary>,
-    query: String,
-    statusFilter: ThreadStatusFilter,
-    selectedMachine: String?,
-    ownedAgentsOnly: Boolean,
-): List<ThreadSummary> {
-    val normalized = query.trim().lowercase()
-    return threads
-        .filter { thread ->
-            val matchesStatus = when (statusFilter) {
-                ThreadStatusFilter.ACTIVE -> !thread.isArchived
-                ThreadStatusFilter.RUNNING -> !thread.isArchived && thread.isRunning
-                ThreadStatusFilter.NEEDS_ATTENTION -> !thread.isArchived && thread.needsAttention
-                ThreadStatusFilter.ARCHIVED -> thread.isArchived
-            }
-            if (!matchesStatus) return@filter false
-            if (selectedMachine != null && thread.environmentName != selectedMachine) return@filter false
-            if (ownedAgentsOnly && !thread.isOwnedByMe) return@filter false
-            if (normalized.isEmpty()) return@filter true
-            thread.title.lowercase().contains(normalized) ||
-                thread.projectName.lowercase().contains(normalized) ||
-                thread.environmentName.lowercase().contains(normalized) ||
-                thread.lastMessagePreview.lowercase().contains(normalized)
+    val selectedProject: ThreadProjectOption?
+        get() = selectedProjectKey?.let { key ->
+            availableProjects.find { it.key == normalizeProjectKey(key) }
         }
-        .sortedWith(
-            compareByDescending<ThreadSummary> { it.isPinned }
-                .thenByDescending { it.updatedEpochMs }
-                .thenBy { it.title },
-        )
-}
 
-internal fun groupThreadsByProject(threads: List<ThreadSummary>): List<ThreadProjectGroup> =
-    threads
-        .groupBy { it.projectName.ifBlank { "Workspace" } }
-        .entries
-        .sortedWith(
-            compareByDescending<Map.Entry<String, List<ThreadSummary>>> { entry ->
-                entry.value.any { it.isPinned }
-            }.thenByDescending { entry ->
-                entry.value.maxOfOrNull { it.updatedEpochMs } ?: 0L
-            }.thenBy { it.key },
+    /** RN HomeScreen.tsx:261: hide Terminals chip while searching unless already selected. */
+    val showsTerminalsChip: Boolean
+        get() = !(isSearchOpen && !terminalsSelected)
+
+    /** RN ThreadListFilters.tsx:344: hide project control while Terminals is selected. */
+    val showsProjectsControl: Boolean
+        get() = !terminalsSelected
+
+    /** RN ThreadListFilters.tsx:443: Reset shows only when a machine or visible project is selected. */
+    val showsResetFilters: Boolean
+        get() = showThreadFilterReset(
+            machine = selectedMachineId,
+            project = selectedProjectKey,
+            terminalsSelected = terminalsSelected,
         )
-        .map { (project, items) -> ThreadProjectGroup(projectName = project, threads = items) }
+
+    val hasActiveFilters: Boolean
+        get() = searchQuery.isNotBlank() || selectedMachineId != null || selectedProjectKey != null
+
+    /** RN features/home/home-empty-state.ts input projection. */
+    fun toCatalogEmptyInput(): ThreadsCatalogEmptyInput = toThreadsCatalogEmptyInput(
+        connectionState = connectionState,
+        isOffline = isOffline,
+        isLoading = isLoading,
+        hasConnections = fleetMachines.isNotEmpty(),
+        hasLoadedShellSnapshot = hasLoadedShellSnapshot,
+        isLoadingConnections = isLoadingConnections,
+        isClientUnsupported = isClientUnsupported,
+    )
+}

@@ -148,7 +148,7 @@ fun PairingScanCard(
                     modifier = Modifier
                         .size(44.dp)
                         .clip(RoundedCornerShape(16.dp))
-                        .background(colors.card),
+                        .background(colors.groupedCard),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.QrCodeScanner,
@@ -216,7 +216,7 @@ fun PairingScanCard(
                     modifier = Modifier
                         .size(44.dp)
                         .clip(RoundedCornerShape(16.dp))
-                        .background(colors.card),
+                        .background(colors.groupedCard),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.ErrorOutline,
@@ -291,7 +291,7 @@ fun PairingScanCard(
                     .fillMaxWidth()
                     .heightIn(min = ScanCardMinHeight + 36.dp)
                     .clip(PairingCardShape)
-                    .background(colors.groupedCard)
+                    .background(colors.card)
                     .border(BorderStroke(GoatTokens.BorderWidth, colors.border), PairingCardShape),
             ) {
                 LiveQRScannerView(
@@ -373,7 +373,7 @@ fun PairingScanCard(
                     .fillMaxWidth()
                     .heightIn(min = ScanCardMinHeight)
                     .clip(PairingCardShape)
-                    .background(colors.groupedCard)
+                    .background(colors.card)
                     .border(BorderStroke(GoatTokens.BorderWidth, colors.border), PairingCardShape)
                     .clickable(
                         enabled = !disabled,
@@ -392,7 +392,7 @@ fun PairingScanCard(
                     modifier = Modifier
                         .defaultMinSize(minWidth = ScanReticleSize, minHeight = ScanReticleSize)
                         .clip(RoundedCornerShape(ScanReticleRadius))
-                        .background(colors.card)
+                        .background(colors.groupedCard)
                         .border(
                             BorderStroke(GoatTokens.BorderWidth, colors.border),
                             RoundedCornerShape(ScanReticleRadius),

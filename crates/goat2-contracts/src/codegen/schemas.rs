@@ -501,6 +501,12 @@ pub fn render_json_schemas() -> Files {
     schema_file::<BoardSubscription>(&mut files, "BoardSubscription");
     schema_file::<BoardThreadBoard>(&mut files, "BoardThreadBoard");
     schema_file::<BoardThreadBoards>(&mut files, "BoardThreadBoards");
+    schema_file::<BoardStallClass>(&mut files, "BoardStallClass");
+    schema_file::<BoardStallStatus>(&mut files, "BoardStallStatus");
+    schema_file::<BoardStatusMember>(&mut files, "BoardStatusMember");
+    schema_file::<BoardStatusResult>(&mut files, "BoardStatusResult");
+    schema_file::<BoardWakeInput>(&mut files, "BoardWakeInput");
+    schema_file::<BoardWakeResult>(&mut files, "BoardWakeResult");
     schema_file::<BotWaitsSnapshot>(&mut files, "BotWaitsSnapshot");
     schema_file::<BotWaitCancelResult>(&mut files, "BotWaitCancelResult");
     schema_file::<TeamRoutinesListResult>(&mut files, "TeamRoutinesListResult");

@@ -93,6 +93,25 @@ impl FileBoardStore {
         })
     }
 
+    /// Snapshot of board members, recent events, and plan outcomes for the 0-token stall monitor
+    /// and `board status`.
+    pub fn stall_snapshot(
+        &self,
+        board: &BoardId,
+    ) -> BoardResult<(BoardSummary, crate::StallSnapshot)> {
+        self.with_board(board, |handle| Ok(handle.stall_snapshot()))
+    }
+
+    /// Resolves an optional operator wake target (`None` -> owner, or `bmb_*`, `@alias`, `@owner`,
+    /// or thread id) to `(member_id, thread_key, high_water)`.
+    pub fn resolve_wake_target(
+        &self,
+        board: &BoardId,
+        member_ref: Option<&str>,
+    ) -> BoardResult<(BoardMemberId, ThreadId, u64)> {
+        self.with_board(board, |handle| handle.resolve_wake_target(member_ref))
+    }
+
     /// A store over `threads_root`. Creates nothing.
     pub fn open(threads_root: PathBuf, clock: Arc<dyn Clock>) -> BoardResult<Self> {
         Ok(Self {
@@ -439,6 +458,7 @@ impl FileBoardStore {
                 (self.close_waiter(board, &w.waiter_id, "expired")).map(drop)
             }
             WakeConfirm::Waiter(w) => (self.close_waiter(board, &w.waiter_id, "woken")).map(drop),
+            WakeConfirm::Doorbell => Ok(()),
         }
     }
 }

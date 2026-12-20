@@ -1,12 +1,15 @@
 package si.goat.mobile.features.reviewdecisions
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,9 +18,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -27,12 +31,12 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.ripple
@@ -42,18 +46,29 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import si.goat.mobile.ui.components.GoatSheetGrabber
+import si.goat.mobile.ui.theme.GoatLayout
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.ui.theme.GoatType
+import si.goat.mobile.ui.theme.icon
+import si.goat.mobile.ui.theme.sheet
 
 /**
  * Inline review. ReviewCommentComposerSheet.tsx:148-388 and useReviewCommentSelectionController.ts:69-132.
@@ -312,57 +327,212 @@ private fun CommentSheet(
     val colors = GoatTheme.colors
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = colors.card,
-        shape = RoundedCornerShape(topStart = GoatTokens.SheetRadius, topEnd = GoatTokens.SheetRadius),
+        containerColor = colors.sheet,
+        contentColor = colors.foreground,
+        tonalElevation = 0.dp,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = { GoatSheetGrabber() },
         properties = ModalBottomSheetProperties(shouldDismissOnBackPress = false),
     ) {
         BackHandler { onDismiss() }
         Column(
-            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Add Comment", style = MaterialTheme.typography.titleLarge, color = colors.foreground)
-                IconButton(onClick = onDismiss, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
-                    Icon(Icons.Outlined.Close, contentDescription = "Close", tint = colors.foreground)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = GoatLayout.MinTouchTarget),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(GoatLayout.MinTouchTarget)
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button, onClick = onDismiss)
+                        .semantics { contentDescription = "Close" },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(colors.groupedCard),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = null,
+                            tint = colors.icon,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
+                Text(
+                    text = "Add Comment",
+                    style = GoatType.HeaderTitle,
+                    color = colors.foreground,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .weight(1f)
+                        .semantics { heading() },
+                )
+                Spacer(modifier = Modifier.size(GoatLayout.MinTouchTarget))
             }
+
             val target = state.target
             if (target == null) {
-                Text("No selection", fontSize = 16.sp, color = colors.foreground)
-                Text("Select a diff line or range first.", fontSize = 14.sp, color = colors.foregroundMuted)
-            } else {
-                Text(ReviewCommentFormat.selectionLabel(target), fontSize = 14.sp, color = colors.foregroundMuted)
-                Text(target.filePath, fontSize = 13.sp, color = colors.foregroundMuted, maxLines = 2)
-                Text("Comment", fontSize = 14.sp, color = colors.foreground)
-                OutlinedTextField(
-                    value = state.commentDraft,
-                    onValueChange = onCommentChange,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 132.dp),
-                    placeholder = { Text("Leave a comment...", fontSize = 16.sp, color = colors.foregroundMuted) },
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.foreground),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = colors.focus,
-                        unfocusedBorderColor = colors.border,
-                        focusedContainerColor = colors.card,
-                        unfocusedContainerColor = colors.card,
-                        focusedTextColor = colors.foreground,
-                        unfocusedTextColor = colors.foreground,
-                    ),
-                )
-                Button(
-                    onClick = onSubmit,
-                    enabled = state.canSubmitComment,
-                    modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Comment" },
-                    shape = RoundedCornerShape(GoatTokens.CardRadius),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.primary,
-                        contentColor = colors.onPrimary,
-                        disabledContainerColor = colors.secondarySurface,
-                        disabledContentColor = colors.foregroundMuted,
-                    ),
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = colors.card,
+                    border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("Comment", fontSize = 14.sp)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 20.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = "No selection",
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = colors.foreground,
+                        )
+                        Text(
+                            text = "Select a diff line or range first.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.foregroundMuted,
+                        )
+                    }
+                }
+            } else {
+                val selectedLines = remember(target) {
+                    val start = minOf(target.startIndex, target.endIndex).coerceAtLeast(0)
+                    val end = maxOf(target.startIndex, target.endIndex).coerceAtMost(target.lines.lastIndex)
+                    if (target.lines.isEmpty() || start > end) emptyList() else target.lines.subList(start, end + 1)
+                }
+
+                Column(
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = ReviewCommentFormat.selectionLabel(target).uppercase(),
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = colors.foregroundMuted,
+                    )
+                    Text(
+                        text = target.filePath,
+                        style = GoatTokens.MonoStyle,
+                        color = colors.foregroundMuted,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                if (selectedLines.isNotEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = colors.card,
+                        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            selectedLines.take(5).forEach { line ->
+                                val bg = when (line.change) {
+                                    ReviewChange.ADD -> colors.diffAddSurface
+                                    ReviewChange.DELETE -> colors.diffRemoveSurface
+                                    ReviewChange.CONTEXT -> colors.card
+                                }
+                                val fg = when (line.change) {
+                                    ReviewChange.ADD -> colors.diffAddForeground
+                                    ReviewChange.DELETE -> colors.diffRemoveForeground
+                                    ReviewChange.CONTEXT -> colors.foreground
+                                }
+                                val prefix = when (line.change) {
+                                    ReviewChange.ADD -> "+"
+                                    ReviewChange.DELETE -> "-"
+                                    ReviewChange.CONTEXT -> " "
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(bg)
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = ReviewCommentFormat.unifiedLineNumber(line)?.toString().orEmpty(),
+                                        style = GoatTokens.MonoStyle,
+                                        color = colors.foregroundMuted,
+                                        textAlign = TextAlign.End,
+                                        modifier = Modifier.width(34.dp),
+                                    )
+                                    Text(
+                                        text = "$prefix${line.content}",
+                                        style = GoatTokens.MonoStyle,
+                                        color = fg,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Comment",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.foreground,
+                    )
+                    OutlinedTextField(
+                        value = state.commentDraft,
+                        onValueChange = onCommentChange,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 132.dp),
+                        shape = RoundedCornerShape(20.dp),
+                        placeholder = { Text("Leave a comment...", fontSize = 16.sp, color = colors.foregroundMuted) },
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.foreground),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = colors.focus,
+                            unfocusedBorderColor = colors.border,
+                            focusedContainerColor = colors.card,
+                            unfocusedContainerColor = colors.card,
+                            focusedTextColor = colors.foreground,
+                            unfocusedTextColor = colors.foreground,
+                        ),
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    Button(
+                        onClick = onSubmit,
+                        enabled = state.canSubmitComment,
+                        modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Comment" },
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.primary,
+                            contentColor = colors.onPrimary,
+                            disabledContainerColor = colors.secondarySurface,
+                            disabledContentColor = colors.foregroundMuted,
+                        ),
+                    ) {
+                        Text("Comment", fontSize = 14.sp)
+                    }
                 }
             }
         }

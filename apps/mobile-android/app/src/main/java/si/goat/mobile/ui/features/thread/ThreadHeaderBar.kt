@@ -1,0 +1,333 @@
+package si.goat.mobile.ui.features.thread
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.CallMerge
+import androidx.compose.material.icons.automirrored.rounded.CallSplit
+import androidx.compose.material.icons.automirrored.rounded.Chat
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.rounded.AccountTree
+import androidx.compose.material.icons.rounded.Archive
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Dashboard
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SmartToy
+import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import si.goat.mobile.R
+import si.goat.mobile.ui.components.GoatHeaderCircleButton
+import si.goat.mobile.ui.components.GoatHeaderTitle
+import si.goat.mobile.ui.components.GoatMenu
+import si.goat.mobile.ui.components.GoatMenuAction
+import si.goat.mobile.ui.components.goatFloatingSurface
+import si.goat.mobile.ui.theme.GoatLayout
+import si.goat.mobile.ui.theme.GoatTheme
+import si.goat.mobile.ui.theme.GoatType
+import si.goat.mobile.ui.theme.icon
+import si.goat.mobile.ui.theme.iconMuted
+
+// Space between a 48dp touch slot edge and the 38dp floating circle inside it (matches GoatHeader.kt).
+private val HeaderSlotInset = (GoatLayout.MinTouchTarget - GoatLayout.HeaderActionButtonSize) / 2
+private val HeaderPillSlotWidth = 40.dp
+private val HeaderPillIconSize = 19.dp
+
+/**
+ * Thread detail header shaped after the native iOS/RN thread header:
+ * - Floating circular back button ([GoatHeaderCircleButton]).
+ * - Two-line title ([GoatHeaderTitle]) and muted caption subtitle; collapses to one row while the
+ *   composer IME is active (`compact = true`, RN `AndroidScreenHeader.tsx:237-256`).
+ * - Unified floating trailing pill in RN order `[actions (...), terminal, folder, branch]` when
+ *   available, overflowing excess actions into the anchored "Thread actions" menu on narrow widths.
+ * - Edge-to-edge [windowInsets] (status bars by default) and zero bottom border (`ThreadHeader.tsx:239`).
+ */
+@Composable
+fun ThreadHeaderBar(
+    title: String,
+    subtitle: String?,
+    onNavigateBack: (() -> Unit)?,
+    directActions: List<ThreadHeaderAction>,
+    menuItems: List<ThreadActionsMenuItem>,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false,
+    windowInsets: WindowInsets = WindowInsets.statusBars,
+) {
+    val colors = GoatTheme.colors
+    val fontScale = LocalDensity.current.fontScale
+    val hasLeading = onNavigateBack != null
+    val hasMenu = menuItems.isNotEmpty()
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(colors.screen)
+            .windowInsetsPadding(windowInsets),
+    ) {
+        val split = splitThreadHeaderPillActions(
+            actions = directActions,
+            widthDp = maxWidth.value,
+            hasLeading = hasLeading,
+            hasMenu = hasMenu,
+            fontScale = fontScale,
+            pillSlotWidthDp = HeaderPillSlotWidth.value.toInt(),
+        )
+        val mergedOverflow = mergeAndroidHeaderOverflowMenu(
+            overflowActions = split.overflowActions,
+            menuTitle = THREAD_ACTIONS_MENU_TITLE,
+            menuItems = menuItems,
+        )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = GoatLayout.HeaderHeight)
+                .padding(
+                    horizontal = GoatLayout.ScreenHorizontalPadding - HeaderSlotInset,
+                    vertical = 4.dp,
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            if (onNavigateBack != null) {
+                GoatHeaderCircleButton(
+                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = stringResource(R.string.action_back),
+                    onClick = onNavigateBack,
+                )
+            }
+
+            ThreadHeaderTitleBlock(
+                title = title,
+                subtitle = subtitle,
+                compact = compact,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(
+                        start = if (hasLeading) 4.dp else HeaderSlotInset,
+                        end = 4.dp,
+                    ),
+            )
+
+            if (mergedOverflow != null || split.visibleActions.isNotEmpty()) {
+                ThreadHeaderUnifiedPill(
+                    overflowMenu = mergedOverflow,
+                    visibleActions = split.visibleActions,
+                )
+            }
+        }
+    }
+}
+
+/** Unified trailing floating capsule in RN order: `[actions (...), terminal, folder, branch]`. */
+@Composable
+private fun ThreadHeaderUnifiedPill(
+    overflowMenu: MergedAndroidOverflowMenu?,
+    visibleActions: List<ThreadHeaderAction>,
+    modifier: Modifier = Modifier,
+) {
+    val colors = GoatTheme.colors
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    Box(
+        modifier = modifier
+            .padding(end = HeaderSlotInset)
+            .height(GoatLayout.MinTouchTarget),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .padding(vertical = HeaderSlotInset)
+                .goatFloatingSurface(
+                    colors = colors,
+                    shape = CircleShape,
+                    shadowRadius = si.goat.mobile.ui.components.HeaderCircleShadowRadius,
+                    shadowOffsetY = si.goat.mobile.ui.components.HeaderCircleShadowOffsetY,
+                ),
+        )
+        Row(
+            modifier = Modifier.padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (overflowMenu != null) {
+                Box(contentAlignment = Alignment.Center) {
+                    Box(
+                        modifier = Modifier
+                            .sizeIn(minWidth = HeaderPillSlotWidth, minHeight = GoatLayout.MinTouchTarget)
+                            .clip(CircleShape)
+                            .semantics(mergeDescendants = true) {
+                                contentDescription = overflowMenu.accessibilityLabel
+                            }
+                            .clickable(role = Role.Button, onClick = { menuExpanded = true }),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MoreHoriz,
+                            contentDescription = null,
+                            tint = colors.icon,
+                            modifier = Modifier.size(HeaderPillIconSize),
+                        )
+                    }
+                    GoatMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false },
+                        items = overflowMenu.items.map { it.toGoatMenuAction() },
+                        title = overflowMenu.title,
+                    )
+                }
+            }
+            for (action in visibleActions) {
+                val enabled = !action.disabled && !action.loading
+                val tint = when {
+                    action.destructive -> colors.danger
+                    action.selected -> colors.focus
+                    !enabled -> colors.iconMuted
+                    else -> colors.icon
+                }
+                Box(
+                    modifier = Modifier
+                        .sizeIn(minWidth = HeaderPillSlotWidth, minHeight = GoatLayout.MinTouchTarget)
+                        .clip(CircleShape)
+                        .semantics(mergeDescendants = true) {
+                            contentDescription = action.accessibilityLabel
+                            if (action.selected) selected = true
+                        }
+                        .clickable(enabled = enabled, role = Role.Button, onClick = action.onClick),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = action.icon.toImageVector(),
+                        contentDescription = null,
+                        tint = tint,
+                        modifier = Modifier
+                            .size(HeaderPillIconSize)
+                            .alpha(if (enabled) 1f else 0.55f),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThreadHeaderTitleBlock(
+    title: String,
+    subtitle: String?,
+    compact: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val colors = GoatTheme.colors
+    val cleanSubtitle = subtitle?.takeIf { it.isNotBlank() }
+    when {
+        cleanSubtitle == null -> GoatHeaderTitle(text = title, modifier = modifier)
+        compact -> Row(
+            modifier = modifier,
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            GoatHeaderTitle(
+                text = title,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            Text(
+                text = cleanSubtitle,
+                style = GoatType.Caption,
+                color = colors.foregroundMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+        }
+        else -> Column(
+            modifier = modifier,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            GoatHeaderTitle(text = title)
+            Text(
+                text = cleanSubtitle,
+                style = GoatType.Caption,
+                color = colors.foregroundMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+private fun ThreadHeaderIcon.toImageVector(): ImageVector = when (this) {
+    ThreadHeaderIcon.RETURN_TO_CHAT -> Icons.AutoMirrored.Rounded.KeyboardArrowLeft
+    ThreadHeaderIcon.FILES -> Icons.Outlined.Folder
+    ThreadHeaderIcon.TERMINAL -> Icons.Outlined.Terminal
+    ThreadHeaderIcon.GIT -> Icons.AutoMirrored.Rounded.CallSplit
+    ThreadHeaderIcon.MERGE_BACK -> Icons.AutoMirrored.Rounded.CallMerge
+}
+
+private fun ThreadActionsMenuItem.toGoatMenuAction(): GoatMenuAction = GoatMenuAction(
+    id = id,
+    title = title,
+    onClick = onClick,
+    icon = menuItemIcon(id, title),
+    subtitle = subtitle,
+    enabled = !disabled,
+    selected = selected,
+    destructive = destructive,
+)
+
+private fun menuItemIcon(id: String, title: String): ImageVector? = when {
+    id == "board" -> Icons.Rounded.Dashboard
+    id == "copy-thread" || title == "Copy thread" -> Icons.Rounded.ContentCopy
+    id == "find-in-thread" || title == "Find in thread" -> Icons.Rounded.Search
+    id.startsWith("project-script:") || title.startsWith("Run ") -> Icons.Rounded.PlayArrow
+    id == "side-chat-open" || title == "Open side chat" -> Icons.AutoMirrored.Rounded.Chat
+    id == "side-chat-back" || title == "Back to main thread" -> Icons.AutoMirrored.Rounded.ArrowBack
+    id == "side-chat-archive" || title == "Archive side chat" -> Icons.Rounded.Archive
+    id == "input-history" || title == "Computer use history" -> Icons.Rounded.History
+    id == "bot-follow" || id == "bot-stop-following" ||
+        title == "Ask a bot to follow…" || title == "Stop following" -> Icons.Rounded.SmartToy
+    title == "Open files" || title == "Close files" -> Icons.Rounded.Folder
+    title.startsWith("Open terminal") -> Icons.Rounded.Terminal
+    title == "Open git controls" -> Icons.Rounded.AccountTree
+    title == "Merge back to source" -> Icons.AutoMirrored.Rounded.CallMerge
+    else -> null
+}

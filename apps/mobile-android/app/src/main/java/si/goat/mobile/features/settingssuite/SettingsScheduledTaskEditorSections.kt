@@ -34,6 +34,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.semantics.Role
@@ -43,6 +44,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.R
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
@@ -191,7 +193,7 @@ internal fun ScheduledTaskContextBlocks(
 ) {
     val colors = GoatTheme.colors
     val locked = state.saving || state.environmentUnavailable
-    if (draft.task?.goatBotRoutine == true) {
+    if (!state.fixedRunContext && draft.task?.goatBotRoutine == true) {
         TaskSectionCard("GOAT Bot") {
             Row(
                 Modifier.fillMaxWidth().heightIn(min = GoatTokens.MinTouchTarget).padding(horizontal = 16.dp, vertical = 12.dp),
@@ -212,6 +214,10 @@ internal fun ScheduledTaskContextBlocks(
     }
 
     val projects = state.availableProjects
+    if (state.fixedRunContext) {
+        ScheduledTaskFixedContext(state, draft, viewModel, locked)
+        return
+    }
     val models = state.availableModels
     val selectedProjectLabel = projects.firstOrNull { it.id == draft.projectId }?.title
         ?: if (projects.isNotEmpty()) "Choose project" else "No projects available"
@@ -343,13 +349,29 @@ internal fun ScheduledTaskWebhookFields(
                 Text("Webhook URL", style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
                 Text(webhookUrl, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted, maxLines = 2)
             }
-            Button(
-                onClick = viewModel::requestRotateWebhook,
-                enabled = canOperate && !state.saving && !state.environmentUnavailable && !state.rotatingWebhook,
-                colors = ButtonDefaults.buttonColors(containerColor = colors.danger, contentColor = colors.onPrimary),
-                modifier = Modifier.fillMaxWidth().heightIn(min = GoatTokens.MinTouchTarget),
-            ) {
-                Text(if (state.rotatingWebhook) "Rotating\u2026" else "Rotate URL")
+            // RN canRotate: a GOAT 2 host rotates only a signed routine's signing secret (R14-B12).
+            if (state.canRotateWebhook) {
+                Button(
+                    onClick = viewModel::requestRotateWebhook,
+                    enabled = canOperate && !state.saving && !state.environmentUnavailable && !state.rotatingWebhook,
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.danger, contentColor = colors.onPrimary),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = GoatTokens.MinTouchTarget),
+                ) {
+                    Text(
+                        when {
+                            state.rotatingWebhook -> "Rotating\u2026"
+                            state.fixedRunContext -> stringResource(R.string.scheduled_tasks_rotate_signing_secret)
+                            else -> "Rotate URL"
+                        },
+                    )
+                }
+            }
+            if (state.secretAlreadyRevealed) {
+                Text(
+                    stringResource(R.string.scheduled_tasks_rotate_signing_secret_already_revealed),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.foregroundMuted,
+                )
             }
         }
         if (schedule.signature != null) {
@@ -361,6 +383,7 @@ internal fun ScheduledTaskWebhookFields(
         }
     }
 
+    if (state.webhookReadOnly) return
     HorizontalDivider(color = colors.divider)
     TaskFormField(
         label = "Skip requests older than (minutes)",

@@ -3,8 +3,13 @@
 
 use std::sync::Arc;
 
-use goat2_contracts::{BoardId, CreationSource, InputMode};
-use goat2_host_ports::board::{BoardEffects, BoardService, PostOutcome, TombstoneOutcome};
+use goat2_contracts::{
+    BoardErrorCode, BoardId, BoardWakeInput, BoardWakeResult, CreationSource, InputMode,
+};
+use goat2_host_ports::board::{
+    BoardEffects, BoardService, BoardServiceError, BoardServiceResult, BoardStore, PostOutcome,
+    StallDecision, TombstoneOutcome,
+};
 use goat2_host_ports::thread_rules::{self, BoardWake, ChildResult};
 
 use super::*;
@@ -40,10 +45,27 @@ pub(crate) fn start(h: &Host) {
     spawn(h.clone(), async move {
         let recovery = host
             .board()
-            .with_store(|st| Ok((st.all_owed_wakes()?, st.wait_deadlines()?)))
+            .with_store(|st| {
+                let owners = st.board_owners()?;
+                let mut active = Vec::new();
+                for owner in owners {
+                    let bid = BoardId::for_owner(&owner);
+                    if let Ok(Some(s)) = st.summary(&bid)
+                        && !s.tombstoned
+                        && s.high_water > 0
+                    {
+                        active.push((bid, s.high_water));
+                    }
+                }
+                Ok((st.all_owed_wakes()?, st.wait_deadlines()?, active))
+            })
             .await;
         match recovery {
-            Ok((owed, deadlines)) => {
+            Ok((owed, deadlines, active)) => {
+                let now = goat2_host_ports::thread_rules::now_ms().max(0) as u64;
+                for (board, hw) in active {
+                    host.board().note_board_post(&board, hw, now);
+                }
                 for (board, at) in deadlines {
                     host.board().effects().waiter_parked(&board, at);
                 }
@@ -52,6 +74,7 @@ pub(crate) fn start(h: &Host) {
             Err(e) => tracing::warn!(%e, "board wake recovery failed"),
         }
     });
+    spawn(h.clone(), run_stall_monitor(h.downgrade()));
     spawn(h.clone(), async move {
         loop {
             let (board, recover) = effects.next_due_board().await;
@@ -113,12 +136,120 @@ async fn hand_over(h: &Host, wakes: Vec<BoardWake>) {
     }
 }
 
+/// Host-native 0-token stall monitor loop: wakes on board activity or poll interval, inspects only
+/// active (non-dormant) boards, and emits at most one `#seq`-citing wake per stalled board.
+async fn run_stall_monitor(weak: crate::core::WeakHost) {
+    loop {
+        let Some(host) = weak.upgrade() else { break };
+        let boards = host.board().active_stall_boards();
+        let notify = host.board().stall_notify().clone();
+        if boards.is_empty() {
+            drop(host);
+            notify.notified().await;
+            continue;
+        }
+        let now = goat2_host_ports::thread_rules::now_ms().max(0) as u64;
+        for board_id in boards {
+            let id = board_id.clone();
+            let Ok((_, mut snap)) = host
+                .board()
+                .with_store(move |st| st.stall_snapshot(&id))
+                .await
+            else {
+                continue;
+            };
+            for m in &mut snap.members {
+                let card = host.inner.store.card(&m.thread_key);
+                m.working = m.active
+                    && !m.muted
+                    && card.as_ref().is_some_and(|c| c.active_run_id.is_some());
+                m.held = thread_held(&host, &m.thread_key);
+                m.remote = card.is_none();
+            }
+            if let StallDecision::EmitWake { wake, .. } = host.board().evaluate_stall(&snap, now) {
+                hand_over(&host, vec![*wake]).await;
+            }
+        }
+        let interval = host.board().stall_poll_interval();
+        drop(host);
+        tokio::select! {
+            _ = notify.notified() => {},
+            _ = tokio::time::sleep(interval) => {},
+        }
+    }
+}
+
+/// True when `thread` is held by Stop or has open requests (UsageLimit / approval / handoff).
+pub(crate) fn thread_held(h: &Host, thread: &ThreadId) -> bool {
+    h.is_queue_held(thread)
+        || h.inner
+            .store
+            .fold(thread)
+            .is_some_and(|f| !f.open_requests.is_empty())
+}
+
+/// Delivers an explicit operator/CLI wake doorbell (`goat2 board wake`).
+pub(crate) async fn operator_wake(
+    h: &Host,
+    input: BoardWakeInput,
+) -> BoardServiceResult<BoardWakeResult> {
+    let board_id = input.board_id.clone();
+    let member = input.member.clone();
+    let (member_id, thread_key, high_water) = h
+        .board()
+        .with_store(move |st| st.resolve_wake_target(&board_id, member.as_deref()))
+        .await?;
+    if h.inner.store.card(&thread_key).is_none() {
+        return Err(BoardServiceError::new(
+            BoardErrorCode::NotFound,
+            "target member thread does not exist on this host",
+        ));
+    }
+    let token = uuid::Uuid::new_v4().simple().to_string();
+    let wake = BoardWake::operator_wake(
+        &input.board_id,
+        &thread_key,
+        &member_id,
+        high_water,
+        input.urgent,
+        &token,
+    );
+    let request_id = wake.request_id.clone();
+    let msg_input = NewInput {
+        creation_source: Some(CreationSource::Server),
+        ..NewInput::system(wake.text, wake.request_id)
+    };
+    let urgent = wake.urgent;
+    let asked = crate::core::commands::ask(h, &thread_key, move |tx| {
+        Msg::BoardWake(msg_input, urgent, tx)
+    })
+    .await;
+    match asked {
+        Ok(ack) => Ok(BoardWakeResult {
+            board_id: input.board_id,
+            member_id,
+            thread_key,
+            urgent: input.urgent,
+            delivered: true,
+            request_id,
+            input_id: Some(ack.input_id.0),
+        }),
+        Err(refusal) => Err(BoardServiceError::new(
+            BoardErrorCode::Busy,
+            refusal.message,
+        )),
+    }
+}
+
 /// The host's listener for committed board changes; a tombstone tells every cancelled waiter.
 struct Listener(crate::core::WeakHost);
 
 impl BoardEffects for Listener {
     fn post_committed(&self, board_id: &BoardId, outcome: &PostOutcome) {
         if let Some(h) = self.0.upgrade() {
+            let now = goat2_host_ports::thread_rules::now_ms().max(0) as u64;
+            h.board()
+                .note_board_post(board_id, outcome.result.event.seq, now);
             let wakes = outcome.wakes(board_id);
             spawn(h.clone(), async move { hand_over(&h, wakes).await });
         }
@@ -126,6 +257,7 @@ impl BoardEffects for Listener {
 
     fn tombstoned(&self, board_id: &BoardId, _: &TombstoneOutcome) {
         if let Some(h) = self.0.upgrade() {
+            h.board().note_board_tombstoned(board_id);
             let (board, host) = (board_id.clone(), h.clone());
             spawn(h, async move {
                 let owed = host.board().with_store(move |st| st.owed_wakes(&board));

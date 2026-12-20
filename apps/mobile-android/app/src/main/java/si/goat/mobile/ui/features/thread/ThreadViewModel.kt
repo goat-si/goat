@@ -3,6 +3,7 @@ package si.goat.mobile.ui.features.thread
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -11,6 +12,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import si.goat.mobile.core.AttachmentKind
 import si.goat.mobile.core.ComposerAttachment
 import si.goat.mobile.core.ComposerSelection
@@ -18,22 +20,30 @@ import si.goat.mobile.core.ComposerSuggestion
 import si.goat.mobile.core.CoreActionResult
 import si.goat.mobile.core.CoreConnectionState
 import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.InlineApprovalPayload
-import si.goat.mobile.core.InlineDecisionState
 import si.goat.mobile.core.ThreadDetailSnapshot
-import java.util.concurrent.ConcurrentHashMap
+import si.goat.mobile.core.openApprovals
+import si.goat.mobile.features.agentawareness.ComposerTriggerAction
+import si.goat.mobile.features.composerattach.ComposerAttachText
+import si.goat.mobile.features.composerattach.providerAttachmentLimitError
 
 class ThreadViewModel(
     private val threadId: String,
     private val coreClient: GoatCoreClient,
     private val scope: CoroutineScope,
     draftStore: ThreadDraftStore? = null,
-    private val biometricGate: ThreadApprovalBiometricGate = FailClosedThreadApprovalBiometricGate(),
-    private val biometricPolicy: (InlineApprovalPayload) -> Boolean = ::approvalRequiresBiometric,
+    private val resolveComposerText: (ComposerAttachText) -> String = { text ->
+        when (text) {
+            is ComposerAttachText.Raw -> text.text
+            is ComposerAttachText.Res -> error(
+                "ThreadViewModel requires resolveComposerText to format resource ${text.id}",
+            )
+            is ComposerAttachText.Joined -> error(
+                "ThreadViewModel requires resolveComposerText to format joined resource text",
+            )
+        }
+    },
 ) {
     private val store: ThreadDraftStore = draftStore ?: ThreadDraftStore()
-    private val bridgeOwner = Any()
-    private val actionLiveFlows = ConcurrentHashMap<ThreadActionKey, MutableStateFlow<ThreadActionLiveState>>()
 
     private data class SnapshotCacheState(
         val snapshot: ThreadDetailSnapshot? = null,
@@ -56,6 +66,8 @@ class ThreadViewModel(
         val feedbackMessage: String? = null,
         val isRetryingLoad: Boolean = false,
         val loadErrorMessage: String? = null,
+        val dismissedPopoverTrigger: ActiveTriggerQuery? = null,
+        val hasBoard: Boolean = false,
     )
 
     private val chrome = MutableStateFlow(EphemeralChromeState())
@@ -80,10 +92,43 @@ class ThreadViewModel(
             else -> cacheState.snapshot
         }
         val trigger = detectActiveComposerTrigger(draft.draftText)
-        val suggestions = filterComposerSuggestions(
-            suggestions = effectiveSnapshot?.suggestions.orEmpty(),
-            activeTrigger = trigger,
+        val popoverActive = trigger != null && trigger != chromeState.dismissedPopoverTrigger
+        val suggestions = if (popoverActive) {
+            filterComposerSuggestions(
+                suggestions = effectiveSnapshot?.suggestions.orEmpty(),
+                activeTrigger = trigger,
+            )
+        } else {
+            emptyList()
+        }
+        val popoverState = if (popoverActive) {
+            buildComposerPopoverState(
+                activeTrigger = trigger,
+                suggestions = effectiveSnapshot?.suggestions.orEmpty(),
+                hasBoard = chromeState.hasBoard,
+                offersSideChat = true,
+                offersClear = true,
+                offersFork = false,
+                offersPlanMode = effectiveSnapshot?.availableModels?.any { model ->
+                    model.modes.any { it.equals("plan", ignoreCase = true) }
+                } == true,
+            )
+        } else {
+            null
+        }
+        val items = effectiveSnapshot?.items.orEmpty()
+        val runBoundaries = effectiveSnapshot?.runBoundaries.orEmpty()
+        val isStreaming = liveSnapshot?.isStreaming ?: false
+        val presentationRows = buildThreadFeedPresentation(
+            itemsNewestFirst = items,
+            runBoundaries = runBoundaries,
+            isStreaming = isStreaming,
+            expandedRunFoldIds = draft.expandedRunFoldIds,
+            expandedWorkGroupIds = draft.expandedWorkGroupIds,
+            expandedSubagentGroupIds = draft.expandedSubagentGroupIds,
+            expandedToolCallIds = draft.expandedToolCallIds,
         )
+        val subagentPill = deriveThreadSubagentPill(items)
         val feedLoadState = resolveFeedLoadState(
             effectiveSnapshot = effectiveSnapshot,
             cacheInvalidationReason = if (cacheState.invalidated) cacheState.invalidationReason else null,
@@ -91,17 +136,16 @@ class ThreadViewModel(
             isRetryingLoad = chromeState.isRetryingLoad,
             explicitLoadError = chromeState.loadErrorMessage,
         )
-        publishActionLiveStates(effectiveSnapshot, draft)
 
         ThreadUiState(
             threadId = threadId,
             title = effectiveSnapshot?.title ?: "Thread",
             environmentName = effectiveSnapshot?.environmentName.orEmpty(),
             modelLabel = effectiveSnapshot?.modelLabel.orEmpty(),
-            isStreaming = liveSnapshot?.isStreaming ?: false,
+            isStreaming = isStreaming,
             isOffline = liveSnapshot?.isOffline ?: (effectiveSnapshot != null),
             isSending = draft.isSending,
-            items = effectiveSnapshot?.items.orEmpty(),
+            items = items,
             unreadBelowCount = effectiveSnapshot?.unreadBelowCount ?: 0,
             outbox = effectiveSnapshot?.outbox.orEmpty(),
             draftText = draft.draftText,
@@ -110,12 +154,21 @@ class ThreadViewModel(
             availableModels = effectiveSnapshot?.availableModels.orEmpty(),
             activeTrigger = trigger,
             autocompleteSuggestions = suggestions,
+            popoverState = popoverState,
             expandedToolCallIds = draft.expandedToolCallIds,
-            draftAskAnswers = draft.draftAskAnswers,
+            expandedRunFoldIds = draft.expandedRunFoldIds,
+            expandedWorkGroupIds = draft.expandedWorkGroupIds,
+            expandedSubagentGroupIds = draft.expandedSubagentGroupIds,
+            runBoundaries = runBoundaries,
+            presentationRows = presentationRows,
+            subagentPill = subagentPill,
             showModelPickerSheet = chromeState.showModelPickerSheet,
             showAttachPickerSheet = chromeState.showAttachPickerSheet,
             feedbackMessage = chromeState.feedbackMessage,
             hasSnapshot = effectiveSnapshot != null,
+            hasPendingApproval = effectiveSnapshot?.openApprovals()?.isNotEmpty() == true,
+            localWorkspaceAvailable = threadLocalWorkspaceAvailable(effectiveSnapshot),
+            projectName = effectiveSnapshot?.projectName.orEmpty(),
             inFlightActionIds = draft.inFlightActionIds,
             actionErrors = draft.actionErrors,
             feedLoadState = feedLoadState,
@@ -138,20 +191,15 @@ class ThreadViewModel(
                 draftText = initialDraft.draftText,
                 attachments = initialDraft.attachments,
                 expandedToolCallIds = initialDraft.expandedToolCallIds,
-                draftAskAnswers = initialDraft.draftAskAnswers,
+                expandedRunFoldIds = initialDraft.expandedRunFoldIds,
+                expandedWorkGroupIds = initialDraft.expandedWorkGroupIds,
+                expandedSubagentGroupIds = initialDraft.expandedSubagentGroupIds,
                 inFlightActionIds = initialDraft.inFlightActionIds,
                 actionErrors = initialDraft.actionErrors,
                 feedLoadState = initialLoadState,
             )
         },
     )
-
-    init {
-        scope.coroutineContext[Job]?.invokeOnCompletion {
-            ThreadActionBridge.unregisterAll(bridgeOwner)
-            actionLiveFlows.clear()
-        }
-    }
 
     /**
      * Reactively clears the retained snapshot (for confirmed thread deletion or host switch) and
@@ -172,13 +220,100 @@ class ThreadViewModel(
     }
 
     fun updateDraftText(value: String) {
-        chrome.update { it.copy(feedbackMessage = null) }
+        chrome.update { it.copy(feedbackMessage = null, dismissedPopoverTrigger = null) }
         store.mutate(threadId) { current ->
             current.copy(
                 draftText = value,
                 draftRevision = current.draftRevision + 1L,
             )
         }
+    }
+
+    fun dismissPopover() {
+        val currentTrigger = uiState.value.activeTrigger ?: return
+        chrome.update { it.copy(dismissedPopoverTrigger = currentTrigger) }
+    }
+
+    fun selectPopoverRow(
+        row: ComposerPopoverRow,
+        onOpenBoard: (() -> Unit)? = null,
+    ) {
+        chrome.update { it.copy(feedbackMessage = null, dismissedPopoverTrigger = null) }
+        if (row.action != null) {
+            store.mutate(threadId) { current ->
+                val trigger = detectActiveComposerTrigger(current.draftText)
+                val nextDraft = if (trigger != null) {
+                    current.draftText.substring(0, trigger.startIndex)
+                } else {
+                    current.draftText
+                }
+                current.copy(
+                    draftText = nextDraft,
+                    draftRevision = current.draftRevision + 1L,
+                )
+            }
+            when (row.action) {
+                ComposerTriggerAction.OPEN_MODEL_PICKER -> openModelPicker()
+                ComposerTriggerAction.OPEN_STATUS -> {
+                    val state = uiState.value
+                    val modeText = state.composerSelection.mode.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+                    val effortText = state.composerSelection.effort.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+                    val conn = if (state.isOffline) "Offline" else "Connected"
+                    showFeedback("${state.composerSelection.modelLabel}$effortText$modeText · $conn")
+                }
+                ComposerTriggerAction.OPEN_BOARD -> onOpenBoard?.invoke()
+                ComposerTriggerAction.SET_PLAN_MODE -> {
+                    updateComposerSelection(uiState.value.composerSelection.copy(mode = "Plan"))
+                }
+                ComposerTriggerAction.SET_DEFAULT_MODE -> {
+                    val defaultMode = uiState.value.availableModels
+                        .firstOrNull { it.id == uiState.value.composerSelection.modelId }
+                        ?.modes?.firstOrNull() ?: "Code"
+                    updateComposerSelection(uiState.value.composerSelection.copy(mode = defaultMode))
+                }
+                ComposerTriggerAction.FORK -> showFeedback("Use /fork when connected to a live host.")
+                ComposerTriggerAction.CLEAR -> {
+                    store.mutate(threadId) { it.copy(draftText = "", attachments = emptyList(), draftRevision = it.draftRevision + 1L) }
+                    showFeedback("Composer cleared.")
+                }
+            }
+            return
+        }
+        store.mutate(threadId) { current ->
+            val trigger = detectActiveComposerTrigger(current.draftText)
+            val nextDraft = if (trigger != null) {
+                current.draftText.substring(0, trigger.startIndex) + row.insertText
+            } else {
+                current.draftText + row.insertText
+            }
+            current.copy(
+                draftText = nextDraft,
+                draftRevision = current.draftRevision + 1L,
+            )
+        }
+    }
+
+    fun prepareSideChat() {
+        chrome.update { it.copy(feedbackMessage = null, dismissedPopoverTrigger = null) }
+        store.mutate(threadId) { current ->
+            val existing = current.draftText.trimStart()
+            val next = if (existing.startsWith("/side ") || existing.startsWith("/btw ")) {
+                current.draftText
+            } else if (existing.isEmpty()) {
+                "/side "
+            } else {
+                "/side $existing"
+            }
+            current.copy(draftText = next, draftRevision = current.draftRevision + 1L)
+        }
+    }
+
+    fun showFeedback(message: String) {
+        chrome.update { it.copy(feedbackMessage = message) }
+    }
+
+    fun setHasBoard(available: Boolean) {
+        chrome.update { if (it.hasBoard == available) it else it.copy(hasBoard = available) }
     }
 
     fun applySuggestion(suggestion: ComposerSuggestion) {
@@ -218,19 +353,21 @@ class ThreadViewModel(
     fun addAttachment(name: String, kind: AttachmentKind, sizeLabel: String) {
         if (!uiState.value.hasSnapshot) return
         chrome.update { it.copy(showAttachPickerSheet = false) }
+        addAttachments(listOf(ComposerAttachment("", name, kind, sizeLabel)))
+    }
+
+    /** Appends validated real attachments up to the 100-item contract cap; returns rejected overflow count. */
+    fun addAttachments(newAttachments: List<ComposerAttachment>): Int {
+        if (!uiState.value.hasSnapshot || newAttachments.isEmpty()) return 0
+        var rejected = 0
         store.mutate(threadId) { current ->
-            val seq = current.nextAttachmentSeq
-            current.copy(
-                attachments = current.attachments + ComposerAttachment(
-                    id = "att-$seq",
-                    name = name,
-                    kind = kind,
-                    sizeLabel = sizeLabel,
-                ),
-                nextAttachmentSeq = seq + 1,
-                draftRevision = current.draftRevision + 1L,
-            )
+            val remaining = (MAX_COMPOSER_ATTACHMENTS - current.attachments.size).coerceAtLeast(0)
+            val accepted = newAttachments.take(remaining)
+            rejected = (newAttachments.size - accepted.size).coerceAtLeast(0)
+            if (accepted.isEmpty()) return@mutate current
+            current.appendDraftFiles(accepted)
         }
+        return rejected
     }
 
     fun removeAttachment(attachmentId: String) {
@@ -239,14 +376,6 @@ class ThreadViewModel(
                 attachments = current.attachments.filterNot { it.id == attachmentId },
                 draftRevision = current.draftRevision + 1L,
             )
-        }
-    }
-
-    fun updateComposerSelection(selection: ComposerSelection) {
-        launchGuarded("Could not update model selection.") {
-            val result = coreClient.updateComposerSelection(threadId, selection)
-            chrome.update { it.copy(showModelPickerSheet = false) }
-            handleActionResult(result)
         }
     }
 
@@ -261,190 +390,76 @@ class ThreadViewModel(
         }
     }
 
-    fun updateAskDraft(askId: String, text: String) {
+    fun toggleRunFold(foldId: String) {
         store.mutate(threadId) { current ->
-            val nextRevision = (current.draftAskRevisions[askId] ?: 0L) + 1L
+            val next = if (foldId in current.expandedRunFoldIds) {
+                current.expandedRunFoldIds - foldId
+            } else {
+                current.expandedRunFoldIds + foldId
+            }
+            current.copy(expandedRunFoldIds = next)
+        }
+    }
+
+    fun toggleWorkGroup(groupId: String) {
+        store.mutate(threadId) { current ->
+            val next = if (groupId in current.expandedWorkGroupIds) {
+                current.expandedWorkGroupIds - groupId
+            } else {
+                current.expandedWorkGroupIds + groupId
+            }
+            current.copy(expandedWorkGroupIds = next)
+        }
+    }
+
+    fun toggleSubagentGroup(groupId: String) {
+        store.mutate(threadId) { current ->
+            val next = if (groupId in current.expandedSubagentGroupIds) {
+                current.expandedSubagentGroupIds - groupId
+            } else {
+                current.expandedSubagentGroupIds + groupId
+            }
+            current.copy(expandedSubagentGroupIds = next)
+        }
+    }
+
+    /**
+     * Expands the enclosing [ThreadFeedPresentationRow.RunFold] (if folded) and the latest turn's
+     * [ThreadFeedPresentationRow.SubagentGroup] in one atomic state update so tapping the floating
+     * subagents capsule reveals the subagents immediately. Returns the target subagent group's
+     * `stableKey` so the caller can scroll to it.
+     */
+    fun revealLatestSubagents(): String? {
+        val state = uiState.value
+        val latestSubagentItem = state.items.firstOrNull { it.subagent != null } ?: return null
+        val targetRunId = latestSubagentItem.runId
+        // Find the group anchor (earliest contiguous subagent item in the same run in chronological order).
+        val chrono = state.items.asReversed()
+        val latestIdx = chrono.indexOfLast { it.subagent != null }
+        if (latestIdx < 0) return null
+        var anchorIdx = latestIdx
+        while (anchorIdx > 0 && chrono[anchorIdx - 1].subagent != null && chrono[anchorIdx - 1].runId == targetRunId) {
+            anchorIdx -= 1
+        }
+        val groupId = "sub:${chrono[anchorIdx].id}"
+
+        // Find any enclosing RunFold matching this turn if currently collapsed.
+        val foldToExpand = state.presentationRows
+            .filterIsInstance<ThreadFeedPresentationRow.RunFold>()
+            .firstOrNull { !it.expanded && (targetRunId == null || it.runId == targetRunId) }
+            ?.foldId
+
+        store.mutate(threadId) { current ->
             current.copy(
-                draftAskAnswers = current.draftAskAnswers + (askId to text),
-                draftAskRevisions = current.draftAskRevisions + (askId to nextRevision),
-                // Editing invalidates any stale failed retry payload and clears prior validation error.
-                lastAskSubmissions = current.lastAskSubmissions - askId,
-                actionErrors = current.actionErrors - askId,
+                expandedRunFoldIds = if (foldToExpand != null) {
+                    current.expandedRunFoldIds + foldToExpand
+                } else {
+                    current.expandedRunFoldIds
+                },
+                expandedSubagentGroupIds = current.expandedSubagentGroupIds + groupId,
             )
         }
-    }
-
-    /**
-     * Submits an inline approval decision with:
-     * - Token-owned [ThreadUiState.inFlightActionIds] double-submit protection.
-     * - Strict fail-closed biometric authorization bound to the exact original [InlineApprovalPayload]:
-     *   if metadata is missing, no longer pending, OR mutated during authorization, rejects without
-     *   calling [GoatCoreClient.respondToInlineApproval].
-     * - Fail-closed error preservation (retains loaded feed items across transient failures).
-     */
-    fun respondToApproval(approvalId: String, approve: Boolean) {
-        if (!scope.isActive) return
-        val reservation = store.tryReserveApproval(threadId, approvalId, approve) ?: return
-        chrome.update { it.copy(feedbackMessage = null) }
-
-        val job = scope.launch {
-            var actionError: String? = null
-            var clearDecision = false
-            try {
-                if (approve) {
-                    val originalApproval = findLivePendingApproval(approvalId)
-                    if (originalApproval == null) {
-                        actionError = "Approval metadata is missing or no longer pending."
-                        chrome.update { it.copy(feedbackMessage = actionError) }
-                        return@launch
-                    }
-
-                    if (biometricPolicy(originalApproval)) {
-                        val outcome = try {
-                            biometricGate.authorize(originalApproval)
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (error: Throwable) {
-                            val category = error::class.simpleName ?: "BiometricError"
-                            ApprovalBiometricOutcome.Unavailable("Could not verify biometrics ($category).")
-                        }
-                        when (outcome) {
-                            ApprovalBiometricOutcome.Authorized -> {
-                                // Bind authorization strictly to the exact payload the user verified.
-                                val revalidated = findLivePendingApproval(approvalId)
-                                if (revalidated == null || revalidated != originalApproval) {
-                                    actionError = if (revalidated == null) {
-                                        "Approval is no longer pending."
-                                    } else {
-                                        "Approval details changed; verification required again."
-                                    }
-                                    chrome.update { it.copy(feedbackMessage = actionError) }
-                                    return@launch
-                                }
-                            }
-                            ApprovalBiometricOutcome.Cancelled -> {
-                                actionError = "Biometric verification cancelled; approval unchanged."
-                                chrome.update { it.copy(feedbackMessage = actionError) }
-                                return@launch
-                            }
-                            is ApprovalBiometricOutcome.Denied -> {
-                                actionError = "Biometric verification denied: ${outcome.reason}"
-                                chrome.update { it.copy(feedbackMessage = actionError) }
-                                return@launch
-                            }
-                            is ApprovalBiometricOutcome.Unavailable -> {
-                                actionError = outcome.reason
-                                chrome.update { it.copy(feedbackMessage = actionError) }
-                                return@launch
-                            }
-                        }
-                    }
-                }
-
-                when (val result = coreClient.respondToInlineApproval(threadId, approvalId, approve)) {
-                    CoreActionResult.Accepted -> {
-                        clearDecision = true
-                        chrome.update { it.copy(feedbackMessage = null) }
-                    }
-                    is CoreActionResult.QueuedOffline -> {
-                        clearDecision = true
-                        chrome.update { it.copy(feedbackMessage = result.message) }
-                    }
-                    is CoreActionResult.Unavailable -> {
-                        actionError = result.reason
-                        chrome.update { it.copy(feedbackMessage = result.reason) }
-                    }
-                    is CoreActionResult.Rejected -> {
-                        actionError = result.message
-                        chrome.update { it.copy(feedbackMessage = result.message) }
-                    }
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Throwable) {
-                val category = error::class.simpleName ?: "ActionError"
-                actionError = "Could not submit approval decision ($category)."
-                chrome.update { it.copy(feedbackMessage = actionError) }
-            } finally {
-                store.finishAction(
-                    threadId = threadId,
-                    reservation = reservation,
-                    errorMessage = actionError,
-                    clearLastApprovalDecision = clearDecision,
-                )
-            }
-        }
-        job.invokeOnCompletion { cause ->
-            if (cause != null) {
-                store.releaseInFlightAction(threadId, reservation.actionId, reservation.token)
-            }
-        }
-    }
-
-    /**
-     * Submits an inline ask response with token-owned double-submit protection and draft-revision
-     * tracking: only clears the exact submitted draft revision on acceptance, and suppresses Retry
-     * on local blank-input validation errors.
-     */
-    fun submitAskAnswer(askId: String, explicitAnswer: String? = null) {
-        if (!scope.isActive) return
-        val trimmedCandidate = (explicitAnswer ?: store.get(threadId).draftAskAnswers[askId].orEmpty()).trim()
-        if (trimmedCandidate.isEmpty()) {
-            val message = "Select or type an answer first."
-            store.mutate(threadId) { current ->
-                current.copy(
-                    lastAskSubmissions = current.lastAskSubmissions - askId,
-                    actionErrors = current.actionErrors + (askId to message),
-                )
-            }
-            chrome.update { it.copy(feedbackMessage = message) }
-            return
-        }
-        val reservation = store.tryReserveAskSubmission(threadId, askId, explicitAnswer) ?: return
-        chrome.update { it.copy(feedbackMessage = null) }
-
-        val job = scope.launch {
-            var accepted = false
-            var actionError: String? = null
-            try {
-                when (val result = coreClient.answerInlineAsk(threadId, askId, reservation.answer)) {
-                    CoreActionResult.Accepted -> {
-                        accepted = true
-                        chrome.update { it.copy(feedbackMessage = null) }
-                    }
-                    is CoreActionResult.QueuedOffline -> {
-                        accepted = true
-                        chrome.update { it.copy(feedbackMessage = result.message) }
-                    }
-                    is CoreActionResult.Unavailable -> {
-                        actionError = result.reason
-                        chrome.update { it.copy(feedbackMessage = result.reason) }
-                    }
-                    is CoreActionResult.Rejected -> {
-                        actionError = result.message
-                        chrome.update { it.copy(feedbackMessage = result.message) }
-                    }
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Throwable) {
-                val category = error::class.simpleName ?: "ActionError"
-                actionError = "Could not submit answer ($category)."
-                chrome.update { it.copy(feedbackMessage = actionError) }
-            } finally {
-                store.finishAskSubmission(
-                    threadId = threadId,
-                    reservation = reservation,
-                    accepted = accepted,
-                    errorMessage = actionError,
-                )
-            }
-        }
-        job.invokeOnCompletion { cause ->
-            if (cause != null) {
-                store.releaseInFlightAction(threadId, reservation.askId, reservation.token)
-            }
-        }
+        return "subagent-group:$groupId"
     }
 
     /**
@@ -503,20 +518,6 @@ class ThreadViewModel(
         }
     }
 
-    fun retryApproval(approvalId: String) {
-        val lastDecision = store.get(threadId).lastApprovalDecisions[approvalId] ?: return
-        respondToApproval(approvalId, approve = lastDecision)
-    }
-
-    fun retryAskAnswer(askId: String) {
-        val pending = store.get(threadId).lastAskSubmissions[askId] ?: return
-        if (pending.fromDraft) {
-            submitAskAnswer(askId, explicitAnswer = null)
-        } else {
-            submitAskAnswer(askId, explicitAnswer = pending.answer)
-        }
-    }
-
     fun clearActionError(actionId: String) {
         store.setActionError(threadId, actionId, null)
     }
@@ -527,6 +528,11 @@ class ThreadViewModel(
      */
     fun sendMessage() {
         if (!scope.isActive) return
+        // The contract rejects the turn otherwise (chatAttachment.ts:208-225); the draft and attachments stay.
+        providerAttachmentLimitError(uiState.value.attachments)?.let { limitError ->
+            chrome.update { it.copy(feedbackMessage = resolveComposerText(limitError)) }
+            return
+        }
         val reservation = store.tryReserveSend(threadId) ?: return
         val selection = uiState.value.composerSelection
         chrome.update { it.copy(feedbackMessage = null) }
@@ -580,6 +586,14 @@ class ThreadViewModel(
                     clearDraftIfUnchanged = false,
                 )
             }
+        }
+    }
+
+    fun updateComposerSelection(selection: ComposerSelection) {
+        launchGuarded("Could not update model selection.") {
+            val result = coreClient.updateComposerSelection(threadId, selection)
+            chrome.update { it.copy(showModelPickerSheet = false) }
+            handleActionResult(result)
         }
     }
 
@@ -641,6 +655,70 @@ class ThreadViewModel(
         }
     }
 
+    fun editPending(outboxId: String) {
+        if (!scope.isActive) return
+        val item = uiState.value.outbox.firstOrNull { it.id == outboxId } ?: return
+        if (item.status == si.goat.mobile.core.OutboxStatus.SENDING || item.isCreation) return
+        val reservation = store.tryReserveAction(threadId, outboxId) ?: return
+        val job = scope.launch {
+            var removed = false
+            var before: ThreadDraftEntry? = null
+            var tooManyAttachments = false
+            val merged = store.mutate(threadId) { current ->
+                before = current
+                val text = when {
+                    item.text.isEmpty() -> current.draftText
+                    current.draftText.isEmpty() -> item.text
+                    current.draftText == item.text || current.draftText.endsWith("\n\n${item.text}") ->
+                        current.draftText
+                    else -> "${current.draftText}\n\n${item.text}"
+                }
+                val attachments = item.attachments.filterNot { it in current.attachments }
+                if (current.attachments.size + attachments.size > MAX_COMPOSER_ATTACHMENTS) {
+                    tooManyAttachments = true
+                    current
+                } else {
+                    current.appendDraftFiles(attachments).copy(draftText = text)
+                }
+            }
+            if (tooManyAttachments) {
+                chrome.update {
+                    it.copy(feedbackMessage = "Remove attachments from the composer before editing this message.")
+                }
+                store.finishAction(threadId, reservation)
+                return@launch
+            }
+            try {
+                val result = withContext(NonCancellable) {
+                    coreClient.cancelOutboxItem(threadId, outboxId).also {
+                        removed = it == CoreActionResult.Accepted
+                    }
+                }
+                handleActionResult(result)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                val category = error::class.simpleName ?: "ActionError"
+                chrome.update { it.copy(feedbackMessage = "Could not edit queued message ($category)") }
+            } finally {
+                if (!removed) {
+                    store.mutate(threadId) { current ->
+                        if (current.draftRevision == merged.draftRevision) {
+                            current.copy(
+                                draftText = before!!.draftText, attachments = before!!.attachments,
+                                draftRevision = current.draftRevision + 1,
+                            )
+                        } else current
+                    }
+                }
+                store.finishAction(threadId, reservation)
+            }
+        }
+        job.invokeOnCompletion { cause ->
+            if (cause != null) store.releaseInFlightAction(threadId, reservation.actionId, reservation.token)
+        }
+    }
+
     fun markScrolledToBottom() {
         if (uiState.value.unreadBelowCount > 0) {
             launchGuarded("Could not clear unread count.") {
@@ -651,62 +729,6 @@ class ThreadViewModel(
 
     fun dismissFeedback() {
         chrome.update { it.copy(feedbackMessage = null) }
-    }
-
-    private fun findLivePendingApproval(approvalId: String): InlineApprovalPayload? {
-        val liveSnapshot = coreClient.observeThread(threadId).value ?: return null
-        val approval = liveSnapshot.items.firstOrNull { it.approval?.approvalId == approvalId }?.approval
-            ?: return null
-        return approval.takeIf { it.decisionState == InlineDecisionState.PENDING }
-    }
-
-    private fun publishActionLiveStates(
-        snapshot: ThreadDetailSnapshot?,
-        draft: ThreadDraftEntry,
-    ) {
-        val activeKeys = HashSet<ThreadActionKey>()
-
-        snapshot?.items?.mapNotNull { it.approval?.approvalId }.orEmpty().forEach { approvalId ->
-            val key = ThreadActionKey(ThreadActionKind.APPROVAL, approvalId)
-            activeKeys += key
-            val flow = actionLiveFlows.computeIfAbsent(key) {
-                MutableStateFlow(ThreadActionLiveState())
-            }
-            val retryCallback: (() -> Unit)? = if (approvalId in draft.lastApprovalDecisions) {
-                { retryApproval(approvalId) }
-            } else {
-                null
-            }
-            flow.value = ThreadActionLiveState(
-                isSubmitting = approvalId in draft.inFlightActionIds,
-                errorMessage = draft.actionErrors[approvalId],
-                onRetry = retryCallback,
-            )
-            ThreadActionBridge.register(ThreadActionKind.APPROVAL, approvalId, bridgeOwner, flow)
-        }
-
-        snapshot?.items?.mapNotNull { it.ask?.askId }.orEmpty().forEach { askId ->
-            val key = ThreadActionKey(ThreadActionKind.ASK, askId)
-            activeKeys += key
-            val flow = actionLiveFlows.computeIfAbsent(key) {
-                MutableStateFlow(ThreadActionLiveState())
-            }
-            // Retry is offered ONLY when a previous server submission failed (never for blank validation).
-            val retryCallback: (() -> Unit)? = if (askId in draft.lastAskSubmissions) {
-                { retryAskAnswer(askId) }
-            } else {
-                null
-            }
-            flow.value = ThreadActionLiveState(
-                isSubmitting = askId in draft.inFlightActionIds,
-                errorMessage = draft.actionErrors[askId],
-                onRetry = retryCallback,
-            )
-            ThreadActionBridge.register(ThreadActionKind.ASK, askId, bridgeOwner, flow)
-        }
-
-        ThreadActionBridge.unregisterKeys(bridgeOwner, activeKeys)
-        actionLiveFlows.keys.retainAll(activeKeys)
     }
 
     private fun resolveFeedLoadState(
@@ -758,5 +780,6 @@ class ThreadViewModel(
 
     private companion object {
         const val RETRY_LOAD_ACTION_ID = "__thread_retry_load__"
+        const val MAX_COMPOSER_ATTACHMENTS = 100
     }
 }

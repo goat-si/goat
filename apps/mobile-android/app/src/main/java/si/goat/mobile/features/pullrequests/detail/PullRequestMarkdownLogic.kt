@@ -1,5 +1,7 @@
 package si.goat.mobile.features.pullrequests.detail
 
+import si.goat.mobile.features.pullrequests.PullRequestMarkdownSource
+
 /**
  * Pure Kotlin Markdown parser and attachment extractor for PR descriptions, porting the subset
  * rendered by RN `PullRequestMarkdown.tsx`, `pullRequestDescriptionContent.ts`, `botBadgeImages.ts`,
@@ -134,7 +136,8 @@ object PullRequestMarkdownLogic {
     /** Splits PR description markdown into blocks while tracking exact task-list marker offsets. */
     fun parseBlocks(markdown: String): List<PullRequestMarkdownBlock> {
         if (markdown.isBlank()) return emptyList()
-        val lineEntries = splitLinesWithOffsets(markdown)
+        val source = PullRequestMarkdownSource(markdown)
+        val lineEntries = source.lines
         val blocks = mutableListOf<PullRequestMarkdownBlock>()
         var i = 0
         while (i < lineEntries.size) {
@@ -144,17 +147,10 @@ object PullRequestMarkdownLogic {
                 i++
                 continue
             }
-            if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
-                val fence = trimmed.take(3)
-                val lang = trimmed.drop(3).trim().takeIf { it.isNotEmpty() }
-                val codeLines = mutableListOf<String>()
-                i++
-                while (i < lineEntries.size && !lineEntries[i].first.trimStart().startsWith(fence)) {
-                    codeLines.add(lineEntries[i].first)
-                    i++
-                }
-                if (i < lineEntries.size) i++
-                blocks.add(PullRequestMarkdownBlock.CodeBlock(lang, codeLines.joinToString("\n")))
+            val fence = source.fencedCodeAt(i)
+            if (fence != null) {
+                blocks.add(PullRequestMarkdownBlock.CodeBlock(fence.language, fence.code))
+                i = fence.nextLine
                 continue
             }
             if (HR_REGEX.matches(line)) {
@@ -211,7 +207,7 @@ object PullRequestMarkdownLogic {
                 val headers = parseTableRow(line)
                 i += 2
                 val rows = mutableListOf<List<String>>()
-                while (i < lineEntries.size && lineEntries[i].first.contains("|") && lineEntries[i].first.isNotBlank()) {
+                while (i < lineEntries.size && lineEntries[i].first.contains("|") && !source.startsFence(i)) {
                     rows.add(parseTableRow(lineEntries[i].first))
                     i++
                 }
@@ -223,8 +219,7 @@ object PullRequestMarkdownLogic {
                 val cur = lineEntries[i].first
                 val curTrimmed = cur.trim()
                 if (curTrimmed.isEmpty() ||
-                    curTrimmed.startsWith("```") ||
-                    curTrimmed.startsWith("~~~") ||
+                    source.startsFence(i) ||
                     curTrimmed.startsWith(">") ||
                     HR_REGEX.matches(cur) ||
                     HEADING_REGEX.matches(curTrimmed) ||
@@ -326,24 +321,6 @@ object PullRequestMarkdownLogic {
             }
             else -> null
         }
-    }
-
-    private fun splitLinesWithOffsets(source: String): List<Pair<String, Int>> {
-        val result = mutableListOf<Pair<String, Int>>()
-        var start = 0
-        var i = 0
-        while (i < source.length) {
-            if (source[i] == '\n') {
-                val end = if (i > start && source[i - 1] == '\r') i - 1 else i
-                result.add(source.substring(start, end) to start)
-                start = i + 1
-            }
-            i++
-        }
-        if (start <= source.length) {
-            result.add(source.substring(start) to start)
-        }
-        return result
     }
 
     private fun parseTableRow(line: String): List<String> =

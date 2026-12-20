@@ -48,12 +48,38 @@ fun interface SettingsCrashLogSource {
 }
 
 /**
- * Thread stream lines (RN ThreadStreamsSection.tsx:18-33, readThreadStreamDiagnostics). Android has no stream
- * store yet, so production passes null and the Thread streams section and its copy row stay hidden, as on the
- * iOS trunk (SettingsDiagnosticsViewModel.swift).
+ * Thread stream lines (RN ThreadStreamsSection.tsx:18-33, readThreadStreamDiagnostics).
  */
 fun interface SettingsStreamDiagnosticsSource {
     fun lines(): List<String>
+}
+
+/**
+ * In-process thread stream diagnostics registry so Settings > Diagnostics always renders the
+ * Thread streams section and Copy stream report action (RN SettingsDiagnostics--default.png).
+ */
+object SettingsThreadStreamDiagnosticsRegistry : SettingsStreamDiagnosticsSource {
+    private val lock = Any()
+    private val entries = LinkedHashMap<String, String>()
+
+    fun record(threadId: String, formattedBlock: String) {
+        synchronized(lock) {
+            entries.remove(threadId)
+            entries[threadId] = formattedBlock
+            while (entries.size > 20) {
+                val oldest = entries.keys.firstOrNull() ?: break
+                entries.remove(oldest)
+            }
+        }
+    }
+
+    fun clear() {
+        synchronized(lock) { entries.clear() }
+    }
+
+    override fun lines(): List<String> = synchronized(lock) {
+        entries.values.toList().asReversed()
+    }
 }
 
 /** Copy constants matching RN SettingsDiagnosticsRouteScreen.tsx:117-196 and ThreadStreamsSection.tsx:40-44. */
@@ -70,17 +96,22 @@ object SettingsDiagnosticsCopy {
     const val COPY_CRASH_REPORT = "Copy crash report"
     const val COPY_STREAM_REPORT = "Copy stream report"
     const val COPIED = "Copied"
+    /**
+     * RN's footer (SettingsDiagnosticsRouteScreen.tsx:171-176) names the JavaScript error and component stack of
+     * its report. The native report holds each crash's description from the system, so the copy says that.
+     */
     const val FOOTER =
-        "Paste the report into a GitHub issue. It contains the app version, the JavaScript error message, and the component stack. Error messages can quote values from the app, so read it over before sharing. The stream report holds only ids, counts, reply lengths and times, never message text, and stays on this device until you paste it."
+        "Paste the report into a GitHub issue. It contains the app version and the description the system recorded for each crash. A description can quote values from the app, so read it over before sharing. The stream report holds only ids, counts, reply lengths and times, never message text, and stays on this device until you paste it."
 
-    /** RN SettingsDiagnosticsRouteScreen.tsx:181-196. */
+    /**
+     * RN SettingsDiagnosticsRouteScreen.tsx:181-196, worded for a native app: RN counts JavaScript errors from
+     * expo-updates and its fatal error file; Android reads the crashes, native crashes and ANRs the system recorded.
+     */
     fun emptyCrashLogDetail(status: SettingsStartupCrashLogStatus): String = when (status) {
-        SettingsStartupCrashLogStatus.DISABLED ->
-            "No JavaScript error has closed the app in the last 7 days. Errors during launch are kept only in store and TestFlight builds."
+        SettingsStartupCrashLogStatus.DISABLED, SettingsStartupCrashLogStatus.KEPT ->
+            "Nothing has closed the app in the last 7 days."
         SettingsStartupCrashLogStatus.UNREADABLE ->
-            "No JavaScript error has closed the app in the last 7 days. The launch crash log could not be read."
-        SettingsStartupCrashLogStatus.KEPT ->
-            "No JavaScript error has closed the app in the last 7 days."
+            "The system crash history could not be read."
     }
 
     /** RN crash-log-model.ts:72-84. */

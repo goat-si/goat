@@ -1,0 +1,452 @@
+package si.goat.mobile.ui.features.threads
+
+import si.goat.mobile.core.PendingThreadDraft
+import si.goat.mobile.core.ThreadListItemMetadata
+import si.goat.mobile.core.ThreadListStatus
+import si.goat.mobile.core.ThreadMessageSearchMatch
+import si.goat.mobile.core.ThreadSummary
+
+/**
+ * Inputs for the pure Kotlin port of RN `buildThreadListV2Items` + `buildThreadListV2ListItems` +
+ * `usePagedThreadList` (`features/threads/threadListV2.ts`, `threadListV2ListItems.ts`,
+ * `useThreadListV2.ts`, `usePagedThreadList.ts`, `state/rustShellQueries.ts`).
+ */
+data class ThreadListV2Input(
+    val threads: List<ThreadSummary>,
+    val metadataByThreadId: Map<String, ThreadListItemMetadata> = emptyMap(),
+    val pendingDrafts: List<PendingThreadDraft> = emptyList(),
+    val selectedMachineId: String? = null,
+    val selectedProjectKey: String? = null,
+    val hostLabelsById: Map<String, String> = emptyMap(),
+    val hostCount: Int = hostLabelsById.size,
+    val searchQuery: String = "",
+    val messageMatchesByThreadId: Map<String, ThreadMessageSearchMatch> = emptyMap(),
+    val nowEpochMs: Long = Long.MAX_VALUE / 2,
+    val shelfPreferencesLoaded: Boolean = true,
+    val workingShelfEnabled: Boolean = true,
+    val workingShelfExpanded: Boolean = false,
+    val snoozedShelfExpanded: Boolean = false,
+    val settledShelfExpanded: Boolean = false,
+    val settledLimit: Int = THREAD_LIST_V2_SETTLED_INITIAL_COUNT,
+    val launchGroupsExpanded: Map<String, Boolean> = emptyMap(),
+    val launchGroupLimits: Map<String, Int> = emptyMap(),
+    val priorityHolds: Map<String, Boolean> = emptyMap(),
+    val priorityReleases: Set<String> = emptySet(),
+    val hasPrioritySeam: Boolean = false,
+    val unloadedMoreCount: Int = 0,
+    val hasUnloadedMorePages: Boolean = false,
+    val isLoadingMore: Boolean = false,
+    val isLoadMoreFailed: Boolean = false,
+    val isSearchPending: Boolean = false,
+    val isSearchFailed: Boolean = false,
+    val searchHasMore: Boolean = false,
+    val searchHiddenCount: Int = 0,
+    val isDisjointScope: Boolean = false,
+    val pageOneLimit: Int? = null,
+)
+
+/**
+ * Builds the RN-parity thread list composition, shelves, launch groups, Priority read plans,
+ * and paging state (`threadListV2.ts`, `threadListV2ListItems.ts`, `usePagedThreadList.ts`).
+ */
+fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionResult {
+    val query = input.searchQuery.trim()
+    val searching = query.isNotEmpty()
+    val metaMap = input.metadataByThreadId
+
+    val scopedAll = if (input.isDisjointScope) {
+        emptyList()
+    } else {
+        input.threads.filter { thread ->
+            isListable(thread, metaMap[thread.id], searching) &&
+                threadMatchesMachine(thread, input.selectedMachineId, input.hostLabelsById) &&
+                threadMatchesProject(thread, input.selectedProjectKey)
+        }
+    }
+
+    // R5-07: On page 1 of a non-search browse view, always retain needs-you and running threads.
+    val scoped = if (!searching && input.pageOneLimit != null) {
+        retainPageOneNeedsYouAndRunning(
+            scopedThreads = scopedAll,
+            pageOneLimit = input.pageOneLimit,
+            metadataByThreadId = metaMap,
+            isDisjointScope = input.isDisjointScope,
+        )
+    } else {
+        scopedAll
+    }
+
+    if (searching) {
+        return buildSearchPartition(input, scoped, query)
+    }
+
+    val listedById = scoped.associateBy { it.id }
+    val childrenByParentId = linkedMapOf<String, MutableList<ThreadSummary>>()
+    val foldedChildIds = hashSetOf<String>()
+    for (thread in scoped) {
+        val parentId = metaMap[thread.id]?.launchedByThreadId
+        if (parentId != null && parentId != thread.id && parentId in listedById) {
+            childrenByParentId.getOrPut(parentId) { mutableListOf() }.add(thread)
+            foldedChildIds.add(thread.id)
+        }
+    }
+    val liftByThreadId = computeLaunchLifts(childrenByParentId, metaMap)
+    val roots = scoped.filterNot { it.id in foldedChildIds }
+
+    val priority = mutableListOf<Pair<Int, ThreadSummary>>()
+    val pinned = mutableListOf<ThreadSummary>()
+    val active = mutableListOf<ThreadSummary>()
+    val working = mutableListOf<ThreadSummary>()
+    val snoozed = mutableListOf<ThreadSummary>()
+    val settled = mutableListOf<ThreadSummary>()
+
+    for (thread in roots) {
+        val meta = metaMap[thread.id]
+        val key = threadScopeKey(thread)
+        val isSnoozed = isThreadSnoozed(meta, input.nowEpochMs)
+        val isSettled = isThreadSettled(meta)
+        val rawRank = resolvePriorityRank(thread, meta, liftByThreadId[thread.id])
+        val heldRank = applyPriorityHold(
+            rank = rawRank,
+            key = key,
+            isSettled = isSettled,
+            holds = input.priorityHolds,
+            released = key in input.priorityReleases,
+        )
+        when {
+            isSnoozed -> snoozed += thread
+            heldRank != null -> priority += heldRank to thread
+            isSettled -> settled += thread
+            thread.isPinned -> pinned += thread
+            input.workingShelfEnabled && meta?.isWorkingShelfCandidate == true -> working += thread
+            else -> active += thread
+        }
+    }
+
+    val orderedPriority = priority.sortedWith(
+        compareBy<Pair<Int, ThreadSummary>> { it.first }
+            .thenByDescending { it.second.updatedEpochMs }
+            .thenBy { it.second.id },
+    ).map { it.second }
+    val orderedPinned = pinned.sortedWith(
+        compareBy<ThreadSummary> { metaMap[it.id]?.pinOrderKey ?: "\uFFFF" }
+            .thenByDescending { it.updatedEpochMs }
+            .thenBy { it.id },
+    )
+    val orderedActive = active.sortedWith(
+        compareBy<ThreadSummary> { metaMap[it.id]?.activeOrderKey ?: "\uFFFF" }
+            .thenByDescending { it.updatedEpochMs }
+            .thenBy { it.id },
+    )
+    val orderedWorking = working.sortedWith(compareByDescending<ThreadSummary> { it.updatedEpochMs }.thenBy { it.id })
+    val orderedSnoozed = snoozed.sortedWith(
+        compareBy<ThreadSummary> { metaMap[it.id]?.snoozedUntilEpochMs ?: Long.MAX_VALUE }.thenBy { it.id },
+    )
+    val orderedSettled = settled.sortedWith(
+        compareByDescending<ThreadSummary> { metaMap[it.id]?.settledEpochMs ?: it.updatedEpochMs }.thenBy { it.id },
+    )
+
+    val pagedSettled = orderedSettled.take(input.settledLimit.coerceAtLeast(0))
+    val hiddenSettledCount = (orderedSettled.size - pagedSettled.size).coerceAtLeast(0)
+    val settledTotal = orderedSettled.size
+    val scopedDrafts = input.pendingDrafts.filter { draft ->
+        (input.selectedMachineId == null || draft.environmentId == input.selectedMachineId) &&
+            (input.selectedProjectKey == null ||
+                normalizeProjectKey(draft.projectKey ?: draft.projectName) == normalizeProjectKey(input.selectedProjectKey))
+    }
+
+    val markAllPlan = buildMarkAllReadPlan(orderedPriority, childrenByParentId, metaMap)
+    val clearReadPlan = buildClearReadPlan(orderedPriority, childrenByParentId, liftByThreadId, metaMap)
+    val priorityRootKeys = orderedPriority.associate { threadScopeKey(it) to isThreadSettled(metaMap[it.id]) }
+
+    val entries = mutableListOf<ThreadListV2Entry>()
+    val visibleThreads = mutableListOf<ThreadSummary>()
+
+    fun appendWithLaunches(
+        thread: ThreadSummary,
+        variant: ThreadListV2RowVariant,
+        snoozedRow: Boolean,
+        pinnedRow: Boolean,
+        depth: Int,
+        canMoveUp: Boolean = false,
+        canMoveDown: Boolean = false,
+    ) {
+        visibleThreads += thread
+        entries += buildThreadRowEntry(
+            thread = thread,
+            meta = metaMap[thread.id],
+            variant = variant,
+            lift = liftByThreadId[thread.id],
+            snoozedRow = snoozedRow,
+            pinnedRow = pinnedRow,
+            depth = depth,
+            input = input,
+            searchExcerpt = null,
+            canMoveUp = canMoveUp,
+            canMoveDown = canMoveDown,
+        )
+        val children = childrenByParentId[thread.id].orEmpty()
+        val unsent = metaMap[thread.id]?.launchUnsentCount ?: 0
+        if (children.isEmpty() && unsent <= 0) return
+        val parentKey = threadScopeKey(thread)
+        val expanded = input.launchGroupsExpanded[parentKey] == true
+        val states = children.map { childState(it, metaMap[it.id]) }
+        val totalCount = children.size + unsent
+        entries += ThreadListV2Entry.LaunchGroupRow(
+            parentKey = parentKey,
+            depth = depth,
+            label = formatLaunchGroupLabel(totalCount, states),
+            states = states,
+            expanded = expanded,
+            disabled = !input.shelfPreferencesLoaded,
+        )
+        if (!expanded) return
+        val limit = input.launchGroupLimits[parentKey] ?: THREAD_LIST_V2_LAUNCH_PAGE
+        val shown = children.take(limit)
+        for (child in shown) {
+            val childMeta = metaMap[child.id]
+            val childSnoozed = isThreadSnoozed(childMeta, input.nowEpochMs)
+            val childSlim = childSnoozed || (isThreadSettled(childMeta) && variant == ThreadListV2RowVariant.SLIM)
+            appendWithLaunches(
+                thread = child,
+                variant = if (childSlim) ThreadListV2RowVariant.SLIM else ThreadListV2RowVariant.CARD,
+                snoozedRow = childSnoozed,
+                pinnedRow = false,
+                depth = depth + 1,
+            )
+        }
+        val remaining = (totalCount - shown.size).coerceAtLeast(0)
+        if (remaining > 0) {
+            entries += ThreadListV2Entry.LaunchMoreRow(parentKey = parentKey, depth = depth, hidden = remaining)
+        }
+    }
+
+    if (orderedPriority.isNotEmpty()) {
+        entries += ThreadListV2Entry.PriorityHeader(
+            count = orderedPriority.size,
+            rowThreadIds = orderedPriority.map { it.id },
+            canMarkAllRead = markAllPlan.markReadThreadIds.isNotEmpty(),
+            canClearRead = clearReadPlan.markReadThreadIds.isNotEmpty() || clearReadPlan.releaseKeys.isNotEmpty(),
+            hasPrioritySeam = input.hasPrioritySeam,
+        )
+        for (thread in orderedPriority) {
+            appendWithLaunches(thread, ThreadListV2RowVariant.CARD, snoozedRow = false, pinnedRow = thread.isPinned, depth = 0)
+        }
+    }
+
+    val hasActiveBlock = scopedDrafts.isNotEmpty() || orderedPinned.isNotEmpty() || orderedActive.isNotEmpty()
+    if (orderedPriority.isNotEmpty() && hasActiveBlock) {
+        entries += ThreadListV2Entry.ThreadsDivider()
+    }
+    scopedDrafts.forEachIndexed { index, draft ->
+        entries += ThreadListV2Entry.PendingRow(draft = draft, showPendingDivider = index == 0, showTrailingDivider = false)
+    }
+    orderedPinned.forEachIndexed { index, thread ->
+        appendWithLaunches(
+            thread = thread,
+            variant = ThreadListV2RowVariant.CARD,
+            snoozedRow = false,
+            pinnedRow = true,
+            depth = 0,
+            canMoveUp = index > 0,
+            canMoveDown = index < orderedPinned.lastIndex,
+        )
+    }
+    orderedActive.forEachIndexed { index, thread ->
+        appendWithLaunches(
+            thread = thread,
+            variant = ThreadListV2RowVariant.CARD,
+            snoozedRow = false,
+            pinnedRow = false,
+            depth = 0,
+            canMoveUp = index > 0,
+            canMoveDown = index < orderedActive.lastIndex,
+        )
+    }
+
+    val shelfDisabled = !input.shelfPreferencesLoaded
+    if (orderedWorking.isNotEmpty()) {
+        entries += ThreadListV2Entry.ShelfHeader(
+            kind = ThreadListV2ShelfKind.WORKING,
+            count = orderedWorking.size,
+            expanded = input.workingShelfExpanded,
+            disabled = shelfDisabled,
+        )
+        if (input.workingShelfExpanded) {
+            for (thread in orderedWorking) {
+                appendWithLaunches(thread, ThreadListV2RowVariant.CARD, snoozedRow = false, pinnedRow = false, depth = 0)
+            }
+        }
+    }
+    if (orderedSnoozed.isNotEmpty()) {
+        entries += ThreadListV2Entry.ShelfHeader(
+            kind = ThreadListV2ShelfKind.SNOOZED,
+            count = orderedSnoozed.size,
+            expanded = input.snoozedShelfExpanded,
+            disabled = shelfDisabled,
+        )
+        if (input.snoozedShelfExpanded) {
+            for (thread in orderedSnoozed) {
+                appendWithLaunches(thread, ThreadListV2RowVariant.SLIM, snoozedRow = true, pinnedRow = false, depth = 0)
+            }
+        }
+    }
+    if (settledTotal > 0) {
+        entries += ThreadListV2Entry.ShelfHeader(
+            kind = ThreadListV2ShelfKind.SETTLED,
+            count = settledTotal,
+            expanded = input.settledShelfExpanded,
+            disabled = shelfDisabled,
+        )
+        if (input.settledShelfExpanded) {
+            for (thread in pagedSettled) {
+                appendWithLaunches(thread, ThreadListV2RowVariant.SLIM, snoozedRow = false, pinnedRow = false, depth = 0)
+            }
+        }
+    }
+
+    val hiddenBrowse = (if (input.settledShelfExpanded) hiddenSettledCount else 0) + input.unloadedMoreCount.coerceAtLeast(0)
+    val canPageBrowse = input.settledShelfExpanded || input.hasUnloadedMorePages || settledTotal == 0
+    val canLoadMore = canPageBrowse && (hiddenBrowse > 0 || input.isLoadingMore || input.isLoadMoreFailed)
+    val canShowLess = input.settledShelfExpanded && input.settledLimit > THREAD_LIST_V2_SETTLED_INITIAL_COUNT
+
+    return ThreadListV2PartitionResult(
+        entries = applyTrailingDividers(entries),
+        visibleThreads = visibleThreads,
+        priorityRootKeys = priorityRootKeys,
+        priorityMarkAllPlan = markAllPlan,
+        priorityClearReadPlan = clearReadPlan,
+        hiddenSettledCount = hiddenSettledCount,
+        settledTotalCount = settledTotal,
+        paging = ThreadListV2PagingState(
+            hiddenCount = hiddenBrowse,
+            isLoading = input.isLoadingMore,
+            isFailed = input.isLoadMoreFailed,
+            canLoadMore = canLoadMore,
+            canShowLess = canShowLess,
+            isSearchScope = false,
+        ),
+    )
+}
+
+private fun buildSearchPartition(
+    input: ThreadListV2Input,
+    scoped: List<ThreadSummary>,
+    query: String,
+): ThreadListV2PartitionResult {
+    val metaMap = input.metadataByThreadId
+    val titleMatches = rankThreadsForSearch(scoped, query)
+    val titleIds = titleMatches.mapTo(HashSet()) { it.id }
+    val scopedById = scoped.associateBy { it.id }
+    val contentOnly = input.messageMatchesByThreadId.values
+        .mapNotNull { match -> scopedById[match.threadId]?.takeIf { it.id !in titleIds } }
+        .distinctBy { it.id }
+    val combined = titleMatches + contentOnly
+
+    val entries = combined.map { thread ->
+        val meta = metaMap[thread.id]
+        val isSnoozed = isThreadSnoozed(meta, input.nowEpochMs)
+        val isSlim = isSnoozed || isThreadSettled(meta)
+        val excerpt = if (thread.id !in titleIds) input.messageMatchesByThreadId[thread.id]?.snippet else null
+        buildThreadRowEntry(
+            thread = thread,
+            meta = meta,
+            variant = if (isSlim) ThreadListV2RowVariant.SLIM else ThreadListV2RowVariant.CARD,
+            lift = null,
+            snoozedRow = isSnoozed,
+            pinnedRow = thread.isPinned && !isSlim,
+            depth = 0,
+            input = input,
+            searchExcerpt = excerpt,
+        )
+    }
+
+    val searchCanMore = input.isSearchFailed || input.isSearchPending || input.searchHasMore
+    return ThreadListV2PartitionResult(
+        entries = applyTrailingDividers(entries),
+        visibleThreads = combined,
+        priorityRootKeys = emptyMap(),
+        priorityMarkAllPlan = PriorityReadPlan(emptyList(), emptyList()),
+        priorityClearReadPlan = PriorityReadPlan(emptyList(), emptyList()),
+        hiddenSettledCount = 0,
+        settledTotalCount = 0,
+        paging = ThreadListV2PagingState(
+            hiddenCount = input.searchHiddenCount.coerceAtLeast(if (input.searchHasMore) 1 else 0),
+            isLoading = input.isSearchPending,
+            isFailed = input.isSearchFailed,
+            canLoadMore = searchCanMore,
+            canShowLess = false,
+            isSearchScope = true,
+        ),
+    )
+}
+
+private fun buildThreadRowEntry(
+    thread: ThreadSummary,
+    meta: ThreadListItemMetadata?,
+    variant: ThreadListV2RowVariant,
+    lift: ThreadListV2LaunchLift?,
+    snoozedRow: Boolean,
+    pinnedRow: Boolean,
+    depth: Int,
+    input: ThreadListV2Input,
+    searchExcerpt: String?,
+    canMoveUp: Boolean = false,
+    canMoveDown: Boolean = false,
+): ThreadListV2Entry.ThreadRow {
+    val rawStatus = resolveRawStatus(thread, meta)
+    val status = liftStatus(rawStatus, lift)
+    val statusWord = if (variant == ThreadListV2RowVariant.CARD) resolveThreadStatusWord(status) else null
+    val isUnread = isThreadUnread(thread, meta) || lift == ThreadListV2LaunchLift.UNSEEN
+    val isWoke = variant == ThreadListV2RowVariant.CARD && isThreadWoke(meta)
+    val snoozeWakeLabel = if (snoozedRow) meta?.snoozedUntilLabel else null
+    val timeLabel = when {
+        snoozeWakeLabel != null -> ""
+        variant == ThreadListV2RowVariant.CARD && (statusWord != null || isWoke || isUnread) -> ""
+        else -> thread.updatedRelativeLabel
+    }
+    val folder = extractFolderName(meta?.projectWorkspaceRoot) ?: thread.projectName.trim().ifEmpty { null }
+    val folderAndOrigin = listOfNotNull(folder, meta?.originLabel?.takeIf { it.isNotBlank() }).joinToString(" · ")
+    val lastError = if (
+        variant == ThreadListV2RowVariant.CARD &&
+        searchExcerpt == null &&
+        (rawStatus == ThreadListStatus.FAILED || rawStatus == ThreadListStatus.LIMITED)
+    ) {
+        meta?.lastError?.takeIf { it.isNotBlank() }
+    } else {
+        null
+    }
+    return ThreadListV2Entry.ThreadRow(
+        thread = thread,
+        variant = variant,
+        status = status,
+        statusWord = statusWord,
+        workingDurationLabel = if (status == ThreadListStatus.WORKING || status == ThreadListStatus.WAITING) {
+            meta?.workingDurationLabel
+        } else {
+            null
+        },
+        isUnread = isUnread,
+        isWoke = isWoke,
+        isPinned = pinnedRow,
+        isSnoozed = snoozedRow,
+        snoozeWakeLabel = snoozeWakeLabel,
+        timeLabel = timeLabel,
+        depth = depth,
+        providerId = meta?.providerId,
+        providerHistory = meta?.providerHistory.orEmpty(),
+        folderAndOriginLabel = folderAndOrigin,
+        historyArchive = if (variant == ThreadListV2RowVariant.SLIM) meta?.historyArchive else null,
+        hasProject = folder != null,
+        lastError = lastError,
+        searchExcerpt = searchExcerpt,
+        showWorktreeGlyph = !meta?.worktreePath.isNullOrBlank(),
+        prControl = resolveThreadPrControl(thread, meta),
+        machineLabel = if (input.hostCount > 1 && thread.environmentName.isNotBlank()) thread.environmentName else null,
+        hasQueuedMessages = meta?.hasQueuedMessages == true,
+        showTrailingDivider = false,
+        isSettled = isThreadSettled(meta),
+        canMoveUp = canMoveUp,
+        canMoveDown = canMoveDown,
+    )
+}

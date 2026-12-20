@@ -125,9 +125,12 @@ fn a_board_only_owner_reads_a_routine_post_to_it_from_the_board() {
         input
     };
     let routine = f
-        .post_input(&worker, to_owner(&f, BoardEventKind::Ask, "q1", false))
+        .post_input(&worker, to_owner(&f, BoardEventKind::Progress, "q1", false))
         .unwrap();
-    assert!(routine.deliveries.is_empty(), "a routine post wakes no one");
+    assert!(
+        routine.deliveries.is_empty(),
+        "a routine progress post wakes no one"
+    );
     assert!(routine.wakes(&board).is_empty());
     f.reopen();
     assert!(
@@ -236,6 +239,165 @@ fn a_wait_merged_into_a_delivery_keeps_that_wake_at_its_deadline() {
     assert_eq!(due.len(), 1, "{due:?}");
     assert_eq!(due[0].request_id, live[0].request_id);
     assert!(due[0].wakes_waiter());
+}
+
+#[test]
+fn board_only_owner_wakes_on_doorbells_and_stays_silent_on_routine_progress() {
+    let f = fixture();
+    let owner = ThreadId::new("thr_doorbell_owner");
+    f.store
+        .create_board(
+            &owner,
+            BoardTrustPartition::Personal,
+            BoardEffectiveWakePolicy::for_new_board(None),
+        )
+        .unwrap();
+    let board = BoardId::for_owner(&owner);
+    let w1 = ThreadId::new("thr_doorbell_w1");
+    let w2 = ThreadId::new("thr_doorbell_w2");
+    f.store
+        .add_child(&board, &w1, BoardTrustPartition::Personal)
+        .unwrap();
+    f.store
+        .add_child(&board, &w2, BoardTrustPartition::Personal)
+        .unwrap();
+    let w1 = AuthenticatedPrincipal::personal_thread(w1);
+    let owner_id = owner_member(&f, &board);
+
+    let make = |kind, to: Vec<BoardMemberId>, urgent: bool, req: &str| {
+        let mut input = f.input(kind, "status", req);
+        input.board_id = board.clone();
+        input.to = to;
+        input.urgent = urgent;
+        input
+    };
+
+    // Routine progress (unaddressed or even addressed to owner) stays silent on board_only.
+    let p_unaddr = f
+        .post_input(&w1, make(BoardEventKind::Progress, vec![], false, "p-u"))
+        .unwrap();
+    assert!(
+        p_unaddr.deliveries.is_empty(),
+        "unaddressed routine progress wakes no one"
+    );
+    let p_to_owner = f
+        .post_input(
+            &w1,
+            make(
+                BoardEventKind::Progress,
+                vec![owner_id.clone()],
+                false,
+                "p-o",
+            ),
+        )
+        .unwrap();
+    assert!(
+        p_to_owner.deliveries.is_empty(),
+        "routine progress addressed to owner stays on board_only without waking"
+    );
+
+    // Unaddressed Blocked wakes owner (Followup: non-urgent).
+    let blocked = f
+        .post_input(&w1, make(BoardEventKind::Blocked, vec![], false, "b-u"))
+        .unwrap();
+    assert_eq!(blocked.deliveries.len(), 1, "blocked must wake owner");
+    assert_eq!(blocked.deliveries[0].member_id, owner_id);
+    assert!(!blocked.deliveries[0].urgent);
+
+    // Typed urgent: true wakes owner even on Progress (still non-fast-path for steer).
+    let urgent_prog = f
+        .post_input(&w1, make(BoardEventKind::Progress, vec![], true, "p-urg"))
+        .unwrap();
+    assert_eq!(
+        urgent_prog.deliveries.len(),
+        1,
+        "urgent:true must wake owner"
+    );
+    assert_eq!(urgent_prog.deliveries[0].member_id, owner_id);
+    assert!(!urgent_prog.deliveries[0].urgent);
+
+    // Explicit owner-addressed Ask doorbell wakes owner (Followup).
+    let ask_owner = f
+        .post_input(
+            &w1,
+            make(BoardEventKind::Ask, vec![owner_id.clone()], false, "a-o"),
+        )
+        .unwrap();
+    assert_eq!(ask_owner.deliveries.len(), 1, "direct ask must wake owner");
+    assert_eq!(ask_owner.deliveries[0].member_id, owner_id);
+    assert!(!ask_owner.deliveries[0].urgent);
+
+    // Explicit owner-addressed Done doorbell wakes owner even while w2 is still active.
+    let done_owner = f
+        .post_input(
+            &w1,
+            make(BoardEventKind::Done, vec![owner_id.clone()], false, "d-o"),
+        )
+        .unwrap();
+    assert_eq!(
+        done_owner.deliveries.len(),
+        1,
+        "direct done must wake owner"
+    );
+    assert_eq!(done_owner.deliveries[0].member_id, owner_id);
+    assert!(!done_owner.deliveries[0].urgent);
+}
+
+#[test]
+fn board_only_owner_wakes_on_unaddressed_done_quiescence_when_all_workers_settle() {
+    let mut f = fixture();
+    let owner = ThreadId::new("thr_quiesce_owner");
+    f.store
+        .create_board(
+            &owner,
+            BoardTrustPartition::Personal,
+            BoardEffectiveWakePolicy::for_new_board(None),
+        )
+        .unwrap();
+    let board = BoardId::for_owner(&owner);
+    let w1 = ThreadId::new("thr_quiesce_w1");
+    let w2 = ThreadId::new("thr_quiesce_w2");
+    f.store
+        .add_child(&board, &w1, BoardTrustPartition::Personal)
+        .unwrap();
+    f.store
+        .add_child(&board, &w2, BoardTrustPartition::Personal)
+        .unwrap();
+    let w1 = AuthenticatedPrincipal::personal_thread(w1);
+    let w2 = AuthenticatedPrincipal::personal_thread(w2);
+    let owner_id = owner_member(&f, &board);
+
+    let done_input = |req: &str| {
+        let mut input = f.input(BoardEventKind::Done, "finished", req);
+        input.board_id = board.clone();
+        input
+    };
+
+    // First worker posts unaddressed Done while w2 is still active -> no wake yet.
+    let first = f.post_input(&w1, done_input("d-1")).unwrap();
+    assert!(
+        first.deliveries.is_empty(),
+        "first worker done must not wake while w2 is still active"
+    );
+
+    // Second (last) worker posts unaddressed Done -> quiescence wakes owner once (Followup).
+    let second = f.post_input(&w2, done_input("d-2")).unwrap();
+    assert_eq!(
+        second.deliveries.len(),
+        1,
+        "quiescence after last worker done must wake owner"
+    );
+    assert_eq!(second.deliveries[0].member_id, owner_id);
+    assert!(!second.deliveries[0].urgent);
+    assert!(second.wake_owner);
+
+    // Crash/replay preserves the owed wake deterministically.
+    let live_wakes = second.wakes(&board);
+    assert_eq!(live_wakes.len(), 1);
+    f.reopen();
+    let owed = f.store.owed_wakes(&board).unwrap();
+    assert_eq!(owed.len(), 1);
+    assert_eq!(owed[0].request_id, live_wakes[0].request_id);
 }
 
 #[test]

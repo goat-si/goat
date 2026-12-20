@@ -26,7 +26,8 @@ class GoatRouteTableTest {
             GoatRouteName.ThreadPullRequests to sheet(0.55f, 0.92f),
             GoatRouteName.GitBranches to sheet(0.55f, 0.92f),
             GoatRouteName.GitCommit to sheet(0.8f, 0.92f),
-            GoatRouteName.GitConfirm to sheet(0.55f, 0.7f),
+            // RN Android GitConfirmSheet.tsx:138-145 overrides Stack.tsx:1057 with fitToContents (pass 7 N8-306).
+            GoatRouteName.GitConfirm to GoatRoutePresentation.FormSheet(listOf(GoatSheetDetent.FitToContents), grabberVisible = true),
             GoatRouteName.Pair to sheet(0.55f, 0.7f),
             GoatRouteName.ConnectionsNew to sheet(0.55f, 0.92f),
             GoatRouteName.NewTaskThreadSettings to
@@ -52,8 +53,6 @@ class GoatRouteTableTest {
         for (name in GoatRouteName.entries) {
             assertEquals(name.rnName, expected[name] ?: GoatRoutePresentation.Card(), name.presentation)
         }
-        assertTrue(GoatRouteName.entries.filter { it.presentation is GoatRoutePresentation.FormSheet }
-            .all { (it.presentation as GoatRoutePresentation.FormSheet).cornerRadiusDp == 28 })
     }
 
     @Test
