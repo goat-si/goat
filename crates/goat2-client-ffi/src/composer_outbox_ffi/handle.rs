@@ -382,17 +382,32 @@ impl ComposerOutboxHandle {
         preserve_model_selection: bool,
         now_ms: u64,
     ) -> Result<FfiSubmitDraftOutcome, FfiOutboxError> {
+        let core_key: ComposerDraftKey = key.into();
         let (outcome, wake) = {
             let mut guard = self.lock_state_outbox()?;
-            let outcome = guard.commit_editing_outbox_entry_atomic(
-                key.into(),
+            if guard
+                .active_edits
+                .get(&core_key)
+                .is_some_and(|session| session.stashed_draft.is_none())
+            {
+                let preview =
+                    guard.preview_cleared_draft(&core_key, preserve_model_selection, now_ms);
+                guard.pending_draft_override = Some((core_key.clone(), preview));
+            }
+            let result = guard.commit_editing_outbox_entry_atomic(
+                core_key,
                 edit_session_id,
                 preserve_model_selection,
                 now_ms,
-            )?;
-            guard.sync_tracked_draft_keys();
-            guard.drafts_dirty = true;
-            let _ = guard.persist_current_snapshot();
+            );
+            guard.pending_draft_override = None;
+            let outcome = result?;
+            if matches!(
+                outcome.enqueue_outcome,
+                FfiOutboxEnqueueOutcome::Enqueued { .. }
+            ) {
+                guard.sync_tracked_draft_keys();
+            }
             let wake = guard.take_wake();
             (outcome, wake)
         };
@@ -468,21 +483,23 @@ impl ComposerOutboxHandle {
         preserve_model_selection: bool,
         now_ms: u64,
     ) -> Result<FfiSubmitDraftOutcome, FfiOutboxError> {
+        let core_key: ComposerDraftKey = key.into();
         let (outcome, wake) = {
             let mut guard = self.lock_state_outbox()?;
-            let outcome = guard.submit_draft_atomic(
-                key.into(),
+            let preview = guard.preview_cleared_draft(&core_key, preserve_model_selection, now_ms);
+            guard.pending_draft_override = Some((core_key.clone(), preview));
+            let result = guard.submit_draft_atomic(
+                core_key,
                 entry_id,
                 client_request_id,
                 kind,
                 preserve_model_selection,
                 now_ms,
-            )?;
+            );
+            guard.pending_draft_override = None;
+            let outcome = result?;
             if outcome.draft_cleared {
                 guard.sync_tracked_draft_keys();
-                guard.drafts_dirty = true;
-                // Re-persist post-clear snapshot so cleared draft never resurrects on restart.
-                let _ = guard.persist_current_snapshot();
             }
             let wake = guard.take_wake();
             (outcome, wake)

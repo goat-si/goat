@@ -114,6 +114,7 @@ pub(crate) fn apply(
                 if let Some(existing_rowid) = existing.map(|(rowid, ..)| rowid)
                     && thread_class.is_some()
                 {
+                    let removed_legacy = delete_legacy_thread_scope_if_present(conn, scope)?;
                     let max_rowid: i64 = conn
                         .prepare_cached("SELECT COALESCE(MAX(rowid), 0) FROM scopes")?
                         .query_row([], |row| row.get(0))?;
@@ -121,7 +122,9 @@ pub(crate) fn apply(
                         conn.prepare_cached("UPDATE scopes SET rowid = ?2 WHERE scope = ?1")?
                             .execute(params![scope, max_rowid + 1])?;
                     }
-                    enforce_thread_baseline_retention(conn, scope)?;
+                    if removed_legacy || existing_rowid < max_rowid {
+                        enforce_thread_baseline_retention(conn, scope)?;
+                    }
                 }
             } else {
                 if has_deltas {
@@ -129,6 +132,7 @@ pub(crate) fn apply(
                         .execute(params![scope])?;
                 }
                 if thread_class.is_some() {
+                    let _ = delete_legacy_thread_scope_if_present(conn, scope)?;
                     conn.prepare_cached(
                         "INSERT OR REPLACE INTO scopes (scope, baseline_seq, baseline, cursor_seq, generation)
                          VALUES (?1, ?2, ?3, ?2, ?4)",
@@ -354,6 +358,33 @@ pub(crate) fn verify(conn: &Connection) -> Result<Vec<ConsistencyViolation>, Cac
     }
     shell_store::verify_shell_counts(conn, &mut out)?;
     Ok(out)
+}
+
+fn delete_legacy_thread_scope_if_present(
+    conn: &Connection,
+    canonical_scope: &str,
+) -> Result<bool, CacheError> {
+    if canonical_scope.starts_with('[') {
+        return Ok(false);
+    }
+    let Some((env, thread)) = canonical_scope.split_once(':') else {
+        return Ok(false);
+    };
+    let Ok(legacy) = serde_json::to_string(&[env, thread]) else {
+        return Ok(false);
+    };
+    let exists: Option<i64> = conn
+        .prepare_cached("SELECT 1 FROM scopes WHERE scope = ?1")?
+        .query_row(params![&legacy], |row| row.get(0))
+        .optional()?;
+    if exists.is_none() {
+        return Ok(false);
+    }
+    conn.prepare_cached("DELETE FROM deltas WHERE scope = ?1")?
+        .execute(params![&legacy])?;
+    conn.prepare_cached("DELETE FROM scopes WHERE scope = ?1")?
+        .execute(params![&legacy])?;
+    Ok(true)
 }
 
 fn enforce_thread_baseline_retention(

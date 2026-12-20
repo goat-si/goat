@@ -50,7 +50,7 @@ pub fn legacy_thread_baseline_scope_key(environment_id: String, thread_id: Strin
 }
 
 fn check_tid(env: &str, tid: &str) -> Result<(), ConversationCacheError> {
-    if env.is_empty() || env.contains('\0') || tid.is_empty() || tid.contains('\0') {
+    if env.trim().is_empty() || env.contains('\0') || tid.trim().is_empty() || tid.contains('\0') {
         let reason = "environment_id and thread_id must be non-empty without NUL".into();
         return Err(ConversationCacheError::InvalidInput { reason });
     }

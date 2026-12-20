@@ -84,6 +84,10 @@ pub(crate) struct ComposerOutboxState {
     pub(crate) tracked_draft_keys: BTreeSet<ComposerDraftKey>,
     pub(crate) sticky_model_selection: Option<ComposerModelSelection>,
     pub(crate) drafts_dirty: bool,
+    /// Transient override applied while `submit_draft_atomic` / `commit_editing_outbox_entry_atomic`
+    /// persists `composer-outbox.json`, so outbox enqueue and post-clear draft state land in ONE
+    /// atomic write with full rollback on error.
+    pub(crate) pending_draft_override: Option<(ComposerDraftKey, Option<ComposerDraftState>)>,
     pub(crate) active_edits: BTreeMap<ComposerDraftKey, ActiveEditSession>,
     pub(crate) next_edit_session_id: u64,
     pub(crate) completed_edit_order: VecDeque<u64>,
@@ -103,6 +107,7 @@ impl ComposerOutboxState {
             tracked_draft_keys: BTreeSet::new(),
             sticky_model_selection: None,
             drafts_dirty: false,
+            pending_draft_override: None,
             active_edits: BTreeMap::new(),
             next_edit_session_id: 0,
             completed_edit_order: VecDeque::new(),
@@ -154,6 +159,7 @@ impl ComposerOutboxState {
             tracked_draft_keys,
             sticky_model_selection,
             drafts_dirty: false,
+            pending_draft_override: None,
             active_edits: BTreeMap::new(),
             next_edit_session_id: 0,
             completed_edit_order: VecDeque::new(),
@@ -170,12 +176,37 @@ impl ComposerOutboxState {
         Ok(state)
     }
 
+    pub(crate) fn preview_cleared_draft(
+        &self,
+        key: &ComposerDraftKey,
+        preserve_model_selection: bool,
+        now_ms: u64,
+    ) -> Option<ComposerDraftState> {
+        let existing = self.composer.get_draft(key)?;
+        if preserve_model_selection && existing.model_selection.is_some() {
+            let mut cleared = existing.clone();
+            cleared.draft.text.clear();
+            cleared.draft.attachment_paths.clear();
+            cleared.draft.updated_at_ms = now_ms;
+            cleared.attachments.clear();
+            cleared.reply_to_message_id = None;
+            cleared.editing_outbox_entry_id = None;
+            Some(cleared)
+        } else {
+            None
+        }
+    }
+
     /// Export durable drafts in deterministic key order, preserving stashed private drafts
     /// instead of ephemeral queued-edit buffers so crashes never clobber unsent drafts.
     pub(crate) fn export_durable_drafts(&self) -> Vec<ComposerDraftState> {
         let mut drafts = Vec::with_capacity(self.tracked_draft_keys.len());
         for key in &self.tracked_draft_keys {
-            let source = if let Some(active) = self.active_edits.get(key) {
+            let source = if let Some((ref ov_key, ref ov_state)) = self.pending_draft_override
+                && ov_key == key
+            {
+                ov_state.as_ref()
+            } else if let Some(active) = self.active_edits.get(key) {
                 active.stashed_draft.as_ref()
             } else {
                 self.composer.get_draft(key)
@@ -355,6 +386,18 @@ fn restore_persistent_snapshot(
         }
         if draft.editing_outbox_entry_id.take().is_some() {
             mutated_on_restore = true;
+        }
+        if let Some(ref reply_id) = draft.reply_to_message_id {
+            if reply_id.contains('\0') {
+                return Err(FfiOutboxError::InvalidInput {
+                    field: "reply_to_message_id".into(),
+                    reason: "reply_to_message_id must not contain NUL bytes".into(),
+                });
+            }
+            if reply_id.trim().is_empty() {
+                draft.reply_to_message_id = None;
+                mutated_on_restore = true;
+            }
         }
         if let Some(ref selection) = draft.model_selection {
             validate_model_selection(selection)?;

@@ -728,6 +728,15 @@ mod draft_persistence_tests {
         assert_eq!(ld("e\"1", "t:1").expect("h1").scope, leg);
         sv("e\"1", "t:1", 15, b"c").expect("can");
         assert_eq!(ld("e\"1", "t:1").expect("h2").scope, "e\"1:t:1");
+        c.write(
+            g,
+            w,
+            CacheWriteOp::RemoveScope {
+                scope: "e\"1:t:1".into(),
+            },
+        )
+        .expect("rm");
+        assert!(ld("e\"1", "t:1").is_none());
         sv("e", "channel-bot:m", 1, b"b").expect("bot");
         for i in 0..26u64 {
             sv("e", &format!("thr-{i:02}"), i + 1, b"x").expect("o");
