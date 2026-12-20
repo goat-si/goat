@@ -106,18 +106,24 @@ struct PairingViewCard: View {
         }
         notice
         VStack(alignment: .leading, spacing: 8) {
+            let inputFill = RNWorkspaceSurfaces.isDark(palette) ? palette.card.color : palette.groupedCard.color
             TextField(
                 "Enter 6-digit code to verify",
                 text: Binding(get: { viewModel.codeVerificationInput }, set: { viewModel.setCodeVerification($0) })
             )
             .font(.body.monospacedDigit())
+            .foregroundStyle(palette.foreground.color)
             #if os(iOS)
             .keyboardType(.numberPad)
             #endif
             .textContentType(.oneTimeCode)
-            .padding(.horizontal, 12)
-            .frame(minHeight: 44)
-            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(palette.card.color))
+            .padding(.horizontal, 14)
+            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(inputFill))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+            )
             .accessibilityLabel("Enter 6-digit code to verify")
             switch viewModel.codeCheck {
             case .match:

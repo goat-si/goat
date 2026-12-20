@@ -28,6 +28,16 @@ public struct MediaStudioPromptCapsule: View {
         self.onPickFromLibrary = onPickFromLibrary
     }
 
+    /// RN `bg-card` (`#EFF1F5` Light recessed composer well / `#24262C` Dark).
+    private var capsuleWellColor: Color {
+        RNWorkspaceSurfaces.isDark(palette) ? palette.card.color : palette.groupedCard.color
+    }
+
+    /// RN `bg-card-alt` (`#FDFDFE` crisp white inner pills in Light / `#2B2E35` Dark).
+    private var innerPillColor: Color {
+        RNWorkspaceSurfaces.cardAlt(for: palette)
+    }
+
     public var body: some View {
         let capsuleContent = VStack(alignment: .leading, spacing: 6) {
             promptWrapRow
@@ -42,10 +52,10 @@ public struct MediaStudioPromptCapsule: View {
             bottomControlsRow
         }
         .padding(8)
-        .background(palette.card.color)
+        .background(capsuleWellColor)
         .overlay(alignment: .top) {
             Rectangle()
-                .fill(palette.groupedCard.color)
+                .fill(innerPillColor)
                 .frame(height: 1)
                 .padding(.horizontal, 8)
                 .allowsHitTesting(false)
@@ -131,7 +141,7 @@ public struct MediaStudioPromptCapsule: View {
             .accessibilityLabel("Remove image")
         }
         .padding(4)
-        .background(palette.groupedCard.color, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .background(innerPillColor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
@@ -263,7 +273,7 @@ public struct MediaStudioPromptCapsule: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
-            .background(palette.groupedCard.color, in: Capsule())
+            .background(innerPillColor, in: Capsule())
             .overlay(
                 Capsule()
                     .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)

@@ -46,7 +46,7 @@ public struct AddEnvironmentView: View {
                 }
             }
         }
-        .background(palette.screen.color.ignoresSafeArea())
+        .background((presentation == .formSheet ? palette.sheet.color : palette.screen.color).ignoresSafeArea())
         .navigationTitle(viewModel.title)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
@@ -125,9 +125,7 @@ struct AddEnvironmentContent: View {
             IncomingPenLinkCard(viewModel: viewModel)
             PairingViewCard(viewModel: viewModel, onOpenSettings: onOpenSettings)
             if let accountCard = viewModel.accountCard {
-                CloudAccountCardView(viewModel: accountCard)
-                    .disabled(viewModel.accountCardDisabled)
-                    .opacity(viewModel.accountCardDisabled ? 0.6 : 1)
+                CloudAccountCardView(viewModel: accountCard, isDisabled: viewModel.accountCardDisabled)
             }
             VStack(alignment: .leading, spacing: 8) {
                 PairingScanCard(viewModel: viewModel, onOpenSettings: onOpenSettings)
