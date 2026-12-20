@@ -4,7 +4,7 @@ use super::format::{
     CompressionKind, DELTA_FORMAT_VERSION, DELTA_HEADER_LEN, DeltaHeader, OP_ADD, OP_COPY,
     OP_INSERT, encode_varint_u64,
 };
-use super::fs_guard::read_regular_file_bounded;
+use super::fs_guard::{read_regular_file_bounded, validate_and_plan_output};
 use super::{DeltaError, DeltaLimits, DeltaStats, sha256_bytes};
 use crate::durable_fs;
 use flate2::Compression;
@@ -250,6 +250,7 @@ pub fn generate_delta_files(
     patch_path: &Path,
     options: &DiffOptions,
 ) -> Result<DeltaStats, DeltaError> {
+    let _ = validate_and_plan_output(patch_path)?;
     let base = read_regular_file_bounded(base_path, options.limits.max_base_bytes, "base file")?;
     let target =
         read_regular_file_bounded(target_path, options.limits.max_output_bytes, "target file")?;

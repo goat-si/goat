@@ -88,6 +88,25 @@ Dispatched independent A-Gate review (`gemini-4-neon`, high reasoning effort). V
   origin-checked URL validation, and `evaluate_delta_update_plan` with fail-closed security
   rejection and clean `FallbackToFull` on unmatched bases.
 
+## C-Gate review and fixes
+
+Independent C-Gate security and diff review (`gemini-4-neon`, high reasoning effort) on
+`8bbbf6702549` returned `CHANGES_REQUESTED` with 0 P0, 2 P1, and 4 P2 findings. All 6 were
+resolved in the follow-up commit:
+
+- **P1-1 (`expires_at` validation and enforcement)**: Validated `SignedDeltaManifest.expires_at`
+  as a trimmed RFC 3339 timestamp (`<= 64` bytes) in `manifest.rs` via `chrono`, and enforced
+  `expires_at > now` in `evaluate_delta_update_plan` (`DeltaError::TargetPolicyRejected`,
+  `should_fallback_to_full() == false`) with deterministic `now_unix_millis` injection for tests.
+- **P1-2 (`validate_delta_url` unspecified addresses)**: Rejected `0.0.0.0`, `::`, and
+  `::ffff:0.0.0.0` across all URL schemes (including `https://`), with negative test coverage.
+- **P2-1..P2-4**: Replaced `(rem as usize).min(IO_CHUNK_BYTES)` with 32-bit-safe
+  `rem.min(IO_CHUNK_BYTES as u64) as usize` in `apply.rs`; added `min_serial` and
+  `expected_platform` enforcement in `DeltaPlanRequest`; unified Ed25519 verification on
+  `verify_ed25519_any`; guarded `generate_delta_files` against output symlinks; and added an
+  explicit Zlib Adler-32 trailer bit-flip test (which also caught and fixed mapping `flate2`
+  `ErrorKind::InvalidInput` to `DeltaError::CorruptPatch`).
+
 ## Verification
 
 - `cargo fmt --check`: exit 0.
@@ -99,7 +118,6 @@ Dispatched independent A-Gate review (`gemini-4-neon`, high reasoning effort). V
 - `pnpm check:ratchets`: exit 0 (all ratchets passing; `crates/goat2-host/` `+0L`; zero new
   `[[package]]` crates in `Cargo.lock`; all touched Rust files < 1000 lines; zero production
   `.unwrap()`/`.expect(`).
-- `node scripts/check-discipline.ts origin/goat2 HEAD`: pending commit verification.
-- Independent C-Gate review: pending dispatch.
+- `node scripts/check-discipline.ts origin/goat2 HEAD`: exit 0 (`discipline: 0 finding(s)`).
 - NOT RUN: full workspace Cargo sweep, cross-platform Windows/macOS live execution, and CI
   (focused local checks only per assignment).

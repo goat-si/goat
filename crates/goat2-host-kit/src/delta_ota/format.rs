@@ -183,9 +183,9 @@ pub(crate) fn read_exact_or_corrupt<R: Read>(
 
 pub(crate) fn classify_stream_io_error(err: std::io::Error) -> DeltaError {
     match err.kind() {
-        std::io::ErrorKind::InvalidData | std::io::ErrorKind::UnexpectedEof => {
-            DeltaError::CorruptPatch(err.to_string())
-        }
+        std::io::ErrorKind::InvalidData
+        | std::io::ErrorKind::InvalidInput
+        | std::io::ErrorKind::UnexpectedEof => DeltaError::CorruptPatch(err.to_string()),
         std::io::ErrorKind::Other if err.to_string().contains("decompressed limit exceeded") => {
             DeltaError::LimitExceeded(err.to_string())
         }

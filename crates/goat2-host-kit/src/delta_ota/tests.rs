@@ -350,6 +350,16 @@ fn rejects_corrupt_magic_version_flags_overflow_oob_zero_len_and_truncation() {
         Err(DeltaError::CorruptPatch(_))
     ));
 
+    // Flipping a bit inside the final 4-byte Zlib Adler-32 trailer (preserving length) is caught.
+    let mut bad_adler = valid.clone();
+    let last_idx = bad_adler.len() - 1;
+    bad_adler[last_idx] ^= 0x01;
+    let bad_adler_res = apply_delta_bytes(base, &bad_adler, &ApplyOptions::default());
+    assert!(
+        matches!(bad_adler_res, Err(DeltaError::CorruptPatch(_))),
+        "expected CorruptPatch for flipped Zlib Adler-32 trailer, got {bad_adler_res:?}"
+    );
+
     // Trailing garbage INSIDE payload_len after valid Zlib stream (A-Gate P1 #3)
     let mut zlib_trailing = valid.clone();
     let old_payload_len = u64::from_le_bytes(zlib_trailing[96..104].try_into().unwrap());
@@ -503,6 +513,12 @@ fn refuses_symlinks_fail_closed_without_fallback() {
         apply_delta_file(&real_base, &patch_path, &link_out, &ApplyOptions::default()).unwrap_err();
     assert!(matches!(err_out, DeltaError::UnsafePath(_)));
     assert!(!err_out.should_fallback_to_full());
+
+    // generate_delta_files must also refuse a symlink at patch_path.
+    let err_gen = generate_delta_files(&real_base, &real_base, &link_out, &DiffOptions::default())
+        .unwrap_err();
+    assert!(matches!(err_gen, DeltaError::UnsafePath(_)));
+    assert!(!err_gen.should_fallback_to_full());
 }
 
 #[test]
@@ -570,18 +586,30 @@ fn canonical_delta_descriptor_and_signed_manifest_ed25519_verification() {
     let bad_pem = format!("{pk_pem}TRAILING_GARBAGE");
     assert!(decode_ed25519_public_key(bad_pem.as_bytes()).is_err());
 
-    // URL policy enforcement.
+    // URL policy enforcement (including unspecified addresses over https://).
     for bad_url in [
         "http://example.com/delta.g2dt",
         "https://user:pass@github.com/delta.g2dt",
         "https://github.com/delta.g2dt?token=1",
         "https://github.com/delta.g2dt#frag",
         "http://0.0.0.0:8080/delta.g2dt",
+        "https://0.0.0.0/delta.g2dt",
+        "https://[::]/delta.g2dt",
+        "https://[::ffff:0.0.0.0]/delta.g2dt",
     ] {
         let mut d = desc.clone();
         d.url = bad_url.into();
         let e = d.validate().unwrap_err();
         assert!(matches!(e, DeltaError::DisallowedUrl(_)));
+        assert!(!e.should_fallback_to_full());
+    }
+
+    // Invalid expiresAt strings fail schema validation.
+    for bad_exp in ["", "not-a-timestamp", " 2027-01-01T00:00:00Z "] {
+        let mut m = manifest.clone();
+        m.expires_at = Some(bad_exp.into());
+        let e = m.validate().unwrap_err();
+        assert!(matches!(e, DeltaError::InvalidDescriptor(_)));
         assert!(!e.should_fallback_to_full());
     }
 

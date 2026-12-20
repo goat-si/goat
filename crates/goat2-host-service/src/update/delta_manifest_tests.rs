@@ -77,6 +77,9 @@ fn dual_signature_ed25519_and_mldsa65_plans_apply_and_fallback_cleanly() {
     );
     sign_manifest(&mut manifest, &ed_kp, Some(&ml_sk));
 
+    // Fixed deterministic timestamp (2026-12-21T00:00:00Z = 1_797_811_200_000 ms).
+    const NOW_MS: i64 = 1_797_811_200_000;
+
     // Matching base selects ApplyDelta with Verified PQ outcome.
     let plan = evaluate_delta_update_plan(
         &manifest,
@@ -87,6 +90,9 @@ fn dual_signature_ed25519_and_mldsa65_plans_apply_and_fallback_cleanly() {
             current_version: "goat2-v1.0.0",
             installed_base_sha256: &"a".repeat(64),
             expected_to_version: Some("goat2-v1.1.0"),
+            expected_platform: Some("linux-x64"),
+            min_serial: Some(100),
+            now_unix_millis: Some(NOW_MS),
             target_policy: release_source::TargetPolicy::default(),
         },
     )
@@ -109,6 +115,9 @@ fn dual_signature_ed25519_and_mldsa65_plans_apply_and_fallback_cleanly() {
             current_version: "goat2-v1.0.0",
             installed_base_sha256: &"f".repeat(64),
             expected_to_version: Some("goat2-v1.1.0"),
+            expected_platform: Some("linux-x64"),
+            min_serial: Some(100),
+            now_unix_millis: Some(NOW_MS),
             target_policy: release_source::TargetPolicy::default(),
         },
     )
@@ -127,6 +136,8 @@ fn rejects_missing_required_mldsa65_wrong_context_downgrade_channel_switch_and_s
         policy: pq::Policy::Require,
     };
 
+    const NOW_MS: i64 = 1_797_811_200_000;
+
     // 1. Missing ML-DSA-65 under Policy::Require -> hard fail, NO fallback.
     let mut no_pq = sample_manifest(
         "goat2-v1.0.0",
@@ -144,6 +155,9 @@ fn rejects_missing_required_mldsa65_wrong_context_downgrade_channel_switch_and_s
             current_version: "goat2-v1.0.0",
             installed_base_sha256: &"a".repeat(64),
             expected_to_version: None,
+            expected_platform: None,
+            min_serial: None,
+            now_unix_millis: Some(NOW_MS),
             target_policy: release_source::TargetPolicy::default(),
         },
     )
@@ -186,6 +200,9 @@ fn rejects_missing_required_mldsa65_wrong_context_downgrade_channel_switch_and_s
             current_version: "goat2-v1.1.0",
             installed_base_sha256: &"a".repeat(64),
             expected_to_version: None,
+            expected_platform: None,
+            min_serial: None,
+            now_unix_millis: Some(NOW_MS),
             target_policy: release_source::TargetPolicy::default(),
         },
     )
@@ -210,6 +227,9 @@ fn rejects_missing_required_mldsa65_wrong_context_downgrade_channel_switch_and_s
             current_version: "goat2-v1.0.0",
             installed_base_sha256: &"a".repeat(64),
             expected_to_version: None,
+            expected_platform: None,
+            min_serial: None,
+            now_unix_millis: Some(NOW_MS),
             target_policy: release_source::TargetPolicy::default(),
         },
     )
@@ -226,9 +246,84 @@ fn rejects_missing_required_mldsa65_wrong_context_downgrade_channel_switch_and_s
     );
     sign_manifest(&mut ssrf, &ed_kp, Some(&ml_sk));
     let err_ssrf =
-        verify_signed_delta_manifest(&ssrf, &[ed_pk], &trust_require, &origin).unwrap_err();
+        verify_signed_delta_manifest(&ssrf, std::slice::from_ref(&ed_pk), &trust_require, &origin)
+            .unwrap_err();
     assert!(matches!(err_ssrf, DeltaError::DisallowedUrl(_)));
     assert!(!err_ssrf.should_fallback_to_full());
+
+    // 6. Expired signed manifest -> TargetPolicyRejected, NO fallback.
+    let mut expired = sample_manifest(
+        "goat2-v1.0.0",
+        "goat2-v1.1.0",
+        "stable",
+        "https://github.com/goat-si/goat2-releases/releases/download/goat2-v1.1.0/host.g2dt",
+    );
+    expired.expires_at = Some("2020-01-01T00:00:00Z".into());
+    sign_manifest(&mut expired, &ed_kp, Some(&ml_sk));
+    let err_exp = evaluate_delta_update_plan(
+        &expired,
+        std::slice::from_ref(&ed_pk),
+        &trust_require,
+        &DeltaPlanRequest {
+            origin_url: &origin,
+            current_version: "goat2-v1.0.0",
+            installed_base_sha256: &"a".repeat(64),
+            expected_to_version: None,
+            expected_platform: None,
+            min_serial: None,
+            now_unix_millis: Some(NOW_MS),
+            target_policy: release_source::TargetPolicy::default(),
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(err_exp, DeltaError::TargetPolicyRejected(_)));
+    assert!(!err_exp.should_fallback_to_full());
+
+    // 7. Monotonic serial floor & platform mismatch -> TargetPolicyRejected, NO fallback.
+    let mut valid_fresh = sample_manifest(
+        "goat2-v1.0.0",
+        "goat2-v1.1.0",
+        "stable",
+        "https://github.com/goat-si/goat2-releases/releases/download/goat2-v1.1.0/host.g2dt",
+    );
+    sign_manifest(&mut valid_fresh, &ed_kp, Some(&ml_sk));
+    let err_serial = evaluate_delta_update_plan(
+        &valid_fresh,
+        std::slice::from_ref(&ed_pk),
+        &trust_require,
+        &DeltaPlanRequest {
+            origin_url: &origin,
+            current_version: "goat2-v1.0.0",
+            installed_base_sha256: &"a".repeat(64),
+            expected_to_version: None,
+            expected_platform: Some("linux-x64"),
+            min_serial: Some(101),
+            now_unix_millis: Some(NOW_MS),
+            target_policy: release_source::TargetPolicy::default(),
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(err_serial, DeltaError::TargetPolicyRejected(_)));
+    assert!(!err_serial.should_fallback_to_full());
+
+    let err_plat = evaluate_delta_update_plan(
+        &valid_fresh,
+        &[ed_pk],
+        &trust_require,
+        &DeltaPlanRequest {
+            origin_url: &origin,
+            current_version: "goat2-v1.0.0",
+            installed_base_sha256: &"a".repeat(64),
+            expected_to_version: None,
+            expected_platform: Some("darwin-arm64"),
+            min_serial: Some(100),
+            now_unix_millis: Some(NOW_MS),
+            target_policy: release_source::TargetPolicy::default(),
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(err_plat, DeltaError::TargetPolicyRejected(_)));
+    assert!(!err_plat.should_fallback_to_full());
 }
 
 #[test]
@@ -292,6 +387,9 @@ fn end_to_end_signed_manifest_to_streaming_patch_application() {
             current_version: "goat2-v2.0.0",
             installed_base_sha256: &base_hex,
             expected_to_version: Some("goat2-v2.0.1"),
+            expected_platform: Some("linux-x64"),
+            min_serial: Some(200),
+            now_unix_millis: None,
             target_policy: release_source::TargetPolicy::default(),
         },
     )

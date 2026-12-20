@@ -497,7 +497,7 @@ where
                 base.seek(SeekFrom::Start(base_offset))?;
                 let mut rem = len;
                 while rem > 0 {
-                    let chunk = (rem as usize).min(IO_CHUNK_BYTES);
+                    let chunk = rem.min(IO_CHUNK_BYTES as u64) as usize;
                     read_exact_or_corrupt(
                         base,
                         &mut base_buf[..chunk],
@@ -521,7 +521,7 @@ where
                 )?;
                 let mut rem = len;
                 while rem > 0 {
-                    let chunk = (rem as usize).min(IO_CHUNK_BYTES);
+                    let chunk = rem.min(IO_CHUNK_BYTES as u64) as usize;
                     read_exact_or_corrupt(
                         ops,
                         &mut patch_buf[..chunk],
@@ -547,7 +547,7 @@ where
                 base.seek(SeekFrom::Start(base_offset))?;
                 let mut rem = len;
                 while rem > 0 {
-                    let chunk = (rem as usize).min(IO_CHUNK_BYTES);
+                    let chunk = rem.min(IO_CHUNK_BYTES as u64) as usize;
                     read_exact_or_corrupt(
                         base,
                         &mut base_buf[..chunk],

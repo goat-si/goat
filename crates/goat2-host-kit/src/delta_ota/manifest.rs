@@ -160,6 +160,9 @@ impl SignedDeltaManifest {
                 "invalid delta manifest platform".into(),
             ));
         }
+        if let Some(ref expires_at) = self.expires_at {
+            parse_expires_at(expires_at)?;
+        }
         if self.deltas.len() > MAX_MANIFEST_DELTAS {
             return Err(DeltaError::InvalidDescriptor(format!(
                 "delta manifest contains {} descriptors, exceeding max {MAX_MANIFEST_DELTAS}",
@@ -239,6 +242,40 @@ impl SignedDeltaManifest {
         let payload = self.canonical_signing_payload()?;
         verify_ed25519_any(&payload, self.ed25519_signature.as_bytes(), public_keys)
     }
+
+    /// Rejects this manifest with [`DeltaError::TargetPolicyRejected`] if `expires_at` is set and
+    /// less than or equal to `now_unix_millis`.
+    pub fn check_not_expired_at_unix_millis(&self, now_unix_millis: i64) -> Result<(), DeltaError> {
+        if let Some(ref raw) = self.expires_at {
+            let expires_ms = parse_expires_at(raw)?;
+            if expires_ms <= now_unix_millis {
+                return Err(DeltaError::TargetPolicyRejected(format!(
+                    "delta manifest expired at {raw}"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Returns the current UTC wall-clock time in Unix milliseconds for manifest expiry checks.
+pub fn current_unix_millis() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+fn parse_expires_at(raw: &str) -> Result<i64, DeltaError> {
+    if raw.is_empty() || raw.len() > 64 || raw.trim() != raw {
+        return Err(DeltaError::InvalidDescriptor(
+            "delta manifest expiresAt must be a trimmed RFC 3339 timestamp (<= 64 bytes)".into(),
+        ));
+    }
+    chrono::DateTime::parse_from_rfc3339(raw)
+        .map(|dt| dt.timestamp_millis())
+        .map_err(|_| {
+            DeltaError::InvalidDescriptor(format!(
+                "delta manifest expiresAt is not valid RFC 3339: {raw}"
+            ))
+        })
 }
 
 /// Selects the matching [`DeltaDescriptor`] for the installed artifact version and lowercase
@@ -402,13 +439,26 @@ pub fn validate_delta_url(raw: &str) -> Result<Url, DeltaError> {
             "delta URL must not contain credentials, query string, or fragment".into(),
         ));
     }
-    match url.scheme() {
-        "https" => {
-            if url.host().is_none() {
-                return Err(DeltaError::DisallowedUrl("delta URL missing host".into()));
-            }
-            Ok(url)
+    match url.host() {
+        None => {
+            return Err(DeltaError::DisallowedUrl("delta URL missing host".into()));
         }
+        Some(url::Host::Ipv4(ip)) if ip.is_unspecified() => {
+            return Err(DeltaError::DisallowedUrl(
+                "unspecified IPv4 address is forbidden in delta URL".into(),
+            ));
+        }
+        Some(url::Host::Ipv6(ip))
+            if ip.is_unspecified() || ip.to_ipv4_mapped().is_some_and(|v4| v4.is_unspecified()) =>
+        {
+            return Err(DeltaError::DisallowedUrl(
+                "unspecified IPv6 address is forbidden in delta URL".into(),
+            ));
+        }
+        _ => {}
+    }
+    match url.scheme() {
+        "https" => Ok(url),
         "http" => {
             let is_loopback = match url.host() {
                 Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
