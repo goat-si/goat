@@ -6,7 +6,25 @@ enum class DiffScope(val label: String) {
     WORKING_TREE("Working Tree"),
     STAGED("Staged"),
     BRANCH_BASE("Branch Base"),
+    TURN("Turn"),
+    COMMIT("Commit"),
 }
+
+data class DiffTurnCheckpointItem(
+    val turn: Int,
+    val runId: String? = null,
+    val label: String = "Turn $turn",
+    val fromCommit: String? = null,
+    val toCommit: String? = null,
+)
+
+data class DiffCommitItem(
+    val sha: String,
+    val shortSha: String = sha.take(7),
+    val subject: String = "",
+    val author: String? = null,
+    val committedAt: String? = null,
+)
 
 enum class DiffFileStatus(val shortCode: String) {
     ADDED("A"),
@@ -52,7 +70,17 @@ data class DiffFileSummaryItem(
     val isTruncated: Boolean = false,
     val reviewed: Boolean = false,
     val syntaxHint: String = "text",
-)
+    val wireChangeType: String? = null,
+) {
+    /** Canonical `DiffFileChangeType` wire value for `vcs_diff_file_contents`. */
+    val resolvedWireChangeType: String
+        get() = wireChangeType?.takeIf { it.isNotBlank() } ?: when (status) {
+            DiffFileStatus.ADDED -> "new"
+            DiffFileStatus.DELETED -> "deleted"
+            DiffFileStatus.RENAMED -> if (additions == 0 && deletions == 0) "rename-pure" else "rename-changed"
+            DiffFileStatus.MODIFIED, DiffFileStatus.BINARY -> "change"
+        }
+}
 
 data class DiffFileDetail(
     val summary: DiffFileSummaryItem,
@@ -68,6 +96,14 @@ data class DiffSnapshot(
     val totalAdditions: Int,
     val totalDeletions: Int,
     val files: List<DiffFileSummaryItem>,
+    val fromCommit: String? = null,
+    val toCommit: String? = null,
+    val baseRef: String? = null,
+    val headRef: String? = null,
+    val activeRunId: String? = null,
+    val activeCommitSha: String? = null,
+    val turns: List<DiffTurnCheckpointItem> = emptyList(),
+    val message: String? = null,
 )
 
 // Files Browser Models (1:1 mirror of iOS GoatCoreDiffAndFilesModels.swift & Rust M1-H1 files)

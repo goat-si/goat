@@ -66,6 +66,7 @@ import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import si.goat.mobile.core.GoatCoreClient
+import si.goat.mobile.navigation.GoatTerminalTarget
 import si.goat.mobile.ui.components.GoatFeedbackBanner
 import si.goat.mobile.ui.components.GoatMenuAction
 import si.goat.mobile.ui.components.GoatMenuGroup
@@ -101,6 +102,8 @@ fun TerminalScreen(
     onNavigateBack: () -> Unit,
     modifier: Modifier = Modifier,
     projectSubtitle: String? = null,
+    environmentId: String? = null,
+    terminalTarget: GoatTerminalTarget? = null,
 ) {
     val colors = GoatTheme.colors
     val clipboard = LocalClipboardManager.current
@@ -108,12 +111,23 @@ fun TerminalScreen(
     val inputFocusRequester = remember { FocusRequester() }
     var pendingFocusAfterBrowse by remember { mutableStateOf(false) }
     val storeHolder: TerminalDestinationStoreHolder = viewModel()
-    val destinationKey = "terminal:${coreClient::class.java.name}:${threadId.orEmpty()}"
+    val targetKey = when (terminalTarget) {
+        is GoatTerminalTarget.Existing -> "existing:${terminalTarget.terminalId}"
+        is GoatTerminalTarget.ProjectScript -> "script:${terminalTarget.scriptId}"
+        GoatTerminalTarget.New -> "new"
+        null -> "default"
+    }
+    val destinationKey = "terminal:${coreClient::class.java.name}:${environmentId.orEmpty()}:${threadId.orEmpty()}:$targetKey"
     val viewModel = remember(storeHolder, destinationKey) {
         val store = storeHolder.storeFor(destinationKey)
         ViewModelProvider(
             store,
-            TerminalViewModel.factory(threadId = threadId, coreClient = coreClient),
+            TerminalViewModel.factory(
+                threadId = threadId,
+                coreClient = coreClient,
+                environmentId = environmentId,
+                terminalTarget = terminalTarget,
+            ),
         )[TerminalViewModel::class.java]
     }
     viewModel.attachClient(coreClient)
@@ -301,6 +315,14 @@ fun TerminalScreen(
                 } else {
                     val active = state.activeSession
                     Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        if (state.sessions.size > 1) {
+                            TerminalSessionTabsBar(
+                                sessions = state.sessions,
+                                activeSessionId = active?.sessionId,
+                                onSelect = viewModel::selectSession,
+                                onCreate = { viewModel.createSession() },
+                            )
+                        }
                         if (state.showsDisconnectedBanner && active != null) {
                             Surface(
                                 shape = RoundedCornerShape(GoatTokens.CardRadius),
@@ -448,7 +470,7 @@ fun TerminalScreen(
                                 textStyle = GoatTokens.MonoStyle.copy(color = Color.Transparent),
                                 cursorBrush = SolidColor(Color.Transparent),
                                 keyboardOptions = KeyboardOptions(
-                                    keyboardType = KeyboardType.Ascii,
+                                    keyboardType = KeyboardType.Text,
                                     autoCorrectEnabled = false,
                                     imeAction = ImeAction.Send,
                                 ),

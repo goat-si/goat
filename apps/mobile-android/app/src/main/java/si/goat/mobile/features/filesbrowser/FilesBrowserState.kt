@@ -41,10 +41,12 @@ data class FilesBrowserUiState(
     val currentDirectoryPath: String = "",
     val searchQuery: String = "",
     val selectedFilePath: String? = null,
+    val highlightedLine: Int? = null,
     val treeState: FilesBrowserLoadState = FilesBrowserLoadState.Idle,
     val previewState: FilePreviewLoadState = FilePreviewLoadState.Idle,
     val searchResults: List<FileSearchMatchItem> = emptyList(),
     val isSearching: Boolean = false,
+    val isCreatingFolder: Boolean = false,
     val pendingScrollToPreview: Boolean = false,
     val actionErrorMessage: String? = null,
 ) {

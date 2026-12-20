@@ -88,6 +88,7 @@ fun ProjectFilesScreen(
     coreClient: GoatCoreClient,
     onNavigateBack: () -> Unit,
     modifier: Modifier = Modifier,
+    cwd: String? = null,
     projectName: String? = null,
 ) {
     val workspace by coreClient.workspace.collectAsStateWithLifecycle()
@@ -99,8 +100,11 @@ fun ProjectFilesScreen(
         coreClient = coreClient,
         onNavigateBack = onNavigateBack,
         modifier = modifier,
+        environmentId = environmentId,
+        projectId = projectId,
+        cwd = cwd,
         projectSubtitle = resolvedName,
-        scopeKey = "project:$environmentId:$projectId",
+        scopeKey = "project:$environmentId:$projectId:${cwd.orEmpty()}",
     )
 }
 
@@ -110,18 +114,33 @@ fun FilesBrowserScreen(
     coreClient: GoatCoreClient,
     onNavigateBack: () -> Unit,
     modifier: Modifier = Modifier,
+    environmentId: String? = null,
+    projectId: String? = null,
+    cwd: String? = null,
+    machineId: String? = null,
+    initialFilePath: String? = null,
+    initialLine: Int? = null,
     projectSubtitle: String? = null,
     scopeKey: String? = null,
     onCreateFolder: ((String) -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     val storeHolder: FilesBrowserDestinationStoreHolder = viewModel()
-    val destinationKey = "files:${coreClient::class.java.name}:${scopeKey ?: threadId.orEmpty()}"
+    val destinationKey = "files:${coreClient::class.java.name}:${scopeKey ?: "${environmentId.orEmpty()}:${threadId.orEmpty()}"}"
     val viewModel = remember(storeHolder, destinationKey) {
         val store = storeHolder.storeFor(destinationKey)
         ViewModelProvider(
             store,
-            FilesBrowserViewModel.factory(threadId = threadId, coreClient = coreClient),
+            FilesBrowserViewModel.factory(
+                threadId = threadId,
+                coreClient = coreClient,
+                environmentId = environmentId,
+                projectId = projectId,
+                explicitCwd = cwd,
+                machineId = machineId,
+                initialFilePath = initialFilePath,
+                initialLine = initialLine,
+            ),
         )[FilesBrowserViewModel::class.java]
     }
     viewModel.attachClient(coreClient)
@@ -151,6 +170,12 @@ fun FilesBrowserScreen(
         }
     }
 
+    val effectiveCreateFolder: ((String) -> Unit)? = onCreateFolder ?: if (coreClient is si.goat.mobile.core.LiveViewHostRpc) {
+        { fullPath -> viewModel.createFolder(fullPath) }
+    } else {
+        null
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -162,7 +187,7 @@ fun FilesBrowserScreen(
         FilesBrowserHeader(
             subtitle = resolvedSubtitle,
             onBack = dismissDestination,
-            onNewFolder = if (onCreateFolder != null) {
+            onNewFolder = if (effectiveCreateFolder != null) {
                 {
                     newFolderName = ""
                     newFolderError = null
@@ -341,6 +366,7 @@ fun FilesBrowserScreen(
                                         } else {
                                             null
                                         },
+                                        highlightedLine = state.highlightedLine,
                                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                                     )
                                 }
@@ -405,7 +431,7 @@ fun FilesBrowserScreen(
         }
     }
 
-    if (newFolderDialogOpen && onCreateFolder != null) {
+    if (newFolderDialogOpen && effectiveCreateFolder != null) {
         AlertDialog(
             onDismissRequest = { newFolderDialogOpen = false },
             containerColor = colors.card,
@@ -450,6 +476,11 @@ fun FilesBrowserScreen(
                 TextButton(
                     onClick = {
                         val trimmed = newFolderName.trim()
+                        val nameError = WorkspacePathValidator.validateRelativePath(trimmed, allowEmpty = false)
+                        if (nameError != null) {
+                            newFolderError = nameError
+                            return@TextButton
+                        }
                         val fullPath = if (state.currentDirectoryPath.isEmpty()) {
                             trimmed
                         } else {
@@ -460,7 +491,7 @@ fun FilesBrowserScreen(
                             newFolderError = validationError
                         } else {
                             newFolderDialogOpen = false
-                            onCreateFolder(fullPath)
+                            effectiveCreateFolder(fullPath)
                         }
                     },
                 ) {
