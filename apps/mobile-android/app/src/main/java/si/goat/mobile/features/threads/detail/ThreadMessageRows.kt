@@ -34,13 +34,20 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.SubdirectoryArrowRight
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -52,6 +59,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.flow.StateFlow
+import si.goat.mobile.core.models.WorkspaceSnapshot
+import si.goat.mobile.core.rpc.Beta18NoReplySuppression
+import si.goat.mobile.core.rpc.TurnThreadCreatedTarget
+import si.goat.mobile.features.threads.ThreadFeedCheckpoint
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadFeedInputIntent
 import si.goat.mobile.designsystem.components.GoatHeaderCircleButton
@@ -80,6 +92,9 @@ data class ThreadUserMessageFooter(
     val onEditPending: (() -> Unit)? = null,
     val onPromoteToSteer: (() -> Unit)? = null,
     val onMoveQueuedUp: (() -> Unit)? = null,
+    val onMoveQueuedDown: (() -> Unit)? = null,
+    val onCancelQueued: (() -> Unit)? = null,
+    val onCopyPromptLink: ((String) -> Unit)? = null,
 )
 
 /**
@@ -94,6 +109,12 @@ internal fun ThreadUserMessageRow(
     onOpenThreadLink: ((String) -> Unit)?,
 ) {
     val colors = GoatTheme.colors
+    val splitInstructions = remember(item.body) { StandingInstructionsParser.split(item.body) }
+    val displayBody = splitInstructions.text
+    val copyText = displayBody.ifBlank { item.body }
+    val promptLink = remember(copyText) { ThreadPromptLink.linkForMessage(copyText) }
+    var showPromptLinkMenu by remember(item.id) { mutableStateOf(false) }
+
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
             Column(
@@ -103,13 +124,21 @@ internal fun ThreadUserMessageRow(
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                if (item.body.isNotBlank()) {
-                    MarkdownMessageBody(
-                        markdown = item.body,
-                        onCopyCode = onCopy,
-                        onOpenThreadLink = onOpenThreadLink,
-                        inCardContainer = true,
-                    )
+                splitInstructions.block?.let { block ->
+                    StandingInstructionsRow(block = block)
+                }
+                if (displayBody.isNotBlank()) {
+                    CollapsibleUserMessageBody(
+                        itemId = item.id,
+                        bubbleColor = colors.groupedCard,
+                    ) {
+                        MarkdownMessageBody(
+                            markdown = displayBody,
+                            onCopyCode = onCopy,
+                            onOpenThreadLink = onOpenThreadLink,
+                            inCardContainer = true,
+                        )
+                    }
                 }
                 if (item.attachments.isNotEmpty()) ThreadAttachmentStrip(item.attachments)
             }
@@ -133,9 +162,39 @@ internal fun ThreadUserMessageRow(
             )
             footer.onPromoteToSteer?.let { steer -> ReplyActionButton(Icons.Rounded.Bolt, "Steer now", steer) }
             footer.onMoveQueuedUp?.let { moveUp -> ReplyActionButton(Icons.Rounded.KeyboardArrowUp, "Move up in queue", moveUp) }
+            footer.onMoveQueuedDown?.let { moveDown -> ReplyActionButton(Icons.Rounded.KeyboardArrowDown, "Move down in queue", moveDown) }
             footer.onEditPending?.let { edit -> ReplyActionButton(Icons.Outlined.Edit, "Edit message", edit) }
-            if (item.body.isNotBlank()) {
-                ReplyActionButton(Icons.Outlined.ContentCopy, "Copy message") { onCopy(item.body) }
+            footer.onCancelQueued?.let { cancel -> ReplyActionButton(Icons.Rounded.Close, "Cancel queued message", cancel) }
+            if (copyText.isNotBlank()) {
+                Box {
+                    ReplyActionButton(
+                        icon = Icons.Outlined.ContentCopy,
+                        label = "Copy message",
+                        onClick = { onCopy(copyText) },
+                        onLongClick = if (promptLink != null && footer.onCopyPromptLink != null) {
+                            { showPromptLinkMenu = true }
+                        } else {
+                            null
+                        },
+                    )
+                    if (promptLink != null && footer.onCopyPromptLink != null) {
+                        DropdownMenu(
+                            expanded = showPromptLinkMenu,
+                            onDismissRequest = { showPromptLinkMenu = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Copy prompt link") },
+                                leadingIcon = {
+                                    Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(16.dp))
+                                },
+                                onClick = {
+                                    showPromptLinkMenu = false
+                                    footer.onCopyPromptLink.invoke(promptLink)
+                                },
+                            )
+                        }
+                    }
+                }
             }
         }
         footer.waitReason?.let { reason ->
@@ -168,6 +227,12 @@ internal fun ThreadAssistantMessageRow(
     streamingState: State<String>?,
     footer: ThreadAssistantFooter?,
     artifacts: List<TurnArtifactTarget>,
+    checkpoint: ThreadFeedCheckpoint? = null,
+    onOpenTurnDiff: ((ThreadFeedCheckpoint) -> Unit)? = null,
+    threadTargets: List<TurnThreadCreatedTarget> = emptyList(),
+    currentEnvironmentId: String? = null,
+    workspaceFlow: StateFlow<WorkspaceSnapshot>? = null,
+    onOpenThread: ((String) -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     Column(
@@ -178,6 +243,13 @@ internal fun ThreadAssistantMessageRow(
     ) {
         ThreadReplyBody(item, streamingState)
         if (item.attachments.isNotEmpty()) ThreadAttachmentStrip(item.attachments)
+        if (footer != null && checkpoint != null) {
+            TurnDiffStat(
+                checkpoint = checkpoint,
+                onOpenTurnDiff = onOpenTurnDiff,
+                compact = false,
+            )
+        }
         if (footer != null) {
             Row(
                 modifier = Modifier.padding(top = 4.dp),
@@ -189,6 +261,14 @@ internal fun ThreadAssistantMessageRow(
                 footer.onRead?.let { ReplyActionButton(Icons.AutoMirrored.Outlined.MenuBook, "Read", it) }
                 Text(item.timestampLabel, style = FooterStyle, color = colors.foregroundMuted)
             }
+            if (threadTargets.isNotEmpty()) {
+                TurnThreadCards(
+                    targets = threadTargets,
+                    currentEnvironmentId = currentEnvironmentId,
+                    workspaceFlow = workspaceFlow,
+                    onOpenThread = onOpenThread,
+                )
+            }
             TurnArtifactChips(artifacts)
         }
     }
@@ -198,6 +278,14 @@ internal fun ThreadAssistantMessageRow(
 @Composable
 private fun ThreadReplyBody(item: ThreadFeedItem, delta: State<String>?) {
     val raw = item.body + delta?.value.orEmpty()
+    val suppressed = remember(raw, item.isStreaming) {
+        if (item.isStreaming) {
+            Beta18NoReplySuppression.isSuppressedStreamingAssistant(raw)
+        } else {
+            Beta18NoReplySuppression.isSuppressedSettledAssistant(raw)
+        }
+    }
+    if (suppressed) return
     val markdown = remember(raw) { ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(raw) }
     if (markdown.isNotBlank()) {
         val parent = checkNotNull(LocalRichContentScope.current)
@@ -209,12 +297,17 @@ private fun ThreadReplyBody(item: ThreadFeedItem, delta: State<String>?) {
 }
 
 @Composable
-private fun ReplyActionButton(icon: ImageVector, label: String, onClick: () -> Unit) {
+private fun ReplyActionButton(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
+) {
     val colors = GoatTheme.colors
     Box(
         modifier = Modifier
             .size(32.dp)
-            .workLogPressable(onTap = onClick, onLongPress = null)
+            .workLogPressable(onTap = onClick, onLongPress = onLongClick)
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
     ) {

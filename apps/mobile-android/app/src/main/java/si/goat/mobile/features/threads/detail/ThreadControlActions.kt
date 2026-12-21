@@ -7,6 +7,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.threads.GoalControlAction
 import si.goat.mobile.core.models.GoatCoreClient
@@ -81,6 +82,15 @@ class ThreadControlCoordinator(
         reorderQueuedInputs(reordered)
     }
 
+    fun moveQueuedInputDown(allQueuedIds: List<String>, inputId: String) {
+        val idx = allQueuedIds.indexOf(inputId)
+        if (idx < 0 || idx >= allQueuedIds.lastIndex) return
+        val reordered = allQueuedIds.toMutableList()
+        reordered[idx] = reordered[idx + 1]
+        reordered[idx + 1] = inputId
+        reorderQueuedInputs(reordered)
+    }
+
     fun promoteQueuedToSteer(inputId: String) =
         launchAction("Could not steer queued message.") { client ->
             client.promoteQueuedToSteer(threadKey, inputId)
@@ -116,19 +126,50 @@ class ThreadControlCoordinator(
             client.stopAgents(threadKey, targets)
         }
 
-    fun fetchTurnItem(itemId: String, runId: String? = null, onLoaded: (JSONObject) -> Unit) {
-        val client = ops ?: return
+    private fun scopedThreadKey(): String {
+        val parsed = HostScopedThreadId.parse(threadKey)
+        return if (parsed.environmentId.isNotBlank() || environmentId.isBlank()) {
+            threadKey
+        } else {
+            HostScopedThreadId.format(environmentId, parsed.threadId)
+        }
+    }
+
+    suspend fun fetchTurnItemResult(itemId: String, runId: String? = null): CoreValueResult<JSONObject> {
+        val client = ops ?: return CoreValueResult.Failure("Turn item lookup unavailable.", isUnavailable = true)
+        return try {
+            client.getTurnItem(scopedThreadKey(), itemId, runId)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Throwable) {
+            val category = error::class.simpleName ?: "ActionError"
+            CoreValueResult.Failure("Could not load turn item ($category).")
+        }
+    }
+
+    fun fetchTurnItem(
+        itemId: String,
+        runId: String? = null,
+        onError: ((String) -> Unit)? = null,
+        onFinally: (() -> Unit)? = null,
+        onLoaded: (JSONObject) -> Unit,
+    ) {
+        if (ops == null) {
+            onError?.invoke("Turn item lookup unavailable.")
+            onFinally?.invoke()
+            return
+        }
         scope.launch {
             try {
-                when (val res = client.getTurnItem(threadKey, itemId, runId)) {
+                when (val res = fetchTurnItemResult(itemId, runId)) {
                     is CoreValueResult.Success -> onLoaded(res.value)
-                    is CoreValueResult.Failure -> onFeedback(res.message)
+                    is CoreValueResult.Failure -> {
+                        onError?.invoke(res.message)
+                        onFeedback(res.message)
+                    }
                 }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Throwable) {
-                val category = error::class.simpleName ?: "ActionError"
-                onFeedback("Could not load turn item ($category).")
+            } finally {
+                onFinally?.invoke()
             }
         }
     }

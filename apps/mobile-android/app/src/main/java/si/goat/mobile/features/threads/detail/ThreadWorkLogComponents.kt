@@ -24,6 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -59,6 +60,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import si.goat.mobile.core.rpc.TurnItemRichMetadataStore
+import si.goat.mobile.features.threads.ThreadFeedCheckpoint
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.designsystem.theme.GoatColorTokens
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -178,6 +181,8 @@ internal fun WorkLogMicroGlyph(
 internal fun ThreadRunFoldRow(
     row: ThreadFeedPresentationRow.RunFold,
     onToggle: () -> Unit,
+    checkpoint: ThreadFeedCheckpoint? = TurnItemRichMetadataStore.checkpointForRun(row.runId),
+    onOpenTurnDiff: ((ThreadFeedCheckpoint) -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     val rotation = animateFloatAsState(
@@ -189,36 +194,51 @@ internal fun ThreadRunFoldRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = EXPANDABLE_ROW_MIN_HEIGHT)
-                .clip(RoundedCornerShape(6.dp))
-                .clickable(role = Role.Button, onClick = onToggle)
-                .padding(horizontal = 4.dp)
-                .semantics(mergeDescendants = true) {
-                    stateDescription = if (row.expanded) "Expanded" else "Collapsed"
-                    contentDescription = "${row.label}, ${row.hiddenItemCount} work ${if (row.hiddenItemCount == 1) "item" else "items"}"
-                },
+                .heightIn(min = EXPANDABLE_ROW_MIN_HEIGHT),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Text(
-                text = row.label,
-                style = GoatType.Body.copy(
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                    fontFeatureSettings = "tnum",
-                ),
-                color = colors.foregroundMuted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                contentDescription = null,
-                tint = colors.foregroundMuted,
+            Row(
                 modifier = Modifier
-                    .size(16.dp)
-                    .graphicsLayer { rotationZ = rotation.value },
-            )
+                    .weight(1f)
+                    .heightIn(min = EXPANDABLE_ROW_MIN_HEIGHT)
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable(role = Role.Button, onClick = onToggle)
+                    .padding(horizontal = 4.dp)
+                    .semantics(mergeDescendants = true) {
+                        stateDescription = if (row.expanded) "Expanded" else "Collapsed"
+                        contentDescription = "${row.label}, ${row.hiddenItemCount} work ${if (row.hiddenItemCount == 1) "item" else "items"}"
+                    },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = row.label,
+                    style = GoatType.Body.copy(
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    color = colors.foregroundMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = colors.foregroundMuted,
+                    modifier = Modifier
+                        .size(16.dp)
+                        .graphicsLayer { rotationZ = rotation.value },
+                )
+            }
+            if (checkpoint != null) {
+                TurnDiffStat(
+                    checkpoint = checkpoint,
+                    onOpenTurnDiff = onOpenTurnDiff,
+                    compact = true,
+                )
+            }
         }
         HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
     }
@@ -334,6 +354,9 @@ internal fun ThreadWorkActivityRow(
     row: ThreadFeedPresentationRow.WorkActivity,
     expanded: Boolean,
     onToggleExpanded: () -> Unit,
+    lazyDetailState: TurnItemLazyDetailState? = TurnItemLazyDetailStore.get(row.item.id),
+    onRetryLazyDetail: (() -> Unit)? = null,
+    onOpenThread: ((String) -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     val tool = row.item.toolCall ?: return
@@ -436,15 +459,35 @@ internal fun ThreadWorkActivityRow(
         if (row.failed) append(", tool call failed")
     }
 
+    val threadCreatedTarget = remember(row.item.id) { TurnItemRichMetadataStore.threadCreatedForItem(row.item.id) }
+    val itemAttachments = remember(row.item.id, row.item.attachments, lazyDetailState) {
+        val loadedImages = (lazyDetailState as? TurnItemLazyDetailState.Loaded)?.images.orEmpty()
+        (row.item.attachments + TurnItemRichMetadataStore.attachmentsForItem(row.item.id) + loadedImages)
+            .distinctBy { it.id }
+    }
+    val itemLinks = remember(row.item.id, lazyDetailState) {
+        val loadedLinks = (lazyDetailState as? TurnItemLazyDetailState.Loaded)?.links.orEmpty()
+        (TurnItemRichMetadataStore.linksForItem(row.item.id) + loadedLinks).distinctBy { it.uri }
+    }
+    val effectiveCanExpand = row.canExpand || itemAttachments.isNotEmpty() || itemLinks.isNotEmpty() || lazyDetailState != null
+    val canTapThread = threadCreatedTarget != null && onOpenThread != null
+
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = if (row.canExpand) EXPANDABLE_ROW_MIN_HEIGHT else WORK_LOG_ROW_MIN_HEIGHT)
+                .heightIn(min = if (effectiveCanExpand || canTapThread) EXPANDABLE_ROW_MIN_HEIGHT else WORK_LOG_ROW_MIN_HEIGHT)
                 .clip(RoundedCornerShape(6.dp))
                 .combinedClickable(
-                    role = if (row.canExpand) Role.Button else null,
-                    onClick = { if (row.canExpand) onToggleExpanded() },
+                    role = if (effectiveCanExpand || canTapThread) Role.Button else null,
+                    onClick = {
+                        when {
+                            canTapThread -> onOpenThread!!.invoke(
+                                resolveTurnThreadOpenId(threadCreatedTarget!!, currentEnvironmentId = null, workspace = null),
+                            )
+                            effectiveCanExpand -> onToggleExpanded()
+                        }
+                    },
                     onLongClick = {
                         clipboard.setText(AnnotatedString(copyPayload))
                         copied = true
@@ -452,7 +495,7 @@ internal fun ThreadWorkActivityRow(
                 )
                 .padding(horizontal = 2.dp)
                 .semantics(mergeDescendants = true) {
-                    if (row.canExpand) {
+                    if (effectiveCanExpand) {
                         stateDescription = if (expanded) "Expanded" else "Collapsed"
                     }
                     contentDescription = a11yLabel
@@ -484,7 +527,15 @@ internal fun ThreadWorkActivityRow(
             if (tool.additions != null && tool.deletions != null) {
                 WorkLogLineCounts(additions = tool.additions, deletions = tool.deletions, colors = colors)
             }
-            if (row.canExpand) {
+            if (!expanded && itemAttachments.isNotEmpty()) {
+                Icon(
+                    imageVector = Icons.Outlined.Image,
+                    contentDescription = null,
+                    tint = colors.foregroundMuted,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+            if (effectiveCanExpand) {
                 Icon(
                     imageVector = Icons.Rounded.KeyboardArrowDown,
                     contentDescription = null,
@@ -496,8 +547,18 @@ internal fun ThreadWorkActivityRow(
             }
         }
 
-        if (expanded && row.canExpand) {
+        if (expanded && effectiveCanExpand) {
             val isReasoning = row.item.isReasoning || tool.itemType == "reasoning"
+            val loaded = lazyDetailState as? TurnItemLazyDetailState.Loaded
+            val resolvedCall = loaded?.callText?.takeIf { it.isNotBlank() } ?: tool.commandOrPath
+            val resolvedOutput = when (lazyDetailState) {
+                TurnItemLazyDetailState.Loading -> tool.outputPreview.ifBlank { "Loading output…" }
+                is TurnItemLazyDetailState.Loaded -> lazyDetailState.outputText?.ifBlank { tool.outputPreview } ?: tool.outputPreview
+                is TurnItemLazyDetailState.Empty -> tool.outputPreview.ifBlank { lazyDetailState.note }
+                is TurnItemLazyDetailState.Error -> "Couldn't load output: ${lazyDetailState.message}"
+                null -> tool.outputPreview
+            }
+            val resolvedExitCode = loaded?.exitCode ?: tool.exitCode
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -511,28 +572,35 @@ internal fun ThreadWorkActivityRow(
                     ),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                if (!isReasoning && tool.commandOrPath.isNotBlank()) {
+                if (!isReasoning && resolvedCall.isNotBlank()) {
                     Text(
-                        text = tool.commandOrPath,
+                        text = resolvedCall,
                         style = GoatTokens.MonoStyle,
                         color = colors.foreground,
                     )
                 }
-                if (tool.outputPreview.isNotBlank()) {
+                if (resolvedOutput.isNotBlank()) {
                     Text(
-                        text = tool.outputPreview,
+                        text = resolvedOutput,
                         style = if (isReasoning) MaterialTheme.typography.bodyMedium else GoatTokens.MonoStyle,
                         color = colors.foregroundMuted,
                     )
                 }
-                if (tool.exitCode != null && tool.exitCode != 0) {
+                if (resolvedExitCode != null && resolvedExitCode != 0) {
                     Text(
-                        text = "exit ${tool.exitCode}",
+                        text = "exit $resolvedExitCode",
                         style = GoatTokens.MonoStyle,
                         color = colors.danger,
                     )
                 }
             }
+            WorkLogOutputLinksAndImages(
+                attachments = itemAttachments,
+                links = itemLinks,
+                errorMessage = (lazyDetailState as? TurnItemLazyDetailState.Error)?.message,
+                onRetry = onRetryLazyDetail,
+                onOpenThread = onOpenThread,
+            )
         }
     }
 }
