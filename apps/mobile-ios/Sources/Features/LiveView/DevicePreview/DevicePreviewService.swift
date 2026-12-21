@@ -398,10 +398,13 @@ public enum PhysicalIosDeviceEndpoints {
     }
 }
 
-/// Allowlisted `/api/device-hub/*` and `/api/device/action` endpoints served by
-/// `crates/goat2-host-device/src/device/hub_proxy.rs` and `proxy.rs` (`P0-18`).
+/// Allowlisted `/api/device-hub/*`, `/api/device/action`, and `/api/device/input` endpoints served by
+/// `crates/goat2-host-device/src/device/hub_proxy.rs` and `proxy.rs` (`P0-18`, Build 19 `P0-C7`).
 public enum DeviceHubProxyEndpoints {
     public static let actionPath = "/api/device/action"
+    public static let inputPath = "/api/device/input"
+    /// Snappier frame poll cadence for simulator/emulator screenshot fallback when WS video is not flowing.
+    public static let hubScreenshotPollIntervalMs = 250
 
     public static func screenshotPath(
         platform: DevicePreviewPlatform,
@@ -411,17 +414,52 @@ public enum DeviceHubProxyEndpoints {
         let vendorPath = platform == .ios
             ? "/api/device-hub/vendor/serve-sim/api/screenshot"
             : "/api/device-hub/vendor/serve-emu/api/screenshot"
-        var pairs: [(String, String)] = [("device", deviceId)]
+        return appendQuery(path: vendorPath, deviceId: deviceId, hostId: hostId, extra: [])
+    }
+
+    /// Hub WebSocket path for live simulator/emulator input & stream control matching
+    /// `crates/goat2-host-device/src/device/{hub_proxy.rs,phone_relay.rs}` and `stream.ts`.
+    public static func hubWebSocketPath(
+        platform: DevicePreviewPlatform,
+        deviceId: String,
+        hostId: String? = nil
+    ) -> String {
+        switch platform {
+        case .ios:
+            return appendQuery(
+                path: "/api/device-hub/vendor/serve-sim/helper/ws",
+                deviceId: deviceId,
+                hostId: hostId,
+                extra: []
+            )
+        case .android:
+            return appendQuery(
+                path: "/api/device-hub/vendor/serve-emu/ws",
+                deviceId: deviceId,
+                hostId: hostId,
+                extra: [("video", "0")]
+            )
+        }
+    }
+
+    public static func phoneRelayInputBody(
+        hostId: String?,
+        deviceId: String,
+        platform: DevicePreviewPlatform,
+        input: [String: Any]
+    ) -> [String: Any] {
+        var payload: [String: Any] = [
+            "deviceId": deviceId,
+            "platform": platform.rawValue,
+            "input": input,
+        ]
         if let hostId {
             let trimmed = hostId.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty {
-                pairs.append(("hostId", trimmed))
+                payload["hostId"] = trimmed
             }
         }
-        let search = pairs.map {
-            "\(PhysicalIosDeviceEndpoints.formEncode($0.0))=\(PhysicalIosDeviceEndpoints.formEncode($0.1))"
-        }.joined(separator: "&")
-        return "\(vendorPath)?\(search)"
+        return payload
     }
 
     public static func setOrientationBody(
@@ -441,5 +479,25 @@ public enum DeviceHubProxyEndpoints {
             }
         }
         return payload
+    }
+
+    private static func appendQuery(
+        path: String,
+        deviceId: String,
+        hostId: String?,
+        extra: [(String, String)]
+    ) -> String {
+        var pairs: [(String, String)] = [("device", deviceId)]
+        if let hostId {
+            let trimmed = hostId.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                pairs.append(("hostId", trimmed))
+            }
+        }
+        pairs.append(contentsOf: extra)
+        let search = pairs.map {
+            "\(PhysicalIosDeviceEndpoints.formEncode($0.0))=\(PhysicalIosDeviceEndpoints.formEncode($0.1))"
+        }.joined(separator: "&")
+        return "\(path)?\(search)"
     }
 }

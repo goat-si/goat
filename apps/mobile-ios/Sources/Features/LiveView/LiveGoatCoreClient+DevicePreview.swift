@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 
 // MARK: - LiveGoatCoreClient Device Preview Relay
 
@@ -31,34 +34,69 @@ extension LiveGoatCoreClient {
         let platform = cached?.platform ?? .ios
 
         return AsyncStream(bufferingPolicy: .bufferingNewest(16)) { continuation in
+            let seqCounter = DeviceStreamSequenceBox()
+            let hubTask: Task<Void, Never>? = isPhysicalIos ? nil : Task { [weak self] in
+                guard let self else { return }
+                await self.runDeviceHubSocketSession(
+                    environmentID: envID,
+                    hostID: hostID,
+                    deviceID: deviceID,
+                    deviceKey: deviceKey,
+                    platform: platform,
+                    seqCounter: seqCounter,
+                    continuation: continuation
+                )
+            }
             let pollTask = Task { [weak self] in
                 guard let self else { continuation.finish(); return }
                 continuation.yield(.status(.connecting))
-                var seq: UInt64 = 0
                 var hasReceivedFrame = false
                 var consecutiveErrors = 0
+                let pollIntervalMs = isPhysicalIos
+                    ? PhysicalIosDeviceEndpoints.pollIntervalMs
+                    : DeviceHubProxyEndpoints.hubScreenshotPollIntervalMs
                 while !Task.isCancelled {
+                    // When the live hub WebSocket is delivering video frames directly, skip redundant HTTP polling.
+                    if !isPhysicalIos,
+                       let activeSession = self.frames.livePreview.activeHubSession(environmentID: envID, deviceKey: deviceKey),
+                       activeSession.hasLiveVideoFrames {
+                        hasReceivedFrame = true
+                        consecutiveErrors = 0
+                        try? await Task.sleep(for: .milliseconds(pollIntervalMs))
+                        continue
+                    }
                     do {
+                        let nextSeq = seqCounter.next()
                         let frame: DevicePreviewFrame
                         if isPhysicalIos {
-                            frame = try await self.fetchPhysicalIosFrame(environmentID: envID, deviceID: deviceID, nextSeq: seq &+ 1)
+                            frame = try await self.fetchPhysicalIosFrame(environmentID: envID, deviceID: deviceID, nextSeq: nextSeq)
                         } else if let hubFrame = try await self.fetchDeviceHubProxyFrame(
-                            environmentID: envID, hostID: hostID, deviceID: deviceID, platform: platform, nextSeq: seq &+ 1
+                            environmentID: envID, hostID: hostID, deviceID: deviceID, platform: platform, nextSeq: nextSeq
                         ) {
                             frame = hubFrame
+                        } else if let activeSession = self.frames.livePreview.activeHubSession(environmentID: envID, deviceKey: deviceKey),
+                                  activeSession.hasLiveVideoFrames {
+                            continue
                         } else {
                             throw DevicePreviewError.transport("Device streaming is not available on this paired phone connection.")
                         }
-                        seq = frame.seq
                         if consecutiveErrors > 0, hasReceivedFrame { continuation.yield(.stalled(nil)) }
                         consecutiveErrors = 0
                         if !hasReceivedFrame {
                             hasReceivedFrame = true
                             continuation.yield(.status(.streaming))
-                            continuation.yield(.inputConnected(true))
+                            let activeHub = isPhysicalIos
+                                ? nil
+                                : self.frames.livePreview.activeHubSession(environmentID: envID, deviceKey: deviceKey)
+                            let deferInputToHub = activeHub.map { session in
+                                session.hasExplicitInputRestriction || (session.isOpen && platform == .ios && !session.isInputReady)
+                            } ?? false
+                            if !deferInputToHub {
+                                continuation.yield(.inputConnected(true))
+                            }
                         }
                         continuation.yield(.frame(frame))
-                        try? await Task.sleep(for: .milliseconds(PhysicalIosDeviceEndpoints.pollIntervalMs))
+                        try? await Task.sleep(for: .milliseconds(pollIntervalMs))
                     } catch let err as DevicePreviewError where err == .unauthorized {
                         continuation.yield(.unauthorized)
                         continuation.finish()
@@ -79,7 +117,15 @@ extension LiveGoatCoreClient {
                 }
                 continuation.finish()
             }
-            continuation.onTermination = { _ in pollTask.cancel() }
+            continuation.onTermination = { [weak self] _ in
+                pollTask.cancel()
+                hubTask?.cancel()
+                guard let self, !isPhysicalIos else { return }
+                if let active = self.frames.livePreview.activeHubSession(environmentID: envID, deviceKey: deviceKey) {
+                    self.frames.livePreview.unregisterHubSession(environmentID: envID, deviceKey: deviceKey, sessionID: active.id)
+                    Task { await active.close(reason: "stream_terminated") }
+                }
+            }
         }
     }
 
@@ -90,7 +136,8 @@ extension LiveGoatCoreClient {
             throw DevicePreviewError.deviceNotFound(key: deviceKey)
         }
         let cached = frames.livePreview.cachedDevice(environmentID: envID, deviceKey: deviceKey)
-        if cached?.physical == true && cached?.platform == .ios {
+        let platform = cached?.platform ?? .ios
+        if cached?.physical == true && platform == .ios {
             guard let act = PhysicalIosActCommand(command) else { return }
             struct ActBody: Encodable { let command: PhysicalIosActCommand }
             let bodyText = String(decoding: try JSONEncoder().encode(ActBody(command: act)), as: UTF8.self)
@@ -98,6 +145,29 @@ extension LiveGoatCoreClient {
             try await sendDevicePost(environmentID: envID, path: path, bodyText: bodyText, timeoutMs: UInt64(PhysicalIosDeviceEndpoints.screenshotTimeoutMs))
             return
         }
+
+        // Priority 1: Live simulator/emulator hub WebSocket (`serve-sim/helper/ws` or `serve-emu/ws`),
+        // matching RN `device-stream.browser.ts` / `stream.ts` (live touches, keys, hardware buttons, rotate).
+        if let activeSession = frames.livePreview.activeHubSession(environmentID: envID, deviceKey: deviceKey),
+           activeSession.isInputReady {
+            let nextOrientation: String? = (command == .button(.rotate))
+                ? frames.livePreview.nextDeviceOrientation(environmentID: envID, deviceKey: deviceKey)
+                : nil
+            do {
+                if try await activeSession.send(command, nextOrientation: nextOrientation) {
+                    if let nextOrientation {
+                        frames.livePreview.recordDeviceOrientation(environmentID: envID, deviceKey: deviceKey, orientation: nextOrientation)
+                    }
+                    return
+                }
+            } catch {
+                // Socket closed mid-send: detach stale session and fall through to HTTP fallback.
+                frames.livePreview.unregisterHubSession(environmentID: envID, deviceKey: deviceKey, sessionID: activeSession.id)
+                await activeSession.close(reason: "send_failed")
+            }
+        }
+
+        // Priority 2: HTTP orientation action (`/api/device/action`).
         if case .button(.rotate) = command {
             let nextOrientation = frames.livePreview.nextDeviceOrientation(environmentID: envID, deviceKey: deviceKey)
             let body = DeviceHubProxyEndpoints.setOrientationBody(hostId: hostID, deviceId: deviceID, orientation: nextOrientation)
@@ -107,6 +177,10 @@ extension LiveGoatCoreClient {
             }
             throw DevicePreviewError.transport("Device rotation is not supported over remote phone relay.")
         }
+
+        // Priority 3: Pen HTTP simulator/emulator phone-relay input (`/api/device/input`) with canonical
+        // `PhoneRelayInput` schema. Synthesizes live touch phases into atomic tap/swipe so drag gestures
+        // survive request-based transport, and fails closed on 404 without calling `LocalUiOnly` RPCs.
         let effectiveCommand: DeviceInputCommand
         if case .touch(let phase, let pt) = command {
             guard let synthesized = frames.livePreview.synthesizeTouch(environmentID: envID, deviceKey: deviceKey, phase: phase, point: pt) else { return }
@@ -115,10 +189,180 @@ extension LiveGoatCoreClient {
             effectiveCommand = command
         }
         switch effectiveCommand {
-        case .touch(.begin, _), .touch(.move, _), .key(_, isDown: false): return
-        case .button(.rotate): throw DevicePreviewError.transport("Device rotation is not supported over remote phone relay.")
-        default: throw DevicePreviewError.transport("Device input is not available on this paired phone connection.")
+        case .touch(.begin, _), .touch(.move, _), .key(_, isDown: false):
+            return
+        case .button(.back) where platform == .ios:
+            return
+        case .button(.rotate):
+            throw DevicePreviewError.transport("Device rotation is not supported over remote phone relay.")
+        default:
+            guard let relayInput = Self.encodePhoneRelayInput(effectiveCommand) else { return }
+            let body = DeviceHubProxyEndpoints.phoneRelayInputBody(
+                hostId: hostID,
+                deviceId: deviceID,
+                platform: platform,
+                input: relayInput
+            )
+            if (try await performDeviceHttpJSON(
+                environmentID: envID,
+                method: "POST",
+                path: DeviceHubProxyEndpoints.inputPath,
+                jsonBody: body
+            )) != nil {
+                return
+            }
+            throw DevicePreviewError.transport("Device input is not available on this paired phone connection.")
         }
+    }
+
+    // MARK: - Live Hub WebSocket Lifecycle
+
+    private func runDeviceHubSocketSession(
+        environmentID: String,
+        hostID: String,
+        deviceID: String,
+        deviceKey: String,
+        platform: DevicePreviewPlatform,
+        seqCounter: DeviceStreamSequenceBox,
+        continuation: AsyncStream<DeviceStreamEvent>.Continuation
+    ) async {
+        let wsPath = DeviceHubProxyEndpoints.hubWebSocketPath(platform: platform, deviceId: deviceID, hostId: hostID)
+        guard let channel = try? await openDeviceHubSocket(environmentID: environmentID, wsPath: wsPath),
+              !Task.isCancelled else {
+            return
+        }
+        let session = DeviceHubActiveSession(platform: platform, channel: channel)
+        let previous = frames.livePreview.registerHubSession(environmentID: environmentID, deviceKey: deviceKey, session: session)
+        if let previous { await previous.close(reason: "replaced_by_new_stream") }
+        defer {
+            frames.livePreview.unregisterHubSession(environmentID: environmentID, deviceKey: deviceKey, sessionID: session.id)
+            Task { await session.close(reason: "hub_loop_ended") }
+        }
+        if platform == .android, let connected = session.applyExplicitInputConnected(true) {
+            continuation.yield(.inputConnected(connected))
+        }
+        for await event in channel.events {
+            if Task.isCancelled { break }
+            switch event {
+            case .opened:
+                if platform == .android, let connected = session.applyExplicitInputConnected(true) {
+                    continuation.yield(.inputConnected(connected))
+                }
+            case .binary(let data):
+                if let decoded = DeviceHubStreamCodec.decodeInboundBinary(data, platform: platform) {
+                    handleDeviceHubInbound(
+                        decoded,
+                        session: session,
+                        environmentID: environmentID,
+                        deviceKey: deviceKey,
+                        seqCounter: seqCounter,
+                        continuation: continuation
+                    )
+                }
+            case .text(let text):
+                if let decoded = DeviceHubStreamCodec.decodeInboundText(text) {
+                    handleDeviceHubInbound(
+                        decoded,
+                        session: session,
+                        environmentID: environmentID,
+                        deviceKey: deviceKey,
+                        seqCounter: seqCounter,
+                        continuation: continuation
+                    )
+                }
+            case .closed(let code, _):
+                session.markClosed()
+                if code == 1008 || code == 4401 {
+                    continuation.yield(.unauthorized)
+                    continuation.finish()
+                }
+                return
+            }
+        }
+    }
+
+    private func handleDeviceHubInbound(
+        _ decoded: DeviceHubInboundEvent,
+        session: DeviceHubActiveSession,
+        environmentID: String,
+        deviceKey: String,
+        seqCounter: DeviceStreamSequenceBox,
+        continuation: AsyncStream<DeviceStreamEvent>.Continuation
+    ) {
+        switch decoded {
+        case .screenConfig(let config):
+            frames.livePreview.recordDeviceOrientation(environmentID: environmentID, deviceKey: deviceKey, orientation: config.orientation)
+            if let connected = session.applyScreenConfig(config) {
+                continuation.yield(.inputConnected(connected))
+            }
+        case .inputAdmitted:
+            if let connected = session.applyIosInputAdmitted() {
+                continuation.yield(.inputConnected(connected))
+            }
+        case .inputConnected(let connected):
+            if let changed = session.applyExplicitInputConnected(connected) {
+                continuation.yield(.inputConnected(changed))
+            }
+        case .status(let status):
+            continuation.yield(.status(status))
+        case let .rawFrame(width, height, data):
+            let firstWsFrame = !session.hasLiveVideoFrames
+            session.markWsFramesActive()
+            if firstWsFrame {
+                continuation.yield(.status(.streaming))
+            }
+            continuation.yield(.frame(DevicePreviewFrame(seq: seqCounter.next(), width: width, height: height, imageData: data)))
+        case .unauthorized:
+            continuation.yield(.unauthorized)
+            continuation.finish()
+        }
+    }
+
+    private func openDeviceHubSocket(environmentID: String, wsPath: String) async throws -> any DeviceHubSocketChannel {
+        if let customOpener = frames.livePreview.deviceHubSocketOpener() {
+            return try await customOpener(environmentID, wsPath)
+        }
+        #if canImport(GoatClientCore)
+        guard bridge is UniFFINativeClientBridge,
+              let machine = lock.withLock({ pairedMachines[environmentID] }) else {
+            throw DevicePreviewError.transport("Device hub WebSocket requires an attached Pen transport.")
+        }
+        let phoneIdentity = try LiveGoatCoreClientPairing.loadPhoneIdentity(for: machine, bridge: bridge, store: machineStore)
+        let resolvedRelays = LiveGoatCoreClientPairing.resolvedRelays(
+            relays: machine.relays,
+            direct: machine.direct,
+            compiledRelays: bridge.compiledRelays()
+        )
+        var config = defaultPenTransportConfig()
+        config.channel = identity.penChannel == .dev ? .dev : .release
+        let transport = try PenTransportManager(config: config)
+        let socketID = "device-hub-\(UUID().uuidString)"
+        let channel = PenDeviceHubSocketChannel(transport: transport, socketID: socketID)
+        let options = PenOpenOptions(
+            socketId: socketID,
+            generation: 1,
+            nodeId: machine.nodeID,
+            remoteNoisePubB64: machine.remoteNoisePubB64,
+            localNoiseKeyB64: phoneIdentity.noiseKeyB64,
+            localSignKeyB64: "",
+            relays: resolvedRelays.relays,
+            fallbackRelays: resolvedRelays.fallbackRelays,
+            direct: machine.direct,
+            service: "goat2",
+            wsPath: wsPath,
+            timeoutMs: 5_000
+        )
+        do {
+            try transport.openSocket(options: options, listener: channel)
+            try await channel.waitUntilOpen()
+        } catch {
+            await channel.close(reason: "open_failed")
+            throw error
+        }
+        return channel
+        #else
+        throw DevicePreviewError.transport("Device hub WebSocket requires the GoatClientCore Pen runtime.")
+        #endif
     }
 
     public func devicePreviewShutdown(environmentID: String?, deviceKey: String) async throws {
@@ -294,5 +538,17 @@ extension LiveGoatCoreClient {
             return .transport("Device streaming is not available on this paired phone connection.")
         }
         return .transport(msg)
+    }
+}
+
+private final class DeviceStreamSequenceBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var seq: UInt64 = 0
+
+    func next() -> UInt64 {
+        lock.withLock {
+            seq &+= 1
+            return seq
+        }
     }
 }
