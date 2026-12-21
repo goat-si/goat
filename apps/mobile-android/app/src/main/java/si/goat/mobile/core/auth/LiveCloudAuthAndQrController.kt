@@ -43,6 +43,7 @@ import si.goat.mobile.features.pairing.pairing.AccountPendingApproval
 import si.goat.mobile.features.pairing.pairing.AccountRoomState
 import si.goat.mobile.features.pairing.pairing.AccountSessionSnapshot
 import si.goat.mobile.features.pairing.pairing.AccountSessionStatus
+import java.io.File
 
 /**
  * Unified live Cloud Auth & QR Approval controller backed by Rust `CloudAuthManagerHandle`,
@@ -68,25 +69,14 @@ internal class LiveCloudAuthAndQrController(
     private val cloudAuthManager: RustCloudAuthManagerBinding = RustCloudAuthManagerAdapter.open(
         secretStore = AndroidSecretStoreBridge(secretStore),
         dpopSigner = dpopSigner,
-        config = FfiCloudAuthConfig(allowLoopbackHttp = allowLoopbackHttp),
+        config = FfiCloudAuthConfig(
+            allowLoopbackHttp = allowLoopbackHttp,
+            stateDirPath = resolveCloudAuthStateDir(applicationContext),
+        ),
     ),
 ) {
-    private data class PendingSignInFlow(
-        val pkce: PkceSession,
-        val deviceCode: String,
-        val authUrl: String,
-        val noiseKeyB64: String,
-        val createdAtMs: Long = 0L,
-    )
-
-    private data class CloudMemberMeta(
-        val nodeId: String,
-        val name: String,
-        val noisePub: String,
-        val relays: List<String>,
-        val direct: List<String>,
-        val revoked: Boolean = false,
-    )
+    private data class PendingSignInFlow(val pkce: PkceSession, val deviceCode: String, val authUrl: String, val noiseKeyB64: String, val createdAtMs: Long = 0L)
+    private data class CloudMemberMeta(val nodeId: String, val name: String, val noisePub: String, val relays: List<String>, val direct: List<String>, val revoked: Boolean = false)
 
     private val lock = Any()
     private val penPairing = RustPenPairingServiceAdapter(bridge)
@@ -106,30 +96,18 @@ internal class LiveCloudAuthAndQrController(
         { synchronized(lock) { cachedMeshId } }, { meshId -> synchronized(lock) { cachedMeshId = meshId } },
     )
 
-    val pendingAuthUrl: String?
-        get() { ensureHydrated(); return synchronized(lock) { activePendingFlowLocked()?.authUrl } }
-
+    val pendingAuthUrl: String? get() { ensureHydrated(); return synchronized(lock) { activePendingFlowLocked()?.authUrl } }
     fun currentEntitlement(): String { ensureHydrated(); return synchronized(lock) { cachedEntitlement.orEmpty() } }
-
     fun cloudAuthSessionState(): FfiCloudSessionState { ensureHydrated(); return cloudAuthManager.sessionState(clockMs()) }
-
     fun dpopPublicKeyThumbprint(): String = cloudAuthManager.publicKeyThumbprint()
-
     fun mintDpopProof(httpMethod: String, targetUrl: String, nonce: String? = null, bindAccessToken: Boolean = true): FfiDpopProofResult {
         ensureHydrated()
         return cloudAuthManager.mintDpopProof(httpMethod, targetUrl, nonce, (clockMs() / 1000L).coerceAtLeast(1L), bindAccessToken)
     }
 
     fun toCloudAccountSnapshot(snap: AccountSessionSnapshot = _accountSession.value): CloudAccountSnapshot = CloudAccountSnapshot(
-        status = when (snap.status) {
-            AccountSessionStatus.SIGNED_OUT -> CloudAccountStatus.SIGNED_OUT
-            AccountSessionStatus.SIGNING_IN -> CloudAccountStatus.SIGNING_IN
-            AccountSessionStatus.AWAITING_APPROVAL -> CloudAccountStatus.AWAITING_APPROVAL
-            AccountSessionStatus.SIGNED_IN -> CloudAccountStatus.SIGNED_IN
-        },
-        account = snap.accountId?.let { id ->
-            CloudAccount(id, snap.email, snap.machines.map { CloudMachine(it.nodeId, it.name, it.online, it.revoked) })
-        },
+        status = CloudAccountStatus.valueOf(snap.status.name),
+        account = snap.accountId?.let { id -> CloudAccount(id, snap.email, snap.machines.map { CloudMachine(it.nodeId, it.name, it.online, it.revoked) }) },
         roomState = when (snap.roomState) {
             AccountRoomState.CONNECTED -> CloudRoomState.CONNECTED
             AccountRoomState.CONNECTING -> CloudRoomState.CONNECTING
@@ -149,21 +127,16 @@ internal class LiveCloudAuthAndQrController(
     private fun ensureHydrated() {
         synchronized(lock) { if (hydrated) return; hydrated = true }
         val vaultConflict = try {
-            cloudAuthManager.restoreSession(clockMs())
-            false
-        } catch (_: FfiCloudAuthException.Conflict) {
-            true
-        } catch (_: Throwable) {
-            false
-        }
+            cloudAuthManager.restoreSession(clockMs()); false
+        } catch (_: FfiCloudAuthException.Conflict) { true } catch (_: Throwable) { false }
         if (vaultConflict) return
         val rawMeta = runCatching { secretStore?.getString(MobileOAuthContract.CLOUD_META_SECRET_KEY) }.getOrNull()
         val rawTokens = runCatching { secretStore?.getString(MobileOAuthContract.CLOUD_TOKENS_SECRET_KEY) }.getOrNull()
         val rawPending = runCatching { secretStore?.getString(MobileOAuthContract.PENDING_OAUTH_FLOW_SECRET_KEY) }.getOrNull()
-        rawTokens?.let { runCatching { JSONObject(it) }.getOrNull() }?.let { tokenObj ->
+        rawTokens?.let { runCatching { JSONObject(it) }.getOrNull() }?.let { tok ->
             synchronized(lock) {
-                cachedEntitlement = tokenObj.optString("entitlement", "").trim().ifEmpty { null }
-                cachedAssertionJson = tokenObj.optString("assertionJson", "").trim().ifEmpty { null }
+                cachedEntitlement = tok.optString("entitlement", "").trim().ifEmpty { null }
+                cachedAssertionJson = tok.optString("assertionJson", "").trim().ifEmpty { null }
             }
         }
         val restoredPending = parsePersistedPendingFlow(rawPending)
@@ -177,16 +150,14 @@ internal class LiveCloudAuthAndQrController(
             }
             return
         }
-        val (machines, memberMetas) = parseAccountMembers(meta!!.optJSONArray("machines"))
+        val (machines, metas) = parseAccountMembers(meta!!.optJSONArray("machines"))
         synchronized(lock) {
             cachedMeshId = meta.optString("meshId", "").trim().ifEmpty { null }
-            memberMetaByNodeId.clear()
-            memberMetas.forEach { memberMetaByNodeId[it.nodeId] = it }
+            memberMetaByNodeId.clear(); metas.forEach { memberMetaByNodeId[it.nodeId] = it }
         }
         _accountSession.value = AccountSessionSnapshot(
             status = if (restoredPending != null) AccountSessionStatus.SIGNING_IN else AccountSessionStatus.SIGNED_IN,
-            accountId = accountId,
-            email = meta.optString("email", "").trim().ifEmpty { null },
+            accountId = accountId, email = meta.optString("email", "").trim().ifEmpty { null },
             machines = mergeOnlineWorkspaceMachines(machines),
             roomState = if (machines.any { it.online }) AccountRoomState.CONNECTED else AccountRoomState.DISCONNECTED,
             browserFlow = if (restoredPending != null) AccountBrowserFlow.OPEN else AccountBrowserFlow.NONE,
@@ -195,27 +166,19 @@ internal class LiveCloudAuthAndQrController(
 
     private fun parsePersistedPendingFlow(raw: String?): PendingSignInFlow? {
         val obj = raw?.takeIf { it.isNotBlank() }?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return null
-        val createdAtMs = obj.optLong("createdAtMs", 0L)
-        val now = clockMs()
+        val createdAtMs = obj.optLong("createdAtMs", 0L); val now = clockMs()
         if (createdAtMs <= 0L || now - createdAtMs > MobileOAuthContract.PENDING_OAUTH_FLOW_TTL_MS || createdAtMs - now > 60_000L) return null
-        val verifier = obj.optString("codeVerifier", "").trim()
-        val challenge = obj.optString("codeChallenge", "").trim()
+        val verifier = obj.optString("codeVerifier", "").trim(); val challenge = obj.optString("codeChallenge", "").trim()
         val method = obj.optString("codeChallengeMethod", "S256").trim().ifEmpty { "S256" }
-        val state = obj.optString("state", "").trim()
-        val deviceCode = obj.optString("deviceCode", "").trim()
-        val authUrl = obj.optString("authUrl", "").trim()
+        val state = obj.optString("state", "").trim(); val deviceCode = obj.optString("deviceCode", "").trim(); val authUrl = obj.optString("authUrl", "").trim()
         if (verifier.isEmpty() || challenge.isEmpty() || state.length < 16 || deviceCode.isEmpty() || authUrl.isEmpty()) return null
-        // Recover phone Noise key lazily on callback instead of duplicating key material (P2 #5).
         return PendingSignInFlow(PkceSession(verifier, challenge, method, state), deviceCode, authUrl, "", createdAtMs)
     }
 
     private fun activePendingFlowLocked(): PendingSignInFlow? {
-        val cur = pendingFlow ?: return null
-        val now = clockMs()
+        val cur = pendingFlow ?: return null; val now = clockMs()
         if (cur.createdAtMs > 0L && (now - cur.createdAtMs > MobileOAuthContract.PENDING_OAUTH_FLOW_TTL_MS || cur.createdAtMs - now > 60_000L)) {
-            pendingFlow = null
-            runCatching { secretStore?.remove(MobileOAuthContract.PENDING_OAUTH_FLOW_SECRET_KEY) }
-            return null
+            pendingFlow = null; runCatching { secretStore?.remove(MobileOAuthContract.PENDING_OAUTH_FLOW_SECRET_KEY) }; return null
         }
         return cur
     }
@@ -256,8 +219,7 @@ internal class LiveCloudAuthAndQrController(
             if (deviceCode.isEmpty() || userCode.isNullOrEmpty()) throw IllegalStateException("Auth service did not return a valid device login start.")
             val authUrl = MobileOAuthContract.buildDirectPkceOAuthUrl(base, cleanProvider, redirectUri, pkce, userCode, allowLoopbackHttp)
             val flow = PendingSignInFlow(pkce, deviceCode, authUrl, identity.noiseKeyB64, clockMs())
-            synchronized(lock) { pendingFlow = flow }
-            persistPendingFlow(flow)
+            synchronized(lock) { pendingFlow = flow }; persistPendingFlow(flow)
             if (!browserLauncher(authUrl)) {
                 clearPendingFlow()
                 val msg = sanitizeAccountError(IllegalStateException("ERR_NO_MATCHING_ACTIVITY"))
@@ -268,9 +230,7 @@ internal class LiveCloudAuthAndQrController(
             CoreActionResult.Accepted
         } catch (t: Throwable) {
             val safe = sanitizeAccountError(t)
-            _accountSession.update {
-                it.copy(status = if (it.accountId != null) AccountSessionStatus.SIGNED_IN else AccountSessionStatus.SIGNED_OUT, browserFlow = AccountBrowserFlow.NONE, error = safe)
-            }
+            _accountSession.update { it.copy(status = if (it.accountId != null) AccountSessionStatus.SIGNED_IN else AccountSessionStatus.SIGNED_OUT, browserFlow = AccountBrowserFlow.NONE, error = safe) }
             CoreActionResult.Unavailable(safe)
         }
     }
@@ -342,8 +302,7 @@ internal class LiveCloudAuthAndQrController(
             secretStore?.putString(
                 MobileOAuthContract.CLOUD_TOKENS_SECRET_KEY,
                 JSONObject().put("accountId", accountId).put("assertionJson", assertionJson).put("updatedAtMs", nowMs).apply {
-                    entitlement?.let { put("entitlement", it) }
-                    dpopJkt?.let { put("dpopThumbprint", it) }
+                    entitlement?.let { put("entitlement", it) }; dpopJkt?.let { put("dpopThumbprint", it) }
                 }.toString(),
             )
             _accountSession.value = AccountSessionSnapshot(
@@ -352,28 +311,21 @@ internal class LiveCloudAuthAndQrController(
             )
             val pairing = pairingControllerProvider()
             for (member in memberMetas) {
-                if (member.revoked) continue
-                runCatching {
-                    pairing.mergeCloudMachineMetadata(member.nodeId, member.name, member.noisePub, member.relays, member.direct)
-                }
+                if (!member.revoked) runCatching { pairing.mergeCloudMachineMetadata(member.nodeId, member.name, member.noisePub, member.relays, member.direct) }
             }
             persistMetaLocked()
             CoreValueResult.Success(toCloudAccountSnapshot())
         } catch (t: Throwable) {
             val safe = sanitizeAccountError(t)
             clearPendingFlow()
-            _accountSession.update {
-                it.copy(status = if (it.accountId != null) AccountSessionStatus.SIGNED_IN else AccountSessionStatus.SIGNED_OUT, browserFlow = AccountBrowserFlow.NONE, error = safe)
-            }
+            _accountSession.update { it.copy(status = if (it.accountId != null) AccountSessionStatus.SIGNED_IN else AccountSessionStatus.SIGNED_OUT, browserFlow = AccountBrowserFlow.NONE, error = safe) }
             CoreValueResult.Failure(safe)
         }
     }
 
     fun cancelAccountSignIn(): CoreActionResult {
         clearPendingFlow()
-        _accountSession.update {
-            it.copy(status = if (it.accountId != null) AccountSessionStatus.SIGNED_IN else AccountSessionStatus.SIGNED_OUT, browserFlow = AccountBrowserFlow.NONE, busyMachineId = null, error = null)
-        }
+        _accountSession.update { it.copy(status = if (it.accountId != null) AccountSessionStatus.SIGNED_IN else AccountSessionStatus.SIGNED_OUT, browserFlow = AccountBrowserFlow.NONE, busyMachineId = null, error = null) }
         return CoreActionResult.Accepted
     }
 
@@ -386,12 +338,9 @@ internal class LiveCloudAuthAndQrController(
         val existingHost = pairing.allHosts().firstOrNull { it.nodeId == trimmed || it.environmentId == trimmed }
         if (existingHost != null) {
             if (memberMeta != null && !memberMeta.revoked) {
-                runCatching {
-                    pairing.mergeCloudMachineMetadata(memberMeta.nodeId, memberMeta.name, memberMeta.noisePub, memberMeta.relays, memberMeta.direct)
-                }
+                runCatching { pairing.mergeCloudMachineMetadata(memberMeta.nodeId, memberMeta.name, memberMeta.noisePub, memberMeta.relays, memberMeta.direct) }
             }
-            val isRevoked = workspaceFlow.value.hosts.any { it.id == existingHost.environmentId && it.authExpired }
-            if (!isRevoked) return onReconnectHost(existingHost.environmentId)
+            if (workspaceFlow.value.hosts.none { it.id == existingHost.environmentId && it.authExpired }) return onReconnectHost(existingHost.environmentId)
         }
         val current = _accountSession.value
         if (current.accountId == null) return CoreActionResult.Unavailable("Sign in to GOAT Cloud before connecting an account machine.")
@@ -417,25 +366,16 @@ internal class LiveCloudAuthAndQrController(
                 val envId = parsed.optString("environmentId", "").trim().ifEmpty { existingHost?.environmentId ?: memberMeta.nodeId }
                 val deviceId = parsed.optString("deviceId", "").trim().ifEmpty { existingHost?.deviceId.orEmpty() }
                 val label = parsed.optString("label", "").trim().ifEmpty { machineName }
-                val upserted = pairing.upsertCloudAdmittedHost(
-                    environmentId = envId,
-                    nodeId = memberMeta.nodeId,
-                    label = label,
-                    remoteNoisePubB64 = memberMeta.noisePub,
-                    deviceId = deviceId,
-                    relays = relays,
-                    direct = memberMeta.direct,
-                )
+                val upserted = pairing.upsertCloudAdmittedHost(envId, memberMeta.nodeId, label, memberMeta.noisePub, deviceId, relays, memberMeta.direct)
                 _accountSession.update { it.copy(status = AccountSessionStatus.SIGNED_IN, pendingApproval = null, busyMachineId = null, error = null) }
                 return onReconnectHost(upserted.environmentId)
-            } else {
-                val requestId = parsed.optString("requestId", "").trim()
-                val compactCode = parsed.optString("code", "").trim().filter { it in '0'..'9' }
-                val resolvedName = parsed.optString("machineName", "").trim().ifEmpty { machineName }
-                if (requestId.isEmpty() || compactCode.length != 6) throw IllegalStateException("Machine did not return a valid 6-digit approval code.")
-                _accountSession.update {
-                    it.copy(status = AccountSessionStatus.AWAITING_APPROVAL, pendingApproval = AccountPendingApproval(requestId, trimmed, resolvedName, compactCode), busyMachineId = null, error = null)
-                }
+            }
+            val requestId = parsed.optString("requestId", "").trim()
+            val compactCode = parsed.optString("code", "").trim().filter { it in '0'..'9' }
+            val resolvedName = parsed.optString("machineName", "").trim().ifEmpty { machineName }
+            if (requestId.isEmpty() || compactCode.length != 6) throw IllegalStateException("Machine did not return a valid 6-digit approval code.")
+            _accountSession.update {
+                it.copy(status = AccountSessionStatus.AWAITING_APPROVAL, pendingApproval = AccountPendingApproval(requestId, trimmed, resolvedName, compactCode), busyMachineId = null, error = null)
             }
             CoreActionResult.Accepted
         } catch (t: Throwable) {
@@ -468,43 +408,41 @@ internal class LiveCloudAuthAndQrController(
 
     private fun parseAccountMembers(arr: JSONArray?): Pair<List<AccountMachine>, List<CloudMemberMeta>> {
         val len = arr?.length() ?: 0
-        val machines = ArrayList<AccountMachine>(len)
-        val metas = ArrayList<CloudMemberMeta>(len)
+        val machines = ArrayList<AccountMachine>(len); val metas = ArrayList<CloudMemberMeta>(len)
         for (i in 0 until len) {
-            val obj = arr?.optJSONObject(i) ?: continue
-            val nodeId = obj.optString("nodeId", "").trim().ifEmpty { continue }
-            val name = obj.optString("name", nodeId).trim().ifEmpty { nodeId }
-            val revoked = obj.optBoolean("revoked", obj.has("revokedAt") && !obj.isNull("revokedAt"))
-            machines += AccountMachine(nodeId, name, obj.optBoolean("online", false), revoked)
-            metas += CloudMemberMeta(nodeId, name, obj.optString("noisePub", "").trim(), LiveGoatCoreClientProjections.parseStringList(obj.optJSONArray("relays")), LiveGoatCoreClientProjections.parseStringList(obj.optJSONArray("direct")), revoked)
+            val o = arr?.optJSONObject(i) ?: continue
+            val nodeId = o.optString("nodeId", "").trim().ifEmpty { continue }
+            val name = o.optString("name", nodeId).trim().ifEmpty { nodeId }
+            val revoked = o.optBoolean("revoked", o.has("revokedAt") && !o.isNull("revokedAt"))
+            machines += AccountMachine(nodeId, name, o.optBoolean("online", false), revoked)
+            metas += CloudMemberMeta(nodeId, name, o.optString("noisePub", "").trim(), LiveGoatCoreClientProjections.parseStringList(o.optJSONArray("relays")), LiveGoatCoreClientProjections.parseStringList(o.optJSONArray("direct")), revoked)
         }
         return machines to metas
     }
 
     private fun persistMetaLocked() {
-        val snap = _accountSession.value
-        val accountId = snap.accountId ?: return
+        val snap = _accountSession.value; val accountId = snap.accountId ?: return
         val (meshId, memberCopy) = synchronized(lock) { cachedMeshId to memberMetaByNodeId.toMap() }
         val machinesArr = JSONArray().apply {
             for (m in snap.machines) {
                 val extra = memberCopy[m.nodeId]
-                put(
-                    JSONObject().put("nodeId", m.nodeId).put("name", m.name).put("online", m.online).put("revoked", m.revoked).apply {
-                        extra?.noisePub?.takeIf { it.isNotBlank() }?.let { put("noisePub", it) }
-                        if (!extra?.relays.isNullOrEmpty()) put("relays", JSONArray(extra!!.relays))
-                        if (!extra?.direct.isNullOrEmpty()) put("direct", JSONArray(extra!!.direct))
-                    },
-                )
+                put(JSONObject().put("nodeId", m.nodeId).put("name", m.name).put("online", m.online).put("revoked", m.revoked).apply {
+                    extra?.noisePub?.takeIf { it.isNotBlank() }?.let { put("noisePub", it) }
+                    if (!extra?.relays.isNullOrEmpty()) put("relays", JSONArray(extra!!.relays))
+                    if (!extra?.direct.isNullOrEmpty()) put("direct", JSONArray(extra!!.direct))
+                })
             }
         }
         val meta = JSONObject().put("accountId", accountId).put("machines", machinesArr).apply {
-            snap.email?.let { put("email", it) }
-            meshId?.let { put("meshId", it) }
+            snap.email?.let { put("email", it) }; meshId?.let { put("meshId", it) }
         }
         runCatching { secretStore?.putString(MobileOAuthContract.CLOUD_META_SECRET_KEY, meta.toString()) }
     }
 
     companion object {
+        internal fun resolveCloudAuthStateDir(context: Context?): String? =
+            context?.let { ctx -> (ctx.noBackupFilesDir ?: ctx.filesDir)?.let { File(it, "goat-cloud-auth").absolutePath } }
+
         private fun launchSystemBrowser(context: Context?, url: String): Boolean = context != null && runCatching {
             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             true
