@@ -8,8 +8,9 @@ use crate::auth::client_tokens::{
     AUTH_STANDARD_CLIENT_SCOPES, ClientTokenMode, SCOPE_ORCHESTRATION_APPROVE, redact_client_tokens,
 };
 use crate::connect::{
-    ConnectCommand, DEFAULT_INVITE_TTL_SECS, MAX_INVITE_TTL_SECS, MIN_INVITE_TTL_SECS,
-    validate_join_token, validate_login_url, validate_target_id,
+    ConnectCommand, ConnectPhoneCommand, DEFAULT_INVITE_TTL_SECS, MAX_INVITE_TTL_SECS,
+    MIN_INVITE_TTL_SECS, normalize_verify_code, validate_join_token, validate_login_url,
+    validate_phone_request_id, validate_target_id,
 };
 
 use super::service_cmd::{ServicePlatform, validate_label};
@@ -52,7 +53,11 @@ Global options (may appear anywhere):
 
 Commands:
   connect [status]
-  connect invite [--ttl <seconds>] [--phone]
+  connect invite [--ttl <seconds>] [--phone [--wait]]
+  connect phone [list]
+  connect phone pending
+  connect phone approve <request_id> [--verify-code <6-digit>]
+  connect phone deny <request_id>
   connect join <token_or_code> [--name <name>]
   connect join-qr
   connect login [--provider google|github|apple] [--login-url <url>] [--no-wait]
@@ -116,6 +121,7 @@ Commands:
   doctor --reindex-threads    (GOAT 2 must not be running on the data folder)
   doctor --storage [--dry-run] [--days <n>]
   storage audit [--days <n>] [--cache-dir <path>]
+  storage breakdown [--cache-dir <path>]
   storage reclaim [--days <n>] [--cache-dir <path>] [--dry-run | --yes]
   import goat1 [--from <dir>] [--dry-run]
   repl \"<code>\" [--thread <id> | --session <id>] [--timeout <ms>] [--reset]

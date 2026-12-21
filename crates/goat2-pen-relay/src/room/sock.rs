@@ -33,6 +33,8 @@ pub struct Sock {
     /// Initial verified entitlement from the upgrade handshake (in-band renewals update `Member.ent` and the server's
     /// `SockEntry.ent` mirror together under both locks).
     pub(crate) initial_ent: Option<Arc<Entitlement>>,
+    /// Stateless `rt-*` publisher route token commitment (32-byte digest only; raw preimage is never stored).
+    pub(crate) route_token_hash: Option<[u8; 32]>,
     /// An uplink that answered its challenge. Only the room sets it, under its lock; the reader reads it without one
     /// to pick the next message's limit, as Go does.
     pub(crate) authed: AtomicBool,
@@ -58,6 +60,7 @@ impl Sock {
         budget: Budget,
         jwt: SocketJwt,
         initial_ent: Option<Arc<Entitlement>>,
+        route_token_hash: Option<[u8; 32]>,
     ) -> Self {
         Sock {
             id,
@@ -70,6 +73,7 @@ impl Sock {
             room: OnceLock::new(),
             jwt,
             initial_ent,
+            route_token_hash,
             authed: AtomicBool::new(false),
             unauth_counted: AtomicBool::new(false),
             evicted: AtomicBool::new(false),

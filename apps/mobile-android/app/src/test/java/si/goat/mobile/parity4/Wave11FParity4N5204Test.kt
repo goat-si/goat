@@ -8,20 +8,20 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.features.voiceinput.VoiceDraftBinding
-import si.goat.mobile.features.voiceinput.VoiceDraftSnapshot
-import si.goat.mobile.features.voiceinput.VoiceErrorAction
-import si.goat.mobile.features.voiceinput.VoiceInputMessages
-import si.goat.mobile.features.voiceinput.VoiceInputState
-import si.goat.mobile.features.voiceinput.VoiceInputViewModel
-import si.goat.mobile.features.voiceinput.VoiceLocation
-import si.goat.mobile.features.voiceinput.VoicePermission
-import si.goat.mobile.features.voiceinput.VoicePhase
-import si.goat.mobile.features.voiceinput.VoiceTranscriber
-import si.goat.mobile.features.voiceinput.VoiceTranscriptionException
-import si.goat.mobile.features.voiceinput.defaultVoiceTranscriber
-import si.goat.mobile.features.voiceinput.resolveVoiceInputAvailability
-import si.goat.mobile.features.voiceinput.voicePresentation
+import si.goat.mobile.features.voice.VoiceDraftBinding
+import si.goat.mobile.features.voice.VoiceDraftSnapshot
+import si.goat.mobile.features.voice.VoiceErrorAction
+import si.goat.mobile.features.voice.VoiceInputMessages
+import si.goat.mobile.features.voice.VoiceInputState
+import si.goat.mobile.features.voice.VoiceInputViewModel
+import si.goat.mobile.features.voice.VoiceLocation
+import si.goat.mobile.features.voice.VoicePermission
+import si.goat.mobile.features.voice.VoicePhase
+import si.goat.mobile.features.voice.VoiceTranscriber
+import si.goat.mobile.features.voice.VoiceTranscriptionException
+import si.goat.mobile.features.voice.defaultVoiceTranscriber
+import si.goat.mobile.features.voice.resolveVoiceInputAvailability
+import si.goat.mobile.features.voice.voicePresentation
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class Wave11FParity4N5204Test {

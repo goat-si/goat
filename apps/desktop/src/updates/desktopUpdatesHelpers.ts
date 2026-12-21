@@ -1,6 +1,54 @@
-import { desktopText, DESKTOP_TEXT_EN, relocalizeDesktopText } from "../i18n/desktopText.ts";
+import type { UpdateStoragePort } from "./UpdateStoragePort.ts";
+import type { DesktopUpdateChannel } from "./updateChannels.ts";
+import type { PresencePort } from "./updatePresence.ts";
+import type { UpdateHostIdentity, UpdateInfo, UpdaterPort } from "./UpdaterPort.ts";
 import type { DesktopUpdateState } from "./updateMachine.ts";
-import type { UpdateInfo } from "./UpdaterPort.ts";
+import { desktopText, DESKTOP_TEXT_EN, relocalizeDesktopText } from "../i18n/desktopText.ts";
+
+export interface RunningWorkPort {
+  count(): number;
+  /** Actual count for display; unknown host state is treated as busy for scheduling. */
+  reportedCount?(): number | null;
+  subscribe(listener: () => void): () => void;
+  refresh?(): Promise<number>;
+}
+
+export type InstallChoice = "now" | "when-work-finishes" | "later";
+export type DesktopUpdateInstallPolicy = DesktopUpdateState["installPolicy"];
+export interface DesktopUpdatesOptions {
+  currentVersion: string;
+  channel: DesktopUpdateChannel;
+  installPolicy?: DesktopUpdateInstallPolicy;
+  updater: UpdaterPort & { detectBundleSwap?: () => Promise<boolean> | boolean };
+  runningWork: RunningWorkPort;
+  storage: UpdateStoragePort;
+  runtimeInfo?: { hostArch: string; appArch: string; runningUnderArm64Translation: boolean };
+  installationNotice?: string;
+  askInstall: () => Promise<InstallChoice>;
+  /** True when at least one trusted renderer window can display the in-app RestartActiveWorkDialog. */
+  hasLiveWindow?: () => boolean;
+  /** A staged target may adopt the current host. An absent proof makes a busy install wait. */
+  liveHostForUpdate?: (targetVersion: string, downloadedFile: string) => Promise<UpdateHostIdentity | null>;
+  /** Cancels any active handoff/helper cleanly before returning to ready. */
+  cancelHandOff?: () => Promise<void>;
+  /** Escape hatch: forces immediate quit & relaunch (stalled restart or unlinked bundle). */
+  forceQuitAndRelaunch?: () => Promise<void> | void;
+  /** Path to install-helper.log surfaced in error details. */
+  updateLogPath?: string;
+  detectBundleSwap?: (downloadedFile: string) => Promise<boolean> | boolean;
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => Date;
+  checkTimeoutMs?: number;
+  idleInstallDelayMs?: number;
+  restartStallTimeoutMs?: number;
+  /** A hung swap may be force-quit: false where an installer helper owns the relaunch (Windows NSIS handoff). */
+  swapEscapeHatch?: boolean;
+  presence?: PresencePort;
+  awayRecheckMs?: number;
+  autoDownload?: boolean;
+  log?: (line: string) => void;
+}
+export interface UpdateActionResult { accepted: boolean; completed: boolean; state: DesktopUpdateState }
 
 type DesktopTextCatalog = Parameters<typeof relocalizeDesktopText>[2];
 type RestartSnapshot = NonNullable<DesktopUpdateState["restart"]>;

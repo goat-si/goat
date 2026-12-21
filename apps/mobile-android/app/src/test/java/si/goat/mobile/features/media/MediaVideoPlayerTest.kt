@@ -9,6 +9,13 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import si.goat.mobile.features.media.studio.MAX_VIDEO_CACHE_BYTES
+import si.goat.mobile.features.media.studio.MEDIA_VIDEO_CACHE_SUBDIR
+import si.goat.mobile.features.media.studio.MediaVideoLoadStatus
+import si.goat.mobile.features.media.studio.MediaVideoPlaybackState
+import si.goat.mobile.features.media.studio.deleteVideoCacheFile
+import si.goat.mobile.features.media.studio.isDirectPlayableVideoUrl
+import si.goat.mobile.features.media.studio.writeBoundedVideoCacheFile
 
 class MediaVideoPlayerTest {
 

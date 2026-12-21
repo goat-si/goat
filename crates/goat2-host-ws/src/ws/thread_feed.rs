@@ -38,7 +38,9 @@ pub(super) fn started_frame<'a>(
     }
 }
 pub(super) fn send_started(tx: &Tx, sub: &str, id: &ThreadId, item: &TurnItem) {
-    send(tx, started_frame(sub, id, item));
+    let mut item_owned = item.clone();
+    goat2_host_kit::genui_sanitize::sanitize_turn_item(&mut item_owned);
+    send(tx, started_frame(sub, id, &item_owned));
 }
 pub(super) fn send_running(tx: &Tx, sub: &str, id: &ThreadId, items: Vec<Arc<TurnItem>>) {
     for item in items {

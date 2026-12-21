@@ -19,7 +19,7 @@ import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
 import java.time.Duration
 import org.robolectric.Shadows.shadowOf
-import si.goat.mobile.core.GoatRichContentHost
+import si.goat.mobile.core.media.GoatRichContentHost
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator

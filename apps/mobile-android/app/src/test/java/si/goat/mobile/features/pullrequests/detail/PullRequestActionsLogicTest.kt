@@ -5,16 +5,17 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.features.pullrequests.data.ChangeRequestTerminology
-import si.goat.mobile.features.pullrequests.data.PreviewPullRequestFixtures
-import si.goat.mobile.features.pullrequests.data.PullRequestAction
-import si.goat.mobile.features.pullrequests.data.PullRequestCapabilities
-import si.goat.mobile.features.pullrequests.data.PullRequestDetail
-import si.goat.mobile.features.pullrequests.data.PullRequestMergeMethod
-import si.goat.mobile.features.pullrequests.data.PullRequestMergeability
-import si.goat.mobile.features.pullrequests.data.PullRequestState
-import si.goat.mobile.features.pullrequests.data.PullRequestUpdateMethod
-import si.goat.mobile.features.pullrequests.data.PullRequestViewerPermissions
+import si.goat.mobile.features.prs.data.ChangeRequestTerminology
+import si.goat.mobile.features.prs.data.PreviewPullRequestFixtures
+import si.goat.mobile.features.prs.data.PullRequestAction
+import si.goat.mobile.features.prs.data.PullRequestCapabilities
+import si.goat.mobile.features.prs.data.PullRequestDetail
+import si.goat.mobile.features.prs.data.PullRequestMergeMethod
+import si.goat.mobile.features.prs.data.PullRequestMergeability
+import si.goat.mobile.features.prs.data.PullRequestState
+import si.goat.mobile.features.prs.data.PullRequestUpdateMethod
+import si.goat.mobile.features.prs.data.PullRequestViewerPermissions
+import si.goat.mobile.features.prs.detail.PullRequestActionsLogic
 
 class PullRequestActionsLogicTest {
     private val prTerm = ChangeRequestTerminology.forProvider("github")

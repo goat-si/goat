@@ -6,13 +6,15 @@ use goat2_host_diagnostics::storage_hygiene::DEFAULT_HYGIENE_AGE_DAYS;
 
 use super::{CliCommand, ParseError, flag_name_only};
 
-const STORAGE_USAGE: &str =
-    "usage: goat2 storage <audit|reclaim> [--days <n>] [--cache-dir <path>] [--dry-run | --yes]";
+const STORAGE_USAGE: &str = "usage: goat2 storage <audit|breakdown|reclaim> [--days <n>] [--cache-dir <path>] [--dry-run | --yes]";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StorageCommand {
     Audit {
         days: u32,
+        cache_dir: Option<PathBuf>,
+    },
+    Breakdown {
         cache_dir: Option<PathBuf>,
     },
     Reclaim {
@@ -27,9 +29,16 @@ pub(super) fn parse_storage(rest: &[String], json: bool) -> Result<CliCommand, P
     let Some((sub, tail)) = rest.split_first() else {
         return Err(ParseError::new("invalid_arguments", STORAGE_USAGE, json));
     };
-    let is_reclaim = match sub.as_str() {
-        "audit" | "status" => false,
-        "reclaim" | "clean" => true,
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Mode {
+        Audit,
+        Breakdown,
+        Reclaim,
+    }
+    let mode = match sub.as_str() {
+        "audit" | "status" => Mode::Audit,
+        "breakdown" => Mode::Breakdown,
+        "reclaim" | "clean" => Mode::Reclaim,
         _ => return Err(ParseError::new("invalid_arguments", STORAGE_USAGE, json)),
     };
 
@@ -42,7 +51,7 @@ pub(super) fn parse_storage(rest: &[String], json: bool) -> Result<CliCommand, P
     while idx < tail.len() {
         let arg = &tail[idx];
         match arg.as_str() {
-            "--days" => {
+            "--days" if mode != Mode::Breakdown => {
                 idx += 1;
                 let Some(raw) = tail.get(idx) else {
                     return Err(ParseError::new(
@@ -71,14 +80,16 @@ pub(super) fn parse_storage(rest: &[String], json: bool) -> Result<CliCommand, P
                 }
                 cache_dir = Some(PathBuf::from(raw));
             }
-            "--dry-run" if is_reclaim => {
+            "--dry-run" if mode == Mode::Reclaim => {
                 dry_run = true;
             }
-            "--yes" if is_reclaim => {
+            "--yes" if mode == Mode::Reclaim => {
                 yes = true;
             }
             other => {
-                if let Some(raw) = other.strip_prefix("--days=") {
+                if mode != Mode::Breakdown
+                    && let Some(raw) = other.strip_prefix("--days=")
+                {
                     days = parse_days(raw, json)?;
                 } else if let Some(raw) = other.strip_prefix("--cache-dir=") {
                     if raw.trim().is_empty() {
@@ -112,18 +123,18 @@ pub(super) fn parse_storage(rest: &[String], json: bool) -> Result<CliCommand, P
         ));
     }
 
-    if is_reclaim {
-        Ok(CliCommand::Storage(StorageCommand::Reclaim {
+    match mode {
+        Mode::Audit => Ok(CliCommand::Storage(StorageCommand::Audit {
+            days,
+            cache_dir,
+        })),
+        Mode::Breakdown => Ok(CliCommand::Storage(StorageCommand::Breakdown { cache_dir })),
+        Mode::Reclaim => Ok(CliCommand::Storage(StorageCommand::Reclaim {
             days,
             cache_dir,
             dry_run,
             yes,
-        }))
-    } else {
-        Ok(CliCommand::Storage(StorageCommand::Audit {
-            days,
-            cache_dir,
-        }))
+        })),
     }
 }
 

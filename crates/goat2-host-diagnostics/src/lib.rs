@@ -18,6 +18,7 @@ pub mod memtrace;
 pub mod problem_report;
 pub mod problem_report_zip;
 pub mod storage;
+pub mod storage_breakdown;
 pub mod storage_hygiene;
 pub mod storage_measure;
 pub mod strays;
@@ -59,6 +60,11 @@ pub use storage::{
     CONSENT_TICKETS_FILENAME, DEFAULT_TICKET_TTL_SECS, StorageCleanItemResult,
     StorageCleanSelection, StorageCompactionOutcome, StorageConsentGuard, StorageConsentTicket,
     StorageItemKind, StorageItemState, StorageUsageItem, StorageUsageReport,
+};
+pub use storage_breakdown::{
+    BoundedCleanupReport, BreakdownStatus, CategoryDiskUsage, CleanupBounds, CleanupItemReport,
+    CleanupOutcome, CleanupPolicy, CleanupScope, CleanupTarget, DiskUsageBreakdown,
+    DiskUsageCategory, StorageBreakdownService, ThreadDiskUsage, TraversalLimits,
 };
 pub use strays::{
     ProcessInspector, ProcessRow, STRAY_TEMPORARY_HOME_MIN_AGE_MS, StrayCleanupEntry,

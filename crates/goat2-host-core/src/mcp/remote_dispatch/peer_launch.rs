@@ -358,8 +358,6 @@ pub(super) async fn handle_remote_launch(
     .await
 }
 
-pub(super) use goat2_host_ports::mcp::remote_dispatch::default_folder_refusal;
-
 /// A launch result's `cwd` (MCP-T3 S6): where the thread works, absent while its worktree is still
 /// being prepared or failed.
 pub(super) async fn launch_cwds(host: &Host, card: &goat2_contracts::ThreadCard, out: &mut Value) {
@@ -469,15 +467,7 @@ pub(super) async fn execute_remote_launch(
         },
     };
     let wants_worktree = matches!(workspace_strategy, Some(WorkspaceStrategy::Worktree { .. }));
-    let default_cwd = std::path::Path::new(&host.inner.opts.default_cwd);
-    if wants_worktree
-        && managed_repo_root.is_none()
-        && bound_project_id.is_none()
-        && cwd.is_none()
-        && let Some(refusal) = default_folder_refusal(default_cwd).await
-    {
-        return refusal;
-    }
+    let has_managed_repo = managed_repo_root.is_some();
     let mut resolved_cwd = managed_repo_root
         .map(|p| p.to_string_lossy().into_owned())
         .or(cwd);
@@ -595,12 +585,7 @@ pub(super) async fn execute_remote_launch(
         run_id: incoming_launched_by.as_ref().and_then(|l| l.run_id.clone()),
     });
 
-    let workspace_root = std::path::PathBuf::from(&resolved_cwd);
-    // Right before the thread exists: the sender's Pool brain fence, as this machine confirmed
-    // it, still holds (a launch that waited past it creates nothing).
-    if let Some(refused) = crate::bot::pool_brain::call_deadline_refusal() {
-        return refused;
-    }
+    let workspace_root = goat2_host_worktree::home_path::expand_home_path(&resolved_cwd);
     // A keyed launch has a thread id of its key and a reservation on disk before anything is made:
     // a retry after a crash or a refused first input finds that thread and finishes it (PR 2 review).
     let launch_id = dedupe_key.map(|key| {
@@ -610,6 +595,21 @@ pub(super) async fn execute_remote_launch(
             .collect();
         ThreadId::new(format!("thr_{}", &digest[..32]))
     });
+    if wants_worktree
+        && !has_managed_repo
+        && launch_id
+            .as_ref()
+            .and_then(|id| host.inner.store.card(id))
+            .is_none()
+        && let Some(refusal) = check_worktree_repository_refusal(&workspace_root).await
+    {
+        return refusal;
+    }
+    // Right before the thread exists: the sender's Pool brain fence, as this machine confirmed
+    // it, still holds (a launch that waited past it creates nothing).
+    if let Some(refused) = crate::bot::pool_brain::call_deadline_refusal() {
+        return refused;
+    }
     // The files' identity is reserved with the launch: a recovery names the same files, and the
     // final receipt keeps them (PR 2 review r2).
     let files_digest = granted
@@ -680,6 +680,7 @@ pub(super) async fn execute_remote_launch(
                 parent: None,
                 launched_by,
                 engine: EngineConfig {
+                    additional_workspace_roots: None,
                     interaction_mode,
                     provider_instance_id: selection.instance_id.clone(),
                     model_selection: selection.clone(),
@@ -797,9 +798,16 @@ pub(super) async fn execute_remote_launch(
         });
     } else if message.is_some() || !files.attachments.is_empty() {
         let message = message.unwrap_or_default();
-        // Append the v1 remote reporting note to the launched thread's initial message so the
-        // remote agent knows how to call `origin.report` back to its origin.
-        let initial_text = format!("{message}\n\n{REPORTING_NOTE}");
+        // Append the v1 remote reporting note (and origin boardId when launched by a thread) so
+        // the remote agent knows how to call `origin.report` and `board.*` back to its origin.
+        let initial_text = if incoming_launched_by.is_some() {
+            let board_id = goat2_contracts::BoardId::for_owner(&caller_thread_id);
+            format!(
+                "{message}\n\n{REPORTING_NOTE}\nOrigin board: `{board_id}` (`board.join` / `board.post` / `board.read`)."
+            )
+        } else {
+            format!("{message}\n\n{REPORTING_NOTE}")
+        };
         let input = NewInput {
             context_records: Vec::new(),
             caller_run: None,

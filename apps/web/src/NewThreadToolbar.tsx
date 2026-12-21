@@ -14,29 +14,34 @@ import { ComposerSurface } from "./components/chat/ComposerSurface";
 import type { EnvironmentOption } from "./components/BranchToolbar.logic";
 import type { DraftId } from "./composerDraftStore";
 import { GOAT2_ENVIRONMENT_ID, localMachineLabel } from "./environment";
-import { GOAT2_NEW_THREAD_DRAFT_ID, GOAT2_SCRATCH_PROJECT_ID, applyNewThreadDefault, chooseNewThreadEnvMode, listedProjects, newThreadProject, setNewThreadWorkspace, useNewThreadDraft } from "./newThreadDraft";
+import { GOAT2_NEW_THREAD_DRAFT_ID, GOAT2_SCRATCH_PROJECT_ID, additionalNewThreadRoots, applyNewThreadDefault, chooseNewThreadEnvMode, listedProjects, newThreadProject, setNewThreadWorkspace, useNewThreadDraft } from "./newThreadDraft";
 import type { ThreadId } from "@goat2/contracts";
 import { NewThreadMachinePicker } from "./NewThreadMachinePicker";
+import { isHostedWeb } from "./hosted/hostedHttp";
+import { FolderWorkspacePicker } from "./FolderWorkspacePicker";
+import { NewThreadFolderPicker } from "./NewThreadFolderPicker";
 import { useExecutionMachine } from "./executionMachine.tsx";
 import { useOptionalHostClient } from "./host/HostProvider.tsx";
 import { setGoat2RefsClient } from "./state/vcs";
 import { useWebT } from "./i18n/index.ts";
 
-function NewThreadToolbarContent({ hasHostClient, hasMachinePicker, trailing }: { readonly hasHostClient: boolean; readonly hasMachinePicker: boolean; readonly trailing?: ReactNode }) {
+function NewThreadToolbarContent({ hasHostClient, hasMachinePicker, trailing, supportsAdditionalFolders }: { readonly hasHostClient: boolean; readonly hasMachinePicker: boolean; readonly trailing?: ReactNode; readonly supportsAdditionalFolders: boolean }) {
   const draft = useNewThreadDraft();
   const t = useWebT();
   const project = newThreadProject(draft);
-  const missingProject = draft.projectId !== GOAT2_SCRATCH_PROJECT_ID && draft.hostProjects.some((p) =>
+  const missingProject = !draft.namedWorkspace && draft.projectId !== GOAT2_SCRATCH_PROJECT_ID && draft.hostProjects.some((p) =>
     !p.archivedAt && !p.deletedAt && (draft.projectId === p.id || (draft.projectId === null && project.id === GOAT2_SCRATCH_PROJECT_ID)),
   ) && (draft.projectId === null || !listedProjects().some((p) => p.id === draft.projectId));
   const environments: ReadonlyArray<EnvironmentOption> = [
     { environmentId: GOAT2_ENVIRONMENT_ID, projectId: ProjectId.make(project.id), label: localMachineLabel(), isPrimary: true, machine: "laptop" },
   ];
   const remoteOffersWorktree = draft.machine !== null && project.id !== GOAT2_SCRATCH_PROJECT_ID && draft.worktreeProjectIds.includes(project.id);
-  const showGitControls = !draft.machine && project.id !== GOAT2_SCRATCH_PROJECT_ID;
+  const showGitControls = !draft.machine && !draft.namedWorkspace && project.id !== GOAT2_SCRATCH_PROJECT_ID;
 
   // Omit the sub-tray completely when there are no visible controls (e.g. No project on a single-machine host).
-  if (!hasMachinePicker && !remoteOffersWorktree && !missingProject && !showGitControls) {
+  const showWorkspaces = hasHostClient && !draft.machine && !isHostedWeb();
+  const showFolders = !draft.namedWorkspace && !draft.machine && (supportsAdditionalFolders || additionalNewThreadRoots(draft).length > 0);
+  if (!showWorkspaces && !showFolders && !hasMachinePicker && !remoteOffersWorktree && !missingProject && !showGitControls) {
     return trailing ? (
       <div data-new-thread-toolbar="" className="pointer-events-auto">
         <ComposerSurface.ContextStrip className="items-center gap-1 text-xs font-normal text-foreground/75 dark:text-muted-foreground">{trailing}</ComposerSurface.ContextStrip>
@@ -83,13 +88,15 @@ function NewThreadToolbarContent({ hasHostClient, hasMachinePicker, trailing }: 
         availableEnvironments={environments}
         packStart
       /></div> : null}
+      {showWorkspaces && <FolderWorkspacePicker key={`saved:${draft.machineRevision}`} supported={supportsAdditionalFolders} />}
+      {showFolders && <NewThreadFolderPicker key={draft.machineRevision} supported={supportsAdditionalFolders} />}
       {trailing}
       </ComposerSurface.ContextStrip>
     </div>
   );
 }
 
-function NewThreadToolbarWithHost({ trailing }: { readonly trailing?: ReactNode }) {
+function NewThreadToolbarWithHost({ trailing, supportsAdditionalFolders }: { readonly trailing?: ReactNode; readonly supportsAdditionalFolders: boolean }) {
   const draft = useNewThreadDraft();
   const { rows, resolved } = useExecutionMachine();
   // ratchet-allow react-effect-hooks -- synchronize the shared composer draft before paint, including Cmd+J.
@@ -97,16 +104,16 @@ function NewThreadToolbarWithHost({ trailing }: { readonly trailing?: ReactNode 
     applyNewThreadDefault(draft.generation, resolved);
   }, [draft.generation, resolved]);
   const hasMachinePicker = draft.blocked !== null || draft.machine !== null || rows.length > 1;
-  return <NewThreadToolbarContent hasHostClient hasMachinePicker={hasMachinePicker} trailing={trailing} />;
+  return <NewThreadToolbarContent hasHostClient hasMachinePicker={hasMachinePicker} trailing={trailing} supportsAdditionalFolders={supportsAdditionalFolders} />;
 }
 
 /** trailing: the composer footer's right end (MUX-2: the quiet "Open terminal (⌘J)" ghost, ml-auto). */
-export function NewThreadToolbar({ trailing }: { readonly trailing?: ReactNode } = {}) {
+export function NewThreadToolbar({ trailing, supportsAdditionalFolders = false }: { readonly trailing?: ReactNode; readonly supportsAdditionalFolders?: boolean } = {}) {
   // The machine picker talks to the host; a toolbar rendered without one (tests, previews) shows only this machine.
   const hostClient = useOptionalHostClient();
   if (hostClient) {
     setGoat2RefsClient(hostClient);
-    return <NewThreadToolbarWithHost trailing={trailing} />;
+    return <NewThreadToolbarWithHost trailing={trailing} supportsAdditionalFolders={supportsAdditionalFolders} />;
   }
-  return <NewThreadToolbarContent hasHostClient={false} hasMachinePicker={false} trailing={trailing} />;
+  return <NewThreadToolbarContent hasHostClient={false} hasMachinePicker={false} trailing={trailing} supportsAdditionalFolders={supportsAdditionalFolders} />;
 }

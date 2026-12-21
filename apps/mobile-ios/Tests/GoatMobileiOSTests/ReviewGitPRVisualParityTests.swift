@@ -76,7 +76,7 @@ final class ReviewGitPRVisualParityTests: XCTestCase {
 
     func testThreadReviewScreenUsesCanonicalGitSymbolAndTitledMenus() throws {
         let source = try String(
-            contentsOf: sourcesRoot().appendingPathComponent("Features/Review/ThreadReviewScreen.swift"),
+            contentsOf: sourcesRoot().appendingPathComponent("Features/DevTools/Diff/ThreadReviewScreen.swift"),
             encoding: .utf8
         )
         XCTAssertFalse(
@@ -146,7 +146,7 @@ final class ReviewGitPRVisualParityTests: XCTestCase {
 
     func testPullRequestsEmptyViewUsesPlainIconlessLayoutAndDrawerSearchable() throws {
         let viewSource = try String(
-            contentsOf: sourcesRoot().appendingPathComponent("Features/PullRequests/PullRequestsView.swift"),
+            contentsOf: sourcesRoot().appendingPathComponent("Features/PRs/PullRequestsView.swift"),
             encoding: .utf8
         )
         XCTAssertFalse(

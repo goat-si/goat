@@ -136,6 +136,11 @@ pub trait WsHost: Send + Sync + 'static {
     fn bot_api_data_dir(&self) -> Option<std::path::PathBuf> {
         None
     }
+    /// Data directory under which owner-only remote invocation audit logs are written
+    /// (`<data_dir>/audit/remote-calls.jsonl`); None disables audit writing on synthetic test hosts.
+    fn audit_data_dir(&self) -> Option<std::path::PathBuf> {
+        None
+    }
     /// Whether this host serves `codex_hooks` (`list` and `update`) for Codex hook approval.
     fn codex_hooks_served(&self) -> bool {
         false
@@ -1447,6 +1452,11 @@ pub trait McpHost: Send + Sync + 'static {
     }
     async fn thread_list(&self, caller: &Caller, args: ThreadListArgs) -> SurfaceResult;
     async fn thread_wait(&self, caller: &Caller, args: ThreadWaitArgs) -> SurfaceResult;
+    /// Returns true when an omitted-`host` `thread.wait` will auto-route to a remote peer launched
+    /// by `caller`, so the MCP edge grants remote timeout headroom.
+    fn thread_wait_uses_remote_host(&self, _caller: &Caller, _thread_id: &ThreadId) -> bool {
+        false
+    }
     /// `thread.replies_inbox` (lane goat2_mcp_reply_delivery S3): the outside MCP client's replies after
     /// its cursor.
     async fn thread_replies_inbox(
@@ -2508,6 +2518,16 @@ pub trait McpHost: Send + Sync + 'static {
             false,
         )
     }
+    /// MCP `tasks/list`: list delegated child tasks and launches owned by the calling thread.
+    async fn task_list(&self, caller: &Caller, args: TaskListArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "task.list is not supported here",
+            false,
+        )
+    }
     /// `task.cancel`: cancel a running delegated child task or launched thread.
     async fn task_cancel(&self, caller: &Caller, args: TaskCancelArgs) -> SurfaceResult {
         let _ = (caller, args);
@@ -2547,6 +2567,25 @@ pub trait McpHost: Send + Sync + 'static {
     ) -> Option<SurfaceResult> {
         let _ = (caller, path, args);
         None
+    }
+    /// Peer-authorized host-level `repo.map` (`projectId` or absolute `path` outside a thread),
+    /// called only after the owning host verified the bound full peer (`RemoteThreads` + `ControlThreads`).
+    async fn peer_repo_map(&self, _peer_id: &str, _args: serde_json::Value) -> SurfaceResult {
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "peer repo.map is not supported here",
+            false,
+        )
+    }
+    /// Calling-machine check for remote `repo.map` targeting another machine's project or
+    /// outside-workspace absolute path (called before handshake and rechecked before send).
+    async fn authorize_remote_repo_map(
+        &self,
+        _caller: &Caller,
+        _target: &crate::remote_symmetry::RemoteRepoMapTarget,
+    ) -> Result<(), SurfaceResult> {
+        Ok(())
     }
     /// Recheck live authority before a keyed channel action, including cached receipts.
     async fn authorize_channel_action(

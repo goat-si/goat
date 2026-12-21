@@ -9,7 +9,7 @@ final class S8P11KeyboardDismissTests: XCTestCase {
     private func source(_ file: String) throws -> String {
         try String(
             contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-                .deletingLastPathComponent().appendingPathComponent("Sources/Features/Thread/\(file)"),
+                .deletingLastPathComponent().appendingPathComponent("Sources/Features/Threads/Detail/\(file)"),
             encoding: .utf8
         )
     }

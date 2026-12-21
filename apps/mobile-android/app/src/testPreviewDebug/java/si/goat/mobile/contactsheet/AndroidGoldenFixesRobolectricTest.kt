@@ -27,10 +27,10 @@ import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowChoreographer
 import org.robolectric.shadows.ShadowTrace
 import si.goat.mobile.DemoLaunch
-import si.goat.mobile.MainActivity
+import si.goat.mobile.app.MainActivity
 import si.goat.mobile.R
 import si.goat.mobile.navigation.GoatRouteName
-import si.goat.mobile.ui.workspace.WorkspaceTab
+import si.goat.mobile.navigation.WorkspaceTab
 
 /**
  * Focused Robolectric regression coverage for the four Android 15 vs RN golden fixes:

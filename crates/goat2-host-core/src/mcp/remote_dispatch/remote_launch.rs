@@ -456,9 +456,45 @@ pub(super) async fn launch_on_remote_peer(
             Some((peer_machine, peer_node_id.clone())),
         );
     }
+    if let Some(card) = caller_card
+        && !deduplicated
+        && let Some(target_tid) = remote_thread_id.as_ref()
+    {
+        let full_peer = host
+            .inner
+            .secrets
+            .memory()
+            .peer_access()
+            .is_some_and(|a| a.peer_may(&peer_node_id, PeerCapability::ControlThreads));
+        let parts = (
+            goat2_host_peer::rpc::remote_partition(full_peer),
+            crate::bot::capabilities::board_partition(host, &caller.thread_id),
+        );
+        let _hub_guard = if card.bot_id.is_some() {
+            host.bot_runtime().begin_bot_write(host).await.ok()
+        } else {
+            None
+        };
+        if card.bot_id.is_none() || _hub_guard.is_some() {
+            let _ = host
+                .board()
+                .enrol_remote_child_if_board_exists(
+                    caller.thread_id.clone(),
+                    target_tid.clone(),
+                    parts,
+                )
+                .await;
+        }
+    }
     if let Some(obj) = value.as_object_mut() {
         obj.insert("host".to_owned(), json!(peer_name));
         obj.insert("peerNodeId".to_owned(), json!(peer_node_id));
+        if caller_card.is_some() {
+            obj.insert(
+                "boardId".to_owned(),
+                json!(goat2_contracts::BoardId::for_owner(&caller.thread_id)),
+            );
+        }
     }
     SurfaceResult::ok(value)
 }

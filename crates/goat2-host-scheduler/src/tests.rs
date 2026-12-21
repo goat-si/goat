@@ -1240,6 +1240,7 @@ async fn notification_policy_emits_or_suppresses_user_notified_end_to_end() {
 
         let bound_tid = host
             .command(ClientFrame::StartThread {
+                additional_workspace_roots: None,
                 context_records: None,
                 interaction_mode: None,
                 attachments: None,
@@ -1661,6 +1662,7 @@ async fn manual_run_now_coalesces_unstarted_firing_behind_busy_bound_thread() {
     // Start a bound thread with an active initial turn so it is busy.
     let bound_tid = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,
@@ -1900,6 +1902,7 @@ async fn concurrent_manual_run_now_burst_coalesces_on_busy_bound_thread() {
 
     let bound_tid = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,
@@ -2015,6 +2018,7 @@ async fn manual_run_now_dispatches_fresh_after_cancel_or_edit_and_wakes_on_shutd
 
     let bound_tid = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,

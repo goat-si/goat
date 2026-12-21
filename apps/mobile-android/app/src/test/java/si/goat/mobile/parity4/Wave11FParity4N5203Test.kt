@@ -26,18 +26,18 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowTrace
-import si.goat.mobile.MainActivity
-import si.goat.mobile.core.UnboundGoatCoreClient
-import si.goat.mobile.features.remotebrowser.RemoteBrowserClient
-import si.goat.mobile.features.remotebrowser.RemoteBrowserControlState
-import si.goat.mobile.features.remotebrowser.RemoteBrowserFrame
-import si.goat.mobile.features.remotebrowser.RemoteBrowserInput
-import si.goat.mobile.features.remotebrowser.RemoteBrowserOpenResult
-import si.goat.mobile.features.remotebrowser.RemoteBrowserSource
-import si.goat.mobile.features.remotebrowser.RemoteBrowserSurface
-import si.goat.mobile.features.remotebrowser.RemoteBrowserTab
-import si.goat.mobile.features.remotebrowser.RemoteBrowserTabOwner
-import si.goat.mobile.features.remotebrowser.RemoteBrowserViewModel
+import si.goat.mobile.app.MainActivity
+import si.goat.mobile.core.rpc.UnboundGoatCoreClient
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserClient
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserControlState
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserFrame
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserInput
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserOpenResult
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserSource
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserSurface
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserTab
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserTabOwner
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserViewModel
 import si.goat.mobile.navigation.GoatDeepLink
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
@@ -45,9 +45,9 @@ import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.LocalGoatNavigator
-import si.goat.mobile.ui.features.thread.ThreadDraftStore
-import si.goat.mobile.ui.theme.GoatNativeTheme
-import si.goat.mobile.ui.workspace.registerWorkspaceDestinations
+import si.goat.mobile.features.threads.detail.ThreadDraftStore
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.navigation.registerWorkspaceDestinations
 
 /**
  * N5-203: ThreadBrowserPreview carries optional `tabId` and `surface` (browser or desktop) from deep links

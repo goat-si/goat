@@ -180,6 +180,7 @@ struct Bridge {
     cell: String,
     mode: CellMode,
     deadline_ms: u64,
+    cell_start: Instant,
     next_id: u64,
     count: usize,
     tool_counts: BTreeMap<String, usize>,

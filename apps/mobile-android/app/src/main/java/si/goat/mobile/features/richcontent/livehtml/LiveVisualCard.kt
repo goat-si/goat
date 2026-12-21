@@ -64,13 +64,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import si.goat.mobile.R
-import si.goat.mobile.ui.components.GoatHairline
-import si.goat.mobile.ui.components.goatFloatingSurface
-import si.goat.mobile.ui.theme.GoatLayout
-import si.goat.mobile.ui.theme.GoatRadius
-import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.theme.GoatTokens
-import si.goat.mobile.ui.theme.GoatType
+import si.goat.mobile.designsystem.components.GoatHairline
+import si.goat.mobile.designsystem.components.goatFloatingSurface
+import si.goat.mobile.designsystem.theme.GoatLayout
+import si.goat.mobile.designsystem.theme.GoatRadius
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.theme.GoatType
 
 private val LIVE_VISUAL_CARD_SHAPE = RoundedCornerShape(14.dp)
 private val LIVE_VISUAL_BANNER_BUTTON_SHAPE = RoundedCornerShape(10.dp)

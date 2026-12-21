@@ -19,7 +19,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -34,17 +33,19 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import si.goat.mobile.R
-import si.goat.mobile.core.ArtifactRecord
-import si.goat.mobile.core.GoatRichContentHost
-import si.goat.mobile.core.HostCallResult
+import si.goat.mobile.core.media.ArtifactRecord
+import si.goat.mobile.core.media.GoatRichContentHost
+import si.goat.mobile.core.media.HostCallResult
 import si.goat.mobile.features.richcontent.ProvideRichContent
 import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.LocalGoatNavigator
-import si.goat.mobile.ui.components.GoatHairline
-import si.goat.mobile.ui.components.GoatSecondaryButton
-import si.goat.mobile.ui.theme.GoatTheme
+import si.goat.mobile.designsystem.components.GoatHairline
+import si.goat.mobile.designsystem.components.GoatSecondaryButton
+import si.goat.mobile.designsystem.theme.GoatTheme
 
 internal enum class InitialLoadStatus {
     LOADING,
@@ -139,8 +140,10 @@ internal suspend fun loadInitialArtifact(
     onStatus: (InitialLoadStatus) -> Unit,
     onArtifact: (ArtifactRecord) -> Unit,
 ) {
-    val cached = cache.readDetail(args.artifactId)?.value?.artifact
-        ?: cache.readList()?.value?.firstOrNull { it.artifactId == args.artifactId }
+    val cached = withContext(Dispatchers.IO) {
+        cache.readDetail(args.artifactId)?.value?.artifact
+            ?: cache.readList()?.value?.firstOrNull { it.artifactId == args.artifactId }
+    }
     if (cached != null) {
         onArtifact(cached)
         return
@@ -155,7 +158,7 @@ internal suspend fun loadInitialArtifact(
     when (result) {
         is HostCallResult.Success -> onArtifact(result.value.artifact)
         is HostCallResult.Failure -> {
-            if (result.error.isDenied) cache.clear()
+            if (result.error.isDenied) withContext(Dispatchers.IO) { cache.clear() }
             onStatus(InitialLoadStatus.FAILED)
         }
     }
@@ -307,6 +310,49 @@ private fun ScopedArtifactViewer(
         onDispose { controller.dispose() }
     }
 
+    DisposableEffect(host, args.environmentId, connected) {
+        val parityHost = host as? ArtifactParityHost
+        val subId = if (connected && parityHost != null) parityHost.subscribeArtifacts(args.environmentId) else null
+        onDispose {
+            if (subId != null && parityHost != null) {
+                parityHost.unsubscribeArtifacts(args.environmentId, subId)
+            }
+        }
+    }
+
+    LaunchedEffect(controller, args.environmentId, connected) {
+        ArtifactInvalidationEpochStore.events.collect { event ->
+            if (event.environmentId != args.environmentId) return@collect
+            val prevViewer = controller.uiState.value.viewer
+            val wasTrackingLatest = prevViewer == null || prevViewer.version == null ||
+                prevViewer.version == prevViewer.artifact.latestVersion
+            val versionAdvanced = prevViewer != null &&
+                event.artifact.artifactId == prevViewer.artifact.artifactId &&
+                event.artifact.latestVersion > prevViewer.artifact.latestVersion
+
+            controller.applyLiveInvalidation(event)
+
+            if (event.deleted && event.artifact.artifactId == initialArtifact.artifactId) {
+                ArtifactNoticeStore.setNotice(strings.deletedNotice())
+                onBack()
+            } else if (
+                !event.deleted &&
+                !event.localWrite &&
+                event.artifact.artifactId == initialArtifact.artifactId &&
+                connected &&
+                versionAdvanced &&
+                wasTrackingLatest
+            ) {
+                controller.openArtifact(
+                    artifact = event.artifact,
+                    connected = true,
+                    initialVersion = event.artifact.latestVersion,
+                    forceInitialVersion = true,
+                )
+            }
+        }
+    }
+
     LaunchedEffect(controller, initialArtifact, connected, args.version) {
         controller.openArtifact(
             artifact = initialArtifact,
@@ -315,7 +361,7 @@ private fun ScopedArtifactViewer(
         )
     }
 
-    val state by controller.uiState.collectAsState()
+    val state by controller.uiState.collectAsStateWithLifecycle()
     val viewer = state.viewer
 
     BackHandler(enabled = true) {

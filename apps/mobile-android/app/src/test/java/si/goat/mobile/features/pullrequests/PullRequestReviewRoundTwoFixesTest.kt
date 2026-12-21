@@ -16,23 +16,23 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.features.pullrequests.activity.PullRequestActivityStateHolder
-import si.goat.mobile.features.pullrequests.data.PullRequestActivity
-import si.goat.mobile.features.pullrequests.data.PullRequestLinkedThread
-import si.goat.mobile.features.pullrequests.data.PullRequestRef
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewDraftStore
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewMode
-import si.goat.mobile.features.pullrequests.data.PullRequestTarget
-import si.goat.mobile.features.pullrequests.data.ReviewDraft
-import si.goat.mobile.features.pullrequests.data.ReviewDraftPersistence
-import si.goat.mobile.features.pullrequests.detail.PullRequestAgentLogic
-import si.goat.mobile.features.pullrequests.detail.PullRequestAgentTask
-import si.goat.mobile.features.pullrequests.detail.PullRequestDetailViewModel
-import si.goat.mobile.features.pullrequests.sheets.PullRequestReviewStateHolder
-import si.goat.mobile.ui.features.thread.ThreadDraftStore
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.features.prs.activity.PullRequestActivityStateHolder
+import si.goat.mobile.features.prs.data.PullRequestActivity
+import si.goat.mobile.features.prs.data.PullRequestLinkedThread
+import si.goat.mobile.features.prs.data.PullRequestRef
+import si.goat.mobile.features.prs.data.PullRequestReviewDraftStore
+import si.goat.mobile.features.prs.data.PullRequestReviewMode
+import si.goat.mobile.features.prs.data.PullRequestTarget
+import si.goat.mobile.features.prs.data.ReviewDraft
+import si.goat.mobile.features.prs.data.ReviewDraftPersistence
+import si.goat.mobile.features.prs.detail.PullRequestAgentLogic
+import si.goat.mobile.features.prs.detail.PullRequestAgentTask
+import si.goat.mobile.features.prs.detail.PullRequestDetailViewModel
+import si.goat.mobile.features.prs.sheets.PullRequestReviewStateHolder
+import si.goat.mobile.features.threads.detail.ThreadDraftStore
 
 /** Regressions for review round 2: draft saves outlive the sheet, ordered activity reads, agent destinations. */
 @OptIn(ExperimentalCoroutinesApi::class)

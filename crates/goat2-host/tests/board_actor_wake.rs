@@ -179,6 +179,7 @@ async fn start_user_thread(t: &T, key: &str, text: Option<&str>) -> ThreadId {
     let value = t
         .host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,
@@ -1184,8 +1185,10 @@ async fn goat_call(t: &T, thread: &ThreadId, path: &str, args: serde_json::Value
     }
 }
 
-/// Hotfix 2026-12-16: a board a thread creates by using it (here `board.plan.update`) is
-/// `board_only`, so a routine result of a child on it goes to the board and wakes nobody.
+/// Hotfix 2026-12-16 (+ #6822 settled-work quiescence): a board a thread creates by using it
+/// (here `board.plan.update`) is `board_only`, so a routine result of a child on it goes to the
+/// board without waking the parent while a sibling worker is still active, and wakes the idle
+/// parent once via a board wake when the last active worker settles.
 #[tokio::test]
 async fn a_board_created_over_mcp_is_board_only_so_a_routine_child_result_stays_on_it() {
     let t = setup().await;
@@ -1200,20 +1203,40 @@ async fn a_board_created_over_mcp_is_board_only_so_a_routine_child_result_stays_
         Some(Wake::BoardOnly)
     );
     let me = caller(&t, &parent).await;
-    let child = start_child(&t, &me, None).await;
-    eventually("child running", || running(&t, &child)).await;
-    // The child uses the board, which enrols it as a member.
+    let child1 = start_child(&t, &me, None).await;
+    let child2 = start_child(&t, &me, None).await;
+    eventually("children running", || {
+        running(&t, &child1) && running(&t, &child2)
+    })
+    .await;
+    // Both children use the board, which enrols them as active members.
     let read = serde_json::json!({"boardId": board.as_str()});
-    goat_call(&t, &child, "board.read", read).await;
-    t.fake.finish_turn(&parent, "started the child");
+    goat_call(&t, &child1, "board.read", read.clone()).await;
+    goat_call(&t, &child2, "board.read", read).await;
+    t.fake.finish_turn(&parent, "started the children");
     eventually("parent idle", || !running(&t, &parent)).await;
-    t.fake.finish_turn(&child, "the child result");
-    eventually("child reported", || reported(&t, &parent) == 1).await;
+    // First child finishes while sibling child2 is still active -> stays silent on board_only.
+    t.fake.finish_turn(&child1, "the first child result");
+    eventually("first child reported", || reported(&t, &parent) == 1).await;
     let done = done_events(&t, &parent);
-    assert_eq!(done.len(), 1, "the result is on the board");
-    assert!(done[0].text.contains("the child result"));
+    assert_eq!(done.len(), 1, "the first result is on the board");
+    assert!(done[0].text.contains("the first child result"));
     assert_eq!(child_wakes(&t, &parent), 0, "no child-finished wake");
-    assert_eq!(turns(&t, &parent), 1, "the parent ran no second turn");
+    assert_eq!(
+        accepted(&t, &parent, "board-wake:").len(),
+        0,
+        "no board wake while sibling worker is still active"
+    );
+    assert_eq!(turns(&t, &parent), 1, "the parent ran no second turn yet");
+
+    // Second (last) child finishes -> settled-work quiescence wakes idle parent once via board wake.
+    t.fake.finish_turn(&child2, "the second child result");
+    eventually("quiescence board wake starts parent", || {
+        turns(&t, &parent) == 2 && accepted(&t, &parent, "board-wake:").len() == 1
+    })
+    .await;
+    assert_eq!(child_wakes(&t, &parent), 0, "no child-finished wake");
+    assert_eq!(done_events(&t, &parent).len(), 2);
 }
 
 /// Hotfix 2026-12-16: a post that is both addressed to a thread and satisfies its parked
@@ -1912,4 +1935,79 @@ async fn host_board_status_and_operator_wake_work_end_to_end() {
     assert!(wake_res.delivered);
     assert_eq!(wake_res.thread_key, owner);
     eventually("owner started by operator wake", || turns(&t, &owner) == 1).await;
+}
+
+#[tokio::test]
+async fn an_urgent_board_wake_does_not_race_ahead_of_a_pending_followup() {
+    let (t, owner, member, member_id) = wake_fixture(false, "turn-1").await;
+    // Queue an explicit person Followup turn while turn 1 is still active.
+    t.host
+        .command(ClientFrame::SendInput {
+            machine: None,
+            context_records: None,
+            req_id: "r-person-followup-1".into(),
+            client_request_id: "person-followup-1".into(),
+            thread_id: member.clone(),
+            text: "queued-followup-turn".into(),
+            mode: InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+            expected_pool_owner: None,
+            model_override: None,
+        })
+        .await
+        .unwrap();
+    let person_followup = accepted(&t, &member, "person-followup-1")
+        .into_iter()
+        .next()
+        .expect("person followup accepted");
+    assert_eq!(person_followup.mode, InputMode::Followup);
+
+    // Deliver an urgent board wake while the person Followup is pending, then tick item/usage.
+    post_wake(
+        &t,
+        &owner,
+        &member,
+        &member_id,
+        "urgent-behind-followup",
+        true,
+    )
+    .await;
+    item_tick(&t, &member, 1);
+    usage_tick(&t, &member);
+    wake_goal(&t, &member, "paused", "barrier").await;
+
+    // Ordering barrier: urgent board wake must NOT steer ahead of the pending Followup turn.
+    assert_eq!(
+        steers(&t, &member),
+        0,
+        "urgent board wake raced ahead of pending Followup"
+    );
+    let queued = queued_wakes(&t, &member);
+    assert_eq!(queued.len(), 2);
+    assert_eq!(queued[0].input_id, person_followup.input_id);
+    assert_eq!(queued[1].mode, InputMode::Followup);
+    let urgent_wake_id = queued[1].input_id.clone();
+    assert_eq!(turns(&t, &member), 1);
+
+    // Finishing turn 1 must run the person's Followup as turn 2 FIRST.
+    t.fake.finish_turn(&member, "done-1");
+    eventually("turn 2 runs person Followup first", || {
+        t.fake.calls().into_iter().any(|c| {
+            matches!(c, FakeCall::Turn { thread_id, input_ids, .. }
+                if thread_id == member
+                    && input_ids.contains(&person_followup.input_id.to_string())
+                    && !input_ids.contains(&urgent_wake_id.to_string()))
+        })
+    })
+    .await;
+
+    // Once the Followup barrier has left the pending queue (turn 2 started), the urgent board wake
+    // may steer at the next item tick.
+    item_tick(&t, &member, 2);
+    eventually(
+        "urgent board wake delivers after Followup barrier clears",
+        || steers(&t, &member) == 1 && queued_wakes(&t, &member).is_empty(),
+    )
+    .await;
 }

@@ -42,6 +42,7 @@ const KNOWN_CODES: &[&str] = &[
     "apiKeySpendLimitExceeded",
     "projectSpendLimitExceeded",
     "organizationSpendLimitExceeded",
+    "gatewaySpendLimitExceeded",
     "modelNotFound",
     "policyCapacityUnavailable",
     "bioPolicy",
@@ -58,6 +59,47 @@ pub(crate) fn active_writer_message(code: i64, message: &str) -> Option<&'static
     .then_some(
         "This Codex thread is already open in another client (active writer conflict). Close it in the other client or start a new thread before continuing.",
     )
+}
+
+/// True when a `thread/resume` JSON-RPC error represents `ModelProviderError::modelProviderMismatch`
+/// (`schema/codex-0.179.0/v2/ModelProviderError.json`). Structured `error.data` takes precedence
+/// so policy conflicts (`modelProviderPolicyConflict`) or unconfigured providers
+/// (`modelProviderNotConfigured`) fail closed and never trigger an automatic fork.
+pub(crate) fn is_model_provider_mismatch(rpc: &crate::protocol::RpcError) -> bool {
+    let matches_tag = |tag: &str| {
+        tag.eq_ignore_ascii_case("modelProviderMismatch")
+            || tag.eq_ignore_ascii_case("model_provider_mismatch")
+    };
+    if let Some(data) = &rpc.data {
+        match data {
+            Value::Object(map) => {
+                if let Some(kind) = map
+                    .get("type")
+                    .or_else(|| map.get("code"))
+                    .or_else(|| map.get("errorCode"))
+                    .and_then(Value::as_str)
+                {
+                    return matches_tag(kind);
+                }
+                if map.contains_key("modelProviderMismatch")
+                    || map.contains_key("model_provider_mismatch")
+                {
+                    return true;
+                }
+                if map.contains_key("modelProviderNotConfigured")
+                    || map.contains_key("modelProviderPolicyConflict")
+                {
+                    return false;
+                }
+            }
+            Value::String(tag) => return matches_tag(tag),
+            _ => {}
+        }
+    }
+    let lower = rpc.message.to_ascii_lowercase();
+    lower.contains("modelprovidermismatch")
+        || lower.contains("model_provider_mismatch")
+        || lower.contains("model provider mismatch")
 }
 
 /// CodexErrorInfo's code: a string, or the one key of a tagged object
@@ -382,6 +424,7 @@ mod tests {
             "apiKeySpendLimitExceeded",
             "projectSpendLimitExceeded",
             "organizationSpendLimitExceeded",
+            "gatewaySpendLimitExceeded",
             "modelNotFound",
             "policyCapacityUnavailable",
             "bioPolicy",

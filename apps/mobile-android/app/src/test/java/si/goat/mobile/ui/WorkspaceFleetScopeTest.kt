@@ -13,10 +13,10 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.FleetSelectionStore
-import si.goat.mobile.core.InMemoryFleetKeyValueStore
-import si.goat.mobile.ui.components.fleet.LocalFleetSelectionStore
-import si.goat.mobile.ui.workspace.WorkspaceFleetSelection
+import si.goat.mobile.core.transport.FleetSelectionStore
+import si.goat.mobile.core.transport.InMemoryFleetKeyValueStore
+import si.goat.mobile.designsystem.components.fleet.LocalFleetSelectionStore
+import si.goat.mobile.navigation.WorkspaceFleetSelection
 import java.time.Duration
 
 @RunWith(RobolectricTestRunner::class)

@@ -1,6 +1,7 @@
 import { GOAT2_NO_PROJECT_ROOT } from "@goat2/contracts-rs";
 import { EnvironmentId, ProjectId } from "@goat2/contracts";
 import type { EnvironmentProject } from "@goat2/client-runtime/state/shell";
+import { trimEndChars } from "@goat2/client/linear-text";
 import { useSyncExternalStore } from "react";
 
 import { NO_PROJECT_START_LOCATION_ID } from "../../lib/initialThreadProject";
@@ -37,7 +38,7 @@ export function normalizeStartFolderPath(
   )
     return { ok: false, reason: "not_absolute" };
   const driveRoot = /^([a-zA-Z]:)([/\\])[/\\]*$/.exec(value);
-  const path = driveRoot ? value.slice(0, 3) : value === "/" ? value : value.replace(/[/\\]+$/, "");
+  const path = driveRoot ? value.slice(0, 3) : value === "/" ? value : trimEndChars(value, "/\\");
   return { ok: true, path: path || "/" };
 }
 export function folderStartLocation(environmentId: string, path: string): EnvironmentProject {

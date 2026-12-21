@@ -40,6 +40,7 @@ async fn a_resend_the_session_gate_refuses_restarts_the_session_without_memory()
     host.secrets_state().memory().rebuild_index().await.unwrap();
     let created = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,
@@ -210,6 +211,7 @@ async fn memory_off_restarts_a_session_with_frozen_memory_before_its_next_turn()
     host.secrets_state().memory().rebuild_index().await.unwrap();
     let created = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,
@@ -429,6 +431,7 @@ async fn a_ceiling_change_restarts_the_session_with_memory_built_afresh() {
     host.secrets_state().memory().rebuild_index().await.unwrap();
     let created = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,

@@ -901,6 +901,7 @@ async fn start_user_thread(t: &T, key: &str, text: Option<&str>) -> ThreadId {
     let value = t
         .host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,
@@ -1874,6 +1875,7 @@ async fn a_child_start_refused_on_the_budget_runs_again_when_resent() {
     let t = setup(manual()).await;
     let parent = start_user_thread(&t, "budget-parent", None).await;
     let start = |key: &str| ClientFrame::StartThread {
+        additional_workspace_roots: None,
         context_records: None,
         interaction_mode: None,
         attachments: None,
@@ -4540,6 +4542,7 @@ async fn a_thread_starts_on_its_provider_instance_driver() {
 async fn start_thread_on(t: &T, key: &str, instance: &str) -> ThreadId {
     t.host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,
@@ -5140,6 +5143,7 @@ async fn each_provider_instance_runs_with_its_own_home() {
     // A thread on the second instance starts with that instance and its home.
     t.host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,
@@ -5235,6 +5239,7 @@ async fn a_linked_provider_home_is_never_used() {
     // A thread on it never starts (no fallback to the shared home).
     t.host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,
@@ -7438,6 +7443,7 @@ async fn antigravity_auth_switch_barrier_holds_admission_and_recycles_active_on_
     // Start an Antigravity thread and finish turn 1 so a warm session stays live on account A.
     let id = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,
@@ -9001,6 +9007,7 @@ fn start_frame(
     parent: Option<&ThreadId>,
 ) -> ClientFrame {
     ClientFrame::StartThread {
+        additional_workspace_roots: None,
         context_records: None,
         interaction_mode: None,
         attachments: None,
@@ -9527,6 +9534,7 @@ async fn start_thread_in(
     let value = t
         .host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,

@@ -504,6 +504,13 @@ impl HostClient {
 
     /// Subscribes to paired phones, reads the initial snapshot, and unsubscribes.
     pub(crate) async fn get_phones(&mut self) -> Result<Vec<PhoneRow>, CliOutcome> {
+        let (sub_id, phones) = self.subscribe_phones().await?;
+        let _ = self.send_frame(&ClientFrame::Unsubscribe { sub_id }).await;
+        Ok(phones)
+    }
+
+    /// Subscribes to paired phones and pending phone-pairing events, returning `(sub_id, phones)`.
+    pub(crate) async fn subscribe_phones(&mut self) -> Result<(String, Vec<PhoneRow>), CliOutcome> {
         let sub_id = self.next_id("phones");
         self.send_frame(&ClientFrame::SubscribePhones {
             sub_id: sub_id.clone(),
@@ -517,8 +524,7 @@ impl HostClient {
                     sub_id: sid,
                     phones,
                 } if sid == sub_id => {
-                    let _ = self.send_frame(&ClientFrame::Unsubscribe { sub_id }).await;
-                    return Ok(phones);
+                    return Ok((sub_id, phones));
                 }
                 HostFrame::Error {
                     sub_id: Some(sid),
@@ -531,6 +537,91 @@ impl HostClient {
                 _ => {}
             }
         }
+    }
+
+    /// Subscribes to `subscribe_phones`, drains waiting `phone_pairing` frames, and unsubscribes.
+    pub(crate) async fn get_pending_phone_pairings(
+        &mut self,
+    ) -> Result<Vec<crate::connect::phone::PendingQrPairing>, CliOutcome> {
+        const INITIAL_DRAIN: Duration = Duration::from_millis(150);
+        const EVENT_DRAIN: Duration = Duration::from_millis(50);
+
+        let (sub_id, _) = self.subscribe_phones().await?;
+        let mut pending = BTreeMap::new();
+        let overall_deadline = tokio::time::Instant::now() + COMMAND_TIMEOUT;
+        let mut idle_deadline = tokio::time::Instant::now() + INITIAL_DRAIN;
+
+        loop {
+            let step_deadline = overall_deadline.min(idle_deadline);
+            match self.next_host_frame(step_deadline).await {
+                Ok(HostFrame::PhonePairing {
+                    sub_id: sid,
+                    pairing_id,
+                    invite_id,
+                    code,
+                    name,
+                    platform,
+                    expires_at,
+                }) if sid == sub_id => {
+                    pending.insert(
+                        pairing_id.clone(),
+                        crate::connect::phone::PendingQrPairing {
+                            pairing_id,
+                            invite_id,
+                            code,
+                            name,
+                            platform,
+                            expires_at,
+                        },
+                    );
+                    idle_deadline = tokio::time::Instant::now() + EVENT_DRAIN;
+                }
+                Ok(HostFrame::PhonePairingEnded {
+                    sub_id: sid,
+                    pairing_id,
+                    ..
+                }) if sid == sub_id => {
+                    pending.remove(&pairing_id);
+                    idle_deadline = tokio::time::Instant::now() + EVENT_DRAIN;
+                }
+                Ok(HostFrame::Error {
+                    sub_id: Some(sid),
+                    code,
+                    message,
+                    ..
+                }) if sid == sub_id => {
+                    let _ = self.send_frame(&ClientFrame::Unsubscribe { sub_id }).await;
+                    return Err(CliOutcome::error(code, scrub_text(&message, &self.secrets)));
+                }
+                Ok(_) => {}
+                Err(CliOutcome::Error { ref code, .. }) if code == "timeout" => {
+                    let _ = self.send_frame(&ClientFrame::Unsubscribe { sub_id }).await;
+                    return Ok(pending.into_values().collect());
+                }
+                Err(err) => {
+                    let _ = self.send_frame(&ClientFrame::Unsubscribe { sub_id }).await;
+                    return Err(err);
+                }
+            }
+        }
+    }
+
+    /// Sends `answer_phone_pairing` for one waiting QR phone pairing.
+    pub(crate) async fn answer_phone_pairing(
+        &mut self,
+        pairing_id: &str,
+        accept: bool,
+    ) -> Result<(), CliOutcome> {
+        let req_id = self.next_id("answer-phone-pairing");
+        let client_request_id = self.next_id("req");
+        let frame = ClientFrame::AnswerPhonePairing {
+            req_id: req_id.clone(),
+            client_request_id,
+            pairing_id: pairing_id.to_owned(),
+            accept,
+        };
+        self.send_command(&req_id, &frame, COMMAND_TIMEOUT).await?;
+        Ok(())
     }
 
     /// Subscribes to host status, reads the initial snapshot, and unsubscribes.
@@ -827,9 +918,10 @@ pub async fn execute(data_dir: &Path, command: &CliCommand) -> CliOutcome {
 async fn execute_connect(data_dir: &Path, command: &crate::connect::ConnectCommand) -> CliOutcome {
     let outcome = crate::connect::execute(data_dir, command).await;
     match (command, outcome) {
-        (crate::connect::ConnectCommand::Invite { .. }, CliOutcome::Applied(invite)) => {
-            CliOutcome::Applied(json!({ "invite": invite }))
-        }
+        (
+            crate::connect::ConnectCommand::Invite { wait: false, .. },
+            CliOutcome::Applied(invite),
+        ) => CliOutcome::Applied(json!({ "invite": invite })),
         (_, other) => other,
     }
 }

@@ -122,10 +122,11 @@ describe("build-info.json", () => {
     channel: "nightly",
     hostVersion: "goat2-v2.1.0",
   };
-  test("keeps every field main.ts reads and adds hostVersion last", () => {
+  test("keeps every field main.ts reads and stamps the host compatibility contract", () => {
     const parsed = JSON.parse(serializeBuildInfo(base)) as Record<string, unknown>;
-    assert.deepEqual(Object.keys(parsed), ["commit", "sha", "branch", "dirty", "builtAt", "inspect", "channel", "hostVersion"]);
-    assert.deepEqual(parsed, { ...base });
+    assert.deepEqual(Object.keys(parsed), ["commit", "sha", "branch", "dirty", "builtAt", "inspect", "channel", "hostVersion", "desktopHostCompatibility"]);
+    assert.ok(typeof parsed.desktopHostCompatibility === "string" && parsed.desktopHostCompatibility.length > 0);
+    assert.deepEqual(parsed, { ...base, desktopHostCompatibility: parsed.desktopHostCompatibility });
   });
   test("refuses a short sha, a mismatched commit, an unknown channel and an empty hostVersion", () => {
     assert.throws(() => serializeBuildInfo({ ...base, sha: "abc" }), /40 lowercase hex/);

@@ -130,6 +130,7 @@ pub(super) async fn execute_0(
 pub(super) async fn execute_remote_start(host: &Host, frame: Command) -> Executed {
     let Command::StartThread {
         machine: Some(machine),
+        additional_workspace_roots,
         client_request_id,
         kind,
         title,
@@ -150,6 +151,16 @@ pub(super) async fn execute_remote_start(host: &Host, frame: Command) -> Execute
     else {
         return Err(command_error(Reason::InvalidRequest, "not a remote thread start").into());
     };
+    if additional_workspace_roots
+        .as_ref()
+        .is_some_and(|roots| !roots.is_empty())
+    {
+        return Err(command_error(
+            Reason::InvalidRequest,
+            "Additional workspace folders require a local chat",
+        )
+        .into());
+    }
     if kind != ThreadKind::User
         || bot_id.is_some()
         || parent.is_some()
@@ -380,6 +391,7 @@ pub(super) async fn execute_1(
             project_id,
             attachments,
             context_records,
+            additional_workspace_roots,
             ..
         } => {
             // S4-03: validate structured composer context records before creating the thread or
@@ -391,9 +403,7 @@ pub(super) async fn execute_1(
             // C5-36: the first message's attachments are draft uploads no thread bound yet,
             // checked before the thread is made; bound to it right before its first input.
             let mut attachments = attachments.unwrap_or_default();
-            if let Some(refused) = check_draft_attachments(host, &attachments) {
-                return Err(*refused);
-            }
+            let resolved_drafts = check_draft_attachments(host, &attachments).map_err(|r| *r)?;
             // C5-22: a thread in a project (v1 thread.create projectId): unknown -> project_not_found,
             // archived -> project_archived; it starts in the project's folder unless `cwd` is given.
             let project = match &project_id {
@@ -443,7 +453,10 @@ pub(super) async fn execute_1(
             };
             let title = title.unwrap_or_else(|| match &main {
                 Some(card) => format!("Side chat: {}", card.title),
-                None => first_line_title(text.as_deref().unwrap_or("")),
+                None => goat2_host_kit::media_turn::first_line_or_media_title(
+                    text.as_deref().unwrap_or(""),
+                    &resolved_drafts,
+                ),
             });
             let (workspace_strategy, managed_repo_cwd) =
                 goat2_host_ports::mcp::remote_dispatch::resolve_start_thread_repo_strategy(
@@ -472,6 +485,7 @@ pub(super) async fn execute_1(
                 (Some(selection), _) => engine_config(&selection, DEFAULT_RUNTIME_MODE, cwd),
                 (None, Some(card)) => EngineConfig {
                     cwd,
+                    additional_workspace_roots: None,
                     model_selection: card.engine.model_selection.without_persistence(),
                     ..card.engine.clone()
                 },
@@ -492,6 +506,54 @@ pub(super) async fn execute_1(
                 &engine.model_selection,
             )
             .map_err(|reason| command_error(Reason::InvalidRequest, reason))?;
+            if let Some(roots) = additional_workspace_roots.filter(|paths| !paths.is_empty()) {
+                if kind != ThreadKind::User
+                    || side_chat_of.is_some()
+                    || parent.is_some()
+                    || bot_id.is_some()
+                {
+                    return Err(command_error(
+                        Reason::InvalidRequest,
+                        "Additional workspace folders require a user chat",
+                    )
+                    .into());
+                }
+                if !host
+                    .inner
+                    .providers
+                    .instance(engine.provider_instance_id.as_str())
+                    .is_some_and(|instance| {
+                        matches!(instance.driver.as_str(), "codex" | "claudeAgent")
+                    })
+                {
+                    return Err(command_error(
+                        Reason::InvalidRequest,
+                        "Additional workspace folders require Codex or Claude",
+                    )
+                    .into());
+                }
+                let primary = match workspace_strategy.as_ref() {
+                    Some(goat2_contracts::WorkspaceStrategy::ExistingWorktree {
+                        worktree_path,
+                        ..
+                    }) => Some(std::path::Path::new(worktree_path)),
+                    Some(goat2_contracts::WorkspaceStrategy::Worktree { .. }) => None,
+                    _ => Some(workspace_root.as_path()),
+                };
+                engine.additional_workspace_roots =
+                    goat2_host_worktree::folder_access::additional_workspace_roots(primary, roots)
+                        .await
+                        .map_err(|err| {
+                            Refused::passing(
+                                if err.kind() == std::io::ErrorKind::TimedOut {
+                                    Reason::WorkspaceNotResponding
+                                } else {
+                                    Reason::InvalidRequest
+                                },
+                                err.to_string(),
+                            )
+                        })?;
+            }
             let mut inherited_plan = false;
             let mut reservation = None;
             let mut parent_mode = main.map(|card| card.engine.runtime_mode);
@@ -617,7 +679,11 @@ pub(super) async fn execute_1(
                     .map_err(store_error)?,
             };
             if let Some(parent) = &parent_ref {
-                record_child_started(host, parent, &card.id, text.clone().unwrap_or_default())?;
+                let task = goat2_host_kit::media_turn::effective_turn_summary(
+                    text.as_deref().unwrap_or(""),
+                    &resolved_drafts,
+                );
+                record_child_started(host, parent, &card.id, task)?;
             }
             // A first message is its text, its attachments, its context records, or any combination.
             let text = match text {

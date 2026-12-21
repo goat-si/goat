@@ -10,19 +10,31 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.AttachmentKind
-import si.goat.mobile.core.ComposerAttachHostCalls
-import si.goat.mobile.core.ComposerAttachment
-import si.goat.mobile.core.CoreActionResult
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.HOST_CALL_NOT_ATTACHED
-import si.goat.mobile.core.PreviewComposerAttachHostCalls
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.core.ThreadDetailSnapshot
-import si.goat.mobile.ui.features.thread.ThreadFeedController
-import si.goat.mobile.core.UserInputQuestion
-import si.goat.mobile.core.PendingUserInput
+import si.goat.mobile.features.threads.AttachmentKind
+import si.goat.mobile.features.threads.ComposerAttachHostCalls
+import si.goat.mobile.features.threads.ComposerAttachment
+import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.rpc.HOST_CALL_NOT_ATTACHED
+import si.goat.mobile.features.threads.PreviewComposerAttachHostCalls
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.features.threads.ThreadDetailSnapshot
+import si.goat.mobile.features.threads.detail.ThreadFeedController
+import si.goat.mobile.features.threads.UserInputQuestion
+import si.goat.mobile.features.threads.PendingUserInput
+import si.goat.mobile.features.threads.attach.ComposerAttachText
+import si.goat.mobile.features.threads.attach.ComposerAttachmentMenuActionId
+import si.goat.mobile.features.threads.attach.PROVIDER_TOTAL_IMAGE_LIMIT_MESSAGE
+import si.goat.mobile.features.threads.attach.QUESTION_TOO_MANY_ATTACHMENTS_MESSAGE
+import si.goat.mobile.features.threads.attach.QUESTION_TRY_AGAIN_MESSAGE
+import si.goat.mobile.features.threads.attach.QuestionAttachmentKey
+import si.goat.mobile.features.threads.attach.buildQuestionAttachmentMenuItems
+import si.goat.mobile.features.threads.attach.canShowQuestionAttachments
+import si.goat.mobile.features.threads.attach.otherQuestionsAttachmentCount
+import si.goat.mobile.features.threads.attach.questionAttachmentFailureDialog
+import si.goat.mobile.features.threads.attach.remainingQuestionAttachmentSlots
+import si.goat.mobile.features.threads.attach.totalRequestQuestionAttachmentCount
 
 class QuestionAttachmentsLogicTest {
 
@@ -271,7 +283,7 @@ class QuestionAttachmentsLogicTest {
 
     @Test
     fun unboundClientAcceptsAttachmentsOnlyValidationBeforeReturningUnavailable() = runTest {
-        val unbound = si.goat.mobile.core.UnboundGoatCoreClient()
+        val unbound = si.goat.mobile.core.rpc.UnboundGoatCoreClient()
         val blankNoAtt = unbound.answerInlineAsk("t-1", "ask-1", "   ")
         assertTrue(blankNoAtt is CoreActionResult.Rejected)
 

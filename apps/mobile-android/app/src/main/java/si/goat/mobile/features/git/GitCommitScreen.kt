@@ -24,7 +24,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,20 +49,15 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import si.goat.mobile.R
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.GitChangedFile
-import si.goat.mobile.core.GitHostCalls
-import si.goat.mobile.core.GitStackedAction
-import si.goat.mobile.core.GitStackedActionRequest
-import si.goat.mobile.core.GitThreadStatusSnapshot
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.features.domainkit.DomainButton
-import si.goat.mobile.features.domainkit.DomainButtonTone
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.designsystem.components.DomainButton
+import si.goat.mobile.designsystem.components.DomainButtonTone
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.LocalGoatNavigator
-import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
 
 data class GitCommitUiState(
     val status: GitThreadStatusSnapshot? = null,
@@ -190,8 +185,8 @@ fun GitCommitDestination(
     val controller = remember(route.ref, coreClient) {
         GitCommitController(route.ref, coreClient, scope)
     }
-    val uiState by controller.uiState.collectAsState()
-    val actionSnapshot by GitActionStateStore.state.collectAsState()
+    val uiState by controller.uiState.collectAsStateWithLifecycle()
+    val actionSnapshot by GitActionStateStore.state.collectAsStateWithLifecycle()
 
     var active by remember { mutableStateOf(true) }
     DisposableEffect(Unit) {

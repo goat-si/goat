@@ -2,7 +2,7 @@
 // dot and next step, the catalog's sections and actions, the first-run list.
 import { describe, expect, it } from "vitest";
 import { DEMO_REGISTRY, demoProviderEntries, firstRunProviderEntries } from "../host/fakeProviders.ts";
-import { SEPARATE_ACCOUNT_DRIVERS, addedProviders, catalog, customAcpInstanceId, detected, enableBody, moveProvider, nextInstanceId, providerState, readyNote, registryInstanceId, rowLine, unchecked } from "./view.ts";
+import { SEPARATE_ACCOUNT_DRIVERS, addedProviders, catalog, customAcpInstanceId, detected, enableBody, isNonReinstallableFailure, moveProvider, nextInstanceId, providerState, readyNote, registryInstanceId, rowLine, unchecked } from "./view.ts";
 import type { ServerProviderEntry } from "./wire.ts";
 
 const AT = "2026-11-29T00:00:00.000Z";
@@ -191,5 +191,17 @@ describe("registry instance ids: a held id taken meanwhile", () => {
     const reserved = new Map([["kiro", "acpRegistry_kiro_cli"]]);
     const handedOut = new Set(["acpRegistry_kiro_cli"]);
     expect(registryInstanceId([...demo(), other], "kiro", "Kiro CLI", reserved, handedOut)).toBe("acpRegistry_kiro_cli_2");
+  });
+});
+
+describe("isNonReinstallableFailure (#6803)", () => {
+  it("identifies home materialization and private-home failures without suppressing CLI failures", () => {
+    expect(isNonReinstallableFailure("Failed to materialize the Codex shadow home: 'config.toml' already exists.")).toBe(true);
+    expect(isNonReinstallableFailure("Could not prepare this provider's private home folder.")).toBe(true);
+    expect(isNonReinstallableFailure("GOAT 2 could not make its Claude home private to this user.")).toBe(true);
+    expect(isNonReinstallableFailure("symlinks are not supported on this platform yet")).toBe(true);
+    expect(isNonReinstallableFailure("Codex app-server provider probe failed: exit code 1.")).toBe(false);
+    expect(isNonReinstallableFailure(null)).toBe(false);
+    expect(isNonReinstallableFailure(undefined)).toBe(false);
   });
 });

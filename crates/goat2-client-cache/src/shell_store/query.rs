@@ -46,7 +46,7 @@ fn normalized_exact_query(filter: &CardQueryFilter) -> Option<String> {
     if trimmed.is_empty() {
         None
     } else {
-        Some(trimmed.to_lowercase())
+        Some(super::compose_hangul_nfc(trimmed).to_lowercase())
     }
 }
 
@@ -75,12 +75,15 @@ fn build_query_sql_with_exact(
     let mut params: Vec<Value> = Vec::new();
 
     let mut fts_match: Option<String> = None;
+    let mut bigram_match: Option<String> = None;
     let mut short_terms: Vec<String> = Vec::new();
     if let Some(search) = filter.search_query.as_deref() {
         // Strip NUL bytes (which truncate C strings inside SQLite's FTS5 parser) and bound query size.
         let sanitized: String = search.chars().filter(|&c| c != '\0').take(512).collect();
+        let normalized = super::compose_hangul_nfc(&sanitized);
         let mut fts_terms: Vec<String> = Vec::new();
-        for term in sanitized
+        let mut bigram_terms: Vec<String> = Vec::new();
+        for term in normalized
             .split_whitespace()
             .filter(|t| !t.is_empty())
             .take(16)
@@ -88,12 +91,18 @@ fn build_query_sql_with_exact(
         {
             if term.chars().count() >= 3 {
                 fts_terms.push(quote_fts5_term(&term));
+            } else if let Some(bigram) = super::cjk_bigram_query_token(&term) {
+                bigram_terms.push(bigram);
+                short_terms.push(term);
             } else {
                 short_terms.push(term);
             }
         }
         if !fts_terms.is_empty() {
             fts_match = Some(fts_terms.join(" "));
+        }
+        if !bigram_terms.is_empty() {
+            bigram_match = Some(bigram_terms.join(" AND "));
         }
     }
 
@@ -102,6 +111,14 @@ fn build_query_sql_with_exact(
         // touches only matching titles rather than scanning all non-archived cards.
         sql.push_str(" INNER JOIN shell_cards_fts ON shell_cards_fts.rowid = c.rowid");
         clauses.push("shell_cards_fts MATCH ?".to_owned());
+        params.push(Value::Text(match_expr));
+    }
+    if let Some(match_expr) = bigram_match {
+        // Drive 2-char CJK queries from the conditional CJK FTS5 bigram side index.
+        sql.push_str(
+            " INNER JOIN shell_cards_cjk_bigram_fts ON shell_cards_cjk_bigram_fts.rowid = c.rowid",
+        );
+        clauses.push("shell_cards_cjk_bigram_fts MATCH ?".to_owned());
         params.push(Value::Text(match_expr));
     }
     for short in short_terms {

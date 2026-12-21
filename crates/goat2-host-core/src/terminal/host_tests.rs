@@ -80,6 +80,7 @@ async fn deleting_a_thread_via_host_closes_its_terminals_and_leaves_others_runni
         let key = key.to_string();
         async move {
             host.command(ClientFrame::StartThread {
+                additional_workspace_roots: None,
                 context_records: None,
                 interaction_mode: None,
                 attachments: None,
@@ -204,6 +205,7 @@ async fn archiving_a_thread_via_host_closes_its_terminals_and_leaves_others_runn
     let dir = tempfile::tempdir().unwrap();
     let (store, _) = LaneAStore::open(dir.path()).unwrap();
     let mut opts = HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into());
+    opts.archive_teardown_grace = Duration::ZERO;
     opts.terminal_config = Some(TerminalConfig {
         data_dir: dir.path().to_path_buf(),
         socket: core.socket.clone(),
@@ -225,6 +227,7 @@ async fn archiving_a_thread_via_host_closes_its_terminals_and_leaves_others_runn
         let key = key.to_string();
         async move {
             host.command(ClientFrame::StartThread {
+                additional_workspace_roots: None,
                 context_records: None,
                 interaction_mode: None,
                 attachments: None,
@@ -332,6 +335,7 @@ async fn wedged_terminal_daemon_never_blocks_archive_or_delete_or_following_comm
 
     let (store, _) = LaneAStore::open(dir.path()).unwrap();
     let mut opts = HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into());
+    opts.archive_teardown_grace = Duration::ZERO;
     opts.terminal_config = Some(TerminalConfig {
         data_dir: dir.path().to_path_buf(),
         socket: sock,
@@ -353,6 +357,7 @@ async fn wedged_terminal_daemon_never_blocks_archive_or_delete_or_following_comm
         let key = key.to_string();
         async move {
             host.command(ClientFrame::StartThread {
+                additional_workspace_roots: None,
                 context_records: None,
                 interaction_mode: None,
                 attachments: None,

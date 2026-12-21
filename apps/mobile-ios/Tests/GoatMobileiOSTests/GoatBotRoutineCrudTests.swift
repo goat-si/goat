@@ -218,7 +218,7 @@ final class GoatBotRoutineCrudTests: XCTestCase {
     /// Home presents both confirmations as system alerts; a confirmation dialog would hide Cancel in a popover.
     func testHomeConfirmationsAreSystemAlerts() throws {
         let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("Sources/Features/GoatBotFull/GoatBotRoutinesAndApprovalsView.swift")
+            .deletingLastPathComponent().appendingPathComponent("Sources/Features/Bots/Chat/GoatBotRoutinesAndApprovalsView.swift")
         let file = try String(contentsOf: path, encoding: .utf8)
         XCTAssertFalse(file.contains(".confirmationDialog("))
         XCTAssertEqual(file.components(separatedBy: ".goatBotConfirmAlert(").count - 1, 2)

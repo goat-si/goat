@@ -10,17 +10,25 @@ public enum WorkspaceTab: String, CaseIterable, Identifiable, Sendable, Hashable
 
     public var id: String { rawValue }
 
-    public var title: String {
+    public var titleKey: GoatL10nKey {
         switch self {
         case .bots:
-            return "Bots"
+            return .tabBots
         case .threads:
-            return "Threads"
+            return .tabThreads
         case .inbox:
-            return "Inbox"
+            return .tabInbox
         case .library:
-            return "Library"
+            return .tabLibrary
         }
+    }
+
+    public var title: String {
+        localizedTitle(locale: GoatL10n.activeLocale)
+    }
+
+    public func localizedTitle(locale: Locale) -> String {
+        GoatL10n.string(titleKey, locale: locale)
     }
 
     /// SF Symbol name for tabs using system glyphs (`bots` uses `GoatBotGlyphView` custom vector).
@@ -48,11 +56,15 @@ public enum WorkspaceTab: String, CaseIterable, Identifiable, Sendable, Hashable
 
     /// Exact RN `WorkspaceMuseDock` placeholder copy for Row 1 composer pill.
     public var museComposerPlaceholder: String? {
+        localizedMuseComposerPlaceholder(locale: GoatL10n.activeLocale)
+    }
+
+    public func localizedMuseComposerPlaceholder(locale: Locale) -> String? {
         switch self {
         case .bots:
-            return "Message GOAT"
+            return GoatL10n.isKoreanLocale(locale) ? "GOAT에게 메시지 보내기" : "Message GOAT"
         case .threads:
-            return "New thread"
+            return GoatL10n.string(.actionNewThread, locale: locale)
         case .inbox, .library:
             return nil
         }

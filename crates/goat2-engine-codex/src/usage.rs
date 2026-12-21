@@ -67,8 +67,25 @@ pub struct RateLimitWindow {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpendControlLimit {
+    /// Decimal amount, or `"unlimited"` when the provider has no spend cap (Codex 0.179.0).
+    #[serde(default)]
+    pub limit: Option<String>,
+    /// Unit of `used` and any numeric `limit` (`"credit"` or `"usd"`; omitted by older servers).
+    #[serde(default)]
+    pub unit: Option<String>,
     pub remaining_percent: f64,
     pub resets_at: i64,
+}
+
+impl SpendControlLimit {
+    /// True when the provider reports no spend cap (`limit == "unlimited"`). Codex 0.179.0 sends
+    /// `remainingPercent = 100` for compatibility and instructs clients to ignore it for display
+    /// and warnings.
+    pub fn is_unlimited(&self) -> bool {
+        self.limit
+            .as_deref()
+            .is_some_and(|l| l.trim().eq_ignore_ascii_case("unlimited"))
+    }
 }
 
 /// account/rateLimits/read (GetAccountRateLimitsResponse), the fields GOAT reads.
@@ -204,6 +221,7 @@ pub fn windows(snapshot: &RateLimitSnapshot) -> Vec<ProviderUsageWindow> {
         });
     }
     if let Some(Some(limit)) = &snapshot.individual_limit
+        && !limit.is_unlimited()
         && limit.remaining_percent.is_finite()
     {
         out.push(ProviderUsageWindow {

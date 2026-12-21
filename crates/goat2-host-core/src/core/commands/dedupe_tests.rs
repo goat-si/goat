@@ -2259,6 +2259,7 @@ async fn change_thread_sanitizes_provider_options_before_switch_provider() {
     //    reasoning effort and drops source-only options.
     let started_id = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,
@@ -2439,6 +2440,7 @@ async fn change_thread_sanitizes_provider_options_before_switch_provider() {
     // 3. Unstarted thread cross-provider move also sanitizes incompatible options.
     let unstarted_id = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,
@@ -2850,6 +2852,7 @@ async fn owned_agents_only_refuses_a_foreign_bot_thread_at_admission() {
                 launched_by: None,
                 bot_work_kind: None,
                 engine: goat2_contracts::EngineConfig {
+                    additional_workspace_roots: None,
                     interaction_mode: None,
                     provider_instance_id: "codex".into(),
                     model_selection: crate::core::test_hosts::selection(),
@@ -3129,5 +3132,84 @@ async fn bot_channel_rejects_when_disabled_and_bypasses_dedupe_cache() {
     let err2 = host.command(frame).await.unwrap_err();
     assert_eq!(err2.reason, "bot_channels_disabled");
 
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn additional_workspace_roots_persist_on_one_chat_and_invalid_folders_are_refused() {
+    use crate::api::WsHost;
+    use crate::core::HostOptions;
+    use crate::engine::fake::{FakeEngine, FakeScript};
+    use crate::stall::StallRecorder;
+    use crate::store::LaneAStore;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let primary = tmp.path().join("client");
+    let secondary = tmp.path().join("server");
+    let data = tmp.path().join("host");
+    for path in [&primary, &secondary, &data] {
+        std::fs::create_dir(path).unwrap();
+    }
+    let open = || {
+        let (store, _) = LaneAStore::open(&data).unwrap();
+        Host::open(
+            HostOptions::new(
+                data.clone(),
+                1,
+                "token".into(),
+                primary.display().to_string(),
+            ),
+            Arc::new(store),
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(&data).unwrap(),
+        )
+        .unwrap()
+    };
+    let start = |key: &str, paths: Vec<&std::path::Path>| {
+        serde_json::from_value(serde_json::json!({
+            "type": "start_thread", "reqId": key, "clientRequestId": key, "kind": "user",
+            "cwd": primary, "modelSelection": { "instanceId": "codex", "model": "test-model" },
+            "additionalWorkspaceRoots": paths
+        }))
+        .unwrap()
+    };
+    let host = open();
+    host.start(&[]).await.unwrap();
+    assert!(
+        host.command(start("bad", vec![&secondary, &tmp.path().join("missing")]))
+            .await
+            .is_err()
+    );
+    let id = host
+        .command(start("valid", vec![&secondary, &primary, &secondary]))
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    host.shutdown().await;
+    drop(host);
+    let host = open();
+    let card = host.inner.store.card(&id).unwrap();
+    let canonical = secondary.canonicalize().unwrap();
+    let expected = goat2_engine_api::verbatim::plain_path(&canonical)
+        .to_string_lossy()
+        .into_owned();
+    assert_eq!(card.engine.additional_workspace_roots, Some(vec![expected]));
+    assert_eq!(std::path::Path::new(&card.engine.cwd), primary);
+    // Side chat started without explicit modelSelection must not inherit additional_workspace_roots.
+    let side_id = host
+        .command(
+            serde_json::from_value(serde_json::json!({
+                "type": "start_thread", "reqId": "side-1", "clientRequestId": "side-1",
+                "kind": "user", "sideChatOf": id
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    let side_card = host.inner.store.card(&side_id).unwrap();
+    assert_eq!(side_card.engine.additional_workspace_roots, None);
     host.shutdown().await;
 }

@@ -2,7 +2,10 @@ package si.goat.mobile.ui.features.library
 
 import org.junit.Assert.*
 import org.junit.Test
-import si.goat.mobile.core.MemoryFile
+import si.goat.mobile.features.library.MemoryFile
+import si.goat.mobile.features.library.memory.isMemoryUnavailable
+import si.goat.mobile.features.library.memory.memoryRows
+import si.goat.mobile.features.library.memory.prepareMemoryReadView
 
 class MemoryRulesTest {
     private val files = listOf(

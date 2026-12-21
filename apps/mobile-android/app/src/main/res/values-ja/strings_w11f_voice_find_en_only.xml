@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="w11f_voice_start_dictation">音声入力を開始</string>
+    <string name="w11f_voice_open_mic_settings">マイク設定を開く</string>
+    <string name="w11f_voice_retry_dictation">音声入力を再試行</string>
+    <string name="w11f_voice_preparing_voice_input">音声入力を準備中</string>
+    <string name="w11f_voice_err_draft_unavailable">この下書きは利用できなくなりました。</string>
+    <string name="w11f_voice_err_already_active">別の音声録音がすでに進行中です。</string>
+    <string name="w11f_voice_err_not_available">音声文字起こしを利用できません。</string>
+    <string name="w11f_voice_err_mic_required">音声入力にはマイクへのアクセス許可が必要です。</string>
+    <string name="w11f_voice_err_busy">音声文字起こしを処理中です。しばらくしてからもう一度お試しください。</string>
+    <string name="w11f_voice_err_unsupported_locale">この言語では音声文字起こしを利用できません。</string>
+    <string name="w11f_voice_err_prepare_failed">音声文字起こしを準備できませんでした。</string>
+    <string name="w11f_voice_err_start_failed">音声録音を開始できませんでした。</string>
+    <string name="w11f_voice_err_finish_failed">音声録音を終了できませんでした。</string>
+    <string name="w11f_voice_err_stale">音声入力中に下書きが変更されたため、文字起こしは追加されませんでした。</string>
+    <string name="w11f_voice_err_no_speech">音声が検出されませんでした。</string>
+    <string name="w11f_voice_err_transcribe_failed">この録音を文字起こしできませんでした。</string>
+    <string name="w11f_voice_err_background">アプリがバックグラウンドに移行したため、音声入力を停止しました。</string>
+    <string name="w11f_voice_err_interrupted">音声録音が中断されました。</string>
+</resources>

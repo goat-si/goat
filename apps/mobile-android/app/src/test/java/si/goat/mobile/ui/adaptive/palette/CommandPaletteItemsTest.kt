@@ -3,6 +3,17 @@ package si.goat.mobile.ui.adaptive.palette
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import si.goat.mobile.features.adaptive.palette.CommandPaletteItem
+import si.goat.mobile.features.adaptive.palette.CommandPaletteItemKind
+import si.goat.mobile.features.adaptive.palette.CommandPaletteResult
+import si.goat.mobile.features.adaptive.palette.PALETTE_SECONDARY_LIMIT
+import si.goat.mobile.features.adaptive.palette.PALETTE_THREAD_LIMIT
+import si.goat.mobile.features.adaptive.palette.SearchMatchHint
+import si.goat.mobile.features.adaptive.palette.SearchRange
+import si.goat.mobile.features.adaptive.palette.ThreadSearchSubject
+import si.goat.mobile.features.adaptive.palette.filterCommandPaletteItems
+import si.goat.mobile.features.adaptive.palette.memoryPaletteItem
+import si.goat.mobile.features.adaptive.palette.nextPaletteIndex
 
 /**
  * Unit tests for [filterCommandPaletteItems], [nextPaletteIndex], and [memoryPaletteItem].

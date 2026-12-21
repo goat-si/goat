@@ -20,7 +20,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
@@ -39,12 +39,11 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import si.goat.mobile.R
-import si.goat.mobile.core.GitSourceControlProviderKind
-import si.goat.mobile.features.pullrequests.data.PullRequestCoreCalls
+import si.goat.mobile.features.prs.data.PullRequestCoreCalls
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.LocalGoatNavigator
-import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
 
 /** RN `GitActionProgressPhase` (state/use-vcs-action-state.ts:87). */
 enum class GitActionProgressPhase { IDLE, RUNNING, SUCCESS, ERROR }
@@ -102,7 +101,7 @@ fun gitActionProgressOpenLabel(prUrl: String?): GitText? {
  */
 @Composable
 fun GitActionProgressOverlay(ref: GoatThreadRef, prCalls: PullRequestCoreCalls, modifier: Modifier = Modifier) {
-    val snapshot by GitActionStateStore.state.collectAsState()
+    val snapshot by GitActionStateStore.state.collectAsStateWithLifecycle()
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val running = snapshot.operationLabels[ref] != null
     LaunchedEffect(running) {

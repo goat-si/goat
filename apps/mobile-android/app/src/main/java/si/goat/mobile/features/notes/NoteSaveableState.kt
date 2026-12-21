@@ -2,12 +2,6 @@ package si.goat.mobile.features.notes
 
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
-import si.goat.mobile.core.NoteDocumentItem
-import si.goat.mobile.core.NoteModelSelection
-import si.goat.mobile.core.NoteOutboxRow
-import si.goat.mobile.core.NoteStartWorkRequest
-import si.goat.mobile.core.NoteStatus
-import si.goat.mobile.core.NoteWorkTarget
 
 /**
  * Saveable editor state for [NoteDestination] so activity recreation (rotation, theme switch)

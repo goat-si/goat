@@ -1,4 +1,7 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// Debounces and serializes live-event refreshes WITHOUT cancelling an already in-flight refresh
 /// Task (preventing `CancellationError` from cancelling mid-flight `refreshSilently()` RPCs on send).
@@ -7,23 +10,40 @@ public final class LiveRefreshCoalescer {
     private var debounceTask: Task<Void, Never>?
     private var inFlightTask: Task<Void, Never>?
     private var pendingFollowUp: (@MainActor () async -> Void)?
+    private var burstStart: ContinuousClock.Instant?
 
     public init() {}
 
-    /// Schedules `action` after `debounceMs` if idle, or queues a single coalesced follow-up pass
-    /// if a prior refresh is already executing — never cancelling the in-flight refresh.
-    public func schedule(debounceMs: UInt64, action: @escaping @MainActor () async -> Void) {
+    /// Schedules `action` after `debounceMs` if idle (bounded by `maxWaitMs` so sustained bursts never starve),
+    /// or queues a single coalesced follow-up pass if a prior refresh is already executing — never cancelling
+    /// the in-flight refresh.
+    public func schedule(
+        debounceMs: UInt64,
+        maxWaitMs: UInt64 = 250,
+        action: @escaping @MainActor () async -> Void
+    ) {
         if inFlightTask != nil {
             pendingFollowUp = action
             return
         }
+        let now = ContinuousClock.now
+        let start = burstStart ?? now
+        burstStart = start
+        let elapsedMs: UInt64 = {
+            let comps = (now - start).components
+            let secs = max(0, comps.seconds)
+            let attos = max(0, comps.attoseconds)
+            return UInt64(secs) * 1_000 + UInt64(attos / 1_000_000_000_000_000)
+        }()
+        let remainingWait = elapsedMs >= maxWaitMs ? 0 : min(debounceMs, maxWaitMs - elapsedMs)
         debounceTask?.cancel()
         debounceTask = Task { @MainActor [weak self] in
-            if debounceMs > 0 {
-                try? await Task.sleep(for: .milliseconds(debounceMs))
+            if remainingWait > 0 {
+                try? await Task.sleep(for: .milliseconds(remainingWait))
             }
             guard let self, !Task.isCancelled else { return }
             self.debounceTask = nil
+            self.burstStart = nil
             self.runSerialLoop(initial: action)
         }
     }
@@ -55,10 +75,9 @@ public struct GoatAppRootView: View {
     @Environment(\.colorScheme) private var systemColorScheme
     @Environment(\.scenePhase) private var scenePhase
     @State private var workspaceViewModel: WorkspaceViewModel
-    @State private var workspaceRefreshCoalescer = LiveRefreshCoalescer()
-    @State private var threadRefreshCoalescer = LiveRefreshCoalescer()
     @State private var draftLifecycleObserver: ComposerDraftLifecycleObserver
     private let draftStore: ComposerDraftStore
+    private let memoryPressureHandler: GoatMemoryPressureHandler?
 
     public init(
         client: any GoatCoreClientProtocol = UnconfiguredGoatCoreClient(),
@@ -66,7 +85,8 @@ public struct GoatAppRootView: View {
         protectedDataGate: ProtectedDataGate? = nil,
         cutoverGate: BootstrapCutoverGate? = nil,
         migrator: LegacyExpoSecureStoreMigrator? = nil,
-        draftStore: ComposerDraftStore = .live
+        draftStore: ComposerDraftStore = .live,
+        memoryPressureHandler: GoatMemoryPressureHandler? = nil
     ) {
         let resolvedGate = cutoverGate ?? migrator.map { BootstrapCutoverGate(migrator: $0) }
         let workspace = WorkspaceViewModel(
@@ -78,16 +98,20 @@ public struct GoatAppRootView: View {
         GoatAppDestinations.register(into: workspace.navigator.registry, workspace: workspace)
         _workspaceViewModel = State(initialValue: workspace)
         self.draftStore = draftStore
+        self.memoryPressureHandler = memoryPressureHandler
         _draftLifecycleObserver = State(initialValue: ComposerDraftLifecycleObserver(store: draftStore))
     }
 
     public var body: some View {
-        // Settings > Appearance (device preferences): color scheme and the theme per appearance.
+        // Settings > Appearance & Language (device preferences): color scheme, theme per appearance, and locale.
         let appearance = SettingsPreferences.app.document.appearance
         let resolvedScheme = appearance.colorScheme ?? systemColorScheme
         let palette = GoatColorPalette.resolved(theme: appearance.theme(for: resolvedScheme), for: resolvedScheme)
+        let activeLocale = GoatL10n.resolveAppLocale(preference: SettingsPreferences.app.document.resolvedLanguage)
+        let _ = GoatL10n.syncActiveLocaleIfNeeded(activeLocale)
         WorkspaceShellView(viewModel: workspaceViewModel)
             .environment(\.goatPalette, palette)
+            .environment(\.locale, activeLocale)
             .preferredColorScheme(appearance.colorScheme)
             .settingsTextSize(appearance.dynamicTypeSize)
             .tint(palette.focus.color)
@@ -96,6 +120,40 @@ public struct GoatAppRootView: View {
                 ComposerDraftLifecycle.handleScenePhaseChange(phase, store: draftStore)
                 if phase == .active {
                     (workspaceViewModel.client as? any LiveReconnectLifecycleClient)?.handleSceneDidBecomeActive()
+                } else if phase == .background {
+                    GoatImageCache.shared.trimMemory()
+                }
+                reportPresence(for: phase)
+            }
+            #if canImport(UIKit)
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+                // When hosted inside `GoatAppBootstrap`, its `memoryPressureHandler` already handles the
+                // notification off `@MainActor`. Standalone/preview roots fall back to trimming off `@MainActor`.
+                guard memoryPressureHandler == nil else { return }
+                Task.detached(priority: .utility) {
+                    _ = await GoatMemoryPressureHandler.standaloneFallback.handleMemoryWarningAsync()
+                }
+            }
+            #endif
+            .onChange(of: workspaceViewModel.selectedTab) { _, _ in
+                reportPresence(for: scenePhase)
+            }
+            .onChange(of: workspaceViewModel.selectedThreadID) { _, _ in
+                reportPresence(for: scenePhase)
+            }
+            .onAppear {
+                if let pending = PendingNotificationDeepLinkStore.shared.takePending() {
+                    _ = workspaceViewModel.navigator.open(pending)
+                }
+                reportPresence(for: scenePhase)
+            }
+            .onReceive(
+                NotificationCenter.default.publisher(for: .goatNotificationDeepLinkDidReceive)
+                    .receive(on: DispatchQueue.main)
+            ) { notification in
+                if let link = PendingNotificationDeepLinkStore.shared.takePending()
+                    ?? (notification.userInfo?["link"] as? GoatDeepLink) {
+                    _ = workspaceViewModel.navigator.open(link)
                 }
             }
             // RN app links (`App.tsx:231-257`): goat2://inbox, goat2://threads/<machine>/<thread>, settings/...,
@@ -103,46 +161,32 @@ public struct GoatAppRootView: View {
             .onOpenURL { url in
                 _ = workspaceViewModel.navigator.open(url: url)
             }
-            .onReceive(NotificationCenter.default.publisher(for: .goatLiveWorkspaceDidChange)) { _ in
-                guard !workspaceViewModel.isBlockedByCutover else { return }
-                let workspace = workspaceViewModel
-                workspaceRefreshCoalescer.schedule(debounceMs: 120) {
-                    await workspace.refresh()
+            .onReceive(
+                NotificationCenter.default.publisher(for: .goatLiveWorkspaceDidChange)
+                    .receive(on: DispatchQueue.main)
+            ) { _ in
+                // Live clients already observe `.goatLiveWorkspaceDidChange` directly on `WorkspaceViewModel`;
+                // avoid queueing a duplicate refresh pass when both are active.
+                if !workspaceViewModel.autoObservesLiveWorkspaceChanges {
+                    workspaceViewModel.scheduleLiveRefresh(debounceMs: 80)
                 }
             }
-            .onReceive(NotificationCenter.default.publisher(for: .goatLiveThreadDidChange)) { notification in
-                guard !workspaceViewModel.isBlockedByCutover,
-                      let info = notification.userInfo,
-                      let scopedID = info["threadId"] as? String else { return }
-                let rawID = (info["rawThreadId"] as? String) ?? HostScopedThreadID.rawThreadID(from: scopedID)
-                let envID = info["environmentId"] as? String
-                let activeOpenThreadID = Self.activeOpenThreadID(
-                    in: workspaceViewModel,
-                    scopedID: scopedID,
-                    rawID: rawID
-                )
-                guard let activeOpenThreadID else { return }
-                let detailVM = workspaceViewModel.detailViewModel(for: activeOpenThreadID, machineID: envID)
-                threadRefreshCoalescer.schedule(debounceMs: 100) {
-                    await detailVM.refreshSilently(afterSave: false)
-                }
-            }
+            // Note: `.goatLiveThreadDidChange` is observed exclusively by `ThreadScreenFocusEffects` on the
+            // mounted `ThreadDetailView`, avoiding duplicate 2x delta dispatch to `ThreadDetailViewModel`.
     }
 
-    private static func activeOpenThreadID(
-        in workspace: WorkspaceViewModel,
-        scopedID: String,
-        rawID: String
-    ) -> String? {
-        if let selected = workspace.selectedThreadID,
-           selected == scopedID || selected == rawID || HostScopedThreadID.rawThreadID(from: selected) == rawID {
-            return selected
-        }
-        if case .thread(.existing(let ref)) = workspace.navigator.path.last,
-           ref.threadId == scopedID || ref.threadId == rawID || HostScopedThreadID.rawThreadID(from: ref.threadId) == rawID {
-            return ref.threadId
-        }
-        return nil
+    private func reportPresence(for phase: ScenePhase) {
+        let activeThreads = workspaceViewModel.selectedThreadID.map { [$0] } ?? []
+        let mode: String = workspaceViewModel.navigator.isSettingsOpen
+            ? "settings"
+            : workspaceViewModel.selectedTab.rawValue
+        let presence = ClientPresenceState(
+            focused: phase == .active,
+            visible: phase != .background,
+            mode: mode,
+            activeThreadIDs: activeThreads
+        )
+        (workspaceViewModel.client as? any LivePresenceAndPushClient)?.updateClientPresence(presence)
     }
 }
 

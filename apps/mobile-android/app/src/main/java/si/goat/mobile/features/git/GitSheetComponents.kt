@@ -61,19 +61,19 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import si.goat.mobile.R
-import si.goat.mobile.features.domainkit.DomainButton
-import si.goat.mobile.features.domainkit.DomainButtonTone
-import si.goat.mobile.features.domainkit.DomainKit
+import si.goat.mobile.designsystem.components.DomainButton
+import si.goat.mobile.designsystem.components.DomainButtonTone
+import si.goat.mobile.designsystem.components.DomainKit
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRouteName
-import si.goat.mobile.ui.components.GoatHeaderCircleButton
-import si.goat.mobile.ui.components.GoatSheetGrabber
-import si.goat.mobile.ui.theme.GoatLayout
-import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.theme.GoatTokens
-import si.goat.mobile.ui.theme.GoatType
-import si.goat.mobile.ui.theme.icon
-import si.goat.mobile.ui.theme.sheet
+import si.goat.mobile.designsystem.components.GoatHeaderCircleButton
+import si.goat.mobile.designsystem.components.GoatSheetGrabber
+import si.goat.mobile.designsystem.theme.GoatLayout
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.theme.GoatType
+import si.goat.mobile.designsystem.theme.icon
+import si.goat.mobile.designsystem.theme.sheet
 
 private val GIT_SHEET_ROUTE_NAMES = setOf(
     GoatRouteName.GitOverview,

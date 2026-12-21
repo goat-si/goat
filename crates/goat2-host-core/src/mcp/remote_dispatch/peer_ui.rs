@@ -392,6 +392,7 @@ pub(super) async fn ui_side_chat_start(
         format!("{:x}", sha2::Sha256::digest(args.to_string()))
     };
     let command = goat2_contracts::ClientFrame::StartThread {
+        additional_workspace_roots: None,
         interaction_mode: None,
         req_id: key.clone(),
         client_request_id: key.clone(),

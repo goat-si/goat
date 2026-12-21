@@ -5,7 +5,17 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.*
+import si.goat.mobile.features.threads.PendingApproval
+import si.goat.mobile.features.threads.PendingUserInput
+import si.goat.mobile.features.threads.ProviderRequestKind
+import si.goat.mobile.features.threads.RequestResponseCapability
+import si.goat.mobile.features.threads.UserInputOption
+import si.goat.mobile.features.threads.UserInputQuestion
+import si.goat.mobile.features.threads.resolveApprovalPresentation
+import si.goat.mobile.features.threads.responseCapability
+import si.goat.mobile.features.threads.detail.ThreadPendingRequestsState
+import si.goat.mobile.features.threads.detail.canRespondToApproval
+import si.goat.mobile.features.threads.detail.canRespondToUserInput
 
 class ThreadPendingRequestsTest {
     @Test fun defaultAndSpecialApprovalsHaveRnOptionSets() {

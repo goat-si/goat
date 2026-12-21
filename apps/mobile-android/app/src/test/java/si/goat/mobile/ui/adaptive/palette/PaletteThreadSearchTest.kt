@@ -6,7 +6,22 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.ThreadSummary
+import si.goat.mobile.core.models.ThreadSummary
+import si.goat.mobile.features.adaptive.palette.AuthoredTimestamp
+import si.goat.mobile.features.adaptive.palette.SettledThreadSearch
+import si.goat.mobile.features.adaptive.palette.ThreadLinkedPullRequest
+import si.goat.mobile.features.adaptive.palette.ThreadOpenStats
+import si.goat.mobile.features.adaptive.palette.ThreadOpenTracker
+import si.goat.mobile.features.adaptive.palette.ThreadPullRequestLink
+import si.goat.mobile.features.adaptive.palette.ThreadPullRequestSnapshot
+import si.goat.mobile.features.adaptive.palette.ThreadSearchPullRequest
+import si.goat.mobile.features.adaptive.palette.ThreadSearchShell
+import si.goat.mobile.features.adaptive.palette.claimThreadOpen
+import si.goat.mobile.features.adaptive.palette.nextShownOrder
+import si.goat.mobile.features.adaptive.palette.threadSearchMatchKey
+import si.goat.mobile.features.adaptive.palette.threadSearchPullRequests
+import si.goat.mobile.features.adaptive.palette.threadSearchSubject
+import si.goat.mobile.features.adaptive.palette.visibleThreadSearch
 
 /**
  * Unit tests for `threadSearchSubject`, `threadSearchPullRequests`, `claimThreadOpen`,

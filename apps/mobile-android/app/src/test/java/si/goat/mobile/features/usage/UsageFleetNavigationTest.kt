@@ -6,11 +6,11 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Test
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.NewTaskCatalog
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.core.UnboundGoatCoreClient
-import si.goat.mobile.features.newtask.NO_PROJECT_START_LOCATION_ID
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.models.NewTaskCatalog
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.core.rpc.UnboundGoatCoreClient
+import si.goat.mobile.features.threads.newtask.NO_PROJECT_START_LOCATION_ID
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
@@ -18,9 +18,9 @@ import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
-import si.goat.mobile.ui.features.thread.ThreadDraftStore
-import si.goat.mobile.ui.workspace.WorkspaceTab
-import si.goat.mobile.ui.workspace.registerWorkspaceDestinations
+import si.goat.mobile.features.threads.detail.ThreadDraftStore
+import si.goat.mobile.navigation.WorkspaceTab
+import si.goat.mobile.navigation.registerWorkspaceDestinations
 
 /**
  * Pass-5 N6-101 pure navigation gating tests for [resolveUsageFleetNavigationActions].

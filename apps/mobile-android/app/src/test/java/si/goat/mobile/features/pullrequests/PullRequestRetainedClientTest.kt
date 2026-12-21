@@ -20,14 +20,14 @@ import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertSame
 import org.junit.Before
 import org.junit.Test
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.features.pullrequests.data.PullRequestRefreshSignals
-import si.goat.mobile.features.pullrequests.data.PullRequestTarget
-import si.goat.mobile.features.pullrequests.data.PullRequestUpdateInput
-import si.goat.mobile.features.pullrequests.detail.PullRequestDetailViewModel
-import si.goat.mobile.features.pullrequests.ui.PullRequestRetainedHolders
-import si.goat.mobile.features.pullrequests.ui.retainedKey
-import si.goat.mobile.ui.features.thread.ThreadDraftStore
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.features.prs.data.PullRequestRefreshSignals
+import si.goat.mobile.features.prs.data.PullRequestTarget
+import si.goat.mobile.features.prs.data.PullRequestUpdateInput
+import si.goat.mobile.features.prs.detail.PullRequestDetailViewModel
+import si.goat.mobile.features.prs.ui.PullRequestRetainedHolders
+import si.goat.mobile.features.prs.ui.retainedKey
+import si.goat.mobile.features.threads.detail.ThreadDraftStore
 
 /** Fix-check finding: a retained holder must never outlive the client it talks to. */
 @OptIn(ExperimentalCoroutinesApi::class)

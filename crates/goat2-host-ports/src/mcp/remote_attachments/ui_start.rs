@@ -80,6 +80,7 @@ pub fn prepare_ui_start_command(
     let fingerprint = format!("{:x}", Sha256::digest(value));
     let attachments = request.attachments.clone();
     let command = ClientFrame::StartThread {
+        additional_workspace_roots: None,
         interaction_mode: request.interaction_mode,
         req_id: key.clone(),
         client_request_id: key.clone(),

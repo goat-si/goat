@@ -35,6 +35,7 @@ fn spec(cwd: &Path) -> SessionSpec {
     SessionSpec::new(
         "t1".into(),
         EngineConfig {
+            additional_workspace_roots: None,
             interaction_mode: None,
             provider_instance_id: "p".into(),
             model_selection: ModelSelection {

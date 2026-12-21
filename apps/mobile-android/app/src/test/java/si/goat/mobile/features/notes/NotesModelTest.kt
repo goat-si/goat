@@ -8,22 +8,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import si.goat.mobile.A8TestStringResolver
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.NoteDeleteOutcome
-import si.goat.mobile.core.NoteModelSelection
-import si.goat.mobile.core.NoteOutboxRow
-import si.goat.mobile.core.NoteOutboxState
-import si.goat.mobile.core.NoteSentEdit
-import si.goat.mobile.core.NoteStartWorkOutcome
-import si.goat.mobile.core.NoteStartWorkRequest
-import si.goat.mobile.core.NoteStatus
-import si.goat.mobile.core.NoteSummaryItem
-import si.goat.mobile.core.NoteThreadLink
-import si.goat.mobile.core.NoteThreadResult
-import si.goat.mobile.core.NoteWorkTarget
-import si.goat.mobile.core.NoteWriteOutcome
-import si.goat.mobile.core.NoteWriteRequest
-import si.goat.mobile.core.PreviewNotesHostCalls
+import si.goat.mobile.features.devtools.CoreValueResult
 
 private fun NotesText.resolveEnglish(): String = when (this) {
     is NotesText.Res -> {

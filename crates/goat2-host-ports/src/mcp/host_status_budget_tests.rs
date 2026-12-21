@@ -422,3 +422,22 @@ fn not_queried_from_marks_the_listed_tail_and_survives_omission() {
         }
     }
 }
+
+#[test]
+fn summary_and_minimal_compaction_preserve_unique_host_label() {
+    let entry = json!({
+        "host": id(7),
+        "hostLabel": "cc-07",
+        "alias": "cc-07",
+        "machine": { "nodeId": id(7), "name": "cursor" },
+        "reachability": "reachable",
+        "metrics": { "admission": { "running": 1, "waiting": 0 } }
+    });
+    let summary = render(&entry, Tier::Summary, false);
+    assert_eq!(summary["hostLabel"], json!("cc-07"));
+    assert_eq!(summary["alias"], json!("cc-07"));
+    assert_eq!(summary["machine"]["name"], json!("cursor"));
+
+    let minimal = render(&entry, Tier::Minimal, false);
+    assert_eq!(minimal["name"], json!("cc-07"));
+}

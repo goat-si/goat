@@ -1,5 +1,8 @@
 package si.goat.mobile.features.usage
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -35,10 +38,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
-import si.goat.mobile.core.*
-import si.goat.mobile.ui.theme.GoatColorTokens
-import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.designsystem.theme.GoatColorTokens
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
 
 private val HEATMAP_GRADE_ALPHAS = floatArrayOf(0.07f, 0.25f, 0.45f, 0.70f, 1.0f)
 private val PLOT_HEIGHT = 180.dp
@@ -273,7 +275,7 @@ private fun UsageHeatmapView(
                 for (alpha in HEATMAP_GRADE_ALPHAS) {
                     Box(modifier = Modifier.size(11.dp).clip(cellShape).background(colors.foreground.copy(alpha = alpha)))
                 }
-                Text("More", style = MaterialTheme.typography.bodySmall, color = colors.foregroundTertiary)
+                Text(stringResource(R.string.common_more), style = MaterialTheme.typography.bodySmall, color = colors.foregroundTertiary)
             }
         }
     }

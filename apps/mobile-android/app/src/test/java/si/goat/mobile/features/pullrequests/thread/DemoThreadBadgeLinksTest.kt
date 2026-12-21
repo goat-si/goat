@@ -4,11 +4,11 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.core.PullRequestBadgeState
-import si.goat.mobile.features.pullrequests.data.PullRequestState
-import si.goat.mobile.features.pullrequests.data.PullRequestTarget
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.core.models.PullRequestBadgeState
+import si.goat.mobile.features.prs.data.PullRequestState
+import si.goat.mobile.features.prs.data.PullRequestTarget
 
 /**
  * Emulator walk after #6701: a demo thread's row badge (ThreadsComponents) and its Linked pull requests sheet read

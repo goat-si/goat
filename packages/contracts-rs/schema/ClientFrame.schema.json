@@ -2305,6 +2305,26 @@
             }
           ]
         },
+        "durationMs": {
+          "description": "Container duration in milliseconds, sniffed from video headers when available.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "height": {
+          "description": "Display/frame height in pixels, sniffed from video container headers when available.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "id": {
           "type": "string"
         },
@@ -2322,6 +2342,16 @@
         },
         "type": {
           "$ref": "#/$defs/ChatAttachmentType"
+        },
+        "width": {
+          "description": "Display/frame width in pixels, sniffed from video container headers when available.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
       "required": [
@@ -7588,6 +7618,55 @@
       ],
       "type": "string"
     },
+    "ScheduledTaskMcpEventFilter": {
+      "additionalProperties": false,
+      "description": "Optional narrowing of an MCP event trigger. Every set field must match.",
+      "properties": {
+        "method": {
+          "description": "Exact JSON-RPC notification method, e.g. `notifications/resources/updated`.",
+          "maxLength": 128,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "payload": {
+          "description": "Predicates over the event payload (paths are relative to the payload root).",
+          "items": {
+            "$ref": "#/$defs/ScheduledTaskWebhookFilter"
+          },
+          "maxItems": 16,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "uriPrefix": {
+          "description": "Prefix the event's resource URI must start with.",
+          "maxLength": 512,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ScheduledTaskMcpEventKind": {
+      "description": "Category of an external MCP server event (`goat://mcp/events`) that can fire a scheduled task.",
+      "enum": [
+        "tools_list_changed",
+        "resources_updated",
+        "resources_list_changed",
+        "prompts_list_changed",
+        "server_state_changed",
+        "tool_approval_blocked",
+        "notification"
+      ],
+      "type": "string"
+    },
     "ScheduledTaskNotificationPolicy": {
       "description": "Notification policy for a scheduled task.",
       "enum": [
@@ -7787,6 +7866,115 @@
             "eventType"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Fires on each matching event an external MCP server publishes on this host.",
+          "properties": {
+            "eventKind": {
+              "$ref": "#/$defs/ScheduledTaskMcpEventKind"
+            },
+            "filter": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ScheduledTaskMcpEventFilter"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "server": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "type": {
+              "const": "mcp_event",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "server",
+            "eventKind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Fires on a lifecycle event of a thread in the routine's own project (opt-in; the routine's\nown run threads and bot threads never fire it). Filters see only the safe_generic payload.",
+          "properties": {
+            "eventKind": {
+              "$ref": "#/$defs/ScheduledTaskThreadEventKind"
+            },
+            "filter": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ScheduledTaskThreadEventFilter"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "const": "thread_event",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "eventKind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ScheduledTaskThreadEventFilter": {
+      "additionalProperties": false,
+      "description": "Optional narrowing of a thread event trigger: predicates over its safe_generic payload.",
+      "properties": {
+        "payload": {
+          "items": {
+            "$ref": "#/$defs/ScheduledTaskWebhookFilter"
+          },
+          "maxItems": 16,
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ScheduledTaskThreadEventKind": {
+      "description": "Thread lifecycle event that can fire a `thread_event` scheduled task.",
+      "oneOf": [
+        {
+          "const": "thread.completed",
+          "description": "A run of the thread finished with outcome `completed`.",
+          "type": "string"
+        },
+        {
+          "const": "thread.needs_input",
+          "description": "The thread now waits for a person (a question, sign-in or resend).",
+          "type": "string"
+        },
+        {
+          "const": "thread.failed",
+          "description": "A run of the thread finished with outcome `failed`.",
+          "type": "string"
+        },
+        {
+          "const": "approval.requested",
+          "description": "The thread now waits for a person's approval.",
+          "type": "string"
+        },
+        {
+          "const": "pr.updated",
+          "description": "A pull request linked to the thread appeared or changed state.",
+          "type": "string"
         }
       ]
     },
@@ -17698,6 +17886,16 @@
     {
       "description": "Create a thread, optionally with its first input.",
       "properties": {
+        "additionalWorkspaceRoots": {
+          "description": "Additional local folders for the same agent session; cwd stays primary.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "attachments": {
           "description": "Attachments for the first message, with `text` (C5-36): the same shape and rules as\n`send_input`'s `attachments`, including draft uploads minted without a thread, which\nthis start binds to the new thread. `null` reads as absent, as for `send_input`.",
           "items": {

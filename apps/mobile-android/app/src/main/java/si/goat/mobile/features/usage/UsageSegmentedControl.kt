@@ -1,5 +1,8 @@
 package si.goat.mobile.features.usage
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -29,12 +32,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import si.goat.mobile.core.ScopedLedgerResultStatus
-import si.goat.mobile.core.UsageMachineLedgerStatus
-import si.goat.mobile.core.UsageProviderKind
-import si.goat.mobile.ui.theme.GoatColorTokens
-import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.designsystem.theme.GoatColorTokens
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
 
 /**
  * Recessed concentric full-capsule segmented control matching RN SettingsUsage--default.png
@@ -290,9 +290,10 @@ internal fun UsageScopePickerRow(
 ) {
     val colors = GoatTheme.colors
     var expanded by remember { mutableStateOf(false) }
+    val allMachinesLabel = stringResource(R.string.fleet_all_machines)
     val currentLabel = when (scope) {
         UsageScope.Connected -> "Connected machines"
-        UsageScope.Fleet -> "All machines"
+        UsageScope.Fleet -> allMachinesLabel
         is UsageScope.Machine -> scope.name.ifBlank { scope.nodeId }
     }
 
@@ -302,7 +303,7 @@ internal fun UsageScopePickerRow(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Machines", style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
+            Text(stringResource(R.string.fleet_machines), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
             Box {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -328,7 +329,7 @@ internal fun UsageScopePickerRow(
                         expanded = false
                         onSelectConnected()
                     }
-                    ScopePickerItem("All machines", "Every machine a connected host reaches", scope == UsageScope.Fleet) {
+                    ScopePickerItem(allMachinesLabel, "Every machine a connected host reaches", scope == UsageScope.Fleet) {
                         expanded = false
                         onSelectFleet()
                     }
@@ -358,7 +359,7 @@ private fun ScopePickerItem(title: String, subtitle: String?, selected: Boolean,
             }
         },
         trailingIcon = if (selected) {
-            { Icon(Icons.Rounded.Check, contentDescription = "Selected", tint = colors.foreground, modifier = Modifier.size(18.dp)) }
+            { Icon(Icons.Rounded.Check, contentDescription = stringResource(R.string.w11f_remote_selected), tint = colors.foreground, modifier = Modifier.size(18.dp)) }
         } else {
             null
         },
@@ -379,8 +380,8 @@ internal fun UsageScopedNoticeCard(
             Text(notice.message, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
             if (onRetry != null || onShowAllMachines != null) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (onRetry != null) UsageTonalButton("Try again", onRetry)
-                    if (onShowAllMachines != null) UsageTonalButton("All machines", onShowAllMachines)
+                    if (onRetry != null) UsageTonalButton(stringResource(R.string.action_try_again), onRetry)
+                    if (onShowAllMachines != null) UsageTonalButton(stringResource(R.string.fleet_all_machines), onShowAllMachines)
                 }
             }
         }

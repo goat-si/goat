@@ -10,14 +10,15 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.features.pullrequests.data.PullRequestEditComment
-import si.goat.mobile.features.pullrequests.data.PullRequestEditField
-import si.goat.mobile.features.pullrequests.data.PullRequestEditableCommentKind
-import si.goat.mobile.features.pullrequests.data.PullRequestEnvironment
-import si.goat.mobile.features.pullrequests.data.PullRequestRef
-import si.goat.mobile.features.pullrequests.data.PullRequestTarget
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.prs.data.PullRequestEditComment
+import si.goat.mobile.features.prs.data.PullRequestEditField
+import si.goat.mobile.features.prs.data.PullRequestEditableCommentKind
+import si.goat.mobile.features.prs.data.PullRequestEnvironment
+import si.goat.mobile.features.prs.data.PullRequestRef
+import si.goat.mobile.features.prs.data.PullRequestTarget
+import si.goat.mobile.features.prs.sheets.PullRequestEditStateHolder
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PullRequestEditStateHolderTest {
@@ -158,7 +159,7 @@ class PullRequestEditStateHolderTest {
         var fail = true
         val client = object : GoatCoreClient by delegate {
             override suspend fun updatePullRequest(
-                input: si.goat.mobile.features.pullrequests.data.PullRequestUpdateInput,
+                input: si.goat.mobile.features.prs.data.PullRequestUpdateInput,
             ): CoreValueResult<Unit> = if (fail) {
                 CoreValueResult.Failure("Server rejected update")
             } else {

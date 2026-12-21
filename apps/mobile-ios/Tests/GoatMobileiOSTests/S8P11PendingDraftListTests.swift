@@ -114,7 +114,7 @@ final class S8P11PendingDraftListTests: XCTestCase {
         XCTAssertEqual(spoken, "Ship the hotfix, not sent, goat")
         let source = try String(
             contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-                .deletingLastPathComponent().appendingPathComponent("Sources/Features/Threads/ThreadPendingDraftRow.swift"),
+                .deletingLastPathComponent().appendingPathComponent("Sources/Features/Threads/List/ThreadPendingDraftRow.swift"),
             encoding: .utf8
         )
         XCTAssertFalse(source.contains("Sends on reconnect"), "the row shows the model's label, never a delivery promise")

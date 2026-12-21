@@ -8,11 +8,20 @@
 //! order. Rust memory is one dedup group.
 
 use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
 
 use chrono::DateTime;
 use rusqlite::{Connection, Row, params};
 
+use super::scanner::{NEVER_CANCELLED, is_cancelled};
 use super::types::{TokenCounts, UsageEvent, UsageProvider};
+
+fn cancelled_sql_error() -> rusqlite::Error {
+    rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_INTERRUPT),
+        Some("usage ledger scan cancelled".to_owned()),
+    )
+}
 
 /// Event columns in storage order (after `cursor_id, seq`).
 pub(super) const EVENT_COLUMNS: &str = "provider, model, session_id, dedup_key, ts_secs, ts_nanos, \
@@ -157,6 +166,29 @@ pub(super) fn visit_deduped(
     skip_kept: bool,
     f: &mut dyn FnMut(&UsageEvent),
 ) -> rusqlite::Result<()> {
+    visit_deduped_cancellable(
+        conn,
+        scope,
+        direct,
+        grouping,
+        skip_kept,
+        &NEVER_CANCELLED,
+        f,
+    )
+}
+
+pub(super) fn visit_deduped_cancellable(
+    conn: &Connection,
+    scope: Option<&[i64]>,
+    direct: &[UsageEvent],
+    grouping: Grouping,
+    skip_kept: bool,
+    cancel: &AtomicBool,
+    f: &mut dyn FnMut(&UsageEvent),
+) -> rusqlite::Result<()> {
+    if is_cancelled(cancel) {
+        return Err(cancelled_sql_error());
+    }
     let ids: Vec<i64> = match scope {
         Some(ids) => ids.to_vec(),
         None => {
@@ -219,7 +251,12 @@ pub(super) fn visit_deduped(
         let mut rows = stmt.query([])?;
         let mut group: Vec<(i64, UsageEvent)> = Vec::new();
         let mut group_id: Option<(UsageProvider, String)> = None;
+        let mut seen_rows: u32 = 0;
         while let Some(row) = rows.next()? {
+            seen_rows = seen_rows.wrapping_add(1);
+            if (seen_rows & 255) == 0 && is_cancelled(cancel) {
+                return Err(cancelled_sql_error());
+            }
             let rank: i64 = row.get(0)?;
             let seq: i64 = row.get(1)?;
             let ev = read_event(row, 2)?;
@@ -275,6 +312,7 @@ pub(super) fn visit_deduped(
         Some(row) => Some((row.get(0)?, read_event(row, 1)?)),
         None => None,
     };
+    let mut emitted_merged: u32 = 0;
     let mut emit_before = |limit: i64,
                            pending: &mut Option<(i64, UsageEvent)>,
                            f: &mut dyn FnMut(&UsageEvent)|
@@ -282,6 +320,10 @@ pub(super) fn visit_deduped(
         while let Some((pos, ev)) = pending.as_ref() {
             if *pos >= limit {
                 break;
+            }
+            emitted_merged = emitted_merged.wrapping_add(1);
+            if (emitted_merged & 255) == 0 && is_cancelled(cancel) {
+                return Err(cancelled_sql_error());
             }
             f(ev);
             *pending = match merged_rows.next()? {
@@ -294,9 +336,17 @@ pub(super) fn visit_deduped(
     let mut unkeyed = conn.prepare_cached(&format!(
         "SELECT seq, {EVENT_COLUMNS} FROM events WHERE cursor_id = ?1 AND dedup_key IS NULL ORDER BY seq"
     ))?;
+    let mut unkeyed_rows: u32 = 0;
     for (rank, id) in ids.iter().enumerate() {
+        if is_cancelled(cancel) {
+            return Err(cancelled_sql_error());
+        }
         let mut rows = unkeyed.query([id])?;
         while let Some(row) = rows.next()? {
+            unkeyed_rows = unkeyed_rows.wrapping_add(1);
+            if (unkeyed_rows & 255) == 0 && is_cancelled(cancel) {
+                return Err(cancelled_sql_error());
+            }
             let pos = position(rank, row.get(0)?)?;
             let ev = read_event(row, 1)?;
             emit_before(pos, &mut pending, f)?;

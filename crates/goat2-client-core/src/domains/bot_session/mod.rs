@@ -1,0 +1,52 @@
+//! `MIG-08`: GoatBotFull session, routines, approvals, closed-schema `ClientFrame` builders,
+//! and cold-start bot roster reconciliation (`IMG_3526` regression guard).
+//!
+//! Pure, deterministic Layer-0 domain store with zero I/O, zero async, zero wall-clock calls,
+//! and zero production `.unwrap()`/`.expect()`.
+
+pub mod approvals;
+pub mod frames;
+pub mod frames_routines;
+pub mod projections;
+pub mod roster;
+pub mod store;
+mod store_ingest;
+pub mod types;
+
+#[cfg(test)]
+mod tests;
+#[cfg(test)]
+mod tests_frames;
+
+pub use approvals::parse_approvals_from_page_json;
+pub use frames::{
+    ApprovalRespondRequest, BotChatTabFrameRequest, BotChatTabOpRequest, BotClientFrameRequest,
+    BotClientFrameSpec, BotWireExpectedPoolOwner, BotWireMachineRef, ClearSessionFrameRequest,
+    ResetBotMemoryFrameRequest, build_bot_chat_tab_frame, build_bot_client_frame,
+    build_clear_session_frame, build_reset_bot_memory_frame, build_respond_approval_frame,
+};
+pub use frames_routines::{
+    CreateScheduledTaskFrameRequest, DeleteScheduledTaskFrameRequest,
+    ListScheduledTasksFrameRequest, RunScheduledTaskFrameRequest, ScheduleCreateInput,
+    ToggleScheduledTaskFrameRequest, UpdateScheduledTaskFrameRequest,
+    build_create_scheduled_task_frame, build_delete_scheduled_task_frame,
+    build_list_scheduled_tasks_frame, build_run_scheduled_task_frame,
+    build_toggle_scheduled_task_frame, build_update_scheduled_task_frame,
+};
+pub use projections::{
+    normalize_raw_thread_id, parse_routines_from_json, project_bot_chat_tabs,
+    routine_schedule_label, run_status_presentation,
+};
+pub use roster::{
+    ALL_ENVIRONMENTS_SCOPE, BOT_ROSTER_CACHE_MAX_SCOPES, BOT_ROSTER_CACHE_TTL_MS,
+    normalize_scope_key, parse_bot_profile_value,
+};
+pub use store::BotSessionStore;
+pub use types::{
+    ApprovalDecision, ApprovalOption, ApprovalRequestKind, ApprovalResponseCapability,
+    BOT_SESSION_SCHEMA_VERSION, BotApprovalCard, BotChatTabRecord, BotChatTabsProjection,
+    BotFaceSummary, BotFrameIngestOutcome, BotModelSelection, BotProfileRecord,
+    BotRosterEntryProjection, BotRosterSnapshot, BotRoutineProjection, BotSessionDomainError,
+    BotSessionProjection, CachedHotShellBot, FullAccessOverride, HostRosterConnectionState,
+    RoutineRunOrigin, RoutineRunRecord, RoutineRunTone, RoutineScheduleKind, ThreadCardSummary,
+};

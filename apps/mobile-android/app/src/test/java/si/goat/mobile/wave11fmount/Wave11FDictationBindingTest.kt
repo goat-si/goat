@@ -6,17 +6,17 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertNotEquals
 import org.junit.Test
-import si.goat.mobile.features.voiceinput.VoiceTranscriptCommit
-import si.goat.mobile.features.voiceinput.resolveVoiceTranscriptCommit
-import si.goat.mobile.features.wave11f.Wave11FStoreVoiceDraftBinding
-import si.goat.mobile.features.voiceinput.edgePillBottomOffset
-import si.goat.mobile.features.wave11f.wave11fDictationOwnerKey
-import si.goat.mobile.features.wave11f.wave11fNavigationFocused
+import si.goat.mobile.features.voice.VoiceTranscriptCommit
+import si.goat.mobile.features.voice.resolveVoiceTranscriptCommit
+import si.goat.mobile.features.liveview.overlay.Wave11FStoreVoiceDraftBinding
+import si.goat.mobile.features.voice.edgePillBottomOffset
+import si.goat.mobile.features.liveview.overlay.wave11fDictationOwnerKey
+import si.goat.mobile.features.liveview.overlay.wave11fNavigationFocused
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatStackEntry
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
-import si.goat.mobile.ui.features.thread.ThreadDraftStore
+import si.goat.mobile.features.threads.detail.ThreadDraftStore
 
 /**
  * N5-201 review P1: the thread's dictation binds to the shell's draft store (RN composerDraftsAtom,

@@ -35,9 +35,25 @@ public final class InboxViewModel {
     public private(set) var itemErrors: [String: String] = [:]
 
     public let staged: InboxStagedApprovals
+    public private(set) var activitySummary: ThreadActivitySummarySnapshot = .empty
+    @ObservationIgnored private let threadSessionBridge: RustThreadSessionBridge
 
-    public init(scheduler: any InboxUndoScheduling = TaskInboxUndoScheduler()) {
-        staged = InboxStagedApprovals(scheduler: scheduler)
+    public init(
+        scheduler: any InboxUndoScheduling = TaskInboxUndoScheduler(),
+        threadSessionBridge: RustThreadSessionBridge = .shared
+    ) {
+        self.staged = InboxStagedApprovals(scheduler: scheduler)
+        self.threadSessionBridge = threadSessionBridge
+    }
+
+    @discardableResult
+    public func syncActivityItems(
+        _ items: [InboxDecisionItem],
+        nowMs: UInt64 = UInt64(max(0, (Date().timeIntervalSince1970 * 1000.0).rounded()))
+    ) -> ThreadActivitySummarySnapshot {
+        let summary = threadSessionBridge.syncInboxItems(items, nowMs: nowMs)
+        activitySummary = summary
+        return summary
     }
 
     public enum InboxThreadOpenResolution: Sendable, Equatable {
@@ -148,7 +164,7 @@ public final class InboxViewModel {
 
     /// RN `normalizeCardDetails` (packages/contracts/src/secretRequest.ts:16-27): 12-19 digits once spaces and
     /// dashes are removed, month 1-12, a 2- or 4-digit year, a 3- or 4-digit CVC and a name.
-    public static func cardIsValid(_ card: [String: String]) -> Bool {
+    public nonisolated static func cardIsValid(_ card: [String: String]) -> Bool {
         func matches(_ value: String?, _ pattern: String) -> Bool {
             guard let value else { return false }
             return value.range(of: pattern, options: .regularExpression) != nil
@@ -180,6 +196,7 @@ public final class InboxViewModel {
         client: any GoatCoreClientProtocol,
         onCommitted: @escaping @MainActor () async -> Void = {}
     ) {
+        guard item.canOperate && !item.isPaused && item.approval?.isLive != false else { return }
         #if os(iOS)
         UINotificationFeedbackGenerator().notificationOccurred(.success)
         #endif
@@ -207,7 +224,8 @@ public final class InboxViewModel {
         action: InboxDecisionAction,
         client: any GoatCoreClientProtocol
     ) async -> Bool {
-        await perform(itemID: item.id) {
+        guard item.canOperate && !item.isPaused else { return false }
+        return await perform(itemID: item.id) {
             try await client.resolveDecision(decisionID: item.id, action: action)
         }
     }
@@ -220,6 +238,7 @@ public final class InboxViewModel {
         item: InboxDecisionItem,
         using client: any GoatCoreClientProtocol
     ) async -> Bool {
+        guard item.canOperate && !item.isPaused else { return false }
         let optionID = decisionOptionIDs[item.id] ?? item.decision?.recommendedOptionID
         guard let optionID, !optionID.isEmpty else {
             itemErrors[item.id] = "Choose an option before submitting."
@@ -234,6 +253,7 @@ public final class InboxViewModel {
         item: InboxDecisionItem,
         routes: InboxRoutes
     ) async -> Bool {
+        guard item.canOperate && !item.isPaused else { return false }
         guard let answers = inboxAnswerPayload(for: item, selections: questionSelections, customAnswers: customAnswers) else {
             itemErrors[item.id] = "Choose or type an answer before submitting."
             return false
@@ -257,6 +277,7 @@ public final class InboxViewModel {
         routes: InboxRoutes,
         declined: Bool
     ) async -> Bool {
+        guard item.canOperate && !item.isPaused else { return false }
         let submission = InboxSecretSubmission(
             value: secretValues[item.id],
             username: secretUsernames[item.id],
@@ -290,6 +311,7 @@ public final class InboxViewModel {
         response: InboxHandoffResponse,
         routes: InboxRoutes
     ) async -> Bool {
+        guard item.canOperate && !item.isPaused else { return false }
         guard let respondHandoff = routes.respondHandoff else { return false }
         return await perform(itemID: item.id) {
             try await respondHandoff(item.id, response)

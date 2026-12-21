@@ -4,6 +4,8 @@ import SwiftUI
 /// Header clock opens the decision inbox when that route exists. There is no pull to refresh.
 public struct InboxTabView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
+    @Environment(\.workspaceTabActive) private var isTabActive
     @Bindable public var workspace: WorkspaceViewModel
     @State private var viewModel: InboxViewModel
     private let routes: InboxRoutes
@@ -23,18 +25,27 @@ public struct InboxTabView: View {
     }
 
     public var body: some View {
-        let items = inboxOrderedQueue(workspace.snapshot?.inboxItems ?? [])
-        let machines = workspace.snapshot?.machines ?? []
-        let loading = workspace.loadState == .loading
-        let waiting = items.filter { !$0.routedToParent }.count
-        let countLabel = inboxCountLine(isPartial: loading, queueCount: items.count, waitingCount: waiting)
-        let machineFilter = inboxMachineFilter(routes: routes, localSelection: viewModel.selectedMachineID)
-        let filtered = inboxFilteredQueue(
+        let active = isTabActive
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        // Gate hidden-tab queue sorting/filtering/diffing on `workspaceTabActive` while keeping
+        // lifecycle flush modifiers attached so switching away from Inbox still flushes staged decisions.
+        let items = active ? inboxOrderedQueue(workspace.inboxItems) : []
+        let machines = active ? workspace.machines : []
+        let loading = active ? (workspace.loadPhase == .loading) : false
+        let machineFilter = active ? inboxMachineFilter(routes: routes, localSelection: viewModel.selectedMachineID) : nil
+        let machineScopedItems = active ? inboxMachineScopedQueue(
+            items: items,
+            machines: machines,
+            machineID: machineFilter
+        ) : []
+        let waiting = active ? machineScopedItems.filter { !$0.routedToParent }.count : 0
+        let countLabel = active ? inboxCountLine(isPartial: loading, queueCount: machineScopedItems.count, waitingCount: waiting) : nil
+        let filtered = active ? inboxFilteredQueue(
             items: items,
             machines: machines,
             machineID: machineFilter,
             kindID: viewModel.kindFilter.chipID
-        )
+        ) : []
 
         VStack(spacing: 0) {
             WorkspaceTabHeader(
@@ -45,7 +56,7 @@ public struct InboxTabView: View {
                 onTrailingTap: { routes.openDecisionInbox?() }
             ) {
                 HStack(spacing: 8) {
-                    Text("Inbox")
+                    Text(GoatL10n.string(.inboxTitle, locale: effectiveLocale))
                         .font(GoatTokens.Typography.headerTitle)
                         .foregroundStyle(palette.foreground.color)
                     if workspace.needsYouCount > 0 {
@@ -58,7 +69,9 @@ public struct InboxTabView: View {
                             .frame(minWidth: 22)
                             .background(palette.primary.color)
                             .clipShape(Capsule())
-                            .accessibilityLabel("\(workspace.needsYouCount) pending")
+                            .accessibilityLabel(
+                                GoatL10n.format(.adaptivePendingBadge, locale: effectiveLocale, workspace.needsYouCount)
+                            )
                     }
                 }
             }
@@ -67,13 +80,13 @@ public struct InboxTabView: View {
                 InboxEmptyState()
             } else {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        countAndMode(countLabel: countLabel, queueCount: items.count)
+                    LazyVStack(alignment: .leading, spacing: 14) {
+                        countAndMode(countLabel: countLabel, queueCount: machineScopedItems.count)
                             .padding(.horizontal, 16)
                         if inboxFilterStripVisible(queueCount: items.count, machineCount: machines.count) {
-                            filterStrip(items: items, machines: machines, machineFilter: machineFilter)
+                            filterStrip(items: machineScopedItems, machines: machines, machineFilter: machineFilter)
                         }
-                        VStack(alignment: .leading, spacing: 14) {
+                        LazyVStack(alignment: .leading, spacing: 14) {
                             if loading && items.isEmpty {
                                 InboxLoadingSkeleton()
                             } else if loading {
@@ -89,14 +102,36 @@ public struct InboxTabView: View {
                                     }
                             }
                             if filtered.isEmpty && !items.isEmpty {
-                                // RN no-match card (InboxTabScreen.tsx:1061-1070).
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text("No matching requests")
-                                        .font(.system(size: 15, weight: .semibold))
-                                        .foregroundStyle(palette.foreground.color)
-                                    Text("Clear the machine or type filter to see all pending requests.")
-                                        .font(.system(size: 14))
-                                        .foregroundStyle(palette.foregroundMuted.color)
+                                let recovery = inboxNoMatchRecoveryAction(
+                                    machineFilter: machineFilter,
+                                    machineScopedCount: machineScopedItems.count,
+                                    kindFilter: viewModel.kindFilter,
+                                    locale: effectiveLocale
+                                )
+                                VStack(alignment: .leading, spacing: 10) {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(recovery.title)
+                                            .font(.system(size: 15, weight: .semibold))
+                                            .foregroundStyle(palette.foreground.color)
+                                        Text(recovery.detail)
+                                            .font(.system(size: 14))
+                                            .foregroundStyle(palette.foregroundMuted.color)
+                                    }
+                                    Button {
+                                        if recovery.clearsMachineFilter {
+                                            routes.clearMachineFilter?()
+                                            viewModel.selectedMachineID = nil
+                                        }
+                                        viewModel.kindFilter = .all
+                                    } label: {
+                                        Text(recovery.buttonTitle)
+                                            .font(.system(size: 13, weight: .semibold))
+                                            .foregroundStyle(palette.primaryForeground.color)
+                                            .padding(.horizontal, 14)
+                                            .frame(minHeight: 36)
+                                            .background(palette.primary.color, in: Capsule())
+                                    }
+                                    .buttonStyle(.plain)
                                 }
                                 .padding(20)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -108,15 +143,15 @@ public struct InboxTabView: View {
                                 }
                             } else if viewModel.viewMode == .focus {
                                 let shown = Set(filtered.map(\.id))
-                                if let focus = viewModel.focusedItem(in: items, matching: { shown.contains($0.id) }) {
+                                if let focus = viewModel.focusedItem(in: machineScopedItems, matching: { shown.contains($0.id) }) {
                                     InboxFocusView(
                                         viewModel: viewModel,
                                         item: focus.item,
                                         position: focus.position,
                                         total: focus.total,
-                                        threadLabel: inboxThreadLabel(for: focus.item, threads: workspace.snapshot?.threads ?? []),
+                                        threadLabel: resolvedInboxThreadLabel(for: focus.item),
                                         machineLabel: inboxMachineKey(for: focus.item, machines: machines).label,
-                                        queue: items,
+                                        queue: machineScopedItems,
                                         shownIDs: shown,
                                         routes: routes,
                                         client: workspace.client,
@@ -157,12 +192,20 @@ public struct InboxTabView: View {
 
     private var isOnScreen: Bool {
         let navigator = workspace.navigator
-        return inboxIsOnScreen(
+        return isTabActive && inboxIsOnScreen(
             activeSlotIsInbox: navigator.activeSlot == .tab(.inbox),
             pushedRouteCount: navigator.path.count,
             presentationCount: navigator.presentations.count,
             usesColumns: navigator.usesColumns
         )
+    }
+
+    private func resolvedInboxThreadLabel(for item: InboxDecisionItem) -> String {
+        if let title = workspace.threadTitle(forID: item.threadID)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !title.isEmpty {
+            return title
+        }
+        return inboxThreadLabel(for: item, threads: [])
     }
 
     private func countAndMode(countLabel: String?, queueCount: Int) -> some View {
@@ -243,8 +286,9 @@ public struct InboxTabView: View {
                         Button {
                             viewModel.kindFilter = filter
                         } label: {
+                            let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
                             HStack(spacing: 6) {
-                                Text(filter.rawValue)
+                                Text(filter.localizedLabel(locale: effectiveLocale))
                                     .font(.system(size: 13, weight: .medium))
                                     .foregroundStyle(active ? palette.primaryForeground.color : palette.foreground.color)
                                 Text("\(count)")
@@ -293,7 +337,7 @@ public struct InboxTabView: View {
                             VStack(spacing: 0) {
                                 InboxRowHeader(
                                     title: inboxItemTitle(item),
-                                    subtitle: "\(inboxKindLabel(for: item)) · \(inboxThreadLabel(for: item, threads: workspace.snapshot?.threads ?? []))",
+                                    subtitle: "\(inboxKindLabel(for: item)) · \(resolvedInboxThreadLabel(for: item))",
                                     accessibilityLabel: "\(inboxItemTitle(item)), \(inboxKindLabel(for: item))",
                                     isExpanded: viewModel.expandedItemID == item.id
                                 ) {

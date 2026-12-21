@@ -543,7 +543,7 @@ enum SendFailure {
 }
 
 fn tls_connector(roots: Arc<RootCertStore>, alpn: Vec<Vec<u8>>) -> TlsConnector {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = crate::serve::tls::provider();
     // ring supports TLS 1.2 and 1.3, so the version list cannot be refused.
     let builder = match rustls::ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])

@@ -46,6 +46,8 @@ public struct InboxRoutes {
     /// True when machineFilterID is the Machines sheet's shared selection: its nil means All machines
     /// (InboxTabScreen.tsx:430), not "use the tab's own filter".
     public var machineFilterIsShared = false
+    /// Clears the active machine filter back to All machines (used by Inbox no-match recovery).
+    public var clearMachineFilter: (@MainActor () -> Void)?
     /// Sends a question request's answers keyed by question id (RN InboxTabScreen.tsx:1192,1541 through
     /// `answerDecision(decisionID:answers:)`). The answer controls are shown only when it is set.
     public var answerUserInput: (@MainActor (String, [String: ThreadUserInputAnswer]) async throws -> Void)?
@@ -110,11 +112,16 @@ public struct InboxRoutes {
             answerUserInput: { decisionID, answers in
                 try await workspace.client.answerDecision(decisionID: decisionID, answers: answers)
             },
-            answerSecretRequest: nil,
-            respondHandoff: nil
+            answerSecretRequest: { decisionID, submission in
+                try await workspace.client.answerSecretRequest(decisionID: decisionID, submission: submission)
+            },
+            respondHandoff: { decisionID, response in
+                try await workspace.client.respondHandoff(decisionID: decisionID, response: response)
+            }
         )
         routes.addEnvironmentAvailable = { navigator.canOpen(.settingsEnvironmentNew) }
         routes.machineFilterIsShared = true
+        routes.clearMachineFilter = { workspace.fleetUI.recordPick(nil, from: .inbox) }
         return routes
     }
 }

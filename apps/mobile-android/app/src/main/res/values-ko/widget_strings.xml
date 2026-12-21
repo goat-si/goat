@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_subscription_usage_label">구독 사용량</string>
+    <string name="widget_subscription_usage_description">연결된 GOAT 2 환경의 구독 할당량을 표시합니다.</string>
+</resources>

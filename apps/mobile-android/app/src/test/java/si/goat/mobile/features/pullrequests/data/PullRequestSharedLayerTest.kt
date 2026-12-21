@@ -7,7 +7,44 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.CoreValueResult
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.prs.data.ChangeRequestTerminology
+import si.goat.mobile.features.prs.data.PendingReviewComment
+import si.goat.mobile.features.prs.data.PreviewPullRequestFixtures
+import si.goat.mobile.features.prs.data.PullRequestAction
+import si.goat.mobile.features.prs.data.PullRequestActionInput
+import si.goat.mobile.features.prs.data.PullRequestActivity
+import si.goat.mobile.features.prs.data.PullRequestActor
+import si.goat.mobile.features.prs.data.PullRequestCheck
+import si.goat.mobile.features.prs.data.PullRequestCheckStatus
+import si.goat.mobile.features.prs.data.PullRequestComment
+import si.goat.mobile.features.prs.data.PullRequestCommentKind
+import si.goat.mobile.features.prs.data.PullRequestCommit
+import si.goat.mobile.features.prs.data.PullRequestCoreCalls
+import si.goat.mobile.features.prs.data.PullRequestDiffSide
+import si.goat.mobile.features.prs.data.PullRequestDraftFilter
+import si.goat.mobile.features.prs.data.PullRequestEditComment
+import si.goat.mobile.features.prs.data.PullRequestEditField
+import si.goat.mobile.features.prs.data.PullRequestEditableCommentKind
+import si.goat.mobile.features.prs.data.PullRequestFilterOptionKind
+import si.goat.mobile.features.prs.data.PullRequestInvolvement
+import si.goat.mobile.features.prs.data.PullRequestListFilters
+import si.goat.mobile.features.prs.data.PullRequestListInput
+import si.goat.mobile.features.prs.data.PullRequestListResult
+import si.goat.mobile.features.prs.data.PullRequestListState
+import si.goat.mobile.features.prs.data.PullRequestMergeability
+import si.goat.mobile.features.prs.data.PullRequestPermissions
+import si.goat.mobile.features.prs.data.PullRequestReviewDraftStore
+import si.goat.mobile.features.prs.data.PullRequestReviewMode
+import si.goat.mobile.features.prs.data.PullRequestReviewPosition
+import si.goat.mobile.features.prs.data.PullRequestReviewVerdict
+import si.goat.mobile.features.prs.data.PullRequestRoutes
+import si.goat.mobile.features.prs.data.PullRequestState
+import si.goat.mobile.features.prs.data.PullRequestStatus
+import si.goat.mobile.features.prs.data.PullRequestTarget
+import si.goat.mobile.features.prs.data.PullRequestTime
+import si.goat.mobile.features.prs.data.ReviewDraft
+import si.goat.mobile.features.prs.data.ReviewDraftPersistence
 
 /** The shared pull request layer: route params, time, status wording, permissions, drafts and Preview calls. */
 class PullRequestSharedLayerTest {
@@ -104,7 +141,7 @@ class PullRequestSharedLayerTest {
     fun permissionsNeedAConnectedEnvironmentWithWriteScope() = runTest {
         val client = previewClientWithOfflineMachine()
         val detail = (client.loadPullRequestDetail(target.ref) as CoreValueResult.Success).value
-        val office = PreviewPullRequestFixtures.environmentsFor(si.goat.mobile.core.PreviewFixtures.initialHosts).first { it.id == "host-mac-lan" }
+        val office = PreviewPullRequestFixtures.environmentsFor(si.goat.mobile.preview.PreviewFixtures.initialHosts).first { it.id == "host-mac-lan" }
 
         val granted = PullRequestPermissions.of(office, detail)
         assertTrue(granted.canComment && granted.canInlineComment && granted.canReply)

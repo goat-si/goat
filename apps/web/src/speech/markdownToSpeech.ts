@@ -1,5 +1,19 @@
 import type { WebLocale } from "../i18n/index.ts";
 import { parseFenceOpenerLine } from "@goat2/client/fence-opener";
+import {
+  isSpeechTableSeparator,
+  replaceSpeechAutolinks,
+  replaceSpeechCodeSpans,
+  replaceSpeechComments,
+  replaceSpeechDisplayMath,
+  replaceSpeechEmphasis,
+  replaceSpeechFootnotes,
+  replaceSpeechHtmlTags,
+  replaceSpeechImages,
+  replaceSpeechLinks,
+  replaceSpeechReferenceLinks,
+  replaceSpeechScriptStyles,
+} from "./markdownSpeechLinear.ts";
 
 export interface MarkdownToSpeechOptions {
   readonly codeBlockSummary?: (language: string | null) => string;
@@ -18,7 +32,6 @@ const LOCALE_TO_BCP47: Readonly<Record<WebLocale, string>> = {
 };
 
 const FENCE_LANG_RE = /^([A-Za-z0-9_+.#-]*)/;
-const TABLE_SEPARATOR = /^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$/;
 const HORIZONTAL_RULE = /^\s*(?:[-*_]\s*){3,}$/;
 const HANGUL_RE = /[\uAC00-\uD7AF\u3130-\u318F]/g;
 const KANA_RE = /[\u3040-\u30FF]/g;
@@ -32,41 +45,33 @@ function defaultCodeBlockSummary(language: string | null): string {
   return language ? `Code block in ${language} omitted.` : "Code block omitted.";
 }
 
-function cleanInlineMarkdown(line: string): string {
+export function cleanInlineMarkdown(line: string): string {
   // Preserve inline code spans (e.g. `Array<string>`, `<ReadAloudButton />`) before HTML/math/emphasis stripping.
   const codeSpans: string[] = [];
-  const withPlaceholders = line.replace(/(`+)([^`]+?)\1/g, (_match, _ticks: string, inner: string) => {
+  const withPlaceholders = replaceSpeechCodeSpans(line, ({ captures }) => {
+    const inner = captures[1] ?? "";
     const idx = codeSpans.push(inner.trim()) - 1;
     return `\uE000CODE${idx}\uE001`;
   });
 
-  const cleaned = withPlaceholders
-    // Remove HTML comments
-    .replace(/<!--[\s\S]*?-->/g, " ")
-    // Strip script/style blocks if inline
-    .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, " ")
-    // Images: keep alt text when present
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
-    // Links: keep readable label only (never read raw URLs)
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-    // Reference-style links: [label][ref] -> label
-    .replace(/\[([^\]]+)\]\[[^\]]*\]/g, "$1")
-    // Autolinks: <https://...> -> omit raw URL
-    .replace(/<https?:\/\/[^>\s]+>/gi, " ")
-    // Bare URLs: omit noisy query/path strings
-    .replace(/\bhttps?:\/\/[^\s)]+/gi, " ")
-    // Footnote refs: [^1]
-    .replace(/\[\^[^\]]+\]/g, "")
-    // Inline math: keep currency ranges like "$10 to $20" intact while stripping "$x + y$" / "$\alpha$"
-    .replace(/\$(?!\s)([^$\n]+?)(?<!\s)\$(?!\d)/g, (match, inner: string) => {
-      if (/^\d+(?:[.,]\d+)?\s+\S/.test(inner)) return match;
-      return inner.replace(/\\[A-Za-z]+/g, " ");
-    })
-    // Remaining HTML tags: keep inner text
-    .replace(/<\/?[A-Za-z][^>]*>/g, " ")
-    // Bold, italic, strikethrough markers
-    .replace(/(\*\*|__|~~)(.*?)\1/g, "$2")
-    .replace(/(^|[\s(])(\*|_)([^*_\s][^*_]*?)\2(?=[\s).,!?;:]|$)/g, "$1$3");
+  // Each linear scanner replaces the regex named in markdownSpeechLinear.ts, in the original pipeline order.
+  let cleaned = replaceSpeechComments(withPlaceholders, () => " ");
+  cleaned = replaceSpeechScriptStyles(cleaned, () => " ");
+  cleaned = replaceSpeechImages(cleaned, ({ captures }) => captures[0] ?? "");
+  cleaned = replaceSpeechLinks(cleaned, ({ captures }) => captures[0] ?? "");
+  cleaned = replaceSpeechReferenceLinks(cleaned, ({ captures }) => captures[0] ?? "");
+  cleaned = replaceSpeechAutolinks(cleaned, () => " ");
+  // Bare URLs: omit noisy query/path strings
+  cleaned = cleaned.replace(/\bhttps?:\/\/[^\s)]+/gi, " ");
+  cleaned = replaceSpeechFootnotes(cleaned, () => "");
+  // Inline math: keep currency ranges like "$10 to $20" intact while stripping "$x + y$" / "$\alpha$"
+  cleaned = cleaned.replace(/\$(?!\s)([^$\n]+?)(?<!\s)\$(?!\d)/g, (match, inner: string) => {
+    if (/^\d+(?:[.,]\d+)?\s+\S/.test(inner)) return match;
+    return inner.replace(/\\[A-Za-z]+/g, " ");
+  });
+  cleaned = replaceSpeechHtmlTags(cleaned, () => " ");
+  cleaned = replaceSpeechEmphasis(cleaned, ({ captures }) => captures[1] ?? "");
+  cleaned = cleaned.replace(/(^|[\s(])(\*|_)([^*_\s][^*_]*?)\2(?=[\s).,!?;:]|$)/g, "$1$3");
 
   return cleaned
     .replace(/\uE000CODE(\d+)\uE001/g, (_match, rawIdx: string) => codeSpans[Number(rawIdx)] ?? "")
@@ -81,10 +86,9 @@ export function markdownToSpokenText(
 ): string {
   if (!markdown.trim()) return "";
   const summarizeCode = options?.codeBlockSummary ?? defaultCodeBlockSummary;
-  const withoutComments = markdown
-    .replace(/<!--[\s\S]*?-->/g, "\n")
-    .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, "\n")
-    .replace(/\$\$[\s\S]*?\$\$/g, " ");
+  let withoutComments = replaceSpeechComments(markdown, () => "\n");
+  withoutComments = replaceSpeechScriptStyles(withoutComments, () => "\n");
+  withoutComments = replaceSpeechDisplayMath(withoutComments, () => " ");
 
   const lines = withoutComments.replace(/\r\n?/g, "\n").split("\n");
   const segments: string[] = [];
@@ -124,7 +128,7 @@ export function markdownToSpokenText(
     }
 
     const trimmed = rawLine.trim();
-    if (!trimmed || HORIZONTAL_RULE.test(trimmed) || TABLE_SEPARATOR.test(trimmed)) {
+    if (!trimmed || HORIZONTAL_RULE.test(trimmed) || isSpeechTableSeparator(trimmed)) {
       continue;
     }
 

@@ -17,7 +17,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -31,8 +31,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import si.goat.mobile.R
-import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
 
 private const val ARTIFACT_NOTICE_DURATION_MS = 4_000L
 
@@ -60,7 +60,7 @@ object ArtifactNoticeStore {
  */
 @Composable
 fun ArtifactNoticeOverlay(modifier: Modifier = Modifier) {
-    val message by ArtifactNoticeStore.message.collectAsState()
+    val message by ArtifactNoticeStore.message.collectAsStateWithLifecycle()
     val current = message ?: return
     val colors = GoatTheme.colors
 

@@ -54,6 +54,10 @@ pub(super) struct Translator {
     async_emitted: HashMap<(String, String), (String, String, String)>,
     context_window: Option<u64>,
     last_live: Option<u64>,
+    /// Session-scoped most recent observed token usage (persists across turns for pre-compaction).
+    latest_used_tokens: Option<u64>,
+    /// Monotonic counter incremented when compaction updates `latest_used_tokens`.
+    compaction_generation: u64,
     message_usage: Option<Value>,
     compact_after: Option<u64>,
 }
@@ -314,6 +318,8 @@ impl Translator {
             async_emitted: HashMap::new(),
             context_window: None,
             last_live: None,
+            latest_used_tokens: None,
+            compaction_generation: 0,
             message_usage: None,
             compact_after: None,
         }
@@ -348,6 +354,21 @@ impl Translator {
     pub(super) fn set_model(&mut self, model: &Value) {
         self.context_window = number(model, "contextWindow").filter(|n| *n > 0);
     }
+    pub(super) fn latest_context_usage(
+        &self,
+    ) -> Option<super::pre_compaction::ContextUsageSnapshot> {
+        Some(super::pre_compaction::ContextUsageSnapshot {
+            used_tokens: self.latest_used_tokens?,
+            context_window: self.context_window?,
+        })
+    }
+    pub(super) fn compaction_generation(&self) -> u64 {
+        self.compaction_generation
+    }
+    pub(super) fn record_pre_compaction_after(&mut self, tokens_after: Option<u64>) {
+        self.latest_used_tokens = tokens_after;
+        self.compaction_generation = self.compaction_generation.saturating_add(1);
+    }
     fn usage_event(&self, turn: &str, used: u64, max: u64) -> Option<EngineEvent> {
         let mut usage = serde_json::json!({"usedTokens":used,"maxTokens":max});
         if let Some(Value::Object(fields)) = &self.message_usage {
@@ -358,10 +379,12 @@ impl Translator {
             usage: serde_json::from_value(usage).ok()?,
         })
     }
-    pub(super) fn stats_usage(&self, stats: &Value, turn: &str) -> Option<EngineEvent> {
+    pub(super) fn stats_usage(&mut self, stats: &Value, turn: &str) -> Option<EngineEvent> {
         let context = &stats["contextUsage"];
         let max = number(context, "contextWindow").filter(|n| *n > 0)?;
         let used = number(context, "tokens").or(self.compact_after)?;
+        self.context_window = Some(max);
+        self.latest_used_tokens = Some(used);
         self.usage_event(turn, used, max)
     }
     /// Ends the turn as failed with a reason GOAT wrote (fixed text, never Pi's).

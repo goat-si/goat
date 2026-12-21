@@ -1,0 +1,263 @@
+package si.goat.mobile.features.settings
+
+import androidx.annotation.StringRes
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
+/**
+ * Composable-layer localization helper mapping canonical Settings Suite English model strings
+ * to Android [R.string] resources (`values/strings_settings_suite.xml` & `values-ko/strings_settings_suite.xml`).
+ *
+ * Pure Kotlin models keep their canonical English strings for non-Android JVM tests, while every
+ * Compose screen renders localized strings in the active Android locale.
+ */
+@Composable
+internal fun localizedSettingsText(canonical: String): String {
+    val resId = SETTINGS_TEXT_TO_RES[canonical] ?: return canonical
+    return stringResource(resId)
+}
+
+@Composable
+internal fun localizedSettingsRouteTitle(route: SettingsRoute): String = when (route) {
+    SettingsRoute.ACCOUNT -> stringResource(R.string.settings_suite_route_account)
+    SettingsRoute.ACCOUNT_DELETE -> stringResource(R.string.settings_suite_route_account_delete)
+    SettingsRoute.HUB_DEVICES -> stringResource(R.string.settings_suite_route_hub_devices)
+    SettingsRoute.PAIRED_HOSTS -> stringResource(R.string.settings_suite_route_machines)
+    SettingsRoute.NOTIFICATIONS -> stringResource(R.string.settings_suite_route_notifications)
+    SettingsRoute.APPEARANCE -> stringResource(R.string.settings_suite_route_appearance)
+    SettingsRoute.KEYBOARD -> stringResource(R.string.settings_suite_route_keyboard)
+    SettingsRoute.LANGUAGE -> stringResource(R.string.settings_suite_route_language)
+    SettingsRoute.NAVIGATION_TABS -> stringResource(R.string.settings_suite_route_navigation_tabs)
+    SettingsRoute.MICROPHONE -> stringResource(R.string.settings_suite_route_microphone)
+    SettingsRoute.GOAT_BOT -> stringResource(R.string.settings_suite_route_goat_bot)
+    SettingsRoute.CHANNELS -> stringResource(R.string.settings_suite_route_channels)
+    SettingsRoute.CONNECTORS -> stringResource(R.string.settings_suite_route_connectors)
+    SettingsRoute.DECISION_INBOX -> stringResource(R.string.settings_suite_route_decision_inbox)
+    SettingsRoute.SCHEDULED_TASKS -> stringResource(R.string.settings_suite_route_scheduled_tasks)
+    SettingsRoute.PROJECT_OVERVIEW -> stringResource(R.string.settings_suite_route_project_overview)
+    SettingsRoute.PROJECT_GROUPING -> stringResource(R.string.settings_suite_route_project_grouping)
+    SettingsRoute.THREAD_BEHAVIOR -> stringResource(R.string.settings_suite_route_thread_behavior)
+    SettingsRoute.FOLLOW_UPS -> stringResource(R.string.settings_suite_route_follow_ups)
+    SettingsRoute.ARCHIVED_THREADS -> stringResource(R.string.settings_suite_route_archived_threads)
+    SettingsRoute.MEMORY -> stringResource(R.string.settings_suite_route_memory)
+    SettingsRoute.PROVIDER_ACCOUNTS -> stringResource(R.string.settings_suite_route_provider_accounts)
+    SettingsRoute.NEW_THREADS -> stringResource(R.string.settings_suite_route_new_threads)
+    SettingsRoute.SOURCE_CONTROL -> stringResource(R.string.settings_suite_route_source_control)
+    SettingsRoute.AGENT_BEHAVIOR -> stringResource(R.string.settings_suite_route_agent_behavior)
+    SettingsRoute.MAINTENANCE -> stringResource(R.string.settings_suite_route_maintenance)
+    SettingsRoute.ABOUT -> stringResource(R.string.settings_suite_route_about)
+    SettingsRoute.CLIENT_STORAGE -> stringResource(R.string.settings_suite_route_client_storage)
+    SettingsRoute.OPEN_SOURCE_LICENSES -> stringResource(R.string.settings_suite_route_open_source_licenses)
+    SettingsRoute.LEGAL -> stringResource(R.string.settings_suite_route_legal)
+}
+
+@StringRes
+internal fun settingsTextResId(canonical: String): Int? = SETTINGS_TEXT_TO_RES[canonical]
+
+private val SETTINGS_TEXT_TO_RES: Map<String, Int> = mapOf(
+    "Settings" to R.string.settings_suite_title,
+    "Back" to R.string.settings_suite_back,
+    "Close" to R.string.settings_suite_close,
+    "Dismiss" to R.string.settings_suite_dismiss,
+    "Cancel" to R.string.settings_suite_cancel,
+    "Save" to R.string.settings_suite_save,
+    "Retry" to R.string.settings_suite_retry,
+    "Refresh" to R.string.settings_suite_refresh,
+    "Delete" to R.string.settings_suite_delete,
+    "Remove" to R.string.settings_suite_remove,
+    "Edit" to R.string.settings_suite_edit,
+    "Done" to R.string.settings_suite_done,
+    "OK" to R.string.settings_suite_ok,
+    "Hide" to R.string.settings_suite_hide,
+    "Show" to R.string.settings_suite_show,
+    "Open" to R.string.settings_suite_open,
+    "All" to R.string.settings_suite_all,
+    "Off" to R.string.settings_suite_off,
+    "Connected" to R.string.settings_suite_connected,
+    "Offline" to R.string.settings_suite_offline,
+    "Loading settings" to R.string.settings_suite_loading_settings,
+    "Could not load settings" to R.string.settings_suite_load_failed,
+    "Search settings" to R.string.settings_suite_search_placeholder,
+    "Close search" to R.string.settings_suite_close_search,
+    "Collapsed" to R.string.settings_suite_collapsed,
+    "Expanded" to R.string.settings_suite_expanded,
+    // Sections
+    "Connections" to R.string.settings_suite_section_connections,
+    "Interface" to R.string.settings_suite_section_interface,
+    "Automations" to R.string.settings_suite_section_automations,
+    "Projects & threads" to R.string.settings_suite_section_projects_threads,
+    "Server settings" to R.string.settings_suite_section_server,
+    "App" to R.string.settings_suite_section_app,
+    // Routes & Hub rows
+    "Account" to R.string.settings_suite_route_account,
+    "Delete account" to R.string.settings_suite_route_account_delete,
+    "Hub devices" to R.string.settings_suite_route_hub_devices,
+    "Paired hosts" to R.string.settings_suite_route_paired_hosts,
+    "Machines" to R.string.settings_suite_route_machines,
+    "Notifications" to R.string.settings_suite_route_notifications,
+    "Appearance" to R.string.settings_suite_route_appearance,
+    "Keyboard" to R.string.settings_suite_route_keyboard,
+    "Language" to R.string.settings_suite_route_language,
+    "Navigation tabs" to R.string.settings_suite_route_navigation_tabs,
+    "Microphone" to R.string.settings_suite_route_microphone,
+    "GOAT Bot" to R.string.settings_suite_route_goat_bot,
+    "Channels" to R.string.settings_suite_route_channels,
+    "Connectors" to R.string.settings_suite_route_connectors,
+    "Decision inbox" to R.string.settings_suite_route_decision_inbox,
+    "Scheduled tasks" to R.string.settings_suite_route_scheduled_tasks,
+    "Scheduled Tasks" to R.string.settings_suite_route_scheduled_tasks,
+    "Project overview" to R.string.settings_suite_route_project_overview,
+    "Overview" to R.string.settings_suite_route_project_overview,
+    "Project grouping" to R.string.settings_suite_route_project_grouping,
+    "Thread behavior" to R.string.settings_suite_route_thread_behavior,
+    "Follow-ups" to R.string.settings_suite_route_follow_ups,
+    "Archived threads" to R.string.settings_suite_route_archived_threads,
+    "Memory" to R.string.settings_suite_route_memory,
+    "Provider accounts" to R.string.settings_suite_route_provider_accounts,
+    "New threads" to R.string.settings_suite_route_new_threads,
+    "Source control" to R.string.settings_suite_route_source_control,
+    "Agent behavior" to R.string.settings_suite_route_agent_behavior,
+    "Maintenance" to R.string.settings_suite_route_maintenance,
+    "About GOAT 2" to R.string.settings_suite_route_about,
+    "Storage on this device" to R.string.settings_suite_route_client_storage,
+    "Open source licenses" to R.string.settings_suite_route_open_source_licenses,
+    "Legal" to R.string.settings_suite_route_legal,
+    "Diagnostics" to R.string.settings_suite_route_diagnostics,
+    // Scope & checklist
+    "Settings scope" to R.string.settings_suite_scope_title,
+    "All environments" to R.string.settings_suite_scope_all_envs,
+    "All connected environments" to R.string.settings_suite_scope_all_connected_envs,
+    "All projects" to R.string.settings_suite_scope_all_projects,
+    "Setup checklist" to R.string.settings_suite_checklist_header,
+    "Show checklist" to R.string.settings_suite_checklist_show,
+    "Hide checklist" to R.string.settings_suite_checklist_hide,
+    "Reset progress" to R.string.settings_suite_checklist_reset,
+    "System default" to R.string.settings_suite_system_default,
+    "None" to R.string.settings_suite_none,
+    // Account
+    "Sign out" to R.string.settings_suite_account_sign_out,
+    "Signing out\u2026" to R.string.settings_suite_account_signing_out,
+    "Signs out this machine only; local projects and threads stay." to R.string.settings_suite_account_sign_out_subtitle,
+    "Refresh status" to R.string.settings_suite_account_refresh_status,
+    "Session" to R.string.settings_suite_account_session,
+    "Not signed in" to R.string.settings_suite_account_not_signed_in,
+    "Sign in on your GOAT desktop app to connect your cloud account and relay." to R.string.settings_suite_account_not_signed_in_detail,
+    "Danger zone" to R.string.settings_suite_account_danger_zone,
+    "Unbind mesh from account" to R.string.settings_suite_account_unbind_mesh,
+    "Unbinding mesh\u2026" to R.string.settings_suite_account_unbinding_mesh,
+    "Permanently delete your GOAT Cloud account, relay access, and bindings." to R.string.settings_suite_account_delete_subtitle,
+    "No paired machine connected" to R.string.settings_suite_account_no_machine_title,
+    "Pair a GOAT 2 computer first to view your account, manage mesh binding, or delete your account." to R.string.settings_suite_account_no_machine_detail,
+    "Pair a machine" to R.string.settings_suite_account_pair_machine,
+    "Checking account status\u2026" to R.string.settings_suite_account_checking,
+    "Could not load account status." to R.string.settings_suite_account_load_error,
+    "Active web sessions" to R.string.settings_suite_account_web_sessions,
+    "Temporary read-only browser logins approved from this phone." to R.string.settings_suite_account_web_sessions_footer,
+    "Revoke all" to R.string.settings_suite_account_revoke_all,
+    "Revoke" to R.string.settings_suite_account_revoke,
+    "Revoking\u2026" to R.string.settings_suite_account_revoking,
+    "Paired devices" to R.string.settings_suite_account_paired_devices,
+    "1-tap revocation immediately removes a device and rotates account keys." to R.string.settings_suite_account_paired_devices_footer,
+    "No active temporary web sessions." to R.string.settings_suite_account_no_web_sessions,
+    "No other paired phones or mesh computers listed." to R.string.settings_suite_account_no_devices,
+    "Account ID" to R.string.settings_suite_account_id,
+    "Provider" to R.string.settings_suite_account_provider,
+    "Early access & relay" to R.string.settings_suite_account_early_access,
+    "Mesh binding" to R.string.settings_suite_account_mesh_binding,
+    "Bound to account" to R.string.settings_suite_account_bound,
+    "Not bound" to R.string.settings_suite_account_not_bound,
+    "Paired machine" to R.string.settings_suite_account_paired_machine,
+    "Account deleted" to R.string.settings_suite_account_deleted,
+    "Account deletion pending" to R.string.settings_suite_account_deletion_pending,
+    "Retry completing deletion" to R.string.settings_suite_account_retry_deletion,
+    // Appearance, Notifications, Keyboard, Threads, Automations
+    "Color scheme" to R.string.settings_suite_color_scheme,
+    "Themes" to R.string.settings_suite_themes,
+    "Sync computer theme" to R.string.settings_suite_sync_computer_theme,
+    "Text size" to R.string.settings_suite_text_size,
+    "Render math" to R.string.settings_suite_render_math,
+    "Custom font size" to R.string.settings_suite_custom_font_size,
+    "Font size" to R.string.settings_suite_font_size,
+    "Word break" to R.string.settings_suite_word_break,
+    "Quiet hours" to R.string.settings_suite_quiet_hours,
+    "Needs you bypasses quiet hours" to R.string.settings_suite_needs_you_bypasses,
+    "Only notify phone when away" to R.string.settings_suite_only_when_away,
+    "Delivery & quiet hours" to R.string.settings_suite_delivery_quiet_hours,
+    "Finished turns" to R.string.settings_suite_finished_turns,
+    "Desktop grace before phone alert" to R.string.settings_suite_desktop_grace,
+    "Allow notifications" to R.string.settings_suite_allow_notifications,
+    "Send test notification" to R.string.settings_suite_send_test_notification,
+    "Open system notification settings" to R.string.settings_suite_open_system_notifications,
+    "Bot alerts on this device" to R.string.settings_suite_bot_alerts_device,
+    "Return key" to R.string.settings_suite_return_key,
+    "Prompt suggestions" to R.string.settings_suite_prompt_suggestions,
+    "Use last project" to R.string.settings_suite_use_last_project,
+    "Show GOAT Bot threads" to R.string.settings_suite_show_goat_bot_threads,
+    "Resume after usage limits" to R.string.settings_suite_resume_usage_limits,
+    "Snooze until limits reset" to R.string.settings_suite_snooze_usage_limits,
+    "Auto-settle merged threads" to R.string.settings_suite_auto_settle_merged,
+    "Auto-settle inactive threads" to R.string.settings_suite_auto_settle_inactive,
+    "Inactive days" to R.string.settings_suite_inactive_days,
+    "Working section" to R.string.settings_suite_working_section,
+    "Tool calls in chat" to R.string.settings_suite_tool_calls_in_chat,
+    "Profile" to R.string.settings_suite_profile,
+    "Computers" to R.string.settings_suite_computers,
+    "Messages" to R.string.settings_suite_messages,
+    "Workers" to R.string.settings_suite_workers,
+    "Model" to R.string.settings_suite_model,
+    "Backup models" to R.string.settings_suite_backup_models,
+    "Visibility" to R.string.settings_suite_visibility,
+    "Session and memory" to R.string.settings_suite_session_and_memory,
+    "Member bots" to R.string.settings_suite_member_bots,
+    "Archived bots" to R.string.settings_suite_archived_bots,
+    "Archive" to R.string.settings_suite_archive,
+    "Restore" to R.string.settings_suite_restore,
+    "Unarchive" to R.string.settings_suite_unarchive,
+    "Search archived threads" to R.string.settings_suite_search_archived,
+    "No archived threads" to R.string.settings_suite_no_archived,
+    "Newest first" to R.string.settings_suite_newest_first,
+    "Oldest first" to R.string.settings_suite_oldest_first,
+    // Diagnostics, Storage, Environment, Machines, Scheduled Tasks
+    "Crashes" to R.string.settings_suite_crashes,
+    "Thread streams" to R.string.settings_suite_thread_streams,
+    "Actions" to R.string.settings_suite_actions,
+    "No crashes recorded" to R.string.settings_suite_no_crashes,
+    "Copy crash report" to R.string.settings_suite_copy_crash_report,
+    "Copy stream report" to R.string.settings_suite_copy_stream_report,
+    "Copied" to R.string.settings_suite_copied,
+    "Clear caches" to R.string.settings_suite_clear_caches,
+    "Version" to R.string.settings_suite_version,
+    "Connection" to R.string.settings_suite_connection,
+    "Reconnect" to R.string.settings_suite_reconnect,
+    "Hub role" to R.string.settings_suite_hub_role,
+    "Set as Hub" to R.string.settings_suite_set_as_hub,
+    "Current Hub" to R.string.settings_suite_current_hub,
+    "Worktree cleanup" to R.string.settings_suite_worktree_cleanup,
+    "Check for updates" to R.string.settings_suite_check_for_updates,
+    "Providers" to R.string.settings_suite_providers,
+    "Refresh providers" to R.string.settings_suite_refresh_providers,
+    "New task" to R.string.settings_suite_new_task,
+    "Run now" to R.string.settings_suite_run_now,
+    "Pause" to R.string.settings_suite_pause,
+    "Resume" to R.string.settings_suite_resume,
+    "Schedule" to R.string.settings_suite_schedule,
+    "Save changes" to R.string.settings_suite_save_changes,
+    "Create task" to R.string.settings_suite_create_task,
+    "Discard changes" to R.string.settings_suite_discard_changes,
+    "Keep editing" to R.string.settings_suite_keep_editing,
+    "No scheduled tasks yet." to R.string.settings_suite_no_scheduled_tasks,
+    "Pair another machine" to R.string.settings_suite_pair_another_machine,
+    "Change machine" to R.string.settings_suite_change_machine,
+    "No machine paired" to R.string.settings_suite_no_machine_paired,
+    "Pull request routing" to R.string.settings_suite_pull_request_routing,
+    "Advanced" to R.string.settings_suite_advanced,
+    "Project" to R.string.settings_suite_project,
+    "Name" to R.string.settings_suite_name,
+    "Organize" to R.string.settings_suite_organize,
+    "Pin" to R.string.settings_suite_pin,
+    "Checkouts" to R.string.settings_suite_checkouts,
+    "Danger" to R.string.settings_suite_danger,
+    "Remove checkout" to R.string.settings_suite_remove_checkout,
+    "Remove project" to R.string.settings_suite_remove_project,
+)

@@ -17,6 +17,7 @@ func inboxBodyShowsPausedLine(presentation: InboxBodyPresentation) -> Bool {
 /// Expanded row bodies for the five RN kinds (`InboxTabScreen.tsx` accordion).
 struct InboxExpandedBody: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable var viewModel: InboxViewModel
     let item: InboxDecisionItem
     let queue: [InboxDecisionItem]
@@ -81,7 +82,7 @@ struct InboxExpandedBody: View {
                         .foregroundStyle(palette.foreground.color)
                 } else if presentation == .focus {
                     // RN Focus wraps the questions in an "Answer to continue" card (InboxTabScreen.tsx:1150-1154).
-                    Text("Answer to continue")
+                    Text(GoatL10n.string(.inboxAnswerToContinue, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                         .font(.system(size: 18, weight: .semibold))
                         .foregroundStyle(palette.foreground.color)
                 }
@@ -101,7 +102,7 @@ struct InboxExpandedBody: View {
             if presentation == .row {
                 // RN secondary text link (InboxTabScreen.tsx:1574-1584); Focus has its own Open thread button.
                 Button(action: onOpenThread) {
-                    Text("Open thread")
+                    Text(GoatL10n.string(.threadsOpen, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                         .font(.system(size: 12, weight: .medium))
                         .underline()
                         .foregroundStyle(palette.foregroundMuted.color)
@@ -125,7 +126,7 @@ struct InboxExpandedBody: View {
                     Image(systemName: "exclamationmark.shield")
                         .font(.system(size: 13))
                         .accessibilityHidden(true)
-                    Text("Approval needed")
+                    Text(GoatL10n.string(.inboxApprovalNeeded, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                         .font(.system(size: 13, weight: .medium))
                         .accessibilityAddTraits(.isHeader)
                 }
@@ -172,11 +173,23 @@ struct InboxExpandedBody: View {
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
             }
+            if let warning = request.externalSendWarning, !warning.isEmpty {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(.system(size: 12))
+                        .accessibilityHidden(true)
+                    Text(warning)
+                        .font(.system(size: 12, weight: .medium))
+                }
+                .foregroundStyle(palette.warning.color)
+            }
             FlowPills(options: options, disabled: disabled, isFocusCard: presentation != .row) { option in
                 let action: InboxDecisionAction = switch option.decision {
                 case .accept: .approve
                 case .acceptForSession: .approveForSession
+                case .acceptAlways: .approveAlways
                 case .decline: .deny
+                case .cancel: .cancel
                 }
                 if presentation != .row {
                     Task {
@@ -303,6 +316,7 @@ struct InboxExpandedBody: View {
 
     private var secretBody: some View {
         let secret = item.secret
+        let secretDisabled = !item.canOperate || item.isPaused || viewModel.inFlightItemIDs.contains(item.id)
         return VStack(alignment: .leading, spacing: 12) {
             Text(secret?.label ?? "Secret")
                 .font(.system(size: 16, weight: .bold))
@@ -315,10 +329,11 @@ struct InboxExpandedBody: View {
             // The form appears only when the secret answer call exists (P4S3-07).
             if routes.answerSecretRequest != nil {
             secretFields(secret)
+                .disabled(secretDisabled)
             // RN disables Save securely until the reply is complete (SecretRequestCard.tsx:288-304).
             InboxSubmitPill(
                 title: "Save securely",
-                isEnabled: viewModel.canSaveSecret(item) && !viewModel.inFlightItemIDs.contains(item.id)
+                isEnabled: viewModel.canSaveSecret(item) && !secretDisabled
             ) {
                 Task { _ = await viewModel.submitSecret(item: item, routes: routes, declined: false) }
             }
@@ -344,14 +359,16 @@ struct InboxExpandedBody: View {
                         .frame(minHeight: GoatTokens.Layout.minTouchTarget)
                 }
                 .buttonStyle(.plain)
-                .disabled(viewModel.inFlightItemIDs.contains(item.id))
+                .disabled(secretDisabled)
             }
+            cannotOperateNote("This connection cannot respond to secret requests.")
             }
         }
     }
 
     private var handoffBody: some View {
         let handoff = item.handoff
+        let handoffDisabled = !item.canOperate || item.isPaused || viewModel.inFlightItemIDs.contains(item.id)
         let meta: String = {
             switch handoff?.target {
             case .desktop: return "Desktop · \(handoff?.stateLabel ?? "")"
@@ -380,18 +397,19 @@ struct InboxExpandedBody: View {
                     .font(.system(size: 12))
                     .foregroundStyle(palette.foregroundMuted.color)
             }
-            InboxSubmitPill(title: "Review request", isEnabled: !viewModel.inFlightItemIDs.contains(item.id)) {
+            InboxSubmitPill(title: "Review request", isEnabled: !handoffDisabled) {
                 Task { _ = await viewModel.respondHandoff(item: item, response: .review, routes: routes) }
             }
             // RN renders Decline and Cancel request as primary buttons too (HumanHandoffCard.tsx:429-446).
-            InboxSubmitPill(title: "Decline", isEnabled: !viewModel.inFlightItemIDs.contains(item.id)) {
+            InboxSubmitPill(title: "Decline", isEnabled: !handoffDisabled) {
                 Task { _ = await viewModel.respondHandoff(item: item, response: .decline, routes: routes) }
             }
             if handoff?.canCancel == true {
-                InboxSubmitPill(title: "Cancel request", isEnabled: !viewModel.inFlightItemIDs.contains(item.id)) {
+                InboxSubmitPill(title: "Cancel request", isEnabled: !handoffDisabled) {
                     Task { _ = await viewModel.respondHandoff(item: item, response: .cancel, routes: routes) }
                 }
             }
+            cannotOperateNote("This connection cannot respond to handoffs.")
             }
         }
     }

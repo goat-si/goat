@@ -9,10 +9,156 @@
 //!   to cut the WAL file back to zero bytes without waiting on readers or writers.
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rusqlite::{Connection, ErrorCode};
+
+/// Default maximum combined SQLite main + WAL size (`32 GiB`) permitted before a destructive or
+/// full-rewrite schema migration/rebuild runs. Above or equal to this threshold, preflight fails
+/// closed so startup does not OOM or exhaust disk space rewriting a giant database.
+pub const DEFAULT_MIGRATION_PREFLIGHT_MAX_BYTES: u64 = 32 * 1024 * 1024 * 1024;
+
+/// Size telemetry returned by [`check_migration_preflight`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MigrationPreflightReport {
+    pub db_bytes: u64,
+    pub wal_bytes: u64,
+    pub total_bytes: u64,
+    pub threshold_bytes: u64,
+}
+
+/// Fail-closed error returned when a SQLite database + WAL exceeds the migration preflight budget
+/// or its metadata cannot be inspected.
+#[derive(Debug, thiserror::Error)]
+pub enum MigrationPreflightError {
+    #[error("sqlite migration preflight io error on {path}: {source}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error(
+        "refusing destructive SQLite migration on {path}: database + WAL size ({total_bytes} bytes = {db_bytes} DB + {wal_bytes} WAL) meets or exceeds preflight threshold ({threshold_bytes} bytes); back up, compact, or archive the database before retrying"
+    )]
+    ExceedsThreshold {
+        path: PathBuf,
+        db_bytes: u64,
+        wal_bytes: u64,
+        total_bytes: u64,
+        threshold_bytes: u64,
+    },
+}
+
+fn file_size_or_zero(path: &Path) -> Result<u64, MigrationPreflightError> {
+    match std::fs::metadata(path) {
+        Ok(meta) => Ok(meta.len()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(0),
+        Err(source) => Err(MigrationPreflightError::Io {
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
+}
+
+/// Returns `(db_bytes, wal_bytes)` for a SQLite file and its `-wal` sidecar.
+/// Missing files report `0`; all other filesystem errors fail closed.
+pub fn sqlite_db_and_wal_bytes(db_path: &Path) -> Result<(u64, u64), MigrationPreflightError> {
+    let db_bytes = file_size_or_zero(db_path)?;
+    let mut wal_os = db_path.as_os_str().to_owned();
+    wal_os.push("-wal");
+    let wal_path = PathBuf::from(wal_os);
+    let wal_bytes = file_size_or_zero(&wal_path)?;
+    Ok((db_bytes, wal_bytes))
+}
+
+/// Checks combined SQLite main + WAL size against `max_bytes` before running a destructive or
+/// rewrite schema migration. Fails closed when `db_bytes + wal_bytes >= max_bytes`.
+pub fn check_migration_preflight(
+    db_path: &Path,
+    max_bytes: u64,
+) -> Result<MigrationPreflightReport, MigrationPreflightError> {
+    let (db_bytes, wal_bytes) = sqlite_db_and_wal_bytes(db_path)?;
+    let total_bytes = db_bytes.saturating_add(wal_bytes);
+    if total_bytes >= max_bytes {
+        return Err(MigrationPreflightError::ExceedsThreshold {
+            path: db_path.to_path_buf(),
+            db_bytes,
+            wal_bytes,
+            total_bytes,
+            threshold_bytes: max_bytes,
+        });
+    }
+    Ok(MigrationPreflightReport {
+        db_bytes,
+        wal_bytes,
+        total_bytes,
+        threshold_bytes: max_bytes,
+    })
+}
+
+struct ExclusiveLockGuard<'a> {
+    conn: &'a Connection,
+}
+
+impl<'a> ExclusiveLockGuard<'a> {
+    fn enter(conn: &'a Connection) -> rusqlite::Result<Self> {
+        conn.pragma_update(None, "locking_mode", "EXCLUSIVE")?;
+        Ok(Self { conn })
+    }
+}
+
+impl Drop for ExclusiveLockGuard<'_> {
+    fn drop(&mut self) {
+        if !self.conn.is_autocommit() {
+            let _ = self.conn.execute_batch("ROLLBACK;");
+        }
+        let _ = self.conn.pragma_update(None, "locking_mode", "NORMAL");
+        // Switching `locking_mode` to NORMAL only schedules release; SQLite releases the OS
+        // exclusive lock on the next real pager-touching read (`SELECT 1` skips the pager).
+        let _ = self
+            .conn
+            .query_row("SELECT 1 FROM sqlite_master LIMIT 1", [], |_| Ok(()));
+    }
+}
+
+/// Exclusively checkpoints a WAL-mode database and switches it back to rollback (`DELETE`)
+/// journal mode so a migration can safely roll back or cleanly detach sidecar files.
+///
+/// Must be called outside an active transaction. Honors the connection's `busy_timeout`, fails
+/// closed if another connection holds a conflicting lock, and always restores
+/// `PRAGMA locking_mode = NORMAL` (releasing the OS exclusive lock) before returning.
+pub fn exit_wal_for_rollback(conn: &Connection) -> rusqlite::Result<String> {
+    if !conn.is_autocommit() {
+        return Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_MISUSE),
+            Some("exit_wal_for_rollback must run outside an active transaction".into()),
+        ));
+    }
+    let _guard = ExclusiveLockGuard::enter(conn)?;
+    // Acquire and verify exclusive ownership of the database before touching WAL/journal mode.
+    conn.execute_batch("BEGIN EXCLUSIVE; COMMIT;")?;
+    let (busy, _, _): (i64, i64, i64) =
+        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?;
+    if busy != 0 {
+        return Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+            Some("WAL checkpoint remained busy under exclusive lock".into()),
+        ));
+    }
+    let mode: String = conn.query_row("PRAGMA journal_mode = DELETE", [], |row| row.get(0))?;
+    if !mode.eq_ignore_ascii_case("delete") {
+        return Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+            Some(format!(
+                "expected SQLite journal_mode=delete after WAL exit, got {mode}"
+            )),
+        ));
+    }
+    Ok(mode.to_ascii_lowercase())
+}
 
 /// Free pages may use at most this fraction of the database file.
 pub const FREE_BUDGET_PERCENT: u64 = 5;
@@ -258,6 +404,10 @@ fn clone_file(src: &Path, dst: &Path) -> io::Result<()> {
         Err(io::Error::last_os_error())
     }
 }
+
+#[cfg(test)]
+#[path = "sqlite_space_tests.rs"]
+mod preflight_tests;
 
 #[cfg(test)]
 mod tests {

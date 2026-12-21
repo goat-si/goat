@@ -12,7 +12,12 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.McpAppDocument
+import si.goat.mobile.core.media.McpAppDocument
+import si.goat.mobile.features.devtools.mcpapp.McpAppBodyPhase
+import si.goat.mobile.features.devtools.mcpapp.McpAppConfirmController
+import si.goat.mobile.features.devtools.mcpapp.McpAppRelayEvent
+import si.goat.mobile.features.devtools.mcpapp.McpAppStateMachine
+import si.goat.mobile.features.devtools.mcpapp.parseMcpAppRelayMessage
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)

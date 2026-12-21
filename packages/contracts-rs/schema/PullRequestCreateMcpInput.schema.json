@@ -25,6 +25,12 @@
       "pattern": "\\S",
       "type": "string"
     },
+    "cwd": {
+      "description": "Optional checkout directory inside the target thread's workspace or scratch directory.",
+      "maxLength": 4096,
+      "minLength": 1,
+      "type": "string"
+    },
     "draft": {
       "description": "Open as a draft. Defaults to false.",
       "type": "boolean"

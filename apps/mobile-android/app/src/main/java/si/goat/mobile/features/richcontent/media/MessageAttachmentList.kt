@@ -57,8 +57,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import si.goat.mobile.R
-import si.goat.mobile.core.HostCallResult
-import si.goat.mobile.core.MessageAttachmentRef
+import si.goat.mobile.core.media.DirectDiskRichMediaHost
+import si.goat.mobile.core.media.HostCallResult
+import si.goat.mobile.core.media.MessageAttachmentRef
+import si.goat.mobile.features.media.studio.attachmentMediaCacheKey
 import si.goat.mobile.features.richcontent.LocalRichContentScope
 import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.features.richcontent.RichContentSharing
@@ -66,8 +68,8 @@ import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.LocalGoatNavigator
-import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
 
 private val FILE_CARD_MAX_WIDTH = 280.dp
 
@@ -117,7 +119,8 @@ fun MessageAttachmentList(
         attachments.filter { isUnknownAttachment(it) || !isImageAttachment(it.name, it.mimeType) }
     }
 
-    val decodedTiles = remember(attachments) { mutableStateMapOf<String, DecodedMedia>() }
+    val attachmentIdsKey = remember(attachments) { attachments.map { it.attachmentId } }
+    val decodedTiles = remember(attachmentIdsKey) { mutableStateMapOf<String, DecodedMedia>() }
     var galleryStartIndex by remember { mutableStateOf<Int?>(null) }
     var activePdfAttachment by remember { mutableStateOf<MessageAttachmentRef?>(null) }
 
@@ -157,7 +160,9 @@ fun MessageAttachmentList(
 
     val openIndex = galleryStartIndex
     if (openIndex != null && scope != null && imageAttachments.isNotEmpty()) {
-        val entries = remember(imageAttachments, scope.environmentId, scope.threadId) {
+        val entries = remember(imageAttachments, scope.host, scope.environmentId, scope.threadId) {
+            val hostTag = richMediaHostScopeTag(scope.host)
+            val directHost = scope.host as? DirectDiskRichMediaHost
             imageAttachments.map { item ->
                 GalleryEntry(
                     id = "att:${item.attachmentId}",
@@ -165,6 +170,17 @@ fun MessageAttachmentList(
                     contentDescription = item.name,
                     mimeType = item.mimeType.ifBlank { "image/png" },
                     fallbackName = item.name,
+                    cacheKey = "$hostTag:${attachmentMediaCacheKey(scope.environmentId, scope.threadId, item.attachmentId)}",
+                    directDiskFetch = directHost?.let { host ->
+                        { sink ->
+                            host.fetchThreadAttachmentToFile(
+                                scope.environmentId,
+                                scope.threadId,
+                                item.attachmentId,
+                                sink,
+                            )
+                        }
+                    },
                     load = {
                         scope.host.loadThreadAttachment(
                             scope.environmentId,

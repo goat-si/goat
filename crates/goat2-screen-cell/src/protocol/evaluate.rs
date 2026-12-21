@@ -383,6 +383,7 @@ pub(super) fn evaluate(
             .as_u64()
             .unwrap_or(0)
             .min(now_ms().saturating_add(limits.wall));
+        b.cell_start = Instant::now();
         b.count = 0;
         b.tool_counts.clear();
         b.task_count = 0;

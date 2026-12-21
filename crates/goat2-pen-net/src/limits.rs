@@ -108,9 +108,13 @@ pub const DIRECT_CLOSE_WAIT: Duration = secs(2);
 /// The largest first message of an unanswered socket.
 pub const DIRECT_FIRST_MESSAGE: usize = 4096;
 /// The listener's WebSocket ping period on an answered session.
-pub const DIRECT_PING_INTERVAL: Duration = secs(15);
-/// How long a ping may wait for its pong.
-pub const DIRECT_PONG_TIMEOUT: Duration = secs(10);
+pub const DIRECT_PING_INTERVAL: Duration = secs(1);
+/// How long non-stalled time an unanswered probe may wait before dead-link RST teardown.
+pub const DIRECT_PONG_TIMEOUT: Duration = secs(3);
+/// Tick period for the direct-link liveness clock.
+pub const DIRECT_LIVENESS_TICK: Duration = ms(500);
+/// Monotonic or forward wall jump at or above this is exempted as a local stall.
+pub const DIRECT_LIVENESS_STALL_THRESHOLD: Duration = secs(1);
 /// Handshake tokens per address.
 pub const DIRECT_HANDSHAKE_BURST: u32 = 64;
 /// Handshake tokens per second, per address.
@@ -129,6 +133,8 @@ pub const STREAM_MAX_DATA: usize = 65_518;
 pub const STREAM_WINDOW: usize = 512 << 10;
 /// Consumed DATA between CREDITs.
 pub const STREAM_CREDIT_EVERY: usize = 64 << 10;
+/// Maximum idle duration before unreturned sub-threshold consumed credit flushes.
+pub const STREAM_CREDIT_IDLE_FLUSH: Duration = secs(1);
 
 // pen/internal/traffic/window.go
 /// One traffic bucket.
@@ -138,7 +144,7 @@ pub const TRAFFIC_BUCKETS: usize = 96;
 /// (member, relay) pairs held at once.
 pub const TRAFFIC_MAX_ENTRIES: usize = 512;
 
-// pen/internal/pathrace/pathrace.go
+// pen/internal/pathrace/pathrace.go & dial_memory.go
 /// The relays' wait for the direct candidates.
 pub const DIRECT_HEAD_START: Duration = ms(100);
 /// Fallback relays' wait for the caller's relays.
@@ -147,6 +153,12 @@ pub const FALLBACK_HEAD_START: Duration = ms(250);
 pub const PRIMARY_HEAD_START: Duration = ms(150);
 /// Nodes remembered as last won by a relay.
 pub const MAX_RELAY_WINNERS: usize = 1024;
+/// How long a winning direct candidate/port is remembered per (peer_id, network_fingerprint).
+pub const DIAL_MEMORY_TTL: Duration = secs(24 * 3600);
+/// Strict entry cap for DialMemory (LRU eviction past this cap).
+pub const DIAL_MEMORY_MAX_ENTRIES: usize = 1024;
+/// Head start given to a live remembered direct candidate over other direct candidates.
+pub const DIAL_MEMORY_HEAD_START: Duration = ms(25);
 
 /// A value in the table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -433,74 +445,92 @@ pub const TABLE: &[Limit] = &[
     d(
         "relay.DirectPingInterval",
         DIRECT_PING_INTERVAL,
-        "pen/internal/relay/direct.go:46",
-        "DirectPingInterval = 15 * time.Second",
+        "pen/internal/relay/direct.go:47",
+        "DirectPingInterval           = 1 * time.Second",
     ),
     d(
         "relay.DirectPongTimeout",
         DIRECT_PONG_TIMEOUT,
-        "pen/internal/relay/direct.go:47",
-        "DirectPongTimeout  = 10 * time.Second",
+        "pen/internal/relay/direct.go:48",
+        "DirectPongTimeout            = 3 * time.Second",
+    ),
+    d(
+        "relay.DirectLivenessTick",
+        DIRECT_LIVENESS_TICK,
+        "pen/internal/relay/direct.go:49",
+        "DirectLivenessTick           = 500 * time.Millisecond",
+    ),
+    d(
+        "relay.DirectLivenessStallThreshold",
+        DIRECT_LIVENESS_STALL_THRESHOLD,
+        "pen/internal/relay/direct.go:50",
+        "DirectLivenessStallThreshold = 1 * time.Second",
     ),
     n(
         "relay.DirectHandshakeBurst",
         DIRECT_HANDSHAKE_BURST as u64,
-        "pen/internal/relay/direct.go:56",
+        "pen/internal/relay/direct.go:59",
         "DirectHandshakeBurst       = 64",
     ),
     n(
         "relay.DirectHandshakeRate",
         DIRECT_HANDSHAKE_RATE as u64,
-        "pen/internal/relay/direct.go:57",
+        "pen/internal/relay/direct.go:60",
         "DirectHandshakeRate        = 16",
     ),
     n(
         "relay.DirectGlobalHandshakeBurst",
         DIRECT_GLOBAL_HANDSHAKE_BURST as u64,
-        "pen/internal/relay/direct.go:58",
+        "pen/internal/relay/direct.go:61",
         "DirectGlobalHandshakeBurst = 256",
     ),
     n(
         "relay.DirectGlobalHandshakeRate",
         DIRECT_GLOBAL_HANDSHAKE_RATE as u64,
-        "pen/internal/relay/direct.go:59",
+        "pen/internal/relay/direct.go:62",
         "DirectGlobalHandshakeRate  = 64",
     ),
     n(
         "relay.directMaxBuckets",
         DIRECT_MAX_BUCKETS as u64,
-        "pen/internal/relay/direct.go:62",
+        "pen/internal/relay/direct.go:65",
         "directMaxBuckets = 1024",
     ),
     n(
         "relay.directPendingReadLimit",
         DIRECT_FIRST_MESSAGE as u64,
-        "pen/internal/relay/direct.go:340",
+        "pen/internal/relay/direct.go:352",
         "ws.SetReadLimit(DirectFirstMessage)",
     ),
     n(
         "relay.directAnsweredReadLimit",
         MAX_MESSAGE as u64,
-        "pen/internal/relay/direct.go:639",
+        "pen/internal/relay/direct.go:665",
         "c.ws.SetReadLimit(wire.MaxMessage)",
     ),
     n(
         "stream.MaxData",
         STREAM_MAX_DATA as u64,
-        "pen/internal/stream/stream.go:24",
+        "pen/internal/stream/stream.go:25",
         "MaxData = 65518",
     ),
     n(
         "stream.Window",
         STREAM_WINDOW as u64,
-        "pen/internal/stream/stream.go:26",
+        "pen/internal/stream/stream.go:27",
         "Window = 512 << 10",
     ),
     n(
         "stream.CreditEvery",
         STREAM_CREDIT_EVERY as u64,
-        "pen/internal/stream/stream.go:28",
+        "pen/internal/stream/stream.go:29",
         "CreditEvery = 64 << 10",
+    ),
+    d(
+        "stream.CreditIdleFlush",
+        STREAM_CREDIT_IDLE_FLUSH,
+        "pen/internal/stream/stream.go:32",
+        "CreditIdleFlush = 1 * time.Second",
     ),
     d(
         "traffic.Span",
@@ -543,6 +573,24 @@ pub const TABLE: &[Limit] = &[
         MAX_RELAY_WINNERS as u64,
         "pen/internal/pathrace/pathrace.go:122",
         "maxRelayWinners = 1024",
+    ),
+    d(
+        "pathrace.DialMemoryTTL",
+        DIAL_MEMORY_TTL,
+        "pen/internal/pathrace/dial_memory.go:14",
+        "DialMemoryTTL = 24 * time.Hour",
+    ),
+    n(
+        "pathrace.DialMemoryMaxEntries",
+        DIAL_MEMORY_MAX_ENTRIES as u64,
+        "pen/internal/pathrace/dial_memory.go:17",
+        "DialMemoryMaxEntries = 1024",
+    ),
+    d(
+        "pathrace.DialMemoryHeadStart",
+        DIAL_MEMORY_HEAD_START,
+        "pen/internal/pathrace/dial_memory.go:20",
+        "defaultDialMemoryHeadStart = 25 * time.Millisecond",
     ),
 ];
 

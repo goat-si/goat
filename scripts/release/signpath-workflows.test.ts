@@ -355,6 +355,7 @@ NodeTest.test("goat2-windows-release.yml: dispatch-only, and every job runs on a
 // The Windows legs exist twice (release run with signing off, Windows run with it on). Shared steps must not drift:
 // a step whose name both jobs use carries the same text, except the few that differ for a stated reason.
 const SHARED_STEP_EXCEPTIONS = new Map<string, string>([
+  ["Checkout tagged commit", "desktop_other fetches full history on linux-x64 for ancestral release-tag upgrade checks; desktop_windows only builds Windows legs"],
   ["Package platform desktop and server release", "the Windows run keeps the NSIS stage for signing (--windows-stage-dir)"],
   ["Verify platform desktop and server release", "the Windows run checks Authenticode on the parts SignPath signed"],
 ]);
@@ -612,6 +613,109 @@ NodeTest.test("Windows cross-build cache: ci.yml warms it on goat2 with the rele
   }
 });
 
+// The native Windows release cache: ci.yml warm-windows-native-cache saves it on goat2 on windows-2025 / windows-11-arm
+// with the exact Swatinem/rust-cache key that desktop_windows (goat2-windows-release.yml) and desktop_other
+// (goat2-release.yml) restore when GOAT2_WINDOWS_HOSTED_XBUILD=off on nightly.
+NodeTest.test("Windows native release cache: ci.yml warms it on goat2 with the exact desktop_windows key", () => {
+  const ciYml = NodeFS.readFileSync(CI_YML_URL, "utf8");
+  const windowsYml = NodeFS.readFileSync(WINDOWS_YML_URL, "utf8");
+  const releaseYml = NodeFS.readFileSync(RELEASE_YML_URL, "utf8");
+  const warmer = workflowJobs(ciYml).get("warm-windows-native-cache") ?? "";
+  const desktop = workflowJobs(windowsYml).get("desktop_windows") ?? "";
+  const desktopOther = workflowJobs(releaseYml).get("desktop_other") ?? "";
+  NodeAssert.ok(warmer, "ci.yml has job warm-windows-native-cache");
+  NodeAssert.match(ciYml, /\n        options: \[[^\]]*\bwarm-windows-native-cache\b[^\]]*\]\n/, "workflow_dispatch lane options include warm-windows-native-cache");
+  NodeAssert.equal(jobField(warmer, "    ", "runs-on"), "${{ matrix.runner }}");
+  NodeAssert.match(
+    jobField(warmer, "    ", "if"),
+    /github\.event_name == 'workflow_dispatch' && \(inputs\.lane == 'warm-hosted-cache' \|\| inputs\.lane == 'warm-windows-native-cache'\) && github\.ref == 'refs\/heads\/goat2' \}\}$/,
+  );
+
+  // Exact same native Windows matrix legs (key, platform, rust_target, runner) as desktop_windows.
+  const legKey = (leg: MatrixLeg) => JSON.stringify([leg.key, leg.platform, leg.rust_target, leg.runner]);
+  NodeAssert.deepEqual(matrixInclude(warmer).map(legKey), matrixInclude(desktop).map(legKey));
+  NodeAssert.deepEqual(
+    matrixInclude(warmer).map((leg) => [leg.key, leg.rust_target, leg.runner]),
+    [
+      ["win-x64", "x86_64-pc-windows-msvc", "windows-2025"],
+      ["win-arm64", "aarch64-pc-windows-msvc", "windows-11-arm"],
+    ],
+  );
+
+  // Exact same Swatinem/rust-cache hashed env vars (only RUST_TARGET; no extra CARGO*/RUST* vars).
+  const hashed = (block: string) => [...jobEnv(block)].filter(([name]) => RUST_CACHE_ENV_PREFIXES.some((prefix) => name.startsWith(prefix)));
+  NodeAssert.deepEqual(hashed(warmer), hashed(desktop));
+  NodeAssert.deepEqual(hashed(warmer).map(([name]) => name), ["RUST_TARGET"]);
+  NodeAssert.equal(jobEnv(warmer).get("CHANNEL"), "nightly");
+  NodeAssert.equal(jobEnv(desktop).get("CHANNEL"), "${{ needs.prepare.outputs.channel }}");
+
+  // Pre-cache steps match desktop_windows in order and behavior so the toolchain, RUSTFLAGS and LTO key identically.
+  const warmSteps = jobSteps(warmer);
+  const desktopSteps = jobSteps(desktop);
+  const warmNames = [...warmSteps.keys()];
+  const desktopNames = [...desktopSteps.keys()];
+  const warmCacheIdx = warmNames.indexOf("Warm the Rust build cache");
+  const desktopCacheIdx = desktopNames.indexOf("Restore the Rust build cache");
+  NodeAssert.ok(warmCacheIdx > 0 && desktopCacheIdx > 0);
+  const preCacheOrder = [
+    "Exclude build paths from Windows Defender",
+    "Setup Rust 1.95",
+    "Keep build paths out of Rust binaries",
+    "Choose the release LTO for this channel",
+    "Remove toolchains other than the pinned 1.95",
+  ];
+  let prevWarm = -1;
+  let prevDesktop = -1;
+  for (const name of preCacheOrder) {
+    const wi = warmNames.indexOf(name);
+    const di = desktopNames.indexOf(name);
+    NodeAssert.ok(wi > prevWarm && wi < warmCacheIdx, `warmer step ${name} before cache`);
+    NodeAssert.ok(di > prevDesktop && di < desktopCacheIdx, `desktop_windows step ${name} before cache`);
+    prevWarm = wi;
+    prevDesktop = di;
+  }
+  NodeAssert.equal(stepScript(warmSteps.get("Exclude build paths from Windows Defender") ?? ""), stepScript(desktopSteps.get("Exclude build paths from Windows Defender") ?? ""));
+  NodeAssert.equal(stepUses(warmSteps.get("Setup Rust 1.95") ?? ""), stepUses(desktopSteps.get("Setup Rust 1.95") ?? ""));
+  NodeAssert.deepEqual([...stepWith(warmSteps.get("Setup Rust 1.95") ?? "")], [...stepWith(desktopSteps.get("Setup Rust 1.95") ?? "")]);
+  NodeAssert.equal(
+    jobField((warmSteps.get("Keep build paths out of Rust binaries") ?? "") + "\n", "        ", "run"),
+    jobField((desktopSteps.get("Keep build paths out of Rust binaries") ?? "") + "\n", "        ", "run"),
+  );
+  NodeAssert.equal(stepScript(warmSteps.get("Choose the release LTO for this channel") ?? ""), stepScript(desktopSteps.get("Choose the release LTO for this channel") ?? ""));
+  NodeAssert.equal(
+    jobField((warmSteps.get("Remove toolchains other than the pinned 1.95") ?? "") + "\n", "        ", "run"),
+    jobField((desktopSteps.get("Remove toolchains other than the pinned 1.95") ?? "") + "\n", "        ", "run"),
+  );
+
+  // Exact same pinned Swatinem/rust-cache action and with: inputs across warmer, desktop_windows and desktop_other.
+  const warmCache = warmSteps.get("Warm the Rust build cache") ?? "";
+  const desktopCache = desktopSteps.get("Restore the Rust build cache") ?? "";
+  const otherCache = jobSteps(desktopOther).get("Restore the Rust build cache") ?? "";
+  NodeAssert.match(stepUses(desktopCache), /^Swatinem\/rust-cache@[0-9a-f]{40}$/);
+  NodeAssert.equal(stepUses(warmCache), stepUses(desktopCache));
+  NodeAssert.equal(stepUses(otherCache), stepUses(desktopCache));
+  const expectedWith: Array<[string, string]> = [
+    ["shared-key", "goat2-release-v2-${{ matrix.key }}"],
+    ["add-job-id-key", "false"],
+    ["cache-bin", "false"],
+    ["save-if", "${{ github.ref == 'refs/heads/goat2' }}"],
+  ];
+  NodeAssert.deepEqual([...stepWith(warmCache)], expectedWith);
+  NodeAssert.deepEqual([...stepWith(desktopCache)], expectedWith);
+  NodeAssert.deepEqual([...stepWith(otherCache)], expectedWith);
+
+  // Build steps run after cache and build host binaries + goat2-pen-rust.exe.
+  const hostIdx = warmNames.indexOf("Build Rust host binaries");
+  const penIdx = warmNames.indexOf("Build Rust Pen 2 node (goat2-pen-rust)");
+  NodeAssert.ok(hostIdx > warmCacheIdx && penIdx > hostIdx);
+  const hostBuild = warmSteps.get("Build Rust host binaries") ?? "";
+  NodeAssert.match(hostBuild, /cargo build --release --locked/);
+  NodeAssert.match(hostBuild, /--features goat2-host\/semantic-onnx-dynamic/);
+  NodeAssert.match(hostBuild, /-p goat2-acp-mcp-bridge/);
+  NodeAssert.match(hostBuild, /-p goat2-screen-cell/);
+  NodeAssert.match(warmSteps.get("Build Rust Pen 2 node (goat2-pen-rust)") ?? "", /scripts\/release\/build-pen-rust\.sh.*--target "\$RUST_TARGET".*goat2-pen-rust\.exe/s);
+});
+
 NodeTest.test("nightly builds with CARGO_PROFILE_RELEASE_LTO=false; stable keeps Cargo.toml's lto = \"thin\"", () => {
   NodeAssert.match(NodeFS.readFileSync(new URL("../../Cargo.toml", import.meta.url), "utf8"), /\n\[profile\.release\]\nlto = "thin"\n/);
   const ciYml = NodeFS.readFileSync(CI_YML_URL, "utf8");
@@ -621,6 +725,7 @@ NodeTest.test("nightly builds with CARGO_PROFILE_RELEASE_LTO=false; stable keeps
     [windowsYml, "host_xbuild", "Build Rust host binaries"],
     [releaseYml, "host_xbuild", "Build Rust host binaries"],
     [ciYml, "warm-windows-xbuild-cache", "Build Rust host binaries"],
+    [ciYml, "warm-windows-native-cache", "Warm the Rust build cache"],
     [windowsYml, "desktop_windows", "Restore the Rust build cache"],
     [releaseYml, "desktop_other", "Restore the Rust build cache"],
   ];

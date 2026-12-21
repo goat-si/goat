@@ -564,6 +564,9 @@ fn test_session_with_launch(
             baseline_thinking: None,
             service_tier: Mutex::new(None),
             thread_id: ThreadId::from("test"),
+            provider_instance_id: "pi".into(),
+            pre_compaction: Arc::new(PreCompactionCoordinator::new()),
+            pre_compaction_policy: PreCompactionPolicy::default(),
             cwd: PathBuf::from("/"),
             attachments: None,
             _subagent_gate: None,
@@ -1762,6 +1765,7 @@ fn detects_plan_mode_from_runtime_mode_or_model_options() {
     let base = |runtime_mode: RuntimeMode,
                 options: Option<Vec<goat2_contracts::ProviderOptionSelection>>| {
         goat2_contracts::EngineConfig {
+            additional_workspace_roots: None,
             interaction_mode: None,
             provider_instance_id: goat2_contracts::ProviderInstanceId::from("pi"),
             model_selection: goat2_contracts::ModelSelection {

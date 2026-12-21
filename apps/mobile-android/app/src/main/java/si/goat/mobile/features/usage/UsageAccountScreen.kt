@@ -1,5 +1,8 @@
 package si.goat.mobile.features.usage
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -49,16 +52,10 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import java.time.ZoneId
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.UsageLimitAccount
-import si.goat.mobile.core.UsageLimitWindow
-import si.goat.mobile.core.UsageLimitWindowKind
-import si.goat.mobile.core.UsageResetCreditOption
-import si.goat.mobile.core.UsageResetCredits
-import si.goat.mobile.core.UsageTab
-import si.goat.mobile.ui.components.GoatProviderGlyph
-import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.designsystem.components.GoatProviderGlyph
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
 
 internal sealed interface UsageAccountDisplayState {
     data object Loading : UsageAccountDisplayState
@@ -160,10 +157,10 @@ fun UsageAccountContent(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = onNavigateBack, modifier = Modifier.size(GoatTokens.MinTouchTarget)) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = colors.foreground)
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.action_back), tint = colors.foreground)
             }
             Text(
-                text = "Account",
+                text = stringResource(R.string.settings_account),
                 style = MaterialTheme.typography.titleLarge,
                 color = colors.foreground,
                 modifier = Modifier.weight(1f).padding(horizontal = 8.dp).semantics { heading() },
@@ -179,7 +176,7 @@ fun UsageAccountContent(
             )
             is UsageAccountDisplayState.Error -> UsageCenteredMessage(
                 message = displayState.message,
-                actionLabel = if (onRetry != null) "Retry" else null,
+                actionLabel = if (onRetry != null) stringResource(R.string.action_retry) else null,
                 onAction = onRetry,
                 modifier = Modifier.fillMaxSize(),
             )
@@ -234,7 +231,7 @@ fun UsageAccountContent(
                     onClick = { pendingCreditOption = null },
                     modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                 ) {
-                    Text("Cancel", style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted)
+                    Text(stringResource(R.string.action_cancel), style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted)
                 }
             },
             confirmButton = {
@@ -324,7 +321,7 @@ private fun AccountWindowCard(
             UsageQuotaBar(window.remainingPercent, usageProviderInk(account.provider, colors), evenPace)
             window.resetsAtEpochMs?.let { resetsAt ->
                 Text(
-                    text = "Resets ${UsageFormatting.formatResetDateTime(resetsAt, zoneId)}",
+                    text = stringResource(R.string.usage_resets_time, UsageFormatting.formatResetDateTime(resetsAt, zoneId)),
                     style = MaterialTheme.typography.bodyMedium.tabular(),
                     color = colors.foregroundMuted,
                 )
@@ -346,7 +343,11 @@ private fun AccountSourceCard(account: UsageLimitAccount) {
     UsageInsetCard {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
-                text = if (account.environmentLabels.isNotEmpty()) "Signed in" else "Source",
+                text = if (account.environmentLabels.isNotEmpty()) {
+                    stringResource(R.string.a8_media_status_signed_in)
+                } else {
+                    stringResource(R.string.files_mode_source)
+                },
                 style = MaterialTheme.typography.titleMedium,
                 color = colors.foreground,
             )

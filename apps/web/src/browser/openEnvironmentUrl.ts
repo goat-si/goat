@@ -4,6 +4,17 @@ import type { EnvironmentLoopbackUrl } from "../../../../packages/client-runtime
 import type { EnvironmentId } from "@goat2/contracts";
 import { resolveProtocolRelativeMediaUrl } from "../components/media/mediaContent.ts";
 import { isElectronRenderer } from "../electronEnv.ts";
+import { readLocalApi } from "../localApi.ts";
+
+function resolveExternalHttpUrl(url: string): string {
+  if (!url.startsWith("//")) return url;
+  const protocol =
+    typeof window !== "undefined" &&
+    (window.location.protocol === "http:" || window.location.protocol === "https:")
+      ? window.location.protocol
+      : "https:";
+  return `${protocol}${url}`;
+}
 
 export function readEnvironmentMediaConnection(_environmentId: EnvironmentId) {
   return {
@@ -23,7 +34,13 @@ export function isEnvironmentUrlUnreachableError(_error: unknown): _error is { r
 
 export async function openEnvironmentUrlExternally(_environmentId: EnvironmentId, url: string): Promise<void> {
   if (typeof window === "undefined") return;
-  window.open(url, "_blank", "noopener,noreferrer");
+  const resolved = resolveExternalHttpUrl(url);
+  const localApi = readLocalApi();
+  if (localApi) {
+    await localApi.shell.openExternal(resolved);
+    return;
+  }
+  window.open(resolved, "_blank", "noopener,noreferrer");
 }
 
 export function urlNeedsEnvironmentRoute(_environmentId: EnvironmentId | null, _url: string): boolean {

@@ -54,6 +54,7 @@ struct PairingCardBackground: ViewModifier {
 /// Camera-first scan card (RN PairingScanCard.tsx:101-323).
 struct PairingScanCard: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable var viewModel: PairingViewModel
     let onOpenSettings: () -> Void
     @State private var torchOn = false
@@ -100,8 +101,14 @@ struct PairingScanCard: View {
         }
     }
 
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+    }
+
     private var pasteTitle: String {
-        viewModel.pastingClipboard ? "Reading clipboard…" : "Paste pairing link"
+        viewModel.pastingClipboard
+            ? "Reading clipboard…"
+            : GoatL10n.string(.pairingPasteLink, locale: effectiveLocale)
     }
 
     private func pasteButton(tone: PairingPillButton.Tone) -> some View {
@@ -135,7 +142,12 @@ struct PairingScanCard: View {
             }
             PairingFlowLayout(spacing: 8) {
                 if showsOpenSettings {
-                    PairingPillButton(title: "Open Settings", systemImage: "gearshape", tone: .primary, action: onOpenSettings)
+                    PairingPillButton(
+                        title: GoatL10n.string(.paletteOpenSettings, locale: effectiveLocale),
+                        systemImage: "gearshape",
+                        tone: .primary,
+                        action: onOpenSettings
+                    )
                 }
                 pasteButton(tone: pastePrimary ? .primary : .secondary)
                 PairingPillButton(title: "Enter link manually", systemImage: "keyboard", isDisabled: viewModel.actionsDisabled) {
@@ -167,7 +179,7 @@ struct PairingScanCard: View {
                     RoundedRectangle(cornerRadius: 26, style: .continuous)
                         .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth)
                 )
-                Text("Scan QR code")
+                Text(GoatL10n.string(.adaptiveScanQrCode, locale: effectiveLocale))
                     .font(.subheadline)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
@@ -177,7 +189,7 @@ struct PairingScanCard: View {
         }
         .buttonStyle(.plain)
         .disabled(viewModel.actionsDisabled)
-        .accessibilityLabel("Scan QR code")
+        .accessibilityLabel(GoatL10n.string(.adaptiveScanQrCode, locale: effectiveLocale))
         .accessibilityHint("Opens the camera to scan a pairing QR code from GOAT Desktop.")
     }
 

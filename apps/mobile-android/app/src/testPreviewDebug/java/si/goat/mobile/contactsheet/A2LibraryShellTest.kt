@@ -12,8 +12,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.DemoLaunch
-import si.goat.mobile.MainActivity
-import si.goat.mobile.core.AppThemeMode
+import si.goat.mobile.app.MainActivity
+import si.goat.mobile.core.auth.AppThemeMode
 
 /** RN features/workspace/LibraryTabScreen.tsx:325-697, rendered in the demo shell. */
 @RunWith(RobolectricTestRunner::class)

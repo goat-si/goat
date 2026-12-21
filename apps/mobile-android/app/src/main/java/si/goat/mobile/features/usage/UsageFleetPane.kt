@@ -1,5 +1,8 @@
 package si.goat.mobile.features.usage
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -60,16 +63,9 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
-import si.goat.mobile.core.UsageFleetCloudRun
-import si.goat.mobile.core.UsageFleetMachine
-import si.goat.mobile.core.UsageFleetOverview
-import si.goat.mobile.core.UsageFleetThread
-import si.goat.mobile.core.UsageFleetThreadState
-import si.goat.mobile.core.UsageHubAccessNotice
-import si.goat.mobile.core.UsagePeerMachine
-import si.goat.mobile.ui.theme.GoatColorTokens
-import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.designsystem.theme.GoatColorTokens
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
 
 private const val MAX_ORBIT_NODES = 8
 
@@ -130,7 +126,7 @@ fun UsageFleetPane(
                         onClick = { selectedMachineId = null },
                         modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                     ) {
-                        Text("Show all", style = MaterialTheme.typography.labelLarge, color = colors.link)
+                        Text(stringResource(R.string.a8_media_show_all), style = MaterialTheme.typography.labelLarge, color = colors.link)
                     }
                 }
             }
@@ -154,7 +150,7 @@ fun UsageFleetPane(
                 FleetEmptyCard(
                     title = "Nothing running",
                     detail = "No thread is running on your $count $noun.",
-                    actionLabel = "New thread",
+                    actionLabel = stringResource(R.string.action_new_thread),
                     onAction = onNewThread,
                 )
             }
@@ -168,8 +164,8 @@ fun UsageFleetPane(
         if (quietMachines.isNotEmpty()) {
             item(key = "fleet-quiet-machines") {
                 val title = when {
-                    selectedMachine != null -> if (selectedMachine.answering) "Nothing running" else "Not connected"
-                    busyMachines.isEmpty() -> "Machines"
+                    selectedMachine != null -> if (selectedMachine.answering) "Nothing running" else stringResource(R.string.threads_status_not_connected)
+                    busyMachines.isEmpty() -> stringResource(R.string.fleet_machines)
                     else -> "Other machines"
                 }
                 QuietMachinesSection(title, quietMachines, onOpenConnections)
@@ -205,7 +201,7 @@ private fun PeerTokenShortcutsCard(
                     modifier = Modifier.weight(1f),
                 )
                 Text(
-                    text = if (peer.online) "Tokens & cost" else "Offline",
+                    text = if (peer.online) "Tokens & cost" else stringResource(R.string.common_offline),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.foregroundMuted,
                 )
@@ -218,7 +214,11 @@ private fun PeerTokenShortcutsCard(
 @Composable
 private fun FleetSummaryCard(fleet: UsageFleetOverview, stackVertically: Boolean) {
     val colors = GoatTheme.colors
-    val stats = listOf("Running" to fleet.runningTotal, "Need you" to fleet.attentionTotal, "Machines" to fleet.machineCount)
+    val stats = listOf(
+        "Running" to fleet.runningTotal,
+        "Need you" to fleet.attentionTotal,
+        stringResource(R.string.fleet_machines) to fleet.machineCount,
+    )
     val footnotes = buildList {
         if (fleet.disconnectedCount > 0) add("${fleet.disconnectedCount} not connected")
         if (fleet.sshLaunchCount > 0) {

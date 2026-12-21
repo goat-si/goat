@@ -1,5 +1,8 @@
 package si.goat.mobile.features.usage
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
@@ -46,21 +49,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.UsageEnvironmentSummary
-import si.goat.mobile.core.UsageExternalLink
-import si.goat.mobile.core.UsageLimitAccount
-import si.goat.mobile.core.UsageLimitAccountStatus
-import si.goat.mobile.core.UsageLimitGroup
-import si.goat.mobile.core.UsageLimitOriginKind
-import si.goat.mobile.core.UsageLimitWindow
-import si.goat.mobile.core.UsageLimitWindowKind
-import si.goat.mobile.core.UsagePeerMachine
-import si.goat.mobile.core.UsageProviderKind
-import si.goat.mobile.ui.components.GoatProviderGlyph
-import si.goat.mobile.ui.theme.GoatColorTokens
-import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.designsystem.components.GoatProviderGlyph
+import si.goat.mobile.designsystem.theme.GoatColorTokens
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
 
 private const val LOW_REMAINING_THRESHOLD = 10
 
@@ -80,7 +73,7 @@ fun UsageLimitsPane(
     if (state.isNotAttached || (!state.errorMessage.isNullOrBlank() && state.snapshot == null)) {
         UsageCenteredMessage(
             message = state.limitsEmptyMessage ?: GoatCoreClient.USAGE_NOT_ATTACHED_REASON,
-            actionLabel = if (!state.isNotAttached && onRetry != null) "Retry" else null,
+            actionLabel = if (!state.isNotAttached && onRetry != null) stringResource(R.string.action_retry) else null,
             onAction = if (!state.isNotAttached) onRetry else null,
             modifier = modifier.fillMaxSize(),
         )
@@ -488,7 +481,7 @@ private fun PeerLimitsSection(peer: UsagePeerMachine, nowEpochMs: Long) {
         )
         if (!peer.online || peer.limitGroups.isEmpty()) {
             Text(
-                text = if (peer.online) "No reading" else "Offline",
+                text = if (peer.online) "No reading" else stringResource(R.string.common_offline),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.foregroundMuted,
                 modifier = Modifier.padding(horizontal = 4.dp),

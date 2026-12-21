@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_subscription_usage_label">サブスクリプション使用量</string>
+    <string name="widget_subscription_usage_description">接続済みの GOAT 2 環境のサブスクリプション使用枠を表示します。</string>
+</resources>

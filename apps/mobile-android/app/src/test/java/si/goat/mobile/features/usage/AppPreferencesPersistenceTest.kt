@@ -12,12 +12,12 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.AppPreferences
-import si.goat.mobile.core.AppThemeMode
-import si.goat.mobile.core.CoreActionResult
-import si.goat.mobile.core.NotificationPrivacyMode
-import si.goat.mobile.core.SharedPreferencesAppPreferencesStore
-import si.goat.mobile.core.UnboundGoatCoreClient
+import si.goat.mobile.core.auth.AppPreferences
+import si.goat.mobile.core.auth.AppThemeMode
+import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.auth.NotificationPrivacyMode
+import si.goat.mobile.core.storage.SharedPreferencesAppPreferencesStore
+import si.goat.mobile.core.rpc.UnboundGoatCoreClient
 
 /**
  * Pass-5 N6-105 (A13 half) verification: AppPreferences (themeMode, separate lightThemeId and

@@ -308,6 +308,7 @@ async fn pre_start_attachment_refusal_is_passing_so_retry_succeeds_without_cache
     let err = sender
         .host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             req_id: "same-cid".into(),
             client_request_id: "same-cid".into(),
             kind: ThreadKind::User,
@@ -342,6 +343,7 @@ async fn pre_start_attachment_refusal_is_passing_so_retry_succeeds_without_cache
     let ok = sender
         .host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             req_id: "same-cid-2".into(),
             client_request_id: "same-cid".into(),
             kind: ThreadKind::User,

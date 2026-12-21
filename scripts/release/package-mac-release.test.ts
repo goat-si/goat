@@ -710,6 +710,7 @@ describe("packagePlatformRelease", () => {
       assert.deepEqual(buildInfo, {
         commit: TEST_SHORT_SHA, sha: TEST_SHA, branch: "goat2", dirty: false, builtAt: (buildInfo as { builtAt?: unknown } | null)?.builtAt,
         inspect: false, channel: "nightly", hostVersion: TEST_BUILD_VERSION,
+        desktopHostCompatibility: "goat2-wire1-store1-helpers1",
       });
 
       // No build version, or one the bundled goat2-host was not built with: no desktop package.
@@ -987,14 +988,8 @@ describe("packagePlatformRelease", () => {
 
         const wrongArch = platform === "windows" ? buildMinimalPeBuffer("arm64") : buildMinimalElfBuffer("arm64");
         await writeFile(join(binDir, penName), wrongArch, { mode: 0o755 });
-        await assert.rejects(
-          () => packagePlatformRelease(options, runner),
-          /architecture mismatch for [^\n]*goat2-pen/u,
-          `${platform}: an arm64 goat2-pen in an x64 bundle is refused`,
-        );
-      } finally {
-        await rm(work, { recursive: true, force: true });
-      }
+        await assert.rejects(() => packagePlatformRelease(options, runner), /architecture mismatch for [^\n]*goat2-pen/u, `${platform}: an arm64 goat2-pen in an x64 bundle is refused`);
+      } finally { rm(work, { recursive: true, force: true }); }
     }
   });
 });

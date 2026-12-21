@@ -10,14 +10,17 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.features.pullrequests.data.PendingReviewComment
-import si.goat.mobile.features.pullrequests.data.PullRequestDiffSide
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewDraftStore
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewPosition
-import si.goat.mobile.features.pullrequests.data.PullRequestTarget
-import si.goat.mobile.features.pullrequests.data.ReviewDraft
-import si.goat.mobile.features.pullrequests.data.ReviewDraftPersistence
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.prs.data.PendingReviewComment
+import si.goat.mobile.features.prs.data.PullRequestDiffSide
+import si.goat.mobile.features.prs.data.PullRequestReviewDraftStore
+import si.goat.mobile.features.prs.data.PullRequestReviewPosition
+import si.goat.mobile.features.prs.data.PullRequestTarget
+import si.goat.mobile.features.prs.data.ReviewDraft
+import si.goat.mobile.features.prs.data.ReviewDraftPersistence
+import si.goat.mobile.features.prs.sheets.PullRequestInlineCommentArgs
+import si.goat.mobile.features.prs.sheets.PullRequestInlineCommentStateHolder
+import si.goat.mobile.features.prs.sheets.reviewPositionLabel
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PullRequestInlineCommentStateHolderTest {
@@ -156,10 +159,10 @@ class PullRequestInlineCommentStateHolderTest {
     fun blocksSaveWhenInlineCommentPermissionIsAbsent() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val delegate = previewClientWithOfflineMachine()
-        val client = object : si.goat.mobile.core.GoatCoreClient by delegate {
+        val client = object : si.goat.mobile.core.models.GoatCoreClient by delegate {
             override suspend fun loadPullRequestDetail(
-                ref: si.goat.mobile.features.pullrequests.data.PullRequestRef,
-            ): CoreValueResult<si.goat.mobile.features.pullrequests.data.PullRequestDetail> {
+                ref: si.goat.mobile.features.prs.data.PullRequestRef,
+            ): CoreValueResult<si.goat.mobile.features.prs.data.PullRequestDetail> {
                 val base = (delegate.loadPullRequestDetail(ref) as CoreValueResult.Success).value
                 return CoreValueResult.Success(
                     base.copy(

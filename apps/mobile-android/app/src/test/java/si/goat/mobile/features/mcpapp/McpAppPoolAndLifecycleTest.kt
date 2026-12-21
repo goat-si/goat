@@ -28,14 +28,21 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.McpAppDocument
+import si.goat.mobile.core.media.McpAppDocument
 import si.goat.mobile.features.richcontent.livehtml.LocalThreadWidgetVisibility
 import si.goat.mobile.features.richcontent.livehtml.MOBILE_WIDGET_HYDRATION_DEBOUNCE_MS
 import si.goat.mobile.features.richcontent.livehtml.MobileWidgetVisibility
 import si.goat.mobile.features.richcontent.livehtml.WidgetWebViewSlotRegistration
 import si.goat.mobile.features.richcontent.livehtml.mobileWidgetWebViewLru
 import si.goat.mobile.navigation.LocalGoatNavigator
-import si.goat.mobile.ui.theme.GoatNativeTheme
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.features.devtools.mcpapp.McpAppBodyPhase
+import si.goat.mobile.features.devtools.mcpapp.McpAppInlineHeightCache
+import si.goat.mobile.features.devtools.mcpapp.McpAppInlineSlotState
+import si.goat.mobile.features.devtools.mcpapp.McpAppStateMachine
+import si.goat.mobile.features.devtools.mcpapp.ResourcesMcpAppStrings
+import si.goat.mobile.features.devtools.mcpapp.ThreadMcpAppInline
+import si.goat.mobile.features.devtools.mcpapp.computeMcpAppInlineSlotState
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w480dp-h900dp")

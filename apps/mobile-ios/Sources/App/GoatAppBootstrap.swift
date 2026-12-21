@@ -1,4 +1,15 @@
 import Foundation
+#if canImport(SwiftUI)
+import SwiftUI
+#endif
+
+/// Platform-independent mirror of SwiftUI `ScenePhase` so `GoatAppBootstrap` routes `scenePhase`
+/// and `UIApplication` background/foreground transitions through one deduplicated lifecycle path.
+public enum AppSceneLifecyclePhase: String, Sendable, Equatable {
+    case active
+    case inactive
+    case background
+}
 
 /// Explicit cross-platform startup cutover state mirroring Android `GoatNativeApplication.kt`
 /// and M1-C `MigrationPhase`.
@@ -202,6 +213,31 @@ public final class GoatAppBootstrap: @unchecked Sendable {
         _ penChannel: GoatPenChannel
     ) throws -> any NativeClientBridgeProtocol
 
+    public typealias LegacyShellImportRunner = @Sendable (
+        _ bridge: any NativeClientBridgeProtocol,
+        _ descriptor: SQLiteHotShellCatalogMetadataProvider.LegacyImportDescriptor
+    ) -> Bool
+
+    private final class LegacyImportForegroundParticipant: SuspensionQuiesceParticipant, @unchecked Sendable {
+        private weak var bootstrap: GoatAppBootstrap?
+
+        init(bootstrap: GoatAppBootstrap) {
+            self.bootstrap = bootstrap
+        }
+
+        var openConnectionCount: Int { 0 }
+        func pauseWrites() {}
+        func quiesceAndClose(generation: UInt64, deadlineMs: Int) {}
+        func willEnterForeground() {}
+        func didBecomeActive() {
+            bootstrap?.schedulePendingLegacyShellImportIfActive()
+        }
+    }
+
+    /// Default bounded `URLCache.shared` capacities applied on launch (Cat 7 P0).
+    public static let defaultURLCacheMemoryCapacity = 16 * 1024 * 1024
+    public static let defaultURLCacheDiskCapacity = 64 * 1024 * 1024
+
     public let identity: GoatAppIdentity
     public let protectedDataGate: ProtectedDataGate
     public let legacySecureStoreReader: LegacyExpoSecureStoreReader
@@ -209,20 +245,34 @@ public final class GoatAppBootstrap: @unchecked Sendable {
     public let cutoverGate: BootstrapCutoverGate
     public let suspensionCoordinator: SerialSuspensionCoordinator
     public let suspensionDriver: GoatSuspensionDriver
+    public let crashCaptureManager: CrashCaptureManager
+    public private(set) var memoryPressureHandler: GoatMemoryPressureHandler!
 
     private let keychainBackend: any KeychainStorageBackend
     private let localCatalogMetadataProvider: any LocalCatalogMetadataProvider
     private let cacheDirectoryOverride: URL?
     private let bridgeFactory: NativeBridgeFactory?
+    private let legacyShellImportRunner: LegacyShellImportRunner?
+    private let legacyImportQueue: DispatchQueue
+    private let externalQuiesceMarkObserver: (@Sendable (_ markMs: Int, _ lowPowerMode: Bool) -> Void)?
+    private let externalLowPowerModeObserver: (@Sendable (_ lowPowerMode: Bool) -> Void)?
     /// Guards fast pointer/string reads (`memoizedCoreClient`, `resolvedPostCutoverClient`,
-    /// `startupStatusLine`). Never held across SQLite/FFI startup so `@MainActor` callers
-    /// such as `cancelActivePenPairing()` never block on cold-start initialization.
+    /// `startupStatusLine`, pending pre-cutover APNs/presence buffers). Never held across SQLite/FFI
+    /// startup so `@MainActor` callers such as `cancelActivePenPairing()` never block on cold start.
     private let clientLock = NSLock()
     /// Serializes one-time post-cutover SQLite/FFI initialization off the fast state lock.
     private let initLock = NSLock()
     private var memoizedCoreClient: (any GoatCoreClientProtocol)?
     private var resolvedPostCutoverClient: (any GoatCoreClientProtocol)?
     private var startupStatusLine: String = "pending"
+    private var pendingApnsRegistration: (tokenHex: String, environment: String)?
+    private var pendingPresenceState: ClientPresenceState?
+    private var pendingLegacyShellImport: (
+        bridge: any NativeClientBridgeProtocol,
+        descriptor: SQLiteHotShellCatalogMetadataProvider.LegacyImportDescriptor
+    )?
+    private var legacyShellImportInFlight = false
+    private var legacyImportForegroundParticipant: LegacyImportForegroundParticipant?
 
     /// Human-readable startup status line emitted to `os_log` when the post-cutover client resolves.
     public var lastCoreStartupStatus: String {
@@ -238,7 +288,25 @@ public final class GoatAppBootstrap: @unchecked Sendable {
         suspensionCoordinator: SerialSuspensionCoordinator = SerialSuspensionCoordinator(),
         cacheDirectoryOverride: URL? = nil,
         bridgeFactory: NativeBridgeFactory? = nil,
-        postCutoverHook: PostCutoverHook? = nil
+        legacyShellImportRunner: LegacyShellImportRunner? = nil,
+        legacyImportQueue: DispatchQueue = DispatchQueue(
+            label: "si.goat.native.legacy-shell-import",
+            qos: .utility
+        ),
+        postCutoverHook: PostCutoverHook? = nil,
+        cutoverSentinelStore: (any CutoverCompletionSentinelStore)? = nil,
+        graceScheduler: any SuspensionTimerScheduler = DispatchSuspensionTimerScheduler(queue: .main),
+        marksScheduler: any SuspensionTimerScheduler = DispatchSuspensionTimerScheduler(
+            queue: DispatchQueue(label: "si.goat.native.background-quiesce", qos: .utility)
+        ),
+        notificationCenter: NotificationCenter = .default,
+        suspensionNotifications: SuspensionLifecycleNotifications? = nil,
+        lowPowerModeProvider: @escaping @Sendable () -> Bool = { ProcessInfo.processInfo.isLowPowerModeEnabled },
+        onQuiesceMark: (@Sendable (_ markMs: Int, _ lowPowerMode: Bool) -> Void)? = nil,
+        onLowPowerModeChanged: (@Sendable (_ lowPowerMode: Bool) -> Void)? = nil,
+        crashCaptureManager: CrashCaptureManager? = nil,
+        threadSessionBridge: RustThreadSessionBridge = .shared,
+        memoryWarningNotificationName: Notification.Name? = GoatMemoryPressureHandler.defaultMemoryWarningNotificationName
     ) {
         self.identity = identity
         self.protectedDataGate = protectedDataGate
@@ -247,6 +315,14 @@ public final class GoatAppBootstrap: @unchecked Sendable {
         self.localCatalogMetadataProvider = catalogProvider
         self.cacheDirectoryOverride = cacheDirectoryOverride
         self.bridgeFactory = bridgeFactory
+        self.legacyShellImportRunner = legacyShellImportRunner
+        self.legacyImportQueue = legacyImportQueue
+        self.externalQuiesceMarkObserver = onQuiesceMark
+        self.externalLowPowerModeObserver = onLowPowerModeChanged
+        let resolvedSentinelStore: (any CutoverCompletionSentinelStore)? = cutoverSentinelStore
+            ?? (keychainBackend is SecurityFrameworkKeychainBackend
+                ? UserDefaultsCutoverCompletionSentinelStore(bundleIdentifier: identity.bundleIdentifier)
+                : nil)
         let reader = LegacyExpoSecureStoreReader(
             accessGroup: identity.keychainAccessGroup,
             backend: keychainBackend,
@@ -256,7 +332,8 @@ public final class GoatAppBootstrap: @unchecked Sendable {
         let migrator = LegacyExpoSecureStoreMigrator(
             reader: reader,
             protectedDataGate: protectedDataGate,
-            localCatalogMetadataProvider: catalogProvider
+            localCatalogMetadataProvider: catalogProvider,
+            sentinelStore: resolvedSentinelStore
         )
         self.legacySecureStoreMigrator = migrator
         var onCompleted: (@Sendable (CutoverMigrationState) async -> Void)?
@@ -267,8 +344,170 @@ public final class GoatAppBootstrap: @unchecked Sendable {
         self.suspensionCoordinator = suspensionCoordinator
         self.suspensionDriver = GoatSuspensionDriver(
             target: suspensionCoordinator,
-            taskRunner: taskRunner
+            taskRunner: taskRunner,
+            graceScheduler: graceScheduler,
+            marksScheduler: marksScheduler,
+            notificationCenter: notificationCenter,
+            notifications: suspensionNotifications,
+            lowPowerModeProvider: lowPowerModeProvider
         )
+        self.crashCaptureManager = crashCaptureManager ?? CrashCaptureManager.makeDefault()
+        self.suspensionDriver.setQuiesceHandlers(
+            onQuiesceMark: { [weak self] markMs, lowPowerMode in
+                self?.handleQuiesceMark(markMs: markMs, lowPowerMode: lowPowerMode)
+            },
+            onLowPowerModeChanged: { [weak self] lowPowerMode in
+                self?.handleLowPowerModeChanged(lowPowerMode)
+            }
+        )
+        self.memoryPressureHandler = GoatMemoryPressureHandler(
+            threadSessionBridge: threadSessionBridge,
+            liveClientTrim: { [weak self] in
+                guard let live = self?.existingLiveClientIfInitialized() as? any LiveMemoryTrimClient else {
+                    return NativeTrimReport(freedBytes: 0)
+                }
+                return live.trimMemoryForSystemWarning()
+            },
+            notificationCenter: notificationCenter,
+            memoryWarningNotificationName: memoryWarningNotificationName
+        )
+    }
+
+    /// Caps `URLCache.shared` memory and disk budgets so HTTP image/asset responses cannot grow
+    /// unboundedly on iOS (Cat 7 P0).
+    public static func configureSharedURLCache(
+        _ cache: URLCache = .shared,
+        memoryCapacity: Int = defaultURLCacheMemoryCapacity,
+        diskCapacity: Int = defaultURLCacheDiskCapacity
+    ) {
+        cache.memoryCapacity = memoryCapacity
+        cache.diskCapacity = diskCapacity
+    }
+
+    /// Buffers an APNs device token that arrived before cutover completed (or forwards immediately
+    /// if the live client is already resolved).
+    public func recordPendingApnsToken(hex: String, environment: String) {
+        let trimmed = hex.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty, trimmed.allSatisfy({ $0.isHexDigit }) else { return }
+        let normalizedEnv = environment == "sandbox" ? "sandbox" : "production"
+        let live = clientLock.withLock { () -> (any GoatCoreClientProtocol)? in
+            pendingApnsRegistration = (trimmed, normalizedEnv)
+            return resolvedPostCutoverClient
+        }
+        (live as? any LivePresenceAndPushClient)?.registerApnsDeviceTokenHex(trimmed, environment: normalizedEnv)
+    }
+
+    /// Buffers the latest client presence state for replay once `LiveGoatCoreClient` resolves.
+    public func recordPendingPresence(_ state: ClientPresenceState) {
+        let live = clientLock.withLock { () -> (any GoatCoreClientProtocol)? in
+            pendingPresenceState = state
+            return resolvedPostCutoverClient
+        }
+        (live as? any LivePresenceAndPushClient)?.updateClientPresence(state)
+    }
+
+    /// Routes SwiftUI `scenePhase` / `UIApplication` background/foreground transitions exclusively
+    /// through the deduplicated `GoatSuspensionDriver` -> `SerialSuspensionCoordinator` -> Rust
+    /// `NativeClientHandle::{pauseWrites, quiesceAndClose, willEnterForeground, trimMemory}` path.
+    public func handleScenePhaseTransition(_ phase: AppSceneLifecyclePhase) {
+        switch phase {
+        case .active:
+            suspensionDriver.handleWillEnterForeground()
+            suspensionDriver.handleDidBecomeActive()
+        case .inactive:
+            suspensionDriver.handleWillResignActive()
+        case .background:
+            suspensionDriver.handleWillResignActive()
+            suspensionDriver.handleDidEnterBackground()
+        }
+    }
+
+    #if canImport(SwiftUI)
+    public func handleScenePhase(_ phase: ScenePhase) {
+        switch phase {
+        case .active:
+            handleScenePhaseTransition(.active)
+        case .inactive:
+            handleScenePhaseTransition(.inactive)
+        case .background:
+            handleScenePhaseTransition(.background)
+        @unknown default:
+            break
+        }
+    }
+    #endif
+
+    /// Routes OS background task expiration directly to `SerialSuspensionCoordinator` -> Rust
+    /// `NativeClientHandle::background_time_expiring` (`deadlineMs = 0`).
+    public func handleBackgroundTimeExpiring() {
+        suspensionCoordinator.backgroundTimeExpiring()
+    }
+
+    /// Schedules an off-`@MainActor`, deduplicated memory-warning trim for UIKit lifecycle callbacks.
+    public func scheduleMemoryWarningTrim(urlCache: URLCache = .shared) {
+        memoryPressureHandler.scheduleMemoryWarningTrim(urlCache: urlCache)
+    }
+
+    /// Responds to iOS `applicationDidReceiveMemoryWarning` (Cat 7 P0):
+    /// - Calls `bridge.trimMemory()` + attachment preview eviction ONLY if `LiveGoatCoreClient` is
+    ///   already initialized (never opens SQLite pre-cutover).
+    /// - Evicts inactive `RustThreadSessionBridge` sessions while preserving the active foreground surface.
+    /// - Evicts `URLCache` cached responses, decoded images, volatile markdown/inline/attributed
+    ///   parser caches, scrollback caches, and bot avatar / sent attachment caches.
+    @discardableResult
+    public func handleMemoryWarning(urlCache: URLCache = .shared) -> NativeTrimReport {
+        let report = memoryPressureHandler.handleMemoryWarning(urlCache: urlCache)
+        return NativeTrimReport(freedBytes: report.nativeTrimFreedBytes)
+    }
+
+    /// Clears process-wide volatile markdown and attributed-string parser caches.
+    public static func clearVolatileParserCaches() {
+        InlineMarkdownParser.trimMemory()
+        MarkdownBlockParser.trimMemory()
+        ThreadInlineMarkdownRenderer.trimMemory()
+    }
+
+    private func handleQuiesceMark(markMs: Int, lowPowerMode: Bool) {
+        if let live = existingLiveClientIfInitialized() {
+            if markMs >= suspensionDriver.policy.directCloseMarkMs {
+                (live as? any LiveBackgroundQuiesceClient)?.quiesceBackgroundSockets(
+                    keepActiveMachine: false,
+                    reason: "background-direct-close"
+                )
+                _ = (live as? any LiveMemoryTrimClient)?.trimMemoryForSystemWarning()
+                Self.clearVolatileParserCaches()
+            } else if markMs >= suspensionDriver.policy.peerReleaseMarkMs {
+                (live as? any LiveBackgroundQuiesceClient)?.quiesceBackgroundSockets(
+                    keepActiveMachine: true,
+                    reason: "background-peer-release"
+                )
+                _ = (live as? any LiveMemoryTrimClient)?.trimMemoryForSystemWarning()
+            }
+        }
+        NotificationCenter.default.post(
+            name: .goatBackgroundQuiesceMarkDidFire,
+            object: self,
+            userInfo: ["markMs": markMs, "lowPowerMode": lowPowerMode]
+        )
+        externalQuiesceMarkObserver?(markMs, lowPowerMode)
+    }
+
+    private func handleLowPowerModeChanged(_ lowPowerMode: Bool) {
+        if lowPowerMode, let live = existingLiveClientIfInitialized() {
+            _ = (live as? any LiveMemoryTrimClient)?.trimMemoryForSystemWarning()
+            if suspensionCoordinator.currentState == .background {
+                (live as? any LiveBackgroundQuiesceClient)?.quiesceBackgroundSockets(
+                    keepActiveMachine: true,
+                    reason: "low-power-background"
+                )
+            }
+        }
+        NotificationCenter.default.post(
+            name: .goatLowPowerModeDidChange,
+            object: self,
+            userInfo: ["lowPowerMode": lowPowerMode]
+        )
+        externalLowPowerModeObserver?(lowPowerMode)
     }
 
     /// Work that follows a `.completed` secure-store cutover and never gates startup.
@@ -320,13 +559,13 @@ public final class GoatAppBootstrap: @unchecked Sendable {
         if let existing = clientLock.withLock({ resolvedPostCutoverClient }) {
             return existing
         }
-        return initLock.withLock {
+        let (resolvedClient, shouldScheduleImport): (any GoatCoreClientProtocol, Bool) = initLock.withLock {
             let lockedGateState = cutoverGate.currentStateSync
             guard lockedGateState.allowsClientStartup else {
-                return UnconfiguredGoatCoreClient()
+                return (UnconfiguredGoatCoreClient(), false)
             }
             if let existing = clientLock.withLock({ resolvedPostCutoverClient }) {
-                return existing
+                return (existing, false)
             }
             guard bridgeFactory != nil || UniFFINativeClientBridge.isAvailable else {
                 let status = "Active core client: UnconfiguredGoatCoreClient (penChannel=\(identity.penChannel.rawValue), reason=GoatClientCore UniFFI module not linked)"
@@ -336,7 +575,7 @@ public final class GoatAppBootstrap: @unchecked Sendable {
                     startupStatusLine = status
                     resolvedPostCutoverClient = unconfigured
                 }
-                return unconfigured
+                return (unconfigured, false)
             }
             do {
                 let cacheDir = try Self.prepareConversationCacheDirectory(override: cacheDirectoryOverride)
@@ -352,9 +591,22 @@ public final class GoatAppBootstrap: @unchecked Sendable {
                         penChannel: identity.penChannel
                     )
                 }
+                let importDescriptor: SQLiteHotShellCatalogMetadataProvider.LegacyImportDescriptor
+                if let sqliteProvider = localCatalogMetadataProvider as? SQLiteHotShellCatalogMetadataProvider {
+                    importDescriptor = sqliteProvider.legacyImportDescriptor(
+                        conversationsDBPathOverride: conversationsDB
+                    )
+                } else {
+                    importDescriptor = SQLiteHotShellCatalogMetadataProvider.LegacyImportDescriptor(
+                        conversationsDBPath: conversationsDB
+                    )
+                }
                 let store = NativePairedMachineStore(
                     backend: keychainBackend,
                     accessGroup: identity.keychainAccessGroup
+                )
+                let hotShellStore = NativeHotShellSnapshotStore(
+                    fileURL: cacheDir.appendingPathComponent("goat-native-hot-shell.v1.json")
                 )
                 let live = LiveGoatCoreClient(
                     bridge: bridge,
@@ -362,17 +614,37 @@ public final class GoatAppBootstrap: @unchecked Sendable {
                     machineStore: store,
                     localCatalogMetadataProvider: localCatalogMetadataProvider,
                     cutoverState: lockedGateState,
+                    hotShellStore: hotShellStore,
                     goatBotSelection: { GoatBotDeviceSelection.read(from: UserDefaultsPreferenceStorage()) }
                 )
                 live.botPreferences = { .app }
+                // Register SQLite 0xdead10cc suspension participant BEFORE any shell-store.sqlite
+                // legacy import runs, so background transitions always acquire a background task
+                // and cancel in-flight legacy import readers via Rust's ExternalOpGuard.
                 _ = suspensionCoordinator.register(live.suspensionParticipant)
+                let hasImportWork = (bridge is UniFFINativeClientBridge) || (legacyShellImportRunner != nil)
+                if hasImportWork {
+                    let fgParticipant = LegacyImportForegroundParticipant(bootstrap: self)
+                    _ = suspensionCoordinator.register(fgParticipant)
+                    clientLock.withLock {
+                        legacyImportForegroundParticipant = fgParticipant
+                        pendingLegacyShellImport = (bridge, importDescriptor)
+                    }
+                }
                 let status = "Active core client: LiveGoatCoreClient (penChannel=\(identity.penChannel.rawValue), bundle=\(identity.bundleIdentifier))"
                 GoatCoreLog.info(status)
-                clientLock.withLock {
+                let (replayedApns, replayedPresence) = clientLock.withLock {
                     startupStatusLine = status
                     resolvedPostCutoverClient = live
+                    return (pendingApnsRegistration, pendingPresenceState)
                 }
-                return live
+                if let replayedPresence {
+                    live.updateClientPresence(replayedPresence)
+                }
+                if let replayedApns {
+                    live.registerApnsDeviceTokenHex(replayedApns.tokenHex, environment: replayedApns.environment)
+                }
+                return (live, hasImportWork)
             } catch {
                 let status = "Active core client: UnconfiguredGoatCoreClient (penChannel=\(identity.penChannel.rawValue), reason=\(type(of: error)): \(error.localizedDescription))"
                 GoatCoreLog.error(status)
@@ -381,7 +653,58 @@ public final class GoatAppBootstrap: @unchecked Sendable {
                     startupStatusLine = status
                     resolvedPostCutoverClient = unconfigured
                 }
-                return unconfigured
+                return (unconfigured, false)
+            }
+        }
+        if shouldScheduleImport {
+            schedulePendingLegacyShellImportIfActive()
+        }
+        return resolvedClient
+    }
+
+    /// Runs any pending one-time legacy SQLite import OFF `initLock` on `legacyImportQueue`,
+    /// strictly when foreground active (`0xdead10cc`-safe). Automatically retries on the next
+    /// `didBecomeActive` if skipped during background launch or interrupted by suspension.
+    func schedulePendingLegacyShellImportIfActive() {
+        guard suspensionCoordinator.currentState == .active else {
+            return
+        }
+        let work: (
+            bridge: any NativeClientBridgeProtocol,
+            descriptor: SQLiteHotShellCatalogMetadataProvider.LegacyImportDescriptor
+        )? = clientLock.withLock {
+            guard !legacyShellImportInFlight, let pending = pendingLegacyShellImport else {
+                return nil
+            }
+            legacyShellImportInFlight = true
+            return pending
+        }
+        guard let work else { return }
+        let runner = legacyShellImportRunner
+        legacyImportQueue.async { [weak self] in
+            guard let self else { return }
+            let completed: Bool
+            if self.suspensionCoordinator.currentState != .active {
+                completed = false
+            } else if let runner {
+                completed = runner(work.bridge, work.descriptor)
+            } else if let uniFFIBridge = work.bridge as? UniFFINativeClientBridge {
+                completed = uniFFIBridge.runLegacyShellImportIfNeeded(sources: work.descriptor)
+            } else {
+                completed = true
+            }
+            let finishedParticipant: LegacyImportForegroundParticipant? = self.clientLock.withLock {
+                self.legacyShellImportInFlight = false
+                if completed {
+                    self.pendingLegacyShellImport = nil
+                    let participant = self.legacyImportForegroundParticipant
+                    self.legacyImportForegroundParticipant = nil
+                    return participant
+                }
+                return nil
+            }
+            if let finishedParticipant {
+                _ = self.suspensionCoordinator.unregister(finishedParticipant)
             }
         }
     }

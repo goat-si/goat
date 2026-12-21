@@ -1,0 +1,92 @@
+package si.goat.mobile.features.pairing.flow
+
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+import si.goat.mobile.designsystem.theme.GoatTheme
+
+/** The RN `Dialog.alert` / `Dialog.confirm` calls of the pairing page, as Material alert dialogs (Dialog.android.tsx). */
+@Composable
+internal fun PairingDialogs(
+    dialog: PairingDialog?,
+    onDismiss: () -> Unit,
+    onConfirmRemoveOldHub: (Boolean) -> Unit,
+    onOpenSettings: () -> Unit,
+    onConfirmCancelPairing: () -> Unit,
+) {
+    when (dialog) {
+        null -> Unit
+        is PairingDialog.RemoveOldHub -> PairingAlert(
+            title = "Remove ${dialog.hubLabel}?",
+            message = "The new hub is connected. ${dialog.notice}",
+            dismissLabel = "Keep ${dialog.hubLabel}",
+            onDismiss = { onConfirmRemoveOldHub(false) },
+            confirmLabel = stringResource(R.string.action_remove),
+            destructive = true,
+            onConfirm = { onConfirmRemoveOldHub(true) },
+        )
+        is PairingDialog.ClientNotSupported -> PairingAlert(
+            title = stringResource(R.string.threads_empty_unsupported_title),
+            message = dialog.message,
+            dismissLabel = null,
+            onDismiss = onDismiss,
+            confirmLabel = stringResource(R.string.action_ok),
+            onConfirm = onDismiss,
+        )
+        PairingDialog.CameraAccessNeeded -> PairingAlert(
+            title = stringResource(R.string.a8_composer_camera_access_needed_title),
+            message = stringResource(R.string.a8_composer_camera_denied_message),
+            dismissLabel = stringResource(R.string.action_cancel),
+            onDismiss = onDismiss,
+            confirmLabel = stringResource(R.string.a8_composer_open_settings),
+            onConfirm = onOpenSettings,
+        )
+        is PairingDialog.CancelPairing -> PairingAlert(
+            title = "Cancel pairing?",
+            message = if (dialog.inCodeOrChecking) {
+                "Leaving now will cancel this verification code. You will need a new QR code from GOAT Desktop to pair."
+            } else {
+                "Leaving now will cancel this pairing attempt."
+            },
+            dismissLabel = "Keep waiting",
+            onDismiss = onDismiss,
+            confirmLabel = stringResource(R.string.pairing_cancel),
+            destructive = true,
+            onConfirm = onConfirmCancelPairing,
+        )
+    }
+}
+
+@Composable
+private fun PairingAlert(
+    title: String,
+    message: String,
+    dismissLabel: String?,
+    onDismiss: () -> Unit,
+    confirmLabel: String,
+    onConfirm: () -> Unit,
+    destructive: Boolean = false,
+) {
+    val colors = GoatTheme.colors
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title, style = PairingText.title, color = colors.foreground) },
+        text = { Text(message, style = PairingText.sm, color = colors.foregroundMuted) },
+        containerColor = colors.card,
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text(confirmLabel, style = PairingText.smMedium, color = if (destructive) colors.danger else colors.foreground)
+            }
+        },
+        dismissButton = dismissLabel?.let { label ->
+            {
+                TextButton(onClick = onDismiss) {
+                    Text(label, style = PairingText.smMedium, color = colors.foreground)
+                }
+            }
+        },
+    )
+}

@@ -43,7 +43,7 @@ final class BotsSettingsDestinationTests: XCTestCase {
     func testTabHidesControlsWhoseDestinationIsMissing() throws {
         let file = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources/Features/Bots/BotsTabView.swift")
+            .appendingPathComponent("Sources/Features/Bots/Tab/BotsTabView.swift")
         let source = try String(contentsOf: file, encoding: .utf8)
         XCTAssertTrue(source.contains("onScan: routes.addEnvironmentAvailable() ?"))
         XCTAssertTrue(source.contains("!routes.machinesSettingsAvailable() { return nil }"))

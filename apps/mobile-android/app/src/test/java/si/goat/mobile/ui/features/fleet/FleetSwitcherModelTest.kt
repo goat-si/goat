@@ -6,6 +6,14 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import si.goat.mobile.features.pairing.fleet.FleetCounts
+import si.goat.mobile.features.pairing.fleet.FleetHealthFilter
+import si.goat.mobile.features.pairing.fleet.FleetMachineStatus
+import si.goat.mobile.features.pairing.fleet.FleetMachineSummary
+import si.goat.mobile.features.pairing.fleet.FleetSwitcherListItem
+import si.goat.mobile.features.pairing.fleet.FleetSwitcherModel
+import si.goat.mobile.features.pairing.fleet.FleetSwitcherSectionKind
+import si.goat.mobile.features.pairing.fleet.MAX_PINNED_MACHINES
 
 class FleetSwitcherModelTest {
     private val demoMac = FleetMachineSummary(

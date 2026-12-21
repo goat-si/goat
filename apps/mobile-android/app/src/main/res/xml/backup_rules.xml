@@ -9,8 +9,10 @@
     <exclude domain="sharedpref" path="SecureStore.xml" />
     <exclude domain="sharedpref" path="goat2_native_secure_prefs.xml" />
     <exclude domain="sharedpref" path="si.goat.mobile.approvalSignKey.prefs.v1.xml" />
+    <exclude domain="sharedpref" path="si.goat.mobile.crash_capture.xml" />
     <exclude domain="root" path="no_backup/goat-conversation-cache" />
     <exclude domain="root" path="no_backup/goat-pen-direct-addrs.json" />
+    <exclude domain="root" path="no_backup/crash-reports" />
     <exclude domain="file" path="SQLite" />
     <exclude domain="file" path="offline-outbox" />
     <exclude domain="database" path="." />

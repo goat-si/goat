@@ -55,7 +55,7 @@ it("opens an inline review draft from the diff gutter", async () => {
   root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><ThreadMode ui={{ ...DEFAULT_UI, mode: "threads", threadId: "t-billing" }} setUi={() => {}} rail={null} lights={null} stamp={null} toggleSidebar={() => {}} /></HostProvider>);
   useRightPanelStore.getState().openPullRequest(rightPanelThreadRef("t-billing"), { projectId: "forge", host: PR_OPEN.host, repository: PR_OPEN.repository, number: PR_OPEN.number, url: PR_OPEN.url });
   await page.getByRole("tab", { name: "Code" }).click();
-  await expect.element(page.getByRole("treeitem", { name: "a.ts" })).toBeVisible();
+  await expect.element(page.getByRole("treeitem", { name: /^a\.ts(?:,|$)/ })).toBeVisible();
   document.querySelector<HTMLButtonElement>('[aria-label="Expand all files"]')?.click();
   await expect.poll(() => document.querySelector("diffs-container")?.shadowRoot?.querySelectorAll("[data-line]").length ?? 0).toBeGreaterThan(0);
   const shadow = document.querySelector("diffs-container")?.shadowRoot;
@@ -75,7 +75,7 @@ it("opens an inline review draft from the diff gutter", async () => {
   useRightPanelStore.getState().openPullRequest(rightPanelThreadRef("t-billing"), { projectId: "forge", host: other.host, repository: other.repository, number: other.number, url: other.url });
   await expect.element(page.getByText("Other PR")).toBeVisible();
   await page.getByRole("tab", { name: "Code" }).click();
-  await expect.element(page.getByRole("treeitem", { name: "a.ts" })).toBeVisible();
+  await expect.element(page.getByRole("treeitem", { name: /^a\.ts(?:,|$)/ })).toBeVisible();
   expect(document.body.textContent).not.toContain("Initial inline review");
   await page.getByRole("tab", { name: "#7712" }).click();
   await expect.element(page.getByText("Initial inline review")).toBeVisible();
@@ -115,7 +115,7 @@ it.each(["success", "unknown"])("submits a multi-line review range with its star
   root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><ThreadMode ui={{ ...DEFAULT_UI, mode: "threads", threadId: "t-billing" }} setUi={() => {}} rail={null} lights={null} stamp={null} toggleSidebar={() => {}} /></HostProvider>);
   useRightPanelStore.getState().openPullRequest(rightPanelThreadRef("t-billing"), { projectId: "forge", host: PR_OPEN.host, repository: PR_OPEN.repository, number: PR_OPEN.number, url: PR_OPEN.url });
   await page.getByRole("tab", { name: "Code" }).click();
-  await expect.element(page.getByRole("treeitem", { name: "range.ts" })).toBeVisible();
+  await expect.element(page.getByRole("treeitem", { name: /^range\.ts(?:,|$)/ })).toBeVisible();
   document.querySelector<HTMLButtonElement>('[aria-label="Expand all files"]')?.click();
   await expect.poll(() => Boolean(document.querySelector("diffs-container")?.shadowRoot?.querySelector('[data-column-number="2"][data-line-type="change-addition"]'))).toBe(true);
   const shadow = document.querySelector("diffs-container")?.shadowRoot;
@@ -153,7 +153,7 @@ it("refuses a review after the head moves and retains its inline draft", async (
   mount = document.createElement("div"); mount.style.cssText = "width:1440px;height:900px"; document.body.append(mount); root = createRoot(mount);
   root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><ThreadMode ui={{ ...DEFAULT_UI, mode: "threads", threadId: "t-billing" }} setUi={() => {}} rail={null} lights={null} stamp={null} toggleSidebar={() => {}} /></HostProvider>);
   useRightPanelStore.getState().openPullRequest(rightPanelThreadRef("t-billing"), { projectId: "forge", host: PR_OPEN.host, repository: PR_OPEN.repository, number: PR_OPEN.number, url: PR_OPEN.url });
-  await page.getByRole("tab", { name: "Code" }).click(); await expect.element(page.getByRole("treeitem", { name: "a.ts" })).toBeVisible();
+  await page.getByRole("tab", { name: "Code" }).click(); await expect.element(page.getByRole("treeitem", { name: /^a\.ts(?:,|$)/ })).toBeVisible();
   document.querySelector<HTMLButtonElement>('[aria-label="Expand all files"]')?.click();
   await expect.poll(() => Boolean(document.querySelector("diffs-container")?.shadowRoot?.querySelector('[data-column-number="1"][data-line-type="change-addition"]'))).toBe(true);
   const gutter = document.querySelector("diffs-container")?.shadowRoot?.querySelector<HTMLElement>('[data-column-number="1"][data-line-type="change-addition"]');
@@ -193,7 +193,7 @@ it("reanchors an unfinished inline draft only after a current line is selected",
   mount = document.createElement("div"); mount.style.cssText = "width:1440px;height:900px"; document.body.append(mount); root = createRoot(mount);
   root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><ThreadMode ui={{ ...DEFAULT_UI, mode: "threads", threadId: "t-billing" }} setUi={() => {}} rail={null} lights={null} stamp={null} toggleSidebar={() => {}} /></HostProvider>);
   useRightPanelStore.getState().openPullRequest(rightPanelThreadRef("t-billing"), { projectId: "forge", host: PR_OPEN.host, repository: PR_OPEN.repository, number: PR_OPEN.number, url: PR_OPEN.url });
-  await page.getByRole("tab", { name: "Code" }).click(); await expect.element(page.getByRole("treeitem", { name: "a.ts" })).toBeVisible();
+  await page.getByRole("tab", { name: "Code" }).click(); await expect.element(page.getByRole("treeitem", { name: /^a\.ts(?:,|$)/ })).toBeVisible();
   document.querySelector<HTMLButtonElement>('[aria-label="Expand all files"]')?.click();
   await expect.poll(() => Boolean(document.querySelector("diffs-container")?.shadowRoot?.querySelector('[data-column-number="1"][data-line-type="change-addition"]'))).toBe(true);
   const selectLine = () => { const gutter = document.querySelector("diffs-container")?.shadowRoot?.querySelector<HTMLElement>('[data-column-number="1"][data-line-type="change-addition"]'); if (!gutter) throw new Error("missing gutter"); const rect = gutter.getBoundingClientRect(), pointer = { bubbles: true, composed: true, pointerId: 13, pointerType: "mouse", button: 0, clientX: rect.x + rect.width / 2, clientY: rect.y + rect.height / 2 }; gutter.dispatchEvent(new PointerEvent("pointerdown", pointer)); document.dispatchEvent(new PointerEvent("pointerup", pointer)); };
@@ -330,7 +330,7 @@ it.each(["inline capability", "viewer comment permission", "range capability", "
   mount = document.createElement("div"); mount.style.cssText = "width:1440px;height:900px"; document.body.append(mount); root = createRoot(mount);
   root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><ThreadMode ui={{ ...DEFAULT_UI, mode: "threads", threadId: "t-billing" }} setUi={() => {}} rail={null} lights={null} stamp={null} toggleSidebar={() => {}} /></HostProvider>);
   useRightPanelStore.getState().openPullRequest(rightPanelThreadRef("t-billing"), { projectId: "forge", host: PR_OPEN.host, repository: PR_OPEN.repository, number: PR_OPEN.number, url: PR_OPEN.url });
-  await page.getByRole("tab", { name: "Code" }).click(); await expect.element(page.getByRole("treeitem", { name: "range.ts" })).toBeVisible();
+  await page.getByRole("tab", { name: "Code" }).click(); await expect.element(page.getByRole("treeitem", { name: /^range\.ts(?:,|$)/ })).toBeVisible();
   document.querySelector<HTMLButtonElement>('[aria-label="Expand all files"]')?.click();
   await expect.poll(() => Boolean(document.querySelector("diffs-container")?.shadowRoot?.querySelector('[data-column-number="2"][data-line-type="change-addition"]'))).toBe(true);
   const shadow = document.querySelector("diffs-container")?.shadowRoot;

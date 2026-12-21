@@ -212,6 +212,10 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 remote_delete_archive: bool,
+                /// Local chats can include additional workspace folders for Codex and Claude.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                multi_folder_threads: bool,
                 /// This host forwards a side chat start (`start_thread` with `sideChatOf` and `machine`) and
                 /// `fork_thread` with `machine` to the machine that owns the thread, which creates the side
                 /// chat or fork there. A host before this field refuses both. Omitted when false.
@@ -724,8 +728,9 @@ macro_rules! host_frame_status {
                 pool_main: Option<crate::PoolMainBot>,
                 /// The Pool's brain as this machine's replica shows it ([crate::PoolBrainStatus]): who answers
                 /// for the main bot now, the primary computer and the failover notice. Sent while the Pool switch
-                /// is on and this machine is in a Pool with a running control record; then the host also answers
-                /// `pool_primary_set`. Omitted otherwise, as a host before this field sends.
+                /// is on and this machine is in a Pool with a running control record; in manual Pool mode
+                /// (`poolOwner` absent) the host also answers `pool_primary_set`, whereas Automatic Hub mode
+                /// transfers the Hub instead. Omitted otherwise, as a host before this field sends.
                 #[serde(
                     default,
                     skip_serializing_if = "Option::is_none",

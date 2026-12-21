@@ -23,7 +23,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -45,23 +45,19 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import si.goat.mobile.R
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.NoteDeleteOutcome
-import si.goat.mobile.core.NoteDocumentItem
-import si.goat.mobile.core.NoteOutboxRow
-import si.goat.mobile.core.NoteOutboxState
-import si.goat.mobile.core.NoteStatus
-import si.goat.mobile.core.NotesEnvironmentAccess
-import si.goat.mobile.features.domainkit.DomainButton
-import si.goat.mobile.features.domainkit.DomainButtonTone
-import si.goat.mobile.features.domainkit.DomainHeader
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.designsystem.components.DomainButton
+import si.goat.mobile.designsystem.components.DomainButtonTone
+import si.goat.mobile.designsystem.components.DomainHeader
+import si.goat.mobile.features.richcontent.media.AttachmentFileViewer
+import si.goat.mobile.features.richcontent.media.ExternalViewerOpenResult
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.LocalGoatNavigator
-import si.goat.mobile.ui.components.GoatFeedbackBanner
-import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.designsystem.components.GoatFeedbackBanner
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
 
 /**
  * Single note reader/editor screen — RN `apps/mobile/src/features/notes/NoteRouteScreen.tsx`.
@@ -78,10 +74,10 @@ fun NoteDestination(
     val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
     val uriHandler = LocalUriHandler.current
-    val workspace by coreClient.workspace.collectAsState()
+    val workspace by coreClient.workspace.collectAsStateWithLifecycle()
     val outboxController = remember(coreClient) { NotesOutboxRegistry.controllerFor(coreClient) }
-    val outboxRows by outboxController.rows.collectAsState()
-    val outboxErrors by outboxController.errors.collectAsState()
+    val outboxRows by outboxController.rows.collectAsStateWithLifecycle()
+    val outboxErrors by outboxController.errors.collectAsStateWithLifecycle()
 
     val environmentId = route.environmentId
     val path = route.path
@@ -445,9 +441,39 @@ fun NoteDestination(
                                 scope.launch {
                                     when (val minted = coreClient.mintNoteFileUrl(environmentId, filePath, "attachment")) {
                                         is CoreValueResult.Success -> {
-                                            runCatching { uriHandler.openUri(minted.value.url) }
-                                                .onSuccess { error = null }
-                                                .onFailure { err -> error = err.message ?: context.getString(R.string.a8_notes_err_could_not_open_file) }
+                                            val mintedUrl = minted.value.url.trim()
+                                            if (mintedUrl.startsWith("/")) {
+                                                val downloadEnvId = resolveNoteAssetDownloadEnvId(
+                                                    environmentId = environmentId,
+                                                    catalog = coreClient.newTaskCatalog.value,
+                                                )
+                                                when (val downloaded = coreClient.fetchMediaBytes(downloadEnvId, mintedUrl)) {
+                                                    is CoreValueResult.Success -> {
+                                                        val fileName = filePath.substringAfterLast('/').ifBlank { "attachment" }
+                                                        val opened = AttachmentFileViewer.openBytesInFileViewer(
+                                                            context = context,
+                                                            fileName = fileName,
+                                                            mimeType = downloaded.value.mimeType,
+                                                            bytes = downloaded.value.bytes,
+                                                        )
+                                                        when (opened) {
+                                                            ExternalViewerOpenResult.Opened -> error = null
+                                                            is ExternalViewerOpenResult.NoHandler -> error = opened.message
+                                                            is ExternalViewerOpenResult.Failed -> error = opened.message
+                                                        }
+                                                    }
+                                                    is CoreValueResult.Failure -> error = downloaded.message
+                                                }
+                                            } else if (
+                                                mintedUrl.startsWith("http://", ignoreCase = true) ||
+                                                mintedUrl.startsWith("https://", ignoreCase = true)
+                                            ) {
+                                                runCatching { uriHandler.openUri(mintedUrl) }
+                                                    .onSuccess { error = null }
+                                                    .onFailure { err -> error = err.message ?: context.getString(R.string.a8_notes_err_could_not_open_file) }
+                                            } else {
+                                                error = context.getString(R.string.a8_notes_err_could_not_open_file)
+                                            }
                                         }
                                         is CoreValueResult.Failure -> error = minted.message
                                     }
@@ -598,3 +624,17 @@ fun NoteDestination(
         },
     )
 }
+
+/**
+ * Resolves the paired transport hub environment ID for Pen HTTP `/api/assets/...` downloads when
+ * [environmentId] is a fleet-relayed peer (host serves remote-minted assets from its hub).
+ */
+internal fun resolveNoteAssetDownloadEnvId(
+    environmentId: String,
+    catalog: si.goat.mobile.core.models.NewTaskCatalog,
+): String = catalog.environments
+    .firstOrNull { it.environmentId == environmentId }
+    ?.fleet
+    ?.transportEnvironmentId
+    ?.takeIf { it.isNotBlank() }
+    ?: environmentId

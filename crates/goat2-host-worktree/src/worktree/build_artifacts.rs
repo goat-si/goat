@@ -418,8 +418,8 @@ pub async fn clean(
                 kept.push(format!("{folder}: changed while it was checked"));
                 continue;
             }
-            // remove_dir_all never follows a link inside the folder.
-            match std::fs::remove_dir_all(&path) {
+            // Validate path bounds & depth/symlink safety before iterative deletion.
+            match goat2_host_kit::safe_delete::safe_remove_dir_all(&path, Some(&canonical)) {
                 Ok(()) => {
                     bytes = bytes.zip(size).map(|(a, b)| a.saturating_add(b));
                     removed.push(folder);
@@ -427,7 +427,7 @@ pub async fn clean(
                 Err(e) => {
                     // Part of it may be gone: what was freed is not known.
                     bytes = None;
-                    kept.push(format!("{folder}: could not be removed ({})", e.kind()));
+                    kept.push(format!("{folder}: could not be removed ({e})"));
                 }
             }
         }

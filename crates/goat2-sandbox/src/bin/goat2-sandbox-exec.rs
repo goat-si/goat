@@ -184,8 +184,27 @@ fn run(args: CliArgs) -> Result<(), String> {
     //    capture candidate home directories BEFORE clearing the environment (so macOS Seatbelt
     //    and Linux Bubblewrap credential masking still protect `$HOME` post-clear), and enforce
     //    the immutable safety gate.
-    validate_os_sandbox_plan(&policy)
-        .map_err(|e| format!("OS sandbox plan validation failed: {e}"))?;
+    if args.use_bwrap {
+        #[cfg(target_os = "linux")]
+        {
+            #[cfg(target_arch = "x86_64")]
+            let arch = goat2_sandbox::SeccompArch::X86_64;
+            #[cfg(target_arch = "aarch64")]
+            let arch = goat2_sandbox::SeccompArch::Aarch64;
+            #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+            {
+                let _ = goat2_sandbox::build_bwrap_plan(&policy, arch)
+                    .map_err(|e| format!("bwrap sandbox plan validation failed: {e}"))?;
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            return Err("--use-bwrap is only supported on Linux".to_string());
+        }
+    } else {
+        validate_os_sandbox_plan(&policy)
+            .map_err(|e| format!("OS sandbox plan validation failed: {e}"))?;
+    }
     ImmutableSafetyGate::global()
         .enforce_sandbox_policy(&policy)
         .map_err(|e| format!("immutable safety gate denied: {e}"))?;

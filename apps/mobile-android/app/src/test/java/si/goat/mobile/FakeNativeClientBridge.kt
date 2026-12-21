@@ -1,25 +1,25 @@
 package si.goat.mobile
 
-import si.goat.mobile.core.FfiBoundaryMetricsSnapshot
-import si.goat.mobile.core.NativeActivityItemRecord
-import si.goat.mobile.core.NativeChangeBatch
-import si.goat.mobile.core.NativeClientBridge
-import si.goat.mobile.core.NativeClientChange
-import si.goat.mobile.core.NativeClientSurface
-import si.goat.mobile.core.NativeLifecycleReport
-import si.goat.mobile.core.NativeOutboxEntryRecord
-import si.goat.mobile.core.NativeOutboxKind
-import si.goat.mobile.core.NativeQuiesceReport
-import si.goat.mobile.core.NativeRpcOutboundFrame
-import si.goat.mobile.core.NativeShellCardRecord
-import si.goat.mobile.core.NativeTrimReport
-import si.goat.mobile.core.OutboxStatus
-import si.goat.mobile.core.PenChannel
-import si.goat.mobile.core.PenOpenSocketRequest
-import si.goat.mobile.core.PenPairingDialRequest
-import si.goat.mobile.core.PenPairingHttpResponse
-import si.goat.mobile.core.PenPairingOpenedRecord
-import si.goat.mobile.core.PenPhoneIdentityRecord
+import si.goat.mobile.core.ffi.FfiBoundaryMetricsSnapshot
+import si.goat.mobile.core.ffi.NativeActivityItemRecord
+import si.goat.mobile.core.ffi.NativeChangeBatch
+import si.goat.mobile.core.ffi.NativeClientBridge
+import si.goat.mobile.core.ffi.NativeClientChange
+import si.goat.mobile.core.ffi.NativeClientSurface
+import si.goat.mobile.core.ffi.NativeLifecycleReport
+import si.goat.mobile.core.ffi.NativeOutboxEntryRecord
+import si.goat.mobile.core.ffi.NativeOutboxKind
+import si.goat.mobile.core.ffi.NativeQuiesceReport
+import si.goat.mobile.core.ffi.NativeRpcOutboundFrame
+import si.goat.mobile.core.ffi.NativeShellCardRecord
+import si.goat.mobile.core.ffi.NativeTrimReport
+import si.goat.mobile.features.threads.OutboxStatus
+import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.core.ffi.PenOpenSocketRequest
+import si.goat.mobile.core.ffi.PenPairingDialRequest
+import si.goat.mobile.core.ffi.PenPairingHttpResponse
+import si.goat.mobile.core.ffi.PenPairingOpenedRecord
+import si.goat.mobile.core.ffi.PenPhoneIdentityRecord
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -34,6 +34,7 @@ internal class FakeNativeClientBridge : NativeClientBridge {
         val paramsJson: String,
         val clientRequestId: String?,
         val requestId: String,
+        val timeoutMs: Long? = null,
     )
 
     data class SentSubscription(
@@ -41,12 +42,17 @@ internal class FakeNativeClientBridge : NativeClientBridge {
         val environmentId: String,
         val topic: String,
         val paramsJson: String?,
+        val cursor: String? = null,
+        val socketId: String = "",
+        val attachmentEpoch: Long = 0L,
     )
 
     val sentRpcs = CopyOnWriteArrayList<SentRpc>()
     val sentSubscriptions = CopyOnWriteArrayList<SentSubscription>()
+    val unsubscribedIds = CopyOnWriteArrayList<String>()
     val sentRawTextFrames = CopyOnWriteArrayList<Pair<String, String>>()
     val openedManagedSockets = CopyOnWriteArrayList<Pair<String, PenOpenSocketRequest>>()
+    val closedSocketIds = CopyOnWriteArrayList<Triple<String, Int, String>>()
     val closedPairingIds = CopyOnWriteArrayList<String>()
     val outboxReconnectGenerations = CopyOnWriteArrayList<Pair<String, Long>>()
     val outboxTakeReadyGenerations = CopyOnWriteArrayList<Pair<String, Long>>()
@@ -59,6 +65,7 @@ internal class FakeNativeClientBridge : NativeClientBridge {
     var wakeCallback: ((Long, Long) -> Unit)? = null
     private var registeredInboundFrameListener: ((String, String, String) -> Unit)? = null
     private var registeredSocketCloseDetailListener: ((String, String, Int, String, String?) -> Unit)? = null
+    private var registeredSocketOpenPathListener: ((String, String, String) -> Unit)? = null
     var pairPollResponses = ArrayDeque<PenPairingHttpResponse>()
     var pairRequestInterceptor: ((pairingId: String, method: String, path: String) -> PenPairingHttpResponse)? = null
     var rpcResponder: ((SentRpc) -> Pair<Boolean, String>)? = null
@@ -70,6 +77,13 @@ internal class FakeNativeClientBridge : NativeClientBridge {
     var pairOpenError: Throwable? = null
     var openManagedSocketError: Throwable? = null
     var identityFromNoiseKeyError: Throwable? = null
+    var subscribeError: Throwable? = null
+    val recordedEpochs = java.util.concurrent.ConcurrentHashMap<Pair<String, String>, Long>()
+    var deviceLoginStartHandler: ((noiseKeyB64: String, loginUrl: String, provider: String, deviceName: String) -> String)? = null
+    var deviceTokenPollHandler: ((noiseKeyB64: String, loginUrl: String, deviceCode: String) -> String)? = null
+    var accountPhoneAdmitHandler: ((dial: PenPairingDialRequest, assertionJson: String, deviceName: String, platform: String) -> String)? = null
+    var pushRegisterHandler: ((noiseKeyB64: String, baseUrl: String, accountId: String, deviceId: String, platform: String, pushToken: String, environment: String, entitlement: String) -> Boolean)? = null
+    var pushUnregisterHandler: ((noiseKeyB64: String, baseUrl: String, accountId: String, deviceId: String, entitlement: String) -> Unit)? = null
     var metrics: FfiBoundaryMetricsSnapshot = FfiBoundaryMetricsSnapshot(
         rustInternalEventsTotal = 42L,
         ffiCallsTotal = 4L,
@@ -86,8 +100,12 @@ internal class FakeNativeClientBridge : NativeClientBridge {
         wakeCallback?.invoke(change.revision, queuedChanges.size.toLong())
     }
 
+    fun emitSocketOpenPath(environmentId: String, socketId: String, path: String) {
+        registeredSocketOpenPathListener?.invoke(environmentId, socketId, path)
+    }
+
     fun emitInboundFrame(environmentId: String, socketId: String, rawJson: String) {
-        val pong = si.goat.mobile.core.UniFFIPenSocketProxy.buildPongReplyIfPing(rawJson)
+        val pong = si.goat.mobile.core.ffi.UniFFIPenSocketProxy.buildPongReplyIfPing(rawJson)
         if (pong != null) {
             sentRawTextFrames.add(socketId to pong)
         }
@@ -130,7 +148,11 @@ internal class FakeNativeClientBridge : NativeClientBridge {
         openManagedSocketError?.let { throw it }
     }
 
-    override fun attachSocket(environmentId: String, socketId: String, nowMs: Long): Long = 1L
+    override fun attachSocket(environmentId: String, socketId: String, nowMs: Long): Long =
+        recordedEpochs[environmentId to socketId] ?: 1L
+
+    override fun recordedAttachmentEpoch(environmentId: String, socketId: String): Long? =
+        recordedEpochs[environmentId to socketId]
 
     override fun onSocketClosed(
         environmentId: String,
@@ -141,7 +163,9 @@ internal class FakeNativeClientBridge : NativeClientBridge {
         nowMs: Long,
     ) = Unit
 
-    override fun closePenSocket(socketId: String, code: Int, reason: String) = Unit
+    override fun closePenSocket(socketId: String, code: Int, reason: String) {
+        closedSocketIds.add(Triple(socketId, code, reason))
+    }
 
     override fun sendRpcRequest(
         environmentId: String,
@@ -155,14 +179,14 @@ internal class FakeNativeClientBridge : NativeClientBridge {
         nowMs: Long,
     ): NativeRpcOutboundFrame {
         val reqId = "req-${reqSeq.getAndIncrement()}"
-        val sent = SentRpc(environmentId, method, paramsJson, clientRequestId, reqId)
+        val sent = SentRpc(environmentId, method, paramsJson, clientRequestId, reqId, timeoutMs)
         sentRpcs.add(sent)
         val responder = rpcResponder
         if (responder != null) {
             val (ok, json) = responder(sent)
             emitChange(
                 NativeClientChange(
-                    kind = si.goat.mobile.core.NativeChangeKind.RPC_RESPONSE_RECEIVED,
+                    kind = si.goat.mobile.core.ffi.NativeChangeKind.RPC_RESPONSE_RECEIVED,
                     environmentId = environmentId,
                     requestId = reqId,
                     method = method,
@@ -193,7 +217,15 @@ internal class FakeNativeClientBridge : NativeClientBridge {
         cursor: String?,
         sendViaPen: Boolean,
     ): NativeRpcOutboundFrame {
-        sentSubscriptions.add(SentSubscription(scopeId, environmentId, topic, paramsJson))
+        // Mirror Rust host_ws::build_subscribe_value: reject reserved wire keys in params_json!
+        if (!paramsJson.isNullOrBlank()) {
+            val obj = org.json.JSONObject(paramsJson)
+            for (reserved in listOf("type", "subId", "reqId")) {
+                require(!obj.has(reserved)) { "subscribe params must not override reserved wire field '$reserved'" }
+            }
+        }
+        subscribeError?.let { throw it }
+        sentSubscriptions.add(SentSubscription(scopeId, environmentId, topic, paramsJson, cursor, socketId, attachmentEpoch))
         return NativeRpcOutboundFrame(
             environmentId = environmentId,
             socketId = socketId,
@@ -202,6 +234,27 @@ internal class FakeNativeClientBridge : NativeClientBridge {
             clientRequestId = null,
             subscriptionId = "sub-$scopeId",
             payloadJson = paramsJson ?: "{}",
+        )
+    }
+
+    override fun unsubscribeStream(
+        socketId: String,
+        subscriptionId: String,
+        sendViaPen: Boolean,
+    ): NativeRpcOutboundFrame? {
+        unsubscribedIds.add(subscriptionId)
+        val payload = org.json.JSONObject().put("type", "unsubscribe").put("subId", subscriptionId).toString()
+        if (sendViaPen) {
+            sentRawTextFrames.add(socketId to payload)
+        }
+        return NativeRpcOutboundFrame(
+            environmentId = "",
+            socketId = socketId,
+            attachmentEpoch = 0L,
+            requestId = null,
+            clientRequestId = null,
+            subscriptionId = subscriptionId,
+            payloadJson = payload,
         )
     }
 
@@ -262,6 +315,55 @@ internal class FakeNativeClientBridge : NativeClientBridge {
 
     override fun pairClose(pairingId: String) {
         closedPairingIds.add(pairingId)
+    }
+
+    override fun startDeviceLogin(
+        noiseKeyB64: String,
+        loginUrl: String,
+        provider: String,
+        deviceName: String,
+        timeoutMs: Long,
+    ): String = deviceLoginStartHandler?.invoke(noiseKeyB64, loginUrl, provider, deviceName)
+        ?: error("startDeviceLogin handler not configured in FakeNativeClientBridge")
+
+    override fun pollDeviceToken(
+        noiseKeyB64: String,
+        loginUrl: String,
+        deviceCode: String,
+        timeoutMs: Long,
+    ): String = deviceTokenPollHandler?.invoke(noiseKeyB64, loginUrl, deviceCode)
+        ?: error("pollDeviceToken handler not configured in FakeNativeClientBridge")
+
+    override fun requestAccountPhoneAdmit(
+        dial: PenPairingDialRequest,
+        assertionJson: String,
+        deviceName: String,
+        platform: String,
+    ): String = accountPhoneAdmitHandler?.invoke(dial, assertionJson, deviceName, platform)
+        ?: error("requestAccountPhoneAdmit handler not configured in FakeNativeClientBridge")
+
+    override fun registerPushDevice(
+        noiseKeyB64: String,
+        baseUrl: String,
+        accountId: String,
+        deviceId: String,
+        platform: String,
+        pushToken: String,
+        environment: String,
+        entitlement: String,
+        timeoutMs: Long,
+    ): Boolean = pushRegisterHandler?.invoke(noiseKeyB64, baseUrl, accountId, deviceId, platform, pushToken, environment, entitlement)
+        ?: false
+
+    override fun unregisterPushDevice(
+        noiseKeyB64: String,
+        baseUrl: String,
+        accountId: String,
+        deviceId: String,
+        entitlement: String,
+        timeoutMs: Long,
+    ) {
+        pushUnregisterHandler?.invoke(noiseKeyB64, baseUrl, accountId, deviceId, entitlement)
     }
 
     override fun queryShellCards(environmentId: String?, limit: Int): List<NativeShellCardRecord> =
@@ -382,5 +484,11 @@ internal class FakeNativeClientBridge : NativeClientBridge {
         listener: ((environmentId: String, socketId: String, code: Int, reason: String, refusalReason: String?) -> Unit)?,
     ) {
         registeredSocketCloseDetailListener = listener
+    }
+
+    override fun setSocketOpenPathListener(
+        listener: ((environmentId: String, socketId: String, path: String) -> Unit)?,
+    ) {
+        registeredSocketOpenPathListener = listener
     }
 }

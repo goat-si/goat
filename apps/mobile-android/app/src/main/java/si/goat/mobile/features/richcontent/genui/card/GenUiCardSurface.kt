@@ -43,8 +43,8 @@ import si.goat.mobile.features.richcontent.genui.evaluateGenUiBindings
 import si.goat.mobile.features.richcontent.genui.parseGenUiCard
 import si.goat.mobile.features.richcontent.genui.reduceGenUiCardState
 import si.goat.mobile.features.richcontent.genui.resolveGenUiIntent
-import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
 
 private class GenUiLastValidHolder {
     var code: String? = null

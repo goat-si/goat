@@ -21,6 +21,7 @@ import { bootstrapHostedAuthIfNeeded } from "../hosted/hostedAuth.ts";
 import { configureHostedQrFakeScene } from "../hosted/hostedQrAuth.ts";
 import { configureHostedFakeScene, extractAndStripPairingFragment, isHostedBrowserOrigin, isHostedFakeScene } from "../hosted/hostedRuntime.ts";
 import { DesktopRestartCoordinator } from "../desktop/RestartCoordinators.tsx";
+import { mountPrivacyMask } from "../privacy/privacyMaskController.ts";
 import { Disconnected } from "./workspaceParts.tsx";
 import { Workspace } from "./Workspace.tsx";
 
@@ -134,6 +135,8 @@ export function WithProviders({ children }: { children: ReactNode }) {
     const stopAppearanceHost = connectAppearanceHost(client);
     // The agent theme review and safe mode bar, outside the themed tree (Layers 1 and 4).
     const stopAppearanceGuard = mountAppearanceGuard();
+    // Non-destructive CSS.highlights screen-share Privacy Mask controller (0 React effects).
+    const stopPrivacyMask = mountPrivacyMask();
     // P6-K: Settings > Shortcuts saves to this machine's <dataDir>/keybindings.json when the host keeps it.
     const stopKeybindingsHost = connectKeybindingsHost(client);
     // A sign-in this machine runs (MCP server, GitHub App) changed: the open Settings card re-reads it at once.
@@ -143,12 +146,12 @@ export function WithProviders({ children }: { children: ReactNode }) {
     });
     installStorageCleanupSettingsWrite(async (patch) => { const result = await client.updateStorageCleanupSettings(patch); if (!result.ok) throw new Error(result.error?.message ?? "Worktree cleanup settings failed."); });
     setPort(p);
-    return () => { stopSignInChanged(); stopKeybindingsHost(); stopAppearanceGuard(); stopAppearanceHost(); stopSnoozeSettings(); installDiskUsagePort(null); installStorageCleanupSettingsWrite(null); installWorkspaceRestorePort(null); installCleanupPort(null); installProviderPort(null); setPort(null); p.dispose(); };
+    return () => { stopSignInChanged(); stopKeybindingsHost(); stopPrivacyMask(); stopAppearanceGuard(); stopAppearanceHost(); stopSnoozeSettings(); installDiskUsagePort(null); installStorageCleanupSettingsWrite(null); installWorkspaceRestorePort(null); installCleanupPort(null); installProviderPort(null); setPort(null); p.dispose(); };
   }, [client]);
   return <ProvidersProvider port={port}>{children}</ProvidersProvider>;
 }
 
 /** The face gallery's faces (board 2D0-1): v1's face engine in a given state. */
 function GalleryFace({ face, size, state }: { face: Parameters<RenderFace>[0]; size: number; state: Parameters<RenderFace>[2] }) {
-  return <V1BotFaceAt shape={face.shape} color={face.color} main={face.main} size={size} place="list" state={state} />;
+  return <V1BotFaceAt shape={face.shape} color={face.color} main={face.main} size={size} place={size === 160 ? "header" : "list"} state={state} />;
 }

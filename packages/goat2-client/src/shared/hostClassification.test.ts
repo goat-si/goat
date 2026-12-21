@@ -1,6 +1,42 @@
 import { describe, expect, it } from "vitest";
 
-import { isPublicFaviconHost } from "./hostClassification.ts";
+import { trimEndChars } from "./linearText.ts";
+import { seededTextCases } from "./linearTextTestUtils.ts";
+import { isPublicFaviconHost, normalizeHostname } from "./hostClassification.ts";
+
+const ORIGINAL_TRAILING_DOTS = /\.+$/u;
+
+function originalNormalizeHostname(host: string): string {
+  return host.toLowerCase().replace(/^\[|\]$/g, "").replace(ORIGINAL_TRAILING_DOTS, "");
+}
+
+describe("normalizeHostname linear trailing-dot trim", () => {
+  it("matches the original regex on fixed and seeded inputs", () => {
+    const fixed = [
+      "",
+      ".",
+      "...",
+      "example.com",
+      "Example.COM...",
+      "[::1]...",
+      "[HOST.]",
+      "host.\u0001",
+      "høst.🌐...",
+    ];
+    const random = seededTextCases(0x1234abcd, ["a", "Z", "0", "[", "]", ".", ":", "é", "🌐"]);
+    for (const host of [...fixed, ...random]) {
+      expect(normalizeHostname(host), JSON.stringify(host)).toBe(originalNormalizeHostname(host));
+    }
+  });
+
+  it("visits a linear number of characters on hostile trailing runs", () => {
+    for (const hostile of [".".repeat(65_000), ".".repeat(65_000) + "\u0001"]) {
+      const meter = { steps: 0 };
+      expect(trimEndChars(hostile, ".", meter)).toBe(hostile.endsWith("\u0001") ? hostile : "");
+      expect(meter.steps).toBeLessThanOrEqual(hostile.length + 1);
+    }
+  });
+});
 
 describe("isPublicFaviconHost", () => {
   it("treats public hosts as public", () => {

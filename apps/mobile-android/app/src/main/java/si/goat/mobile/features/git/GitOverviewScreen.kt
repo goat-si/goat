@@ -20,7 +20,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -39,22 +39,18 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import si.goat.mobile.R
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.GitHostCalls
-import si.goat.mobile.core.GitStackedAction
-import si.goat.mobile.core.GitStackedActionRequest
-import si.goat.mobile.core.GitThreadStatusSnapshot
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.features.pullrequests.thread.LinkedPullRequestRow
-import si.goat.mobile.features.pullrequests.thread.ThreadPullRequestsStateHolder
-import si.goat.mobile.features.pullrequests.ui.rememberRetained
-import si.goat.mobile.features.pullrequests.ui.retainedKey
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.prs.thread.LinkedPullRequestRow
+import si.goat.mobile.features.prs.thread.ThreadPullRequestsStateHolder
+import si.goat.mobile.features.prs.ui.rememberRetained
+import si.goat.mobile.features.prs.ui.retainedKey
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.LocalGoatNavigator
-import si.goat.mobile.ui.components.GoatHeaderCircleButton
-import si.goat.mobile.ui.theme.GoatTheme
+import si.goat.mobile.designsystem.components.GoatHeaderCircleButton
+import si.goat.mobile.designsystem.theme.GoatTheme
 
 data class GitOverviewUiState(
     val status: GitThreadStatusSnapshot? = null,
@@ -143,14 +139,14 @@ fun GitOverviewDestination(
     val controller = remember(route.ref, coreClient) {
         GitOverviewController(route.ref, coreClient, scope)
     }
-    val uiState by controller.uiState.collectAsState()
+    val uiState by controller.uiState.collectAsStateWithLifecycle()
     // RN useLinkedPullRequestLines + useLinkedPullRequestActions (GitOverviewSheet.tsx:122-127): the thread's linked
     // pull requests come from lane A7's thread links, the same store the thread PR sheet shows (pass 7 N8-501).
     val linkedPrs = rememberRetained(retainedKey("GitOverviewLinkedPullRequests", coreClient, route.ref)) { retainedScope ->
         ThreadPullRequestsStateHolder(ref = route.ref, coreClient = coreClient, scope = retainedScope)
     }
-    val linkedPrState by linkedPrs.uiState.collectAsState()
-    val actionSnapshot by GitActionStateStore.state.collectAsState()
+    val linkedPrState by linkedPrs.uiState.collectAsStateWithLifecycle()
+    val actionSnapshot by GitActionStateStore.state.collectAsStateWithLifecycle()
     val statusRevision = actionSnapshot.statusRevisions[route.ref] ?: 0L
 
     LaunchedEffect(route.ref, statusRevision) {

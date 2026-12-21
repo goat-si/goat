@@ -12,7 +12,7 @@ import { stripInspectOptions } from "../inspectorGuard.ts";
 import { stripPasskeyBridgeEnv } from "../passkeys/passkeyBridgeEnv.ts";
 import { rawFs } from "../updates/rawFs.ts";
 import { editorScanFs } from "./editorScanFs.ts";
-import { decideLocalFileOpenAction, resolveVerifiedMacAppBundle } from "./localFileOpenGuard.ts";
+import { decideLocalFileOpenAction } from "./localFileOpenGuard.ts";
 import { readEnvInsensitive } from "./shellPath.ts";
 
 export type EditorLaunchStyle = "direct-path" | "goto" | "line-column";
@@ -893,26 +893,18 @@ export function createExternalLauncher(deps: ExternalLauncherDeps = {}): Desktop
         await revealInFinder(expandedPath);
         return;
       }
-      let target = expandedPath;
-      // v1 externalLauncher.ts:560-573: macOS .app targets must resolve to an existing absolute bundle directory
-      // (case-insensitive on APFS/HFS+, trailing slashes stripped).
       if (input.userGesture === false) {
         throw new Error("Local file open requires a user gesture.");
       }
-      if (platform === "darwin" && target.replace(/\/+$/, "").toLowerCase().endsWith(".app")) {
-        target = await resolveVerifiedMacAppBundle(target, fs);
-      } else {
-        const decision = await decideLocalFileOpenAction(expandedPath, {
-          platform,
-          ...(input.userGesture !== undefined ? { userGesture: input.userGesture } : {}),
-          fs,
-        });
-        if (decision.action === "reveal") {
-          await revealInFinder(decision.resolvedPath);
-          return;
-        }
-        target = decision.resolvedPath;
+      const decision = await decideLocalFileOpenAction(expandedPath, {
+        platform,
+        ...(input.userGesture !== undefined ? { userGesture: input.userGesture } : {}),
+        fs,
+      });
+      if (decision.action !== "open") {
+        throw new Error(`Refusing to open executable or unsafe path (${decision.reason}): ${decision.resolvedPath}`);
       }
+      const target = validateAbsoluteLocalPath(decision.resolvedPath, platform);
       const openTarget = platform === "win32" ? target.replaceAll("/", "\\") : target;
       if (deps.openPath !== undefined) {
         const failure = await deps.openPath(openTarget);

@@ -132,6 +132,26 @@
             }
           ]
         },
+        "durationMs": {
+          "description": "Container duration in milliseconds, sniffed from video headers when available.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "height": {
+          "description": "Display/frame height in pixels, sniffed from video container headers when available.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "id": {
           "type": "string"
         },
@@ -149,6 +169,16 @@
         },
         "type": {
           "$ref": "#/$defs/ChatAttachmentType"
+        },
+        "width": {
+          "description": "Display/frame width in pixels, sniffed from video container headers when available.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
       "required": [

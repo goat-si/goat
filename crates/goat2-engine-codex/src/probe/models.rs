@@ -18,7 +18,7 @@ pub(super) async fn deadline_models(
 }
 
 /// v1 `requestAllCodexModels`: every page of model/list.
-/// The pinned codex 0.167.0 `Model` definition (schema/codex-0.167.0/v2/ModelListResponse.json): v1
+/// The pinned codex 0.179.0 `Model` definition (schema/codex-0.179.0/v2/ModelListResponse.json): v1
 /// decodes every client response with Codex's schema (packages/effect-codex-app-server/src/
 /// client.ts:276-288), so one entry that does not match (a missing or mistyped field, an unknown
 /// enum value, an empty reasoning effort) fails the whole catalog instead of thinning it. Unknown
@@ -297,7 +297,7 @@ pub(super) fn cache_fetched_at_ms(path: &Path) -> Option<i64> {
     parse_rfc3339_ms(value.get("fetched_at")?.as_str()?)
 }
 
-pub(super) const REASONING_LABELS: [(&str, &str); 8] = [
+pub(super) const REASONING_LABELS: [(&str, &str); 9] = [
     ("none", "None"),
     ("minimal", "Minimal"),
     ("low", "Low"),
@@ -306,6 +306,7 @@ pub(super) const REASONING_LABELS: [(&str, &str); 8] = [
     ("xhigh", "Extra High"),
     ("max", "Max"),
     ("ultra", "Ultra"),
+    ("persistent", "Persistent"),
 ];
 pub(super) const DEFAULT_SERVICE_TIER: &str = "default";
 
@@ -567,7 +568,7 @@ pub fn model_from_codex(model: &Value) -> Option<ServerProviderModel> {
         .get("multiAgentVersion")
         .and_then(Value::as_str)
         .map(|v| !v.eq_ignore_ascii_case("disabled"));
-    let supports_reasoning = (!efforts.is_empty()).then_some(true);
+    let supports_reasoning = (!efforts.is_empty() || persistent).then_some(true);
     let supports_fast_mode = tiers
         .iter()
         .any(|(id, _, _)| id.eq_ignore_ascii_case("fast") || id.eq_ignore_ascii_case("ultrafast"))

@@ -6,7 +6,8 @@ import {
   ThreadId,
 } from "@goat2/contracts";
 import { describe, expect, it } from "vite-plus/test";
-import { trimEndChars } from "@goat2/client/linear-text";
+import { trimEdgeChars, trimEndChars } from "@goat2/client/linear-text";
+import { seededTextCases } from "./linearTextTestUtils.ts";
 
 import { serializeAssistantCitation } from "./assistantCitations.ts";
 import {
@@ -633,3 +634,33 @@ describe("reply to a response", () => {
     }
   });
 });
+
+describe("toComposerContextId slug trim", () => {
+  // toComposerContextId's slug before the hyphen trim became one pass (/^-+|-+$/g).
+  const originalSlug = (producerId: string) =>
+    producerId
+      .replace(/[^a-z0-9_-]+/gi, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 48);
+
+  it("matches the regex version on fixed and seeded ids", () => {
+    const ids = ["", "-", "--a--", "a b c", "…x…", "Mixed_Case-1", ...seededTextCasesForContextIds()];
+    for (const id of ids) {
+      const actual = toComposerContextId(id);
+      // Ids that are already valid pass through; others end with "-" and a 16-digit hash of the id.
+      const expected = /^[a-z0-9_-]{1,128}$/i.test(id) ? id : (originalSlug(id) || "ctx") + "-" + actual.slice(-16);
+      expect(actual).toBe(expected);
+    }
+  });
+
+  it("trims a 65,000-character hyphen run in one pass", () => {
+    const text = "-".repeat(65_000) + "\u0001";
+    const meter = { steps: 0 };
+    expect(trimEdgeChars(text.replace(/[^a-z0-9_-]+/gi, "-"), "-", meter)).toBe("");
+    expect(meter.steps).toBeLessThanOrEqual(text.length + 1);
+  });
+});
+
+function seededTextCasesForContextIds(): string[] {
+  return [...seededTextCases(0x7d1e2f3a, ["a", "-", " ", "_", "é", "Z", "9", "/", "💡"])];
+}

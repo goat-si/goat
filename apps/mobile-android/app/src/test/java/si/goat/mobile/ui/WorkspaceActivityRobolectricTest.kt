@@ -11,11 +11,11 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import si.goat.mobile.GoatNativeApplication
-import si.goat.mobile.MainActivity
-import si.goat.mobile.core.CoreConnectionState
-import si.goat.mobile.core.NotificationPrivacyMode
-import si.goat.mobile.core.UnboundGoatCoreClient
+import si.goat.mobile.app.GoatNativeApplication
+import si.goat.mobile.app.MainActivity
+import si.goat.mobile.core.models.CoreConnectionState
+import si.goat.mobile.core.auth.NotificationPrivacyMode
+import si.goat.mobile.core.rpc.UnboundGoatCoreClient
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])

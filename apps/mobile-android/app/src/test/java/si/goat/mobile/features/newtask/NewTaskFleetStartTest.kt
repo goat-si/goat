@@ -8,24 +8,33 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.AttachmentKind
-import si.goat.mobile.core.ComposerAttachment
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.NewTaskCatalog
-import si.goat.mobile.core.NewTaskConnectionPhase
-import si.goat.mobile.core.NewTaskEnvironment
-import si.goat.mobile.core.NewTaskFleetMachine
-import si.goat.mobile.core.NewTaskFleetStartRequest
-import si.goat.mobile.core.NewTaskFleetStartResult
-import si.goat.mobile.core.NewTaskFleetStatus
-import si.goat.mobile.core.NewTaskProject
-import si.goat.mobile.core.NewTaskProjectRef
-import si.goat.mobile.core.NewTaskStartRequest
-import si.goat.mobile.core.NewTaskStarted
-import si.goat.mobile.core.NewTaskUploadedAttachment
-import si.goat.mobile.core.PreviewGoatCoreClient
+import si.goat.mobile.features.threads.AttachmentKind
+import si.goat.mobile.features.threads.ComposerAttachment
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.models.NewTaskCatalog
+import si.goat.mobile.core.models.NewTaskConnectionPhase
+import si.goat.mobile.core.models.NewTaskEnvironment
+import si.goat.mobile.core.models.NewTaskFleetMachine
+import si.goat.mobile.core.models.NewTaskFleetStartRequest
+import si.goat.mobile.core.models.NewTaskFleetStartResult
+import si.goat.mobile.core.models.NewTaskFleetStatus
+import si.goat.mobile.core.models.NewTaskProject
+import si.goat.mobile.core.models.NewTaskProjectRef
+import si.goat.mobile.core.models.NewTaskStartRequest
+import si.goat.mobile.core.models.NewTaskStarted
+import si.goat.mobile.core.models.NewTaskUploadedAttachment
+import si.goat.mobile.preview.PreviewGoatCoreClient
 import si.goat.mobile.navigation.GoatThreadRef
+import si.goat.mobile.features.threads.newtask.FleetSwitch
+import si.goat.mobile.features.threads.newtask.NewTaskDraftController
+import si.goat.mobile.features.threads.newtask.NewTaskFlowStore
+import si.goat.mobile.features.threads.newtask.NewTaskStartOutcome
+import si.goat.mobile.features.threads.newtask.fleetStatusLine
+import si.goat.mobile.features.threads.newtask.fleetSwitch
+import si.goat.mobile.features.threads.newtask.matchCarriedFleetProject
+import si.goat.mobile.features.threads.newtask.noProjectStartLocation
+import si.goat.mobile.features.threads.newtask.startNewTask
 
 /**
  * A fleet machine's client: uploads and starts go through the paired host that relays it. The preview catalog has
@@ -62,9 +71,9 @@ internal class FleetClient(private val base: PreviewGoatCoreClient = PreviewGoat
         return base.startNewTask(request)
     }
 
-    override suspend fun rememberNewTaskExecutionMachine(hostEnvironmentId: String, machineEnvironmentId: String): si.goat.mobile.core.CoreActionResult {
+    override suspend fun rememberNewTaskExecutionMachine(hostEnvironmentId: String, machineEnvironmentId: String): si.goat.mobile.core.auth.CoreActionResult {
         rememberedMachines += hostEnvironmentId to machineEnvironmentId
-        return si.goat.mobile.core.CoreActionResult.Accepted
+        return si.goat.mobile.core.auth.CoreActionResult.Accepted
     }
 
     companion object {

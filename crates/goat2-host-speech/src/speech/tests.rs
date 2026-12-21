@@ -3649,3 +3649,126 @@ for line in sys.stdin:
     }
     assert_eq!(service.active_session_count(), 0);
 }
+
+#[tokio::test]
+async fn catalog_http_filters_opt_in_models_preserves_auth_before_query_and_blocks_incompatible_actions()
+ {
+    let tmp = tempfile::tempdir().unwrap();
+    let service = SpeechService::new(tmp.path().to_owned(), "token".into());
+    let (port, server) = spawn_speech_server(service.clone()).await;
+    let client = reqwest::Client::new();
+    let base = format!("http://127.0.0.1:{port}/api/speech");
+
+    // Auth runs before query parsing, even for malformed query strings, with CORS headers intact.
+    let unauth = client
+        .get(format!("{base}/catalog?includeOptIn=%ZZ"))
+        .header("Origin", "goat2://app")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), reqwest::StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        unauth
+            .headers()
+            .get("access-control-allow-origin")
+            .and_then(|v| v.to_str().ok()),
+        Some("goat2://app")
+    );
+
+    // Default catalog hides 0.6.0 opt-in models and apiModels, while exposing 0.4.1 multilingual models.
+    let default_cat: serde_json::Value = client
+        .get(format!("{base}/catalog"))
+        .bearer_auth("token")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let default_ids: Vec<&str> = default_cat["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|m| m["id"].as_str())
+        .collect();
+    assert!(default_ids.contains(&"handy-computer/moonshine-tiny-ja-gguf"));
+    assert!(!default_ids.contains(&"handy-computer/cohere-transcribe-2.0-nano-gguf"));
+    assert!(default_cat.get("apiModels").is_none());
+
+    // Opt-in query exposes 0.6.0 models (marked compatible: false) and apiModels.
+    let opt_in_cat: serde_json::Value = client
+        .get(format!("{base}/catalog?includeOptIn=true"))
+        .bearer_auth("token")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let cohere_nano = opt_in_cat["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == "handy-computer/cohere-transcribe-2.0-nano-gguf")
+        .expect("opt-in catalog lists Cohere Transcribe 2 Nano");
+    assert_eq!(cohere_nano["optIn"], true);
+    assert_eq!(cohere_nano["compatible"], false);
+    assert_eq!(cohere_nano["minEngineVersion"], "0.6.0");
+    assert!(
+        opt_in_cat["apiModels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["id"] == "openai/gpt-4o-mini-transcribe")
+    );
+
+    // Downloading or selecting a 0.6.0 model on the 0.4.1 engine fails closed with 409 engine_upgrade_required.
+    let nano_id = "handy-computer/cohere-transcribe-2.0-nano-gguf";
+    let dl = client
+        .post(format!("{base}/models/download"))
+        .bearer_auth("token")
+        .json(&json!({"modelId": nano_id}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dl.status(), reqwest::StatusCode::CONFLICT);
+    assert_eq!(
+        dl.json::<serde_json::Value>().await.unwrap()["code"],
+        "engine_upgrade_required"
+    );
+
+    let nano_model = service.model(nano_id).unwrap();
+    std::fs::create_dir_all(service.models().models_dir()).unwrap();
+    std::fs::File::create(service.models().models_dir().join(&nano_model.filename))
+        .unwrap()
+        .set_len(nano_model.size)
+        .unwrap();
+    let sel = client
+        .post(format!("{base}/models/select"))
+        .bearer_auth("token")
+        .json(&json!({"modelId": nano_id}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sel.status(), reqwest::StatusCode::CONFLICT);
+    assert_eq!(
+        sel.json::<serde_json::Value>().await.unwrap()["code"],
+        "engine_upgrade_required"
+    );
+
+    // API-only metadata IDs are rejected as unknown_model (404) by local model actions.
+    let api_dl = client
+        .post(format!("{base}/models/download"))
+        .bearer_auth("token")
+        .json(&json!({"modelId": "openai/gpt-4o-mini-transcribe"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(api_dl.status(), reqwest::StatusCode::NOT_FOUND);
+    assert_eq!(
+        api_dl.json::<serde_json::Value>().await.unwrap()["code"],
+        "unknown_model"
+    );
+
+    server.abort();
+}

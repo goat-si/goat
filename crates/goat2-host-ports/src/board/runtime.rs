@@ -174,6 +174,7 @@ impl HostBoardRuntime {
                 Ok(found) if found.members.iter().any(|m| m.thread_key == child) => return Ok(()),
                 Ok(_) => {}
                 Err(BoardError::NotFound) => {
+                    goat2_board::trust::check_join_partition(owner_partition, child_partition)?;
                     let wake = BoardEffectiveWakePolicy::for_new_board(None);
                     store.create_board(&owner, owner_partition, wake)?;
                 }
@@ -182,6 +183,63 @@ impl HostBoardRuntime {
             store
                 .add_child(&board_id, &child, child_partition)
                 .map(drop)
+        })
+        .await
+    }
+
+    /// Prepares a remote child's `board.join` for its own launcher's board: if the board does not
+    /// exist yet, validates the trust partition and join payload first so a refused join never
+    /// creates an unused board, then creates the board without adding an implicit membership
+    /// (letting `service.join` perform the `ExplicitJoin`). If the board already exists, this is a
+    /// no-op so rejoin-after-leave semantics stay intact.
+    pub async fn prepare_remote_join(
+        &self,
+        owner: ThreadId,
+        input: goat2_contracts::BoardJoinInput,
+        (child_partition, owner_partition): (BoardTrustPartition, BoardTrustPartition),
+    ) -> BoardServiceResult<()> {
+        self.with_store(move |store| {
+            let board_id = BoardId::for_owner(&owner);
+            let roster = BoardMembersInput {
+                board_id,
+                include_inactive: true,
+            };
+            match store.members(&AuthenticatedPrincipal::System, &roster) {
+                Ok(_) => Ok(()),
+                Err(BoardError::NotFound) => {
+                    goat2_board::trust::check_join_partition(owner_partition, child_partition)?;
+                    goat2_board::validate::validate_new_board_join_input(&input, child_partition)?;
+                    let wake = BoardEffectiveWakePolicy::for_new_board(None);
+                    store.create_board(&owner, owner_partition, wake).map(drop)
+                }
+                Err(error) => Err(error),
+            }
+        })
+        .await
+    }
+
+    /// Auto-enrolls a newly launched remote child into its launcher's board ONLY when that board
+    /// already exists (never creating an unused board at launch time).
+    pub async fn enrol_remote_child_if_board_exists(
+        &self,
+        owner: ThreadId,
+        child: ThreadId,
+        (child_partition, _owner_partition): (BoardTrustPartition, BoardTrustPartition),
+    ) -> BoardServiceResult<()> {
+        self.with_store(move |store| {
+            let board_id = BoardId::for_owner(&owner);
+            let roster = BoardMembersInput {
+                board_id: board_id.clone(),
+                include_inactive: true,
+            };
+            match store.members(&AuthenticatedPrincipal::System, &roster) {
+                Ok(found) if found.members.iter().any(|m| m.thread_key == child) => Ok(()),
+                Ok(_) => store
+                    .add_child(&board_id, &child, child_partition)
+                    .map(drop),
+                Err(BoardError::NotFound) => Ok(()),
+                Err(error) => Err(error),
+            }
         })
         .await
     }

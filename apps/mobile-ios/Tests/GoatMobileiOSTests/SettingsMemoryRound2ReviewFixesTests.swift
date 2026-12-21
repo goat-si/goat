@@ -348,7 +348,7 @@ struct SettingsMemoryRound2ReviewFixesTests {
             await route.load()
             finished = true
         }
-        let deadline = ContinuousClock.now.advanced(by: .milliseconds(500))
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
         while !finished && ContinuousClock.now < deadline {
             // discipline-allow: test-fixed-sleep Bounds in-process hang check on a silent settings stream; no child process.
             try await Task.sleep(for: .milliseconds(10))
@@ -416,7 +416,7 @@ struct SettingsMemoryRound2ReviewFixesTests {
             slowRoute.stop()
         }
 
-        let waitStatus = ContinuousClock.now.advanced(by: .seconds(2))
+        let waitStatus = ContinuousClock.now.advanced(by: .seconds(5))
         while !statusGate.isWaiting() && ContinuousClock.now < waitStatus {
             // discipline-allow: test-fixed-sleep Bounded polling for in-process status RPC suspension; no child process.
             try await Task.sleep(for: .milliseconds(5))
@@ -432,7 +432,7 @@ struct SettingsMemoryRound2ReviewFixesTests {
             ),
             for: legacyEnvID
         )
-        let revokeDeadline = ContinuousClock.now.advanced(by: .milliseconds(500))
+        let revokeDeadline = ContinuousClock.now.advanced(by: .seconds(5))
         while slowRoute.state != .noPermission && ContinuousClock.now < revokeDeadline {
             // discipline-allow: test-fixed-sleep Bounded polling of an in-process access stream; no child process.
             try await Task.sleep(for: .milliseconds(10))

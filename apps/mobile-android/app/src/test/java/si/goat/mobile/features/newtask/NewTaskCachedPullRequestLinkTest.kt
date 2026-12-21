@@ -3,9 +3,16 @@ package si.goat.mobile.features.newtask
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
-import si.goat.mobile.core.NewTaskCatalog
-import si.goat.mobile.core.ThreadSummary
+import si.goat.mobile.core.models.NewTaskCatalog
+import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.navigation.GoatThreadRef
+import si.goat.mobile.features.threads.newtask.LinkedDraftRequest
+import si.goat.mobile.features.threads.newtask.LinkedPrompt
+import si.goat.mobile.features.threads.newtask.PromptLinkRepository
+import si.goat.mobile.features.threads.newtask.PromptLinkResolution
+import si.goat.mobile.features.threads.newtask.findCachedPullRequestThread
+import si.goat.mobile.features.threads.newtask.promptLinkCloneNotice
+import si.goat.mobile.features.threads.newtask.resolvePromptLink
 
 /** Pass 6 N7-210 (lane A9's part): listed threads are checked before host lookups, and Clone explains the prompt. */
 class NewTaskCachedPullRequestLinkTest {

@@ -5,21 +5,21 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.pairing.EnvironmentMachineKind
-import si.goat.mobile.features.settingssuite.SettingsEnvironment
-import si.goat.mobile.features.settingssuite.SettingsEnvironmentKind
-import si.goat.mobile.features.settingssuite.SettingsHubSearchBar
-import si.goat.mobile.features.settingssuite.SettingsHubSearchBarState
-import si.goat.mobile.features.settingssuite.SettingsMachine
-import si.goat.mobile.features.settingssuite.SettingsProjectGroup
-import si.goat.mobile.features.settingssuite.SettingsScope
-import si.goat.mobile.features.settingssuite.SettingsScopeFilter
-import si.goat.mobile.features.settingssuite.SettingsScopeMenu
-import si.goat.mobile.features.settingssuite.SettingsScopeMenuPanel
-import si.goat.mobile.features.settingssuite.SettingsSuiteFixtures
-import si.goat.mobile.features.settingssuite.SettingsSuiteLoadState
-import si.goat.mobile.features.settingssuite.SettingsSuiteUiState
-import si.goat.mobile.features.settingssuite.settingsScopeMenu
+import si.goat.mobile.features.pairing.pairing.EnvironmentMachineKind
+import si.goat.mobile.features.settings.SettingsEnvironment
+import si.goat.mobile.features.settings.SettingsEnvironmentKind
+import si.goat.mobile.features.settings.SettingsHubSearchBar
+import si.goat.mobile.features.settings.SettingsHubSearchBarState
+import si.goat.mobile.features.settings.SettingsMachine
+import si.goat.mobile.features.settings.SettingsProjectGroup
+import si.goat.mobile.features.settings.SettingsScope
+import si.goat.mobile.features.settings.SettingsScopeFilter
+import si.goat.mobile.features.settings.SettingsScopeMenu
+import si.goat.mobile.features.settings.SettingsScopeMenuPanel
+import si.goat.mobile.preview.SettingsSuiteFixtures
+import si.goat.mobile.features.settings.SettingsSuiteLoadState
+import si.goat.mobile.features.settings.SettingsSuiteUiState
+import si.goat.mobile.features.settings.settingsScopeMenu
 
 /** Parity pass 7 row N8-204: expandable app-bar search toggle and RN-parity scope submenus. */
 class Wave12F3SearchScopeTest {

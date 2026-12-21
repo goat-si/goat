@@ -193,11 +193,13 @@ struct FleetSwitcherTopBar: View {
 
 struct FleetSwitcherTitle: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let counts: FleetCounts
 
     var body: some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text("Machines")
+            Text(GoatL10n.string(.machinesTitle, locale: effectiveLocale))
                 .font(.system(size: 20, weight: .semibold))
                 .foregroundStyle(palette.foreground.color)
             Text("\(counts.online)/\(counts.total)")
@@ -417,15 +419,17 @@ struct FleetSwitcherListSection: View {
 
 struct FleetSwitcherFooter: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let onPair: () -> Void
 
     var body: some View {
+        let pairLabel = GoatL10n.string(.actionPairMachine, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
         VStack(spacing: 0) {
             Rectangle()
                 .fill(palette.border.color)
                 .frame(height: GoatTokens.Layout.hairlineWidth)
-            GoatPrimaryButton("Pair machine", systemImage: "plus", isFullWidth: true, action: onPair)
-                .accessibilityLabel("Pair machine")
+            GoatPrimaryButton(pairLabel, systemImage: "plus", isFullWidth: true, action: onPair)
+                .accessibilityLabel(pairLabel)
                 .padding(.horizontal, 16)
                 .padding(.top, 12)
                 .padding(.bottom, 8)

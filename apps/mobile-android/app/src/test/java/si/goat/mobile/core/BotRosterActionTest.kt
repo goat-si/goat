@@ -2,6 +2,15 @@ package si.goat.mobile.core
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import si.goat.mobile.features.bots.BotRosterEntry
+import si.goat.mobile.features.bots.BotRosterPhase
+import si.goat.mobile.features.bots.BotRosterSnapshot
+import si.goat.mobile.features.bots.BotTapAction
+import si.goat.mobile.features.bots.NewBotAction
+import si.goat.mobile.features.bots.botTapAction
+import si.goat.mobile.features.bots.generatedBotName
+import si.goat.mobile.features.bots.newBotAction
+import si.goat.mobile.features.bots.newBotUnavailable
 
 class BotRosterActionTest {
     @Test fun newBotTapChecksCatalogBeforePairingAndAvailability() {
@@ -32,7 +41,7 @@ class BotRosterActionTest {
         val member = BotRosterEntry("bot-1", "Helper")
         assertEquals(BotTapAction.Alert("Helper", "Disconnected"), botTapAction(member, "Disconnected", "machine-1"))
         assertEquals(BotTapAction.Open("bot-1", "machine-1"), botTapAction(member, null, "machine-1"))
-        assertEquals(BotTapAction.Open(null, null), botTapAction(member.copy(isMain = true), "Disconnected", "machine-1"))
-        assertEquals(BotTapAction.Open("bot-1", null), botTapAction(member.copy(hasSession = true), "Disconnected", "machine-1"))
+        assertEquals(BotTapAction.Open("bot-1", "machine-1"), botTapAction(member.copy(isMain = true), "Disconnected", "machine-1"))
+        assertEquals(BotTapAction.Open("bot-1", "machine-1"), botTapAction(member.copy(hasSession = true), "Disconnected", "machine-1"))
     }
 }

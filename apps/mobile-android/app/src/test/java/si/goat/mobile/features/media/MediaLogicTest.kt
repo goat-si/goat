@@ -7,17 +7,36 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import si.goat.mobile.A8TestStringResolver
 import si.goat.mobile.R
-import si.goat.mobile.core.MediaCapabilitiesResponse
-import si.goat.mobile.core.MediaCliAuthState
-import si.goat.mobile.core.MediaKind
-import si.goat.mobile.core.MediaLibraryFilter
-import si.goat.mobile.core.MediaLibraryItem
-import si.goat.mobile.core.MediaModelCapability
-import si.goat.mobile.core.MediaOperation
-import si.goat.mobile.core.MediaProviderStatus
-import si.goat.mobile.core.MediaRouteKind
-import si.goat.mobile.core.MediaStudioGenerateRequest
-import si.goat.mobile.core.MediaStudioMode
+import si.goat.mobile.core.media.MediaCapabilitiesResponse
+import si.goat.mobile.core.media.MediaCliAuthState
+import si.goat.mobile.core.media.MediaKind
+import si.goat.mobile.core.media.MediaLibraryFilter
+import si.goat.mobile.core.media.MediaLibraryItem
+import si.goat.mobile.core.media.MediaModelCapability
+import si.goat.mobile.core.media.MediaOperation
+import si.goat.mobile.core.media.MediaProviderStatus
+import si.goat.mobile.core.media.MediaRouteKind
+import si.goat.mobile.core.media.MediaStudioGenerateRequest
+import si.goat.mobile.core.media.MediaStudioMode
+import si.goat.mobile.features.media.studio.EMPTY_MEDIA_STUDIO_DRAFT
+import si.goat.mobile.features.media.studio.MediaStudioBuildResult
+import si.goat.mobile.features.media.studio.MediaStudioItemIntent
+import si.goat.mobile.features.media.studio.MediaStudioReference
+import si.goat.mobile.features.media.studio.MediaText
+import si.goat.mobile.features.media.studio.balanceMasonryColumns
+import si.goat.mobile.features.media.studio.buildMediaStudioRequest
+import si.goat.mobile.features.media.studio.clampZoomOffset
+import si.goat.mobile.features.media.studio.formatMobileRatioDescriptorRes
+import si.goat.mobile.features.media.studio.groupMediaModelsByRoute
+import si.goat.mobile.features.media.studio.mediaAspect
+import si.goat.mobile.features.media.studio.mediaItemMatchesFilter
+import si.goat.mobile.features.media.studio.mediaLibraryUrlsStale
+import si.goat.mobile.features.media.studio.mediaProviderCliAuth
+import si.goat.mobile.features.media.studio.mediaRatioGlyphSize
+import si.goat.mobile.features.media.studio.mediaStudioDraftFromItem
+import si.goat.mobile.features.media.studio.mergeMediaLibraryItems
+import si.goat.mobile.features.media.studio.resolveMediaStudioModel
+import si.goat.mobile.features.media.studio.sanitizeMobileMediaError
 
 internal fun MediaText.resolveEnglish(): String = when (this) {
     is MediaText.Res -> {

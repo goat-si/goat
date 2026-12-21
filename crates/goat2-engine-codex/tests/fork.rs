@@ -103,6 +103,7 @@ fn fork_spec(source: &str, turn: Option<&str>) -> NativeForkSpec {
         }),
         target_thread_id: ThreadId::new("goat-fork-target"),
         target_engine: EngineConfig {
+            additional_workspace_roots: None,
             interaction_mode: None,
             provider_instance_id: ProviderInstanceId::new("codex"),
             model_selection: ModelSelection {

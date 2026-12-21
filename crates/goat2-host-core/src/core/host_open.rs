@@ -456,6 +456,7 @@ impl Host {
                     .expect("in-memory external mailbox sqlite")
             }),
         );
+        let archive_teardown_grace = opts.archive_teardown_grace;
         let host = Self {
             inner: Arc::new(Inner {
                 doorbell: OnceLock::new(),
@@ -565,6 +566,7 @@ impl Host {
                     terminal_token_secret,
                     assets,
                     uploads,
+                    archive_teardown_grace,
                 ),
                 signin_links: Mutex::new((0, HashMap::new())),
                 providers,
@@ -600,6 +602,9 @@ impl Host {
         host.inner
             .providers
             .set_sign_in_environment_store(Arc::new(SignInValues(Arc::downgrade(&host.inner))));
+        host.inner.providers.set_interactive_ui_policy(Arc::new(
+            host_adapters::HostInteractiveUiPolicy(Arc::downgrade(&host.inner)),
+        ));
         host_screen::attach_app_engine_observer(&host);
         mcp_oauth_scope::install(&host);
         if let Some(desk) = &host.inner.opts.cua_desk {

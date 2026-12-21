@@ -12,7 +12,10 @@ enum GoatLinkMatcher {
     static func match(_ segments: [String]) -> Match? {
         var best: (match: Match, literals: Int)?
         for name in GoatRouteName.allCases {
-            let patterns = (name.linkingPath.map { [$0] } ?? []) + name.linkingAliases
+            var patterns = (name.linkingPath.map { [$0] } ?? []) + name.linkingAliases
+            if name == .goatBot {
+                patterns.append(contentsOf: ["bot/:environmentId/:botId", "bot/:botId"])
+            }
             for pattern in patterns {
                 guard let params = bind(pattern: pattern, to: segments) else { continue }
                 let literals = pattern.split(separator: "/").filter { !$0.hasPrefix(":") }.count
@@ -59,7 +62,9 @@ enum GoatLinkMatcher {
     static func route(for match: Match, query: [String: String]) -> GoatRoute? {
         let p = match.params
         func ref() -> GoatThreadRef? {
-            guard let environmentId = p["environmentId"], let threadId = p["threadId"] else { return nil }
+            guard let environmentId = p["environmentId"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  let threadId = p["threadId"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !environmentId.isEmpty, !threadId.isEmpty else { return nil }
             return GoatThreadRef(environmentId: environmentId, threadId: threadId)
         }
         // RN ThreadFiles / ThreadFile also read machine, project, folder and project name from the query
@@ -86,7 +91,20 @@ enum GoatLinkMatcher {
             guard let environmentId = p["environmentId"], let projectId = p["projectId"],
                   let repository = p["repository"], let number = p["number"].flatMap(Int.init) else { return nil }
             return .pullRequest(environmentId: environmentId, projectId: projectId, repository: repository, number: number)
-        case .goatBot: return .goatBot()
+        case .goatBot:
+            let cleanParam: (String?) -> String? = { raw in
+                guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+                    return nil
+                }
+                return trimmed
+            }
+            let botId = cleanParam(p["botId"]) ?? cleanParam(query["botId"]) ?? cleanParam(query["bot_id"])
+            let envId = cleanParam(p["environmentId"])
+                ?? cleanParam(query["rosterEnvironmentId"])
+                ?? cleanParam(query["environmentId"])
+                ?? cleanParam(query["environment_id"])
+                ?? cleanParam(query["machineId"])
+            return .goatBot(botId: botId, rosterEnvironmentId: envId)
         case .thread:
             // `new/draft` links are rebuilt by `GoatDeepLink` before matching.
             return ref().map { .thread(.existing($0)) }
@@ -117,7 +135,9 @@ enum GoatLinkMatcher {
             guard let context = filesContext(), let path = p["path"] else { return nil }
             return .threadFile(context, path: path, line: GoatFilesContext.normalizedLine(query["line"]))
         case .threadMcpApp:
-            guard let ref = ref(), let itemId = p["itemId"] else { return nil }
+            guard let ref = ref(),
+                  let itemId = p["itemId"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !itemId.isEmpty else { return nil }
             return .threadMcpApp(ref, itemId: itemId)
         case .threadAttachment:
             guard let ref = ref(), let attachmentId = p["attachmentId"] else { return nil }

@@ -686,4 +686,143 @@ fn gcp_account_and_science_plan_labels_are_mapped() {
         account::plan_label(Some("sci_plus")),
         Some("ChatGPT Science Plus Subscription")
     );
+    for plan in ["hc_consumption", "law", "finserv"] {
+        assert_eq!(
+            account::plan_label(Some(plan)),
+            Some("ChatGPT Enterprise Subscription"),
+            "0.179.0 enterprise plan {plan} should map to enterprise label"
+        );
+    }
+    assert_eq!(account::plan_label(Some("future_unknown_plan")), None);
+}
+
+#[test]
+fn codex_0_179_0_account_user_id_and_model_daybreak_availability_decode_cleanly() {
+    let account_resp = json!({
+        "account": {
+            "type": "chatgpt",
+            "email": "user@example.com",
+            "planType": "finserv",
+            "workspaceName": "Enterprise Workspace"
+        },
+        "requiresOpenaiAuth": true,
+        "userId": "user_0179_abc"
+    });
+    assert!(wire::decodes_as::<wire::AccountResponseShape>(&account_resp).is_ok());
+    let parsed_account: AccountResponse = serde_json::from_value(account_resp).unwrap();
+    let (_state, auth, _err) =
+        account::account_status(&parsed_account, None, LoginHint::Instance, false);
+    assert_eq!(auth.plan_tier.as_deref(), Some("finserv"));
+    assert_eq!(
+        auth.label.as_deref(),
+        Some("ChatGPT Enterprise Subscription")
+    );
+
+    let model_raw = json!({
+        "id": "gpt-6-daybreak",
+        "model": "gpt-6-daybreak",
+        "displayName": "gpt-6-daybreak",
+        "description": "Model with 0.179.0 daybreakAvailability",
+        "hidden": false,
+        "isDefault": false,
+        "defaultReasoningEffort": "medium",
+        "supportedReasoningEfforts": [
+            {"reasoningEffort": "medium", "description": "Medium"}
+        ],
+        "availableAccessPrograms": {
+            "cyber": ["standard", "daybreakBlue"],
+            "daybreakAvailability": "enrollmentRequired"
+        }
+    });
+    assert!(wire::decodes_as::<models::ModelShape>(&model_raw).is_ok());
+    let model = models::model_from_codex(&model_raw).expect("mapped model");
+    let cyber = model
+        .capabilities
+        .as_ref()
+        .and_then(|c| c.option_descriptors.as_deref())
+        .unwrap_or_default()
+        .iter()
+        .find(|d| matches!(d, ProviderOptionDescriptor::Select { id, .. } if id == "cyberAccessProgram"));
+    assert!(cyber.is_some(), "cyberAccessProgram descriptor preserved");
+}
+
+#[test]
+fn persistent_reasoning_effort_label_and_model_capabilities_are_preserved() {
+    assert_eq!(
+        models::label_for(&models::REASONING_LABELS, "persistent"),
+        "Persistent",
+        "REASONING_LABELS must map persistent -> Persistent"
+    );
+
+    // Mixed model: ordinary efforts keep their select descriptor + labels, and "persistent"
+    // produces the opt-in persistenceMode boolean descriptor with supports_reasoning = true.
+    let mixed_raw = json!({
+        "id": "gpt-6-persistent",
+        "model": "gpt-6-persistent",
+        "displayName": "gpt-6-persistent",
+        "description": "Mixed reasoning model",
+        "hidden": false,
+        "isDefault": false,
+        "defaultReasoningEffort": "medium",
+        "supportedReasoningEfforts": [
+            {"reasoningEffort": "low", "description": ""},
+            {"reasoningEffort": "medium", "description": ""},
+            {"reasoningEffort": "persistent", "description": ""}
+        ]
+    });
+    assert!(decodes_as::<models::ModelShape>(&mixed_raw).is_ok());
+    let mixed = model_from_codex(&mixed_raw).expect("mixed model parses");
+    let mixed_caps = mixed.capabilities.expect("capabilities");
+    assert_eq!(mixed_caps.supports_reasoning, Some(true));
+    let descriptors = mixed_caps.option_descriptors.expect("descriptors");
+    assert!(descriptors.iter().any(|d| matches!(
+        d,
+        ProviderOptionDescriptor::Boolean { id, .. }
+            if id == goat2_contracts::PERSISTENCE_MODE_OPTION
+    )));
+    let reasoning = descriptors.iter().find_map(|d| match d {
+        ProviderOptionDescriptor::Select { id, options, .. } if id == "reasoningEffort" => {
+            Some(options)
+        }
+        _ => None,
+    });
+    let reasoning_ids: Vec<&str> = reasoning
+        .expect("reasoningEffort select")
+        .iter()
+        .map(|o| o.id.as_str())
+        .collect();
+    assert_eq!(reasoning_ids, vec!["low", "medium"]);
+
+    // Persistent-only model: must decode, expose persistenceMode, and preserve supports_reasoning = Some(true).
+    let persistent_only_raw = json!({
+        "id": "gpt-6-persist-only",
+        "model": "gpt-6-persist-only",
+        "displayName": "gpt-6-persist-only",
+        "description": "Persistent-only model",
+        "hidden": false,
+        "isDefault": false,
+        "defaultReasoningEffort": "persistent",
+        "supportedReasoningEfforts": [
+            {"reasoningEffort": "persistent", "description": ""}
+        ]
+    });
+    assert!(decodes_as::<models::ModelShape>(&persistent_only_raw).is_ok());
+    let persistent_only =
+        model_from_codex(&persistent_only_raw).expect("persistent-only model parses");
+    let caps = persistent_only.capabilities.expect("capabilities");
+    assert_eq!(
+        caps.supports_reasoning,
+        Some(true),
+        "persistent-only model must still report supports_reasoning = Some(true)"
+    );
+    assert!(
+        caps.option_descriptors
+            .unwrap_or_default()
+            .iter()
+            .any(|d| matches!(
+                d,
+                ProviderOptionDescriptor::Boolean { id, .. }
+                    if id == goat2_contracts::PERSISTENCE_MODE_OPTION
+            ))
+    );
 }

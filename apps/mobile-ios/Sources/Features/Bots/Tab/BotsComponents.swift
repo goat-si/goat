@@ -1,0 +1,355 @@
+import SwiftUI
+
+/// Pinned faces and rows from BotsTabScreen.tsx PinnedBotFace and BotRow, rendering each bot's
+/// real custom face preset, color, emoji, or uploaded avatar image (`BotFaceAvatarView`).
+struct BotsRosterColumn: View {
+    @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
+    let botsByID: [String: BotRosterItem]
+    let sections: BotRosterSections
+    let onlyBot: Bool
+    let showAll: Bool
+    /// The current minute; working times are counted to it.
+    let now: Date
+    /// The workspace's machines; a bot's machine is named from them by id.
+    let machines: [MachineSummary]
+    var precomputedMachineNamesByID: [String: String]? = nil
+    var loadAvatar: BotAvatarImageLoader? = nil
+    let onOpen: (BotRosterEntry) -> Void
+    let onPin: (BotRosterEntry) -> Void
+    let onUnpin: (BotRosterEntry) -> Void
+    let onToggleMore: () -> Void
+
+    var body: some View {
+        let machineNamesByID: [String: String] = precomputedMachineNamesByID ?? Dictionary(
+            machines.map { ($0.id, $0.name) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        LazyVStack(alignment: .leading, spacing: 0) {
+            if !sections.pinned.isEmpty {
+                pinned(machineNamesByID: machineNamesByID)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 12)
+                    .padding(.bottom, 20)
+            }
+            if !sections.unpinned.isEmpty {
+                let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+                Text(GoatL10n.string(.botsTitle, locale: effectiveLocale))
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 4)
+                ForEach(sections.visibleUnpinned) { entry in
+                    if let bot = botsByID[entry.id] {
+                        BotRosterRow(
+                            bot: bot,
+                            isMain: entry.kind == .main,
+                            status: status(bot, isMain: entry.kind == .main, machineNamesByID: machineNamesByID),
+                            canPin: sections.canPinMore && entry.kind == .member,
+                            showsPin: entry.kind == .member,
+                            loadAvatar: loadAvatar,
+                            onOpen: { onOpen(entry) },
+                            onPin: { onPin(entry) }
+                        )
+                        .equatable()
+                    }
+                }
+                if sections.collapsible {
+                    ShowMoreChip(showAll: showAll, hiddenCount: sections.hiddenCount, action: onToggleMore)
+                        .padding(.horizontal, 20)
+                        .padding(.top, 8)
+                        .padding(.bottom, 16)
+                }
+            }
+        }
+    }
+
+    private func status(_ bot: BotRosterItem, isMain: Bool, machineNamesByID: [String: String]) -> BotStatusLine {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        return BotStatusLine.resolve(
+            bot,
+            isMain: isMain,
+            now: now,
+            machineNamesByID: machineNamesByID,
+            locale: effectiveLocale
+        )
+    }
+
+    @ViewBuilder
+    private func pinned(machineNamesByID: [String: String]) -> some View {
+        if onlyBot, let entry = sections.pinned.first, let bot = botsByID[entry.id] {
+            HStack {
+                Spacer(minLength: 0)
+                PinnedBotFace(
+                    bot: bot,
+                    isMain: true,
+                    status: status(bot, isMain: true, machineNamesByID: machineNamesByID),
+                    showsStatus: true,
+                    loadAvatar: loadAvatar,
+                    onUnpin: nil,
+                    onOpen: { onOpen(entry) }
+                )
+                .frame(maxWidth: 320)
+                Spacer(minLength: 0)
+            }
+        } else {
+            // RN BotsTabScreen.tsx:698-701 (`flex-row flex-wrap justify-around`) & GoatBotRosterCoreView.swift:283-325:
+            // Chunk pinned bots into rows of up to 3 and distribute free space evenly so 1 pinned bot is centered
+            // and 2 pinned bots are balanced instead of pinned to the left track of a 3-column grid.
+            let pinnedRows = Self.chunkedPinnedEntries(sections.pinned, rowSize: 3)
+            VStack(spacing: 16) {
+                ForEach(Array(pinnedRows.enumerated()), id: \.offset) { _, row in
+                    HStack(alignment: .top, spacing: 0) {
+                        ForEach(row) { entry in
+                            if let bot = botsByID[entry.id] {
+                                Spacer(minLength: 0)
+                                PinnedBotFace(
+                                    bot: bot,
+                                    isMain: entry.kind == .main,
+                                    status: status(bot, isMain: entry.kind == .main, machineNamesByID: machineNamesByID),
+                                    showsStatus: false,
+                                    loadAvatar: loadAvatar,
+                                    onUnpin: entry.kind == .member ? { onUnpin(entry) } : nil,
+                                    onOpen: { onOpen(entry) }
+                                )
+                                Spacer(minLength: 0)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+            }
+        }
+    }
+
+    nonisolated static func chunkedPinnedEntries(_ entries: [BotRosterEntry], rowSize: Int = 3) -> [[BotRosterEntry]] {
+        let size = max(1, rowSize)
+        var rows: [[BotRosterEntry]] = []
+        rows.reserveCapacity((entries.count + size - 1) / size)
+        var idx = 0
+        while idx < entries.count {
+            let end = min(idx + size, entries.count)
+            rows.append(Array(entries[idx..<end]))
+            idx = end
+        }
+        return rows
+    }
+}
+
+struct PinnedBotFace: View {
+    @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
+    let bot: BotRosterItem
+    var isMain: Bool = false
+    let status: BotStatusLine
+    let showsStatus: Bool
+    var loadAvatar: BotAvatarImageLoader? = nil
+    let onUnpin: (() -> Void)?
+    let onOpen: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Button(action: onOpen) {
+                VStack(spacing: 10) {
+                    BotFaceMark(bot: bot, isMain: isMain, status: status, size: 66, dot: 12, loadAvatar: loadAvatar)
+                    VStack(spacing: 3) {
+                        Text(bot.name)
+                            .font(.system(size: showsStatus ? 15 : 14, weight: showsStatus ? .semibold : .medium))
+                            .foregroundStyle(palette.foreground.color)
+                            .lineLimit(1)
+                        if showsStatus {
+                            Text(status.subtitle)
+                                .font(.system(size: 13))
+                                .foregroundStyle(palette.foregroundMuted.color)
+                                .goatTabularDigits()
+                                .lineLimit(1)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(openLabel)
+            if let onUnpin {
+                Button(action: onUnpin) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "pin")
+                            .font(.system(size: 14))
+                        Text(GoatL10n.string(.threadsUnpin, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
+                            .font(.system(size: 12))
+                    }
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 36)
+                    .background(RNWorkspaceSurfaces.rnGroupedCard(for: palette), in: Capsule())
+                    .overlay(Capsule().strokeBorder(palette.border.color, lineWidth: 1))
+                    .frame(minWidth: 48, minHeight: 48)
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 4)
+                .accessibilityLabel("Unpin " + bot.name)
+            }
+        }
+        .frame(minWidth: showsStatus ? nil : 96, maxWidth: showsStatus ? 320 : 112)
+    }
+
+    private var openLabel: String {
+        if showsStatus {
+            return "Open " + bot.name + ". " + status.subtitle
+        }
+        if status.needsYou {
+            return "Open " + bot.name + ", needs you"
+        }
+        return "Open " + bot.name
+    }
+}
+
+struct BotRosterRow: View, Equatable {
+    @Environment(\.goatPalette) private var palette
+    let bot: BotRosterItem
+    var isMain: Bool = false
+    let status: BotStatusLine
+    let canPin: Bool
+    let showsPin: Bool
+    var loadAvatar: BotAvatarImageLoader? = nil
+    let onOpen: () -> Void
+    let onPin: () -> Void
+
+    nonisolated static func == (lhs: BotRosterRow, rhs: BotRosterRow) -> Bool {
+        lhs.bot == rhs.bot
+            && lhs.isMain == rhs.isMain
+            && lhs.status == rhs.status
+            && lhs.canPin == rhs.canPin
+            && lhs.showsPin == rhs.showsPin
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Button(action: onOpen) {
+                HStack(spacing: 14) {
+                    BotFaceMark(bot: bot, isMain: isMain, status: status, size: 34, dot: 10, loadAvatar: loadAvatar)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(bot.name)
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(palette.foreground.color)
+                            .lineLimit(1)
+                        statusLine
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(palette.iconMuted.color)
+                }
+                .padding(.leading, 20)
+                .padding(.trailing, 8)
+                .padding(.vertical, 12)
+                .frame(minHeight: 64)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Open " + bot.name + ". " + status.subtitle)
+            if showsPin {
+                Button(action: onPin) {
+                    Image(systemName: "pin")
+                        .font(.system(size: 15))
+                        .foregroundStyle(palette.iconMuted.color)
+                        .frame(width: 48, height: 48)
+                        .opacity(canPin ? 1 : 0.4)
+                }
+                .buttonStyle(.plain)
+                .disabled(!canPin)
+                .padding(.trailing, 12)
+                .accessibilityLabel("Pin " + bot.name)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var statusLine: some View {
+        if status.needsYou || status.working {
+            // RN `MobileBotMetaChip` (`BotsTabScreen.tsx:287-297`, `GoatBotRosterCoreView.swift:175-184`):
+            // bordered capsule chip with 8pt semantic dot and single-line status text.
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(status.needsYou ? palette.attention.color : palette.statusOnline.color)
+                    .frame(width: 8, height: 8)
+                Text(status.subtitle)
+                    .font(.system(size: 13, weight: status.needsYou ? .medium : .regular))
+                    .foregroundStyle(status.needsYou ? palette.foreground.color : palette.foregroundMuted.color)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 3)
+            .background(RNWorkspaceSurfaces.rnGroupedCard(for: palette), in: Capsule())
+            .overlay(Capsule().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
+        } else {
+            Text(status.subtitle)
+                .font(.system(size: 13))
+                .foregroundStyle(palette.foregroundMuted.color)
+                .goatTabularDigits()
+                .lineLimit(1)
+        }
+    }
+}
+
+struct ShowMoreChip: View {
+    @Environment(\.goatPalette) private var palette
+    let showAll: Bool
+    let hiddenCount: Int
+    let action: () -> Void
+
+    var body: some View {
+        HStack {
+            Button(action: action) {
+                Text(label)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(palette.foreground.color)
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 48)
+                    .background(RNWorkspaceSurfaces.rnGroupedCard(for: palette), in: Capsule())
+                    .overlay(Capsule().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(label)
+            Spacer(minLength: 0)
+        }
+    }
+
+    private var label: String {
+        showAll ? "Show less" : "Show more (" + String(hiddenCount) + ")"
+    }
+}
+
+struct BotFaceMark: View {
+    @Environment(\.goatPalette) private var palette
+    let bot: BotRosterItem
+    var isMain: Bool = false
+    let status: BotStatusLine
+    let size: CGFloat
+    let dot: CGFloat
+    var loadAvatar: BotAvatarImageLoader? = nil
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            BotFaceAvatarView(
+                face: bot.face,
+                botID: bot.id,
+                isMain: isMain,
+                machineID: bot.machineID,
+                size: size,
+                eyeColor: palette.screen.color,
+                loadAvatar: loadAvatar
+            )
+            if status.needsYou {
+                Circle()
+                    .fill(palette.attention.color)
+                    .frame(width: dot, height: dot)
+                    .overlay(Circle().strokeBorder(palette.screen.color, lineWidth: 2))
+                    .offset(x: 2, y: -2)
+            }
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+}

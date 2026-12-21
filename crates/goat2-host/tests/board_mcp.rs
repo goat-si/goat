@@ -1037,6 +1037,7 @@ async fn board_paths_ride_the_meta_tools_without_growing_tools_list() {
     let owner = running
         .host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,

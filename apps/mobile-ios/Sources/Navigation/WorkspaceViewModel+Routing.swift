@@ -1,0 +1,123 @@
+import Foundation
+
+extension WorkspaceViewModel {
+    /// Resolves the canonical machine ID for a bot or thread:
+    /// 1) Exact `(botHost, threadID)` match (disambiguates duplicate thread IDs across hosts).
+    /// 2) Unique known thread owner in `snapshot.threads` (e.g. a bot linking to a unique thread on another host).
+    /// 3) Canonical machine ID matching `bot.machineID`.
+    /// 4) Active machine fallback.
+    public func resolvedMachineID(for bot: BotRosterItem, threadID: String? = nil) -> String? {
+        let matchedBotMachineID = snapshot?.machines.first(where: { $0.id == bot.machineID })?.id
+            ?? snapshot?.machines.first(where: { $0.name == bot.machineID })?.id
+
+        if let threadID {
+            let matchingThreads = snapshot?.threads.filter { $0.id == threadID } ?? []
+            if let hostScoped = matchingThreads.first(where: { thread in
+                if let matchedBotMachineID, thread.machineID == matchedBotMachineID {
+                    return true
+                }
+                return thread.machineID == bot.machineID
+            }), !hostScoped.machineID.isEmpty {
+                return canonicalMachineID(for: hostScoped.machineID)
+            }
+            if matchingThreads.count == 1, !matchingThreads[0].machineID.isEmpty {
+                return canonicalMachineID(for: matchingThreads[0].machineID)
+            }
+        }
+        if let matchedBotMachineID {
+            return matchedBotMachineID
+        }
+        return snapshot?.activeMachine?.id
+    }
+
+    /// Opens a newly launched thread only if the user did not switch tabs, active machine,
+    /// or open another thread (including the same thread ID on a different host) while
+    /// post-launch refresh calls were awaiting.
+    @discardableResult
+    public func openLaunchedThreadIfContextUnchanged(
+        _ created: ThreadSummary,
+        expectedTab: WorkspaceTab,
+        expectedActiveMachineID: String?,
+        expectedSelectedThreadID: String?,
+        expectedSelectedThreadMachineID: String? = nil
+    ) -> Bool {
+        guard selectedTab == expectedTab,
+              snapshot?.activeMachine?.id == expectedActiveMachineID,
+              selectedThreadID == expectedSelectedThreadID,
+              selectedThreadMachineID == expectedSelectedThreadMachineID else {
+            return false
+        }
+        openThread(id: created.id, machineID: created.machineID)
+        return true
+    }
+
+    public func openThread(id: String, machineID: String? = nil) {
+        let machine: String?
+        if let explicit = machineID, !explicit.isEmpty {
+            if let snapshot, !snapshot.machines.contains(where: { $0.id == explicit }) {
+                if let threadMachineID = snapshot.threads.first(where: { $0.id == id })?.machineID,
+                   snapshot.machines.contains(where: { $0.id == threadMachineID }) {
+                    machine = threadMachineID
+                } else if let byName = snapshot.machines.first(where: { $0.name == explicit }) {
+                    machine = byName.id
+                } else {
+                    machine = explicit
+                }
+            } else {
+                machine = explicit
+            }
+        } else {
+            let inferred = snapshot?.threads.first(where: { $0.id == id })?.machineID
+                ?? snapshot?.activeMachine?.id
+            machine = inferred.map(canonicalMachineID(for:))
+        }
+        // RN's Bots, Threads and Inbox rows open a thread with `selectWorkspaceDetail`: it becomes the workspace
+        // page (phone push, iPad detail column) and Threads is selected underneath (`AdaptiveWorkspaceLayout.tsx:478-499`).
+        let route = GoatRoute.thread(.existing(GoatThreadRef(environmentId: machine ?? "", threadId: id)))
+        navigator.selectDetail(route)
+    }
+
+    /// Removes the selected thread (and anything pushed above it) from the workspace stack.
+    public func closeSelectedThread() {
+        if let index = navigator.path.firstIndex(where: { $0.name == .thread }) {
+            navigator.path.removeSubrange(index...)
+        }
+    }
+
+    /// Opens Add Environment (RN `SettingsEnvironmentNew`, a card) with the route's intent. The page is drawn
+    /// by the registration in `GoatAppDestinations`; without it (unit tests) only the pairing model is created.
+    /// From a tab (the Machines sheet's Pair a machine, empty states) RN calls `openSettings`, which opens the page
+    /// under the Settings tab (`BotsTabScreen.tsx:966`, `settings-navigation.ts:120-127`); inside Settings the card is
+    /// pushed on the Settings stack.
+    public func presentPairing(route: AddEnvironmentRoute = AddEnvironmentRoute()) {
+        guard !isBlockedByCutover else { return }
+        if activePairingViewModel == nil {
+            activePairingViewModel = PairingViewModel(client: client, identity: identity, route: route)
+        }
+        guard navigator.canOpen(.settingsEnvironmentNew),
+              navigator.path.last?.name != .settingsEnvironmentNew,
+              let page = GoatRoute.settingsPageRoute(.settingsEnvironmentNew, GoatRouteParams(route.settingsParams))
+        else { return }
+        // From a tab RN calls openSettings (the Settings tab with this page); inside Settings it pushes.
+        if navigator.isSettingsOpen {
+            navigator.navigate(page)
+        } else {
+            navigator.openSettings(page)
+        }
+    }
+
+    public func dismissPairing() {
+        activePairingViewModel = nil
+    }
+
+    internal func canonicalMachineID(for candidate: String) -> String {
+        guard let machines = snapshot?.machines else { return candidate }
+        if machines.contains(where: { $0.id == candidate }) {
+            return candidate
+        }
+        if let matchedByName = machines.first(where: { $0.name == candidate }) {
+            return matchedByName.id
+        }
+        return candidate
+    }
+}
