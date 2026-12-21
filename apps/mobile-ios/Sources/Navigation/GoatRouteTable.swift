@@ -63,64 +63,69 @@ extension GoatRouteName {
 
     /// The header title RN sets in the route's options, or `nil` when the screen titles itself.
     public var title: String? {
+        localizedTitle(locale: GoatL10n.activeLocale)
+    }
+
+    public func localizedTitle(locale: Locale) -> String? {
+        let isKo = GoatL10n.isKoreanLocale(locale)
         switch self {
         case .artifactViewer: return "Artifact"
-        case .mediaStudio: return "Media"
-        case .notes: return "Notes"
+        case .mediaStudio: return isKo ? GoatL10n.string(.mediaStudioTitle, locale: locale) : "Media"
+        case .notes: return GoatL10n.string(.notesTitle, locale: locale)
         case .note: return "Note"
         case .noteConflict: return "Compare versions"
         case .noteStartWork: return "Start work"
-        case .decisions: return "Decisions"
-        case .pullRequests: return "Pull requests"
+        case .decisions: return GoatL10n.string(.settingsDecisions, locale: locale)
+        case .pullRequests: return GoatL10n.string(.prTitle, locale: locale)
         case .goatBot: return "GOAT Bot"
         case .newTaskProject: return "Choose project"
         case .newTaskEnvironment: return "Environment"
-        case .newTaskBranch: return "Branch"
-        case .addProject: return "Add project"
-        case .newTaskModelPicker, .threadModelPicker: return "Models"
-        case .projectFiles, .threadFiles: return "Files"
-        case .settings: return "Settings"
-        case .settingsEnvironments: return "Environments"
+        case .newTaskBranch: return GoatL10n.string(.gitwriteBranch, locale: locale)
+        case .addProject: return GoatL10n.string(.paletteAddProject, locale: locale)
+        case .newTaskModelPicker, .threadModelPicker: return isKo ? GoatL10n.string(.modelPickerModel, locale: locale) : "Models"
+        case .projectFiles, .threadFiles: return GoatL10n.string(.filesTitle, locale: locale)
+        case .settings: return GoatL10n.string(.settingsTitle, locale: locale)
+        case .settingsEnvironments: return isKo ? GoatL10n.string(.machinesTitle, locale: locale) : "Environments"
         case .settingsEnvironmentDetail: return "Environment"
         case .settingsEnvironmentNewThreads: return "New threads"
         case .settingsEnvironmentSourceControl: return "Source control"
         case .settingsEnvironmentAgentBehavior: return "Agent behavior"
         case .settingsProviderAccounts: return "Provider accounts"
         case .settingsEnvironmentMaintenance: return "Maintenance"
-        case .settingsNotifications: return "Notifications"
+        case .settingsNotifications: return GoatL10n.string(.notificationsTitle, locale: locale)
         case .settingsThreads: return "Thread behavior"
         case .settingsAbout: return "About GOAT 2"
-        case .settingsEnvironmentNew: return "Add Environment"
-        case .settingsArchive: return "Archived threads"
+        case .settingsEnvironmentNew: return isKo ? GoatL10n.string(.pairingAddHost, locale: locale) : "Add Environment"
+        case .settingsArchive: return GoatL10n.string(.threadsArchivedTitle, locale: locale)
         case .settingsNavigation: return "Navigation tabs"
-        case .settingsAppearance: return "Appearance"
+        case .settingsAppearance: return GoatL10n.string(.settingsAppearance, locale: locale)
         case .settingsProjectGrouping, .settingsOrganization: return "Project grouping"
-        case .settingsLanguage: return "Language"
+        case .settingsLanguage: return GoatL10n.string(.settingsLanguage, locale: locale)
         case .settingsProjectOverview: return "Project overview"
         case .settingsKeyboard: return "Keyboard"
         case .settingsMicrophone: return "Microphone"
         case .settingsFollowUp: return "Follow-ups"
-        case .settingsScheduledTasks: return "Scheduled Tasks"
+        case .settingsScheduledTasks: return isKo ? GoatL10n.string(.fleetScheduledTasks, locale: locale) : "Scheduled Tasks"
         case .settingsScheduledTaskNew: return "New scheduled task"
         case .settingsScheduledTaskEdit: return "Edit scheduled task"
         case .settingsScheduledTaskBranch: return "Base branch"
         case .settingsClientStorage: return "Storage on this device"
-        case .settingsDiagnostics: return "Diagnostics"
-        case .settingsUsageAccount: return "Account"
+        case .settingsDiagnostics: return GoatL10n.string(.diagnosticsTitle, locale: locale)
+        case .settingsUsageAccount: return GoatL10n.string(.settingsAccount, locale: locale)
         case .settingsOpenSourceLicenses: return "Open source licenses"
         case .settingsOpenSourceLicense: return "License notice"
-        case .settingsUsage: return "Usage"
-        case .settingsAccount: return "Account"
+        case .settingsUsage: return GoatL10n.string(.usageTitle, locale: locale)
+        case .settingsAccount: return GoatL10n.string(.settingsAccount, locale: locale)
         case .settingsAccountDelete: return "Delete account"
-        case .settingsMemory: return "Memory"
+        case .settingsMemory: return GoatL10n.string(.memoryTitle, locale: locale)
         case .settingsGoatBot: return "GOAT Bot"
         case .settingsChannels: return "Channels"
         case .settingsConnectors: return "Connectors"
         case .settingsHubNodes: return "Hub devices"
         case .settingsDecisionInbox: return "Decision inbox"
         case .settingsLegal: return "Legal"
-        case .connections: return "Environments"
-        case .connectionsNew, .pair: return "Pair a machine"
+        case .connections: return isKo ? GoatL10n.string(.machinesConnectionsTitle, locale: locale) : "Environments"
+        case .connectionsNew, .pair: return isKo ? GoatL10n.string(.actionPairMachine, locale: locale) : "Pair a machine"
         default: return nil
         }
     }

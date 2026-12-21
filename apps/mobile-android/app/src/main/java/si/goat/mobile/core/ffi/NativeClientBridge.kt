@@ -207,6 +207,9 @@ interface NativeClientBridge {
 
     fun attachSocket(environmentId: String, socketId: String, nowMs: Long): Long
 
+    /** Returns the latest Rust `attachSocket` epoch recorded for `(environmentId, socketId)`, if known. */
+    fun recordedAttachmentEpoch(environmentId: String, socketId: String): Long? = null
+
     fun onSocketClosed(
         environmentId: String,
         socketId: String,
@@ -217,6 +220,16 @@ interface NativeClientBridge {
     )
 
     fun closePenSocket(socketId: String, code: Int = 1000, reason: String = "client_close")
+
+    /**
+     * Negotiates `client_ws.zstd/1` (+ pinned dictionary) compression on an open machine Pen socket
+     * via Rust `PenTransportManager.offerClientWsZstd`. Returns `true` when queued.
+     */
+    fun offerClientWsZstd(
+        socketId: String,
+        reqId: String,
+        includeSchemaBinary: Boolean = false,
+    ): Boolean = false
 
     fun sendRpcRequest(
         environmentId: String,
@@ -399,5 +412,13 @@ interface NativeClientBridge {
      */
     fun setSocketCloseDetailListener(
         listener: ((environmentId: String, socketId: String, code: Int, reason: String, refusalReason: String?) -> Unit)?,
+    ) {}
+
+    /**
+     * Optional observer receiving the observed Pen transport path (`"DIRECT"`, `"RELAY"`, `"UNKNOWN"`)
+     * when a managed Pen socket opens.
+     */
+    fun setSocketOpenPathListener(
+        listener: ((environmentId: String, socketId: String, path: String) -> Unit)?,
     ) {}
 }

@@ -427,6 +427,25 @@ pub fn build_linux_plan_for_pid(
     };
 
     // Assemble denied syscalls (sorted & deduplicated).
+    let seccomp =
+        compile_seccomp_plan_for_bwrap(policy, arch, self_pid, restrict_socket_to_unix_stream);
+
+    Ok(LinuxSandboxPlan {
+        no_new_privs: true,
+        landlock,
+        seccomp,
+    })
+}
+
+/// Compile the hardened seccomp-BPF filter plan for a validated policy without invoking Landlock's
+/// UTF-8 path loop. Callers (such as Bubblewrap) must enforce [`ImmutableSafetyGate`] and their own
+/// path/network validations before consuming this plan.
+pub(crate) fn compile_seccomp_plan_for_bwrap(
+    policy: &SandboxPolicy,
+    arch: SeccompArch,
+    self_pid: Option<u32>,
+    restrict_socket_to_unix_stream: bool,
+) -> SeccompFilterPlan {
     let mut denied: BTreeSet<u32> = BTreeSet::new();
     denied.extend(syscalls::dangerous_syscalls(arch).iter().copied());
     if self_pid.is_none() {
@@ -457,17 +476,11 @@ pub fn build_linux_plan_for_pid(
         restrict_socket_to_unix_stream,
     );
 
-    let seccomp = SeccompFilterPlan {
+    SeccompFilterPlan {
         arch,
         denied_syscalls,
         instructions,
-    };
-
-    Ok(LinuxSandboxPlan {
-        no_new_privs: true,
-        landlock,
-        seccomp,
-    })
+    }
 }
 
 fn compile_seccomp_bpf(

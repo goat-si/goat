@@ -1,5 +1,8 @@
 package si.goat.mobile.features.prs.list
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -76,46 +79,21 @@ private val SORT_LABELS = linkedMapOf(
     PullRequestListSort.OLDEST.wire to "Oldest updated",
 )
 
-/**
- * Builds the filter menus and Android full-header filter menu matching
- * `apps/mobile/src/features/pull-requests/PullRequestListFilters.tsx:85-335`.
- */
-internal fun buildPullRequestHeaderFilterMenu(
-    environments: List<PullRequestEnvironment>,
-    environmentId: String?,
+private fun countActiveFilters(value: PullRequestListControls, selectedLabels: List<String>): Int =
+    (if (value.state != PullRequestListState.OPEN) 1 else 0) +
+        (if (value.involvement != PullRequestInvolvement.ALL) 1 else 0) +
+        (if (value.filters.author != null) 1 else 0) +
+        selectedLabels.size +
+        (if (value.filters.draft != null) 1 else 0) +
+        (if (value.filters.review != null) 1 else 0) +
+        (if (value.filters.checks != null) 1 else 0) +
+        (if (value.projectId != null) 1 else 0) +
+        (if (value.includeUpstream) 1 else 0)
+
+private fun buildMoreFilterNodes(
     value: PullRequestListControls,
-    authors: List<String>,
-    labels: List<String>,
-    labelColors: Map<String, String>,
     projects: List<PullRequestProjectOption>,
-    canOpenFilterSearch: Boolean,
-    onEnvironmentChange: (String?) -> Unit,
-    onChange: (PullRequestListControls) -> Unit,
-    onReset: (includeEnvironment: Boolean) -> Unit,
-    onSearch: (PullRequestFilterOptionKind) -> Unit,
-): PullRequestHeaderFilterMenu {
-    val selectedLabels = PullRequestListLogic.distinctIgnoringCase(value.filters.labels?.flatten().orEmpty())
-    val author = value.filters.author
-
-    val activeCount =
-        (if (value.state != PullRequestListState.OPEN) 1 else 0) +
-            (if (value.involvement != PullRequestInvolvement.ALL) 1 else 0) +
-            (if (author != null) 1 else 0) +
-            selectedLabels.size +
-            (if (value.filters.draft != null) 1 else 0) +
-            (if (value.filters.review != null) 1 else 0) +
-            (if (value.filters.checks != null) 1 else 0) +
-            (if (value.projectId != null) 1 else 0) +
-            (if (value.includeUpstream) 1 else 0)
-
-    val customized = activeCount > 0 || value.sort != PullRequestListSort.UPDATED || environmentId != null
-
-    val environmentActions = buildEnvironmentNodes(environments, environmentId)
-    val stateActions = buildChoiceNodes("state", STATE_LABELS, value.state.wire)
-    val involvementActions = buildChoiceNodes("involvement", INVOLVEMENT_LABELS, value.involvement.wire)
-    val labelActions = buildLabelNodes(selectedLabels, labels, labelColors, canOpenFilterSearch)
-    val authorActions = buildAuthorNodes(author, authors, canOpenFilterSearch)
-
+): List<PullRequestMenuNode> {
     val projectChoices = linkedMapOf("" to "All projects").apply {
         projects.forEach { p -> put("${p.environmentId}\u001F${p.id}", p.title) }
     }
@@ -127,8 +105,7 @@ internal fun buildPullRequestHeaderFilterMenu(
     val selectedProjectTitle = projects.firstOrNull {
         it.id == value.projectId && it.environmentId == value.projectEnvironmentId
     }?.title
-
-    val moreNodes = listOf(
+    return listOf(
         PullRequestMenuNode(
             id = "drafts",
             title = value.filters.draft?.let { DRAFT_LABELS[it.wire] } ?: "Drafts",
@@ -164,20 +141,41 @@ internal fun buildPullRequestHeaderFilterMenu(
             subactions = buildChoiceNodes("sort", SORT_LABELS, value.sort.wire),
         ),
     )
+}
 
+/**
+ * Builds the filter menus and Android full-header filter menu matching
+ * `apps/mobile/src/features/pull-requests/PullRequestListFilters.tsx:85-335`.
+ */
+internal fun buildPullRequestHeaderFilterMenu(
+    environments: List<PullRequestEnvironment>,
+    environmentId: String?,
+    value: PullRequestListControls,
+    authors: List<String>,
+    labels: List<String>,
+    labelColors: Map<String, String>,
+    projects: List<PullRequestProjectOption>,
+    canOpenFilterSearch: Boolean,
+    onEnvironmentChange: (String?) -> Unit,
+    onChange: (PullRequestListControls) -> Unit,
+    onReset: (includeEnvironment: Boolean) -> Unit,
+    onSearch: (PullRequestFilterOptionKind) -> Unit,
+): PullRequestHeaderFilterMenu {
+    val selectedLabels = PullRequestListLogic.distinctIgnoringCase(value.filters.labels?.flatten().orEmpty())
+    val activeCount = countActiveFilters(value, selectedLabels)
+    val customized = activeCount > 0 || value.sort != PullRequestListSort.UPDATED || environmentId != null
     val resetNode = PullRequestMenuNode(
         id = encodeAction("reset", "environment"),
         title = "Reset filters",
         enabled = customized,
     )
-
     val allNodes = listOf(
-        PullRequestMenuNode("environment", "Environment", subactions = environmentActions),
-        PullRequestMenuNode("state", "State", subactions = stateActions),
-        PullRequestMenuNode("involvement", "Involvement", subactions = involvementActions),
-        PullRequestMenuNode("labels", "Labels", subactions = labelActions),
-        PullRequestMenuNode("author", "Author", subactions = authorActions),
-    ) + moreNodes + resetNode
+        PullRequestMenuNode("environment", "Environment", subactions = buildEnvironmentNodes(environments, environmentId)),
+        PullRequestMenuNode("state", "State", subactions = buildChoiceNodes("state", STATE_LABELS, value.state.wire)),
+        PullRequestMenuNode("involvement", "Involvement", subactions = buildChoiceNodes("involvement", INVOLVEMENT_LABELS, value.involvement.wire)),
+        PullRequestMenuNode("labels", "Labels", subactions = buildLabelNodes(selectedLabels, labels, labelColors, canOpenFilterSearch)),
+        PullRequestMenuNode("author", "Author", subactions = buildAuthorNodes(value.filters.author, authors, canOpenFilterSearch)),
+    ) + buildMoreFilterNodes(value, projects) + resetNode
 
     val onSelect: (String) -> Unit = { raw ->
         handleFilterSelection(
@@ -242,71 +240,12 @@ fun PullRequestListFiltersBar(
         )
     }
 
-    val activeCount =
-        (if (value.state != PullRequestListState.OPEN) 1 else 0) +
-            (if (value.involvement != PullRequestInvolvement.ALL) 1 else 0) +
-            (if (author != null) 1 else 0) +
-            selectedLabels.size +
-            (if (value.filters.draft != null) 1 else 0) +
-            (if (value.filters.review != null) 1 else 0) +
-            (if (value.filters.checks != null) 1 else 0) +
-            (if (value.projectId != null) 1 else 0) +
-            (if (value.includeUpstream) 1 else 0)
-
+    val activeCount = countActiveFilters(value, selectedLabels)
     val customized = activeCount > 0 || value.sort != PullRequestListSort.UPDATED
-
-    val projectChoices = linkedMapOf("" to "All projects").apply {
-        uiState.projects.forEach { p -> put("${p.environmentId}\u001F${p.id}", p.title) }
-    }
-    val selectedProjectKey = if (value.projectId != null && value.projectEnvironmentId != null) {
-        "${value.projectEnvironmentId}\u001F${value.projectId}"
-    } else {
-        ""
-    }
-    val selectedProjectTitle = uiState.projects.firstOrNull {
-        it.id == value.projectId && it.environmentId == value.projectEnvironmentId
-    }?.title
-
-    val moreFilterNodes = listOf(
-        PullRequestMenuNode(
-            id = "drafts",
-            title = value.filters.draft?.let { DRAFT_LABELS[it.wire] } ?: "Drafts",
-            subactions = buildChoiceNodes("draft", DRAFT_LABELS, value.filters.draft?.wire ?: "all"),
-        ),
-        PullRequestMenuNode(
-            id = "reviews",
-            title = value.filters.review?.let { REVIEW_LABELS[it.wire] } ?: "Reviews",
-            subactions = buildChoiceNodes("review", REVIEW_LABELS, value.filters.review?.wire ?: "all"),
-        ),
-        PullRequestMenuNode(
-            id = "checks",
-            title = when (value.filters.checks) {
-                PullRequestChecksFilter.PASSING -> "Passing checks"
-                PullRequestChecksFilter.FAILING -> "Failing checks"
-                null -> "Checks"
-            },
-            subactions = buildChoiceNodes("checks", CHECKS_LABELS, value.filters.checks?.wire ?: "all"),
-        ),
-        PullRequestMenuNode(
-            id = "projects",
-            title = selectedProjectTitle ?: "Project",
-            subactions = buildChoiceNodes("project", projectChoices, selectedProjectKey),
-        ),
-        PullRequestMenuNode(
-            id = encodeAction("upstream", if (value.includeUpstream) "" else "include"),
-            title = "Include upstream repos",
-            checked = value.includeUpstream,
-        ),
-        PullRequestMenuNode(
-            id = "sort",
-            title = SORT_LABELS[value.sort.wire] ?: "Recently updated",
-            subactions = buildChoiceNodes("sort", SORT_LABELS, value.sort.wire),
-        ),
-        PullRequestMenuNode(
-            id = encodeAction("reset", ""),
-            title = "Reset filters",
-            enabled = customized,
-        ),
+    val moreFilterNodes = buildMoreFilterNodes(value, uiState.projects) + PullRequestMenuNode(
+        id = encodeAction("reset", ""),
+        title = "Reset filters",
+        enabled = customized,
     )
 
     Row(
@@ -345,7 +284,7 @@ fun PullRequestListFiltersBar(
         if (uiState.environments.size > 1) {
             val envLabel = uiState.environments
                 .firstOrNull { it.id == uiState.selectedEnvironmentId }?.name
-                ?: "All environments"
+                ?: stringResource(R.string.settings_suite_scope_all_envs)
             FilterMenuChip(
                 label = envLabel,
                 selected = false,
@@ -356,7 +295,12 @@ fun PullRequestListFiltersBar(
         }
 
         FilterMenuChip(
-            label = STATE_LABELS[value.state.wire] ?: "Open",
+            label = when (value.state) {
+                PullRequestListState.OPEN -> stringResource(R.string.pr_status_open)
+                PullRequestListState.MERGED -> stringResource(R.string.pr_status_merged)
+                PullRequestListState.CLOSED -> stringResource(R.string.pr_status_closed)
+                else -> STATE_LABELS[value.state.wire] ?: stringResource(R.string.pr_status_open)
+            },
             selected = value.state != PullRequestListState.OPEN,
             accessibilityLabel = "Filter by state",
             nodes = buildChoiceNodes("state", STATE_LABELS, value.state.wire),

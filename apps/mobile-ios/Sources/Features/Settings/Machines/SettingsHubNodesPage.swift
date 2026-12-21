@@ -3,11 +3,16 @@ import SwiftUI
 /// Hub devices screen matching RN SettingsHubNodesRouteScreen.tsx + SettingsHubNodes--default.png.
 public struct SettingsHubNodesPage: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable private var model: SettingsHubNodesViewModel
     @State private var expandedSetupNodeIDs: Set<String> = []
 
     public init(model: SettingsHubNodesViewModel) {
         self.model = model
+    }
+
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
     }
 
     public var body: some View {
@@ -31,9 +36,26 @@ public struct SettingsHubNodesPage: View {
                 } else if let snapshot = model.snapshot {
                     hubContent(snapshot)
                 } else if model.loading {
-                    Text("Loading devices…")
-                        .font(.subheadline)
+                    Text(GoatL10n.string(.commonLoading, locale: effectiveLocale) + "…")
+                        .goatFont(.body)
                         .foregroundStyle(palette.foregroundMuted.color)
+                } else if let error = model.actionError {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(error)
+                            .goatFont(.body)
+                            .foregroundStyle(palette.danger.color)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button {
+                            Task { await model.refreshSelectedHub() }
+                        } label: {
+                            SettingsOutlinedPillLabel(title: GoatL10n.string(.actionRetry, locale: effectiveLocale), compact: true)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(16)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(palette.card.color)
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 }
             }
             .padding(.horizontal, 20)
@@ -44,7 +66,7 @@ public struct SettingsHubNodesPage: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
-        .navigationTitle(SettingsRouteName.settingsHubNodes.title)
+        .navigationTitle(SettingsRouteName.settingsHubNodes.localizedTitle(locale: effectiveLocale))
         .tint(palette.primary.color)
         .task { await model.load() }
     }
@@ -258,8 +280,8 @@ public struct SettingsHubNodesPage: View {
                 Button {
                     Task { await model.refreshSelectedHub() }
                 } label: {
-                    Text("Try again")
-                        .font(.subheadline.weight(.medium))
+                    Text(GoatL10n.string(.actionRetry, locale: effectiveLocale))
+                        .goatFont(.body, emphasized: true)
                         .foregroundStyle(palette.foreground.color)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 10)
@@ -281,7 +303,7 @@ public struct SettingsHubNodesPage: View {
                 Button {
                     Task { await model.dismissNotice(notice.id) }
                 } label: {
-                    SettingsOutlinedPillLabel(title: "Dismiss", compact: true)
+                    SettingsOutlinedPillLabel(title: GoatL10n.string(.actionDismiss, locale: effectiveLocale), compact: true)
                 }
                 .buttonStyle(.plain)
             }
@@ -291,8 +313,8 @@ public struct SettingsHubNodesPage: View {
         }
 
         if snapshot.nodes.isEmpty {
-            Text(model.loading ? "Loading devices…" : "No devices added yet.")
-                .font(.subheadline)
+            Text(model.loading ? GoatL10n.string(.commonLoading, locale: effectiveLocale) + "…" : "No devices added yet.")
+                .goatFont(.body)
                 .foregroundStyle(palette.foregroundMuted.color)
         } else {
             ForEach(snapshot.nodes) { node in
@@ -366,7 +388,7 @@ public struct SettingsHubNodesPage: View {
                     Button {
                         Task { await model.removeNode(node.id) }
                     } label: {
-                        SettingsOutlinedPillLabel(title: "Remove", compact: true)
+                        SettingsOutlinedPillLabel(title: GoatL10n.string(.actionRemove, locale: effectiveLocale), compact: true)
                     }
                     .buttonStyle(.plain)
                     .disabled(busy)

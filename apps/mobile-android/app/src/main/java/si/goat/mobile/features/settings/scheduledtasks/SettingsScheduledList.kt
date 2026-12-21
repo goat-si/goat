@@ -1,5 +1,8 @@
 package si.goat.mobile.features.settings.scheduledtasks
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -91,7 +94,7 @@ internal fun TaskCreateButton(hosts: List<SettingsEnvironment>, actions: Setting
     Box {
         IconButton(onClick = {
             if (hosts.size == 1) actions.open(SettingsTarget.CreateTaskOn(hosts.single().id)) else choosing = true
-        }) { Icon(Icons.Rounded.Add, contentDescription = "New task") }
+        }) { Icon(Icons.Rounded.Add, contentDescription = stringResource(R.string.settings_suite_new_task)) }
         DropdownMenu(expanded = choosing, onDismissRequest = { choosing = false }) {
             hosts.forEach { host ->
                 DropdownMenuItem(text = { Text(host.label) }, onClick = {
@@ -116,7 +119,7 @@ internal fun ScheduledList(controller: ScheduledListController, state: SettingsS
         list.error?.let { message ->
             item {
                 Text(message, color = GoatTheme.colors.danger)
-                TextButton(onClick = controller::refresh) { Text("Retry") }
+                TextButton(onClick = controller::refresh) { Text(stringResource(R.string.settings_suite_retry)) }
             }
         }
         hosts.forEach { host ->
@@ -134,7 +137,7 @@ internal fun ScheduledList(controller: ScheduledListController, state: SettingsS
             if (rows.isNotEmpty() || (!list.busy && list.error == null)) item(key = host.id) {
                 TaskSectionCard(title = host.label, footer = footer) {
                     if (rows.isEmpty()) Text(
-                        if (project == null) "No scheduled tasks yet." else "No tasks in this project.",
+                        if (project == null) stringResource(R.string.settings_suite_no_scheduled_tasks) else "No tasks in this project.",
                         Modifier.padding(16.dp),
                     )
                     rows.forEach { task ->
@@ -156,7 +159,7 @@ private fun TaskListRow(
     val target = SettingsTarget.ScheduledTaskEdit(task.id, host.id)
     val canEdit = !busy && host.canManageTasks && actions.canOpen(target)
     val run = task.schedule !is ScheduledTaskSchedule.Webhook
-    val toggleLabel = if (task.enabled) "Pause" else "Resume"
+    val toggleLabel = stringResource(if (task.enabled) R.string.settings_suite_pause else R.string.settings_suite_resume)
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f).heightIn(min = 48.dp).clickable(enabled = canEdit) { actions.open(target) }) {
@@ -172,22 +175,22 @@ private fun TaskListRow(
                     Icon(Icons.Rounded.MoreVert, contentDescription = "Actions for ${task.title}")
                 }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    DropdownMenuItem({ Text("Edit") }, { menu = false; actions.open(target) }, enabled = canEdit)
+                    DropdownMenuItem({ Text(stringResource(R.string.settings_suite_edit)) }, { menu = false; actions.open(target) }, enabled = canEdit)
                     DropdownMenuItem({ Text(toggleLabel) }, {
                         menu = false
                         controller.perform(host, task, TaskOperation.TOGGLE)
                     }, enabled = host.permits(task, TaskOperation.TOGGLE))
-                    if (run) DropdownMenuItem({ Text("Run now") }, {
+                    if (run) DropdownMenuItem({ Text(stringResource(R.string.settings_suite_run_now)) }, {
                         menu = false
                         controller.perform(host, task, TaskOperation.RUN)
                     }, enabled = host.permits(task, TaskOperation.RUN))
-                    DropdownMenuItem({ Text("Delete", color = GoatTheme.colors.danger) },
+                    DropdownMenuItem({ Text(stringResource(R.string.settings_suite_delete), color = GoatTheme.colors.danger) },
                         { menu = false; deleting = true }, enabled = host.canManageTasks)
                 }
             }
         }
         if (operational && run) TextButton(enabled = !busy && host.permits(task, TaskOperation.RUN),
-            onClick = { controller.perform(host, task, TaskOperation.RUN) }) { Text("Run now") }
+            onClick = { controller.perform(host, task, TaskOperation.RUN) }) { Text(stringResource(R.string.settings_suite_run_now)) }
     }
     if (deleting && host.canManageTasks) AlertDialog(
         onDismissRequest = { deleting = false },
@@ -196,7 +199,7 @@ private fun TaskListRow(
         confirmButton = { TextButton(enabled = !busy, onClick = {
             deleting = false
             controller.perform(host, task, TaskOperation.DELETE)
-        }) { Text("Delete", color = GoatTheme.colors.danger) } },
-        dismissButton = { TextButton(onClick = { deleting = false }) { Text("Cancel") } },
+        }) { Text(stringResource(R.string.settings_suite_delete), color = GoatTheme.colors.danger) } },
+        dismissButton = { TextButton(onClick = { deleting = false }) { Text(stringResource(R.string.settings_suite_cancel)) } },
     )
 }

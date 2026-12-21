@@ -575,8 +575,10 @@ impl Service {
                         }
                         settle
                     } else {
-                        if path == "worktree.remove"
-                            && matches!(&result, SurfaceResult::Error { error } if matches!(error.reason.as_str(), "busy" | "main_checkout" | "project_folder" | "unsaved_work" | "default_branch" | "in_use" | "not_a_worktree" | "not_available" | "no_active_run" | "not_allowed" | "thread_not_found"))
+                        if (path == "thread.delete"
+                            && matches!(&result, SurfaceResult::NeedsHuman { .. }))
+                            || (path == "worktree.remove"
+                                && matches!(&result, SurfaceResult::Error { error } if matches!(error.reason.as_str(), "busy" | "main_checkout" | "project_folder" | "unsaved_work" | "default_branch" | "in_use" | "not_a_worktree" | "not_available" | "no_active_run" | "not_allowed" | "thread_not_found")))
                         {
                             Settle::Release
                         } else {

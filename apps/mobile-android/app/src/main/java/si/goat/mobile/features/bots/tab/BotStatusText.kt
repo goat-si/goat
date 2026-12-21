@@ -39,7 +39,9 @@ internal fun localizedBotStatus(bot: BotRosterEntry, computer: String, nowMs: Lo
 internal fun localizedNewBotUnavailable(roster: si.goat.mobile.features.bots.BotRosterSnapshot): String {
     val computer = roster.computerLabel ?: stringResource(R.string.bot_roster_its_computer)
     return when {
-        roster.phase == si.goat.mobile.features.bots.BotRosterPhase.PENDING || roster.displayOnlyRefresh -> stringResource(R.string.bot_roster_sync)
+        roster.phase == si.goat.mobile.features.bots.BotRosterPhase.PENDING ||
+            roster.displayOnlyRefresh ||
+            (roster.reading && !roster.canCreate) -> stringResource(R.string.bot_roster_sync)
         roster.environmentId == null -> stringResource(R.string.bot_roster_no_computer)
         !roster.connected -> stringResource(R.string.bot_roster_computer_offline, computer)
         !roster.supportsMembers && !roster.membersUnknown -> stringResource(R.string.bot_roster_update_computer, computer)

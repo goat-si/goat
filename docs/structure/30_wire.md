@@ -50,7 +50,7 @@ Audit and slices: `docs/lanes/MCP-T3.md`.
 ## Host → engine
 | Engine | Protocol | Where |
 |---|---|---|
-| Codex | app-server JSON-RPC over stdio, pinned schema `crates/goat2-engine-codex/schema/codex-0.167.0/` | B |
+| Codex | app-server JSON-RPC over stdio, pinned schema `crates/goat2-engine-codex/schema/codex-0.179.0/` | B |
 | Claude (Part 2) | `claude` CLI stream-json control protocol (spec in `docs/parity/`) | D → later |
 | ACP (Part 2) | Zed `agent-client-protocol` crate | later |
 

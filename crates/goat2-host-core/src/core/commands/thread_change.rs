@@ -1,6 +1,7 @@
 //! Thread changes: organize, change, provider switch, archive and queue edits.
 
 use super::*;
+use goat2_host_kit::archive_teardown::DEFAULT_ARCHIVE_TEARDOWN_STEP_TIMEOUT as STEP_TIMEOUT;
 
 /// A thread action through the thread's actor; the reply names the thread.
 // CommandError passes clippy's 128-byte limit once serde_json/preserve_order is unified (see
@@ -304,35 +305,38 @@ pub(crate) fn driver_display_name(driver: &str) -> &str {
 }
 
 pub(crate) fn spawn_close_thread_terminals(host: &Host, thread_ids: Vec<ThreadId>) {
-    if thread_ids.is_empty() {
-        return;
+    for tid in thread_ids {
+        host.inner.files.archive_teardown().schedule(tid.as_str());
     }
-    let terminals = host.inner.files.terminals().clone();
-    let cleanup = tokio::spawn(async move {
-        for tid in thread_ids {
-            if let Err(err) = terminals.close_thread(tid.as_str()).await {
-                tracing::warn!(target: "goat2_host_core::core::commands",
-                    thread_id = %tid,
-                    error = %err,
-                    "failed to close thread terminals after archive"
-                );
-            }
-        }
-    });
-    host.track(&cleanup);
 }
 
 pub(crate) fn spawn_release_thread_devices(host: &Host, thread_ids: Vec<ThreadId>) {
-    if thread_ids.is_empty() {
-        return;
-    }
-    let devices = host.inner.screen.devices().clone();
-    let cleanup = tokio::spawn(async move {
-        for tid in thread_ids {
-            devices.release_thread(tid.as_str()).await;
+    spawn_close_thread_terminals(host, thread_ids);
+}
+
+pub(crate) fn start_archive_teardown(host: &Host) {
+    let weak = host.downgrade();
+    let sched = host.inner.files.archive_teardown().clone();
+    let task = sched.spawn_default_loop(move |item| {
+        let weak = weak.clone();
+        async move {
+            let Some(h) = weak.upgrade() else { return };
+            let (tid, store) = (ThreadId::from(item.target_id.clone()), &h.inner.store);
+            let ok = || {
+                !item.cancel.is_cancelled()
+                    && store.card(&tid).is_some_and(|c| c.archived_at.is_some())
+            };
+            if !ok() {
+                return;
+            }
+            let (t, d) = (h.inner.files.terminals(), h.inner.screen.devices());
+            let _ = t
+                .close_thread_with_timeout(tid.as_str(), STEP_TIMEOUT)
+                .await;
+            d.release_thread_if(tid.as_str(), ok).await;
         }
     });
-    host.track(&cleanup);
+    host.track(&task);
 }
 
 #[allow(clippy::result_large_err)] // reason: large error type kept as is, moved unchanged from core/commands.rs
@@ -364,7 +368,6 @@ pub fn archive_thread(host: &Host, thread_id: &ThreadId, archived: bool) -> Comm
         let reply = set_archived(thread_id, archived.then(crate::util::now_rfc3339))?;
         if archived {
             spawn_close_thread_terminals(host, vec![thread_id.clone()]);
-            spawn_release_thread_devices(host, vec![thread_id.clone()]);
         }
         return Ok(reply);
     }
@@ -387,7 +390,6 @@ pub fn archive_thread(host: &Host, thread_id: &ThreadId, archived: bool) -> Comm
         }
         let reply = set_archived(thread_id, Some(at))?;
         to_close.push(thread_id.clone());
-        spawn_release_thread_devices(host, to_close.clone());
         spawn_close_thread_terminals(host, to_close);
         Ok(reply)
     } else {
@@ -411,3 +413,7 @@ pub(super) async fn queue(host: &Host, thread_id: &ThreadId, edit: QueueEdit) ->
     ask(host, thread_id, |tx| Msg::Queue(edit, tx)).await?;
     Ok(queue_command_value(host, thread_id))
 }
+
+#[cfg(test)]
+#[path = "archive_teardown_tests.rs"]
+mod archive_teardown_tests;

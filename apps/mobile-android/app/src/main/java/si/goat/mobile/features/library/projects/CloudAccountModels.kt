@@ -1,5 +1,7 @@
 package si.goat.mobile.features.library.projects
 
+import si.goat.mobile.core.push.RustDiagnosticsAndNotificationBridge
+
 enum class CloudAccountStatus { SIGNED_OUT, SIGNING_IN, AWAITING_APPROVAL, SIGNED_IN }
 
 enum class CloudRoomState { CONNECTED, CONNECTING, PAUSED, IDLE }
@@ -109,12 +111,7 @@ internal fun sanitizeAccountError(error: Throwable): String {
     ) {
         return "No browser can open sign-in. Turn on or install a browser such as Chrome, then try again."
     }
-    val names = "device_code|deviceCode|code_verifier|assertion|room_key|roomKey|token|entitlement|proof|noiseKey"
-    val cleaned = message
-        .replace(Regex("""eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*"""), "[redacted-jwt]")
-        .replace(Regex("""(?i)Bearer\s+[A-Za-z0-9._~+/-]+=*"""), "Bearer [redacted]")
-        .replace(Regex("""(?i)"(?:$names)"\s*:\s*"[^"]*""""), "\"[redacted]\"")
-        .replace(Regex("""(?i)(?:$names)=[^\s&"']+"""), "[redacted]")
+    val cleaned = RustDiagnosticsAndNotificationBridge.redactDiagnosticText(message)
         .trim()
         .ifEmpty { "Sign-in could not be completed." }
     return if (cleaned.length > 220) cleaned.take(217) + "..." else cleaned

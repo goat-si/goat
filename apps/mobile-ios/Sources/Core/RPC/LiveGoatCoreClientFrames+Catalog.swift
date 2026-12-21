@@ -86,18 +86,26 @@ final class LiveHostCatalogStore: @unchecked Sendable {
 
     func updatePoolOwner(from root: [String: Any], environmentID: String) {
         guard let ownerObj = root["poolOwner"] as? [String: Any],
-              (Self.intValue(ownerObj["v"]) == 1),
-              (ownerObj["phase"] as? String)?.lowercased() == "ready",
-              let ownerNodeID = Self.nonEmpty(ownerObj["nodeId"]),
-              let mainObj = root["poolMain"] as? [String: Any],
-              let mainNodeID = Self.nonEmpty(mainObj["nodeId"]),
-              mainNodeID == ownerNodeID else {
+              (ownerObj["phase"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "ready",
+              let ownerNodeID = Self.nonEmpty(ownerObj["nodeId"]) else {
+            lock.withLock { _ = poolOwnerByEnv.removeValue(forKey: environmentID) }
+            return
+        }
+        if ownerObj["v"] != nil, Self.intValue(ownerObj["v"]) != 1 {
+            lock.withLock { _ = poolOwnerByEnv.removeValue(forKey: environmentID) }
+            return
+        }
+        // Per `crates/goat2-contracts/src/bot.rs:697`, `host_status.poolMain` is omitted on the Pool Owner itself.
+        // When present, verify `poolMain.nodeId == poolOwner.nodeId`; when omitted, still record the ready owner.
+        let mainObj = root["poolMain"] as? [String: Any]
+        let mainNodeID = Self.nonEmpty(mainObj?["nodeId"])
+        if let mainNodeID, mainNodeID != ownerNodeID {
             lock.withLock { _ = poolOwnerByEnv.removeValue(forKey: environmentID) }
             return
         }
         let record = LivePoolOwnerRecord(
             nodeID: ownerNodeID,
-            mainBotID: Self.nonEmpty(mainObj["botId"]),
+            mainBotID: Self.nonEmpty(mainObj?["botId"]),
             generation: LiveGoatCoreClientProjections.uint64Value(ownerObj["generation"]) ?? 0,
             rosterRevision: LiveGoatCoreClientProjections.uint64Value(ownerObj["rosterRevision"]) ?? 0,
             remoteBotRevision: LiveGoatCoreClientProjections.uint64Value(root["remoteBotRevision"]) ?? 0
@@ -159,13 +167,13 @@ final class LiveHostCatalogStore: @unchecked Sendable {
 
     func upsertProject(_ detail: LiveProjectDetail) {
         lock.withLock {
-            var list = projectsByEnv[detail.environmentID] ?? []
+            var list = projectsByEnv.removeValue(forKey: detail.environmentID) ?? []
+            defer { projectsByEnv[detail.environmentID] = list }
             if let idx = list.firstIndex(where: { $0.id == detail.id }) {
                 list[idx] = detail
             } else {
                 list.append(detail)
             }
-            projectsByEnv[detail.environmentID] = list
         }
     }
 
@@ -398,7 +406,8 @@ final class LiveHostCatalogStore: @unchecked Sendable {
                 }
             }
             let activeHome = fleetHomeNodeIDByTransport[transportEnvironmentID]
-            var peers = fleetPeersByTransport[transportEnvironmentID] ?? [:]
+            var peers = fleetPeersByTransport.removeValue(forKey: transportEnvironmentID) ?? [:]
+            defer { fleetPeersByTransport[transportEnvironmentID] = peers }
             // Spec/RN order: apply `updated` before `removed`.
             for entry in updated {
                 guard let machineObj = entry["machine"] as? [String: Any],
@@ -429,7 +438,6 @@ final class LiveHostCatalogStore: @unchecked Sendable {
                     }
                 }
             }
-            fleetPeersByTransport[transportEnvironmentID] = peers
         }
     }
 

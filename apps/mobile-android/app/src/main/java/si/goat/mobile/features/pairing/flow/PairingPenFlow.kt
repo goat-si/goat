@@ -312,5 +312,5 @@ internal const val SAVE_HUB_FAILED_COPY = "Couldn't save the new hub."
 internal const val LOAD_MACHINES_FAILED_COPY = "Could not load paired machines."
 internal const val SCAN_RELOCK_MILLIS = 600L
 internal const val PASTE_NOT_PASTED_COPY =
-    "GOAT could not read a link from the clipboard. If iOS asks, choose Allow Paste, or paste the link under Advanced."
+    "GOAT could not read a link from the clipboard. Copy the pairing link again, or paste it manually under Advanced."
 internal const val PASTE_FAILED_COPY = "Could not read the clipboard. Paste the link manually under Advanced."

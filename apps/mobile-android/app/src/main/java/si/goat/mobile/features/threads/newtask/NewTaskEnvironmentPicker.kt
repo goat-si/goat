@@ -1,5 +1,8 @@
 package si.goat.mobile.features.threads.newtask
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -114,7 +117,7 @@ fun NewTaskEnvironmentScreen(coreClient: GoatCoreClient, flow: NewTaskFlow) {
     }
 
     Column(Modifier.fillMaxSize().background(colors.screen)) {
-        NewTaskScreenHeader(title = "Environment", onBack = { navigator.goBack() })
+        NewTaskScreenHeader(title = stringResource(R.string.palette_hint_environment), onBack = { navigator.goBack() })
         LazyColumn(Modifier.fillMaxSize().navigationBarsPadding(), contentPadding = PaddingValues(16.dp)) {
             item("environments") {
                 NewTaskGroupedCard {
@@ -183,7 +186,16 @@ private fun PairedEnvironmentRow(
     onPick: () -> Unit,
 ) {
     val colors = GoatTheme.colors
-    val status = environment.statusText.ifEmpty { environment.phase.statusText() }
+    val localizedPhaseStatus = when (environment.phase) {
+        NewTaskConnectionPhase.CONNECTED -> stringResource(R.string.library_connected)
+        NewTaskConnectionPhase.CONNECTING -> stringResource(R.string.fleet_connecting)
+        NewTaskConnectionPhase.OFFLINE -> stringResource(R.string.fleet_offline)
+        NewTaskConnectionPhase.UNSUPPORTED -> stringResource(R.string.threads_empty_unsupported_title)
+        else -> environment.phase.statusText()
+    }
+    val status = environment.statusText.ifEmpty { localizedPhaseStatus }
+    val hideLabel = stringResource(R.string.genui_hide)
+    val showLabel = stringResource(R.string.genui_show)
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
             NewTaskSelectionRow(
@@ -199,7 +211,7 @@ private fun PairedEnvironmentRow(
             IconButton(onClick = onToggle, modifier = Modifier.size(GoatTokens.MinTouchTarget)) {
                 Icon(
                     if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
-                    contentDescription = (if (expanded) "Hide" else "Show") + " connection details for " + environment.label,
+                    contentDescription = (if (expanded) hideLabel else showLabel) + " connection details for " + environment.label,
                     tint = colors.foregroundMuted,
                     modifier = Modifier.size(18.dp),
                 )

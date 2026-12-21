@@ -1,11 +1,15 @@
 package si.goat.mobile.features.prs.list
 
 import android.content.Context
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import si.goat.mobile.features.prs.data.PullRequestInvolvement
 import si.goat.mobile.features.prs.data.PullRequestListFilters
 import si.goat.mobile.features.prs.data.PullRequestListState
@@ -184,6 +188,35 @@ internal fun isValidSavedView(view: PullRequestSavedView): Boolean {
     return true
 }
 
+private data class SavedViewsTransition(
+    val combined: List<PullRequestSavedView>,
+    val visible: List<PullRequestSavedView>,
+    val tail: List<PullRequestSavedView>,
+    val status: SavedViewsStatus?,
+)
+
+private fun computeSavedViewsTransition(
+    current: PullRequestListPreferencesState,
+    overflowTail: List<PullRequestSavedView>,
+    transform: (List<PullRequestSavedView>) -> List<PullRequestSavedView>,
+): Result<SavedViewsTransition> {
+    val next = transform(current.savedViews)
+    if (!next.all(::isValidSavedView)) {
+        return Result.failure(IllegalArgumentException("Invalid saved pull request views"))
+    }
+    val totalBefore = current.savedViews.size + overflowTail.size
+    if ((next.size > current.savedViews.size && totalBefore >= PULL_REQUEST_SAVED_VIEWS_MAX_COUNT) ||
+        next.size > PULL_REQUEST_SAVED_VIEWS_MAX_COUNT
+    ) {
+        return Result.failure(IllegalStateException("Saved view limit reached"))
+    }
+    val combined = if (current.savedViewsStatus == SavedViewsStatus.UNREADABLE && next.isEmpty()) emptyList() else next + overflowTail
+    val visible = combined.take(PULL_REQUEST_SAVED_VIEWS_MAX_COUNT)
+    val tail = combined.drop(PULL_REQUEST_SAVED_VIEWS_MAX_COUNT)
+    val status = if (tail.isNotEmpty()) SavedViewsStatus.OVERFLOW else null
+    return Result.success(SavedViewsTransition(combined, visible, tail, status))
+}
+
 /**
  * In-memory implementation for unit tests, headless renders, and previews.
  */
@@ -226,27 +259,9 @@ class InMemoryPullRequestListPreferencesStore(
             return@withLock Result.failure(IllegalStateException("Simulated saved view write failure"))
         }
         val current = _state.value
-        val next = transform(current.savedViews)
-        if (!next.all(::isValidSavedView)) {
-            return@withLock Result.failure(IllegalArgumentException("Invalid saved pull request views"))
-        }
-        val totalBefore = current.savedViews.size + overflowTail.size
-        if (next.size > current.savedViews.size && totalBefore >= PULL_REQUEST_SAVED_VIEWS_MAX_COUNT) {
-            return@withLock Result.failure(IllegalStateException("Saved view limit reached"))
-        }
-        if (next.size > PULL_REQUEST_SAVED_VIEWS_MAX_COUNT) {
-            return@withLock Result.failure(IllegalStateException("Saved view limit reached"))
-        }
-        if (current.savedViewsStatus == SavedViewsStatus.UNREADABLE && next.isEmpty()) {
-            overflowTail = emptyList()
-            _state.value = current.copy(savedViews = emptyList(), savedViewsStatus = null)
-            return@withLock Result.success(Unit)
-        }
-        val combined = next + overflowTail
-        val visible = combined.take(PULL_REQUEST_SAVED_VIEWS_MAX_COUNT)
-        overflowTail = combined.drop(PULL_REQUEST_SAVED_VIEWS_MAX_COUNT)
-        val status = if (overflowTail.isNotEmpty()) SavedViewsStatus.OVERFLOW else null
-        _state.value = current.copy(savedViews = visible, savedViewsStatus = status)
+        val transition = computeSavedViewsTransition(current, overflowTail, transform).getOrElse { return@withLock Result.failure(it) }
+        overflowTail = transition.tail
+        _state.value = current.copy(savedViews = transition.visible, savedViewsStatus = transition.status)
         Result.success(Unit)
     }
 
@@ -260,6 +275,7 @@ class InMemoryPullRequestListPreferencesStore(
 class SharedPreferencesPullRequestListPreferencesStore(
     context: Context,
     prefsName: String = DEFAULT_PREFS_NAME,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : PullRequestListPreferencesStore {
     private val prefs = context.applicationContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
     private val mutex = Mutex()
@@ -268,12 +284,8 @@ class SharedPreferencesPullRequestListPreferencesStore(
     override val state: StateFlow<PullRequestListPreferencesState>
 
     init {
-        val raw = prefs.getString(KEY_PAYLOAD, null)
-        val decoded = if (raw == null) {
-            DecodedPullRequestListPreferences()
-        } else {
-            PullRequestListPreferencesCodec.decode(raw)
-        }
+        val decoded = prefs.getString(KEY_PAYLOAD, null)?.let(PullRequestListPreferencesCodec::decode)
+            ?: DecodedPullRequestListPreferences()
         overflowTail = decoded.overflowTail
         _state = MutableStateFlow(
             PullRequestListPreferencesState(
@@ -290,9 +302,8 @@ class SharedPreferencesPullRequestListPreferencesStore(
         transform: (PullRequestListPreferences) -> PullRequestListPreferences,
     ): Result<Unit> = mutex.withLock {
         val current = _state.value
-        val nextPrefs = transform(current.preferences)
         persist(
-            preferences = nextPrefs,
+            preferences = transform(current.preferences),
             views = current.savedViews + overflowTail,
             status = current.savedViewsStatus,
             nextVisible = current.savedViews,
@@ -304,54 +315,37 @@ class SharedPreferencesPullRequestListPreferencesStore(
         transform: (List<PullRequestSavedView>) -> List<PullRequestSavedView>,
     ): Result<Unit> = mutex.withLock {
         val current = _state.value
-        val next = transform(current.savedViews)
-        if (!next.all(::isValidSavedView)) {
-            return@withLock Result.failure(IllegalArgumentException("Invalid saved pull request views"))
-        }
-        val totalBefore = current.savedViews.size + overflowTail.size
-        if (next.size > current.savedViews.size && totalBefore >= PULL_REQUEST_SAVED_VIEWS_MAX_COUNT) {
-            return@withLock Result.failure(IllegalStateException("Saved view limit reached"))
-        }
-        if (next.size > PULL_REQUEST_SAVED_VIEWS_MAX_COUNT) {
-            return@withLock Result.failure(IllegalStateException("Saved view limit reached"))
-        }
-        val combined = if (current.savedViewsStatus == SavedViewsStatus.UNREADABLE && next.isEmpty()) {
-            emptyList()
-        } else {
-            next + overflowTail
-        }
-        val visible = combined.take(PULL_REQUEST_SAVED_VIEWS_MAX_COUNT)
-        val tail = combined.drop(PULL_REQUEST_SAVED_VIEWS_MAX_COUNT)
-        val nextStatus = if (tail.isNotEmpty()) SavedViewsStatus.OVERFLOW else null
-        persist(
-            preferences = current.preferences,
-            views = combined,
-            status = nextStatus,
-            nextVisible = visible,
-            nextOverflow = tail,
-        )
+        val transition = computeSavedViewsTransition(current, overflowTail, transform).getOrElse { return@withLock Result.failure(it) }
+        persist(current.preferences, transition.combined, transition.status, transition.visible, transition.tail)
     }
 
     override suspend fun applySavedView(view: PullRequestSavedView): Result<Unit> =
         updateListFilters { current -> pullRequestSavedViewPreferences(current, view) }
 
-    private fun persist(
+    private suspend fun persist(
         preferences: PullRequestListPreferences,
         views: List<PullRequestSavedView>,
         status: SavedViewsStatus?,
         nextVisible: List<PullRequestSavedView>,
         nextOverflow: List<PullRequestSavedView>,
     ): Result<Unit> {
-        val encoded = PullRequestListPreferencesCodec.encode(preferences, views)
-        val committed = prefs.edit().putString(KEY_PAYLOAD, encoded).commit()
-        if (!committed) return Result.failure(IllegalStateException("SharedPreferences commit failed"))
-        overflowTail = nextOverflow
-        _state.value = PullRequestListPreferencesState(
-            preferences = preferences,
-            savedViews = nextVisible,
-            savedViewsStatus = status,
-            ready = true,
-        )
+        try {
+            withContext(ioDispatcher) {
+                val encoded = PullRequestListPreferencesCodec.encode(preferences, views)
+                prefs.edit().putString(KEY_PAYLOAD, encoded).apply()
+                overflowTail = nextOverflow
+                _state.value = PullRequestListPreferencesState(
+                    preferences = preferences,
+                    savedViews = nextVisible,
+                    savedViewsStatus = status,
+                    ready = true,
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
         return Result.success(Unit)
     }
 

@@ -131,6 +131,8 @@ public struct ThreadListPartitionInput: Sendable {
     public var priorityHolds: [String: Bool] = [:]
     /// RN `hiddenGoatBotThreadKeys`: leave GOAT Bot's threads out while not searching (Show GOAT Bot threads off).
     public var hidesGoatBotThreads = false
+    /// Known bot session thread IDs from the live bot roster (`BotRosterItem.activeThreadID`).
+    public var knownBotSessionThreadIDs: Set<String> = []
     /// RN `limit`: ordinary rows page 1 lists, plus 20 per Show more (`usePagedThreadList.ts:84-90`).
     public var pageLimit: Int = ThreadListPartition.previewCount
     /// Persisted expanded launch groups keyed by parent thread ID (`threadListLaunchGroupsExpanded`).
@@ -165,6 +167,38 @@ public struct ThreadListLayout: Sendable, Equatable {
     public let launchRevealParentIDs: [String]
     /// Folded unseen descendant thread IDs grouped under each parent row ID (for Priority mark-read/clear parity).
     public let foldedUnseenByParentID: [String: [String]]
+    /// Active bot coding threads shown in RN's collapsible `> Bots · N running` row above Priority.
+    public let runningBotThreads: [ThreadSummary]
+
+    public init(
+        items: [ThreadListItem],
+        priorityThreadIDs: [String],
+        workingCount: Int,
+        snoozedCount: Int,
+        settledCount: Int,
+        hiddenSettledCount: Int,
+        hiddenIdleCount: Int,
+        idleCount: Int,
+        hasAnyThreads: Bool,
+        launchRouteAncestorIDs: [String],
+        launchRevealParentIDs: [String],
+        foldedUnseenByParentID: [String: [String]],
+        runningBotThreads: [ThreadSummary] = []
+    ) {
+        self.items = items
+        self.priorityThreadIDs = priorityThreadIDs
+        self.workingCount = workingCount
+        self.snoozedCount = snoozedCount
+        self.settledCount = settledCount
+        self.hiddenSettledCount = hiddenSettledCount
+        self.hiddenIdleCount = hiddenIdleCount
+        self.idleCount = idleCount
+        self.hasAnyThreads = hasAnyThreads
+        self.launchRouteAncestorIDs = launchRouteAncestorIDs
+        self.launchRevealParentIDs = launchRevealParentIDs
+        self.foldedUnseenByParentID = foldedUnseenByParentID
+        self.runningBotThreads = runningBotThreads
+    }
 
     public var rows: [ThreadListRowModel] {
         items.compactMap { if case .row(let row) = $0 { return row } else { return nil } }

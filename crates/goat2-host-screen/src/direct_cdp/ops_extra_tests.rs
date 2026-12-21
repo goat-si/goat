@@ -374,6 +374,7 @@ async fn dialog_event_observe_and_dialog_op_preserve_sanitized_origin_and_url() 
                 emulation: None,
                 world: None,
                 op_lock: Arc::new(tokio::sync::Mutex::new(())),
+                paint_state: Default::default(),
                 changed: Arc::new(Notify::new()),
                 load_fired: true,
                 pierced_closed_nodes: HashSet::new(),

@@ -91,22 +91,42 @@ pub async fn verify_restored_worktree(
         )
         .await?
         .starts_with("true");
-        let index_rel = git_text(
+        // Isolate both the unmutated staged-index `write-tree` and the working-tree `add -A` +
+        // `write-tree` probes on a private `0600` index copy so verification never contends on
+        // `.git/index.lock` or mutates the live index. Run the staged-index `write-tree` FIRST
+        // before `add -A` modifies the isolated copy.
+        let isolated =
+            crate::worktree::isolated_index::IsolatedGitIndex::for_repo_async(cwd.clone())
+                .await
+                .map_err(|_| "verification".to_string())?;
+        let env = vec![isolated.env_pair()];
+        let actual_index_tree_bytes = git_raw(
             git,
             &cwd,
-            &["rev-parse", "--git-path", "index"],
+            &["write-tree"],
+            env.clone(),
+            None,
+            RESTORE_GIT_TIMEOUT,
+        )
+        .await?;
+        let actual_index_tree = String::from_utf8_lossy(&actual_index_tree_bytes)
+            .trim()
+            .to_string();
+        let expected_index_tree = git_text(
+            git,
+            &cwd,
+            &[
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                &format!("{snap}^2^{{tree}}"),
+            ],
             QUICK_TIMEOUT,
         )
         .await?;
-        let index_src = cwd.join(index_rel);
-        let tmp = TempIndexDir::new().map_err(|_| "verification".to_string())?;
-        let tmp_index = tmp.index_path();
-        copy_index_preserving_mtime(&index_src, &tmp_index)
-            .map_err(|_| "verification".to_string())?;
-        let env = vec![(
-            "GIT_INDEX_FILE".to_string(),
-            tmp_index.to_string_lossy().into_owned(),
-        )];
+        if actual_index_tree != expected_index_tree {
+            return Err("index-tree".into());
+        }
         let mut add_args = vec!["add", "-A"];
         if sparse {
             add_args.push("--sparse");
@@ -132,22 +152,6 @@ pub async fn verify_restored_worktree(
         .await?;
         if actual_tree != expected_tree {
             return Err("worktree-tree".into());
-        }
-        let actual_index_tree = git_text(git, &cwd, &["write-tree"], RESTORE_GIT_TIMEOUT).await?;
-        let expected_index_tree = git_text(
-            git,
-            &cwd,
-            &[
-                "rev-parse",
-                "--verify",
-                "--end-of-options",
-                &format!("{snap}^2^{{tree}}"),
-            ],
-            QUICK_TIMEOUT,
-        )
-        .await?;
-        if actual_index_tree != expected_index_tree {
-            return Err("index-tree".into());
         }
     }
     Ok(())

@@ -221,6 +221,22 @@
       "max": 0,
       "description": "Android ExpoView subclasses embedding RecyclerView/WebView/ViewPager2/NestedScrollView without override val shouldUseAndroidLayout = true (or manual onMeasure+onLayout) beyond scripts/android-expoview-layout-allowlist.json (custom subclasses of those views are outside the identifier scan; scripts/lib/ratchet-android-expoview.ts)"
     },
+    "ios-swift-file-lines-over-800": {
+      "max": 0,
+      "description": "Non-glyph Swift files in apps/mobile-ios/Sources/ with >= 800 lines (GoatProviderGlyph.swift and GoatFileEntryGlyph.swift excluded; scripts/lib/ratchet-native-mobile.ts)"
+    },
+    "android-kotlin-file-lines-over-800": {
+      "max": 0,
+      "description": "Non-glyph Kotlin files in apps/mobile-android/app/src/main/java/si/goat/mobile/ with >= 800 lines (GoatProviderGlyph.kt excluded; scripts/lib/ratchet-native-mobile.ts)"
+    },
+    "android-prod-java-util-base64": {
+      "max": 0,
+      "description": "java.util.Base64 occurrences in apps/mobile-android/app/src/main/ Kotlin/Java code (comments and strings excluded; prevents API 24-25 NoClassDefFoundError without desugaring; scripts/lib/ratchet-native-mobile.ts)"
+    },
+    "android-prod-reflection": {
+      "max": 18,
+      "description": "java.lang.reflect and Class.forName occurrences in apps/mobile-android/app/src/main/java/si/goat/mobile/ Kotlin/Java code (comments and strings excluded; shrink-only R8 safety ceiling; scripts/lib/ratchet-native-mobile.ts)"
+    },
     "recessed-precision-web-invariants": {
       "max": 0,
       "description": "Recessed Precision web invariants across production apps/web/src/**/*.{ts,tsx,css} (incl. lifted files): zero INV-02 side accent stripes, zero INV-06 unguarded backdrop-blur/filter, zero INV-07 <12px font literals, zero INV-09 forbidden solar.* glyphs, zero INV-10 ui will-change / box-shadow transitions, and timeline/rowVisibility.css content-visibility: auto intact (scripts/lib/ratchet-recessed-precision.ts)"

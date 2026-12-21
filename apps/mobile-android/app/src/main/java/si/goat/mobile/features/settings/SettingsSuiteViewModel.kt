@@ -182,56 +182,26 @@ class SettingsSuiteViewModel(
         }
     }
 
-    fun selectVoiceEnvironment(environmentId: String) {
-        state.update {
-            it.copy(
-                selectedVoiceEnvironmentId = environmentId,
-                voiceErrorMessage = null,
-                voiceBusy = true,
-                activeMutations = it.activeMutations + 1,
-            )
-        }
-        viewModelScope.launch {
-            try {
-                writeMutex.withLock {
-                    when (val result = service.loadVoiceModels(environmentId)) {
-                        is M4CResult.Success -> {
-                            ++loadGeneration
-                            state.update {
-                                it.copy(
-                                    loadState = SettingsSuiteLoadState.Loaded(result.value),
-                                    voiceErrorMessage = null,
-                                )
-                            }
-                        }
-                        is M4CResult.Failure -> state.update {
-                            it.copy(voiceErrorMessage = result.error.message.ifBlank { SettingsMicrophoneModel.LOAD_ERROR })
-                        }
-                    }
-                }
-            } finally {
-                state.update { it.copy(voiceBusy = false, activeMutations = it.activeMutations - 1) }
-            }
-        }
+    fun selectVoiceEnvironment(environmentId: String) = runSnapshotOp(
+        before = { it.copy(selectedVoiceEnvironmentId = environmentId, voiceErrorMessage = null, voiceBusy = true) },
+        after = { it.copy(voiceBusy = false) },
+        call = { service.loadVoiceModels(environmentId) },
+        onSuccess = { current, snapshot -> current.copy(loadState = SettingsSuiteLoadState.Loaded(snapshot), voiceErrorMessage = null) },
+        onFailure = { current, message -> current.copy(voiceErrorMessage = message.ifBlank { SettingsMicrophoneModel.LOAD_ERROR }) },
+    )
+
+    fun activateVoiceModel(environmentId: String, modelId: String, installed: Boolean) = runVoiceMutation(environmentId) {
+        if (installed) service.selectVoiceModel(environmentId, modelId) else service.downloadVoiceModel(environmentId, modelId)
     }
 
-    fun activateVoiceModel(environmentId: String, modelId: String, installed: Boolean) {
-        runVoiceMutation(environmentId) {
-            if (installed) service.selectVoiceModel(environmentId, modelId)
-            else service.downloadVoiceModel(environmentId, modelId)
-        }
-    }
-
-    fun removeVoiceModel(environmentId: String, modelId: String) {
-        runVoiceMutation(environmentId) { service.removeVoiceModel(environmentId, modelId) }
+    fun removeVoiceModel(environmentId: String, modelId: String) = runVoiceMutation(environmentId) {
+        service.removeVoiceModel(environmentId, modelId)
     }
 
     fun linkVoiceModels(environmentId: String, path: String) {
         val trimmed = path.trim()
         if (trimmed.isEmpty()) return
-        runVoiceMutation(environmentId, clearLinkPathOnSuccess = true) {
-            service.linkVoiceModels(environmentId, trimmed)
-        }
+        runVoiceMutation(environmentId, clearLinkPathOnSuccess = true) { service.linkVoiceModels(environmentId, trimmed) }
     }
 
     private fun runVoiceMutation(
@@ -239,36 +209,24 @@ class SettingsSuiteViewModel(
         clearLinkPathOnSuccess: Boolean = false,
         operation: suspend () -> M4CResult<SettingsSuiteSnapshot>,
     ) {
-        val snapshot = (state.value.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot
-        val env = snapshot?.environments?.firstOrNull { it.id == environmentId }
+        val env = (state.value.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot?.environments?.firstOrNull { it.id == environmentId }
         if (env != null && !env.connected) {
             state.update { it.copy(voiceErrorMessage = SettingsMicrophoneModel.NOT_CONNECTED_ERROR) }
             return
         }
-        state.update { it.copy(voiceBusy = true, voiceErrorMessage = null, activeMutations = it.activeMutations + 1) }
-        viewModelScope.launch {
-            try {
-                writeMutex.withLock {
-                    when (val result = operation()) {
-                        is M4CResult.Success -> {
-                            ++loadGeneration
-                            state.update {
-                                it.copy(
-                                    loadState = SettingsSuiteLoadState.Loaded(result.value),
-                                    voiceErrorMessage = null,
-                                    voiceLinkPath = if (clearLinkPathOnSuccess) "" else it.voiceLinkPath,
-                                )
-                            }
-                        }
-                        is M4CResult.Failure -> state.update {
-                            it.copy(voiceErrorMessage = result.error.message.ifBlank { SettingsMicrophoneModel.UPDATE_ERROR })
-                        }
-                    }
-                }
-            } finally {
-                state.update { it.copy(voiceBusy = false, activeMutations = it.activeMutations - 1) }
-            }
-        }
+        runSnapshotOp(
+            before = { it.copy(voiceBusy = true, voiceErrorMessage = null) },
+            after = { it.copy(voiceBusy = false) },
+            call = operation,
+            onSuccess = { current, snapshot ->
+                current.copy(
+                    loadState = SettingsSuiteLoadState.Loaded(snapshot),
+                    voiceErrorMessage = null,
+                    voiceLinkPath = if (clearLinkPathOnSuccess) "" else current.voiceLinkPath,
+                )
+            },
+            onFailure = { current, message -> current.copy(voiceErrorMessage = message.ifBlank { SettingsMicrophoneModel.UPDATE_ERROR }) },
+        )
     }
 
     fun request(confirmation: SettingsConfirmation) = state.update { it.copy(pendingConfirmation = confirmation) }

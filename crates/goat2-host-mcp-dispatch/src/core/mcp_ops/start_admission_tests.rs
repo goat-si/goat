@@ -358,10 +358,16 @@ async fn an_interrupt_the_engine_never_answers_delays_the_next_start_at_most_the
 async fn deleting_a_thread_is_not_blocked_by_an_interrupt_the_engine_never_answers() {
     let (fx, _armed, _cards, _first, never) = stale_interrupt_fixture().await;
     let _second_hold = fx.fake.hold_all_turn_starts();
-    let (reply, _unawaited) = tokio::sync::oneshot::channel();
+    let (reply, resumed) = tokio::sync::oneshot::channel();
     assert!(fx.host.send(&fx.child, Msg::ResumeQueue(reply)));
+    tokio::time::timeout(HANG_GUARD, resumed)
+        .await
+        .expect("the queue resumes")
+        .expect("the actor answers")
+        .expect("resuming succeeds");
 
-    let deleted = tokio::time::timeout(
+    // A person's delete must refuse the resumed busy thread without disturbing it.
+    let refused = tokio::time::timeout(
         HANG_GUARD,
         crate::api::WsHost::command(
             &fx.host,
@@ -374,8 +380,18 @@ async fn deleting_a_thread_is_not_blocked_by_an_interrupt_the_engine_never_answe
         ),
     )
     .await
-    .expect("deleting the thread must not wait on an interrupt the engine never answers");
+    .expect("public deletion must answer while the interrupt is held")
+    .expect_err("a busy thread must be stopped before public deletion");
+    assert_eq!(refused.reason, "not_allowed");
+    assert!(refused.message.contains("Stop the thread"), "{refused:?}");
+    assert!(fx.host.store().card(&fx.child).is_some());
+
+    // Internal cleanup is allowed to force deletion and must not wait for the stale interrupt.
+    let deleted = tokio::time::timeout(HANG_GUARD, fx.host.delete_thread(&fx.child))
+        .await
+        .expect("forced deletion must not wait on an interrupt the engine never answers");
     assert!(deleted.is_ok(), "{deleted:?}");
+    assert!(fx.host.store().card(&fx.child).is_none());
     drop(never);
     fx.host.shutdown().await;
 }

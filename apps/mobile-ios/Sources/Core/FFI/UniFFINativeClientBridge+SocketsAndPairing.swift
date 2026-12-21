@@ -5,27 +5,52 @@ import GoatClientCore
 extension UniFFINativeClientBridge {
     private final class ManagedPenSocketListener: PenSocketListener, @unchecked Sendable {
         private let environmentID: String
+        private let wsPath: String
         private weak var bridge: UniFFINativeClientBridge?
         private let lock = NSLock()
         private var attachmentEpoch: UInt64 = 0
 
-        init(environmentID: String, bridge: UniFFINativeClientBridge) {
+        init(environmentID: String, wsPath: String, bridge: UniFFINativeClientBridge) {
             self.environmentID = environmentID
+            self.wsPath = wsPath
             self.bridge = bridge
         }
 
         func onOpen(socketId: String, generation: UInt64, path: PenPathKind) throws {
             guard let bridge else { return }
             let now = UniFFINativeClientBridge.nowMs()
-            do {
-                let outcome = try bridge.handle.attachSocket(
-                    environmentId: environmentID,
-                    socketId: socketId,
-                    nowMs: now
+            // Offer `client_ws.zstd/1` (+ pinned dictionary, RN parity) BEFORE `attachSocket` wakes
+            // `drainQueue` -> `subscribe_cards`, so `transport_negotiate` is deterministically frame #0
+            // in `slot.outbound` (Rust transitions `slot.phase` to `Active` prior to invoking `onOpen`).
+            let zstdOffered = UniFFINativeClientBridge.negotiateClientWsZstdOnOpen(
+                socketID: socketId,
+                epoch: generation,
+                wsPath: wsPath
+            ) { sockID, reqID, includeSchemaBinary in
+                try bridge.handle.penTransport().offerClientWsZstd(
+                    socketId: sockID,
+                    reqId: reqID,
+                    includeSchemaBinary: includeSchemaBinary
                 )
-                lock.withLock { attachmentEpoch = outcome.attachmentEpoch }
-                bridge.recordAttachmentEpoch(environmentID: environmentID, socketID: socketId, epoch: outcome.attachmentEpoch)
-                GoatCoreLog.info("Pen socket opened env=\(environmentID) socketId=\(socketId) epoch=\(outcome.attachmentEpoch) path=\(path)")
+            }
+            do {
+                // Serialize `attachSocket` + `recordAttachmentEpoch` under `ffiLifecycleLock` so
+                // `drainQueue` / `subscribeTopic` can never observe the open event with stale epoch 1 (`P0-5`).
+                let outcome = try bridge.ffiLifecycleLock.withLock { () -> FfiRpcAttachOutcome in
+                    let attached = try bridge.handle.attachSocket(
+                        environmentId: environmentID,
+                        socketId: socketId,
+                        nowMs: now
+                    )
+                    lock.withLock { attachmentEpoch = attached.attachmentEpoch }
+                    bridge.recordAttachmentEpoch(
+                        environmentID: environmentID,
+                        socketID: socketId,
+                        epoch: attached.attachmentEpoch
+                    )
+                    return attached
+                }
+                GoatCoreLog.info("Pen socket opened env=\(environmentID) socketId=\(socketId) epoch=\(outcome.attachmentEpoch) path=\(path) zstdOffered=\(zstdOffered)")
             } catch {
                 GoatCoreLog.error("Pen socket onOpen attach failed env=\(environmentID) socketId=\(socketId): \(error)")
             }
@@ -71,10 +96,18 @@ extension UniFFINativeClientBridge {
             guard let bridge, !text.isEmpty else { return }
             let epoch = lock.withLock { attachmentEpoch }
             guard !bridge.isStaleSocket(environmentID: environmentID, socketID: socketId, epoch: epoch) else { return }
-            let lane = UniFFINativeClientBridge.InboundFrameLaneClassifier.classify(rawJSON: text)
+            let classified = UniFFINativeClientBridge.InboundFrameLaneClassifier.classifyEnvelope(rawJSON: text)
+            if classified.lane == .transportControl {
+                // Rust `PenTransportManager` already applied `transport_negotiated` synchronously
+                // before invoking `onTextFrame`; swallow grant/rejection cleanly without RPC errors.
+                if classified.frameType == "error" {
+                    GoatCoreLog.info("Transport zstd negotiation declined by host env=\(environmentID) socketId=\(socketId) reqId=\(classified.reqID ?? "")")
+                }
+                return
+            }
             // Keepalives reply inline so host ping deadlines never stall; only short-circuit when
             // `buildPongReplyIfPing` confirms a genuine top-level ping so no frame is ever dropped.
-            if lane == .ping {
+            if classified.lane == .ping {
                 if let parsedRoot = LiveGoatCoreClientProjections.parseJSONObject(text),
                    let pong = LiveGoatCoreClientFrames.buildPongReplyIfPing(root: parsedRoot) {
                     try? bridge.sendRawText(socketID: socketId, text: pong)
@@ -82,8 +115,53 @@ extension UniFFINativeClientBridge {
                 }
             }
             let envID = environmentID
-            let effectiveLane: UniFFINativeClientBridge.InboundFrameLane = (lane == .ping) ? .urgent : lane
-            bridge.inboundFrameDispatcher.enqueue(lane: effectiveLane) { [weak bridge] in
+            if classified.lane == .bulk {
+                bridge.inboundFrameDispatcher.enqueueBulk(
+                    environmentID: envID,
+                    socketID: socketId,
+                    attachmentEpoch: epoch,
+                    frameType: classified.frameType ?? "",
+                    rawJSON: text,
+                    isStale: { [weak bridge] staleEnv, staleSock, staleEpoch in
+                        guard let bridge else { return true }
+                        return bridge.isStaleSocket(environmentID: staleEnv, socketID: staleSock, epoch: staleEpoch)
+                    },
+                    deliver: { [weak bridge] delivery in
+                        guard let bridge else { return }
+                        if let dict = delivery.preParsed?.dict {
+                            bridge.recordInboundRpcErrorIfPresent(dict)
+                        }
+                        let ingested = bridge.ffiLifecycleLock.withLock { () -> Bool in
+                            guard !bridge.isStaleSocket(
+                                environmentID: delivery.environmentID,
+                                socketID: delivery.socketID,
+                                epoch: delivery.attachmentEpoch
+                            ) else { return false }
+                            _ = try? bridge.handle.ingestRawFrame(
+                                environmentId: delivery.environmentID,
+                                socketId: delivery.socketID,
+                                attachmentEpoch: delivery.attachmentEpoch,
+                                rawJson: delivery.rawJSON,
+                                nowMs: UniFFINativeClientBridge.nowMs()
+                            )
+                            return true
+                        }
+                        guard ingested, !bridge.isStaleSocket(
+                            environmentID: delivery.environmentID,
+                            socketID: delivery.socketID,
+                            epoch: delivery.attachmentEpoch
+                        ) else { return }
+                        bridge.notifyInboundFrame(
+                            environmentID: delivery.environmentID,
+                            socketID: delivery.socketID,
+                            rawJSON: delivery.rawJSON,
+                            preParsed: delivery.preParsed
+                        )
+                    }
+                )
+                return
+            }
+            bridge.inboundFrameDispatcher.enqueue(lane: .urgent) { [weak bridge] in
                 guard let bridge else { return }
                 guard !bridge.isStaleSocket(environmentID: envID, socketID: socketId, epoch: epoch) else { return }
                 // Parse JSON ONCE off Tokio and outside all locks; reuse across RPC error extraction & frames.
@@ -128,14 +206,16 @@ extension UniFFINativeClientBridge {
             wsPath: request.wsPath,
             timeoutMs: UInt64(request.timeoutMs)
         )
-        let listener = ManagedPenSocketListener(environmentID: environmentID, bridge: self)
+        let listener = ManagedPenSocketListener(environmentID: environmentID, wsPath: request.wsPath, bridge: self)
         GoatCoreLog.info("Opening Pen socket via PenTransportManager env=\(environmentID) socketId=\(request.socketID) nodeId=\(request.nodeID)")
         try handle.penTransport().openSocket(options: options, listener: listener)
     }
 
     public func closeManagedSocket(socketID: String, reason: String) {
-        lock.withLock {
-            socketFence.markClosed(environmentID: nil, socketID: socketID)
+        ffiLifecycleLock.withLock {
+            lock.withLock {
+                socketFence.markClosed(environmentID: nil, socketID: socketID)
+            }
         }
         _ = try? handle.penTransport().closeSocket(socketId: socketID, code: 1000, reason: reason)
     }
@@ -158,6 +238,18 @@ extension UniFFINativeClientBridge {
         }
     }
 
+    func resolvedAttachmentEpoch(environmentID: String, socketID: String) -> UInt64 {
+        if let direct = lock.withLock({ socketFence.attachmentEpochsBySocket[socketID] }), direct > 0 {
+            return direct
+        }
+        // Synchronize with any in-flight `onOpen` (`attachSocket` + `recordAttachmentEpoch`) under `ffiLifecycleLock`.
+        return ffiLifecycleLock.withLock {
+            lock.withLock {
+                Self.resolvedSocketAttachmentEpoch(environmentID: environmentID, socketID: socketID, fence: socketFence)
+            }
+        }
+    }
+
     public func sendRpcRequest(
         socketID: String,
         environmentID: String,
@@ -166,7 +258,7 @@ extension UniFFINativeClientBridge {
         clientRequestID: String?,
         timeoutMs: UInt64?
     ) throws -> String {
-        let epoch = lock.withLock { socketFence.attachmentEpochsBySocket[socketID] ?? 1 }
+        let epoch = resolvedAttachmentEpoch(environmentID: environmentID, socketID: socketID)
         let spec = FfiRpcRequestSpec(
             environmentId: environmentID,
             method: canonicalHostWsMethod(method: method),
@@ -201,11 +293,15 @@ extension UniFFINativeClientBridge {
         paramsJSON: String?,
         cursor: String?
     ) throws {
-        let epoch = lock.withLock { socketFence.attachmentEpochsBySocket[socketID] ?? 1 }
-        let scopeSuffix = paramsJSON ?? topic
+        let epoch = resolvedAttachmentEpoch(environmentID: environmentID, socketID: socketID)
+        let scopeID = Self.boundedSubscriptionScopeID(
+            environmentID: environmentID,
+            topic: topic,
+            paramsJSON: paramsJSON
+        )
         do {
             let outbound = try handle.rpc().subscribe(
-                scopeId: "\(environmentID):\(topic):\(scopeSuffix)",
+                scopeId: scopeID,
                 socketId: socketID,
                 attachmentEpoch: epoch,
                 topic: FfiStreamTopic(environmentId: environmentID, topic: topic, cursor: cursor),

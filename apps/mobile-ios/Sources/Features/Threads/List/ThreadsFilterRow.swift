@@ -3,6 +3,7 @@ import SwiftUI
 /// RN `ThreadListFilters` (`ThreadListFilters.tsx:293-456`): Machine pill, Terminals, All projects, reset.
 struct ThreadsFilterRow: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let machines: [MachineSummary]
     let selectedMachineName: String?
     let needsYouCount: Int
@@ -30,8 +31,10 @@ struct ThreadsFilterRow: View {
                                      needsYouCount: needsYouCount, isActive: selectedMachineName != nil,
                                      onTap: onMachines)
                 if showsTerminalsChip {
+                    let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+                    let terminalsLabel = MobileFeatureL10n.string(.threadsTerminals, locale: effectiveLocale)
                     Button(action: onToggleTerminals) {
-                        RNCompactChip(label: terminalsCount.map { "Terminals \($0)" } ?? "Terminals",
+                        RNCompactChip(label: terminalsCount.map { "\(terminalsLabel) \($0)" } ?? terminalsLabel,
                                       isSelected: terminalsSelected, isGlass: true) {
                             Image(systemName: "terminal")
                                 .font(.footnote.weight(.medium))
@@ -41,7 +44,7 @@ struct ThreadsFilterRow: View {
                         .frame(minHeight: GoatTokens.Layout.minTouchTarget)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(terminalsCount.map { "Terminals, \($0) running" } ?? "Terminals")
+                    .accessibilityLabel(terminalsCount.map { "\(terminalsLabel), \($0)" } ?? terminalsLabel)
                     .accessibilityAddTraits(terminalsSelected ? .isSelected : [])
                 }
                 if !terminalsSelected { projectControl }
@@ -70,7 +73,9 @@ struct ThreadsFilterRow: View {
 
     @ViewBuilder
     private var projectControl: some View {
-        let label = selectedProjectLabel ?? "All projects"
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        let allProjectsLabel = MobileFeatureL10n.string(.threadsAllProjects, locale: effectiveLocale)
+        let label = selectedProjectLabel ?? allProjectsLabel
         if projects.count > Self.projectSheetThreshold {
             Button { projectSheetOpen = true } label: {
                 RNCompactChip(label: label, isSelected: selectedProject != nil, trailingSymbol: "chevron.down", isGlass: true)
@@ -87,7 +92,7 @@ struct ThreadsFilterRow: View {
                         get: { selectedProject },
                         set: { onSelectProject($0) }
                     )) {
-                        Text("All projects").tag(String?.none)
+                        Text(allProjectsLabel).tag(String?.none)
                         ForEach(projects, id: \.key) { Text($0.label).tag(String?.some($0.key)) }
                     }
                     .pickerStyle(.inline)
@@ -110,6 +115,7 @@ struct ThreadsFilterRow: View {
 /// RN `ProjectPickerSheet` (`ThreadListFilters.tsx:40-291`): searchable "Projects" form sheet; the query clears on close.
 struct ThreadsProjectPickerSheet: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Environment(\.dismiss) private var dismiss
     let projects: [ThreadProjectOption]
     let selected: String?
@@ -129,7 +135,11 @@ struct ThreadsProjectPickerSheet: View {
                 } else {
                     List {
                         if query.trimmingCharacters(in: .whitespaces).isEmpty {
-                            row("All projects", isSelected: selected == nil) { choose(nil) }
+                            let allProjectsLabel = MobileFeatureL10n.string(
+                                .threadsAllProjects,
+                                locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+                            )
+                            row(allProjectsLabel, isSelected: selected == nil) { choose(nil) }
                         }
                         ForEach(matches, id: \.key) { project in
                             row(project.label, isSelected: selected == project.key) { choose(project.key) }
@@ -148,7 +158,9 @@ struct ThreadsProjectPickerSheet: View {
                 }
                 ToolbarItem(placement: .cancellationAction) {
                     Button { dismiss() } label: { Image(systemName: "xmark") }
-                        .accessibilityLabel("Close")
+                        .accessibilityLabel(
+                            GoatL10n.string(.actionClose, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+                        )
                 }
             }
             #if os(iOS)
@@ -182,15 +194,17 @@ struct ThreadsProjectPickerSheet: View {
 /// RN `WorkspaceSearchField` for Threads: autofocus on open, clear refocuses, the search key dismisses the keyboard.
 struct ThreadsSearchField: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Binding var text: String
     @FocusState private var focused: Bool
 
     var body: some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(palette.iconMuted.color)
                 .accessibilityHidden(true)
-            TextField("Search threads", text: $text)
+            TextField(GoatL10n.string(.threadsSearchPlaceholder, locale: effectiveLocale), text: $text)
                 .focused($focused)
                 .submitLabel(.search)
                 .onSubmit { focused = false }

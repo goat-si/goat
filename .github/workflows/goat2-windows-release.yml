@@ -620,6 +620,8 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: goat2-release-v2-${{ matrix.key }}
+          add-job-id-key: false
+          cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/goat2' }}
 
       # Keep Electron binary download enabled (do not set ELECTRON_SKIP_BINARY_DOWNLOAD=1) for desktop packaging.

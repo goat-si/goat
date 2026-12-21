@@ -13,6 +13,7 @@
 //! Secret rule for this module: no token, refresh token, client secret, authorization code or
 //! PKCE verifier is ever logged, put in an error, a `Debug` output or a wire shape.
 
+pub mod challenge;
 pub mod discovery;
 mod fetch;
 mod flow;
@@ -35,6 +36,10 @@ use goat2_contracts::{
 use goat2_host_kit::settings::SettingsStore;
 use goat2_host_secrets::mcp_oauth_store::McpOAuthTokenStore;
 
+pub use challenge::{
+    McpOAuthChallenge, McpOAuthReauthAction, MetadataUrlRejection, parse_bearer_challenge,
+    parse_bearer_challenge_headers, validate_challenge_metadata_url,
+};
 pub use gateway::{GATEWAY_SIGN_IN_ERROR, gateway_router};
 pub use goat2_host_secrets::mcp_oauth_sealed as sealed_store;
 pub use inject::{GatewaySession, gateway_url, resolve_session};
@@ -100,6 +105,8 @@ pub struct McpOAuthBroker {
     live_redaction_guards: Mutex<HashMap<String, goat2_secret_redaction::LiveSecretGroup>>,
     /// Bumped on every sign-in state change ([McpOAuthBroker::watch_changes]).
     changes: tokio::sync::watch::Sender<u64>,
+    /// Bounded active mid-tool OAuth challenges keyed by `oauth_storage_key(server, account_id)`.
+    pending_challenges: Mutex<challenge::PendingChallengeStore>,
     /// Wakes [McpOAuthBroker::spawn_record_reconcile] whenever a pending revocation is queued so
     /// timed retries run even without a settings change (#5822).
     revoke_wake: Arc<tokio::sync::Notify>,
@@ -129,6 +136,7 @@ impl McpOAuthBroker {
             mobile_return_schemes: Mutex::new(HashMap::new()),
             live_redaction_guards: Mutex::new(HashMap::new()),
             changes: tokio::sync::watch::channel(0).0,
+            pending_challenges: Mutex::new(challenge::PendingChallengeStore::default()),
             revoke_wake: Arc::new(tokio::sync::Notify::new()),
         }
     }
@@ -280,6 +288,50 @@ impl McpOAuthBroker {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .retain(|k, _| !k.starts_with(&bare_prefix) && !k.starts_with(&acct_prefix));
+    }
+
+    /// Returns the active mid-tool OAuth challenge for `(server, account_id)` if it matches the
+    /// server's currently configured HTTP URL and has not expired.
+    pub fn pending_challenge(
+        &self,
+        server: &str,
+        account_id: Option<&str>,
+    ) -> Option<challenge::McpOAuthChallenge> {
+        let settings = self.settings.get();
+        let url = Self::http_url(&settings, server)?;
+        let storage_key = goat2_contracts::oauth_storage_key(server, account_id);
+        self.pending_challenges
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_for_url(&storage_key, &url, now_ms())
+    }
+
+    pub(crate) fn record_challenge(
+        &self,
+        server: &str,
+        account_id: Option<&str>,
+        server_url: &str,
+        challenge: challenge::McpOAuthChallenge,
+    ) {
+        let storage_key = goat2_contracts::oauth_storage_key(server, account_id);
+        self.pending_challenges
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .record(storage_key, server_url.to_owned(), challenge, now_ms());
+    }
+
+    pub(crate) fn clear_challenge(&self, storage_key: &str) {
+        self.pending_challenges
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(storage_key);
+    }
+
+    pub(crate) fn clear_challenges_for_server(&self, server: &str) {
+        self.pending_challenges
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove_server_all(server);
     }
 
     /// The configured URL of HTTP server `name`.

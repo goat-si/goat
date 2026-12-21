@@ -23,10 +23,10 @@ internal fun RoutineManagement(snapshot: GoatBotFullSnapshot, edits: RoutineEdit
             text = { Text(row.title) },
             confirmButton = {
                 TextButton(onClick = { edits.confirmDelete(row) }) {
-                    Text("Delete", color = GoatTheme.colors.danger)
+                    Text(stringResource(R.string.library_rn_da49b8271b9dffa0), color = GoatTheme.colors.danger)
                 }
             },
-            dismissButton = { TextButton(onClick = edits::cancel) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = edits::cancel) { Text(stringResource(R.string.bot_roster_cancel)) } },
         )
     }
     state.deleteError?.let {
@@ -66,8 +66,8 @@ private fun CheckInForm(edits: RoutineEdits, state: RoutineEditState) {
         }
         state.createError?.let { Text("Couldn't save the check-in: $it", color = GoatTheme.colors.danger) }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            TextButton(enabled = !state.busy, onClick = { edits.cancel(); open = false }) { Text("Cancel") }
-            TextButton(enabled = !state.busy, onClick = { edits.createCheckIn(time, days) }) { Text("Save") }
+            TextButton(enabled = !state.busy, onClick = { edits.cancel(); open = false }) { Text(stringResource(R.string.bot_roster_cancel)) }
+            TextButton(enabled = !state.busy, onClick = { edits.createCheckIn(time, days) }) { Text(stringResource(R.string.library_rn_762fcce45b65eea9)) }
         }
     }
 }

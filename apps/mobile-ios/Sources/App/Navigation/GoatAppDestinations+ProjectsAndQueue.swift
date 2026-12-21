@@ -33,38 +33,73 @@ extension GoatAppDestinations {
             Task { await workspace.refresh() }
         }
 
+        let navigateRoute: @MainActor (GoatRoute) -> Void = { [weak workspace] route in
+            workspace?.navigator.navigate(route)
+        }
+
+        let makeViewModelWithEnv: @MainActor (String?) -> ProjectsManagerViewModel = { envID in
+            let vm = makeViewModel()
+            if let envID = envID?.trimmingCharacters(in: .whitespacesAndNewlines), !envID.isEmpty {
+                vm.selectedEnvironmentID = envID
+            }
+            return vm
+        }
+
         registry.register(.addProject) { _ in
             AddProjectStatefulHost(makeViewModel: makeViewModel) { vm in
-                AddProjectSourceView(viewModel: vm, onConnectHub: connectHub, onOpenNewTaskDraft: openDraft)
+                AddProjectSourceView(
+                    viewModel: vm,
+                    onConnectHub: connectHub,
+                    onOpenNewTaskDraft: openDraft,
+                    onNavigate: navigateRoute
+                )
             }
         }
-        registry.register(.addProjectNew) { _ in
-            AddProjectStatefulHost(makeViewModel: makeViewModel) { vm in
+        registry.register(.addProjectNew) { route in
+            let envID: String? = {
+                if case .addProjectNew(let params) = route { return params.values["environmentId"] }
+                return nil
+            }()
+            AddProjectStatefulHost(makeViewModel: { makeViewModelWithEnv(envID) }) { vm in
                 AddProjectNewView(viewModel: vm, onConnectHub: connectHub, onOpenNewTaskDraft: openDraft)
             }
         }
-        registry.register(.addProjectLocal) { _ in
-            AddProjectStatefulHost(makeViewModel: makeViewModel) { vm in
+        registry.register(.addProjectLocal) { route in
+            let envID: String? = {
+                if case .addProjectLocal(let params) = route { return params.values["environmentId"] }
+                return nil
+            }()
+            AddProjectStatefulHost(makeViewModel: { makeViewModelWithEnv(envID) }) { vm in
                 AddProjectLocalView(viewModel: vm, onConnectHub: connectHub, onOpenNewTaskDraft: openDraft)
             }
         }
         registry.register(.addProjectRepository) { route in
-            let providerID: String? = {
-                if case .addProjectRepository(let params) = route { return params.values["providerId"] }
-                return nil
+            let params: GoatRouteParams = {
+                if case .addProjectRepository(let p) = route { return p }
+                return .none
             }()
-            AddProjectStatefulHost(makeViewModel: makeViewModel) { vm in
+            let providerID = params.values["providerId"]
+            let envID = params.values["environmentId"]
+            AddProjectStatefulHost(makeViewModel: { makeViewModelWithEnv(envID) }) { vm in
                 AddProjectRepositoryView(
                     viewModel: vm,
                     providerID: providerID,
                     onConnectHub: connectHub,
-                    onOpenNewTaskDraft: openDraft
+                    onOpenNewTaskDraft: openDraft,
+                    onNavigate: navigateRoute
                 )
             }
         }
-        registry.register(.addProjectDestination) { _ in
-            AddProjectStatefulHost(makeViewModel: makeViewModel) { vm in
-                AddProjectLocalView(viewModel: vm, onConnectHub: connectHub, onOpenNewTaskDraft: openDraft)
+        registry.register(.addProjectDestination) { route in
+            let parsed = AddProjectDestinationRouteParams.parse(from: route)
+            AddProjectStatefulHost(makeViewModel: { makeViewModelWithEnv(parsed.environmentID) }) { vm in
+                AddProjectDestinationView(
+                    viewModel: vm,
+                    remoteURL: parsed.remoteURL,
+                    repositoryTitle: parsed.repositoryTitle,
+                    onConnectHub: connectHub,
+                    onOpenNewTaskDraft: openDraft
+                )
             }
         }
 
@@ -73,6 +108,31 @@ extension GoatAppDestinations {
                 ThreadQueueRouteSheetView(ref: ref, workspace: workspace)
             }
         }
+    }
+}
+
+internal struct AddProjectDestinationRouteParams: Sendable, Equatable {
+    let environmentID: String?
+    let remoteURL: String
+    let repositoryTitle: String
+
+    static func parse(from route: GoatRoute) -> AddProjectDestinationRouteParams {
+        guard case .addProjectDestination(let params) = route else {
+            return AddProjectDestinationRouteParams(environmentID: nil, remoteURL: "", repositoryTitle: "")
+        }
+        let nonEmpty: (String) -> String? = { key in
+            guard let raw = params.values[key]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !raw.isEmpty else { return nil }
+            return raw
+        }
+        let envID = nonEmpty("environmentId")
+        let remoteURL = nonEmpty("remoteUrl") ?? nonEmpty("remoteURL") ?? ""
+        let title = nonEmpty("repositoryTitle") ?? nonEmpty("repositoryName") ?? remoteURL
+        return AddProjectDestinationRouteParams(
+            environmentID: envID,
+            remoteURL: remoteURL,
+            repositoryTitle: title
+        )
     }
 }
 
@@ -110,85 +170,83 @@ private struct ThreadQueueRouteSheetView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if isLoading && detail == nil {
-                    GoatLoadingSkeletonView(label: "Loading queue", rowCount: 3)
-                } else if let errorMessage, detail == nil {
-                    GoatErrorStateView(title: "Queue unavailable", message: errorMessage) {
-                        Task { await reload() }
-                    }
-                } else if let entries = detail?.outboxEntries, !entries.isEmpty {
-                    List {
-                        ForEach(entries) { entry in
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text(entry.text.isEmpty ? "Queued attachment" : entry.text)
-                                    .font(.body)
-                                    .foregroundStyle(palette.foreground.color)
-                                    .lineLimit(4)
-                                HStack(spacing: 12) {
-                                    Text(QueuedMessagePresentation.statusLabel(for: entry))
-                                        .font(.caption)
-                                        .foregroundStyle(palette.foregroundMuted.color)
-                                    Spacer()
-                                    Button("Retry") {
-                                        Task {
-                                            do {
-                                                _ = try await workspace.client.retryOutboxMessage(entryID: entry.id)
-                                                errorMessage = nil
-                                                await reload()
-                                            } catch {
-                                                errorMessage = error.localizedDescription
-                                            }
+        Group {
+            if isLoading && detail == nil {
+                GoatLoadingSkeletonView(label: "Loading queue", rowCount: 3)
+            } else if let errorMessage, detail == nil {
+                GoatErrorStateView(title: "Queue unavailable", message: errorMessage) {
+                    Task { await reload() }
+                }
+            } else if let entries = detail?.outboxEntries, !entries.isEmpty {
+                List {
+                    ForEach(entries) { entry in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(entry.text.isEmpty ? "Queued attachment" : entry.text)
+                                .font(.body)
+                                .foregroundStyle(palette.foreground.color)
+                                .lineLimit(4)
+                            HStack(spacing: 12) {
+                                Text(QueuedMessagePresentation.statusLabel(for: entry))
+                                    .font(.caption)
+                                    .foregroundStyle(palette.foregroundMuted.color)
+                                Spacer()
+                                Button("Retry") {
+                                    Task {
+                                        do {
+                                            _ = try await workspace.client.retryOutboxMessage(entryID: entry.id)
+                                            errorMessage = nil
+                                            await reload()
+                                        } catch {
+                                            errorMessage = error.localizedDescription
                                         }
                                     }
-                                    .font(.caption.weight(.medium))
-                                    Button("Cancel", role: .destructive) {
-                                        Task {
-                                            do {
-                                                try await workspace.client.cancelOutboxMessage(entryID: entry.id)
-                                                errorMessage = nil
-                                                await reload()
-                                            } catch {
-                                                errorMessage = error.localizedDescription
-                                            }
-                                        }
-                                    }
-                                    .font(.caption.weight(.medium))
                                 }
+                                .font(.caption.weight(.medium))
+                                Button("Cancel", role: .destructive) {
+                                    Task {
+                                        do {
+                                            try await workspace.client.cancelOutboxMessage(entryID: entry.id)
+                                            errorMessage = nil
+                                            await reload()
+                                        } catch {
+                                            errorMessage = error.localizedDescription
+                                        }
+                                    }
+                                }
+                                .font(.caption.weight(.medium))
                             }
-                            .padding(.vertical, 4)
                         }
+                        .padding(.vertical, 4)
                     }
-                    #if os(iOS)
-                    .listStyle(.insetGrouped)
-                    #endif
-                } else {
-                    VStack(spacing: 10) {
-                        Image(systemName: "tray")
-                            .font(.title2)
-                            .foregroundStyle(palette.foregroundMuted.color)
-                        Text("No queued messages")
-                            .font(.headline)
-                            .foregroundStyle(palette.foreground.color)
-                        Text("Follow-ups you queue while the agent is busy appear here.")
-                            .font(.subheadline)
-                            .foregroundStyle(palette.foregroundMuted.color)
-                            .multilineTextAlignment(.center)
-                    }
-                    .padding(24)
                 }
+                #if os(iOS)
+                .listStyle(.insetGrouped)
+                #endif
+            } else {
+                VStack(spacing: 10) {
+                    Image(systemName: "tray")
+                        .font(.title2)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                    Text("No queued messages")
+                        .font(.headline)
+                        .foregroundStyle(palette.foreground.color)
+                    Text("Follow-ups you queue while the agent is busy appear here.")
+                        .font(.subheadline)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .multilineTextAlignment(.center)
+                }
+                .padding(24)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(palette.screen.color.ignoresSafeArea())
-            .navigationTitle("Queued messages")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(palette.screen.color.ignoresSafeArea())
+        .navigationTitle("Queued messages")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Done") { dismiss() }
             }
         }
         .task { await reload() }

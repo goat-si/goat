@@ -197,12 +197,19 @@ final class LiveBuild7ForensicQAFixesTests: XCTestCase {
             ])
             bridge.emitInboundFrame(environmentID: envID, socketID: "sock-burst", rawJSON: cardFrame)
         }
-        // Flush via `cards_caught_up` (must notify immediately on catch-up).
+        // Flush via `cards_caught_up` (Build 11 P0-1 coalesces catch-up through the 60ms workspace coalescer).
         bridge.emitInboundFrame(
             environmentID: envID,
             socketID: "sock-burst",
             rawJSON: LiveGoatCoreClientProjections.encodeJSON(["type": "cards_caught_up", "subId": "sub-cards"])
         )
+        if workspaceNotifs.count == 0 {
+            let flushExpectation = XCTNSNotificationExpectation(name: .goatLiveWorkspaceDidChange)
+            await fulfillment(of: [flushExpectation], timeout: 2.0)
+        }
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            client.workspaceNotifyQueue.async { cont.resume() }
+        }
 
         XCTAssertLessThanOrEqual(
             workspaceNotifs.count,
@@ -212,7 +219,7 @@ final class LiveBuild7ForensicQAFixesTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(
             workspaceNotifs.count,
             1,
-            "cards_caught_up must ensure at least one workspace notification is posted"
+            "cards_caught_up must ensure at least one coalesced workspace notification is posted"
         )
         XCTAssertEqual(
             threadNotifs.count,
@@ -449,12 +456,17 @@ final class LiveBuild7ForensicQAFixesTests: XCTestCase {
         }
     }
 
-    // MARK: - Bug #4: `enqueueBotHydration` Must Prioritize `activeMachineID` First Ahead of Queued Hosts
+    // MARK: - Bug #4: Pen-Safe Bot Hydration Avoids Local `list_bots {}` Starvation & Hydrates Active Host + Pool Hub
 
     func testBug4_EnqueueBotHydrationPrioritizesActiveMachineFirstBehindCap3Queue() async throws {
         // 6 paired hosts, activeMachineID is Host 6 (`jun's MacBook Pro`)!
         let (client, bridge, envIDs) = try makeFleetClient(machineCount: 6, activeIndex: 5)
-        bridge.rpcResponder = nil // Hold RPCs in flight so we can observe exact dispatch order!
+        bridge.rpcResponder = { method, params in
+            if method == "list_bots", params.contains("\"machine\"") {
+                return (true, #"{"bots":[{"botId":"bot-pool-hub","name":"Pool Hub Bot","role":"main","purpose":"Hub"}]}"#, nil)
+            }
+            return (true, "{}", nil)
+        }
         for idx in 0..<6 {
             let envID = envIDs[idx]
             let sockID = "sock-bot-\(idx + 1)"
@@ -465,39 +477,40 @@ final class LiveBuild7ForensicQAFixesTests: XCTestCase {
             await client.waitForDrainIdle()
         }
 
-        // Wait for the first 3 cap slots to be occupied by Host 1, 2, 3.
-        let firstWaveDeadline = Date().addingTimeInterval(2.0)
-        while bridge.recordedRPCs.filter({ $0.method == "list_bots" }).count < 3 && Date() < firstWaveDeadline {
-            await Task.yield()
-        }
-        let firstWave = bridge.recordedRPCs.filter { $0.method == "list_bots" }
-        XCTAssertEqual(firstWave.count, 3)
+        // Build 11 P1-1: remote Pen connect must NEVER spam LocalUiOnly `list_bots {}` (which starved Bots tab).
+        let localListBots = bridge.recordedRPCs.filter { $0.method == "list_bots" && !$0.paramsJSON.contains("\"machine\"") }
+        XCTAssertEqual(localListBots.count, 0, "Connect must never send LocalUiOnly list_bots {}")
 
-        // Resolve ONLY the first in-flight RPC (Host 1) so 1 slot opens up.
-        // Host 6 (`activeMachineID`) MUST jump to the front of the queue ahead of Host 4 and Host 5!
-        bridge.triggerWake(with: NativeChangeBatch(
-            changes: [.rpcResponseReceived(
-                environmentID: firstWave[0].environmentID,
-                requestID: "req-1",
-                ok: true,
-                resultJSON: #"{"bots":[]}"#,
-                errorCode: nil,
-                errorMessage: nil
-            )],
-            hasMore: false
-        ))
-        await client.waitForDrainIdle()
-
-        let fourthDeadline = Date().addingTimeInterval(2.0)
-        while bridge.recordedRPCs.filter({ $0.method == "list_bots" }).count < 4 && Date() < fourthDeadline {
-            await Task.yield()
-        }
-        let fourthRPC = bridge.recordedRPCs.filter { $0.method == "list_bots" }.dropFirst(3).first
-        XCTAssertEqual(
-            fourthRPC?.environmentID,
-            envIDs[5],
-            "activeMachineID (Host 6) MUST be prioritized ahead of Host 4 & Host 5 in botRefreshPendingQueue (got \(fourthRPC?.environmentID ?? "nil"))"
+        // Active host (Host 6) streams its local bot via `subscribe_cards` (`bot_changed` + `cards_caught_up`) without queue starvation.
+        bridge.emitInboundFrame(
+            environmentID: envIDs[5],
+            socketID: "sock-bot-6",
+            rawJSON: LiveGoatCoreClientProjections.encodeJSON([
+                "type": "bot_changed",
+                "bot": ["botId": "bot-active-6", "name": "Active Host Bot", "role": "main", "purpose": "Active"],
+            ])
         )
+        bridge.emitInboundFrame(
+            environmentID: envIDs[5],
+            socketID: "sock-bot-6",
+            rawJSON: LiveGoatCoreClientProjections.encodeJSON(["type": "cards_caught_up", "subId": "sub-6"])
+        )
+        // Remote Pool Hub advertised in `host_status` hydrates via valid `list_bots { "machine": ... }`.
+        bridge.emitInboundFrame(
+            environmentID: envIDs[5],
+            socketID: "sock-bot-6",
+            rawJSON: LiveGoatCoreClientProjections.encodeJSON([
+                "type": "host_status",
+                "poolOwner": ["v": 1, "phase": "ready", "nodeId": "hub-remote-6", "generation": 1, "rosterRevision": 1],
+                "poolMain": ["nodeId": "hub-remote-6", "botId": "bot-pool-hub"],
+            ])
+        )
+
+        let snap = try await client.loadWorkspaceSnapshot()
+        XCTAssertTrue(snap.bots.contains(where: { $0.id == "bot-active-6" }))
+        XCTAssertTrue(snap.bots.contains(where: { $0.id == "bot-pool-hub" }))
+        let remoteListBots = bridge.recordedRPCs.filter { $0.method == "list_bots" && $0.paramsJSON.contains("\"machine\"") }
+        XCTAssertGreaterThanOrEqual(remoteListBots.count, 1)
     }
 
     // MARK: - C-Gate R1 Regressions: Stream Lifecycle Urgent Routing, Depth-1 JSON Classifier, SocketFenceTracker, Memory Unsubscribe, Shell Summary Invalidation

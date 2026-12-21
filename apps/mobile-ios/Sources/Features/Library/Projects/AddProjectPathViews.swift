@@ -79,7 +79,7 @@ struct AddProjectRepositoryPage: View {
     @Environment(\.goatPalette) private var palette
     @Bindable var viewModel: ProjectsManagerViewModel
     var providerID: String?
-    @Binding var path: [AddProjectRoute]
+    var onOpenDestination: (_ remoteURL: String, _ repositoryTitle: String) -> Void
     var onConnectHub: () -> Void = {}
     @State private var query = ""
     @State private var inlineError: String?
@@ -146,7 +146,7 @@ struct AddProjectRepositoryPage: View {
         guard let providerID else {
             inlineError = nil
             let remoteURL = normalizedGitURL(trimmed)
-            path.append(.destination(remoteURL: remoteURL, repositoryTitle: remoteURL))
+            onOpenDestination(remoteURL, remoteURL)
             return
         }
         guard let environmentID = environment?.id else { return }
@@ -154,7 +154,7 @@ struct AddProjectRepositoryPage: View {
             switch await viewModel.lookupRepository(environmentID: environmentID, providerID: providerID, query: trimmed) {
             case .found(let repository):
                 inlineError = nil
-                path.append(.destination(remoteURL: repository.remoteURL, repositoryTitle: repository.title))
+                onOpenDestination(repository.remoteURL, repository.title)
             case .failed(let message):
                 inlineError = message
             case .ignored:

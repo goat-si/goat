@@ -12,6 +12,7 @@ import org.json.JSONObject
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.features.liveview.LiveViewHostRpc
+import si.goat.mobile.features.voice.live.RustWave2LiveVoiceAdapter
 
 internal const val VOICE_SAMPLE_RATE_HZ: Int = 16_000
 internal const val PHONE_VOICE_PREWARM_PATH: String = "/api/voice/prewarm"
@@ -389,10 +390,10 @@ internal class HostVoiceWavTranscriber(
         }
         return when (res) {
             is CoreValueResult.Failure -> throw classifyVoiceFailure(res, fallbackCode = "transcription-failed")
-            is CoreValueResult.Success -> {
-                val obj = runCatching { JSONObject(res.value) }.getOrNull()
-                obj?.optString("text", "")?.trim().orEmpty()
-            }
+            is CoreValueResult.Success -> runCatching {
+                val env = RustWave2LiveVoiceAdapter.create(envId).parseVoiceHttpResponseJson("voice_transcribe", 200, res.value)
+                JSONObject(env.payloadJson).getJSONObject("transcript").optString("text", "")
+            }.getOrDefault("")
         }
     }
 

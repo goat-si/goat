@@ -2,11 +2,13 @@ import SwiftUI
 
 struct UsageFleetPane: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable var viewModel: UsageViewModel
     var onOpenConnections: () -> Void
     var onStartThread: () -> Void
 
     var body: some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         let machines = viewModel.snapshot.fleetMachines
         let running = machines.reduce(0) { $0 + $1.runningCount }
         let attention = machines.reduce(0) { $0 + $1.needsAttention }
@@ -27,7 +29,7 @@ struct UsageFleetPane: View {
                                         .font(.subheadline.weight(.medium))
                                         .foregroundStyle(palette.foreground.color)
                                     Spacer()
-                                    Text(peer.online ? "Tokens & cost" : "Offline")
+                                    Text(peer.online ? "Tokens & cost" : GoatL10n.string(.commonOffline, locale: effectiveLocale))
                                         .font(GoatTokens.Typography.caption)
                                         .foregroundStyle(palette.foregroundMuted.color)
                                     Image(systemName: "chevron.right")
@@ -57,14 +59,14 @@ struct UsageFleetPane: View {
                         detail: machines.count == 1
                             ? "No thread is running on your 1 machine."
                             : "No thread is running on your \(machines.count) machines.",
-                        action: "New thread",
+                        action: GoatL10n.string(.actionNewThread, locale: effectiveLocale),
                         onAction: onStartThread
                     )
                 } else {
                     HStack {
-                        stat("Running", running)
+                        stat(GoatL10n.string(.botsStatusRunning, locale: effectiveLocale), running)
                         stat("Need you", attention)
-                        stat("Machines", machines.count)
+                        stat(GoatL10n.string(.machinesTitle, locale: effectiveLocale), machines.count)
                     }
                     .padding(16)
                     .background(palette.card.color)

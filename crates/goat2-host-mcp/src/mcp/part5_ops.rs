@@ -18,6 +18,7 @@ pub const PART5_PATHS: &[&str] = &[
     "worktree.restore",
     "project.clone",
     "project.delete",
+    "thread.delete",
     "thread.diff",
     "queue.promote_to_steer",
 ];
@@ -134,6 +135,17 @@ pub fn validate(path: &str, args: &Value) -> Result<(), String> {
             }
             if !decoded.confirm {
                 return Err("confirm must be true to delete a project".to_owned());
+            }
+            Ok(())
+        }
+        "thread.delete" => {
+            let decoded: ThreadDeleteArgs =
+                serde_json::from_value(args.clone()).map_err(|e| e.to_string())?;
+            if !valid_nonblank_id(decoded.thread_id.as_str())
+                || !valid_request_key(&decoded.client_request_id)
+                || !decoded.confirm
+            {
+                return Err("threadId, confirm:true and clientRequestId are required".to_owned());
             }
             Ok(())
         }

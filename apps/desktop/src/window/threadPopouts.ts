@@ -12,11 +12,15 @@ import {
   isDarkWindowBackground,
   readWindowBackground,
 } from "./DesktopWindowAppearance.ts";
+import { installAppWindowContextMenu } from "./guestContextMenu.ts";
 import { resolvePopoutWindowChromeOptions, sanitizeDisplayWorkAreas } from "./linuxChromePolicy.ts";
 import { mainWindowWebPreferences } from "./mainWindowWebPreferences.ts";
 import { createRendererRecovery } from "./rendererLoadPolicy.ts";
-import { createSubframeNavigationGuard, isTrustedMainFrameWindowOpen } from "./rendererNavigation.ts";
-import { isAllowedSubframeNavigation } from "./subframeNavigationPolicy.ts";
+import {
+  createSubframeNavigationGuard,
+  isAllowedSubframeNavigation,
+  isTrustedMainFrameWindowOpen,
+} from "./subframeNavigationPolicy.ts";
 import {
   createThreadPopoutManager,
   THREAD_POPOUT_MIN_SIZE,
@@ -153,6 +157,7 @@ function createThreadPopoutWindow(deps: ThreadPopoutInstallDeps, request: Thread
     }),
   );
   contents.on("will-redirect", guard("redirect"));
+  installAppWindowContextMenu(win, deps.log, { openExternal: deps.openExternalIfSafe, isAppUrl: deps.isAppUrl });
   // #5630: trackpad scroll end, the update quit past beforeunload, wheel zoom and its traffic lights, as the main window.
   attachAppWindowLifecycle(win, {
     platform: process.platform,

@@ -42,6 +42,7 @@ const KNOWN_CODES: &[&str] = &[
     "apiKeySpendLimitExceeded",
     "projectSpendLimitExceeded",
     "organizationSpendLimitExceeded",
+    "gatewaySpendLimitExceeded",
     "modelNotFound",
     "policyCapacityUnavailable",
     "bioPolicy",
@@ -61,7 +62,7 @@ pub(crate) fn active_writer_message(code: i64, message: &str) -> Option<&'static
 }
 
 /// True when a `thread/resume` JSON-RPC error represents `ModelProviderError::modelProviderMismatch`
-/// (`schema/codex-0.167.0/v2/ModelProviderError.json`). Structured `error.data` takes precedence
+/// (`schema/codex-0.179.0/v2/ModelProviderError.json`). Structured `error.data` takes precedence
 /// so policy conflicts (`modelProviderPolicyConflict`) or unconfigured providers
 /// (`modelProviderNotConfigured`) fail closed and never trigger an automatic fork.
 pub(crate) fn is_model_provider_mismatch(rpc: &crate::protocol::RpcError) -> bool {
@@ -423,6 +424,7 @@ mod tests {
             "apiKeySpendLimitExceeded",
             "projectSpendLimitExceeded",
             "organizationSpendLimitExceeded",
+            "gatewaySpendLimitExceeded",
             "modelNotFound",
             "policyCapacityUnavailable",
             "bioPolicy",

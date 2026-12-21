@@ -166,6 +166,7 @@ class Wave2ASettingsParityTest {
 
         assertNotNull(vm.addDirectAddress("http://10.0.0.1"))
         assertNull(vm.addDirectAddress("studio.ts.net:47022"))
+        advanceUntilIdle()
         assertNotNull(vm.addDirectAddress("studio.ts.net:47022"))
         val afterAdd = vm.uiState.value.detail!!.directConnection.savedAddresses
         assertEquals(1, afterAdd.size)
@@ -176,9 +177,11 @@ class Wave2ASettingsParityTest {
         assertEquals("Direct", vm.uiState.value.detail!!.directConnection.activePath)
 
         vm.removeDirectAddress("studio.ts.net:47022")
+        advanceUntilIdle()
         assertTrue(vm.uiState.value.detail!!.directConnection.savedAddresses.isEmpty())
 
         vm.updateConnectionDetails("Demo Mac", "demo.local")
+        advanceUntilIdle()
         assertEquals("Demo Mac", vm.uiState.value.detail!!.label)
         assertEquals("demo.local", vm.uiState.value.detail!!.displayUrl)
     }

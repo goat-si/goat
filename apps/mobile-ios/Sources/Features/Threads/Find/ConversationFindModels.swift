@@ -100,6 +100,19 @@ private final class PlainTextBoundedCache: @unchecked Sendable {
             insertionOrder.removeFirst(overflow)
         }
     }
+
+    func clear() {
+        lock.lock()
+        defer { lock.unlock() }
+        values.removeAll()
+        insertionOrder.removeAll()
+    }
+
+    func count() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return values.count
+    }
 }
 
 /// Pure, deterministic conversation find engine matching RN `conversationFindMatches.ts`
@@ -109,6 +122,14 @@ public enum ConversationFindEngine {
     public static let plainCacheLimit: Int = 2_000
 
     private static let plainCache = PlainTextBoundedCache(capacity: plainCacheLimit)
+
+    public static func trimMemory() {
+        plainCache.clear()
+    }
+
+    internal static func plainCacheCountForTesting() -> Int {
+        plainCache.count()
+    }
     private static let fenceRegex = try? NSRegularExpression(pattern: #"(?m)^[ \t]*(?:```|~~~)[^\n]*(?:\n|$)"#)
     private static let headingQuoteRegex = try? NSRegularExpression(pattern: #"(?m)^[ \t]{0,3}(?:#{1,6}[ \t]+|>[ \t]?)"#)
     private static let emphasisRegex = try? NSRegularExpression(pattern: #"\*\*|__|~~|`"#)

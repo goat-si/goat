@@ -288,7 +288,15 @@ class CiSelectRustCratesTests(unittest.TestCase):
         push_section = wf.split("\n  push:\n", 1)[1].split("\n  workflow_dispatch:", 1)[0]
         pr_paths = re.findall(r"^\s*-\s+'([^']+)'\s*$", pr_section, re.MULTILINE)
         push_paths = re.findall(r"^\s*-\s+'([^']+)'\s*$", push_section, re.MULTILINE)
-        self.assertEqual(pr_paths, ["apps/mobile-android/**", ".github/workflows/native-android.yml"])
+        self.assertEqual(
+            pr_paths,
+            [
+                "apps/mobile-android/**",
+                "scripts/check-native-mobile-ratchets.ts",
+                "scripts/lib/ratchet-native-mobile.ts",
+                ".github/workflows/native-android.yml",
+            ],
+        )
         self.assertEqual(
             push_paths,
             [

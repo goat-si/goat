@@ -18,7 +18,7 @@ pub(super) async fn deadline_models(
 }
 
 /// v1 `requestAllCodexModels`: every page of model/list.
-/// The pinned codex 0.167.0 `Model` definition (schema/codex-0.167.0/v2/ModelListResponse.json): v1
+/// The pinned codex 0.179.0 `Model` definition (schema/codex-0.179.0/v2/ModelListResponse.json): v1
 /// decodes every client response with Codex's schema (packages/effect-codex-app-server/src/
 /// client.ts:276-288), so one entry that does not match (a missing or mistyped field, an unknown
 /// enum value, an empty reasoning effort) fails the whole catalog instead of thinning it. Unknown

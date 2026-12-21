@@ -643,14 +643,9 @@ class AndroidTF5EWireAndWave11FTest {
         assertEquals("/api/device/action", client.httpPosts[0].path)
         assertEquals("setOrientation", client.httpPosts[0].body.getString("type"))
 
-        // P0 #3: Simulator tap/home must NOT post non-existent tap/button variants to /api/device/action.
-        var threwUnsupported = false
-        try {
-            deviceSource.client.sendInput(simKey, DeviceInput.Tap(0.5, 0.5))
-        } catch (_: UnsupportedOperationException) {
-            threwUnsupported = true
-        }
-        assertTrue("Simulator tap must fail cleanly without invalid /api/device/action POST", threwUnsupported)
+        // P0 #3 / Beta 11: Simulator tap/home must NOT post non-existent tap/button variants to /api/device/action
+        // and must NOT crash/throw UnsupportedOperationException.
+        deviceSource.client.sendInput(simKey, DeviceInput.Tap(0.5, 0.5))
         assertEquals(1, client.httpPosts.size)
     }
 

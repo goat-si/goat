@@ -21,6 +21,22 @@ public final class ThreadStreamingTailStore {
     @ObservationIgnored private var activeBlockquoteConsumedLeadingSpace: Bool = false
     @ObservationIgnored private var activeBulletMarkerChar: Character? = nil
     @ObservationIgnored private var activeOpenFence: (char: Character, length: Int, language: String?, code: String)? = nil
+    @ObservationIgnored private let useRustStreamingBridge: Bool
+    @ObservationIgnored private let rustStreamingBridge: RustStreamingMarkdownBridge?
+    @ObservationIgnored private var pendingRustChunks: [String] = []
+    @ObservationIgnored private var needsRustReset: Bool = false
+    @ObservationIgnored private var rustSessionHasContent: Bool = false
+    @ObservationIgnored private var cachedRustDocument: RustRichMarkdownParsedDocument?
+
+    /// Enables Rust incremental `StreamingMarkdownSession` (`RustStreamingMarkdownBridge`) in live iOS builds
+    /// while keeping pure-Swift unit test runs on macOS deterministic unless explicitly opted in.
+    public nonisolated static var defaultUseRustStreamingBridge: Bool {
+        #if canImport(GoatClientCore)
+        return true
+        #else
+        return false
+        #endif
+    }
 
     /// The streamed text ends inside a fence that has not closed (RN keeps diagrams as code until `isComplete`).
     /// Committed blocks end on block boundaries, so only the uncommitted tail can hold an open fence.
@@ -28,7 +44,68 @@ public final class ThreadStreamingTailStore {
         activeOpenFence != nil || ThreadRichFenceRoute.endsInsideOpenFence(tailBuffer)
     }
 
-    public init() {}
+    public init(useRustStreamingBridge: Bool = ThreadStreamingTailStore.defaultUseRustStreamingBridge) {
+        self.useRustStreamingBridge = useRustStreamingBridge
+        self.rustStreamingBridge = useRustStreamingBridge ? RustStreamingMarkdownBridge() : nil
+    }
+
+    /// Incrementally parsed rich Markdown AST from `RustStreamingMarkdownBridge` (`LANE-RS-7`),
+    /// coalescing burst token chunks so FFI runs at most once per demand read.
+    public var renderedDocument: RustRichMarkdownParsedDocument? {
+        guard useRustStreamingBridge, let bridge = rustStreamingBridge else { return nil }
+        guard !text.isEmpty else {
+            cachedRustDocument = nil
+            return nil
+        }
+        if text != syncedText {
+            rebuildIncrementalState(from: text)
+        }
+        if needsRustReset {
+            needsRustReset = false
+            pendingRustChunks.removeAll(keepingCapacity: true)
+            rustSessionHasContent = true
+            cachedRustDocument = bridge.reset(fullText: text, preserveSoftBreaks: true)
+        } else if !pendingRustChunks.isEmpty {
+            let joined = pendingRustChunks.joined()
+            pendingRustChunks.removeAll(keepingCapacity: true)
+            rustSessionHasContent = true
+            cachedRustDocument = bridge.appendDelta(chunk: joined, preserveSoftBreaks: true)
+        } else if cachedRustDocument == nil {
+            rustSessionHasContent = true
+            cachedRustDocument = bridge.reset(fullText: text, preserveSoftBreaks: true)
+        }
+        return cachedRustDocument
+    }
+
+    /// Finalizes the active Rust incremental streaming session when the turn finishes using a single
+    /// buffered flush + `finish()` pass, priming `RustRichMarkdownBridge`'s document cache so the
+    /// settled message view renders with an immediate cache hit and zero O(N^2) per-frame FFI reparses.
+    @discardableResult
+    public func finish() -> RustRichMarkdownParsedDocument? {
+        guard useRustStreamingBridge, let bridge = rustStreamingBridge, !text.isEmpty else {
+            return nil
+        }
+        if text != syncedText {
+            rebuildIncrementalState(from: text)
+        }
+        if needsRustReset {
+            needsRustReset = false
+            pendingRustChunks.removeAll(keepingCapacity: true)
+            bridge.resetBuffered(fullText: text)
+            rustSessionHasContent = true
+        } else if !pendingRustChunks.isEmpty {
+            let joined = pendingRustChunks.joined()
+            pendingRustChunks.removeAll(keepingCapacity: true)
+            bridge.appendDeltaBuffered(chunk: joined)
+            rustSessionHasContent = true
+        } else if !rustSessionHasContent {
+            bridge.resetBuffered(fullText: text)
+            rustSessionHasContent = true
+        }
+        let finalized = bridge.finish(preserveSoftBreaks: true)
+        cachedRustDocument = finalized
+        return finalized
+    }
 
     /// Pre-parsed markdown blocks for `text`. Lazily reconciles only the active `tailBuffer`
     /// so burst token chunks are coalesced and completed prefix blocks are never rescanned.
@@ -42,6 +119,18 @@ public final class ThreadStreamingTailStore {
     }
 
     public func reset(messageID: String?, initialText: String) {
+        // Short-circuit idle empty resets so non-streaming snapshot refreshes incur zero FFI work.
+        if messageID == nil,
+           initialText.isEmpty,
+           self.messageID == nil,
+           self.text.isEmpty,
+           !rustSessionHasContent,
+           !needsRustReset,
+           pendingRustChunks.isEmpty,
+           cachedRustDocument == nil
+        {
+            return
+        }
         self.messageID = messageID
         self.text = initialText
         rebuildIncrementalState(from: initialText)
@@ -57,6 +146,9 @@ public final class ThreadStreamingTailStore {
         }
         text += chunk
         syncedText = text
+        if useRustStreamingBridge, !needsRustReset {
+            pendingRustChunks.append(chunk)
+        }
 
         let normalizedChunk = chunk.contains("\r\n")
             ? chunk.replacingOccurrences(of: "\r\n", with: "\n")
@@ -190,6 +282,19 @@ public final class ThreadStreamingTailStore {
 
     private func rebuildIncrementalState(from fullText: String) {
         syncedText = fullText
+        if useRustStreamingBridge {
+            pendingRustChunks.removeAll(keepingCapacity: false)
+            cachedRustDocument = nil
+            if fullText.isEmpty {
+                needsRustReset = false
+                if rustSessionHasContent {
+                    rustStreamingBridge?.resetBuffered(fullText: "")
+                    rustSessionHasContent = false
+                }
+            } else {
+                needsRustReset = true
+            }
+        }
         activeOpenFence = nil
         activeLeafRawText = nil
         activeBlockquotePrefix = ""

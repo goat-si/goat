@@ -16,25 +16,25 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.threads.AttachmentKind
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.threads.ComposerSuggestion
-import si.goat.mobile.core.auth.CoreActionResult
-import si.goat.mobile.core.models.CoreConnectionState
-import si.goat.mobile.features.devtools.CoreValueResult
-import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.threads.OutboxStatus
 import si.goat.mobile.features.threads.SuggestionTrigger
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ThreadExtendedActionsClient
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadRunBoundary
 import si.goat.mobile.features.threads.ThreadsListActionsClient
-import si.goat.mobile.features.threads.openApprovals
 import si.goat.mobile.features.threads.agents.ComposerTriggerAction
 import si.goat.mobile.features.threads.agents.SubagentPillSegment
 import si.goat.mobile.features.threads.attach.ComposerAttachText
 import si.goat.mobile.features.threads.attach.providerAttachmentLimitError
+import si.goat.mobile.features.threads.openApprovals
 
 class ThreadViewModel(
     private val threadId: String,
@@ -56,10 +56,7 @@ class ThreadViewModel(
 ) {
     private val store: ThreadDraftStore = draftStore ?: ThreadDraftStore()
 
-    private data class CacheInvalidation(
-        val seq: Long,
-        val reason: String,
-    )
+    private data class CacheInvalidation(val seq: Long, val reason: String)
 
     private data class LegacyPresentationKey(
         val items: List<ThreadFeedItem>,
@@ -143,6 +140,7 @@ class ThreadViewModel(
         val popoverActive = trigger != null && trigger != chromeState.dismissedPopoverTrigger
         val mergedSuggestions = if (popoverActive) {
             mergeLiveComposerSuggestions(
+                threadId = threadId,
                 snapshotSuggestions = effectiveSnapshot?.suggestions.orEmpty(),
                 liveSuggestions = chromeState.liveMentionSuggestions,
                 workspaceThreads = coreClient.workspace.value.threads,
@@ -151,14 +149,7 @@ class ThreadViewModel(
         } else {
             emptyList()
         }
-        val suggestions = if (popoverActive) {
-            filterComposerSuggestions(
-                suggestions = mergedSuggestions,
-                activeTrigger = trigger,
-            )
-        } else {
-            emptyList()
-        }
+        val suggestions = if (popoverActive) filterComposerSuggestions(mergedSuggestions, trigger) else emptyList()
         val popoverState = if (popoverActive) {
             buildComposerPopoverState(
                 activeTrigger = trigger,
@@ -177,36 +168,7 @@ class ThreadViewModel(
         val items = effectiveSnapshot?.items.orEmpty()
         val runBoundaries = effectiveSnapshot?.runBoundaries.orEmpty()
         val isStreaming = liveSnapshot?.isStreaming ?: false
-        val presentationRows = if (!includeLegacyPresentationRows) {
-            emptyList()
-        } else {
-            val key = LegacyPresentationKey(
-                items = items,
-                runBoundaries = runBoundaries,
-                isStreaming = isStreaming,
-                expandedRunFoldIds = draft.expandedRunFoldIds,
-                expandedWorkGroupIds = draft.expandedWorkGroupIds,
-                expandedSubagentGroupIds = draft.expandedSubagentGroupIds,
-                expandedToolCallIds = draft.expandedToolCallIds,
-            )
-            if (key == cachedPresentationKey) {
-                cachedPresentationRows
-            } else {
-                presentationProjectionCountForTests += 1
-                buildThreadFeedPresentation(
-                    itemsNewestFirst = items,
-                    runBoundaries = runBoundaries,
-                    isStreaming = isStreaming,
-                    expandedRunFoldIds = draft.expandedRunFoldIds,
-                    expandedWorkGroupIds = draft.expandedWorkGroupIds,
-                    expandedSubagentGroupIds = draft.expandedSubagentGroupIds,
-                    expandedToolCallIds = draft.expandedToolCallIds,
-                ).also {
-                    cachedPresentationKey = key
-                    cachedPresentationRows = it
-                }
-            }
-        }
+        val presentationRows = projectPresentationRows(items, runBoundaries, isStreaming, draft)
         val subagentPill = if (cachedSubagentItems === items || cachedSubagentItems == items) {
             cachedSubagentPill
         } else {
@@ -215,7 +177,7 @@ class ThreadViewModel(
                 cachedSubagentPill = it
             }
         }
-        val feedLoadState = resolveFeedLoadState(
+        val feedLoadState = resolveThreadFeedLoadState(
             effectiveSnapshot = effectiveSnapshot,
             cacheInvalidationReason = if (cacheInvalidated) cacheInvalidationReason else null,
             connectionState = connectionState,
@@ -264,13 +226,6 @@ class ThreadViewModel(
         started = SharingStarted.Eagerly,
         initialValue = run {
             val initialDraft = store.get(threadId)
-            val initialLoadState = resolveFeedLoadState(
-                effectiveSnapshot = null,
-                cacheInvalidationReason = null,
-                connectionState = coreClient.workspace.value.connectionState,
-                isRetryingLoad = false,
-                explicitLoadError = null,
-            )
             ThreadUiState(
                 threadId = threadId,
                 isSending = initialDraft.isSending,
@@ -282,20 +237,55 @@ class ThreadViewModel(
                 expandedSubagentGroupIds = initialDraft.expandedSubagentGroupIds,
                 inFlightActionIds = initialDraft.inFlightActionIds,
                 actionErrors = initialDraft.actionErrors,
-                feedLoadState = initialLoadState,
+                feedLoadState = resolveThreadFeedLoadState(
+                    effectiveSnapshot = null,
+                    cacheInvalidationReason = null,
+                    connectionState = coreClient.workspace.value.connectionState,
+                    isRetryingLoad = false,
+                    explicitLoadError = null,
+                ),
             )
         },
     )
+
+    private fun projectPresentationRows(
+        items: List<ThreadFeedItem>,
+        runBoundaries: List<ThreadRunBoundary>,
+        isStreaming: Boolean,
+        draft: ThreadDraftEntry,
+    ): List<ThreadFeedPresentationRow> {
+        if (!includeLegacyPresentationRows) return emptyList()
+        val key = LegacyPresentationKey(
+            items = items,
+            runBoundaries = runBoundaries,
+            isStreaming = isStreaming,
+            expandedRunFoldIds = draft.expandedRunFoldIds,
+            expandedWorkGroupIds = draft.expandedWorkGroupIds,
+            expandedSubagentGroupIds = draft.expandedSubagentGroupIds,
+            expandedToolCallIds = draft.expandedToolCallIds,
+        )
+        if (key == cachedPresentationKey) return cachedPresentationRows
+        presentationProjectionCountForTests += 1
+        return buildThreadFeedPresentation(
+            itemsNewestFirst = items,
+            runBoundaries = runBoundaries,
+            isStreaming = isStreaming,
+            expandedRunFoldIds = draft.expandedRunFoldIds,
+            expandedWorkGroupIds = draft.expandedWorkGroupIds,
+            expandedSubagentGroupIds = draft.expandedSubagentGroupIds,
+            expandedToolCallIds = draft.expandedToolCallIds,
+        ).also {
+            cachedPresentationKey = key
+            cachedPresentationRows = it
+        }
+    }
 
     /**
      * Reactively clears the retained snapshot (for confirmed thread deletion or host switch) and
      * transitions [uiState] immediately when the live stream is absent.
      */
     fun invalidateCachedSnapshot(reason: String = "Thread is no longer available.") {
-        invalidation.value = CacheInvalidation(
-            seq = invalidationSeq.incrementAndGet(),
-            reason = reason,
-        )
+        invalidation.value = CacheInvalidation(seq = invalidationSeq.incrementAndGet(), reason = reason)
     }
 
     /** Transitions an unresolved initial load from Loading into an explicit retryable Error state. */
@@ -306,25 +296,15 @@ class ThreadViewModel(
 
     fun updateDraftText(value: String) {
         chrome.update { it.copy(feedbackMessage = null, dismissedPopoverTrigger = null) }
-        store.mutate(threadId) { current ->
-            current.copy(
-                draftText = value,
-                draftRevision = current.draftRevision + 1L,
-            )
-        }
+        store.mutate(threadId) { it.copy(draftText = value, draftRevision = it.draftRevision + 1L) }
         refreshLiveMentionSuggestions(detectActiveComposerTrigger(value))
     }
 
     private fun refreshLiveMentionSuggestions(trigger: ActiveTriggerQuery?) {
         mentionSearchJob?.cancel()
         mentionSearchJob = null
-        if (trigger == null || trigger.trigger != SuggestionTrigger.MENTION) {
-            if (chrome.value.liveMentionSuggestions.isNotEmpty()) {
-                chrome.update { it.copy(liveMentionSuggestions = emptyList()) }
-            }
-            return
-        }
-        val query = trigger.query.removePrefix("file:").trim()
+        val query = trigger?.takeIf { it.trigger == SuggestionTrigger.MENTION }
+            ?.query?.removePrefix("file:")?.trim().orEmpty()
         if (query.isEmpty()) {
             if (chrome.value.liveMentionSuggestions.isNotEmpty()) {
                 chrome.update { it.copy(liveMentionSuggestions = emptyList()) }
@@ -335,68 +315,17 @@ class ThreadViewModel(
             val res = runCatching { coreClient.searchFiles(threadId, query, limit = 15) }.getOrNull()
             if (res is CoreValueResult.Success) {
                 val mapped = res.value.map { match ->
-                    val name = match.path.substringAfterLast('/')
                     ComposerSuggestion(
                         id = "file:${match.path}",
                         trigger = SuggestionTrigger.MENTION,
                         insertText = "@file:${match.path} ",
-                        title = name.ifBlank { match.path },
+                        title = match.path.substringAfterLast('/').ifBlank { match.path },
                         subtitle = match.path,
                     )
                 }
                 chrome.update { it.copy(liveMentionSuggestions = mapped) }
             }
         }
-    }
-
-    private fun mergeLiveComposerSuggestions(
-        snapshotSuggestions: List<ComposerSuggestion>,
-        liveSuggestions: List<ComposerSuggestion>,
-        workspaceThreads: List<si.goat.mobile.core.models.ThreadSummary>,
-        availableModels: List<si.goat.mobile.features.threads.ComposerModelOption>,
-    ): List<ComposerSuggestion> {
-        val out = LinkedHashMap<String, ComposerSuggestion>()
-        for (s in snapshotSuggestions) out[s.id] = s
-        for (s in liveSuggestions) out.putIfAbsent(s.id, s)
-        for (t in workspaceThreads.take(20)) {
-            if (t.id == threadId) continue
-            out.putIfAbsent(
-                "thread:${t.id}",
-                ComposerSuggestion(
-                    id = "thread:${t.id}",
-                    trigger = SuggestionTrigger.MENTION,
-                    insertText = "@thread:${t.id} ",
-                    title = t.title,
-                    subtitle = t.projectName.ifBlank { t.environmentName },
-                ),
-            )
-            if (t.pullRequestNumber != null) {
-                val prNum = t.pullRequestNumber
-                out.putIfAbsent(
-                    "pr:$prNum",
-                    ComposerSuggestion(
-                        id = "pr:$prNum",
-                        trigger = SuggestionTrigger.PULL_REQUEST,
-                        insertText = "#$prNum ",
-                        title = "#$prNum ${t.title}",
-                        subtitle = t.pullRequestUrl ?: t.projectName,
-                    ),
-                )
-            }
-        }
-        for (m in availableModels.take(10)) {
-            out.putIfAbsent(
-                "model:${m.id}",
-                ComposerSuggestion(
-                    id = "model:${m.id}",
-                    trigger = SuggestionTrigger.MENTION,
-                    insertText = "@model:${m.id} ",
-                    title = m.label,
-                    subtitle = m.provider,
-                ),
-            )
-        }
-        return out.values.toList()
     }
 
     fun dismissPopover() {
@@ -411,86 +340,77 @@ class ThreadViewModel(
     ) {
         chrome.update { it.copy(feedbackMessage = null, dismissedPopoverTrigger = null) }
         if (row.action != null) {
-            store.mutate(threadId) { current ->
-                val trigger = detectActiveComposerTrigger(current.draftText)
-                val nextDraft = if (trigger != null) {
-                    current.draftText.substring(0, trigger.startIndex)
-                } else {
-                    current.draftText
-                }
-                current.copy(
-                    draftText = nextDraft,
-                    draftRevision = current.draftRevision + 1L,
-                )
-            }
-            when (row.action) {
-                ComposerTriggerAction.OPEN_MODEL_PICKER -> openModelPicker()
-                ComposerTriggerAction.OPEN_STATUS -> {
-                    val state = uiState.value
-                    val modeText = state.composerSelection.mode.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
-                    val effortText = state.composerSelection.effort.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
-                    val conn = if (state.isOffline) "Offline" else "Connected"
-                    showFeedback("${state.composerSelection.modelLabel}$effortText$modeText · $conn")
-                }
-                ComposerTriggerAction.OPEN_BOARD -> onOpenBoard?.invoke()
-                ComposerTriggerAction.SET_PLAN_MODE -> {
-                    updateComposerSelection(uiState.value.composerSelection.copy(mode = "Plan"))
-                }
-                ComposerTriggerAction.SET_DEFAULT_MODE -> {
-                    val defaultMode = uiState.value.availableModels
-                        .firstOrNull { it.id == uiState.value.composerSelection.modelId }
-                        ?.modes?.firstOrNull() ?: "Code"
-                    updateComposerSelection(uiState.value.composerSelection.copy(mode = defaultMode))
-                }
-                ComposerTriggerAction.FORK -> {
-                    launchGuarded("Could not fork thread.") {
-                        val listActions = coreClient as? ThreadsListActionsClient
-                        val (res, newThreadId) = if (listActions != null) {
-                            listActions.forkThread(threadId, newWorktree = false)
-                        } else {
-                            val latestMsgId = uiState.value.items.firstOrNull()?.id.orEmpty()
-                            if (latestMsgId.isNotEmpty()) {
-                                coreClient.forkThreadFromMessage(threadId, latestMsgId)
-                            } else {
-                                CoreActionResult.Unavailable("Connect to a live host to fork this thread.") to null
-                            }
-                        }
-                        handleActionResult(res)
-                        if (res == CoreActionResult.Accepted && !newThreadId.isNullOrBlank()) {
-                            onOpenThread?.invoke(newThreadId)
-                        }
-                    }
-                }
-                ComposerTriggerAction.CLEAR -> {
-                    store.mutate(threadId) { it.copy(draftText = "", attachments = emptyList(), draftRevision = it.draftRevision + 1L) }
-                    val ext = coreClient as? ThreadExtendedActionsClient
-                    if (ext != null) {
-                        launchGuarded("Could not clear session.") {
-                            val res = ext.clearThreadSession(threadId)
-                            if (res == CoreActionResult.Accepted) {
-                                showFeedback("Session cleared.")
-                            } else {
-                                handleActionResult(res)
-                            }
-                        }
-                    } else {
-                        showFeedback("Composer cleared.")
-                    }
-                }
-            }
+            replaceActiveTrigger("")
+            handlePopoverAction(row.action, onOpenBoard, onOpenThread)
             return
         }
+        replaceActiveTrigger(row.insertText)
+    }
+
+    private fun replaceActiveTrigger(replacement: String) {
         store.mutate(threadId) { current ->
             val trigger = detectActiveComposerTrigger(current.draftText)
             val nextDraft = if (trigger != null) {
-                current.draftText.substring(0, trigger.startIndex) + row.insertText
+                current.draftText.substring(0, trigger.startIndex) + replacement
             } else {
-                current.draftText + row.insertText
+                current.draftText + replacement
             }
-            current.copy(
-                draftText = nextDraft,
-                draftRevision = current.draftRevision + 1L,
-            )
+            current.copy(draftText = nextDraft, draftRevision = current.draftRevision + 1L)
+        }
+    }
+
+    private fun handlePopoverAction(
+        action: ComposerTriggerAction,
+        onOpenBoard: (() -> Unit)?,
+        onOpenThread: ((String) -> Unit)?,
+    ) {
+        when (action) {
+            ComposerTriggerAction.OPEN_MODEL_PICKER -> openModelPicker()
+            ComposerTriggerAction.OPEN_STATUS -> {
+                val state = uiState.value
+                val modeText = state.composerSelection.mode.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+                val effortText = state.composerSelection.effort.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+                val conn = if (state.isOffline) "Offline" else "Connected"
+                showFeedback("${state.composerSelection.modelLabel}$effortText$modeText · $conn")
+            }
+            ComposerTriggerAction.OPEN_BOARD -> onOpenBoard?.invoke()
+            ComposerTriggerAction.SET_PLAN_MODE ->
+                updateComposerSelection(uiState.value.composerSelection.copy(mode = "Plan"))
+            ComposerTriggerAction.SET_DEFAULT_MODE -> {
+                val defaultMode = uiState.value.availableModels
+                    .firstOrNull { it.id == uiState.value.composerSelection.modelId }
+                    ?.modes?.firstOrNull() ?: "Code"
+                updateComposerSelection(uiState.value.composerSelection.copy(mode = defaultMode))
+            }
+            ComposerTriggerAction.FORK -> launchGuarded("Could not fork thread.") {
+                val listActions = coreClient as? ThreadsListActionsClient
+                val (res, newThreadId) = if (listActions != null) {
+                    listActions.forkThread(threadId, newWorktree = false)
+                } else {
+                    val latestMsgId = uiState.value.items.firstOrNull()?.id.orEmpty()
+                    if (latestMsgId.isNotEmpty()) {
+                        coreClient.forkThreadFromMessage(threadId, latestMsgId)
+                    } else {
+                        CoreActionResult.Unavailable("Connect to a live host to fork this thread.") to null
+                    }
+                }
+                handleActionResult(res)
+                if (res == CoreActionResult.Accepted && !newThreadId.isNullOrBlank()) {
+                    onOpenThread?.invoke(newThreadId)
+                }
+            }
+            ComposerTriggerAction.CLEAR -> {
+                store.mutate(threadId) { it.copy(draftText = "", attachments = emptyList(), draftRevision = it.draftRevision + 1L) }
+                val ext = coreClient as? ThreadExtendedActionsClient
+                if (ext != null) {
+                    launchGuarded("Could not clear session.") {
+                        val res = ext.clearThreadSession(threadId)
+                        if (res == CoreActionResult.Accepted) showFeedback("Session cleared.") else handleActionResult(res)
+                    }
+                } else {
+                    showFeedback("Composer cleared.")
+                }
+            }
         }
     }
 
@@ -514,12 +434,10 @@ class ThreadViewModel(
         }
         store.mutate(threadId) { current ->
             val existing = current.draftText.trimStart()
-            val next = if (existing.startsWith("/side ") || existing.startsWith("/btw ")) {
-                current.draftText
-            } else if (existing.isEmpty()) {
-                "/side "
-            } else {
-                "/side $existing"
+            val next = when {
+                existing.startsWith("/side ") || existing.startsWith("/btw ") -> current.draftText
+                existing.isEmpty() -> "/side "
+                else -> "/side $existing"
             }
             current.copy(draftText = next, draftRevision = current.draftRevision + 1L)
         }
@@ -535,18 +453,7 @@ class ThreadViewModel(
 
     fun applySuggestion(suggestion: ComposerSuggestion) {
         chrome.update { it.copy(feedbackMessage = null) }
-        store.mutate(threadId) { current ->
-            val trigger = detectActiveComposerTrigger(current.draftText)
-            val nextDraft = if (trigger != null) {
-                current.draftText.substring(0, trigger.startIndex) + suggestion.insertText
-            } else {
-                current.draftText + suggestion.insertText
-            }
-            current.copy(
-                draftText = nextDraft,
-                draftRevision = current.draftRevision + 1L,
-            )
-        }
+        replaceActiveTrigger(suggestion.insertText)
     }
 
     fun openModelPicker() {
@@ -596,49 +503,20 @@ class ThreadViewModel(
         }
     }
 
-    fun toggleToolCallExpanded(itemId: String) {
+    private fun toggleDraftId(id: String, read: (ThreadDraftEntry) -> Set<String>, write: (ThreadDraftEntry, Set<String>) -> ThreadDraftEntry) {
         store.mutate(threadId) { current ->
-            val next = if (itemId in current.expandedToolCallIds) {
-                current.expandedToolCallIds - itemId
-            } else {
-                current.expandedToolCallIds + itemId
-            }
-            current.copy(expandedToolCallIds = next)
+            val cur = read(current)
+            write(current, if (id in cur) cur - id else cur + id)
         }
     }
 
-    fun toggleRunFold(foldId: String) {
-        store.mutate(threadId) { current ->
-            val next = if (foldId in current.expandedRunFoldIds) {
-                current.expandedRunFoldIds - foldId
-            } else {
-                current.expandedRunFoldIds + foldId
-            }
-            current.copy(expandedRunFoldIds = next)
-        }
-    }
+    fun toggleToolCallExpanded(itemId: String) = toggleDraftId(itemId, { it.expandedToolCallIds }) { d, s -> d.copy(expandedToolCallIds = s) }
 
-    fun toggleWorkGroup(groupId: String) {
-        store.mutate(threadId) { current ->
-            val next = if (groupId in current.expandedWorkGroupIds) {
-                current.expandedWorkGroupIds - groupId
-            } else {
-                current.expandedWorkGroupIds + groupId
-            }
-            current.copy(expandedWorkGroupIds = next)
-        }
-    }
+    fun toggleRunFold(foldId: String) = toggleDraftId(foldId, { it.expandedRunFoldIds }) { d, s -> d.copy(expandedRunFoldIds = s) }
 
-    fun toggleSubagentGroup(groupId: String) {
-        store.mutate(threadId) { current ->
-            val next = if (groupId in current.expandedSubagentGroupIds) {
-                current.expandedSubagentGroupIds - groupId
-            } else {
-                current.expandedSubagentGroupIds + groupId
-            }
-            current.copy(expandedSubagentGroupIds = next)
-        }
-    }
+    fun toggleWorkGroup(groupId: String) = toggleDraftId(groupId, { it.expandedWorkGroupIds }) { d, s -> d.copy(expandedWorkGroupIds = s) }
+
+    fun toggleSubagentGroup(groupId: String) = toggleDraftId(groupId, { it.expandedSubagentGroupIds }) { d, s -> d.copy(expandedSubagentGroupIds = s) }
 
     /**
      * Expands the enclosing [ThreadFeedPresentationRow.RunFold] (if folded) and the latest turn's
@@ -648,35 +526,14 @@ class ThreadViewModel(
      */
     fun revealLatestSubagents(): String? {
         val state = uiState.value
-        val latestSubagentItem = state.items.firstOrNull { it.subagent != null } ?: return null
-        val targetRunId = latestSubagentItem.runId
-        // Find the group anchor (earliest contiguous subagent item in the same run in chronological order).
-        val chrono = state.items.asReversed()
-        val latestIdx = chrono.indexOfLast { it.subagent != null }
-        if (latestIdx < 0) return null
-        var anchorIdx = latestIdx
-        while (anchorIdx > 0 && chrono[anchorIdx - 1].subagent != null && chrono[anchorIdx - 1].runId == targetRunId) {
-            anchorIdx -= 1
-        }
-        val groupId = "sub:${chrono[anchorIdx].id}"
-
-        // Find any enclosing RunFold matching this turn if currently collapsed.
-        val foldToExpand = state.presentationRows
-            .filterIsInstance<ThreadFeedPresentationRow.RunFold>()
-            .firstOrNull { !it.expanded && (targetRunId == null || it.runId == targetRunId) }
-            ?.foldId
-
+        val target = resolveLatestSubagentRevealTarget(state.items, state.presentationRows) ?: return null
         store.mutate(threadId) { current ->
             current.copy(
-                expandedRunFoldIds = if (foldToExpand != null) {
-                    current.expandedRunFoldIds + foldToExpand
-                } else {
-                    current.expandedRunFoldIds
-                },
-                expandedSubagentGroupIds = current.expandedSubagentGroupIds + groupId,
+                expandedRunFoldIds = if (target.foldToExpand != null) current.expandedRunFoldIds + target.foldToExpand else current.expandedRunFoldIds,
+                expandedSubagentGroupIds = current.expandedSubagentGroupIds + target.groupId,
             )
         }
-        return "subagent-group:$groupId"
+        return target.stableKey
     }
 
     /**
@@ -684,38 +541,25 @@ class ThreadViewModel(
      * If refresh succeeds yet the snapshot remains unavailable, transitions explicitly to Error.
      */
     fun retryLoad() {
-        if (!scope.isActive) return
-        val reservation = store.tryReserveAction(threadId, RETRY_LOAD_ACTION_ID) ?: return
-        chrome.update { it.copy(isRetryingLoad = true, loadErrorMessage = null, feedbackMessage = null) }
-
-        val job = scope.launch {
+        runReservedAction(
+            actionId = RETRY_LOAD_ACTION_ID,
+            onBeforeLaunch = { chrome.update { it.copy(isRetryingLoad = true, loadErrorMessage = null, feedbackMessage = null) } },
+            onAbort = { chrome.update { it.copy(isRetryingLoad = false) } },
+        ) {
             var loadError: String? = null
             try {
-                when (val result = coreClient.refreshWorkspace()) {
+                loadError = when (val result = coreClient.refreshWorkspace()) {
                     CoreActionResult.Accepted -> {
                         val live = coreClient.observeThread(threadId).value
                         val retained = retainedSnapshot.takeUnless { cacheInvalidated }
-                        loadError = if (live == null && retained == null) {
-                            "Thread snapshot is unavailable."
-                        } else {
-                            null
-                        }
+                        if (live == null && retained == null) "Thread snapshot is unavailable." else null
                     }
-                    is CoreActionResult.QueuedOffline -> {
-                        loadError = result.message
-                    }
-                    is CoreActionResult.Unavailable -> {
-                        loadError = result.reason
-                    }
-                    is CoreActionResult.Rejected -> {
-                        loadError = result.message
-                    }
+                    else -> actionResultFeedback(result)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
-                val category = error::class.simpleName ?: "LoadError"
-                loadError = "Could not load thread ($category)."
+                loadError = "Could not load thread (${error::class.simpleName ?: "LoadError"})."
             } finally {
                 chrome.update {
                     it.copy(
@@ -724,14 +568,8 @@ class ThreadViewModel(
                         feedbackMessage = loadError ?: it.feedbackMessage,
                     )
                 }
-                store.finishAction(threadId, reservation)
             }
-        }
-        job.invokeOnCompletion { cause ->
-            if (cause != null) {
-                chrome.update { it.copy(isRetryingLoad = false) }
-                store.releaseInFlightAction(threadId, reservation.actionId, reservation.token)
-            }
+            null
         }
     }
 
@@ -757,52 +595,25 @@ class ThreadViewModel(
         val job = scope.launch {
             var shouldClearDraft = false
             try {
-                when (
-                    val result = coreClient.sendMessageWithOptions(
-                        threadId = threadId,
-                        text = reservation.draftText,
-                        selection = selection,
-                        attachments = reservation.attachments,
-                    )
-                ) {
-                    CoreActionResult.Accepted -> {
-                        shouldClearDraft = true
-                        chrome.update { it.copy(feedbackMessage = null) }
-                    }
-                    is CoreActionResult.QueuedOffline -> {
-                        shouldClearDraft = true
-                        chrome.update { it.copy(feedbackMessage = result.message) }
-                    }
-                    is CoreActionResult.Unavailable -> {
-                        chrome.update { it.copy(feedbackMessage = result.reason) }
-                    }
-                    is CoreActionResult.Rejected -> {
-                        chrome.update { it.copy(feedbackMessage = result.message) }
-                    }
-                }
+                val result = coreClient.sendMessageWithOptions(
+                    threadId = threadId,
+                    text = reservation.draftText,
+                    selection = selection,
+                    attachments = reservation.attachments,
+                )
+                shouldClearDraft = result == CoreActionResult.Accepted || result is CoreActionResult.QueuedOffline
+                chrome.update { it.copy(feedbackMessage = actionResultFeedback(result)) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
                 val category = error::class.simpleName ?: "SendError"
-                chrome.update {
-                    it.copy(feedbackMessage = "Could not send message ($category). Draft preserved.")
-                }
+                chrome.update { it.copy(feedbackMessage = "Could not send message ($category). Draft preserved.") }
             } finally {
-                store.finishSend(
-                    threadId = threadId,
-                    reservation = reservation,
-                    clearDraftIfUnchanged = shouldClearDraft,
-                )
+                store.finishSend(threadId, reservation, clearDraftIfUnchanged = shouldClearDraft)
             }
         }
         job.invokeOnCompletion { cause ->
-            if (cause != null) {
-                store.finishSend(
-                    threadId = threadId,
-                    reservation = reservation,
-                    clearDraftIfUnchanged = false,
-                )
-            }
+            if (cause != null) store.finishSend(threadId, reservation, clearDraftIfUnchanged = false)
         }
     }
 
@@ -815,132 +626,87 @@ class ThreadViewModel(
     }
 
     fun stopRun() {
-        launchGuarded("Could not stop active run.") {
-            handleActionResult(coreClient.stopThreadRun(threadId))
-        }
+        launchGuarded("Could not stop active run.") { handleActionResult(coreClient.stopThreadRun(threadId)) }
     }
 
     fun retryOutbox(outboxId: String) {
-        if (!scope.isActive) return
-        val reservation = store.tryReserveAction(threadId, outboxId) ?: return
-        val job = scope.launch {
-            var actionError: String? = null
+        runReservedAction(actionId = outboxId) {
             try {
                 val result = coreClient.retryOutboxItem(threadId, outboxId)
-                actionError = when (result) {
-                    CoreActionResult.Accepted, is CoreActionResult.QueuedOffline -> null
-                    is CoreActionResult.Unavailable -> result.reason
-                    is CoreActionResult.Rejected -> result.message
-                }
                 handleActionResult(result)
+                actionResultError(result)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
-                val category = error::class.simpleName ?: "ActionError"
-                actionError = "Could not retry queued message ($category)"
-                chrome.update { it.copy(feedbackMessage = actionError) }
-            } finally {
-                store.finishAction(threadId, reservation, actionError)
-            }
-        }
-        job.invokeOnCompletion { cause ->
-            if (cause != null) {
-                store.releaseInFlightAction(threadId, reservation.actionId, reservation.token)
+                val msg = "Could not retry queued message (${error::class.simpleName ?: "ActionError"})"
+                chrome.update { it.copy(feedbackMessage = msg) }
+                msg
             }
         }
     }
 
     fun cancelOutbox(outboxId: String) {
-        if (!scope.isActive) return
-        val reservation = store.tryReserveAction(threadId, outboxId) ?: return
-        val job = scope.launch {
+        runReservedAction(actionId = outboxId) {
             try {
                 handleActionResult(coreClient.cancelOutboxItem(threadId, outboxId))
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
-                val category = error::class.simpleName ?: "ActionError"
-                chrome.update { it.copy(feedbackMessage = "Could not cancel queued message ($category)") }
-            } finally {
-                store.finishAction(threadId, reservation)
+                chrome.update { it.copy(feedbackMessage = "Could not cancel queued message (${error::class.simpleName ?: "ActionError"})") }
             }
-        }
-        job.invokeOnCompletion { cause ->
-            if (cause != null) {
-                store.releaseInFlightAction(threadId, reservation.actionId, reservation.token)
-            }
+            null
         }
     }
 
     fun editPending(outboxId: String) {
-        if (!scope.isActive) return
         val item = uiState.value.outbox.firstOrNull { it.id == outboxId } ?: return
-        if (item.status == si.goat.mobile.features.threads.OutboxStatus.SENDING || item.isCreation) return
-        val reservation = store.tryReserveAction(threadId, outboxId) ?: return
-        val job = scope.launch {
+        if (item.status == OutboxStatus.SENDING || item.isCreation) return
+        runReservedAction(actionId = outboxId) {
             var removed = false
             var before: ThreadDraftEntry? = null
             var tooManyAttachments = false
             val merged = store.mutate(threadId) { current ->
                 before = current
-                val text = when {
-                    item.text.isEmpty() -> current.draftText
-                    current.draftText.isEmpty() -> item.text
-                    current.draftText == item.text || current.draftText.endsWith("\n\n${item.text}") ->
-                        current.draftText
-                    else -> "${current.draftText}\n\n${item.text}"
-                }
-                val attachments = item.attachments.filterNot { it in current.attachments }
-                if (current.attachments.size + attachments.size > MAX_COMPOSER_ATTACHMENTS) {
+                mergePendingEditDraft(current, item, MAX_COMPOSER_ATTACHMENTS) ?: run {
                     tooManyAttachments = true
                     current
-                } else {
-                    current.appendDraftFiles(attachments).copy(draftText = text)
                 }
             }
             if (tooManyAttachments) {
-                chrome.update {
-                    it.copy(feedbackMessage = "Remove attachments from the composer before editing this message.")
-                }
-                store.finishAction(threadId, reservation)
-                return@launch
+                chrome.update { it.copy(feedbackMessage = "Remove attachments from the composer before editing this message.") }
+                return@runReservedAction null
             }
             try {
                 val result = withContext(NonCancellable) {
-                    coreClient.cancelOutboxItem(threadId, outboxId).also {
-                        removed = it == CoreActionResult.Accepted
-                    }
+                    coreClient.cancelOutboxItem(threadId, outboxId).also { removed = it == CoreActionResult.Accepted }
                 }
                 handleActionResult(result)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
-                val category = error::class.simpleName ?: "ActionError"
-                chrome.update { it.copy(feedbackMessage = "Could not edit queued message ($category)") }
+                chrome.update { it.copy(feedbackMessage = "Could not edit queued message (${error::class.simpleName ?: "ActionError"})") }
             } finally {
                 if (!removed) {
                     store.mutate(threadId) { current ->
                         if (current.draftRevision == merged.draftRevision) {
                             current.copy(
-                                draftText = before!!.draftText, attachments = before!!.attachments,
+                                draftText = before!!.draftText,
+                                attachments = before!!.attachments,
                                 draftRevision = current.draftRevision + 1,
                             )
-                        } else current
+                        } else {
+                            current
+                        }
                     }
                 }
-                store.finishAction(threadId, reservation)
             }
-        }
-        job.invokeOnCompletion { cause ->
-            if (cause != null) store.releaseInFlightAction(threadId, reservation.actionId, reservation.token)
+            null
         }
     }
 
     fun markScrolledToBottom() {
         if (uiState.value.unreadBelowCount > 0) {
-            launchGuarded("Could not clear unread count.") {
-                coreClient.clearThreadUnreadBelow(threadId)
-            }
+            launchGuarded("Could not clear unread count.") { coreClient.clearThreadUnreadBelow(threadId) }
         }
     }
 
@@ -948,28 +714,28 @@ class ThreadViewModel(
         chrome.update { it.copy(feedbackMessage = null) }
     }
 
-    private fun resolveFeedLoadState(
-        effectiveSnapshot: ThreadDetailSnapshot?,
-        cacheInvalidationReason: String?,
-        connectionState: CoreConnectionState,
-        isRetryingLoad: Boolean,
-        explicitLoadError: String?,
-    ): ThreadFeedLoadState = when {
-        effectiveSnapshot != null -> ThreadFeedLoadState.Ready
-        isRetryingLoad -> ThreadFeedLoadState.Loading
-        explicitLoadError != null -> ThreadFeedLoadState.Error(explicitLoadError)
-        cacheInvalidationReason != null -> ThreadFeedLoadState.Error(cacheInvalidationReason)
-        else -> when (connectionState) {
-            is CoreConnectionState.Connecting,
-            is CoreConnectionState.Reconnecting,
-            is CoreConnectionState.Connected,
-            -> ThreadFeedLoadState.Loading
-            is CoreConnectionState.Unbound -> ThreadFeedLoadState.Error(connectionState.reason)
-            CoreConnectionState.Disconnected -> ThreadFeedLoadState.Error(
-                "Host disconnected. Retry once the connection is restored.",
-            )
-            is CoreConnectionState.AuthExpired -> ThreadFeedLoadState.Error(connectionState.message)
-            is CoreConnectionState.Error -> ThreadFeedLoadState.Error(connectionState.message)
+    private fun runReservedAction(
+        actionId: String,
+        onBeforeLaunch: () -> Unit = {},
+        onAbort: () -> Unit = {},
+        block: suspend () -> String?,
+    ) {
+        if (!scope.isActive) return
+        val reservation = store.tryReserveAction(threadId, actionId) ?: return
+        onBeforeLaunch()
+        val job = scope.launch {
+            var actionError: String? = null
+            try {
+                actionError = block()
+            } finally {
+                store.finishAction(threadId, reservation, actionError)
+            }
+        }
+        job.invokeOnCompletion { cause ->
+            if (cause != null) {
+                onAbort()
+                store.releaseInFlightAction(threadId, reservation.actionId, reservation.token)
+            }
         }
     }
 
@@ -980,19 +746,13 @@ class ThreadViewModel(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
-                val category = error::class.simpleName ?: "ActionError"
-                chrome.update { it.copy(feedbackMessage = "$fallbackMessage ($category)") }
+                chrome.update { it.copy(feedbackMessage = "$fallbackMessage (${error::class.simpleName ?: "ActionError"})") }
             }
         }
     }
 
     private fun handleActionResult(result: CoreActionResult) {
-        when (result) {
-            CoreActionResult.Accepted -> chrome.update { it.copy(feedbackMessage = null) }
-            is CoreActionResult.QueuedOffline -> chrome.update { it.copy(feedbackMessage = result.message) }
-            is CoreActionResult.Unavailable -> chrome.update { it.copy(feedbackMessage = result.reason) }
-            is CoreActionResult.Rejected -> chrome.update { it.copy(feedbackMessage = result.message) }
-        }
+        chrome.update { it.copy(feedbackMessage = actionResultFeedback(result)) }
     }
 
     private companion object {

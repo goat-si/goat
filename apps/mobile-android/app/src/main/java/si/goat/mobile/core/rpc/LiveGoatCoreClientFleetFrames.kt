@@ -164,7 +164,7 @@ internal class LiveGoatCoreClientFleetState(
             val map = machinesByHubEnv.getOrPut(environmentId) { LinkedHashMap() }
             if (removed != null) {
                 for (i in 0 until removed.length()) {
-                    val nodeId = removed.optString(i, "").trim()
+                    val nodeId = if (removed.isNull(i)) "" else removed.optString(i, "").trim()
                     if (nodeId.isNotEmpty()) map.remove(nodeId)
                 }
             }
@@ -222,8 +222,9 @@ internal class LiveGoatCoreClientFleetState(
         if (obj == null) return null
         val clusterId = obj.optNonNullString("clusterId").trim().ifEmpty { return null }
         val nodeId = obj.optNonNullString("nodeId").trim().ifEmpty { return null }
-        val generation = obj.opt("generation")?.toString()?.trim().orEmpty().ifEmpty { return null }
-        val rosterRevision = obj.opt("rosterRevision")?.toString()?.trim().orEmpty().ifEmpty { return null }
+        val generation = if (obj.isNull("generation")) "" else obj.opt("generation")?.toString()?.trim().orEmpty()
+        val rosterRevision = if (obj.isNull("rosterRevision")) "" else obj.opt("rosterRevision")?.toString()?.trim().orEmpty()
+        if (generation.isEmpty() || rosterRevision.isEmpty()) return null
         val phase = obj.optNonNullString("phase").trim().ifEmpty { "preparing" }
         val rosterObj = obj.optJSONObject("roster")
         val roster = LinkedHashMap<String, String>()

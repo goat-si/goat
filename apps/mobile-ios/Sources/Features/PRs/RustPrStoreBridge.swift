@@ -129,6 +129,54 @@ public final class RustPrStoreBridge: @unchecked Sendable {
         }
     }
 
+    /// Runs `syncEntries` strictly off MainActor so `PrStoreHandle` FFI + lock acquisition never stalls UI frames (`P1-6`).
+    public func syncEntriesOffMainActor(_ entries: [PullRequestListEntry], replacingAll: Bool) async {
+        let worker = Task.detached(priority: .userInitiated) {
+            self.syncEntries(entries, replacingAll: replacingAll)
+        }
+        await withTaskCancellationHandler {
+            await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
+    }
+
+    /// Projects & filters PR entries through `PrStoreHandle.setFilter` strictly off MainActor (`P1-6`).
+    public func filterEntriesOffMainActor(
+        _ entries: [PullRequestListEntry],
+        controls: PullRequestListControls,
+        query: String,
+        environmentId: String?
+    ) async -> [PullRequestListEntry] {
+        let worker = Task.detached(priority: .userInitiated) {
+            self.filterEntries(entries, controls: controls, query: query, environmentId: environmentId)
+        }
+        return await withTaskCancellationHandler {
+            await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
+    }
+
+    /// Atomically syncs entries into `PrStoreHandle` and computes the filtered projection strictly off MainActor (`P1-6`).
+    public func syncAndFilterOffMainActor(
+        _ entries: [PullRequestListEntry],
+        replacingAll: Bool,
+        controls: PullRequestListControls,
+        query: String,
+        environmentId: String?
+    ) async -> [PullRequestListEntry] {
+        let worker = Task.detached(priority: .userInitiated) {
+            self.syncEntries(entries, replacingAll: replacingAll)
+            return self.filterEntries(entries, controls: controls, query: query, environmentId: environmentId)
+        }
+        return await withTaskCancellationHandler {
+            await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
+    }
+
     /// Projects & filters PR entries through `PrStoreHandle.setFilter` + UI facet filters.
     public func filterEntries(
         _ entries: [PullRequestListEntry],

@@ -6,7 +6,7 @@ import { confirmDialog, projectSettingsToast } from "../surfaces.ts";
 import type { ServerProviderEntry } from "./wire.ts";
 import { useAction, useProviderCall, useProviderEntries } from "./context.tsx";
 import { CLOUD, DRIVERS } from "./catalogMeta.ts";
-import { SEPARATE_ACCOUNT_DRIVERS, routedVia, headerLine, isProbeChecking, maskEmail, nextInstanceId, providerState, readyNote, title, titleParts, iconOf, warningNote } from "./view.ts";
+import { SEPARATE_ACCOUNT_DRIVERS, routedVia, headerLine, isNonReinstallableFailure, isProbeChecking, maskEmail, nextInstanceId, providerState, readyNote, title, titleParts, iconOf, warningNote } from "./view.ts";
 import { Button, Chevron, DotMark, ErrorLine, FAINT, INK, LinkButton, Logo, MUTED, Plus, Row, Section, Toggle, text } from "./ui.tsx";
 import { CodeModeSection } from "./CodeModeSection.tsx";
 import { CodexHooksSection } from "./CodexHooksSection.tsx";
@@ -208,11 +208,16 @@ function RepairCard({ e, onReinstall, busy }: { e: ServerProviderEntry; onReinst
   const tr = useWebT();
   const [open, setOpen] = useState(false);
   const name = titleParts(e).name;
+  const skipReinstall = isNonReinstallableFailure(e.probe.message);
   return (
     <div role="group" aria-label={tr("providers.state.needsRepair")} style={{ borderRadius: 10, boxShadow: "var(--goat2-danger-border, #F2C9C9) 0px 0px 0px 1px inset", display: "flex", flexDirection: "column", gap: 10, marginTop: 10, padding: 14 }}>
       <div style={text(14, INK, 600)}>{e.probe.message ? tr("providers.repair.cantStartReason", { name, reason: lower(e.probe.message) }) : tr("providers.repair.cantStart", { name })}</div>
-      <div style={text(13, MUTED)}>{onReinstall ? tr("providers.repair.reinstallNote") : tr("providers.repair.reinstallManual", { name })}</div>
-      {onReinstall ? <div style={{ display: "flex", gap: 8 }}><Button primary onClick={onReinstall} disabled={busy}>{tr("providers.action.reinstall")}</Button></div> : null}
+      {skipReinstall ? null : (
+        <>
+          <div style={text(13, MUTED)}>{onReinstall ? tr("providers.repair.reinstallNote") : tr("providers.repair.reinstallManual", { name })}</div>
+          {onReinstall ? <div style={{ display: "flex", gap: 8 }}><Button primary onClick={onReinstall} disabled={busy}>{tr("providers.action.reinstall")}</Button></div> : null}
+        </>
+      )}
       {e.probe.message ? (
         <>
           <LinkButton onClick={() => setOpen((o) => !o)} expanded={open}><Chevron open={open} /><span style={text(12, MUTED, 500)}>{tr("providers.repair.showFailure")}</span></LinkButton>

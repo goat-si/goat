@@ -37,7 +37,8 @@ struct GoatMobileiOSApp: App {
             client: appDelegate.bootstrap.coreClient,
             identity: appDelegate.bootstrap.identity,
             protectedDataGate: appDelegate.bootstrap.protectedDataGate,
-            cutoverGate: appDelegate.bootstrap.cutoverGate
+            cutoverGate: appDelegate.bootstrap.cutoverGate,
+            memoryPressureHandler: appDelegate.bootstrap.memoryPressureHandler
         )
     }
     #endif

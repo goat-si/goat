@@ -21,12 +21,19 @@ internal object LiveThreadCardParser {
         projectNames: Map<String, String>,
         obj: JSONObject,
         nowMs: Long,
+        localNodeIdToEnvId: Map<String, String> = emptyMap(),
     ): Pair<ThreadSummary, String?>? {
         val rawId = obj.optNonNullString("id").trim()
         if (rawId.isEmpty()) return null
         val remoteMachine = obj.optJSONObject("machine")
-        val envId = remoteMachine?.optNonNullString("nodeId").orEmpty().trim().ifEmpty { environmentId }
-        val envName = remoteMachine?.optNonNullString("name").orEmpty().trim().ifEmpty { defaultEnvName }
+        val rawRemoteNodeId = remoteMachine?.optNonNullString("nodeId").orEmpty().trim().takeIf { it.isNotEmpty() }
+        val envId = LiveGoatCoreClientProjections.canonicalizeMachineNodeId(rawRemoteNodeId, localNodeIdToEnvId)
+            ?: environmentId
+        val envName = if (envId == environmentId) {
+            defaultEnvName
+        } else {
+            remoteMachine?.optNonNullString("name").orEmpty().trim().ifEmpty { defaultEnvName }
+        }
         val title = obj.optNonNullString("title").trim().ifEmpty { "Untitled thread" }
         val rawProjectId = obj.optNonNullString("projectId").trim().takeIf { it.isNotEmpty() }
         val resolvedProject = rawProjectId?.let { projectNames[it] }
@@ -74,7 +81,7 @@ internal object LiveThreadCardParser {
         val openAsks = obj.optInt("openAsks", 0)
         val unreadCount = maxOf(openAsks, if (unreadFlag) 1 else 0)
 
-        val (resolvedParentId, resolvedParentEnv) = resolveParentLink(obj, envId)
+        val (resolvedParentId, resolvedParentEnv) = resolveParentLink(obj, envId, localNodeIdToEnvId)
         val childrenObj = obj.optJSONObject("children")
         val childrenTotal = childrenObj?.optInt("total", 0)?.coerceAtLeast(0) ?: 0
         val childrenRunning = childrenObj?.optInt("running", 0)?.coerceAtLeast(0) ?: 0
@@ -82,8 +89,12 @@ internal object LiveThreadCardParser {
         val childrenFailed = childrenObj?.optInt("failed", 0)?.coerceAtLeast(0) ?: 0
         val settledAtMs = LiveGoatCoreClientProjections.parseRfc3339Ms(obj.optNonNullString("settledAt"))
         val unsettledAtMs = LiveGoatCoreClientProjections.parseRfc3339Ms(obj.optNonNullString("unsettledAt"))
-        val isSettled = !isRunning && !hasNeedsYou && settledAtMs != null &&
-            (unsettledAtMs == null || settledAtMs >= unsettledAtMs)
+        val settledOverride = obj.optNonNullString("settledOverride").lowercase()
+        val isSettled = when (settledOverride) {
+            "settled" -> true
+            "active", "unsettled" -> false
+            else -> settledAtMs != null && (unsettledAtMs == null || settledAtMs >= unsettledAtMs)
+        }
         val snoozedUntilMs = LiveGoatCoreClientProjections.parseRfc3339Ms(obj.optNonNullString("snoozedUntil"))
         val providerId = obj.optJSONObject("engineRef")?.optNonNullString("driver")?.trim()?.ifEmpty { null }
             ?: obj.optJSONObject("engine")?.optNonNullString("providerInstanceId")?.trim()?.ifEmpty { null }
@@ -122,27 +133,40 @@ internal object LiveThreadCardParser {
         ) to rawProjectId
     }
 
-    internal fun resolveParentLink(obj: JSONObject, cardEnvId: String): Pair<String?, String?> {
+    internal fun resolveParentLink(
+        obj: JSONObject,
+        cardEnvId: String,
+        localNodeIdToEnvId: Map<String, String> = emptyMap(),
+    ): Pair<String?, String?> {
         if (obj.has("organizedParentThreadId")) {
             if (obj.isNull("organizedParentThreadId")) return null to null
             val organized = obj.optNonNullString("organizedParentThreadId").trim()
             if (organized.isNotEmpty()) {
                 return HostScopedThreadId.format(cardEnvId, organized) to cardEnvId
             }
+            return null to null
         }
         val launchedBy = obj.optJSONObject("launchedBy")
         if (launchedBy != null) {
             val rawParent = launchedBy.optNonNullString("threadId").trim()
-            if (rawParent.isNotEmpty()) {
-                val parentEnv = launchedBy.optNonNullString("environmentId").trim().ifEmpty { cardEnvId }
+            val kind = launchedBy.optNonNullString("kind").lowercase()
+            val via = launchedBy.optNonNullString("via").lowercase()
+            val rawParentEnv = launchedBy.optNonNullString("environmentId").trim().takeIf { it.isNotEmpty() }
+            val folds = (kind.isEmpty() || kind == "launch") && (via != "delegate_task" || rawParentEnv != null)
+            if (rawParent.isNotEmpty() && folds) {
+                val parentEnv = LiveGoatCoreClientProjections.canonicalizeMachineNodeId(rawParentEnv, localNodeIdToEnvId)
+                    ?: cardEnvId
                 return HostScopedThreadId.format(parentEnv, rawParent) to parentEnv
             }
+            return null to null
         }
         val parent = obj.optJSONObject("parent")
         if (parent != null) {
             val rawParent = parent.optNonNullString("threadId").trim()
             if (rawParent.isNotEmpty()) {
-                val parentEnv = parent.optNonNullString("environmentId").trim().ifEmpty { cardEnvId }
+                val rawParentEnv = parent.optNonNullString("environmentId").trim().takeIf { it.isNotEmpty() }
+                val parentEnv = LiveGoatCoreClientProjections.canonicalizeMachineNodeId(rawParentEnv, localNodeIdToEnvId)
+                    ?: cardEnvId
                 return HostScopedThreadId.format(parentEnv, rawParent) to parentEnv
             }
         }

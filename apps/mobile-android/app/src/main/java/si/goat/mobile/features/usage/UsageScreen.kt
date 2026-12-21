@@ -1,5 +1,8 @@
 package si.goat.mobile.features.usage
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.background
@@ -220,13 +223,13 @@ fun UsageScreenContent(
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "Back",
+                        contentDescription = stringResource(R.string.action_back),
                         tint = colors.foreground,
                     )
                 }
             }
             Text(
-                text = "Usage",
+                text = stringResource(R.string.usage_title),
                 style = MaterialTheme.typography.titleLarge,
                 color = colors.foreground,
                 modifier = Modifier
@@ -414,7 +417,7 @@ private fun UsageEnvironmentFilterMenu(
         DropdownMenuItem(
             text = {
                 Text(
-                    text = "All environments",
+                    text = stringResource(R.string.settings_suite_scope_all_envs),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.foreground,
                 )
@@ -441,7 +444,7 @@ private fun UsageEnvironmentFilterMenu(
                 text = {
                     Column {
                         Text(
-                            text = "All machines",
+                            text = stringResource(R.string.fleet_all_machines),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.foreground,
                         )
@@ -525,7 +528,7 @@ private fun UsageEnvironmentFilterMenu(
                         )
                         if (!peer.online) {
                             Text(
-                                text = "Offline",
+                                text = stringResource(R.string.common_offline),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.foregroundMuted,
                             )

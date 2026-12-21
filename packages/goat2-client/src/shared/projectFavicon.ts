@@ -1,3 +1,4 @@
+import { trimEndChars } from "./linearText.ts";
 import { WORKSPACE_IMAGE_PREVIEW_EXTENSIONS } from "./mediaPreview.ts";
 
 declare const URL: new (input: string, base?: string) => { pathname: string };
@@ -66,7 +67,7 @@ export interface ProjectLogoEntry {
 export type ListProjectLogoFolder = (directoryPath: string) => Promise<ReadonlyArray<ProjectLogoEntry> | null>;
 
 function baseName(path: string): string {
-  const trimmed = path.replace(/\/+$/u, "");
+  const trimmed = trimEndChars(path, "/");
   return trimmed.slice(trimmed.lastIndexOf("/") + 1);
 }
 

@@ -42,8 +42,8 @@ import si.goat.mobile.features.media.studio.PenMediaDiskCacheEntry
 import si.goat.mobile.features.media.studio.PenMediaDiskCacheReservation
 import si.goat.mobile.features.media.studio.PenMediaDiskCacheStats
 import si.goat.mobile.features.media.studio.ResolvedVideoSource
-import si.goat.mobile.features.media.studio.UniFFIPenMediaDiskCacheBackend
 import si.goat.mobile.features.media.studio.UnifiedMediaStore
+import si.goat.mobile.features.media.studio.openPenMediaDiskCacheBackend
 import si.goat.mobile.features.media.studio.VideoViewResourceHolder
 import si.goat.mobile.features.media.studio.attachmentMediaCacheKey
 import si.goat.mobile.features.media.studio.extractFleetRoutedFields
@@ -315,128 +315,82 @@ class WaveWireAndroid3Test {
         }
     }
 
-    // Synthetic UniFFI-shaped classes verifying exact reflection calls in UniFFIPenMediaDiskCacheBackend.
-    enum class FakeFfiPenMediaCacheKind { IMAGE, VIDEO }
-
-    data class FakeFfiPenMediaDiskCacheConfig(
-        var mediaCacheDir: String,
-        var maxImages: UInt,
-        var maxImageBytes: ULong,
-        var maxVideos: UInt,
-        var maxVideoBytes: ULong,
-        var ttlMs: ULong,
-    )
-
-    data class FakeFfiPenMediaDiskCacheReservation(
-        val cacheKey: String,
-        val partPath: String,
-        val finalPath: String,
-    )
-
-    data class FakeFfiPenMediaDiskCacheEntry(
-        val cacheKey: String,
-        val environmentId: String,
-        val path: String,
-        val kind: FakeFfiPenMediaCacheKind,
-        val filePath: String,
-        val contentType: String,
-        val sizeBytes: ULong,
-        val createdAtMs: Long,
-        val lastAccessedAtMs: Long,
-        val expiresAtMs: Long,
-    )
-
-    data class FakeFfiPenMediaDiskCacheStats(
-        val imageCount: UInt,
-        val imageBytes: ULong,
-        val videoCount: UInt,
-        val videoBytes: ULong,
-        val evictedEntries: UInt,
-    )
-
-    class FakeFfiPenMediaDiskCache(private val cfg: FakeFfiPenMediaDiskCacheConfig) {
-        fun config(): FakeFfiPenMediaDiskCacheConfig = cfg
-        fun cacheKey(environmentId: String, path: String, kind: FakeFfiPenMediaCacheKind): String =
-            "ffi-${kind.name.lowercase()}-$environmentId-$path"
-
-        fun preparePartPath(
-            environmentId: String,
-            path: String,
-            kind: FakeFfiPenMediaCacheKind,
-        ): FakeFfiPenMediaDiskCacheReservation = FakeFfiPenMediaDiskCacheReservation(
-            cacheKey = cacheKey(environmentId, path, kind),
-            partPath = "${cfg.mediaCacheDir}/k.1.part",
-            finalPath = "${cfg.mediaCacheDir}/k.bin",
-        )
-
-        fun publishPart(
-            environmentId: String,
-            path: String,
-            kind: FakeFfiPenMediaCacheKind,
-            partPath: String,
-            contentType: String,
-            nowMs: Long,
-        ): FakeFfiPenMediaDiskCacheEntry = FakeFfiPenMediaDiskCacheEntry(
-            cacheKey = cacheKey(environmentId, path, kind),
-            environmentId = environmentId,
-            path = path,
-            kind = kind,
-            filePath = "${cfg.mediaCacheDir}/k.bin",
-            contentType = contentType,
-            sizeBytes = 128UL,
-            createdAtMs = nowMs,
-            lastAccessedAtMs = nowMs,
-            expiresAtMs = nowMs + cfg.ttlMs.toLong(),
-        )
-
-        fun lookup(
-            environmentId: String,
-            path: String,
-            kind: FakeFfiPenMediaCacheKind,
-            nowMs: Long,
-        ): FakeFfiPenMediaDiskCacheEntry = publishPart(environmentId, path, kind, "", "image/png", nowMs)
-
-        fun abortPart(partPath: String): Boolean = partPath.endsWith(".part")
-        fun purgeEnvironment(environmentId: String): UInt = if (environmentId == "env-1") 3U else 0U
-        fun prune(nowMs: Long): FakeFfiPenMediaDiskCacheStats =
-            FakeFfiPenMediaDiskCacheStats(1U, 128UL, 0U, 0UL, 2U)
-
-        fun stats(nowMs: Long): FakeFfiPenMediaDiskCacheStats =
-            FakeFfiPenMediaDiskCacheStats(1U, 128UL, 0U, 0UL, 0U)
-
-        fun clear(): UInt = 4U
-    }
-
     @Test
-    fun rs4_uniffiReflectionBackendMapsAllPenMediaDiskCacheExportsCorrectly() {
-        val ffiCfg = FakeFfiPenMediaDiskCacheConfig(
+    fun rs4_directPenMediaDiskCacheFactoryOverridesWithoutReflection() {
+        val cfg = PenMediaDiskCacheConfig(
             mediaCacheDir = "/data/cache/goat-pen-media-cache",
-            maxImages = 100U,
-            maxImageBytes = MEDIA_DISK_CACHE_MAX_IMAGE_BYTES.toULong(),
-            maxVideos = 12U,
-            maxVideoBytes = MEDIA_DISK_CACHE_MAX_VIDEO_BYTES.toULong(),
-            ttlMs = MEDIA_DISK_CACHE_DEFAULT_TTL_MS.toULong(),
+            maxImages = 100,
+            maxImageBytes = MEDIA_DISK_CACHE_MAX_IMAGE_BYTES,
+            maxVideos = 12,
+            maxVideoBytes = MEDIA_DISK_CACHE_MAX_VIDEO_BYTES,
+            ttlMs = MEDIA_DISK_CACHE_DEFAULT_TTL_MS,
         )
-        val rawHandle = FakeFfiPenMediaDiskCache(ffiCfg)
-        val backend = UniFFIPenMediaDiskCacheBackend.fromHandleForTest(
-            handle = rawHandle,
-            kindEnumClassName = FakeFfiPenMediaCacheKind::class.java.name,
-        )
-
-        assertEquals(100, backend.config().maxImages)
-        assertEquals(MEDIA_DISK_CACHE_MAX_IMAGE_BYTES, backend.config().maxImageBytes)
-        assertEquals("ffi-image-env-1-/a.png", backend.cacheKey("env-1", "/a.png", PenMediaCacheKind.IMAGE))
-        val res = backend.preparePartPath("env-1", "/a.png", PenMediaCacheKind.IMAGE)
-        assertTrue(res.partPath.endsWith(".part"))
-        val entry = backend.publishPart("env-1", "/a.png", PenMediaCacheKind.IMAGE, res.partPath, "image/png", 10_000L)
-        assertEquals(128L, entry.sizeBytes)
-        assertEquals(PenMediaCacheKind.IMAGE, entry.kind)
-        assertEquals(128L, backend.lookup("env-1", "/a.png", PenMediaCacheKind.IMAGE, 10_500L)?.sizeBytes)
-        assertTrue(backend.abortPart(res.partPath))
-        assertEquals(3, backend.purgeEnvironment("env-1"))
-        assertEquals(2, backend.prune(20_000L).evictedEntries)
-        assertEquals(128L, backend.stats(20_000L).imageBytes)
-        assertEquals(4, backend.clear())
+        val prevFactory = PenMediaDiskCacheBackend.directBindingFactory
+        val directBackend = object : PenMediaDiskCacheBackend {
+            override fun config(): PenMediaDiskCacheConfig = cfg
+            override fun cacheKey(environmentId: String, path: String, kind: PenMediaCacheKind): String =
+                "ffi-${kind.name.lowercase()}-$environmentId-$path"
+            override fun preparePartPath(
+                environmentId: String,
+                path: String,
+                kind: PenMediaCacheKind,
+            ): PenMediaDiskCacheReservation = PenMediaDiskCacheReservation(
+                cacheKey = cacheKey(environmentId, path, kind),
+                partPath = "${cfg.mediaCacheDir}/k.1.part",
+                finalPath = "${cfg.mediaCacheDir}/k.bin",
+            )
+            override fun publishPart(
+                environmentId: String,
+                path: String,
+                kind: PenMediaCacheKind,
+                partPath: String,
+                contentType: String,
+                nowMs: Long,
+            ): PenMediaDiskCacheEntry = PenMediaDiskCacheEntry(
+                cacheKey = cacheKey(environmentId, path, kind),
+                environmentId = environmentId,
+                path = path,
+                kind = kind,
+                filePath = "${cfg.mediaCacheDir}/k.bin",
+                contentType = contentType,
+                sizeBytes = 128L,
+                createdAtMs = nowMs,
+                lastAccessedAtMs = nowMs,
+                expiresAtMs = nowMs + cfg.ttlMs,
+            )
+            override fun lookup(
+                environmentId: String,
+                path: String,
+                kind: PenMediaCacheKind,
+                nowMs: Long,
+            ): PenMediaDiskCacheEntry = publishPart(environmentId, path, kind, "", "image/png", nowMs)
+            override fun abortPart(partPath: String): Boolean = partPath.endsWith(".part")
+            override fun purgeEnvironment(environmentId: String): Int = if (environmentId == "env-1") 3 else 0
+            override fun prune(nowMs: Long): PenMediaDiskCacheStats = PenMediaDiskCacheStats(1, 128L, 0, 0L, 2)
+            override fun stats(nowMs: Long): PenMediaDiskCacheStats = PenMediaDiskCacheStats(1, 128L, 0, 0L, 0)
+            override fun clear(): Int = 4
+        }
+        try {
+            PenMediaDiskCacheBackend.directBindingFactory = { directBackend }
+            val backend = openPenMediaDiskCacheBackend(cfg)
+            assertNotNull(backend)
+            assertEquals(100, backend!!.config().maxImages)
+            assertEquals(MEDIA_DISK_CACHE_MAX_IMAGE_BYTES, backend.config().maxImageBytes)
+            assertEquals("ffi-image-env-1-/a.png", backend.cacheKey("env-1", "/a.png", PenMediaCacheKind.IMAGE))
+            val res = backend.preparePartPath("env-1", "/a.png", PenMediaCacheKind.IMAGE)
+            assertTrue(res.partPath.endsWith(".part"))
+            val entry = backend.publishPart("env-1", "/a.png", PenMediaCacheKind.IMAGE, res.partPath, "image/png", 10_000L)
+            assertEquals(128L, entry.sizeBytes)
+            assertEquals(PenMediaCacheKind.IMAGE, entry.kind)
+            assertEquals(128L, backend.lookup("env-1", "/a.png", PenMediaCacheKind.IMAGE, 10_500L)?.sizeBytes)
+            assertTrue(backend.abortPart(res.partPath))
+            assertEquals(3, backend.purgeEnvironment("env-1"))
+            assertEquals(2, backend.prune(20_000L).evictedEntries)
+            assertEquals(128L, backend.stats(20_000L).imageBytes)
+            assertEquals(4, backend.clear())
+        } finally {
+            PenMediaDiskCacheBackend.directBindingFactory = prevFactory
+        }
     }
 
     @Test
