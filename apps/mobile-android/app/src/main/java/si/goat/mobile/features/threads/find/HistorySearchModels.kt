@@ -79,6 +79,7 @@ data class HistorySearchHit(
     val messageId: String? = null,
     val messageCreatedAt: String? = null,
     val hostName: String? = null,
+    val environmentId: String? = null,
 )
 
 /** Host history search response (matches `Goat2HistorySearchResult`). */

@@ -94,8 +94,19 @@ class Wave11FThreadSurfaces(
     val threadId: String,
     /** The transcriber dictation may use, gated by [wave11fDictationTranscriber]; null shows no dictation entry. */
     val dictationTranscriber: VoiceTranscriber? = null,
+    val coreClient: GoatCoreClient? = null,
 ) {
     val threadRef: GoatThreadRef get() = GoatThreadRef(environmentId, threadId)
+
+    internal val scopedThreadKey: String
+        get() {
+            val client = coreClient ?: return threadId
+            return if (environmentId.isNotBlank() && !threadId.contains("::")) {
+                client.threadKey(environmentId, threadId)
+            } else {
+                threadId
+            }
+        }
 
     val browserTabs: StateFlow<List<Wave11FBrowserTab>> =
         services.thread?.browserTabs(environmentId, threadId) ?: EMPTY_BROWSER_TABS
@@ -160,6 +171,7 @@ fun rememberWave11FThreadSurfaces(
         environmentId = environmentId,
         threadId = threadId,
         dictationTranscriber = wave11fDictationTranscriber(coreClient, services),
+        coreClient = coreClient,
     )
 }
 
@@ -344,6 +356,9 @@ fun BoxScope.Wave11FFeedOverlays(
     items: List<ThreadFeedItem>,
     listState: LazyListState,
     chips: List<Wave11FPreviewChipModel> = visiblePreviewChips(surfaces),
+    hasOlderHistory: Boolean? = null,
+    isLoadingOlder: Boolean = false,
+    onLoadOlder: (() -> Unit)? = null,
     indexForMessage: (String) -> Int = { wave11fFindScrollIndex(items, it) },
 ) {
     val navigator = LocalGoatNavigator.current
@@ -351,9 +366,32 @@ fun BoxScope.Wave11FFeedOverlays(
     if (surfaces.isFindOpen) {
         val entries = remember(items) { wave11fFindEntries(items) }
         val scrollScope = rememberCoroutineScope()
+        val observedThreadFlow = remember(surfaces.coreClient, surfaces.scopedThreadKey) {
+            surfaces.coreClient?.observeThread(surfaces.scopedThreadKey)
+        }
+        val observedSnapshot = observedThreadFlow?.collectAsStateWithLifecycle()?.value
+        val effectiveHasOlder = hasOlderHistory ?: (observedSnapshot?.hasMoreHistory == true)
+        var loadingOlderLocally by remember(surfaces.scopedThreadKey) { mutableStateOf(false) }
+        val effectiveLoadingOlder = isLoadingOlder || loadingOlderLocally
+        val effectiveOnLoadOlder: (() -> Unit)? = onLoadOlder ?: surfaces.coreClient?.let { client ->
+            {
+                if (!loadingOlderLocally) {
+                    loadingOlderLocally = true
+                    scrollScope.launch {
+                        try {
+                            client.loadOlderThreadHistory(surfaces.scopedThreadKey)
+                        } finally {
+                            loadingOlderLocally = false
+                        }
+                    }
+                }
+            }
+        }
         ConversationFindBar(
             entries = entries,
-            hasOlderHistory = false,
+            hasOlderHistory = effectiveHasOlder,
+            isLoadingOlder = effectiveLoadingOlder,
+            onLoadOlder = effectiveOnLoadOlder,
             onRevealMatch = { match ->
                 val scrollIndex = indexForMessage(match.entryId)
                 if (scrollIndex >= 0) {
@@ -370,7 +408,7 @@ fun BoxScope.Wave11FFeedOverlays(
             threadId = surfaces.threadId,
             historySearchClient = surfaces.services.thread?.historySearch,
             onOpenHistoryHit = { hit, query ->
-                if (hit.threadId == surfaces.threadId) {
+                if (isSameWave11FHistoryHitThread(surfaces.environmentId, surfaces.threadId, hit)) {
                     surfaces.openFind(query = query, startEntryId = hit.messageId)
                 }
                 when (

@@ -4,6 +4,7 @@ import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
+import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.find.ConversationFindEntry
@@ -265,8 +266,27 @@ sealed interface Wave11FHistoryHitAction {
 }
 
 /**
- * Resolves a Search history tap (RN ConversationFind.tsx:85-94): jumps in this thread when
- * `hit.threadId == currentThreadId`, or opens another thread when the navigator can draw it.
+ * True when [hit] points at the currently open thread, normalizing host-scoped (`env::threadId`)
+ * and unscoped thread identifiers against [environmentId] (iOS `ThreadDetailView.swift:525-527`).
+ */
+fun isSameWave11FHistoryHitThread(
+    environmentId: String,
+    currentThreadId: String,
+    hit: HistorySearchHit,
+): Boolean {
+    val parsedCurrent = HostScopedThreadId.parse(currentThreadId, environmentId)
+    val hitFallbackEnv = hit.environmentId?.takeIf { it.isNotBlank() } ?: environmentId
+    val parsedHit = HostScopedThreadId.parse(hit.threadId, hitFallbackEnv)
+    if (parsedHit.threadId != parsedCurrent.threadId || parsedCurrent.threadId.isBlank()) return false
+    return parsedHit.environmentId.isBlank() ||
+        parsedCurrent.environmentId.isBlank() ||
+        parsedHit.environmentId == parsedCurrent.environmentId
+}
+
+/**
+ * Resolves a Search history tap (RN ConversationFind.tsx:85-94, iOS ThreadDetailView.swift:525-545):
+ * jumps in this thread when [hit] targets the current thread, or unwraps [HostScopedThreadId] and
+ * opens another thread on its true target host when the navigator can draw it.
  */
 fun resolveWave11FHistoryHitAction(
     environmentId: String,
@@ -275,12 +295,18 @@ fun resolveWave11FHistoryHitAction(
     hit: HistorySearchHit,
     canDrawThread: (GoatRoute.Thread) -> Boolean,
 ): Wave11FHistoryHitAction {
-    if (hit.threadId == currentThreadId) {
+    if (isSameWave11FHistoryHitThread(environmentId, currentThreadId, hit)) {
         val index = hit.messageId?.let { wave11fFindScrollIndex(items, it) } ?: -1
         return if (index >= 0) Wave11FHistoryHitAction.JumpInThread(index) else Wave11FHistoryHitAction.None
     }
-    if (environmentId.isBlank()) return Wave11FHistoryHitAction.None
-    val route = GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef(environmentId, hit.threadId)))
+    val hitFallbackEnv = hit.environmentId?.takeIf { it.isNotBlank() } ?: environmentId
+    val parsedHit = HostScopedThreadId.parse(hit.threadId, hitFallbackEnv)
+    val targetEnvironmentId = parsedHit.environmentId.ifBlank { environmentId.trim() }
+    val targetThreadId = parsedHit.threadId
+    if (targetEnvironmentId.isBlank() || targetThreadId.isBlank()) return Wave11FHistoryHitAction.None
+    val route = GoatRoute.Thread(
+        GoatThreadTarget.Existing(GoatThreadRef(targetEnvironmentId, targetThreadId)),
+    )
     return if (canDrawThread(route)) Wave11FHistoryHitAction.OpenThread(route) else Wave11FHistoryHitAction.None
 }
 

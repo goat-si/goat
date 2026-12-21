@@ -44,58 +44,6 @@ import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 
 /**
- * Board overview card (RN MobileBoardOverview.tsx:54-163) in the iOS inset-grouped shape
- * (apps/mobile-ios ThreadBoardScreenView.swift:189-299): Goal, Outcomes and Members in one 24dp card split by
- * hairlines, with Add outcome, the read-only notice and the plan conflict Try again from RN.
- */
-@Composable
-internal fun BoardOverviewCard(
-    state: ThreadBoardUiState,
-    viewModel: ThreadBoardViewModel,
-    onOpenEvent: (Long) -> Unit,
-) {
-    val plan = state.plan
-    BoardCard(radius = GoatTokens.PairingCardRadius) {
-        BoardCardSection {
-            BoardSectionLabel(stringResource(R.string.w11f_board_goal))
-            plan.goal?.title?.takeIf { it.isNotEmpty() }?.let { BoardText(it, BoardType.SectionTitle) }
-            plan.goal?.line?.takeIf { it.isNotEmpty() }?.let { BoardText(it, BoardType.Caption, muted = true) }
-        }
-        BoardHairline()
-        BoardCardSection(spacing = 8.dp) {
-            BoardSectionLabel(stringResource(R.string.w11f_board_outcomes))
-            state.visibleOutcomes.forEach { outcome -> OutcomeRow(outcome, onOpenEvent) }
-            if (state.showsAllOutcomesButton) {
-                BoardTextButton(stringResource(R.string.w11f_board_show_all_outcomes), onClick = viewModel::expandOutcomes)
-            }
-            if (plan.isReadOnly) {
-                BoardText(BOARD_READ_ONLY_MESSAGE.resolve(), BoardType.Caption, muted = true)
-            } else if (state.showsAddOutcome) {
-                AddOutcomeRow(state, viewModel)
-            }
-        }
-        val members = state.visibleMembers
-        if (members.isNotEmpty()) {
-            BoardHairline()
-            BoardCardSection(spacing = 6.dp) {
-                BoardSectionLabel(stringResource(R.string.w11f_board_members))
-                members.forEach { MemberRow(it, state.threadTitles[it.threadKey]) }
-                if (state.hasMoreMembers || state.canCollapseMembers) {
-                    MembersWindowControlsRow(state, viewModel)
-                }
-            }
-        }
-        if (state.showsPlanTryAgain) {
-            BoardHairline()
-            BoardCardSection {
-                state.planConflictMessage?.let { BoardText(it.resolve(), BoardType.Caption) }
-                BoardTextButton(stringResource(R.string.w11f_board_try_again), onClick = viewModel::retryPlan)
-            }
-        }
-    }
-}
-
-/**
  * Virtualized card-slice overview items emitted directly into [LazyColumn] (iOS Build 19 `seq 844`
  * parity: zero eager `Column` loops over unbounded member rosters).
  */

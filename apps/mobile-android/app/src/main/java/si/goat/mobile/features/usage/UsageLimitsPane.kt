@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -36,6 +37,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -70,10 +72,11 @@ fun UsageLimitsPane(
     onEnableCursorKeychain: (environmentId: String) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     onRetry: (() -> Unit)? = null,
+    scrollToTopNonce: Int = 0,
     modifier: Modifier = Modifier,
 ) {
     if (state.limitsContentPhase == UsageContentPhase.LOADING) {
-        UsageCenteredMessage(message = "Loading limits…", modifier = modifier.fillMaxSize())
+        UsageCenteredMessage(message = stringResource(R.string.usage_limits_loading), modifier = modifier.fillMaxSize())
         return
     }
     if (state.isNotAttached || (!state.errorMessage.isNullOrBlank() && state.snapshot == null)) {
@@ -101,9 +104,9 @@ fun UsageLimitsPane(
 
     if (!hasContent) {
         val emptyCopy = if (state.environments.isEmpty() || state.selectedEnvironmentIds?.isEmpty() == true) {
-            "Select an environment to see limits."
+            stringResource(R.string.usage_limits_select_env)
         } else {
-            "No provider on the selected environments reports subscription limits."
+            stringResource(R.string.usage_limits_no_provider)
         }
         UsageCenteredMessage(message = emptyCopy, modifier = modifier.fillMaxSize())
         return
@@ -113,8 +116,15 @@ fun UsageLimitsPane(
         orderedProviders.indexOf(UsageProviderKind.CODEX),
         orderedProviders.indexOf(UsageProviderKind.CLAUDE),
     ) + 1
+    val listState = rememberLazyListState()
+    LaunchedEffect(scrollToTopNonce) {
+        if (scrollToTopNonce > 0) {
+            listState.animateScrollToItem(0)
+        }
+    }
 
     LazyColumn(
+        state = listState,
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -159,11 +169,14 @@ fun UsageLimitsPane(
 @Composable
 private fun LimitsAlertCard(notices: List<String>, failedLabels: List<String>) {
     val colors = GoatTheme.colors
+    val refreshFailedLine = if (failedLabels.isNotEmpty()) {
+        stringResource(R.string.usage_limits_refresh_failed, failedLabels.joinToString(", "))
+    } else {
+        null
+    }
     val lines = buildList {
         addAll(notices)
-        if (failedLabels.isNotEmpty()) {
-            add("${failedLabels.joinToString(", ")} could not refresh limits. Showing the last known values.")
-        }
+        refreshFailedLine?.let(::add)
     }
     Surface(
         color = colors.warningSurface,
@@ -231,7 +244,7 @@ private fun LimitGroupCard(
                     modifier = Modifier.align(Alignment.CenterVertically),
                 ) {
                     Text(
-                        text = group.origin.label,
+                        text = localizedLimitOriginLabel(group.origin),
                         style = MaterialTheme.typography.labelMedium,
                         color = colors.foreground,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
@@ -248,15 +261,21 @@ private fun LimitGroupCard(
                 Text(it, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
             }
             group.openCodexReadings?.takeIf { it.isNotBlank() }?.let {
-                Text("OpenCodex reports $it", style = MaterialTheme.typography.bodySmall.tabular(), color = colors.foregroundMuted)
+                Text(
+                    stringResource(R.string.usage_limits_opencodex_reports, it),
+                    style = MaterialTheme.typography.bodySmall.tabular(),
+                    color = colors.foregroundMuted,
+                )
             }
             if (group.groupWindows.isNotEmpty() && (group.origin == UsageLimitOriginKind.POOL || group.accounts.size != 1)) {
-                val summary = group.groupWindows.joinToString(" · ") { "${it.label} ${it.remainingPercent}% left" }
+                val summary = group.groupWindows.map { w ->
+                    "${w.label} ${stringResource(R.string.usage_limits_percent_left, w.remainingPercent)}"
+                }.joinToString(" · ")
                 Text(summary, style = MaterialTheme.typography.bodySmall.tabular(), color = colors.foregroundMuted)
             }
             group.unreadableReason?.takeIf { it.isNotBlank() }?.let {
                 Text(
-                    text = "GOAT can't read this pool, so its accounts and limits are hidden. $it",
+                    text = stringResource(R.string.usage_limits_pool_unreadable, it),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.warning,
                 )
@@ -265,7 +284,11 @@ private fun LimitGroupCard(
                 Text(block, style = MaterialTheme.typography.labelMedium, color = colors.danger)
             }
             if (group.accounts.isEmpty() && group.unreadableReason == null) {
-                Text("No accounts reported.", style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+                Text(
+                    stringResource(R.string.usage_limits_no_accounts),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.foregroundMuted,
+                )
             }
         }
         for (account in group.accounts) {
@@ -292,10 +315,14 @@ private fun LimitAccountRow(
 ) {
     val colors = GoatTheme.colors
     val displayLabel = maskedAccountDisplayName(account)
-    val details = buildAccountDetails(account, nowEpochMs)
+    val details = localizedAccountDetails(account, nowEpochMs)
+    val statusLabel = localizedAccountStatusLabel(account.status)
+    val windowA11yParts = account.windows.map { w ->
+        "${w.label} ${stringResource(R.string.usage_limits_percent_left, w.remainingPercent)}"
+    }
     val a11y = buildString {
-        append("$displayLabel, ${account.status.label}")
-        for (w in account.windows) append(", ${w.label} ${w.remainingPercent}% left")
+        append("$displayLabel, $statusLabel")
+        for (part in windowA11yParts) append(", $part")
     }
 
     Column(
@@ -347,7 +374,7 @@ private fun AccountStatusBadge(status: UsageLimitAccountStatus, colors: GoatColo
     }
     Surface(color = colors.secondarySurface, shape = RoundedCornerShape(6.dp)) {
         Text(
-            text = status.label,
+            text = localizedAccountStatusLabel(status),
             style = MaterialTheme.typography.labelMedium,
             color = fg,
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
@@ -376,7 +403,7 @@ fun UsageQuotaRow(
         ) {
             Text(label, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             Text(
-                text = "$remaining% left",
+                text = stringResource(R.string.usage_limits_percent_left, remaining),
                 style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = GoatTokens.TabularFontFeature),
                 color = if (remaining <= LOW_REMAINING_THRESHOLD) colors.danger else colors.foreground,
                 maxLines = 1,
@@ -435,15 +462,15 @@ private fun CursorKeychainPromptCard(
                 Text(UsageProviderKind.CURSOR.label, style = MaterialTheme.typography.titleMedium, color = colors.foreground)
             }
             Text(
-                text = "Requires access to your Cursor login in macOS Keychain.",
+                text = stringResource(R.string.usage_limits_cursor_keychain_desc),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.foregroundMuted,
             )
             for (env in environments) {
                 val label = when {
-                    enablingEnvId == env.environmentId -> "Enabling…"
-                    environments.size == 1 -> "Enable"
-                    else -> "Enable on ${env.label}"
+                    enablingEnvId == env.environmentId -> stringResource(R.string.usage_limits_cursor_enabling)
+                    environments.size == 1 -> stringResource(R.string.usage_limits_cursor_enable)
+                    else -> stringResource(R.string.usage_limits_cursor_enable_on, env.label)
                 }
                 Button(
                     onClick = { onEnable(env.environmentId) },
@@ -475,7 +502,7 @@ private fun ExternalUsageLinkCard(link: UsageExternalLink, onOpenExternalUrl: (S
                 contentPadding = PaddingValues(horizontal = 0.dp, vertical = 8.dp),
                 modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
             ) {
-                Text("Manage usage", style = MaterialTheme.typography.labelLarge, color = colors.link)
+                Text(stringResource(R.string.usage_limits_manage_usage), style = MaterialTheme.typography.labelLarge, color = colors.link)
             }
         }
     }
@@ -575,7 +602,11 @@ private fun PeerLimitsSection(peer: UsagePeerMachine, nowEpochMs: Long) {
                     if (windows.isEmpty() || peer.stale || !peer.online) {
                         Surface(color = colors.secondarySurface, shape = RoundedCornerShape(6.dp)) {
                             Text(
-                                text = if (windows.isNotEmpty()) "Last known limits" else UsageFormatting.noReadingLabel(),
+                                text = if (windows.isNotEmpty()) {
+                                    stringResource(R.string.usage_limits_last_known)
+                                } else {
+                                    UsageFormatting.noReadingLabel()
+                                },
                                 style = MaterialTheme.typography.labelMedium,
                                 color = colors.foregroundMuted,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
@@ -596,13 +627,44 @@ internal fun maskedAccountDisplayName(account: UsageLimitAccount): String {
     return if (email.isNotEmpty()) UsageFormatting.maskAccountEmail(email) else account.provider.label
 }
 
-private fun buildAccountDetails(account: UsageLimitAccount, nowEpochMs: Long): List<String> = buildList {
+@Composable
+private fun localizedLimitOriginLabel(origin: UsageLimitOriginKind): String = when (origin) {
+    UsageLimitOriginKind.POOL -> stringResource(R.string.usage_limits_origin_pool)
+    UsageLimitOriginKind.LOGIN -> stringResource(R.string.usage_limits_origin_login)
+    UsageLimitOriginKind.PROXY -> stringResource(R.string.usage_limits_origin_proxy)
+}
+
+@Composable
+private fun localizedAccountStatusLabel(status: UsageLimitAccountStatus): String = when (status) {
+    UsageLimitAccountStatus.READY -> stringResource(R.string.usage_limits_status_ready)
+    UsageLimitAccountStatus.BLOCKED -> stringResource(R.string.usage_limits_status_blocked)
+    UsageLimitAccountStatus.REAUTH -> stringResource(R.string.usage_limits_status_reauth)
+    UsageLimitAccountStatus.PAUSED -> stringResource(R.string.usage_limits_status_paused)
+    UsageLimitAccountStatus.UNKNOWN -> stringResource(R.string.usage_limits_status_unknown)
+}
+
+@Composable
+private fun localizedAccountDetails(account: UsageLimitAccount, nowEpochMs: Long): List<String> {
     val plan = account.plan?.trim().orEmpty()
-    if (plan.isNotEmpty() && !account.displayName.contains(plan, ignoreCase = true)) add(plan)
-    if (account.status == UsageLimitAccountStatus.BLOCKED) {
+    val blockedText = if (account.status == UsageLimitAccountStatus.BLOCKED) {
         val until = account.blockedUntilEpochMs
-        add(if (until == null) "Release time unknown" else "Frees in ${UsageFormatting.formatDuration(until - nowEpochMs)}")
+        if (until == null) {
+            stringResource(R.string.usage_limits_release_unknown)
+        } else {
+            stringResource(R.string.usage_limits_frees_in, UsageFormatting.formatDuration(until - nowEpochMs))
+        }
+    } else {
+        null
     }
-    account.note?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
-    if (account.alsoVia.isNotEmpty()) add("Also via ${account.alsoVia.joinToString(", ")}")
+    val alsoViaText = if (account.alsoVia.isNotEmpty()) {
+        stringResource(R.string.usage_limits_also_via, account.alsoVia.joinToString(", "))
+    } else {
+        null
+    }
+    return buildList {
+        if (plan.isNotEmpty() && !account.displayName.contains(plan, ignoreCase = true)) add(plan)
+        blockedText?.let(::add)
+        account.note?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
+        alsoViaText?.let(::add)
+    }
 }

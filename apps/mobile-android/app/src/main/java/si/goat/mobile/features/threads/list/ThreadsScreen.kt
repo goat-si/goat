@@ -207,6 +207,7 @@ fun ThreadsScreen(
     modifier: Modifier = Modifier,
     onNewTerminal: (() -> Unit)? = null,
     immediateHubBanner: Boolean = false,
+    scrollToTopNonce: Int = 0,
 ) {
     val activeViewModel = viewModel ?: rememberLocalThreadsViewModel(coreClient)
     val state by activeViewModel.uiState.collectAsStateWithLifecycle()
@@ -438,6 +439,9 @@ fun ThreadsScreen(
                     threadTitles = threadTitles,
                     onNewTerminal = resolvedNewTerminal,
                     onOpenTerminal = resolvedOpenTerminal,
+                    isRefreshing = state.isRefreshing,
+                    onRefresh = onPullRefresh,
+                    scrollToTopNonce = scrollToTopNonce,
                     modifier = Modifier.weight(1f),
                 )
             } else if (state.isProjectingInitial && state.listItems.isEmpty()) {
@@ -464,24 +468,15 @@ fun ThreadsScreen(
                 )
             } else {
                 val listState = rememberLazyListState()
+                LaunchedEffect(scrollToTopNonce) { if (scrollToTopNonce > 0) listState.animateScrollToItem(0) }
                 val botsFoldExpanded = (state.listItems.firstOrNull() as? ThreadListV2Entry.BotsFoldHeader)?.expanded == true
                 val listScopeKey = remember(
-                    state.selectedMachineId,
-                    state.selectedProjectKey,
-                    state.searchQuery,
-                    state.workingShelfExpanded,
-                    state.snoozedShelfExpanded,
-                    state.settledShelfExpanded,
-                    botsFoldExpanded,
+                    state.selectedMachineId, state.selectedProjectKey, state.searchQuery,
+                    state.workingShelfExpanded, state.snoozedShelfExpanded, state.settledShelfExpanded, botsFoldExpanded,
                 ) {
                     listOf(
-                        state.selectedMachineId,
-                        state.selectedProjectKey,
-                        state.searchQuery,
-                        state.workingShelfExpanded,
-                        state.snoozedShelfExpanded,
-                        state.settledShelfExpanded,
-                        botsFoldExpanded,
+                        state.selectedMachineId, state.selectedProjectKey, state.searchQuery,
+                        state.workingShelfExpanded, state.snoozedShelfExpanded, state.settledShelfExpanded, botsFoldExpanded,
                     )
                 }
 

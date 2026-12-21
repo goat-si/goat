@@ -7,6 +7,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -27,6 +28,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -34,6 +36,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.pullToRefresh
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -110,6 +115,8 @@ fun UsageAccountScreen(
         nowEpochMs = state.nowEpochMs,
         zoneId = zoneId,
         isLoading = state.isLoading && state.snapshot == null,
+        isRefreshing = state.isSummaryRefreshing,
+        canPullToRefresh = !state.isNotAttached,
         isNotAttached = state.isNotAttached,
         errorMessage = state.errorMessage,
         isResetting = detail != null && state.resettingAccountKey == detail.account.key,
@@ -117,6 +124,11 @@ fun UsageAccountScreen(
         resetFeedbackIsError = state.resetCreditIsError,
         onNavigateBack = onNavigateBack,
         onRetry = { usageViewModel.load(refresh = false) },
+        onRefresh = {
+            if (!state.isSummaryRefreshing) {
+                usageViewModel.load(refresh = true)
+            }
+        },
         onRedeemCredit = { creditId ->
             val account = detail?.account ?: return@UsageAccountContent
             usageViewModel.redeemResetCredit(account.environmentId, account.accountId, account.key, creditId)
@@ -125,12 +137,15 @@ fun UsageAccountScreen(
     )
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun UsageAccountContent(
     detail: ResolvedUsageAccountDetail?,
     nowEpochMs: Long,
     zoneId: ZoneId = ZoneId.systemDefault(),
     isLoading: Boolean = false,
+    isRefreshing: Boolean = false,
+    canPullToRefresh: Boolean = false,
     isNotAttached: Boolean = false,
     errorMessage: String? = null,
     isResetting: Boolean = false,
@@ -138,6 +153,7 @@ fun UsageAccountContent(
     resetFeedbackIsError: Boolean = false,
     onNavigateBack: () -> Unit,
     onRetry: (() -> Unit)? = null,
+    onRefresh: (() -> Unit)? = null,
     onRedeemCredit: (creditId: String?) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -169,7 +185,7 @@ fun UsageAccountContent(
         HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
 
         when (val displayState = resolveUsageAccountDisplayState(detail, isLoading, isNotAttached, errorMessage)) {
-            UsageAccountDisplayState.Loading -> UsageCenteredMessage("Loading account…", Modifier.fillMaxSize())
+            UsageAccountDisplayState.Loading -> UsageCenteredMessage(stringResource(R.string.usage_account_loading), Modifier.fillMaxSize())
             is UsageAccountDisplayState.NotAttached -> UsageCenteredMessage(
                 message = displayState.message,
                 modifier = Modifier.fillMaxSize(),
@@ -181,38 +197,59 @@ fun UsageAccountContent(
                 modifier = Modifier.fillMaxSize(),
             )
             UsageAccountDisplayState.MissingAccount -> UsageCenteredMessage(
-                message = "This account is no longer reporting limits on the selected environments.",
+                message = stringResource(R.string.usage_account_missing),
                 modifier = Modifier.fillMaxSize(),
             )
             is UsageAccountDisplayState.Ready -> {
                 val account = displayState.detail.account
                 val selectedWindow = displayState.detail.selectedWindow
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                val pullState = rememberPullToRefreshState()
+                val ptrEnabled = canPullToRefresh && onRefresh != null
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .pullToRefresh(
+                            isRefreshing = isRefreshing,
+                            state = pullState,
+                            enabled = ptrEnabled,
+                            onRefresh = { onRefresh?.invoke() },
+                        ),
                 ) {
-                    item(key = "account-identity") {
-                        AccountIdentityCard(account, emailRevealed) { emailRevealed = !emailRevealed }
-                    }
-                    if (selectedWindow != null) {
-                        item(key = "account-window") {
-                            AccountWindowCard(account, selectedWindow, nowEpochMs, zoneId)
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        item(key = "account-identity") {
+                            AccountIdentityCard(account, emailRevealed) { emailRevealed = !emailRevealed }
+                        }
+                        if (selectedWindow != null) {
+                            item(key = "account-window") {
+                                AccountWindowCard(account, selectedWindow, nowEpochMs, zoneId)
+                            }
+                        }
+                        item(key = "account-source") { AccountSourceCard(account) }
+                        val credits = account.resetCredits
+                        if (credits != null) {
+                            item(key = "account-reset-credits") {
+                                AccountResetCreditsCard(
+                                    credits = credits,
+                                    nowEpochMs = nowEpochMs,
+                                    isResetting = isResetting,
+                                    resetFeedback = resetFeedback,
+                                    resetFeedbackIsError = resetFeedbackIsError,
+                                    onRequestRedeem = { pendingCreditOption = it },
+                                )
+                            }
                         }
                     }
-                    item(key = "account-source") { AccountSourceCard(account) }
-                    val credits = account.resetCredits
-                    if (credits != null) {
-                        item(key = "account-reset-credits") {
-                            AccountResetCreditsCard(
-                                credits = credits,
-                                nowEpochMs = nowEpochMs,
-                                isResetting = isResetting,
-                                resetFeedback = resetFeedback,
-                                resetFeedbackIsError = resetFeedbackIsError,
-                                onRequestRedeem = { pendingCreditOption = it },
-                            )
-                        }
+                    if (ptrEnabled) {
+                        PullToRefreshDefaults.Indicator(
+                            state = pullState,
+                            isRefreshing = isRefreshing,
+                            modifier = Modifier.align(Alignment.TopCenter),
+                        )
                     }
                 }
             }
@@ -224,7 +261,7 @@ fun UsageAccountContent(
         AlertDialog(
             onDismissRequest = { pendingCreditOption = null },
             containerColor = colors.card,
-            title = { Text("Use a reset credit?", style = MaterialTheme.typography.titleLarge, color = colors.foreground) },
+            title = { Text(stringResource(R.string.usage_account_reset_credit_title), style = MaterialTheme.typography.titleLarge, color = colors.foreground) },
             text = { Text(confirmOption.confirmDescription, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted) },
             dismissButton = {
                 TextButton(
@@ -244,7 +281,7 @@ fun UsageAccountContent(
                     colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
                     modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                 ) {
-                    Text("Use credit", style = MaterialTheme.typography.labelLarge)
+                    Text(stringResource(R.string.usage_account_reset_credit_confirm), style = MaterialTheme.typography.labelLarge)
                 }
             },
         )
@@ -269,7 +306,9 @@ private fun AccountIdentityCard(
                 )
             }
             account.email?.trim()?.takeIf { it.isNotEmpty() }?.let { rawEmail ->
-                val a11yLabel = if (emailRevealed) "Hide account email" else "Reveal account email"
+                val a11yLabel = stringResource(
+                    if (emailRevealed) R.string.usage_account_hide_email_a11y else R.string.usage_account_reveal_email_a11y,
+                )
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -289,7 +328,7 @@ private fun AccountIdentityCard(
                 Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
             }
             if (account.zeroSpendCap) {
-                Text("Monthly spend: $0 cap", style = MaterialTheme.typography.bodyMedium.tabular(), color = colors.foregroundMuted)
+                Text(stringResource(R.string.usage_account_zero_spend_cap), style = MaterialTheme.typography.bodyMedium.tabular(), color = colors.foregroundMuted)
             }
         }
     }
@@ -309,7 +348,7 @@ private fun AccountWindowCard(
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(window.label, style = MaterialTheme.typography.titleMedium, color = colors.foreground)
             Text(
-                text = "${window.remainingPercent}% left",
+                text = stringResource(R.string.usage_limits_percent_left, window.remainingPercent),
                 style = MaterialTheme.typography.headlineSmall.copy(
                     fontSize = 28.sp,
                     lineHeight = 34.sp,
@@ -327,11 +366,11 @@ private fun AccountWindowCard(
                 )
             }
             if (evenPace != null) {
-                Text("Even pace: $evenPace% left by now", style = MaterialTheme.typography.bodyMedium.tabular(), color = colors.foregroundMuted)
+                Text(stringResource(R.string.usage_account_even_pace, evenPace), style = MaterialTheme.typography.bodyMedium.tabular(), color = colors.foregroundMuted)
             }
             val restores = window.restoresPercent
             if (restores != null && restores > 0) {
-                Text("Restores $restores% of the pool", style = MaterialTheme.typography.bodyMedium.tabular(), color = colors.foregroundMuted)
+                Text(stringResource(R.string.usage_account_restores_pool, restores), style = MaterialTheme.typography.bodyMedium.tabular(), color = colors.foregroundMuted)
             }
         }
     }
@@ -377,21 +416,30 @@ private fun AccountResetCreditsCard(
 ) {
     val colors = GoatTheme.colors
     val summaryText = if (credits.bankedCount > 0) {
-        val noun = if (credits.bankedCount == 1) "reset credit" else "reset credits"
-        val expiry = credits.nextExpiresAtEpochMs?.let { " · next expires in ${UsageFormatting.formatDuration(it - nowEpochMs)}" }.orEmpty()
-        "${UsageFormatting.formatCount(credits.bankedCount)} $noun banked$expiry"
+        val countFormatted = UsageFormatting.formatCount(credits.bankedCount)
+        val banked = if (credits.bankedCount == 1) {
+            stringResource(R.string.usage_account_reset_credits_banked_one, countFormatted)
+        } else {
+            stringResource(R.string.usage_account_reset_credits_banked_many, countFormatted)
+        }
+        val expiry = credits.nextExpiresAtEpochMs?.let {
+            " · ${stringResource(R.string.usage_account_reset_credits_next_expires, UsageFormatting.formatDuration(it - nowEpochMs))}"
+        }.orEmpty()
+        "$banked$expiry"
     } else {
-        "No reset credits banked"
+        stringResource(R.string.usage_account_reset_credits_none)
     }
+    val fallbackWindowLabel = stringResource(R.string.usage_account_reset_window)
+    val fallbackWindowConfirm = stringResource(R.string.usage_account_reset_window_confirm)
     val options = when {
         credits.options.isNotEmpty() -> credits.options
         credits.bankedCount > 0 -> listOf(
             UsageResetCreditOption(
                 creditId = "",
-                label = "Reset window",
+                label = fallbackWindowLabel,
                 remainingCount = credits.bankedCount,
                 expiresAtEpochMs = credits.nextExpiresAtEpochMs,
-                confirmDescription = "Redeeming a reset credit clears your current rate-limit window.",
+                confirmDescription = fallbackWindowConfirm,
             ),
         )
         else -> emptyList()
@@ -399,7 +447,7 @@ private fun AccountResetCreditsCard(
 
     UsageInsetCard {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("Reset credits", style = MaterialTheme.typography.titleMedium, color = colors.foreground)
+            Text(stringResource(R.string.usage_account_reset_credits_title), style = MaterialTheme.typography.titleMedium, color = colors.foreground)
             Text(summaryText, style = MaterialTheme.typography.bodyMedium.tabular(), color = colors.foregroundMuted)
             credits.unsupportedReason?.takeIf { it.isNotBlank() }?.let {
                 Text(it, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
@@ -412,10 +460,14 @@ private fun AccountResetCreditsCard(
                 ) {
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(option.label, style = MaterialTheme.typography.bodyMedium, color = colors.foreground)
-                        val detail = buildList {
-                            add("${UsageFormatting.formatCount(option.remainingCount)} available")
-                            option.expiresAtEpochMs?.let { add("expires in ${UsageFormatting.formatDuration(it - nowEpochMs)}") }
-                        }.joinToString(" · ")
+                        val availablePart = stringResource(
+                            R.string.usage_account_reset_available,
+                            UsageFormatting.formatCount(option.remainingCount),
+                        )
+                        val expiresPart = option.expiresAtEpochMs?.let {
+                            stringResource(R.string.usage_account_reset_expires_in, UsageFormatting.formatDuration(it - nowEpochMs))
+                        }
+                        val detail = listOfNotNull(availablePart, expiresPart).joinToString(" · ")
                         Text(detail, style = MaterialTheme.typography.bodySmall.tabular(), color = colors.foregroundMuted)
                     }
                     Button(
@@ -424,12 +476,15 @@ private fun AccountResetCreditsCard(
                         colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
                         modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                     ) {
-                        Text(if (isResetting) "Using…" else "Use reset", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            stringResource(if (isResetting) R.string.usage_account_reset_using else R.string.usage_account_reset_use),
+                            style = MaterialTheme.typography.labelLarge,
+                        )
                     }
                 }
             }
             if (!credits.canManageProviders) {
-                Text("This connection cannot manage provider accounts.", style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+                Text(stringResource(R.string.usage_account_cannot_manage), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
             }
             if (!resetFeedback.isNullOrBlank()) {
                 Surface(

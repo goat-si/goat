@@ -42,6 +42,7 @@ data class ThreadBoardProjectionCache(
     val earlierActivityCount: Int,
     val hasEarlierActivity: Boolean,
     val rescueRows: List<BoardRescueMemberRow>,
+    val rescueRowByMemberId: Map<String, BoardRescueMemberRow>,
 )
 
 /** O(N) latest-wins deduplication for board events, preserving ascending `seq` order with a zero-alloc fast path. */
@@ -252,6 +253,8 @@ internal fun buildBoardProjectionCache(state: ThreadBoardUiState): ThreadBoardPr
         threadForceStopSupported = state.threadForceStopSupported,
         inFlightActions = state.rescue.inFlightActions,
     )
+    val rescueRowByMemberId = HashMap<String, BoardRescueMemberRow>(rescueRows.size * 2)
+    for (row in rescueRows) rescueRowByMemberId[row.memberId] = row
 
     return ThreadBoardProjectionCache(
         sortedEvents = sortedEvents,
@@ -280,6 +283,7 @@ internal fun buildBoardProjectionCache(state: ThreadBoardUiState): ThreadBoardPr
         earlierActivityCount = earlierActivityCount,
         hasEarlierActivity = earlierActivityCount > 0,
         rescueRows = rescueRows,
+        rescueRowByMemberId = rescueRowByMemberId,
     )
 }
 
