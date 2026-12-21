@@ -156,10 +156,11 @@ final class Build19LiveVoiceV2Tests: XCTestCase {
         await waitUntil { socket.sentBinaries.count == 3 }
         XCTAssertEqual(socket.sentBinaries[2], smallUplink)
 
-        // Fatal sendBinary error triggers reconnect instead of silently leaving uplink dead.
+        // Fatal sendBinary error + simultaneous socket .closed event must coalesce into ONE reconnect (not failSession).
         socket.failNextBinarySend = true
         audio.emit(.capturedPcm16(smallUplink, sampleRateHz: 16_000))
-        await waitUntil(maxYields: 128) { controller.reconnectCount == 1 }
+        socket.emitClosed(code: 1006, reason: "simultaneous_drop")
+        await waitUntil(maxYields: 128) { controller.reconnectCount == 1 && controller.phase == .listening }
         XCTAssertEqual(controller.reconnectCount, 1)
         XCTAssertEqual(controller.phase, .listening)
 
@@ -335,6 +336,11 @@ final class Build19LiveVoiceV2Tests: XCTestCase {
         )
         XCTAssertEqual(stereoPcm.count, 320) // 160 samples @ 16 kHz = 320 bytes
         XCTAssertGreaterThan(LiveVoiceV2PcmAudioCodec.normalizedRmsLevel(pcm16Data: stereoPcm), 0.1)
+        // Non-positive / non-finite targetRate must fail closed returning nil (never trap).
+        XCTAssertNil(LiveVoiceV2PcmAudioCodec.linearResampleFloat32Fallback(stereoBuffer, targetRate: 0))
+        XCTAssertNil(LiveVoiceV2PcmAudioCodec.linearResampleFloat32Fallback(stereoBuffer, targetRate: -16_000))
+        XCTAssertNil(LiveVoiceV2PcmAudioCodec.linearResampleFloat32Fallback(stereoBuffer, targetRate: .nan))
+        XCTAssertNil(LiveVoiceV2PcmAudioCodec.linearResampleFloat32Fallback(stereoBuffer, targetRate: .infinity))
 
         // 3. Hardware 48 kHz Float32 input buffer -> 16 kHz mono Int16 LE uplink conversion.
         let hwFormat = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 1, interleaved: false))
