@@ -328,6 +328,20 @@ extension LiveGoatCoreClient {
         lock.withLock { Set(pairedMachines.keys) }
     }
 
+    /// Normalizes a fleet `usageLedgerScope` machine `nodeId` back to its directly paired
+    /// `environmentID` when that node is locally paired (`P1-3`).
+    func canonicalPairedEnvironmentID(forNodeID nodeID: String) -> String? {
+        let trimmed = nodeID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let paired = lock.withLock({
+            pairedMachines[trimmed]?.environmentID
+                ?? pairedMachines.values.first(where: { $0.nodeID == trimmed })?.environmentID
+        }) {
+            return paired
+        }
+        return frames.catalog.transportEnvironmentID(forLocalNodeID: trimmed)
+    }
+
     func liveUsageFleetPeers(excludingMachineIDs pairedEnvIDs: Set<String>) -> [UsagePeer] {
         let connected = Set(connectedEnvironmentIDs())
         guard !connected.isEmpty else { return [] }

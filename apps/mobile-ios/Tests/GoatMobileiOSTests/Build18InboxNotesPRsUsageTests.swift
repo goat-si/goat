@@ -189,14 +189,10 @@ final class Build18InboxNotesPRsUsageTests: XCTestCase {
         XCTAssertEqual(remoteTarget.environmentID, Self.hubEnvID)
         XCTAssertEqual(remoteTarget.rawThreadID, "thr-worker-9")
         XCTAssertEqual(remoteTarget.remoteMachineWire?["nodeId"] as? String, Self.remoteOnlyNodeID)
-
+        // C-Gate R2 P1: `InboxViewModel.resolveThreadOpen` must route `goat2-remote:` via hub transport, not raw nodeID.
+        XCTAssertEqual(InboxViewModel().resolveThreadOpen(for: remoteItem, in: nil), .resolved(threadID: remoteItem.threadID, machineID: Self.hubEnvID))
         // P1-2: `from.environmentId` alone must NOT be misclassified as a remote host.
-        let localWithFromEnv = inboxExtractRemoteHost(
-            fromObj: ["environmentId": "other-env-id", "threadId": "thr-local"],
-            machineObj: nil,
-            environmentID: Self.hubEnvID
-        )
-        XCTAssertNil(localWithFromEnv.remoteHost)
+        XCTAssertNil(inboxExtractRemoteHost(fromObj: ["environmentId": "other-env-id", "threadId": "thr-local"], machineObj: nil, environmentID: Self.hubEnvID).remoteHost)
     }
 
     func testB18ILP01CanonicalRelayDedupDirectBeatsHubAndMultiHubDeterministic() {
@@ -736,8 +732,14 @@ final class Build18InboxNotesPRsUsageTests: XCTestCase {
         XCTAssertEqual(snapshot.fleetTotals?.totalTokens, 350_000)
         XCTAssertEqual(snapshot.fleetTotals?.costUsd ?? 0, 5.50, accuracy: 0.001)
         XCTAssertEqual(snapshot.fleetLedgerMachines.count, 3)
+        XCTAssertEqual(snapshot.fleetLedgerMachines.first(where: { $0.id == Self.hubEnvID })?.totals?.totalTokens, 150_000, "Paired Hub nodeId must normalize to environmentID in fleetLedgerMachines")
         XCTAssertEqual(snapshot.fleetLedgerMachines.first(where: { $0.id == "node-mini" })?.totals?.totalTokens, 200_000)
         XCTAssertEqual(snapshot.fleetLedgerMachines.first(where: { $0.id == "node-linux" })?.status, .offline)
+        // C-Gate R2 P1: tapping the normalized paired Hub row in "By machine" selects the local environment cleanly.
+        let usageVM = UsageViewModel(initialSnapshot: snapshot)
+        usageVM.selectPeer(UsagePeer(id: Self.hubEnvID, name: "Home Hub", viaEnvironmentID: "", online: true))
+        XCTAssertNil(usageVM.selectedPeer)
+        XCTAssertEqual(usageVM.selectedEnvironmentIDs, [Self.hubEnvID])
 
         let hubFleetMachine = try XCTUnwrap(snapshot.fleetMachines.first(where: { $0.id == Self.hubEnvID }))
         XCTAssertEqual(hubFleetMachine.needsAttention, 1, "Fleet overview machine must carry real live inbox needsAttention count")

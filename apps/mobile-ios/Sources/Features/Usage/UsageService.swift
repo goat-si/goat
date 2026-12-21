@@ -170,39 +170,38 @@ public final class ClientUsageService: UsageServiceProtocol, @unchecked Sendable
             if !hubIDs.isEmpty {
                 let firstLabel = environments.first(where: { $0.id == hubIDs[0] })?.label ?? hubIDs[0]
                 fleetLedgerHost = firstLabel
-                var readyRecords: [UsageEnvironmentRecord] = []
-                var mergedMachinesByID: [String: UsageMachineLedgerRow] = [:]
-                var machineOrder: [String] = []
+                var readyByHub: [(hubID: String, record: UsageEnvironmentRecord, scopeMachines: [UsageMachineLedgerRow])] = []
                 var sawUnsupported = false
                 var sawFailed = false
 
-                await withTaskGroup(of: UsageFleetLedgerQueryResult.self) { group in
+                await withTaskGroup(of: (String, UsageFleetLedgerQueryResult).self) { group in
                     for hubID in hubIDs.prefix(Self.maxConcurrentHostQueries) {
                         let label = environments.first(where: { $0.id == hubID })?.label ?? hubID
                         group.addTask {
-                            await liveClient.queryFleetUsageLedger(
+                            let res = await liveClient.queryFleetUsageLedger(
                                 environmentID: hubID,
                                 hostLabel: label,
                                 window: window,
                                 forceRefresh: forceRefresh
                             )
+                            return (hubID, res)
                         }
                     }
-                    for await result in group {
+                    for await (hubID, result) in group {
                         switch result {
                         case .ready(let record, let scopeMachines):
-                            readyRecords.append(record)
-                            for row in scopeMachines {
-                                if let existing = mergedMachinesByID[row.id] {
-                                    if Self.fleetRowRank(row.status) > Self.fleetRowRank(existing.status)
-                                        || (row.status == existing.status && row.totals != nil && existing.totals == nil) {
-                                        mergedMachinesByID[row.id] = row
-                                    }
-                                } else {
-                                    machineOrder.append(row.id)
-                                    mergedMachinesByID[row.id] = row
-                                }
+                            // P1-3: Normalize paired hub/host `nodeId` rows to their paired `environmentID`
+                            // so tapping a paired Hub in "By machine" routes cleanly to that environment.
+                            let normalizedRows = scopeMachines.map { row in
+                                let canonicalID = liveClient.canonicalPairedEnvironmentID(forNodeID: row.id) ?? row.id
+                                return UsageMachineLedgerRow(
+                                    id: canonicalID,
+                                    name: row.name,
+                                    status: row.status,
+                                    totals: row.totals
+                                )
                             }
+                            readyByHub.append((hubID: hubID, record: record, scopeMachines: normalizedRows))
                         case .unsupported:
                             sawUnsupported = true
                         case .failed:
@@ -211,16 +210,49 @@ public final class ClientUsageService: UsageServiceProtocol, @unchecked Sendable
                     }
                 }
 
-                if !readyRecords.isEmpty {
+                // P1-2: Sort deterministically (most `.reporting` machines first, then `hubID`) and only
+                // merge disjoint reporting meshes into `fleetTotals` so overlapping hubs never double-count.
+                readyByHub.sort { lhs, rhs in
+                    let lhsCount = lhs.scopeMachines.filter { $0.status == .reporting }.count
+                    let rhsCount = rhs.scopeMachines.filter { $0.status == .reporting }.count
+                    if lhsCount != rhsCount { return lhsCount > rhsCount }
+                    return lhs.hubID < rhs.hubID
+                }
+
+                var disjointRecords: [UsageEnvironmentRecord] = []
+                var mergedReportingIDs = Set<String>()
+                var mergedMachinesByID: [String: UsageMachineLedgerRow] = [:]
+                var machineOrder: [String] = []
+
+                for entry in readyByHub {
+                    let reportingIDs = Set(entry.scopeMachines.filter { $0.status == .reporting }.map(\.id))
+                    if disjointRecords.isEmpty || (!reportingIDs.isEmpty && reportingIDs.isDisjoint(with: mergedReportingIDs)) {
+                        disjointRecords.append(entry.record)
+                        mergedReportingIDs.formUnion(reportingIDs)
+                    }
+                    for row in entry.scopeMachines {
+                        if let existing = mergedMachinesByID[row.id] {
+                            if Self.fleetRowRank(row.status) > Self.fleetRowRank(existing.status)
+                                || (row.status == existing.status && row.totals != nil && existing.totals == nil) {
+                                mergedMachinesByID[row.id] = row
+                            }
+                        } else {
+                            machineOrder.append(row.id)
+                            mergedMachinesByID[row.id] = row
+                        }
+                    }
+                }
+
+                if !disjointRecords.isEmpty {
                     fleetLedgerStatus = .ready
                     fleetLedgerMachines = machineOrder.compactMap { mergedMachinesByID[$0] }
-                    if readyRecords.count == 1, let single = readyRecords.first {
+                    if disjointRecords.count == 1, let single = disjointRecords.first {
                         fleetTotals = single.totals
                         fleetProviders = single.providers
                         fleetDaily = single.daily
                         fleetHourly = single.hourly
                     } else {
-                        let merged = mergeUsage(readyRecords)
+                        let merged = mergeUsage(disjointRecords)
                         fleetTotals = merged.totals
                         fleetProviders = merged.providers
                         fleetDaily = merged.daily
