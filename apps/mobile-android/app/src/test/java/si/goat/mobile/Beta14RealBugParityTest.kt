@@ -681,6 +681,17 @@ class Beta14RealBugParityTest {
         val models = catalog.availableModels("env-1")
         assertNull(ComposerModelOption.resolve(models, modelId = "gpt-5.4", providerInstanceId = "codex-1"))
         assertNotNull(ComposerModelOption.resolve(models, modelId = "gpt-5.4", providerInstanceId = "codex"))
+
+        // C-Gate R2: pre-existing bare-slug favorite stored in SharedPreferences must cleanly unfavorite on one tap.
+        val gptOption = models.first { it.id == "gpt-5.4" }
+        val legacyFavPicker = ModelPickerState.open(
+            selection = ComposerSelection(modelId = "gpt-5.4", modelLabel = "GPT-5.4", providerInstanceId = "codex-10"),
+            favoriteModelIds = setOf("gpt-5.4"),
+        )
+        assertTrue(legacyFavPicker.isFavorite(gptOption))
+        val unfavorited = legacyFavPicker.toggleFavorite(gptOption.selectionKey)
+        assertFalse(unfavorited.isFavorite(gptOption))
+        assertTrue(unfavorited.favoriteModelIds.isEmpty())
     }
 
     @Test

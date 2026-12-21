@@ -99,9 +99,17 @@ internal data class ModelPickerState(
     fun isFavorite(option: ComposerModelOption): Boolean =
         option.selectionKey in favoriteModelIds || option.id in favoriteModelIds
 
-    fun toggleFavorite(modelId: String): ModelPickerState = copy(
-        favoriteModelIds = if (modelId in favoriteModelIds) favoriteModelIds - modelId else favoriteModelIds + modelId,
-    )
+    fun toggleFavorite(modelId: String): ModelPickerState {
+        val bareId = modelId.substringAfter("::", "").takeIf { modelId.contains("::") && it.isNotEmpty() }
+        val currentlyFav = modelId in favoriteModelIds || (bareId != null && bareId in favoriteModelIds)
+        return copy(
+            favoriteModelIds = if (currentlyFav) {
+                if (bareId != null) favoriteModelIds - modelId - bareId else favoriteModelIds - modelId
+            } else {
+                favoriteModelIds + modelId
+            },
+        )
+    }
 
     fun isHidden(option: ComposerModelOption): Boolean = when {
         option.selectionKey in unhiddenModelIds || option.id in unhiddenModelIds -> false
