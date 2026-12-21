@@ -211,17 +211,6 @@ internal class LiveGoatCoreClientUsageAndCatalog(
             val rawLedgerJson = ledger.toString()
             val effectiveSince = if (window.resolution == UsageResolution.HOUR) window.untilDay else window.sinceDay
             val nowMs = clockMs()
-            runCatching {
-                usageOps.recordEnvironmentUsageJson(
-                    environmentId = environmentId,
-                    label = resolvedLabel,
-                    rawLedgerJson = rawLedgerJson,
-                    sinceDay = effectiveSince,
-                    untilDay = window.untilDay,
-                    nowEpochMs = nowMs,
-                    fallbackLimitsJson = null,
-                )
-            }
             DirectFleetBoardUsageUniFfi.usageProjectLedgerJson(
                 environmentId = environmentId,
                 label = resolvedLabel,
@@ -240,6 +229,17 @@ internal class LiveGoatCoreClientUsageAndCatalog(
                     cachedLimits = cachedLimits,
                     configured = configured,
                 )?.let { return it }
+            }
+            runCatching {
+                usageOps.recordEnvironmentUsageJson(
+                    environmentId = environmentId,
+                    label = resolvedLabel,
+                    rawLedgerJson = rawLedgerJson,
+                    sinceDay = effectiveSince,
+                    untilDay = window.untilDay,
+                    nowEpochMs = nowMs,
+                    fallbackLimitsJson = null,
+                )
             }
         }
         return parseLedgerFallback(

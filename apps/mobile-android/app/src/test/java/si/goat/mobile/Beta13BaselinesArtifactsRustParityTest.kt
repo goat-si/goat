@@ -114,7 +114,7 @@ class Beta13BaselinesArtifactsRustParityTest {
     }
 
     private class FakeShellKvStore : RustShellKvStore {
-        data class Entry(val value: String, val expiresAtMs: Long)
+        data class Entry(val value: String, val updatedAtMs: Long, val expiresAtMs: Long)
 
         val entries = LinkedHashMap<Pair<String, String>, Entry>()
         val setCalls = mutableListOf<Triple<String, String, Long>>()
@@ -122,19 +122,22 @@ class Beta13BaselinesArtifactsRustParityTest {
         val deleteCalls = AtomicInteger(0)
         val prefixScanCalls = AtomicInteger(0)
 
-        override fun get(namespace: String, key: String, nowMs: Long): String? {
+        override fun get(namespace: String, key: String, nowMs: Long): String? =
+            getEntry(namespace, key, nowMs)?.first
+
+        override fun getEntry(namespace: String, key: String, nowMs: Long): Pair<String, Long>? {
             getCalls.incrementAndGet()
             val entry = entries[namespace to key] ?: return null
             if (nowMs >= entry.expiresAtMs) {
                 entries.remove(namespace to key)
                 return null
             }
-            return entry.value
+            return entry.value to entry.updatedAtMs
         }
 
         override fun set(namespace: String, key: String, value: String, ttlMs: Long, nowMs: Long): Boolean {
             setCalls.add(Triple(namespace, key, ttlMs))
-            entries[namespace to key] = Entry(value, nowMs + ttlMs)
+            entries[namespace to key] = Entry(value, nowMs, nowMs + ttlMs)
             return true
         }
 
@@ -263,7 +266,26 @@ class Beta13BaselinesArtifactsRustParityTest {
         assertEquals(listOf(Triple("env-mac", "thr-offline", 10L)), savedCalls)
         assertEquals(10L, cachedBaselines["env-mac:thr-offline"]?.first)
 
-        // 3. Also verify LiveGoatCoreClientSurfaces path directly (existing loadThreadBaselinePage / saveThreadBaselineJson)
+        // 3. Stale baseline (seq 4..5, hasMore=false) followed by newer read_page (seq 51..52, hasMore=true)
+        //    must cleanly replace baseline items & pagination cursors without splicing a seq 6..50 gap!
+        cachedBaselines["env-mac:thr-advanced"] = 5L to cachedJson
+        val advancedJson = """
+            {"hasMore":true,"lines":[
+                {"v":1,"seq":51,"at":"2026-12-20T11:00:00Z","type":"input.accepted","text":"Newer question"},
+                {"v":1,"seq":52,"at":"2026-12-20T11:00:05Z","type":"item.completed","item":{"id":"asst-52","type":"assistant_message","text":"Newer answer"}}
+            ]}
+        """.trimIndent()
+        bridge.rpcResponder = { req ->
+            if (req.method == "read_page") true to advancedJson else false to "err"
+        }
+        client.runtime.outboxSync.loadThreadPage("env-mac::thr-advanced")
+        val advancedSnap = client.observeThread("env-mac::thr-advanced").value!!
+        assertEquals(2, advancedSnap.items.size)
+        assertTrue(advancedSnap.items.none { it.body == "Cached offline answer" })
+        assertTrue("Fresh read_page hasMore=true must not be poisoned by stale baseline", advancedSnap.hasMoreHistory)
+        assertEquals(51L, client.runtime.oldestLoadedSeqForThread("env-mac::thr-advanced"))
+
+        // 4. Also verify LiveGoatCoreClientSurfaces path directly (existing loadThreadBaselinePage / saveThreadBaselineJson)
         val fakeConvo = WaveWireAndroid2Test.FakeRustConversationCache()
         val surfaces = LiveGoatCoreClientSurfaces().apply {
             attachRustConversationCacheForTest(fakeConvo, { if (it) "REQUIRED" else "SPECULATIVE" }, { if (it) "ESSENTIAL" else "OPTIONAL" })
@@ -556,14 +578,27 @@ class Beta13BaselinesArtifactsRustParityTest {
         assertNotNull(matchedMachine)
         assertTrue(matchedMachine!!.applied)
         assertEquals(1, applyCalls)
+
+        // enforceMachineScope=true with expectedMachineNodeId=null rejects frames tagged with a remote machine.
+        val remoteRejected = MobileWireBoardProjector.applyRustBoardUpdate(
+            projector = handle,
+            scope = scope,
+            rawFrameJson = """{"machine":{"nodeId":"node-A"},"update":{"type":"summary","boardId":"brd_rust_1"}}""",
+            expectedMachineNodeId = null,
+            enforceMachineScope = true,
+        )
+        assertNull("Remote machine frame must be rejected when expecting local (null) machine scope", remoteRejected)
+        assertEquals(1, applyCalls)
     }
 
     @Test
     fun waveB3_usageCatalogDelegatesLedgerAndFleetAggregationToRustFfi() {
         var ledgerFfiCalls = 0
         var fleetFfiCalls = 0
-        DirectFleetBoardUsageUniFfi.usageProjectLedgerOverride = { envId, label, _, _, _, _, _ ->
+        val observedSinceDays = mutableListOf<String>()
+        DirectFleetBoardUsageUniFfi.usageProjectLedgerOverride = { envId, label, _, sinceDay, _, _, _ ->
             ledgerFfiCalls += 1
+            observedSinceDays.add(sinceDay)
             RustUsageQueueEnvelope(
                 schemaVersion = 1,
                 kind = "usage_environment_summary",
@@ -651,6 +686,11 @@ class Beta13BaselinesArtifactsRustParityTest {
         assertEquals(1, fleetFfiCalls)
         assertEquals("fleet_usage_summary", fleetEnv.kind)
         assertTrue(fleetEnv.payloadJson.contains("98765"))
+
+        // Verify UsageResolution.HOUR maps effectiveSince to untilDay so Rust selects the "today" bucket.
+        val hourWindow = UsageWindowRequest(sinceDay = "2026-12-14", untilDay = "2026-12-20", timeZone = "UTC", resolution = UsageResolution.HOUR)
+        catalog.parseLedgerToEnvironmentSummary("env-mac", "Mac Studio", "env-mac", true, rawLedger, hourWindow)
+        assertEquals(listOf("2026-12-14", "2026-12-20"), observedSinceDays)
     }
 
     // ---- Wave B1: Unified 3-Way Inbox Badge Count ----
@@ -725,7 +765,8 @@ class Beta13BaselinesArtifactsRustParityTest {
         val vm = InboxViewModel(client, backgroundScope, computeDispatcher = dispatcher)
         assertEquals(5, vm.uiState.value.needsYouCount)
 
-        // Single-host notification_dismissed(badgeCount=0) on env-a MUST NOT clobber env-b's 3 waiting items!
+        // Single-host notification_dismissed(badgeCount=0) on env-a MUST NOT clobber env-b's 3 waiting items,
+        // and ALL 4 surfaces must stay in lockstep at 3!
         bridge.emitInboundFrame(
             "env-a",
             "sock-a",
@@ -737,6 +778,8 @@ class Beta13BaselinesArtifactsRustParityTest {
             client.workspace.value.needsYouCount,
         )
         assertEquals(3, resolveFleetHeaderNeedsYouCount(client.workspace.value))
+        assertEquals(InboxCountKind.NEED_YOU to 3, InboxQueueState(client.inboxQueue.value.items).count)
+        assertEquals(3, vm.uiState.value.needsYouCount)
 
         // Fresh inbox frame on env-a supersedes the dismissed override with authoritative items.
         val inboxAUpdated = JSONObject().put("type", "inbox").put(
@@ -748,7 +791,7 @@ class Beta13BaselinesArtifactsRustParityTest {
         assertEquals(InboxCountKind.NEED_YOU to 4, InboxQueueState(client.inboxQueue.value.items).count)
         assertEquals(4, vm.uiState.value.needsYouCount)
 
-        // Disconnecting env-b drops its 3 waiting items from the connected-host badge count (leaving env-a's 1).
+        // Disconnecting env-b drops its 3 un-relayed waiting items from ALL 4 surfaces (leaving env-a's 1).
         bridge.emitChange(
             NativeClientChange(
                 kind = NativeChangeKind.SOCKET_STATE_CHANGED,
@@ -761,6 +804,57 @@ class Beta13BaselinesArtifactsRustParityTest {
         )
         assertEquals(1, client.workspace.value.needsYouCount)
         assertEquals(1, resolveFleetHeaderNeedsYouCount(client.workspace.value))
+        assertEquals(InboxCountKind.NEED_YOU to 1, InboxQueueState(client.inboxQueue.value.items).count)
+        assertEquals(1, vm.uiState.value.needsYouCount)
+
+        // Reconnecting env-b via phone_hello recovers its cached inbox items across all surfaces.
+        bridge.emitChange(
+            NativeClientChange(
+                kind = NativeChangeKind.SOCKET_STATE_CHANGED,
+                environmentId = "env-b",
+                socketId = "sock-b-2",
+                connected = true,
+                attachmentEpoch = 2L,
+                revision = 4L,
+            ),
+        )
+        bridge.emitInboundFrame("env-b", "sock-b-2", """{"type":"phone_hello","environmentId":"env-b","label":"Host B"}""")
+        assertEquals(4, client.workspace.value.needsYouCount)
+
+        // Dual-host direct + relay dedup: peer-b direct item relayed through hub-a must stay owned by peer-b
+        // when both are active, fall back to hub-a if peer-b disconnects, and keep routedToAgent intact!
+        val relayedFromB = openDecision("shared-item", "t-shared").apply {
+            put("machine", JSONObject().put("nodeId", "env-b").put("name", "Host B"))
+        }
+        val directOnB = openDecision("shared-item", "t-shared")
+        bridge.emitInboundFrame("env-b", "sock-b-2", JSONObject().put("type", "inbox").put("items", JSONArray().put(directOnB)).toString())
+        bridge.emitInboundFrame("env-a", "sock-a", JSONObject().put("type", "inbox").put("items", JSONArray().put(relayedFromB)).toString())
+        // Re-refresh env-b (direct) AFTER hub-a already holds relayed copy -> direct must STILL own it even if hub-a dismisses!
+        bridge.emitInboundFrame("env-b", "sock-b-2", JSONObject().put("type", "inbox").put("items", JSONArray().put(directOnB)).toString())
+        assertEquals(1, client.workspace.value.needsYouCount)
+        bridge.emitInboundFrame("env-a", "sock-a", """{"type":"notification_dismissed","threadId":"t-x","reason":"thread_read","threadOpenAsks":0,"badgeCount":0}""")
+        assertEquals("Hub-A dismissal must not wipe Peer-B's direct-owned item", 1, client.workspace.value.needsYouCount)
+
+        // Clear hub-a dismissal with fresh relayed inbox, then disconnect peer-b -> hub-a relay fallback keeps item visible!
+        bridge.emitInboundFrame("env-a", "sock-a", JSONObject().put("type", "inbox").put("items", JSONArray().put(relayedFromB)).toString())
+        bridge.emitChange(
+            NativeClientChange(
+                kind = NativeChangeKind.SOCKET_STATE_CHANGED,
+                environmentId = "env-b",
+                socketId = "sock-b-2",
+                connected = false,
+                attachmentEpoch = 2L,
+                revision = 5L,
+            ),
+        )
+        assertEquals("Active hub-a relay must preserve shared item when peer-b disconnects", 1, client.workspace.value.needsYouCount)
+
+        // Clearing the last environments must empty workspace.inboxItems completely (zero leaked items!).
+        client.runtime.frames.clearEnvironment("env-a")
+        client.runtime.frames.clearEnvironment("env-b")
+        assertTrue("clearEnvironment on last host must clear workspace.inboxItems", client.workspace.value.inboxItems.isEmpty())
+        assertEquals(0, client.workspace.value.needsYouCount)
+        assertEquals(0, vm.uiState.value.needsYouCount)
     }
 
     // ---- Source Contract & Zero Reflection Ratchet Check ----

@@ -337,8 +337,10 @@ private class PrefixedArtifactKeyValueStore(
             if (ttlMs <= 0L || now < entry.expiresAtMs) return entry.value
             memory.remove(key, entry)
         }
-        val persisted = resolveShellKv()?.get(namespace, key, now) ?: return null
-        memory[key] = TimedEntry(persisted, now + ttlMs)
+        val (persisted, updatedAtMs) = resolveShellKv()?.getEntry(namespace, key, now) ?: return null
+        val expiresAt = if (ttlMs > 0L) updatedAtMs + ttlMs else Long.MAX_VALUE
+        if (ttlMs > 0L && now >= expiresAt) return null
+        memory[key] = TimedEntry(persisted, expiresAt)
         return persisted
     }
 

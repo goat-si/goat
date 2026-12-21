@@ -98,6 +98,8 @@ internal interface RustBoardProjectorHandle : AutoCloseable {
 
 internal interface RustShellKvStore {
     fun get(namespace: String, key: String, nowMs: Long): String?
+    fun getEntry(namespace: String, key: String, nowMs: Long): Pair<String, Long>? =
+        get(namespace, key, nowMs)?.let { it to nowMs }
     fun set(namespace: String, key: String, value: String, ttlMs: Long, nowMs: Long): Boolean
     fun delete(namespace: String, key: String): Boolean
     fun prefixKeys(namespace: String, prefix: String, nowMs: Long): List<String>
@@ -405,8 +407,12 @@ private class DirectShellKvStoreAdapter(
     private val shell: CacheShellHandle,
 ) : RustShellKvStore {
     override fun get(namespace: String, key: String, nowMs: Long): String? =
+        getEntry(namespace, key, nowMs)?.first
+
+    override fun getEntry(namespace: String, key: String, nowMs: Long): Pair<String, Long>? =
         runCatching {
-            shell.kvGet(shell.generation(), CacheReadClass.REQUIRED, namespace, key, nowMs)?.value
+            shell.kvGet(shell.generation(), CacheReadClass.REQUIRED, namespace, key, nowMs)
+                ?.let { it.value to it.updatedAtMs }
         }.getOrNull()
 
     override fun set(namespace: String, key: String, value: String, ttlMs: Long, nowMs: Long): Boolean =

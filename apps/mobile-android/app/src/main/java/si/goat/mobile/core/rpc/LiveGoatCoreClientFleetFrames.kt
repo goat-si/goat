@@ -75,7 +75,7 @@ internal class LiveGoatCoreClientFleetState(
     }
 
     internal fun fleetProjectorStats(environmentId: String): RustFleetProjectorStats? =
-        synchronized(lock) { projectorsByEnv[environmentId] }?.stats()
+        synchronized(lock) { projectorsByEnv[environmentId]?.let { runCatching { it.stats() }.getOrNull() } }
 
     fun clearEnvironment(environmentId: String) {
         val removed = synchronized(lock) {
@@ -167,17 +167,19 @@ internal class LiveGoatCoreClientFleetState(
 
     /** Applies a raw `fleet_summary` or `fleet_delta` JSON frame through Rust `FleetProjectorHandle` first. */
     fun handleFleetFrameJson(environmentId: String, rawJson: String): Boolean {
-        val projector = projectorFor(environmentId)
-        val effectiveJson = if (projector != null) {
-            val outcome = runCatching { projector.applyFrameJson(rawJson) }.getOrNull()
-            if (outcome != null && outcome.handled) {
-                if (outcome.suppressed) return false
-                outcome.filteredJson ?: rawJson
+        val effectiveJson = synchronized(lock) {
+            val projector = projectorFor(environmentId)
+            if (projector != null) {
+                val outcome = runCatching { projector.applyFrameJson(rawJson) }.getOrNull()
+                if (outcome != null && outcome.handled) {
+                    if (outcome.suppressed) return false
+                    outcome.filteredJson ?: rawJson
+                } else {
+                    rawJson
+                }
             } else {
                 rawJson
             }
-        } else {
-            rawJson
         }
         val root = runCatching { JSONObject(effectiveJson) }.getOrNull() ?: return false
         return when (root.optNonNullString("type")) {
@@ -203,16 +205,18 @@ internal class LiveGoatCoreClientFleetState(
         root: JSONObject,
         expectedType: String,
     ): JSONObject? {
-        val projector = projectorFor(environmentId) ?: return root
         val frameJson = if (root.optNonNullString("type") == expectedType) {
             root.toString()
         } else {
             JSONObject(root.toString()).put("type", expectedType).toString()
         }
-        val outcome = runCatching { projector.applyFrameJson(frameJson) }.getOrNull() ?: return root
-        if (!outcome.handled) return root
-        if (outcome.suppressed) return null
-        val filtered = outcome.filteredJson ?: return root
+        val filtered = synchronized(lock) {
+            val projector = projectorFor(environmentId) ?: return root
+            val outcome = runCatching { projector.applyFrameJson(frameJson) }.getOrNull() ?: return root
+            if (!outcome.handled) return root
+            if (outcome.suppressed) return null
+            outcome.filteredJson ?: return root
+        }
         return if (filtered == frameJson) root else runCatching { JSONObject(filtered) }.getOrDefault(root)
     }
 

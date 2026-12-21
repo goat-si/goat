@@ -40,6 +40,7 @@ internal class LiveGoatCoreClientOutboxSync(
     private val oldestSeqByThread = ConcurrentHashMap<String, Long>()
     private val hasMoreHistoryByThread = ConcurrentHashMap<String, Boolean>()
     private val loadingOlderThreads = ConcurrentHashMap.newKeySet<String>()
+    private val baselineOnlyThreads = ConcurrentHashMap.newKeySet<String>()
 
     /** Diagnostic counter for full `read_page` JSON parses performed by [loadThreadPage]. */
     internal val readPageFullParseCount = AtomicLong(0L)
@@ -112,6 +113,7 @@ internal class LiveGoatCoreClientOutboxSync(
     fun evictThread(scopedThreadId: String) {
         oldestSeqByThread.remove(scopedThreadId)
         hasMoreHistoryByThread.remove(scopedThreadId)
+        baselineOnlyThreads.remove(scopedThreadId)
     }
 
     fun resolveScopedThreadId(rawThreadId: String): HostScopedThreadId {
@@ -256,16 +258,24 @@ internal class LiveGoatCoreClientOutboxSync(
         }
         if (page.maxSeq > 0L) latestSeqByThread.merge(scoped.compositeId, page.maxSeq, ::maxOf)
         val oldest = page.oldestSeq ?: page.minSeq.takeIf { it > 0L }
-        val prevOldest = oldestLoadedSeqByThread[scoped.compositeId]
-        val hadOlderPages = prevOldest != null && oldest != null && prevOldest < oldest
-        if (oldest != null && oldest > 0L) {
-            oldestSeqByThread[scoped.compositeId] = minOf(oldestSeqByThread[scoped.compositeId] ?: oldest, oldest)
-            oldestLoadedSeqByThread.merge(scoped.compositeId, oldest, ::minOf)
-        } else {
-            oldestSeqByThread.remove(scoped.compositeId)
-        }
+        val wasBaselineOnly = if (!fromBaselineCache) baselineOnlyThreads.remove(scoped.compositeId) else false
+        val prevOldest = if (fromBaselineCache || wasBaselineOnly) null else oldestLoadedSeqByThread[scoped.compositeId]
+        val hadOlderPages = !fromBaselineCache && !wasBaselineOnly && prevOldest != null && oldest != null && prevOldest < oldest
         val pageHasMore = page.hasMore && oldest != null && oldest > 1L
-        hasMoreHistoryByThread[scoped.compositeId] = if (hadOlderPages) (hasMoreHistoryByThread[scoped.compositeId] ?: true) else pageHasMore
+        if (!fromBaselineCache) {
+            if (oldest != null && oldest > 0L) {
+                oldestSeqByThread[scoped.compositeId] = if (wasBaselineOnly) oldest else minOf(oldestSeqByThread[scoped.compositeId] ?: oldest, oldest)
+                if (wasBaselineOnly) {
+                    oldestLoadedSeqByThread[scoped.compositeId] = oldest
+                } else {
+                    oldestLoadedSeqByThread.merge(scoped.compositeId, oldest, ::minOf)
+                }
+            } else {
+                oldestSeqByThread.remove(scoped.compositeId)
+                if (wasBaselineOnly) oldestLoadedSeqByThread.remove(scoped.compositeId)
+            }
+            hasMoreHistoryByThread[scoped.compositeId] = if (hadOlderPages) (hasMoreHistoryByThread[scoped.compositeId] ?: true) else pageHasMore
+        }
         val outbox = LiveGoatCoreClientProjections.projectOutboxItems(
             bridge.listOutboxEntries(transportEnv),
             scoped.environmentId,
@@ -293,9 +303,15 @@ internal class LiveGoatCoreClientOutboxSync(
         }
         val models = frames.usageAndCatalog.availableModels(scoped.environmentId)
             .ifEmpty { frames.usageAndCatalog.availableModels(transportEnv.orEmpty()) }
+        var appliedBaseline = false
         threadFlows.getOrPut(scoped.compositeId) {
             MutableStateFlow(defaultThreadSnapshot(scoped.compositeId))
         }.update { current ->
+            // Atomic guard: never overwrite live items that arrived concurrently during blocking SQLite baseline I/O.
+            if (fromBaselineCache && !current?.items.isNullOrEmpty()) {
+                return@update current
+            }
+            if (fromBaselineCache) appliedBaseline = true
             val base = current ?: defaultThreadSnapshot(scoped.compositeId)
             // Preserve any older history pages already loaded on refresh/resync instead of wiping them.
             val freshIds = page.items.mapTo(HashSet()) { it.id }
@@ -316,6 +332,7 @@ internal class LiveGoatCoreClientOutboxSync(
                 hasMoreHistory = nextHasMore,
             )
         }
+        if (appliedBaseline) baselineOnlyThreads.add(scoped.compositeId)
     }
 
     suspend fun loadOlderThreadHistory(threadId: String): CoreActionResult {

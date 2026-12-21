@@ -109,10 +109,11 @@ class InboxViewModel(
         val effectiveExpanded = localState.expandedItemId?.takeIf { id -> waiting.any { it.id == id } }
         val sections = buildInboxSections(items, localState.selectedBucketFilter)
         val threadTitles = workspace.threads.associate { it.id to it.title }
-        val unifiedNeedsYouCount = if (effectiveMachine == null && items.isEmpty() && queueSnapshot?.items.isNullOrEmpty()) {
-            workspace.needsYouCount.coerceAtLeast(0)
-        } else {
-            needsYouItems.size
+        val unifiedNeedsYouCount = when {
+            effectiveMachine != null -> needsYouItems.size
+            coreClient is InboxQueueClient -> workspace.needsYouCount.coerceAtLeast(0)
+            items.isEmpty() -> workspace.needsYouCount.coerceAtLeast(0)
+            else -> needsYouItems.size
         }
         return InboxUiState(
             connectionState = workspace.connectionState,
