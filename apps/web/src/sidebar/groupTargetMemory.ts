@@ -5,6 +5,7 @@ import type { SidebarProjectGroupingMode } from "@goat2/contracts/settings";
 import { trimFolder, type MachineRef } from "@goat2/contracts-rs";
 import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
+import { effectiveThreadCwd } from "../host/threadCwd.ts";
 import { deriveProjectGroupingOverrideKey } from "../logicalProject.ts";
 import type { SidebarProjectSnapshot } from "../sidebarProjectGrouping.ts";
 import type { Goat2SidebarCard } from "./cardShell.ts";
@@ -163,7 +164,8 @@ function cardRootOf(card: Goat2SidebarCard | undefined): string | null {
   const raw =
     card.checkout?.mainRoot?.trim() ||
     card.workspace?.root?.trim() ||
-    card.engine?.cwd?.trim() ||
+    card.effectiveCwd?.trim() ||
+    (card.engine ? effectiveThreadCwd(card) : null) ||
     "";
   return raw ? trimFolder(raw) : null;
 }
