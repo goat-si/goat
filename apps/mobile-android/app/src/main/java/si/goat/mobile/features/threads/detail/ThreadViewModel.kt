@@ -722,6 +722,16 @@ class ThreadViewModel(
         chrome.update { it.copy(feedbackMessage = null) }
     }
 
+    fun clearResendSwitchFeedback() {
+        chrome.update { current ->
+            if (ThreadHeldInputsParser.isResendSwitchBlockerMessage(current.feedbackMessage)) {
+                current.copy(feedbackMessage = null)
+            } else {
+                current
+            }
+        }
+    }
+
     private fun runReservedAction(
         actionId: String,
         onBeforeLaunch: () -> Unit = {},

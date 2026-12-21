@@ -1,43 +1,115 @@
 package si.goat.mobile.features.threads
 
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import org.json.JSONObject
 import si.goat.mobile.core.models.HostScopedThreadId
-import si.goat.mobile.features.usage.LiveGoatCoreClientUsageAndCatalog
 import si.goat.mobile.features.bots.string
+import si.goat.mobile.features.usage.LiveGoatCoreClientUsageAndCatalog
+import si.goat.mobile.features.usage.ModelSwitchOptionsSanitizer
 
 /** Mirrors ComposerModelControl's catalog label, reported model, then unselected state. */
 internal class LiveThreadModels(
     private val catalog: LiveGoatCoreClientUsageAndCatalog,
     private val threads: ConcurrentHashMap<String, MutableStateFlow<ThreadDetailSnapshot?>>,
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
+    private val wireNodeIdResolver: (String) -> String? = { null },
 ) {
+    private data class PendingLocalSwitch(
+        val token: Long,
+        val desired: ComposerSelection,
+        val previous: ComposerSelection,
+        val lastHostSelection: ComposerSelection,
+        val baselineSeq: Long,
+        val inFlight: Boolean,
+        val confirmedAtMs: Long,
+    )
+
     private val selected = ConcurrentHashMap<String, ComposerSelection>()
     // A second local change must not slip between an outbox entry's model change and send_input.
     private val deliveries = ConcurrentHashMap<String, Mutex>()
     fun delivery(id: String) = deliveries.getOrPut(id) { Mutex() }
     private val versions = ConcurrentHashMap<String, Long>()
+    private val pendingSwitches = ConcurrentHashMap<String, PendingLocalSwitch>()
+    private val nextSwitchToken = AtomicLong(0L)
+
+    /** Begins an optimistic local model switch so concurrent pre-write refreshes cannot snap it back. */
+    @Synchronized
+    fun beginLocalSwitch(key: String, desired: ComposerSelection): Long {
+        val token = nextSwitchToken.incrementAndGet()
+        val prev = current(key)
+        val rollbackTarget = pendingSwitches[key]?.lastHostSelection ?: prev
+        val baseline = versions[key] ?: 0L
+        val resolvedDesired = resolveDisplayLabel(key, desired)
+        pendingSwitches[key] = PendingLocalSwitch(
+            token = token,
+            desired = resolvedDesired,
+            previous = prev,
+            lastHostSelection = rollbackTarget,
+            baselineSeq = baseline,
+            inFlight = true,
+            confirmedAtMs = 0L,
+        )
+        update(key, resolvedDesired)
+        return token
+    }
+
+    /** Marks a local switch confirmed by `change_thread` while guarding against stale pre-echo cards. */
+    @Synchronized
+    fun confirmLocalSwitch(key: String, token: Long, appliedParams: JSONObject) {
+        val pending = pendingSwitches[key]
+        if (pending != null && pending.token != token) return
+        val next = parseEngineSelection(key, appliedParams, fallback = pending?.desired ?: current(key))
+            ?: pending?.desired
+            ?: return
+        val baseline = pending?.baselineSeq ?: (versions[key] ?: 0L)
+        val prev = pending?.previous ?: current(key)
+        pendingSwitches[key] = PendingLocalSwitch(
+            token = token,
+            desired = next,
+            previous = prev,
+            lastHostSelection = pending?.lastHostSelection ?: prev,
+            baselineSeq = baseline,
+            inFlight = false,
+            confirmedAtMs = clockMs(),
+        )
+        update(key, next)
+    }
+
+    /** Reverts an optimistic switch if `change_thread` failed or was cancelled before committing. */
+    @Synchronized
+    fun rollbackLocalSwitch(key: String, token: Long) {
+        val pending = pendingSwitches[key] ?: return
+        if (pending.token != token) return
+        pendingSwitches.remove(key)
+        update(key, pending.lastHostSelection)
+    }
 
     @Synchronized
     fun card(key: String, card: JSONObject) {
         val engine = card.optJSONObject("engine") ?: return
         val seq = card.optLong("appliedSeq", 0)
-        if (seq > 0 && seq < (versions[key] ?: 0L)) return
+        val currentVersion = versions[key] ?: 0L
+        if (seq > 0 && seq < currentVersion) return
+        val incoming = parseEngineSelection(key, engine, fallback = current(key)) ?: return
+        if (!shouldAcceptHostUpdate(key, incoming, seq)) return
         if (seq > 0) versions[key] = seq
-        apply(key, engine)
+        update(key, incoming)
     }
 
     fun current(key: String): ComposerSelection = selected[key] ?: ComposerSelection()
 
     fun clearEnvironment(id: String) {
-        (selected.keys + versions.keys).filter { it.startsWith("$id::") }.forEach(::remove)
+        (selected.keys + versions.keys + pendingSwitches.keys).filter { it.startsWith("$id::") }.forEach(::remove)
         providers(id)
     }
 
     fun remove(key: String) {
         versions.remove(key)
+        pendingSwitches.remove(key)
         update(key, ComposerSelection())
     }
 
@@ -45,7 +117,8 @@ internal class LiveThreadModels(
     fun providers(id: String) {
         val models = catalog.availableModels(id)
         for (key in (threads.keys + selected.keys)) {
-            if (!key.startsWith("$id::")) continue
+            val env = HostScopedThreadId.parse(key).environmentId
+            if (env != id && wireNodeIdResolver(env) != id) continue
             val current = current(key)
             val label = ComposerModelOption.resolve(
                 models = models,
@@ -62,8 +135,91 @@ internal class LiveThreadModels(
         threads[key]?.update { it?.copy(composerSelection = selection, modelLabel = selection.modelLabel) }
     }
 
+    /** Applies an outbox-dispatched `change_thread` commit while keeping pending-switch guards consistent. */
+    @Synchronized
+    fun applyConfirmedOutboxSwitch(key: String, appliedParams: JSONObject) {
+        val token = nextSwitchToken.incrementAndGet()
+        val prev = current(key)
+        val next = parseEngineSelection(key, appliedParams, fallback = prev) ?: return
+        val baseline = versions[key] ?: 0L
+        pendingSwitches[key] = PendingLocalSwitch(
+            token = token,
+            desired = next,
+            previous = prev,
+            lastHostSelection = pendingSwitches[key]?.lastHostSelection ?: prev,
+            baselineSeq = baseline,
+            inFlight = false,
+            confirmedAtMs = clockMs(),
+        )
+        update(key, next)
+    }
+
     @Synchronized
     fun apply(key: String, engine: JSONObject) {
+        val parsed = parseEngineSelection(key, engine, fallback = current(key)) ?: return
+        update(key, parsed)
+    }
+
+    @Synchronized
+    fun line(key: String, line: JSONObject) {
+        val seq = line.optLong("seq", 0)
+        if (seq <= (versions[key] ?: 0L)) return
+        val payload = when (line.string("type")) {
+            "thread.created" -> line.optJSONObject("engine")
+            "thread.changed", "provider.switched" -> line
+            else -> null
+        } ?: return
+        val incoming = parseEngineSelection(key, payload, fallback = current(key)) ?: return
+        if (!shouldAcceptHostUpdate(key, incoming, seq)) return
+        versions[key] = seq
+        update(key, incoming)
+    }
+
+    private fun shouldAcceptHostUpdate(
+        key: String,
+        incoming: ComposerSelection,
+        seq: Long,
+    ): Boolean {
+        val pending = pendingSwitches[key] ?: return true
+        if (pending.inFlight) {
+            if (seq > 0L || (versions[key] ?: 0L) == 0L) {
+                pendingSwitches[key] = pending.copy(lastHostSelection = incoming)
+            }
+            return false
+        }
+        // Any committed `change_thread` advances seq > baselineSeq; never clear pending or snap back on pre-write frames.
+        if (seq == 0L || seq <= pending.baselineSeq) {
+            return false
+        }
+        if (matchesSelectionIdentity(incoming, pending.desired)) {
+            pendingSwitches.remove(key)
+            return true
+        }
+        val withinGrace = (clockMs() - pending.confirmedAtMs) in 0L..CONFIRM_ECHO_GRACE_MS
+        if (withinGrace && matchesSelectionIdentity(incoming, pending.previous)) {
+            return false
+        }
+        pendingSwitches.remove(key)
+        return true
+    }
+
+    private fun matchesSelectionIdentity(a: ComposerSelection, b: ComposerSelection): Boolean {
+        if (a.modelId != b.modelId) return false
+        val pa = a.providerInstanceId?.trim().orEmpty()
+        val pb = b.providerInstanceId?.trim().orEmpty()
+        if (pa.isNotEmpty() && pb.isNotEmpty() && pa != pb) return false
+        if (!a.effort.trim().equals(b.effort.trim(), ignoreCase = true)) return false
+        val ma = a.mode.trim()
+        val mb = b.mode.trim()
+        if (ma.isNotEmpty() && mb.isNotEmpty() && !ma.equals(mb, ignoreCase = true)) return false
+        return true
+    }
+
+    private fun parseEngineSelection(
+        key: String,
+        engine: JSONObject,
+        fallback: ComposerSelection,
+    ): ComposerSelection? {
         val selection = engine.optJSONObject("modelSelection")
         val mode = when (engine.string("interactionMode")) {
             "plan" -> "Plan"
@@ -71,32 +227,51 @@ internal class LiveThreadModels(
             else -> null
         }
         if (selection == null) {
-            if (mode != null) update(key, current(key).copy(mode = mode))
-            return
+            return if (mode != null) fallback.copy(mode = mode) else null
         }
-        val instance = selection.string("instanceId") ?: return
-        val slug = selection.string("model") ?: return
+        val instance = selection.string("instanceId")
+            ?: engine.string("providerInstanceId")
+            ?: return null
+        val slug = selection.string("model") ?: return null
         val env = HostScopedThreadId.parse(key).environmentId
+        val wireEnv = wireNodeIdResolver(env)
+        val models = catalog.availableModels(env).ifEmpty {
+            wireEnv?.let(catalog::availableModels).orEmpty()
+        }
         val option = ComposerModelOption.resolve(
-            models = catalog.availableModels(env),
+            models = models,
             modelId = slug,
             providerInstanceId = instance,
         )
-        val options = selection.optJSONArray("options")
-        val effort = (0 until (options?.length() ?: 0)).firstNotNullOfOrNull { i ->
-            options?.optJSONObject(i)?.takeIf { it.string("id") == "reasoningEffort" }?.string("value")
-        }.orEmpty().replaceFirstChar { it.uppercaseChar() }
-        update(key, ComposerSelection(slug, option?.label ?: slug, effort, mode ?: current(key).mode, instance))
+        val descriptors = catalog.descriptorsFor(env, instance, slug, fallbackEnvId = wireEnv)
+        val effort = ModelSwitchOptionsSanitizer.extractReasoningEffortLabel(
+            options = selection.optJSONArray("options"),
+            descriptorRecord = descriptors,
+        )
+        return ComposerSelection(
+            modelId = slug,
+            modelLabel = option?.label ?: slug,
+            effort = effort,
+            mode = mode ?: fallback.mode,
+            providerInstanceId = instance,
+        )
     }
 
-    @Synchronized
-    fun line(key: String, line: JSONObject) {
-        val seq = line.optLong("seq", 0)
-        if (seq <= (versions[key] ?: 0L)) return
-        versions[key] = seq
-        when (line.string("type")) {
-            "thread.created" -> line.optJSONObject("engine")?.let { apply(key, it) }
-            "thread.changed", "provider.switched" -> apply(key, line)
+    private fun resolveDisplayLabel(key: String, selection: ComposerSelection): ComposerSelection {
+        if (selection.modelId.isBlank()) return selection
+        val env = HostScopedThreadId.parse(key).environmentId
+        val models = catalog.availableModels(env).ifEmpty {
+            wireNodeIdResolver(env)?.let(catalog::availableModels).orEmpty()
         }
+        val label = ComposerModelOption.resolve(
+            models = models,
+            modelId = selection.modelId,
+            providerInstanceId = selection.providerInstanceId,
+        )?.label ?: selection.modelLabel.ifBlank { selection.modelId }
+        return selection.copy(modelLabel = label)
+    }
+
+    private companion object {
+        const val CONFIRM_ECHO_GRACE_MS: Long = 10_000L
     }
 }

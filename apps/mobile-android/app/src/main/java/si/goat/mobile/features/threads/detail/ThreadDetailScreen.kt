@@ -645,12 +645,23 @@ private fun ThreadFeedPane(
                 modifier = Modifier.fillMaxWidth(),
             )
 
+            var hadPendingResend by remember(coreClient, ref) { mutableStateOf(feed.pendingResend != null) }
+            LaunchedEffect(feed.pendingResend) {
+                val nowPresent = feed.pendingResend != null
+                if (hadPendingResend && !nowPresent) {
+                    viewModel.clearResendSwitchFeedback()
+                    feedController.dismissError()
+                }
+                hadPendingResend = nowPresent
+            }
+
             ThreadPendingRequestSlot(
                 feed = feed,
                 controller = feedController,
                 environmentId = ref.environmentId,
                 hostCalls = coreClient,
                 onStop = viewModel::stopRun,
+                onResendResolved = { viewModel.clearResendSwitchFeedback(); feedController.dismissError() },
             )
         }
     }
@@ -674,7 +685,7 @@ private fun ThreadComposerSection(
             .map {
                 ThreadComposerFeedSlice(
                     errorMessage = it.errorMessage,
-                    hasOpenRequest = it.question != null || it.approval != null || it.secretRequest != null || it.handoffRequest != null || it.usageLimitRecovery != null,
+                    hasOpenRequest = it.question != null || it.approval != null || it.secretRequest != null || it.handoffRequest != null || it.pendingResend != null || it.usageLimitRecovery != null,
                     hasPendingApproval = it.approval != null && !it.approvalClosed,
                     canOperateThread = it.canOperateThread,
                     heldTurnId = it.heldTurnId,
@@ -686,7 +697,7 @@ private fun ThreadComposerSection(
         val current = feedController.uiState.value
         ThreadComposerFeedSlice(
             errorMessage = current.errorMessage,
-            hasOpenRequest = current.question != null || current.approval != null || current.secretRequest != null || current.handoffRequest != null || current.usageLimitRecovery != null,
+            hasOpenRequest = current.question != null || current.approval != null || current.secretRequest != null || current.handoffRequest != null || current.pendingResend != null || current.usageLimitRecovery != null,
             hasPendingApproval = current.approval != null && !current.approvalClosed,
             canOperateThread = current.canOperateThread,
             heldTurnId = current.heldTurnId,

@@ -2,15 +2,15 @@ package si.goat.mobile.features.threads
 
 import org.json.JSONObject
 
-/** Preserve #6558's event identity and resolution flags, with RN's per-question data beside them. */
+/** Preserve #6558's event identity and resolution flags, preferring rich item payloads over fold fallbacks. */
 internal fun ThreadDetailSnapshot.openQuestions(): List<PendingUserInput> =
-    (pendingUserInputs + items.mapNotNull { it.ask?.takeIf { ask -> ask.selectedAnswer == null }?.asRequest() })
+    (items.mapNotNull { it.ask?.takeIf { ask -> ask.selectedAnswer == null }?.asRequest() } + pendingUserInputs)
         .distinctBy { it.requestId }
 
 internal fun ThreadDetailSnapshot.openApprovals(): List<PendingApproval> =
-    (pendingApprovals + items.mapNotNull {
+    (items.mapNotNull {
         it.approval?.takeIf { approval -> approval.decisionState == InlineDecisionState.PENDING }?.asRequest()
-    }).distinctBy { it.requestId }
+    } + pendingApprovals).distinctBy { it.requestId }
 
 internal fun InlineAskPayload.asRequest() = PendingUserInput(
     requestId = askId,

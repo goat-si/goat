@@ -213,19 +213,29 @@ internal class LiveGoatCoreClientActions(
         if (envId.isEmpty()) {
             return CoreActionResult.Unavailable("Pair a MacBook Pro host before sending messages.")
         }
-        val route = runtime.resolveRouteTarget(envId)
-        val transportEnvId = route?.transportEnvironmentId ?: envId
-        val remoteMachine = route?.remoteMachine
+        val (resolvedTransport, machineRef) = runtime.resolveTransportAndMachine(envId)
+        val transportEnvId = resolvedTransport ?: envId
+        val remoteMachine = machineRef?.let {
+            it.optString("nodeId", "").trim().takeIf(String::isNotEmpty)?.let { nid ->
+                nid to it.optString("name", nid).ifBlank { nid }
+            }
+        }
         val current = runtime.frames.threadModels.current(scoped.compositeId)
         // An ordinary send leaves the host's model and options alone. An explicit change
         // travels with its message so a disconnect cannot turn it into an unconfigured send.
+        val isRemotePeer = machineRef != null || (envId.isNotBlank() && envId != transportEnvId)
+        val wireNodeId = remoteMachine?.first ?: runtime.frames.remoteCardWireNodeId(envId)
         val change = if (selection == ComposerSelection() || (selection == current && runtime.isConnected(envId))) {
             null
         } else {
-            runtime.frames.usageAndCatalog.buildChangeThreadParams(transportEnvId, scoped.threadId, selection, current)?.apply {
-                remoteMachine?.let { (nodeId, name) ->
-                    put("machine", JSONObject().put("nodeId", nodeId).put("name", name))
-                }
+            runtime.frames.usageAndCatalog.buildChangeThreadParams(
+                environmentId = envId,
+                rawThreadId = scoped.threadId,
+                selection = selection,
+                current = current,
+                fallbackEnvId = if (isRemotePeer) wireNodeId else transportEnvId,
+            )?.apply {
+                machineRef?.let { put("machine", JSONObject(it.toString())) }
             } ?: return CoreActionResult.Rejected("Choose an available model on this computer.")
         }
         val encodedAttachments = if (attachments.isNotEmpty()) {
@@ -300,32 +310,61 @@ internal class LiveGoatCoreClientActions(
         return runtime.dispatchReadyOutbox(attached, targetClientRequestId = clientRequestId, targetEntryId = entryId)
     }
 
+    suspend fun respondToResend(threadId: String, requestId: String, resend: Boolean): CoreActionResult {
+        val cleanReqId = requestId.trim()
+        if (cleanReqId.isEmpty()) return CoreActionResult.Rejected("Missing resend request ID.")
+        val scoped = runtime.resolveScopedThreadId(threadId)
+        val params = JSONObject()
+            .put("threadId", scoped.threadId)
+            .put("requestId", cleanReqId)
+            .put("outcome", if (resend) "resend" else "dropped")
+        val result = resolveRequestOrQueue(scoped.environmentId.ifBlank { null }, scoped.threadId, params)
+        if (result == CoreActionResult.Accepted || result is CoreActionResult.QueuedOffline) {
+            threadFlows[scoped.compositeId]?.update { current ->
+                current?.copy(pendingResends = current.pendingResends.filterNot { it.requestId == cleanReqId })
+            }
+        }
+        return result
+    }
+
     suspend fun updateComposerSelection(threadId: String, selection: ComposerSelection): CoreActionResult {
         val scoped = runtime.resolveScopedThreadId(threadId)
         val envId = scoped.environmentId.ifBlank { runtime.activeEnvironmentId.orEmpty() }
         if (envId.isEmpty() || !runtime.isConnected(envId)) {
             return CoreActionResult.Unavailable("Connect this computer before changing the model.")
         }
-        val route = runtime.resolveRouteTarget(envId)
-        val transportEnvId = route?.transportEnvironmentId ?: envId
-        val remoteMachine = route?.remoteMachine
-        val params = (
-            runtime.frames.usageAndCatalog.buildChangeThreadParams(
-                envId, scoped.threadId, selection, runtime.frames.threadModels.current(scoped.compositeId),
-            ) ?: runtime.frames.usageAndCatalog.buildChangeThreadParams(
-                transportEnvId, scoped.threadId, selection, runtime.frames.threadModels.current(scoped.compositeId),
-            )
-            )?.apply {
-            remoteMachine?.let { (nodeId, name) ->
-                put("machine", JSONObject().put("nodeId", nodeId).put("name", name))
-            }
+        val (resolvedTransport, machineRef) = runtime.resolveTransportAndMachine(envId)
+        val transportEnvId = resolvedTransport ?: envId
+        val isRemotePeer = machineRef != null || envId != transportEnvId
+        val wireNodeId = machineRef?.optString("nodeId", "")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: runtime.frames.remoteCardWireNodeId(envId)
+        val models = runtime.frames.threadModels
+        val params = runtime.frames.usageAndCatalog.buildChangeThreadParams(
+            environmentId = envId,
+            rawThreadId = scoped.threadId,
+            selection = selection,
+            current = models.current(scoped.compositeId),
+            fallbackEnvId = if (isRemotePeer) wireNodeId else transportEnvId,
+        )?.apply {
+            machineRef?.let { put("machine", JSONObject(it.toString())) }
         }
         if (params == null || params.length() <= 1) return CoreActionResult.Rejected("Choose an available model on this computer.")
-        val models = runtime.frames.threadModels
+        val resolvedInstanceId = params.optJSONObject("modelSelection")?.optString("instanceId", "")?.takeIf { it.isNotBlank() }
+        val optimistic = selection.copy(providerInstanceId = resolvedInstanceId ?: selection.providerInstanceId)
         return models.delivery(transportEnvId).withLock {
-            val result = rpcToAction(transportEnvId, LiveGoatCoreClient.METHOD_CHANGE_THREAD, params)
-            if (result == CoreActionResult.Accepted) models.apply(scoped.compositeId, params)
-            result
+            val token = models.beginLocalSwitch(scoped.compositeId, optimistic)
+            try {
+                val result = rpcToAction(transportEnvId, LiveGoatCoreClient.METHOD_CHANGE_THREAD, params)
+                if (result == CoreActionResult.Accepted) {
+                    models.confirmLocalSwitch(scoped.compositeId, token, params)
+                } else {
+                    models.rollbackLocalSwitch(scoped.compositeId, token)
+                }
+                result
+            } catch (error: Throwable) {
+                models.rollbackLocalSwitch(scoped.compositeId, token)
+                throw error
+            }
         }
     }
 
@@ -553,11 +592,16 @@ internal class LiveGoatCoreClientActions(
         val scoped = runtime.resolveScopedThreadId(threadId)
         val result = resolveRequestOrQueue(scoped.environmentId.ifBlank { null }, scoped.threadId, params)
         if (result == CoreActionResult.Accepted) {
+            val resolvedId = params.optString("requestId", "").trim()
             threadFlows[scoped.compositeId]?.update { current ->
                 current?.let {
                     val updated = it.items.toMutableList()
                     LiveGoatCoreClientFeedParser.applyRequestResolution(params, updated)
-                    it.copy(items = updated)
+                    it.copy(
+                        items = updated,
+                        pendingApprovals = if (resolvedId.isEmpty()) it.pendingApprovals else it.pendingApprovals.filterNot { a -> a.requestId == resolvedId },
+                        pendingUserInputs = if (resolvedId.isEmpty()) it.pendingUserInputs else it.pendingUserInputs.filterNot { q -> q.requestId == resolvedId },
+                    )
                 }
             }
         }

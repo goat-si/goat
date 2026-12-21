@@ -31,6 +31,7 @@ internal class LiveGoatCoreClientUsageAndCatalog(
     internal val providerAccountsStore = LiveProviderAccountsStore()
     private val instanceByEnvAndModel = HashMap<String, LinkedHashMap<String, String>>()
     private val instancesByEnvAndModel = HashMap<String, HashMap<String, LinkedHashSet<String>>>()
+    private val descriptorsByEnv = HashMap<String, HashMap<Pair<String, String>, ModelDescriptorsRecord>>()
     private val modelsByEnv = HashMap<String, List<ComposerModelOption>>()
     private val configuredWidgetProvidersByEnv = HashMap<String, Set<UsageProviderKind>>()
     private val limitGroupsByEnv = HashMap<String, List<UsageLimitGroup>>()
@@ -44,6 +45,7 @@ internal class LiveGoatCoreClientUsageAndCatalog(
         synchronized(lock) {
             instanceByEnvAndModel.remove(environmentId)
             instancesByEnvAndModel.remove(environmentId)
+            descriptorsByEnv.remove(environmentId)
             modelsByEnv.remove(environmentId)
             configuredWidgetProvidersByEnv.remove(environmentId)
             limitGroupsByEnv.remove(environmentId)
@@ -52,16 +54,18 @@ internal class LiveGoatCoreClientUsageAndCatalog(
         _providersVersion.value += 1L
     }
 
-    fun handleProvidersFrame(environmentId: String, root: JSONObject) {
+    fun handleProvidersFrame(environmentId: String, root: JSONObject, canonicalEnvId: String? = null) {
         val providersArr = root.optJSONArray("providers") ?: return
-        val targetEnv = root.optJSONObject("machine")?.optNonNullString("nodeId")?.trim()
+        val wireTargetEnv = root.optJSONObject("machine")?.optNonNullString("nodeId")?.trim()
             ?.takeIf { it.isNotEmpty() } ?: environmentId
+        val targetEnv = canonicalEnvId?.trim()?.takeIf { it.isNotEmpty() } ?: wireTargetEnv
         // Paired phones manage directly paired host providers only (iOS LiveGoatCoreClient+ProviderAccounts.swift:229).
         if (root.isNull("machine")) {
             providerAccountsStore.receiveProvidersFrame(environmentId, root)
         }
         val instanceMap = LinkedHashMap<String, String>()
         val instancesMap = HashMap<String, LinkedHashSet<String>>()
+        val descriptorMap = HashMap<Pair<String, String>, ModelDescriptorsRecord>()
         val modelOptions = ArrayList<ComposerModelOption>()
         val seenModels = HashSet<String>()
         val configuredProviders = LinkedHashSet<UsageProviderKind>()
@@ -88,48 +92,14 @@ internal class LiveGoatCoreClientUsageAndCatalog(
                     val previous = instanceMap[slug]
                     instanceMap[slug] = if (previous == null || previous == instanceId) instanceId else ""
                     instancesMap.getOrPut(slug) { LinkedHashSet() }.add(instanceId)
+                    val parsedDescriptors = ModelSwitchOptionsSanitizer.parseModelDescriptors(rawModel)
+                    descriptorMap[instanceId to slug] = parsedDescriptors
                     if (seenModels.add("$instanceId\u0000$slug")) {
                         val displayName = rawModel.optNonNullString("name").trim()
                             .ifEmpty { rawModel.optNonNullString("displayName").trim() }
                             .ifEmpty { rawModel.optNonNullString("label").trim() }
                             .ifEmpty { slug }
-                        val capsObj = rawModel.optJSONObject("capabilities")
-                        val descriptorArrays = listOfNotNull(
-                            capsObj?.optJSONArray("optionDescriptors"),
-                            rawModel.optJSONArray("options"),
-                        )
-                        val reasoningOpt = descriptorArrays.firstNotNullOfOrNull { arr ->
-                            (0 until arr.length()).firstNotNullOfOrNull { idx ->
-                                arr.optJSONObject(idx)?.takeIf { o ->
-                                    val role = o.optNonNullString("role")
-                                    val optId = o.optNonNullString("id")
-                                    role == "reasoning" || optId == "reasoningEffort" || optId == "effort"
-                                }
-                            }
-                        }
-                        val rawChoices = reasoningOpt?.optJSONArray("options") ?: reasoningOpt?.optJSONArray("values")
-                        val optionEfforts = rawChoices?.let { vals ->
-                            buildList(vals.length()) {
-                                for (v in 0 until vals.length()) {
-                                    val obj = vals.optJSONObject(v)
-                                    val label = if (obj != null) {
-                                        obj.optNonNullString("label").trim()
-                                            .ifEmpty { obj.optNonNullString("id").trim().replaceFirstChar { it.uppercaseChar() } }
-                                    } else {
-                                        (if (vals.isNull(v)) "" else vals.optString(v, "").trim())
-                                            .replaceFirstChar { it.uppercaseChar() }
-                                    }
-                                    if (label.isNotEmpty()) add(label)
-                                }
-                            }
-                        }.orEmpty()
-                        val supportsReasoning = capsObj?.optBoolean("supportsReasoning", false)
-                            ?: rawModel.optBoolean("supportsReasoningEffort", false)
-                        val efforts = when {
-                            optionEfforts.isNotEmpty() -> optionEfforts
-                            supportsReasoning -> listOf("Low", "Medium", "High")
-                            else -> emptyList()
-                        }
+                        val efforts = parsedDescriptors.uiEffortLabels()
                         modelOptions.add(
                             ComposerModelOption(
                                 id = slug, label = displayName, provider = providerLabel,
@@ -164,7 +134,14 @@ internal class LiveGoatCoreClientUsageAndCatalog(
         synchronized(lock) {
             instanceByEnvAndModel[targetEnv] = instanceMap
             instancesByEnvAndModel[targetEnv] = instancesMap
+            descriptorsByEnv[targetEnv] = descriptorMap
             modelsByEnv[targetEnv] = modelOptions
+            if (wireTargetEnv != targetEnv) {
+                instanceByEnvAndModel[wireTargetEnv] = instanceMap
+                instancesByEnvAndModel[wireTargetEnv] = instancesMap
+                descriptorsByEnv[wireTargetEnv] = descriptorMap
+                modelsByEnv[wireTargetEnv] = modelOptions
+            }
             configuredWidgetProvidersByEnv[targetEnv] = configuredProviders
             limitGroupsByEnv[targetEnv] = limitGroups
         }
@@ -196,33 +173,55 @@ internal class LiveGoatCoreClientUsageAndCatalog(
         instanceByEnvAndModel[environmentId]?.get(normalizedModel)?.takeIf { it.isNotEmpty() }
     }
 
+    fun descriptorsFor(
+        environmentId: String,
+        instanceId: String,
+        modelId: String,
+        fallbackEnvId: String? = null,
+    ): ModelDescriptorsRecord? = synchronized(lock) {
+        val key = instanceId.trim() to modelId.trim()
+        descriptorsByEnv[environmentId]?.get(key)
+            ?: fallbackEnvId?.takeIf { it.isNotBlank() && it != environmentId }?.let { descriptorsByEnv[it]?.get(key) }
+    }
+
     fun buildChangeThreadParams(
         environmentId: String,
         rawThreadId: String,
         selection: ComposerSelection,
         current: ComposerSelection,
+        fallbackEnvId: String? = null,
     ): JSONObject? {
         val params = JSONObject().put("threadId", rawThreadId)
         val modelId = selection.modelId.trim()
         if (modelId.isNotEmpty()) {
-            val explicit = selection.providerInstanceId?.trim()?.takeIf { it.isNotEmpty() }
-            val instance = when {
-                explicit != null -> {
-                    val allowed = synchronized(lock) { instancesByEnvAndModel[environmentId]?.get(modelId) }
-                    when {
-                        allowed != null && explicit in allowed -> explicit
-                        current.modelId == modelId && current.providerInstanceId == explicit -> explicit
-                        explicit == current.providerInstanceId && modelId != current.modelId ->
-                            providerInstanceId(environmentId, modelId)
-                        else -> null
-                    }
+            val (allowed, uniqueInstance, catalogLoaded, effectiveEnv) = synchronized(lock) {
+                val primaryLoaded = instancesByEnvAndModel.containsKey(environmentId)
+                val envToUse = when {
+                    primaryLoaded && (instancesByEnvAndModel[environmentId]?.containsKey(modelId) == true || fallbackEnvId.isNullOrBlank()) -> environmentId
+                    !fallbackEnvId.isNullOrBlank() && instancesByEnvAndModel.containsKey(fallbackEnvId) -> fallbackEnvId
+                    else -> environmentId
                 }
-                else -> current.providerInstanceId?.takeIf { current.modelId == modelId }
-                    ?: providerInstanceId(environmentId, modelId)
-            } ?: return null
+                val allowedSet = instancesByEnvAndModel[envToUse]?.get(modelId)
+                val unique = instanceByEnvAndModel[envToUse]?.get(modelId)?.takeIf { it.isNotEmpty() }
+                Quad(allowedSet, unique, instancesByEnvAndModel.containsKey(envToUse), envToUse)
+            }
+            val instance = ModelSwitchOptionsSanitizer.resolveInstanceId(
+                requestedInstanceId = selection.providerInstanceId,
+                currentSelection = current,
+                modelId = modelId,
+                allowedInstancesForModel = allowed,
+                uniqueCatalogInstance = uniqueInstance,
+                catalogLoadedForEnv = catalogLoaded,
+            ) ?: return null
+            val descriptors = descriptorsFor(effectiveEnv, instance, modelId, fallbackEnvId)
+            val sanitizedOptions = ModelSwitchOptionsSanitizer.buildSanitizedOptions(
+                effort = selection.effort,
+                mode = selection.mode,
+                descriptorRecord = descriptors,
+            )
             val selectionObj = JSONObject().put("instanceId", instance).put("model", modelId).apply {
-                mapEffortToWire(selection.effort)?.let { effortWire ->
-                    put("options", JSONArray().put(JSONObject().put("id", "reasoningEffort").put("value", effortWire)))
+                if (sanitizedOptions.length() > 0) {
+                    put("options", sanitizedOptions)
                 }
             }
             params.put("modelSelection", selectionObj)
@@ -231,6 +230,8 @@ internal class LiveGoatCoreClientUsageAndCatalog(
         mapSelectionToInteractionMode(selection.mode)?.let { params.put("interactionMode", it) }
         return params
     }
+
+    private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
 
     fun buildUsageSnapshot(
         window: UsageWindowRequest,

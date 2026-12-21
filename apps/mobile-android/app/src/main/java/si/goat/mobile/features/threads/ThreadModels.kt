@@ -299,6 +299,7 @@ data class ThreadDetailSnapshot(
     val feed: ThreadFeedSource? = null,
     val pendingApprovals: List<PendingApproval> = emptyList(),
     val pendingUserInputs: List<PendingUserInput> = emptyList(),
+    val pendingResends: List<si.goat.mobile.features.threads.detail.ThreadPendingResendRequest> = emptyList(),
     val canOperateThread: Boolean = true,
     val hasMoreHistory: Boolean = false,
     /**

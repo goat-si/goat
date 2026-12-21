@@ -120,7 +120,14 @@ internal class LiveGoatCoreClientOutboxSync(
     }
 
     fun resolveScopedThreadId(rawThreadId: String): HostScopedThreadId {
+        fun canonicalizeRemote(remote: MobileWireFfi.ParsedRemoteThreadId): HostScopedThreadId {
+            val env = LiveGoatCoreClientProjections.canonicalizeMachineNodeId(remote.machineNodeId, frames.localNodeIdToEnvironmentIdSnapshot())
+                ?: remote.machineNodeId
+            return HostScopedThreadId(env, remote.rawThreadId)
+        }
+        MobileWireFfi.parseRemoteThreadId(rawThreadId.trim())?.let { return canonicalizeRemote(it) }
         val parsed = HostScopedThreadId.parse(rawThreadId)
+        MobileWireFfi.parseRemoteThreadId(parsed.threadId)?.let { return canonicalizeRemote(it) }
         if (parsed.environmentId.isNotEmpty()) return parsed
         val raw = parsed.threadId
         if (raw.isNotEmpty()) {
@@ -467,6 +474,9 @@ internal class LiveGoatCoreClientOutboxSync(
                 availableModels = nextModels,
                 isOffline = !connected,
                 hasMoreHistory = nextHasMore,
+                pendingResends = page.pendingResends,
+                pendingApprovals = page.foldApprovals,
+                pendingUserInputs = page.foldUserInputs,
             )
         }
         if (appliedBaseline) baselineOnlyThreads.add(scoped.compositeId)
@@ -578,9 +588,11 @@ internal class LiveGoatCoreClientOutboxSync(
                 }
             } else null
             if (sync is CoreValueResult.Success && config != null) {
-                val logicalEnv = params.optJSONObject("machine")?.optString("nodeId")?.takeIf { it.isNotBlank() }
-                    ?: entry.environmentId
-                frames.threadModels.apply(HostScopedThreadId.format(logicalEnv, entry.threadId), config)
+                val rawRemote = params.optJSONObject("machine")?.optString("nodeId")?.takeIf { it.isNotBlank() }
+                val logicalEnv = rawRemote?.let {
+                    LiveGoatCoreClientProjections.canonicalizeMachineNodeId(it, frames.localNodeIdToEnvironmentIdSnapshot()) ?: it
+                } ?: entry.environmentId
+                frames.threadModels.applyConfirmedOutboxSwitch(HostScopedThreadId.format(logicalEnv, entry.threadId), config)
             }
             val result = if (sync is CoreValueResult.Failure) sync
                 else performCanonicalRpc(attached.environmentId, method, params, entry.clientRequestId)

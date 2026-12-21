@@ -35,16 +35,24 @@ internal fun pendingRequestSlotMaxHeightDp(screenHeightDp: Int, bothPresent: Boo
  * composer below remain visible.
  */
 @Composable
-internal fun ThreadPendingRequestSlot(feed: ThreadFeedUiState, controller: ThreadFeedController, environmentId: String, hostCalls: ComposerAttachHostCalls, onStop: () -> Unit) {
+internal fun ThreadPendingRequestSlot(
+    feed: ThreadFeedUiState,
+    controller: ThreadFeedController,
+    environmentId: String,
+    hostCalls: ComposerAttachHostCalls,
+    onStop: () -> Unit,
+    onResendResolved: () -> Unit = {},
+) {
     val approval = feed.approval
     val question = feed.question
     val secret = feed.secretRequest
     val handoff = feed.handoffRequest
+    val pendingResend = feed.pendingResend
     val usageLimit = feed.usageLimitRecovery
-    if (approval == null && question == null && secret == null && handoff == null && usageLimit == null) return
+    if (approval == null && question == null && secret == null && handoff == null && pendingResend == null && usageLimit == null) return
     val colors = GoatTheme.colors
     val screenHeightDp = LocalConfiguration.current.screenHeightDp
-    val presentCount = listOfNotNull(approval, question, secret, handoff, usageLimit).size
+    val presentCount = listOfNotNull(approval, question, secret, handoff, pendingResend, usageLimit).size
     val bothPresent = presentCount > 1
     val maxSlotHeight = pendingRequestSlotMaxHeightDp(screenHeightDp, bothPresent).dp
     val maxQuestionHeight = maxSlotHeight
@@ -165,6 +173,21 @@ internal fun ThreadPendingRequestSlot(feed: ThreadFeedUiState, controller: Threa
                     } else null,
                 )
             }
+        }
+        if (pendingResend != null) {
+            val resendInFlight = when (feed.respondingRequestId) {
+                "${pendingResend.requestId}:resend" -> ThreadResendInFlightAction.RESEND
+                "${pendingResend.requestId}:dropped" -> ThreadResendInFlightAction.DROP
+                else -> null
+            }
+            ThreadUnconfirmedResendBanner(
+                request = pendingResend,
+                canOperateThread = feed.canOperateThread,
+                responding = resendInFlight != null || feed.respondingRequestId == pendingResend.requestId,
+                inFlightAction = resendInFlight,
+                onResend = { controller.respondToResend(pendingResend.requestId, resend = true, onResolved = onResendResolved) },
+                onDrop = { controller.respondToResend(pendingResend.requestId, resend = false, onResolved = onResendResolved) },
+            )
         }
         if (usageLimit != null) {
             ThreadUsageLimitRecoveryCard(

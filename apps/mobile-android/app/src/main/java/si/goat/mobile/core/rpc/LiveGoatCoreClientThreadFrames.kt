@@ -106,18 +106,30 @@ internal class LiveGoatCoreClientThreadFrames(
         evictThread(scopedId)
         onThreadReset(scopedId)
         threadFlows[scopedId]?.update { current ->
-            (current ?: defaultThreadSnapshot(scopedId)).copy(items = emptyList(), runBoundaries = emptyList())
+            (current ?: defaultThreadSnapshot(scopedId)).copy(
+                items = emptyList(),
+                runBoundaries = emptyList(),
+                pendingResends = emptyList(),
+                pendingApprovals = emptyList(),
+                pendingUserInputs = emptyList(),
+            )
         }
     }
 
-    fun handleThreadCaughtUp(environmentId: String, rawJson: String, root: JSONObject) {
+    fun handleThreadCaughtUp(
+        environmentId: String,
+        rawJson: String,
+        root: JSONObject,
+        canonicalScopeEnv: String? = null,
+    ) {
         val projectedRoot = MobileWireFfi.projectThreadCaughtUpJson(rawJson)
             ?.let { runCatching { JSONObject(it) }.getOrNull() }
         val rawThreadId = projectedRoot?.optNonNullString("threadId")?.trim().orEmpty()
             .ifEmpty { root.optNonNullString("threadId").trim() }
         if (rawThreadId.isEmpty()) return
-        val machineNodeId = projectedRoot?.optJSONObject("machine")?.optNonNullString("nodeId")?.trim().orEmpty()
-            .ifEmpty { resolveFrameScopeEnv(environmentId, root) }
+        val machineNodeId = canonicalScopeEnv?.trim()?.takeIf { it.isNotEmpty() }
+            ?: projectedRoot?.optJSONObject("machine")?.optNonNullString("nodeId")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: resolveFrameScopeEnv(environmentId, root)
         val scopedId = HostScopedThreadId.format(machineNodeId, rawThreadId)
         val cursorJson = root.optJSONObject("cursor")?.toString() ?: projectedRoot?.let { proj ->
             val epoch = proj.optNonNullString("cursorEpoch").ifEmpty { proj.optNonNullString("cursor_epoch") }
@@ -136,9 +148,28 @@ internal class LiveGoatCoreClientThreadFrames(
         if (fold != null) {
             val activeRunId = if (fold.isNull("activeRunId")) "" else fold.optString("activeRunId", "").trim()
             val shouldStream = activeRunId.isNotEmpty()
+            val foldProj = si.goat.mobile.features.threads.detail.ThreadHeldInputsParser.parseFold(fold)
             threadFlows[scopedId]?.update { current ->
-                if (current == null || current.isStreaming == shouldStream) current
-                else current.copy(isStreaming = shouldStream)
+                if (current == null) {
+                    null
+                } else {
+                    val nextApprovals = foldProj.pendingApprovals
+                    val nextInputs = foldProj.pendingUserInputs
+                    if (current.isStreaming == shouldStream &&
+                        current.pendingResends == foldProj.pendingResends &&
+                        current.pendingApprovals == nextApprovals &&
+                        current.pendingUserInputs == nextInputs
+                    ) {
+                        current
+                    } else {
+                        current.copy(
+                            isStreaming = shouldStream,
+                            pendingResends = foldProj.pendingResends,
+                            pendingApprovals = nextApprovals,
+                            pendingUserInputs = nextInputs,
+                        )
+                    }
+                }
             }
         }
     }
@@ -370,10 +401,15 @@ internal class LiveGoatCoreClientThreadFrames(
             }
         }
         if (maxSeq > 0L) latestSeqByThread[scopedId] = maxSeq
+        val hasResendOrFoldLine = lines.any { line ->
+            val t = line.optNonNullString("type").lowercase()
+            t == "checkpoint" || t == "request.resolved" ||
+                (t == "request.opened" && line.optNonNullString("kind").equals("resend", ignoreCase = true))
+        }
         val hasRunBoundaryUpdates = runStartMsById.isNotEmpty() || runFinishMsById.isNotEmpty() || sawAnonymousRunFinish
         val hasCompletedAssistant = parsedItems.any { it.kind == ThreadMessageKind.ASSISTANT && !it.isStreaming && !it.isNotificationAck }
         if (parsedItems.isEmpty() && resolutionObjects.isEmpty() && newlySuppressedIds.isEmpty() &&
-            !hasRunBoundaryUpdates && !sawNewReadAt && !replace
+            !hasRunBoundaryUpdates && !sawNewReadAt && !hasResendOrFoldLine && !replace
         ) return
 
         val nowMs = clockMs()
@@ -421,11 +457,21 @@ internal class LiveGoatCoreClientThreadFrames(
                 streamingDeltaFlows[scopedId]?.value = ""
                 clearRawStreamBuffer(scopedId)
             }
+            val liveFold = si.goat.mobile.features.threads.detail.ThreadHeldInputsParser.applyLiveFoldLines(
+                existingResends = base.pendingResends,
+                existingApprovals = base.pendingApprovals,
+                existingUserInputs = base.pendingUserInputs,
+                lines = lines,
+                replace = replace,
+            )
             base.copy(
                 items = merged,
                 runBoundaries = nextBoundaries,
                 isStreaming = nextStreaming,
                 isOffline = !isConnected(transportEnvId),
+                pendingResends = liveFold.pendingResends,
+                pendingApprovals = liveFold.pendingApprovals,
+                pendingUserInputs = liveFold.pendingUserInputs,
             )
         }
         if (settledActiveRun || startedActiveRun || latestAssistantExcerpt != null) {
