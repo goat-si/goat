@@ -131,16 +131,46 @@ struct NewBotSheet: View {
 
     @ViewBuilder
     private var machineRow: some View {
-        if let notice = model.noTargetNotice {
-            Text(notice)
-                .font(.system(size: 14))
-                .foregroundStyle(palette.foregroundMuted.color)
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        let isKorean = GoatSupportedLocale.resolve(from: effectiveLocale) == .ko
+        if let notice = model.localizedHubBlockNotice(locale: effectiveLocale) ?? model.noTargetNotice {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(notice)
+                    .font(.system(size: 14))
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .fixedSize(horizontal: false, vertical: true)
+                if model.canChooseAlternateMachineWhenBlocked {
+                    Button {
+                        model.choosingMachine.toggle()
+                    } label: {
+                        Text(isKorean ? "컴퓨터 선택" : "Choose machine")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(palette.foreground.color)
+                            .frame(minHeight: 44, alignment: .leading)
+                    }
+                    .buttonStyle(.plain)
+                    if model.choosingMachine {
+                        machineChoiceList(isKorean: isKorean)
+                    }
+                }
+            }
         } else {
-            HStack {
-                Text("Runs on")
+            HStack(spacing: 8) {
+                Text(isKorean ? "실행 위치" : "Runs on")
                     .font(.system(size: 15))
                     .foregroundStyle(palette.foregroundMuted.color)
                 Spacer(minLength: 8)
+                if model.isHubTarget {
+                    Text(isKorean ? "허브" : "Hub")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(palette.recessedTray.color, in: Capsule())
+                        .overlay(
+                            Capsule().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth)
+                        )
+                }
                 Button {
                     guard model.machinePickerEnabled else { return }
                     model.choosingMachine.toggle()
@@ -154,19 +184,36 @@ struct NewBotSheet: View {
                 .frame(minHeight: 48)
             }
             if model.choosingMachine {
-                ForEach(model.onlineMachines) { machine in
-                    Button {
-                        model.selectMachine(machine)
-                    } label: {
-                        Text(machine.name)
-                            .font(.system(size: 15, weight: machine.id == model.machineID ? .semibold : .regular))
-                            .foregroundStyle(palette.foreground.color)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .frame(minHeight: 44)
-                    }
-                    .buttonStyle(.plain)
-                }
+                machineChoiceList(isKorean: isKorean)
             }
+        }
+    }
+
+    @ViewBuilder
+    private func machineChoiceList(isKorean: Bool) -> some View {
+        ForEach(model.onlineMachines) { machine in
+            Button {
+                model.selectMachine(machine)
+            } label: {
+                HStack(spacing: 8) {
+                    Text(machine.name)
+                        .font(.system(size: 15, weight: machine.id == model.machineID ? .semibold : .regular))
+                        .foregroundStyle(palette.foreground.color)
+                    if machine.isHub {
+                        Text(isKorean ? "허브" : "Hub")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(palette.foregroundMuted.color)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(palette.recessedTray.color, in: Capsule())
+                    }
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
         }
     }
 

@@ -12,10 +12,11 @@ public struct GoatBotChatView: View {
     /// True while a modal sheet (such as Bot Home) covers this chat; pauses reading without ending the visit.
     let isCoveredBySheet: Bool
     @State private var feedWidth: CGFloat = 390
-    /// The briefing's, approvals' and questions' own heights, measured; each caps its scroll so it never takes more than it needs.
+    /// The briefing's, approvals', questions' and proposals' own heights, measured; each caps its scroll so it never takes more than it needs.
     @State private var briefingHeight: CGFloat = 0
     @State private var approvalsHeight: CGFloat = 0
     @State private var questionsHeight: CGFloat = 0
+    @State private var proposalsHeight: CGFloat = 0
     @State private var isFindOpen = false
     @State private var findViewModel = ConversationFindViewModel()
     @State private var scrollTracker = GoatBotFeedScrollTracker()
@@ -61,6 +62,7 @@ public struct GoatBotChatView: View {
             scrollTracker.lastDividerFrame = nil
             viewModel.setScreenVisibility(focused: false, reading: false)
             scrollTracker.cancelPendingScroll()
+            scrollTracker.cancelDisclosureSettle()
             viewModel.cancelAllTasks()
         }
         .onChange(of: scenePhase) { _, nextPhase in
@@ -215,6 +217,15 @@ public struct GoatBotChatView: View {
                 .frame(maxHeight: min(GoatBotFullMetrics.approvalsMaxHeight + 80, questionsHeight > 0 ? questionsHeight : .infinity))
                 .layoutPriority(1)
             }
+            if !viewModel.standaloneProposals.isEmpty {
+                ScrollView(.vertical) {
+                    GoatBotProposalCardsStack(viewModel: viewModel)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { proposalsHeight = $0 }
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(maxHeight: min(GoatBotFullMetrics.approvalsMaxHeight + 80, proposalsHeight > 0 ? proposalsHeight : .infinity))
+                .layoutPriority(1)
+            }
             if viewModel.showsChatChrome {
                 GoatBotComposerBar(viewModel: viewModel, staticLayout: false)
                     .layoutPriority(2)
@@ -231,6 +242,7 @@ public struct GoatBotChatView: View {
             if let banner = viewModel.banner { bannerView(banner) }
             if !viewModel.approvals.isEmpty { approvalCards }
             if !viewModel.questions.isEmpty { GoatBotQuestionCardsStack(viewModel: viewModel, staticLayout: true) }
+            if !viewModel.standaloneProposals.isEmpty { GoatBotProposalCardsStack(viewModel: viewModel) }
             if viewModel.showsChatChrome { GoatBotComposerBar(viewModel: viewModel, staticLayout: true).layoutPriority(1) }
         }
     }
@@ -332,6 +344,27 @@ public struct GoatBotChatView: View {
         }
     }
 
+    /// Stabilizes `LazyVStack` across an inline disclosure expand/collapse (Build 17 real-iPhone
+    /// blank-white viewport culling fix): suspends automatic geometry re-anchors during the collapse
+    /// pass, then performs one clean non-animated settle clamp once layout finishes.
+    private func handleDisclosureToggle(proxy: ScrollViewProxy) {
+        scrollTracker.cancelPendingScroll()
+        scrollTracker.cancelDisclosureSettle()
+        let gen = scrollTracker.anchor.beginDisclosureToggle()
+        scrollTracker.disclosureSettleTask = Task { @MainActor in
+            await Task.yield()
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            let shouldClamp = scrollTracker.anchor.finishDisclosureToggle(
+                generation: gen,
+                contentFits: scrollTracker.contentFits
+            )
+            if shouldClamp, !viewModel.feedItems.isEmpty {
+                anchorToBottom(proxy: proxy)
+            }
+        }
+    }
+
     private func loadOlderHistoryPreservingAnchor(proxy: ScrollViewProxy) async {
         // Anchor on the first stable message row ID (NOT `feedItems.first?.id`, which is an
         // ephemeral `.dayStamp` that disappears when prepended messages fall within `stampGap`).
@@ -375,7 +408,7 @@ public struct GoatBotChatView: View {
                         GoatBotChatFeedRows(
                             viewModel: viewModel,
                             width: contentWidth,
-                            splitEagerTrailingWindow: true,
+                            splitEagerTrailingWindow: false,
                             isFollowingBottom: isFollowingBottom,
                             scrollViewportSpace: Self.scrollViewportSpace,
                             onDividerFrameChange: { frame in
@@ -386,7 +419,8 @@ public struct GoatBotChatView: View {
                                     isAtBottom: scrollTracker.anchor.isFollowingBottom,
                                     contentFits: scrollTracker.contentFits
                                 )
-                            }
+                            },
+                            onDisclosureToggle: { handleDisclosureToggle(proxy: proxy) }
                         )
                         if let trailingMark = viewModel.activityPlacement.trailing {
                             let key: String = {
@@ -396,7 +430,8 @@ public struct GoatBotChatView: View {
                             GoatBotStepsMarkView(
                                 mark: trailingMark,
                                 isOpen: !key.isEmpty && viewModel.isActivityLineOpen(key),
-                                onToggle: { viewModel.toggleActivityLine($0) }
+                                onToggle: { viewModel.toggleActivityLine($0) },
+                                onWillToggleDisclosure: { handleDisclosureToggle(proxy: proxy) }
                             )
                             .padding(.top, 8)
                         }
@@ -412,9 +447,9 @@ public struct GoatBotChatView: View {
             }
             .id(chatID)
             .coordinateSpace(name: Self.scrollViewportSpace)
+            // Keep initialOffset only for first bottom landing; omit sizeChanges/alignment anchors on
+            // LazyVStack so iOS 18/26 never culls visible rows to blank white when a disclosure collapses.
             .defaultScrollAnchor(.bottom, for: .initialOffset)
-            .defaultScrollAnchor(.bottom, for: .alignment)
-            .defaultScrollAnchor(isFollowingBottom ? .bottom : .top, for: .sizeChanges)
             .scrollDismissesKeyboard(.interactively)
             .modifier(ThreadFeedTopEdgeEffectModifier())
             .overlay(alignment: .top) {
@@ -550,6 +585,7 @@ public struct GoatBotChatView: View {
             .onChange(of: viewModel.chatID) { _, _ in
                 scrollTracker.lastDividerFrame = nil
                 scrollTracker.cancelPendingScroll()
+                scrollTracker.cancelDisclosureSettle()
                 scrollTracker.anchor.resetForChatSwitch()
                 if !isFollowingBottom { isFollowingBottom = true }
                 if topFadeBucket != 0 { topFadeBucket = 0 }

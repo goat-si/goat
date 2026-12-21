@@ -41,6 +41,14 @@ struct GoatBotHomeIdentityHeroCard: View {
                             .font(.caption)
                             .foregroundStyle(palette.foregroundMuted.color)
                             .lineLimit(1)
+                        if viewModel.bot?.isHubHosted == true {
+                            Text(GoatBotHomeL10n.isKorean(effectiveLocale) ? "허브" : "Hub")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(palette.foregroundMuted.color)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(palette.recessedTray.color, in: Capsule())
+                        }
                     }
                     if let modelLabel = viewModel.activeModelLabel, !modelLabel.isEmpty {
                         Text(modelLabel)

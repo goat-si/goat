@@ -29,6 +29,11 @@ public protocol GoatBotClientCalls: Sendable {
     func goatBotUpdateModel(botID: String, chatID: String, configuration: ComposerConfiguration) async throws -> GoatBotModelState
     func goatBotLoadAvatar(environmentID: String, path: String) async throws -> Data
     func goatBotIsSyncing(machineID: String?) -> Bool
+    func goatBotCreationHubTarget(machines: [MachineSummary], primaryMachineID: String?) -> BotHubTargetSnapshot
+    func goatBotListProposals(botID: String) async throws -> [GoatBotProposal]
+    func goatBotResolveProposal(botID: String, proposalID: String, accept: Bool) async throws -> GoatBotProposalResolution
+    func goatBotListFiles(botID: String) async throws -> GoatBotFilesListing
+    func goatBotReadFilePreview(botID: String, file: GoatBotArtifactFile) async throws -> GoatBotFilePreview
 }
 
 private func unattached(_ operation: String) -> GoatCoreError { .coreBindingNotAttached(operation: operation) }
@@ -81,6 +86,22 @@ public extension GoatBotClientCalls {
         throw unattached("loadBotAvatar")
     }
     func goatBotIsSyncing(machineID: String?) -> Bool { false }
+    func goatBotCreationHubTarget(machines: [MachineSummary], primaryMachineID: String?) -> BotHubTargetSnapshot {
+        let online = machines.filter { $0.status.countsAsOnline }.map {
+            NewBotSheetModel.MachineChoice(id: $0.id, name: $0.name)
+        }
+        return BotHubTargetSnapshot(target: .standalone, allowedMachines: online)
+    }
+    func goatBotListProposals(botID: String) async throws -> [GoatBotProposal] { [] }
+    func goatBotResolveProposal(botID: String, proposalID: String, accept: Bool) async throws -> GoatBotProposalResolution {
+        throw unattached("resolveBotProposal")
+    }
+    func goatBotListFiles(botID: String) async throws -> GoatBotFilesListing {
+        throw unattached("listBotArtifacts")
+    }
+    func goatBotReadFilePreview(botID: String, file: GoatBotArtifactFile) async throws -> GoatBotFilePreview {
+        throw unattached("readBotArtifact")
+    }
 }
 
 /// Stands in for a client that has no bot calls: every call takes the failing default.
@@ -151,6 +172,18 @@ public struct ClientGoatBotFullService: GoatBotFullServicing {
     }
     public func updateModel(botID: String, chatID: String, configuration: ComposerConfiguration) async throws -> GoatBotModelState {
         try await calls.goatBotUpdateModel(botID: botID, chatID: chatID, configuration: configuration)
+    }
+    public func listProposals(botID: String) async throws -> [GoatBotProposal] {
+        try await calls.goatBotListProposals(botID: botID)
+    }
+    public func resolveProposal(botID: String, proposalID: String, accept: Bool) async throws -> GoatBotProposalResolution {
+        try await calls.goatBotResolveProposal(botID: botID, proposalID: proposalID, accept: accept)
+    }
+    public func listBotFiles(botID: String) async throws -> GoatBotFilesListing {
+        try await calls.goatBotListFiles(botID: botID)
+    }
+    public func readBotFilePreview(botID: String, file: GoatBotArtifactFile) async throws -> GoatBotFilePreview {
+        try await calls.goatBotReadFilePreview(botID: botID, file: file)
     }
     public func isRosterSyncing(machineID: String?) async -> Bool {
         calls.goatBotIsSyncing(machineID: machineID)

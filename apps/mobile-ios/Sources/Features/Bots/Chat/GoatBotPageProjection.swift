@@ -345,6 +345,17 @@ enum GoatBotPageProjection {
                         kind: .artifact(ref), text: ref.title, createdAt: resolvedDate, isStreaming: false
                     ))
                 }
+            case "event", "bot.proposal", "bot_proposal":
+                if let proposalObj = (entry["botProposal"] as? [String: Any])
+                    ?? (entry["proposal"] as? [String: Any])
+                    ?? (tag != "event" ? entry : nil),
+                   let proposal = GoatBotProposalProjection.parse(proposalObj) {
+                    let seq = LiveGoatCoreClientProjections.uint64Value(entry["seq"])
+                    rows.append(GoatBotChatRow(
+                        id: uniqueRowID("proposal:\(proposal.proposalID)", seq: seq, index: index),
+                        kind: .proposal(proposal), text: proposal.name, createdAt: resolvedDate, isStreaming: false
+                    ))
+                }
             case "request.opened", "request_opened":
                 recordOpenApproval(entry)
                 recordOpenQuestion(entry)
@@ -499,7 +510,17 @@ enum GoatBotPageProjection {
                         nested: nested, entry: entry, itemID: itemID, at: itemDate, runID: rid, isStartedOnly: false
                     ) { stepsBuilder.recordStep(step) }
                     activePhaseHint = .working
-                case "channel_task_chip", "task_chip", "subagent", "notification":
+                case "channel_task_chip", "task_chip", "subagent", "notification", "event", "bot_proposal":
+                    if let proposalObj = (nested["botProposal"] as? [String: Any])
+                        ?? (nested["proposal"] as? [String: Any])
+                        ?? (itemType == "bot_proposal" ? nested : nil),
+                       let proposal = GoatBotProposalProjection.parse(proposalObj) {
+                        rows.append(GoatBotChatRow(
+                            id: uniqueRowID("proposal:\(proposal.proposalID)", seq: seq, index: index),
+                            kind: .proposal(proposal), text: proposal.name, createdAt: itemDate, isStreaming: false
+                        ))
+                        continue
+                    }
                     if let host = GoatBotPageStepsProjection.parseElsewhereHost(nested, botMachineID: botMachineID) {
                         stepsBuilder.recordElsewhere(host: host)
                     } else if itemType == "subagent" {

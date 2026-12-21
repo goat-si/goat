@@ -73,6 +73,25 @@ public final class GoatBotFullViewModel {
     public internal(set) var questionErrors: [String: String] = [:]
     public internal(set) var composerFocusRequestRevision = 0
 
+    // MARK: Bot Proposals (B18-BOT-02)
+
+    public internal(set) var proposals: [GoatBotProposal] = []
+    public internal(set) var proposalsInFlight: Set<String> = []
+    public internal(set) var settledProposalStatusByID: [String: GoatBotProposalStatus] = [:]
+    public internal(set) var deferredProposalIDs: Set<String> = []
+    public internal(set) var proposalErrors: [String: String] = [:]
+
+    // MARK: Bot Home Files (listBotArtifacts)
+
+    public internal(set) var botFilesPhase: HomePhase = .idle
+    public internal(set) var botFiles: [GoatBotArtifactFile] = []
+    public internal(set) var botFilesTruncated = false
+    public internal(set) var botFilesSupported = true
+    public internal(set) var botFilesError: String?
+    public var botFilesFilter: GoatBotFilesFilter = .all
+    public var botFilesSearchQuery = ""
+    public internal(set) var presentedBotFilePreview: GoatBotPresentedFilePreview?
+
     // MARK: Unread Divider, New-Below Pill & Visit Mark-Read (S1-02)
 
     public internal(set) var unreadTracker = GoatBotUnreadTracker()
@@ -362,6 +381,14 @@ public final class GoatBotFullViewModel {
         showSnoozedWork = false
         expandedWorkThreadIDs = []
         expandedWorkActivityIDs = []
+        botFilesPhase = .idle
+        botFiles = []
+        botFilesTruncated = false
+        botFilesSupported = true
+        botFilesError = nil
+        botFilesFilter = .all
+        botFilesSearchQuery = ""
+        presentedBotFilePreview = nil
         switchChat(to: target.chats.first?.id, clearRows: true)
         if !deferHomeLoad {
             reloadHome()
@@ -399,6 +426,11 @@ public final class GoatBotFullViewModel {
         closedQuestionIDs = []
         questionErrors = [:]
         locallyResolvedQuestionIDs = []
+        proposals = []
+        proposalsInFlight = []
+        settledProposalStatusByID = [:]
+        deferredProposalIDs = []
+        proposalErrors = [:]
         activityPlacement = .empty
         liveVoicePresentation = nil
         resetUnreadStateForChatSwitch()
@@ -531,6 +563,7 @@ public final class GoatBotFullViewModel {
         let nextErrors = approvalErrors.filter { id, _ in snapshot.approvals.contains { $0.requestID == id } }
         if approvalErrors != nextErrors { approvalErrors = nextErrors }
         applyQuestions(snapshot.questions)
+        applyProposals(snapshot.proposals)
         if activityPlacement != snapshot.activityPlacement {
             activityPlacement = snapshot.activityPlacement
         }
