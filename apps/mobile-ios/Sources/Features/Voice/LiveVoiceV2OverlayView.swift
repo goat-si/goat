@@ -146,6 +146,7 @@ public struct LiveVoiceV2OverlayView: View {
     @Bindable public var byokViewModel: LiveVoiceByokViewModel
     public let target: LiveVoiceV2Target
     public let computerName: String?
+    public let onMinimize: (() -> Void)?
     public let onDismiss: () -> Void
     public let onOpenSystemSettings: (() -> Void)?
 
@@ -156,6 +157,7 @@ public struct LiveVoiceV2OverlayView: View {
         byokViewModel: LiveVoiceByokViewModel,
         target: LiveVoiceV2Target,
         computerName: String? = nil,
+        onMinimize: (() -> Void)? = nil,
         onDismiss: @escaping () -> Void,
         onOpenSystemSettings: (() -> Void)? = nil
     ) {
@@ -163,6 +165,7 @@ public struct LiveVoiceV2OverlayView: View {
         self.byokViewModel = byokViewModel
         self.target = target
         self.computerName = computerName
+        self.onMinimize = onMinimize
         self.onDismiss = onDismiss
         self.onOpenSystemSettings = onOpenSystemSettings
     }
@@ -236,6 +239,19 @@ public struct LiveVoiceV2OverlayView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+
+            if let onMinimize, controller.phase.isActiveSession {
+                Button {
+                    onMinimize()
+                } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: GoatTokens.Layout.headerIconSize, weight: .medium))
+                        .foregroundStyle(palette.icon.color)
+                        .goatMinTouchTarget()
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Minimize Live Voice")
+            }
 
             Button {
                 showByokSettings = true
@@ -329,10 +345,7 @@ public struct LiveVoiceV2OverlayView: View {
                 case .retry, .reconnect:
                     Button(cause.recoveryAction == .reconnect ? "Reconnect" : "Try Again") {
                         Task {
-                            await controller.startSession(
-                                target: target,
-                                offer: .localStt(format: .pcm16, sampleRateHz: 16_000)
-                            )
+                            await controller.retryLastSession(fallbackTarget: target)
                         }
                     }
                     .font(GoatTokens.Typography.pill)
@@ -508,7 +521,7 @@ public struct LiveVoiceV2OverlayView: View {
             dockButton(
                 symbol: "hand.raised.fill",
                 label: "Stop speaking",
-                isPrimary: false,
+                isPrimary: controller.canBargeIn,
                 isDestructive: false,
                 isDisabled: !controller.canBargeIn
             ) {

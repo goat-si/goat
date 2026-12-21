@@ -31,6 +31,7 @@ public struct ThreadComposerBarView: View {
     @State private var externalMutationRevision: UInt64 = 0
     @State private var draftOriginTracker = ComposerDraftOriginTracker()
     @State private var voice: VoiceInputViewModel
+    @State private var liveVoiceStore = ThreadLiveVoiceSessionStore()
     @State private var wrappedCompactLatchLength: Int?
     #if !os(iOS)
     @FocusState private var isMacEditorFocused: Bool
@@ -190,6 +191,12 @@ public struct ThreadComposerBarView: View {
                 attachmentLimitAlert: $attachmentLimitAlert
             )
         )
+        .modifier(
+            ThreadLiveVoicePresentationModifier(
+                store: liveVoiceStore,
+                threadID: viewModel.threadID
+            )
+        )
     }
 
     /// The caret for `@` and `/` detection: the UITextView selection on iOS, the end of the draft for macOS TextField.
@@ -268,6 +275,7 @@ public struct ThreadComposerBarView: View {
                 liveReconnectStartedAt: viewModel.liveReconnectStartedAt
             )
             ComposerDictationStatusRow(voice: voice)
+            ThreadLiveVoicePillView(store: liveVoiceStore)
             if viewModel.editingQueuedEntry != nil {
                 HStack(spacing: 8) {
                     Image(systemName: "pencil")
@@ -366,6 +374,7 @@ public struct ThreadComposerBarView: View {
                         onConfirm: finishDictation,
                         onCancel: { Task { await voice.cancel() } }
                     )
+                    .disabled(liveVoiceStore.isSessionActive)
                     switch ComposerActionSlot.resolve(
                         trailing: viewModel.trailingControl,
                         dictation: ComposerDictationButtons.resolve(state: voice.state, isAvailable: voice.isAvailable)
@@ -575,32 +584,67 @@ public struct ThreadComposerBarView: View {
             .disabled(viewModel.isResuming)
             .accessibilityLabel(ComposerTrailingControl.resumeAccessibilityLabel)
         case .send(let presentation):
-            let enabled = viewModel.canSendDraft
-            Button {
-                send(.primary)
-            } label: {
-                actionCircle(
-                    fill: enabled ? style.sendEnabledBackground : style.sendDisabledBackground,
-                    systemName: presentation.icon.rawValue,
-                    symbolColor: enabled ? style.sendEnabledForeground : style.sendDisabledForeground
-                )
-            }
-            .buttonStyle(OpaqueComposerActionButtonStyle())
-            .disabled(!enabled)
-            .accessibilityLabel(presentation.label)
-            .accessibilityHint(presentation.offersFollowUpChoice && enabled ? (presentation.menuAccessibilityLabel ?? "") : "")
-            .contextMenu {
-                if presentation.offersFollowUpChoice && enabled {
-                    ForEach(presentation.longPressItems) { item in
-                        Button {
-                            send(.followUp(item.behavior))
-                        } label: {
-                            if item.isCurrent {
-                                Label(item.title, systemImage: "checkmark")
-                            } else {
-                                Text(item.title)
+            let loadedDetail: ThreadDetailSnapshot? = {
+                if case .loaded(let detail) = viewModel.loadState { return detail }
+                return nil
+            }()
+            let liveEntry = ThreadLiveVoiceEntryPolicy.resolve(
+                threadID: viewModel.threadID,
+                machineID: viewModel.machineID,
+                loadedMachineID: loadedDetail?.summary.machineID,
+                threadTitle: loadedDetail?.summary.title,
+                draftText: viewModel.draftText,
+                hasStagedAttachments: !viewModel.stagedAttachments.isEmpty,
+                isEditingQueuedMessage: viewModel.editingQueuedEntry != nil,
+                isThreadLoaded: isThreadLoaded,
+                isSending: viewModel.isSending,
+                isDictationBusy: voice.state.blocksSubmission,
+                connection: viewModel.connection,
+                awaitingQuestionAnswer: viewModel.awaitingQuestionAnswer,
+                isSessionActive: liveVoiceStore.isSessionActive
+            )
+            switch liveEntry {
+            case .liveVoice(let target, let liveEnabled, let isSessionActive):
+                ThreadLiveVoiceEntryButton(
+                    enabled: liveEnabled,
+                    isSessionActive: isSessionActive
+                ) {
+                    viewModel.requestComposerBlur()
+                    viewModel.requestKeyboardDismissal()
+                    liveVoiceStore.openOrResume(
+                        target: target,
+                        computerName: loadedDetail?.summary.machineName,
+                        client: viewModel.client as? any GoatCoreLiveVoiceProviding
+                    )
+                }
+            case .standardSend:
+                let enabled = viewModel.canSendDraft
+                Button {
+                    send(.primary)
+                } label: {
+                    actionCircle(
+                        fill: enabled ? style.sendEnabledBackground : style.sendDisabledBackground,
+                        systemName: presentation.icon.rawValue,
+                        symbolColor: enabled ? style.sendEnabledForeground : style.sendDisabledForeground
+                    )
+                }
+                .buttonStyle(OpaqueComposerActionButtonStyle())
+                .disabled(!enabled)
+                .accessibilityLabel(presentation.label)
+                .accessibilityHint(presentation.offersFollowUpChoice && enabled ? (presentation.menuAccessibilityLabel ?? "") : "")
+                .contextMenu {
+                    if presentation.offersFollowUpChoice && enabled {
+                        ForEach(presentation.longPressItems) { item in
+                            Button {
+                                send(.followUp(item.behavior))
+                            } label: {
+                                if item.isCurrent {
+                                    Label(item.title, systemImage: "checkmark")
+                                } else {
+                                    Text(item.title)
+                                }
+                                Text(item.subtitle)
                             }
-                            Text(item.subtitle)
                         }
                     }
                 }

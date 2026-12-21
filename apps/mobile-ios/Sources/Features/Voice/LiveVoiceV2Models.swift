@@ -89,6 +89,24 @@ public enum LiveVoiceV2Media: Sendable, Equatable {
     case geminiPcm(format: LiveVoiceV2Format, sampleRateHz: UInt32)
     case xaiPcm(format: LiveVoiceV2Format, sampleRateHz: UInt32)
     case localStt(format: LiveVoiceV2Format, sampleRateHz: UInt32)
+
+    /// True when this session carries raw PCM16 binary audio over `/ws/speech/live/v2/{session_id}`.
+    public var isPcmTransport: Bool {
+        switch self {
+        case .geminiPcm, .xaiPcm, .localStt: return true
+        case .codexWebrtc, .openaiWebrtc: return false
+        }
+    }
+
+    /// Negotiated downlink PCM sample rate reported by the host, when applicable.
+    public var pcmSampleRateHz: Int? {
+        switch self {
+        case .geminiPcm(_, let rate), .xaiPcm(_, let rate), .localStt(_, let rate):
+            return Int(rate)
+        case .codexWebrtc, .openaiWebrtc:
+            return nil
+        }
+    }
 }
 
 public struct LiveVoiceV2StartRequest: Sendable, Equatable {
@@ -426,6 +444,12 @@ public protocol LiveVoiceSocketChannel: AnyObject, Sendable {
     func sendText(_ text: String) async throws
     func sendBinary(_ data: Data) async throws
     func close(reason: String) async
+}
+
+/// Clean transport factory seam so post-R-19D Rust FFI binary WebSocket channels drop in
+/// without altering `LiveVoiceV2SessionController`.
+public protocol LiveVoiceSocketChannelFactory: Sendable {
+    func openLiveVoiceV2Socket(environmentID: String, sessionID: String) async throws -> any LiveVoiceSocketChannel
 }
 
 public protocol GoatCoreLiveVoiceProviding: Sendable {
