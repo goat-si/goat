@@ -94,19 +94,129 @@ public struct MermaidEdge: Identifiable, Sendable, Equatable, Hashable {
     }
 }
 
+public struct MermaidSubgraph: Identifiable, Sendable, Equatable, Hashable {
+    public let id: String
+    public let title: String
+    public let parentSubgraphID: String?
+    public let memberNodeIDs: [String]
+    public let direction: MermaidFlowDirection?
+
+    public init(
+        id: String,
+        title: String,
+        parentSubgraphID: String? = nil,
+        memberNodeIDs: [String] = [],
+        direction: MermaidFlowDirection? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.parentSubgraphID = parentSubgraphID
+        self.memberNodeIDs = memberNodeIDs
+        self.direction = direction
+    }
+}
+
 public struct MermaidSequenceMessage: Identifiable, Sendable, Equatable, Hashable {
     public let id: String
     public let sender: String
     public let receiver: String
     public let label: String
     public let isDashed: Bool
+    public let timelineIndex: Int
 
-    public init(id: String, sender: String, receiver: String, label: String, isDashed: Bool = false) {
+    public init(
+        id: String,
+        sender: String,
+        receiver: String,
+        label: String,
+        isDashed: Bool = false,
+        timelineIndex: Int = 0
+    ) {
         self.id = id
         self.sender = sender
         self.receiver = receiver
         self.label = label
         self.isDashed = isDashed
+        self.timelineIndex = timelineIndex
+    }
+}
+
+public struct MermaidSequenceBlockDivider: Sendable, Equatable, Hashable {
+    public let kind: String
+    public let label: String
+    public let beforeMessageIndex: Int
+    public let beforeTimelineIndex: Int
+
+    public init(kind: String, label: String, beforeMessageIndex: Int, beforeTimelineIndex: Int? = nil) {
+        self.kind = kind
+        self.label = label
+        self.beforeMessageIndex = beforeMessageIndex
+        self.beforeTimelineIndex = beforeTimelineIndex ?? beforeMessageIndex
+    }
+}
+
+public struct MermaidSequenceBlock: Identifiable, Sendable, Equatable, Hashable {
+    public let id: String
+    public let kind: String
+    public let label: String
+    public let startMessageIndex: Int
+    public let endMessageIndex: Int
+    public let startTimelineIndex: Int
+    public let endTimelineIndex: Int
+    public let depth: Int
+    public let dividers: [MermaidSequenceBlockDivider]
+
+    public init(
+        id: String,
+        kind: String,
+        label: String,
+        startMessageIndex: Int,
+        endMessageIndex: Int,
+        startTimelineIndex: Int? = nil,
+        endTimelineIndex: Int? = nil,
+        depth: Int = 0,
+        dividers: [MermaidSequenceBlockDivider] = []
+    ) {
+        self.id = id
+        self.kind = kind
+        self.label = label
+        self.startMessageIndex = startMessageIndex
+        self.endMessageIndex = endMessageIndex
+        self.startTimelineIndex = startTimelineIndex ?? startMessageIndex
+        self.endTimelineIndex = endTimelineIndex ?? endMessageIndex
+        self.depth = depth
+        self.dividers = dividers
+    }
+}
+
+public enum MermaidSequenceNotePosition: String, Sendable, Equatable, Hashable {
+    case over
+    case leftOf
+    case rightOf
+}
+
+public struct MermaidSequenceNote: Identifiable, Sendable, Equatable, Hashable {
+    public let id: String
+    public let position: MermaidSequenceNotePosition
+    public let participants: [String]
+    public let text: String
+    public let beforeMessageIndex: Int
+    public let timelineIndex: Int
+
+    public init(
+        id: String,
+        position: MermaidSequenceNotePosition,
+        participants: [String],
+        text: String,
+        beforeMessageIndex: Int,
+        timelineIndex: Int? = nil
+    ) {
+        self.id = id
+        self.position = position
+        self.participants = participants
+        self.text = text
+        self.beforeMessageIndex = beforeMessageIndex
+        self.timelineIndex = timelineIndex ?? beforeMessageIndex
     }
 }
 
@@ -134,8 +244,11 @@ public struct ParsedMermaidDiagram: Sendable, Equatable {
     public let title: String?
     public let nodes: [MermaidNode]
     public let edges: [MermaidEdge]
+    public let subgraphs: [MermaidSubgraph]
     public let participants: [String]
     public let sequenceMessages: [MermaidSequenceMessage]
+    public let sequenceBlocks: [MermaidSequenceBlock]
+    public let sequenceNotes: [MermaidSequenceNote]
     public let xyLabels: [String]
     public let xySeries: [MermaidXYSeries]
     public let rawSource: String
@@ -152,8 +265,11 @@ public struct ParsedMermaidDiagram: Sendable, Equatable {
         title: String? = nil,
         nodes: [MermaidNode] = [],
         edges: [MermaidEdge] = [],
+        subgraphs: [MermaidSubgraph] = [],
         participants: [String] = [],
         sequenceMessages: [MermaidSequenceMessage] = [],
+        sequenceBlocks: [MermaidSequenceBlock] = [],
+        sequenceNotes: [MermaidSequenceNote] = [],
         xyLabels: [String] = [],
         xySeries: [MermaidXYSeries] = [],
         rawSource: String,
@@ -164,8 +280,11 @@ public struct ParsedMermaidDiagram: Sendable, Equatable {
         self.title = title
         self.nodes = nodes
         self.edges = edges
+        self.subgraphs = subgraphs
         self.participants = participants
         self.sequenceMessages = sequenceMessages
+        self.sequenceBlocks = sequenceBlocks
+        self.sequenceNotes = sequenceNotes
         self.xyLabels = xyLabels
         self.xySeries = xySeries
         self.rawSource = rawSource
