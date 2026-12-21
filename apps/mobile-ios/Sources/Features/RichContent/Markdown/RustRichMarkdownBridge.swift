@@ -71,24 +71,23 @@ public enum RustRichMarkdownBridge {
 
     #if canImport(GoatClientCore)
     /// Direct non-recursive Rust FFI block+alignment entrypoint used by `MarkdownBlockParser` on iOS.
+    /// Uses `projectRawSourceBlocks(...)` so standalone `[MarkdownBlock]` callers preserve raw inline
+    /// Markdown syntax, `<details>` bodies, and soft/hard break semantics without losing side-tables.
     static func parseBlocksWithAlignmentsViaRustFFI(
         _ markdown: String,
         startingBlockID: Int,
         preserveSoftBreaks: Bool
     ) -> (blocks: [MarkdownBlock], alignmentsByBlockID: [Int: [MarkdownTableAlignment]]) {
-        let doc = parseDocumentUncached(markdown, preserveSoftBreaks: preserveSoftBreaks)
-        var reindexedBlocks: [MarkdownBlock] = []
-        reindexedBlocks.reserveCapacity(doc.blocks.count)
-        var remappedAlignments: [Int: [MarkdownTableAlignment]] = [:]
-        for (offset, block) in doc.blocks.enumerated() {
-            let newID = startingBlockID + offset
-            let oldID = block.id
-            if let align = doc.tableAlignmentsByBlockID[oldID] {
-                remappedAlignments[newID] = align
-            }
-            reindexedBlocks.append(reindexingBlock(block, to: newID))
+        let options = GoatClientCore.defaultRichMarkdownOptions()
+        guard let ffiDoc = try? GoatClientCore.parseRichMarkdownWithOptions(text: markdown, options: options) else {
+            return ([.paragraph(id: startingBlockID, text: markdown)], [:])
         }
-        return (reindexedBlocks, remappedAlignments)
+        let dto = mapFFIDocument(ffiDoc, sourceMarkdown: markdown)
+        return projectRawSourceBlocks(
+            document: dto,
+            startingBlockID: startingBlockID,
+            preserveSoftBreaks: preserveSoftBreaks
+        )
     }
 
     /// Direct non-recursive Rust FFI inline entrypoint used by `InlineMarkdownParser` on iOS.
@@ -98,25 +97,11 @@ public enum RustRichMarkdownBridge {
     ) -> [MarkdownInlineSpan] {
         parseInlineSpansUncached(source, preserveSoftBreaks: preserveSoftBreaks)
     }
-
-    private static func reindexingBlock(_ block: MarkdownBlock, to id: Int) -> MarkdownBlock {
-        switch block {
-        case .heading(_, let level, let text): return .heading(id: id, level: level, text: text)
-        case .paragraph(_, let text): return .paragraph(id: id, text: text)
-        case .codeBlock(_, let language, let code): return .codeBlock(id: id, language: language, code: code)
-        case .bulletList(_, let items): return .bulletList(id: id, items: items)
-        case .nestedBulletList(_, let items): return .nestedBulletList(id: id, items: items)
-        case .orderedList(_, let startIndex, let items): return .orderedList(id: id, startIndex: startIndex, items: items)
-        case .nestedOrderedList(_, let items): return .nestedOrderedList(id: id, items: items)
-        case .blockquote(_, let text): return .blockquote(id: id, text: text)
-        case .table(_, let headers, let rows): return .table(id: id, headers: headers, rows: rows)
-        case .horizontalRule: return .horizontalRule(id: id)
-        case .details(_, let summary, let body, let initiallyOpen):
-            return .details(id: id, summary: summary, body: body, initiallyOpen: initiallyOpen)
-        case .mathBlock(_, let latex): return .mathBlock(id: id, latex: latex)
-        }
-    }
     #endif
+
+    /// Projects a Rust `RustRichMarkdownDocumentDTO` into standalone `[MarkdownBlock]` values that
+    /// preserve raw inline Markdown syntax, `<details>` bodies, table cell markup, and soft/hard
+    /// breaks. Implementation lives in `RustRichMarkdownBridge+RawBlocks.swift`.
 
     private static func parseDocumentUncached(
         _ markdown: String,
@@ -503,7 +488,7 @@ public enum RustRichMarkdownBridge {
         let spans: [MarkdownInlineSpan]
     }
 
-    private static func appendInlineFallback(
+    static func appendInlineFallback(
         for kind: RustRichMarkdownNodeKindDTO,
         preserveSoftBreaks: Bool,
         separator: String,
@@ -587,7 +572,7 @@ public enum RustRichMarkdownBridge {
         return result
     }
 
-    private static func collectQuotedText(
+    static func collectQuotedText(
         nodes: [RustRichMarkdownBlockNodeDTO],
         ancestorIndex: Int,
         preserveSoftBreaks: Bool
@@ -614,7 +599,7 @@ public enum RustRichMarkdownBridge {
         return false
     }
 
-    private static func flattenedText(from spans: [MarkdownInlineSpan], fallback: String) -> String {
+    static func flattenedText(from spans: [MarkdownInlineSpan], fallback: String) -> String {
         guard !spans.isEmpty else { return fallback }
         var out = ""
         for span in spans {
@@ -629,7 +614,7 @@ public enum RustRichMarkdownBridge {
         return out
     }
 
-    private static func sliceUTF8(_ text: String, byteStart: Int, byteEnd: Int) -> String {
+    static func sliceUTF8(_ text: String, byteStart: Int, byteEnd: Int) -> String {
         let utf8 = text.utf8
         let count = utf8.count
         let clampedStart = max(0, min(byteStart, count))

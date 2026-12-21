@@ -127,8 +127,8 @@ extension RustRichMarkdownBridge {
         case .table(alignments: let alignments, header: let header, rows: let rows):
             kind = .table(
                 alignments: alignments.map(mapFFIAlignment),
-                header: header.map { mapFFIBasicText($0.text) },
-                rows: rows.map { row in row.cells.map { mapFFIBasicText($0.text) } }
+                header: header.map { mapFFIBasicText($0.text, span: $0.span) },
+                rows: rows.map { row in row.cells.map { mapFFIBasicText($0.text, span: $0.span) } }
             )
         case .thematicBreak:
             kind = .thematicBreak
@@ -142,7 +142,7 @@ extension RustRichMarkdownBridge {
         )
     }
 
-    private static func mapFFIBasicText(_ text: FfiMarkdownRichText) -> RustRichMarkdownTextDTO {
+    private static func mapFFIBasicText(_ text: FfiMarkdownRichText, span: FfiMarkdownSpan? = nil) -> RustRichMarkdownTextDTO {
         RustRichMarkdownTextDTO(
             text: text.text,
             runs: text.runs.map { run in
@@ -169,7 +169,9 @@ extension RustRichMarkdownBridge {
             },
             mathRanges: text.mathRanges.map { math in
                 RustRichMarkdownMathRangeDTO(displayMode: math.displayMode, tex: math.tex)
-            }
+            },
+            sourceByteStart: span.map { Int(truncatingIfNeeded: $0.byteStart) },
+            sourceByteEnd: span.map { Int(truncatingIfNeeded: $0.byteEnd) }
         )
     }
 
@@ -196,8 +198,8 @@ extension RustRichMarkdownBridge {
         case .table(alignments: let alignments, header: let header, rows: let rows):
             kind = .table(
                 alignments: alignments.map(mapFFIAlignment),
-                header: header.map { mapFFIText($0.text) },
-                rows: rows.map { row in row.cells.map { mapFFIText($0.text) } }
+                header: header.map { mapFFIText($0.text, span: $0.span) },
+                rows: rows.map { row in row.cells.map { mapFFIText($0.text, span: $0.span) } }
             )
         case .thematicBreak:
             kind = .thematicBreak
@@ -217,7 +219,7 @@ extension RustRichMarkdownBridge {
         )
     }
 
-    static func mapFFIText(_ text: FfiRichMarkdownText) -> RustRichMarkdownTextDTO {
+    static func mapFFIText(_ text: FfiRichMarkdownText, span: FfiMarkdownSpan? = nil) -> RustRichMarkdownTextDTO {
         RustRichMarkdownTextDTO(
             text: text.text,
             runs: text.runs.map { run in
@@ -236,7 +238,9 @@ extension RustRichMarkdownBridge {
             },
             mathRanges: text.mathRanges.map { math in
                 RustRichMarkdownMathRangeDTO(displayMode: math.displayMode, tex: math.tex)
-            }
+            },
+            sourceByteStart: span.map { Int(truncatingIfNeeded: $0.byteStart) },
+            sourceByteEnd: span.map { Int(truncatingIfNeeded: $0.byteEnd) }
         )
     }
 
@@ -347,12 +351,39 @@ extension RustRichMarkdownBridge {
         }
     }
 
+    private static func percentDecodeForProbe(_ raw: String) -> (decoded: String, sawEncodedControl: Bool) {
+        guard raw.contains("%") else { return (raw, false) }
+        func hexVal(_ b: UInt8) -> UInt8? {
+            if (0x30...0x39).contains(b) { return b - 0x30 }
+            if (0x41...0x46).contains(b) { return b - 0x41 + 10 }
+            if (0x61...0x66).contains(b) { return b - 0x61 + 10 }
+            return nil
+        }
+        let bytes = Array(raw.utf8)
+        var out: [UInt8] = []
+        out.reserveCapacity(bytes.count)
+        var sawControl = false
+        var i = 0
+        while i < bytes.count {
+            if bytes[i] == 0x25, i + 2 < bytes.count, let hi = hexVal(bytes[i + 1]), let lo = hexVal(bytes[i + 2]) {
+                let val = (hi << 4) | lo
+                if val < 0x20 || val == 0x7F { sawControl = true }
+                out.append(val)
+                i += 3
+                continue
+            }
+            out.append(bytes[i])
+            i += 1
+        }
+        return (String(decoding: out, as: UTF8.self), sawControl)
+    }
+
     private static func fallbackClassifyMarkdownLink(_ href: String) -> RustRichMarkdownLinkTargetDTO {
         let trimmed = href.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return .blocked(isDangerous: false) }
         if hasControlOrObfuscation(trimmed) { return .blocked(isDangerous: true) }
-        let decoded = trimmed.removingPercentEncoding ?? trimmed
-        if hasControlOrObfuscation(decoded) { return .blocked(isDangerous: true) }
+        let (decoded, sawEncodedControl) = percentDecodeForProbe(trimmed)
+        if sawEncodedControl || hasControlOrObfuscation(decoded) { return .blocked(isDangerous: true) }
         let probe = decoded.filter { !$0.isWhitespace }.lowercased()
         for dangerous in ["javascript:", "vbscript:", "data:", "file:"] where probe.hasPrefix(dangerous) {
             return .blocked(isDangerous: true)
