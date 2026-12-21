@@ -254,9 +254,15 @@ fun deriveWorktreeSetupFromItems(
     return null
 }
 
-private fun isUnknownMethodFailure(message: String): Boolean {
+private fun isUnknownMethodFailure(message: String, errorCode: String?): Boolean {
+    val code = errorCode?.trim()?.lowercase().orEmpty()
+    if (code == "bad_frame" || code == "unknown_method" || code == "unsupported" || code == "not_implemented") {
+        return true
+    }
     val lower = message.lowercase()
-    return lower.contains("unknown") ||
+    return lower.contains("bad_frame") ||
+        lower.contains("not a valid ") ||
+        lower.contains("unknown") ||
         lower.contains("unsupported") ||
         lower.contains("not_implemented") ||
         lower.contains("invalid_frame") ||
@@ -266,7 +272,7 @@ private fun isUnknownMethodFailure(message: String): Boolean {
 /**
  * Dispatches `cancel_worktree_setup` RPC (`B18-THR-01`) over [LiveViewHostRpc], falling back to
  * canonical GOAT 2 `stop_thread` (`coreClient.stopThreadRun`) when the host rejects
- * `cancel_worktree_setup` as an unknown frame type.
+ * `cancel_worktree_setup` as an unknown/bad frame type (e.g., `bad_frame` / `"not a valid ..."`).
  */
 suspend fun cancelWorktreeSetupRpc(
     coreClient: GoatCoreClient,
@@ -292,7 +298,7 @@ suspend fun cancelWorktreeSetupRpc(
     ) {
         is CoreValueResult.Success -> CoreActionResult.Accepted
         is CoreValueResult.Failure -> when {
-            isUnknownMethodFailure(res.message) -> coreClient.stopThreadRun(scoped.compositeId)
+            isUnknownMethodFailure(res.message, res.errorCode) -> coreClient.stopThreadRun(scoped.compositeId)
             res.isUnavailable -> CoreActionResult.Unavailable(res.message)
             else -> CoreActionResult.Rejected(res.message)
         }
