@@ -55,4 +55,9 @@
     <string name="w11f_board_stop">중지</string>
     <string name="w11f_board_force_stop">강제 중지</string>
     <string name="w11f_board_dismiss">닫기</string>
+    <string name="w11f_board_show_more_members">%1$d명 더 보기 (%2$d명 남음)</string>
+    <string name="w11f_board_show_all_members">모두 보기</string>
+    <string name="w11f_board_show_fewer_members">접기</string>
+    <string name="w11f_board_load_earlier">이전 활동 불러오기 (%1$d)</string>
+    <string name="w11f_board_load_more_recipients">더 보기 (+%1$d)</string>
 </resources>

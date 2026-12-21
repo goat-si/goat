@@ -8,11 +8,15 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -70,12 +74,15 @@ internal fun BoardOverviewCard(
                 AddOutcomeRow(state, viewModel)
             }
         }
-        val members = state.activeMembers
+        val members = state.visibleMembers
         if (members.isNotEmpty()) {
             BoardHairline()
             BoardCardSection(spacing = 6.dp) {
                 BoardSectionLabel(stringResource(R.string.w11f_board_members))
                 members.forEach { MemberRow(it, state.threadTitles[it.threadKey]) }
+                if (state.hasMoreMembers || state.canCollapseMembers) {
+                    MembersWindowControlsRow(state, viewModel)
+                }
             }
         }
         if (state.showsPlanTryAgain) {
@@ -84,6 +91,165 @@ internal fun BoardOverviewCard(
                 state.planConflictMessage?.let { BoardText(it.resolve(), BoardType.Caption) }
                 BoardTextButton(stringResource(R.string.w11f_board_try_again), onClick = viewModel::retryPlan)
             }
+        }
+    }
+}
+
+/**
+ * Virtualized card-slice overview items emitted directly into [LazyColumn] (iOS Build 19 `seq 844`
+ * parity: zero eager `Column` loops over unbounded member rosters).
+ */
+internal fun LazyListScope.boardOverviewItems(
+    state: ThreadBoardUiState,
+    viewModel: ThreadBoardViewModel,
+    onOpenEvent: (Long) -> Unit,
+    spaced: Boolean = false,
+) {
+    val plan = state.plan
+    item(key = "overview-goal") {
+        val colors = GoatTheme.colors
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .background(colors.card, RoundedCornerShape(topStart = GoatTokens.PairingCardRadius, topEnd = GoatTokens.PairingCardRadius))
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            BoardSectionLabel(stringResource(R.string.w11f_board_goal))
+            plan.goal?.title?.takeIf { it.isNotEmpty() }?.let { BoardText(it, BoardType.SectionTitle) }
+            plan.goal?.line?.takeIf { it.isNotEmpty() }?.let { BoardText(it, BoardType.Caption, muted = true) }
+        }
+    }
+    item(key = "overview-outcomes-head") {
+        Column(Modifier.fillMaxWidth().background(GoatTheme.colors.card)) {
+            BoardHairline()
+            Box(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 6.dp)) {
+                BoardSectionLabel(stringResource(R.string.w11f_board_outcomes))
+            }
+        }
+    }
+    items(state.visibleOutcomes, key = { "overview-outcome:${it.id}" }) { outcome ->
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .background(GoatTheme.colors.card)
+                .padding(horizontal = 14.dp, vertical = 4.dp),
+        ) {
+            OutcomeRow(outcome, onOpenEvent)
+        }
+    }
+    item(key = "overview-outcomes-tail") {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .background(GoatTheme.colors.card)
+                .padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (state.showsAllOutcomesButton) {
+                BoardTextButton(stringResource(R.string.w11f_board_show_all_outcomes), onClick = viewModel::expandOutcomes)
+            }
+            if (plan.isReadOnly) {
+                BoardText(BOARD_READ_ONLY_MESSAGE.resolve(), BoardType.Caption, muted = true)
+            } else if (state.showsAddOutcome) {
+                AddOutcomeRow(state, viewModel)
+            }
+        }
+    }
+    if (state.visibleMembers.isNotEmpty()) {
+        item(key = "overview-members-head") {
+            Column(Modifier.fillMaxWidth().background(GoatTheme.colors.card)) {
+                BoardHairline()
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    BoardSectionLabel(stringResource(R.string.w11f_board_members))
+                    BoardText(state.activeMembers.size.toString(), BoardType.Badge, muted = true)
+                }
+            }
+        }
+        items(state.visibleMembers, key = { "overview-member:${it.memberId}" }) { member ->
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .background(GoatTheme.colors.card)
+                    .padding(horizontal = 14.dp, vertical = 3.dp),
+            ) {
+                MemberRow(member, state.threadTitles[member.threadKey])
+            }
+        }
+        if (state.hasMoreMembers || state.canCollapseMembers) {
+            item(key = "overview-members-controls") {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(GoatTheme.colors.card)
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                ) {
+                    MembersWindowControlsRow(state, viewModel)
+                }
+            }
+        }
+    }
+    if (state.showsPlanTryAgain) {
+        item(key = "overview-plan-retry") {
+            Column(Modifier.fillMaxWidth().background(GoatTheme.colors.card)) {
+                BoardHairline()
+                BoardCardSection {
+                    state.planConflictMessage?.let { BoardText(it.resolve(), BoardType.Caption) }
+                    BoardTextButton(stringResource(R.string.w11f_board_try_again), onClick = viewModel::retryPlan)
+                }
+            }
+        }
+    }
+    item(key = "overview-foot") {
+        Column(Modifier.fillMaxWidth()) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(GoatTokens.PairingCardRadius)
+                    .background(
+                        GoatTheme.colors.card,
+                        RoundedCornerShape(bottomStart = GoatTokens.PairingCardRadius, bottomEnd = GoatTokens.PairingCardRadius),
+                    ),
+            )
+            if (spaced) Spacer(Modifier.height(12.dp))
+        }
+    }
+}
+
+@Composable
+private fun MembersWindowControlsRow(
+    state: ThreadBoardUiState,
+    viewModel: ThreadBoardViewModel,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        if (state.hasMoreMembers) {
+            val nextBatch = minOf(BOARD_MEMBER_PAGE_SIZE, state.remainingMembersCount)
+            BoardTextButton(
+                label = stringResource(R.string.w11f_board_show_more_members, nextBatch, state.remainingMembersCount),
+                onClick = viewModel::showMoreMembers,
+            )
+            if (state.remainingMembersCount > nextBatch) {
+                BoardTextButton(
+                    label = stringResource(R.string.w11f_board_show_all_members),
+                    muted = true,
+                    onClick = viewModel::showAllMembers,
+                )
+            }
+        }
+        if (state.canCollapseMembers) {
+            BoardTextButton(
+                label = stringResource(R.string.w11f_board_show_fewer_members),
+                muted = true,
+                onClick = viewModel::showFewerMembers,
+            )
         }
     }
 }

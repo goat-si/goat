@@ -731,7 +731,7 @@ internal class LiveSettingsSuiteService(
     override suspend fun loadEnvironmentDetail(environmentId: String) = loadEnvironmentDetailImpl(environmentId)
     override suspend fun setEnvironmentAsHub(environmentId: String) = switchActiveHost(environmentId).toM4cFailureOrNull() ?: reloadEnvironmentDetailOrNotFound(environmentId)
     override suspend fun reconnectEnvironment(environmentId: String) = reconnectHost(environmentId).toM4cFailureOrNull() ?: reloadEnvironmentDetailOrNotFound(environmentId)
-    override suspend fun setEnvironmentEnabled(environmentId: String, enabled: Boolean) = desktopOnlyFailure("Enabling or disabling a machine is only available on GOAT Desktop.")
+    override suspend fun setEnvironmentEnabled(environmentId: String, enabled: Boolean) = setEnvironmentEnabledImpl(environmentId, enabled)
     override suspend fun removeEnvironment(environmentId: String): M4CResult<Unit> = removeHost(environmentId).toM4cFailureOrNull() ?: M4CResult.Success(Unit)
     override suspend fun updateWorktreeCleanup(environmentId: String, patch: WorktreeCleanupPatch) = desktopOnlyFailure("Worktree cleanup settings are managed on GOAT Desktop.")
     override suspend fun respondWorktreeCleanupPreview(environmentId: String, previewId: String, response: String) = desktopOnlyFailure("Responding to a worktree cleanup preview is only available on GOAT Desktop.")

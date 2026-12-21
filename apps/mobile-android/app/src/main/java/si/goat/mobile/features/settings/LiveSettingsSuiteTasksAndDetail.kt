@@ -3,6 +3,7 @@ package si.goat.mobile.features.settings
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.auth.ConnectionRouteKind
+import si.goat.mobile.core.rpc.LiveGoatCoreClientHostConnector
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.git.LiveGitHostCalls
 import si.goat.mobile.features.settings.machines.EnvironmentCapabilities
@@ -36,7 +37,8 @@ internal fun LiveSettingsSuiteService.loadEnvironmentDetailImpl(environmentId: S
         .groupBy { it.providerInstanceId ?: it.provider }
         .map { (inst, list) -> EnvironmentProviderInfo(inst, list.first().provider.lowercase(Locale.US), list.first().provider, true, true, "available", "ready") }
     val currentHub = ws.hosts.firstOrNull { it.isActive }?.let { hub ->
-        EnvironmentDetailSummary(hub.id, hub.name, hub.isOnline || runtime.isConnected(hub.id), machineEnabledOverrides[hub.id] ?: true)
+        val hubEnabled = pairedHostLookup(hub.id)?.isEnabled ?: machineEnabledOverrides[hub.id] ?: true
+        EnvironmentDetailSummary(hub.id, hub.name, hub.isOnline || runtime.isConnected(hub.id), hubEnabled)
     }
     val memoryReachable = runtime.frames.phoneCapabilities.value[environmentId]?.supportsHostMemory
         ?: (runtime.frames.hostSupportsCapability(environmentId, "host_memory") || runtime.frames.memoryStatusFor(environmentId) != null || connected)
@@ -94,6 +96,16 @@ internal fun LiveSettingsSuiteService.loadEnvironmentDetailImpl(environmentId: S
             ),
         ),
     )
+}
+
+internal suspend fun LiveSettingsSuiteService.setEnvironmentEnabledImpl(
+    environmentId: String,
+    enabled: Boolean,
+): M4CResult<EnvironmentDetailData> {
+    val result = LiveGoatCoreClientHostConnector.setHostEnabledForRuntime(runtime, environmentId, enabled)
+    result.toM4cFailureOrNull()?.let { return it }
+    machineEnabledOverrides[environmentId] = enabled
+    return reloadEnvironmentDetailOrNotFound(environmentId)
 }
 
 internal suspend fun LiveSettingsSuiteService.reloadEnvironmentDetailOrNotFound(environmentId: String): M4CResult<EnvironmentDetailData> =

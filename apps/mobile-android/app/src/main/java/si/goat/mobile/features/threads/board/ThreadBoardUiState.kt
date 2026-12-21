@@ -38,7 +38,37 @@ data class ThreadBoardUiState(
     /** Host capability `environment.capabilities.threadForceStop` (RN MobileBoardRescue.tsx:47). */
     val threadForceStopSupported: Boolean = false,
     val rescue: BoardRescueState = BoardRescueState(),
+    /** Windowed active member roster limit (default 8; iOS seq 844 parity). */
+    val memberVisibleLimit: Int = BOARD_DEFAULT_VISIBLE_MEMBERS,
+    /** Windowed composer recipient limit (default 24; iOS seq 844 parity). */
+    val recipientVisibleLimit: Int = BOARD_DEFAULT_VISIBLE_RECIPIENTS,
+    /** Windowed activity timeline limit (latest 50; iOS seq 844 parity). */
+    val activityVisibleLimit: Int = BOARD_DEFAULT_VISIBLE_ACTIVITY,
+    /** Precomputed O(1) derived projections rebuilt once per state transition. */
+    val cachedProjection: ThreadBoardProjectionCache? = null,
 ) {
+    internal val resolvedProjection: ThreadBoardProjectionCache
+        get() = cachedProjection ?: buildBoardProjectionCache(this)
+
+    internal fun withRebuiltProjection(): ThreadBoardUiState {
+        val next = buildBoardProjectionCache(this)
+        val clampedMemberLimit = if (next.activeMembers.size <= BOARD_DEFAULT_VISIBLE_MEMBERS) {
+            BOARD_DEFAULT_VISIBLE_MEMBERS
+        } else {
+            memberVisibleLimit.coerceAtLeast(BOARD_DEFAULT_VISIBLE_MEMBERS)
+        }
+        val finalProj = if (clampedMemberLimit != memberVisibleLimit) {
+            copy(memberVisibleLimit = clampedMemberLimit, cachedProjection = null).let(::buildBoardProjectionCache)
+        } else {
+            next
+        }
+        return copy(
+            events = finalProj.sortedEvents,
+            memberVisibleLimit = clampedMemberLimit,
+            cachedProjection = finalProj,
+        )
+    }
+
     /** MobileBoardOverview.tsx:76: three outcomes until expanded. */
     val visibleOutcomes: List<BoardOutcome>
         get() = visibleBoardOutcomes(plan.outcomes, outcomesExpanded)
@@ -59,12 +89,33 @@ data class ThreadBoardUiState(
     val showsPlanTryAgain: Boolean
         get() = planConflict || planFailed
 
-    /** MobileBoardOverview.tsx:28: Members lists active rows only. */
+    /** MobileBoardOverview.tsx:28: Members lists active rows only, prioritized with O(1) cached projection. */
     val activeMembers: List<BoardMembership>
-        get() = memberships.filter { it.active }.distinctBy { it.memberId }
+        get() = resolvedProjection.activeMembers
 
     val activeMemberIds: List<String>
-        get() = memberships.filter { it.active }.map { it.memberId }.distinct()
+        get() = resolvedProjection.activeMemberIds
+
+    val visibleMembers: List<BoardMembership>
+        get() = resolvedProjection.visibleMembers
+
+    val hasMoreMembers: Boolean
+        get() = resolvedProjection.hasMoreMembers
+
+    val remainingMembersCount: Int
+        get() = resolvedProjection.remainingMembersCount
+
+    val canCollapseMembers: Boolean
+        get() = resolvedProjection.canCollapseMembers
+
+    val visibleRecipientIds: List<String>
+        get() = resolvedProjection.visibleRecipientIds
+
+    val hasMoreRecipients: Boolean
+        get() = resolvedProjection.hasMoreRecipients
+
+    val remainingRecipientsCount: Int
+        get() = resolvedProjection.remainingRecipientsCount
 
     val recipient: BoardSteerRecipient
         get() = steerRecipient(steer, activeMemberIds)
@@ -98,32 +149,45 @@ data class ThreadBoardUiState(
         get() = canWrite && !plan.isReadOnly
 
     fun memberName(memberId: String): String =
-        boardMemberDisplay(memberId, threadTitles[memberships.firstOrNull { it.memberId == memberId }?.threadKey ?: memberId])
+        resolvedProjection.memberDisplayNameById[memberId]
+            ?: boardMemberDisplay(memberId, threadTitles[memberId])
 
     val attention: List<BoardAttentionItem>
-        get() = projectBoardAttention(events, receipts)
+        get() = resolvedProjection.attention
 
     val liveAttention: List<BoardAttentionItem>
-        get() = attention.filter { !isBoardAttentionItemStale(it, events, memberships) }
+        get() = resolvedProjection.liveAttention
 
     val staleAttention: List<BoardAttentionItem>
-        get() = attention.filter { isBoardAttentionItemStale(it, events, memberships) }
+        get() = resolvedProjection.staleAttention
+
+    fun staleBadgeFor(rootEventId: String): Wave11FText? =
+        resolvedProjection.staleBadgeByRootId[rootEventId]
 
     val needsYou: Int
-        get() = boardNeedsYouCount(attention, events, memberships)
+        get() = resolvedProjection.needsYou
 
     val timeline: List<BoardEvent>
-        get() = boardEventsForChannel(events, channel)
+        get() = resolvedProjection.timeline
+
+    val visibleTimeline: List<BoardEvent>
+        get() = resolvedProjection.visibleTimeline
+
+    val earlierActivityCount: Int
+        get() = resolvedProjection.earlierActivityCount
+
+    val hasEarlierActivity: Boolean
+        get() = resolvedProjection.hasEarlierActivity
 
     val hasActiveEventJump: Boolean
         get() = jumpedEventSeq != null || highlightedEventSeq != null
 
-    /** RN MobileBoardTimeline.tsx:51: jumped seq not found in the current board events. */
+    /** RN MobileBoardTimeline.tsx:51: jumped seq not found in the current board events (O(1) lookup). */
     val isJumpedEventMissing: Boolean
-        get() = jumpedEventSeq != null && events.none { it.seq == jumpedEventSeq }
+        get() = jumpedEventSeq != null && !resolvedProjection.eventBySeq.containsKey(jumpedEventSeq)
 
     val channels: List<String>
-        get() = boardChannels(channelRecords)
+        get() = resolvedProjection.channels
 
     val menuSubtitle: List<Wave11FText>
         get() = boardMenuSubtitle(needsYou, activeCount)
@@ -159,15 +223,7 @@ data class ThreadBoardUiState(
 
     /** RN MobileBoardRescue.tsx:38-118: active member rows for Manage live work. */
     val rescueRows: List<BoardRescueMemberRow>
-        get() = projectBoardRescueRows(
-            memberships = memberships,
-            remoteNodeId = remoteNodeId,
-            threadTitles = threadTitles,
-            activeRunIds = activeRunIds,
-            forceStopAllowed = forceStopAllowed,
-            threadForceStopSupported = threadForceStopSupported,
-            inFlightActions = rescue.inFlightActions,
-        )
+        get() = resolvedProjection.rescueRows
 
     /**
      * RN MobileBoardHost.tsx:149-151: Manage live work mounts when ready, `canWrite`, `canOpenThread`,

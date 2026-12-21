@@ -48,6 +48,9 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
         host: PersistedPairedHost,
         identity: PenPhoneIdentityRecord,
     ) {
+        if (!host.isEnabled) {
+            return
+        }
         rt.reconnect.bindClock(rt.clockMs)
         val nowMs = rt.clockMs()
         val decision = rt.reconnect.reserveSlotForDial(
@@ -373,6 +376,65 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
             }
         }
         rt.rebuildHostList()
+    }
+
+    /** Tears down an active or pending socket cleanly for immediate redial (e.g. Custom Direct Address edit). */
+    internal fun teardownForRedial(
+        rt: LiveGoatCoreClientRuntime,
+        envId: String,
+        reason: String,
+    ) {
+        evictManagedSocket(rt, envId, reason)
+    }
+
+    /** Releases remote-cards ownership for [environmentId] (e.g. when a Hub host is disabled). */
+    internal fun clearRemoteCardsOwner(rt: LiveGoatCoreClientRuntime, environmentId: String) {
+        clearRemoteCardsOwnerIfMatches(rt, environmentId)
+    }
+
+    /**
+     * Transfers the single `includeRemote = true` remote-cards slot onto newly promoted Hub [newHubId],
+     * downgrading any previously connected Hub socket to `includeRemote = false` and promoting [newHubId]
+     * if it is already attached (iOS seq 818 Hub promotion parity).
+     */
+    internal fun handoffHubRemoteCards(rt: LiveGoatCoreClientRuntime, newHubId: String) {
+        val cleanHub = newHubId.trim()
+        if (cleanHub.isEmpty()) return
+        val hosts = rt.allHostsProvider()
+        val hubHost = hosts.firstOrNull { it.environmentId == cleanHub }
+        if (hubHost != null && !hubHost.isEnabled) return
+
+        val previousOwner = synchronized(remoteCardsOwnerLock) {
+            val prev = remoteCardsOwnerByRuntime[rt]
+            remoteCardsOwnerByRuntime[rt] = cleanHub
+            prev
+        }
+        if (previousOwner != null && previousOwner != cleanHub && rt.attachedSockets.containsKey(previousOwner)) {
+            val prevCursor = rt.frames.cardsCursorFor(previousOwner)
+            rt.subscribeOnHost(
+                scopeId = "ws:cards:$previousOwner",
+                environmentId = previousOwner,
+                topic = LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS,
+                params = LiveGoatCoreClientRuntimeRouting.buildSubscribeCardsParams(
+                    cursor = prevCursor,
+                    includeRemote = false,
+                ),
+                cursor = prevCursor,
+            )
+        }
+        if (rt.attachedSockets.containsKey(cleanHub)) {
+            val hubCursor = rt.frames.cardsCursorFor(cleanHub)
+            rt.subscribeOnHost(
+                scopeId = "ws:cards:$cleanHub",
+                environmentId = cleanHub,
+                topic = LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS,
+                params = LiveGoatCoreClientRuntimeRouting.buildSubscribeCardsParams(
+                    cursor = hubCursor,
+                    includeRemote = true,
+                ),
+                cursor = hubCursor,
+            )
+        }
     }
 
     private fun clearRemoteCardsOwnerIfMatches(rt: LiveGoatCoreClientRuntime, environmentId: String) {

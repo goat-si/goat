@@ -136,18 +136,18 @@ internal object MobileWireBoardProjector {
         }
 
         val eventsArr = root.optJSONArray("events") ?: rawOrig?.optJSONArray("events")
-        val events = buildList(eventsArr?.length() ?: 0) {
-            if (eventsArr != null) {
-                for (i in 0 until eventsArr.length()) {
-                    val obj = eventsArr.optJSONObject(i) ?: continue
-                    val ev = decodeEvent(obj) ?: continue
-                    add(ev)
-                    if (obj.optBoolean("isResolved", obj.optBoolean("is_resolved", obj.optBoolean("resolved", false)))) {
-                        receipts[ev.eventId] = advanceBoardReceipt(receipts[ev.eventId], BoardReceiptState.RESOLVED)
-                    }
+        val eventsById = LinkedHashMap<String, BoardEvent>(eventsArr?.length() ?: 0)
+        if (eventsArr != null) {
+            for (i in 0 until eventsArr.length()) {
+                val obj = eventsArr.optJSONObject(i) ?: continue
+                val ev = decodeEvent(obj) ?: continue
+                eventsById[ev.eventId] = ev
+                if (obj.optBoolean("isResolved", obj.optBoolean("is_resolved", obj.optBoolean("resolved", false)))) {
+                    receipts[ev.eventId] = advanceBoardReceipt(receipts[ev.eventId], BoardReceiptState.RESOLVED)
                 }
             }
-        }.sortedBy { it.seq }
+        }
+        val events = deduplicateAndSortBoardEvents(eventsById.values.toList())
 
         val membersArr = root.optJSONArray("members") ?: root.optJSONArray("memberships")
             ?: rawOrig?.optJSONArray("members") ?: rawOrig?.optJSONArray("memberships")
@@ -155,7 +155,7 @@ internal object MobileWireBoardProjector {
             root.optLong("highWater", root.optLong("high_water", 0L)),
             events.lastOrNull()?.seq ?: 0L,
         )
-        return ProjectedBoardRead(boardId, epoch, highWater, events, receipts, decodeMemberships(membersArr))
+        return ProjectedBoardRead(boardId, epoch, highWater, events, receipts, deduplicateBoardMemberships(decodeMemberships(membersArr)))
     }
 
     private fun projectReadViaRustBoardProjector(rawJson: String, rawOrig: JSONObject?): ProjectedBoardRead? {

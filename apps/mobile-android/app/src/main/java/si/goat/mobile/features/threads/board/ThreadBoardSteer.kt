@@ -2,7 +2,6 @@ package si.goat.mobile.features.threads.board
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,7 +11,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -58,10 +58,25 @@ internal fun QuickSteer(state: ThreadBoardUiState, viewModel: ThreadBoardViewMod
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         BoardSectionLabel(stringResource(R.string.w11f_board_quick_steer))
-        if (state.activeMemberIds.isNotEmpty()) {
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                state.activeMemberIds.forEach { memberId ->
-                    RecipientCapsule(state.memberName(memberId), state.selectedMemberId == memberId) { viewModel.selectMember(memberId) }
+        if (state.visibleRecipientIds.isNotEmpty()) {
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                items(state.visibleRecipientIds, key = { "recip:$it" }) { memberId ->
+                    RecipientCapsule(state.memberName(memberId), state.selectedMemberId == memberId) {
+                        viewModel.selectMember(memberId)
+                    }
+                }
+                if (state.hasMoreRecipients) {
+                    item(key = "recip-load-more") {
+                        RecipientCapsule(
+                            label = stringResource(R.string.w11f_board_load_more_recipients, state.remainingRecipientsCount),
+                            selected = false,
+                            onClick = viewModel::showMoreRecipients,
+                        )
+                    }
                 }
             }
         }

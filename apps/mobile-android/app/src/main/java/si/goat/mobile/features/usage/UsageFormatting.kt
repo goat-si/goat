@@ -113,6 +113,48 @@ object UsageFormatting {
         return Instant.ofEpochMilli(epochMs).atZone(zoneId).format(cachedFormatter(pattern, loc))
     }
 
+    /** Notice for fleet machines omitted by the host's `omittedMachines` cap (iOS Build 19 `seq 847` parity). */
+    fun omittedMachinesNotice(count: Int, locale: Locale = Locale.getDefault()): String {
+        val loc = activeLocale(locale)
+        val formatted = formatCount(count.coerceAtLeast(0), loc)
+        return if (isKorean(loc)) "조회하지 않은 머신: ${formatted}대" else "Machines not asked: $formatted"
+    }
+
+    /** Localized `"No reading"` label for empty online peer limit rows. */
+    fun noReadingLabel(locale: Locale = Locale.getDefault()): String =
+        if (isKorean(activeLocale(locale))) "측정값 없음" else "No reading"
+
+    /** Compact summary title collapsing empty/offline fleet peer cards (iOS Build 19 `seq 847` parity). */
+    fun emptyLimitPeersSummary(peers: List<UsagePeerMachine>, locale: Locale = Locale.getDefault()): String {
+        val loc = activeLocale(locale)
+        val count = peers.size
+        val formatted = formatCount(count, loc)
+        return if (isKorean(loc)) {
+            "한도 정보 없는 머신 ${formatted}대"
+        } else if (count == 1) {
+            "1 machine without limit readings"
+        } else {
+            "$formatted machines without limit readings"
+        }
+    }
+
+    /** Compact online/offline breakdown for collapsed empty limit peers. */
+    fun emptyLimitPeersDetail(peers: List<UsagePeerMachine>, locale: Locale = Locale.getDefault()): String {
+        val loc = activeLocale(locale)
+        val isKo = isKorean(loc)
+        val online = peers.count { it.online }
+        val offline = peers.size - online
+        return when {
+            online > 0 && offline > 0 -> if (isKo) {
+                "온라인 ${formatCount(online, loc)}대 · 오프라인 ${formatCount(offline, loc)}대"
+            } else {
+                "${formatCount(online, loc)} online · ${formatCount(offline, loc)} offline"
+            }
+            online > 0 -> noReadingLabel(loc)
+            else -> if (isKo) "오프라인" else "Offline"
+        }
+    }
+
     /** Masks email addresses to `"a•••@domain"` while leaving non-email display names untouched. */
     fun maskAccountEmail(raw: String): String {
         val match = EMAIL_REGEX.matchEntire(raw.trim()) ?: return raw

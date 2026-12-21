@@ -90,7 +90,12 @@ internal class LiveNotesHostCalls(
     override suspend fun loadNotesFeed(environmentId: String): CoreValueResult<NotesFeedSnapshot> =
         when (val res = performNotesRpc(environmentId, METHOD_NOTES_LIST, JSONObject())) {
             is CoreValueResult.Failure -> res
-            is CoreValueResult.Success -> CoreValueResult.Success(LiveNotesWireCodec.parseNotesFeed(res.value))
+            is CoreValueResult.Success -> {
+                LiveNotesWireCodec.parseNotesErrorEnvelope(res.value, "Could not load notes.")?.let { (msg, code) ->
+                    return CoreValueResult.Failure(msg, isUnavailable = false, errorCode = code)
+                }
+                CoreValueResult.Success(LiveNotesWireCodec.parseNotesFeed(res.value))
+            }
         }
 
     override suspend fun readNote(environmentId: String, path: String): CoreValueResult<NoteDocumentItem> {
@@ -99,7 +104,12 @@ internal class LiveNotesHostCalls(
         val params = JSONObject().put("path", canonicalPath)
         return when (val res = performNotesRpc(environmentId, METHOD_NOTES_READ, params)) {
             is CoreValueResult.Failure -> res
-            is CoreValueResult.Success -> CoreValueResult.Success(LiveNotesWireCodec.parseNoteDocument(canonicalPath, res.value))
+            is CoreValueResult.Success -> {
+                LiveNotesWireCodec.parseNotesErrorEnvelope(res.value, "Could not read note.")?.let { (msg, code) ->
+                    return CoreValueResult.Failure(msg, isUnavailable = false, errorCode = code)
+                }
+                CoreValueResult.Success(LiveNotesWireCodec.parseNoteDocument(canonicalPath, res.value))
+            }
         }
     }
 
@@ -131,6 +141,9 @@ internal class LiveNotesHostCalls(
                         CoreValueResult.Success(NoteWriteOutcome.Conflict(current))
                     }
                     else -> {
+                        LiveNotesWireCodec.parseNotesErrorEnvelope(res.value, "Could not save note.")?.let { (msg, code) ->
+                            return CoreValueResult.Failure(msg, isUnavailable = false, errorCode = code)
+                        }
                         val saved = LiveNotesWireCodec.parseNoteDocument(
                             path = canonicalPath,
                             raw = payload.toString(),
@@ -166,7 +179,12 @@ internal class LiveNotesHostCalls(
         }
         return when (val res = performNotesRpc(environmentId, METHOD_NOTES_UPDATE, params)) {
             is CoreValueResult.Failure -> res
-            is CoreValueResult.Success -> CoreValueResult.Success(LiveNotesWireCodec.parseNoteDocument(canonicalPath, res.value))
+            is CoreValueResult.Success -> {
+                LiveNotesWireCodec.parseNotesErrorEnvelope(res.value, "Could not update note.")?.let { (msg, code) ->
+                    return CoreValueResult.Failure(msg, isUnavailable = false, errorCode = code)
+                }
+                CoreValueResult.Success(LiveNotesWireCodec.parseNoteDocument(canonicalPath, res.value))
+            }
         }
     }
 
@@ -194,6 +212,9 @@ internal class LiveNotesHostCalls(
                         ?: LiveNotesWireCodec.parseNoteDocument(canonicalPath, payload.toString())
                     CoreValueResult.Success(NoteDeleteOutcome.Conflict(current))
                 } else {
+                    LiveNotesWireCodec.parseNotesErrorEnvelope(res.value, "Could not delete note.")?.let { (msg, code) ->
+                        return CoreValueResult.Failure(msg, isUnavailable = false, errorCode = code)
+                    }
                     val deletedPath = LiveNotesWireCodec.stripNotesPrefix(
                         if (payload.isNull("path")) canonicalPath else payload.optString("path", canonicalPath),
                     ).ifBlank { canonicalPath }
@@ -206,7 +227,12 @@ internal class LiveNotesHostCalls(
     override suspend fun loadNoteWorkTargets(environmentId: String): CoreValueResult<NoteWorkTargetsSnapshot> =
         when (val res = performNotesRpc(environmentId, METHOD_NOTES_WORK_TARGETS, JSONObject())) {
             is CoreValueResult.Failure -> res
-            is CoreValueResult.Success -> CoreValueResult.Success(LiveNotesWireCodec.parseWorkTargets(res.value))
+            is CoreValueResult.Success -> {
+                LiveNotesWireCodec.parseNotesErrorEnvelope(res.value, "Could not load work targets.")?.let { (msg, code) ->
+                    return CoreValueResult.Failure(msg, isUnavailable = false, errorCode = code)
+                }
+                CoreValueResult.Success(LiveNotesWireCodec.parseWorkTargets(res.value))
+            }
         }
 
     override suspend fun loadNoteWorkTargetProjects(
@@ -220,7 +246,12 @@ internal class LiveNotesHostCalls(
         val params = JSONObject().put("host", cleanHost)
         return when (val res = performNotesRpc(environmentId, METHOD_NOTES_WORK_TARGET_PROJECTS, params)) {
             is CoreValueResult.Failure -> res
-            is CoreValueResult.Success -> CoreValueResult.Success(LiveNotesWireCodec.parseWorkTargetProjects(res.value))
+            is CoreValueResult.Success -> {
+                LiveNotesWireCodec.parseNotesErrorEnvelope(res.value, "Could not load target projects.")?.let { (msg, code) ->
+                    return CoreValueResult.Failure(msg, isUnavailable = false, errorCode = code)
+                }
+                CoreValueResult.Success(LiveNotesWireCodec.parseWorkTargetProjects(res.value))
+            }
         }
     }
 

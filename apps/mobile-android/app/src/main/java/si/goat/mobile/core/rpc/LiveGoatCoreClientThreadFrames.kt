@@ -4,6 +4,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import org.json.JSONObject
 import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.features.settings.diagnostics.SettingsThreadStreamDiagnosticsRegistry
 import si.goat.mobile.features.threads.LiveThreadModels
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ThreadFeedItem
@@ -108,6 +109,13 @@ internal class LiveGoatCoreClientThreadFrames(
         threadFlows[scopedId]?.update { current ->
             (current ?: defaultThreadSnapshot(scopedId)).copy(items = emptyList(), runBoundaries = emptyList())
         }
+        SettingsThreadStreamDiagnosticsRegistry.recordStreamEvent(
+            environmentId = environmentId,
+            threadId = scopedId,
+            eventKind = "reset",
+            isStreaming = false,
+            nowMs = clockMs(),
+        )
     }
 
     fun handleThreadCaughtUp(environmentId: String, rawJson: String, root: JSONObject) {
@@ -133,14 +141,26 @@ internal class LiveGoatCoreClientThreadFrames(
             onThreadCursorUpdatedProvider()?.invoke(environmentId, scopedId, cursorJson)
         }
         val fold = root.optJSONObject("fold")
+        var caughtUpStreaming: Boolean? = null
         if (fold != null) {
             val activeRunId = if (fold.isNull("activeRunId")) "" else fold.optString("activeRunId", "").trim()
             val shouldStream = activeRunId.isNotEmpty()
+            caughtUpStreaming = shouldStream
             threadFlows[scopedId]?.update { current ->
                 if (current == null || current.isStreaming == shouldStream) current
                 else current.copy(isStreaming = shouldStream)
             }
         }
+        val caughtUpSeq = root.optJSONObject("cursor")?.optLong("seq", -1L)?.takeIf { it >= 0L }
+            ?: projectedRoot?.optLong("cursorSeq", projectedRoot.optLong("cursor_seq", -1L))?.takeIf { it >= 0L }
+        SettingsThreadStreamDiagnosticsRegistry.recordStreamEvent(
+            environmentId = machineNodeId,
+            threadId = scopedId,
+            eventKind = "caught_up",
+            isStreaming = caughtUpStreaming,
+            seq = caughtUpSeq,
+            nowMs = clockMs(),
+        )
     }
 
     fun handleItemStarted(transportEnvId: String, root: JSONObject) {
@@ -178,6 +198,13 @@ internal class LiveGoatCoreClientThreadFrames(
             )
             base.copy(items = merged, isStreaming = true, isOffline = !isConnected(transportEnvId))
         }
+        SettingsThreadStreamDiagnosticsRegistry.recordStreamEvent(
+            environmentId = scopedEnv,
+            threadId = scopedId,
+            eventKind = "item_started",
+            isStreaming = true,
+            nowMs = tsMs,
+        )
     }
 
     fun handleTextAppend(transportEnvId: String, root: JSONObject) {
@@ -198,6 +225,14 @@ internal class LiveGoatCoreClientThreadFrames(
             }
             val authoritative = rawTextAppendBufferByScopedId[scopedId].orEmpty()
             streamingDeltaFlows[scopedId]?.let { if (it.value != authoritative) it.value = authoritative }
+            SettingsThreadStreamDiagnosticsRegistry.recordStreamEvent(
+                environmentId = scopedEnv,
+                threadId = scopedId,
+                eventKind = "delta_non_assistant",
+                deltaChars = root.optNonNullString("text").length,
+                isStreaming = true,
+                nowMs = clockMs(),
+            )
             return
         }
         if (itemId.isNotEmpty()) {
@@ -220,6 +255,14 @@ internal class LiveGoatCoreClientThreadFrames(
         threadFlows[scopedId]?.update { current ->
             if (current == null || current.isStreaming) current else current.copy(isStreaming = true)
         }
+        SettingsThreadStreamDiagnosticsRegistry.recordStreamEvent(
+            environmentId = scopedEnv,
+            threadId = scopedId,
+            eventKind = if (replace) "delta_replace" else "delta",
+            deltaChars = text.length,
+            isStreaming = true,
+            nowMs = clockMs(),
+        )
     }
 
     fun applyThreadLines(
@@ -441,6 +484,19 @@ internal class LiveGoatCoreClientThreadFrames(
                 latestEventTsMs ?: nowMs,
             )
         }
+        SettingsThreadStreamDiagnosticsRegistry.recordStreamEvent(
+            environmentId = environmentId,
+            threadId = scopedId,
+            eventKind = if (replace) "lines_replace" else "lines",
+            eventCountDelta = lines.size.coerceAtLeast(1),
+            isStreaming = when {
+                settledActiveRun -> false
+                startedActiveRun -> true
+                else -> null
+            },
+            seq = maxSeq.takeIf { it > 0L },
+            nowMs = nowMs,
+        )
     }
 
     private fun mergeRunBoundaries(

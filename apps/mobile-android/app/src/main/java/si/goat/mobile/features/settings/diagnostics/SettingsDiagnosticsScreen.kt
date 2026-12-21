@@ -157,7 +157,10 @@ fun SettingsDiagnosticsScreen(
             }
 
             if (state.showsThreadStreams) item {
-                DiagnosticsSection(title = localizedSettingsText(SettingsDiagnosticsCopy.THREAD_STREAMS_SECTION)) {
+                val streamTitle = localizedSettingsText(SettingsDiagnosticsCopy.THREAD_STREAMS_SECTION).let { base ->
+                    if (state.streamCount > 0) "$base (${state.streamCount})" else base
+                }
+                DiagnosticsSection(title = streamTitle) {
                     if (state.streamLines.isEmpty()) {
                         Text(
                             text = SettingsDiagnosticsCopy.THREAD_STREAMS_EMPTY,

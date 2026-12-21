@@ -35,6 +35,7 @@ import si.goat.mobile.features.bots.LiveBotAvatarCache
 import si.goat.mobile.features.devtools.LiveThreadsTerminalsStore
 import si.goat.mobile.features.pairing.pairing.LivePairingHost
 import si.goat.mobile.features.pairing.pairing.PairingHost
+import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -57,6 +58,12 @@ internal class LiveGoatCoreClientHostConnector(
 ) {
     /** Machines restored from the RN app whose migrated key is unusable, with the message to show. */
     private val phoneKeyProblems = ConcurrentHashMap<String, String>()
+
+    init {
+        synchronized(connectorByRuntimeLock) {
+            connectorByRuntime[runtime] = this
+        }
+    }
 
     fun clearPhoneKeyProblem(environmentId: String) {
         phoneKeyProblems.remove(environmentId)
@@ -107,6 +114,9 @@ internal class LiveGoatCoreClientHostConnector(
     suspend fun reconnectHostById(envId: String): CoreActionResult {
         val host = pairingControllerProvider().getHost(envId)
             ?: return CoreActionResult.Unavailable("Host metadata not found.")
+        if (!host.isEnabled) {
+            return CoreActionResult.Rejected("Enable this machine before reconnecting.")
+        }
         runtime.clearUserDisconnected(envId)
         return tryDial(host)
     }
@@ -151,14 +161,21 @@ internal class LiveGoatCoreClientHostConnector(
     suspend fun switchActiveHost(hostId: String): CoreActionResult {
         val pairing = pairingControllerProvider()
         val host = pairing.getHost(hostId) ?: return CoreActionResult.Rejected("Unknown host '$hostId'.")
+        if (!host.isEnabled) {
+            return CoreActionResult.Rejected("Enable this machine before setting it as Hub.")
+        }
         try {
             pairing.saveActiveHostId(host.environmentId)
         } catch (failure: HostStorageFailure) {
             return CoreActionResult.Unavailable(failure.message.orEmpty())
         }
         runtime.activeEnvironmentId = host.environmentId
+        runtime.reconnect.setHomeHostId(host.environmentId)
         runtime.rebuildHostList()
-        if (runtime.projectConnectedActiveHost(host)) return CoreActionResult.Accepted
+        if (runtime.projectConnectedActiveHost(host)) {
+            LiveGoatCoreClientRuntimeSocketLifecycle.handoffHubRemoteCards(runtime, host.environmentId)
+            return CoreActionResult.Accepted
+        }
         if (runtime.reconnect.isRevoked(host.environmentId)) {
             val problem = phoneKeyProblems[host.environmentId] ?: "Host revoked this device. Pair again."
             workspaceFlow.update {
@@ -170,6 +187,7 @@ internal class LiveGoatCoreClientHostConnector(
             }
             return CoreActionResult.Unavailable(problem)
         }
+        LiveGoatCoreClientRuntimeSocketLifecycle.handoffHubRemoteCards(runtime, host.environmentId)
         return tryDial(host)
     }
 
@@ -214,11 +232,33 @@ internal class LiveGoatCoreClientHostConnector(
         } catch (failure: HostStorageFailure) {
             return CoreActionResult.Unavailable(failure.message.orEmpty())
         }
-        return if (enabled) {
-            reconnectHostById(hostId)
-        } else {
-            disconnectHost(hostId)
+        if (enabled) {
+            if (runtime.activeEnvironmentId == null || pairing.getHost(runtime.activeEnvironmentId!!)?.isEnabled == false) {
+                runtime.activeEnvironmentId = hostId
+                runtime.reconnect.setHomeHostId(hostId)
+                runCatching { pairing.saveActiveHostId(hostId) }
+            }
+            return reconnectHostById(hostId)
         }
+        val disconnectRes = disconnectHost(hostId)
+        LiveGoatCoreClientRuntimeSocketLifecycle.clearRemoteCardsOwner(runtime, hostId)
+        val standby = pairing.allHosts().firstOrNull { it.environmentId != hostId && it.isEnabled }
+        if (runtime.activeEnvironmentId == hostId || runtime.reconnect.currentHomeHostId() == hostId) {
+            runtime.activeEnvironmentId = standby?.environmentId
+            runtime.reconnect.setHomeHostId(standby?.environmentId)
+            if (standby != null) {
+                runCatching { pairing.saveActiveHostId(standby.environmentId) }
+                if (runtime.projectConnectedActiveHost(standby)) {
+                    LiveGoatCoreClientRuntimeSocketLifecycle.handoffHubRemoteCards(runtime, standby.environmentId)
+                } else {
+                    tryDial(standby)
+                }
+            }
+        } else {
+            runtime.reconnect.setHomeHostId(runtime.reconnect.currentHomeHostId())
+        }
+        runtime.rebuildHostList()
+        return disconnectRes
     }
 
     suspend fun updateHost(hostId: String, label: String, url: String): CoreActionResult {
@@ -229,10 +269,8 @@ internal class LiveGoatCoreClientHostConnector(
         if (urlCheck is LiveGoatCoreClientPairing.HostUrlValidation.Invalid) {
             return CoreActionResult.Rejected(urlCheck.reason)
         }
-        if (pairing.getHost(hostId) == null) {
-            return CoreActionResult.Rejected("Unknown host '$hostId'.")
-        }
-        try {
+        val prior = pairing.getHost(hostId) ?: return CoreActionResult.Rejected("Unknown host '$hostId'.")
+        val updated = try {
             pairing.updateHost(hostId, cleanLabel, url)
         } catch (failure: HostStorageFailure) {
             return CoreActionResult.Unavailable(failure.message.orEmpty())
@@ -240,6 +278,9 @@ internal class LiveGoatCoreClientHostConnector(
             return CoreActionResult.Rejected(invalid.message ?: "Invalid host address.")
         }
         runtime.rebuildHostList()
+        if (updated != null && (updated.direct != prior.direct || updated.relays != prior.relays)) {
+            redialHostIfActive(updated, "connection_details_updated")
+        }
         return CoreActionResult.Accepted
     }
 
@@ -254,8 +295,9 @@ internal class LiveGoatCoreClientHostConnector(
             return CoreActionResult.Rejected("That address is already saved.")
         }
         return try {
-            pairing.addDirectAddress(hostId, clean)
+            val updated = pairing.addDirectAddress(hostId, clean)
             runtime.rebuildHostList()
+            if (updated != null) redialHostIfActive(updated, "direct_address_added")
             CoreActionResult.Accepted
         } catch (failure: HostStorageFailure) {
             CoreActionResult.Unavailable(failure.message.orEmpty())
@@ -266,12 +308,22 @@ internal class LiveGoatCoreClientHostConnector(
         val pairing = pairingControllerProvider()
         if (pairing.getHost(hostId) == null) return CoreActionResult.Rejected("Unknown host '$hostId'.")
         return try {
-            pairing.removeDirectAddress(hostId, address)
+            val updated = pairing.removeDirectAddress(hostId, address)
             runtime.rebuildHostList()
+            if (updated != null) redialHostIfActive(updated, "direct_address_removed")
             CoreActionResult.Accepted
         } catch (failure: HostStorageFailure) {
             CoreActionResult.Unavailable(failure.message.orEmpty())
         }
+    }
+
+    /** Tears down a live/pending socket and redials immediately with updated direct/relay endpoints. */
+    private fun redialHostIfActive(host: PersistedPairedHost, reason: String) {
+        if (!host.isEnabled) return
+        if (!runtime.isConnected(host.environmentId) && !runtime.hasPendingSocket(host.environmentId)) return
+        LiveGoatCoreClientRuntimeSocketLifecycle.teardownForRedial(runtime, host.environmentId, reason)
+        runtime.clearUserDisconnected(host.environmentId)
+        tryDial(host)
     }
 
     fun dependentPeerLabelsForHub(hubEnvironmentId: String): List<String> {
@@ -315,6 +367,19 @@ internal class LiveGoatCoreClientHostConnector(
     )
 
     companion object {
+        private val connectorByRuntimeLock = Any()
+        private val connectorByRuntime = WeakHashMap<LiveGoatCoreClientRuntime, LiveGoatCoreClientHostConnector>()
+
+        suspend fun setHostEnabledForRuntime(
+            runtime: LiveGoatCoreClientRuntime,
+            hostId: String,
+            enabled: Boolean,
+        ): CoreActionResult {
+            val connector = synchronized(connectorByRuntimeLock) { connectorByRuntime[runtime] }
+                ?: return CoreActionResult.Unavailable("Host lifecycle connector is not attached.")
+            return connector.setHostEnabled(hostId, enabled)
+        }
+
         fun createPenHttp(
             penChannel: PenChannel,
             runtime: LiveGoatCoreClientRuntime,
