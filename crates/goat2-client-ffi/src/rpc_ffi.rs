@@ -24,9 +24,304 @@ pub use types::{
     FfiRpcSessionConfig, FfiRpcSessionSnapshot, FfiRpcWireProtocol, FfiStreamTopic,
 };
 
-use goat2_client_core::rpc::{RpcMultiplexer, RpcSessionConfig};
+use crate::mobile_wire_ffi::FfiWireMachineRef;
+use goat2_client_core::rpc::{
+    ClientFrameWireHeaderKind, RemoteCommandBlock, RemoteCommandGateFlags, RemoteGateCategory,
+    RoutedRpcEnvelope, RoutedRpcError, RpcMultiplexer, RpcSessionConfig,
+    build_routed_rpc_envelope as core_build_routed_rpc_envelope,
+    build_routed_rpc_envelope_with_gates as core_build_routed_rpc_envelope_with_gates,
+};
+use std::fmt;
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex};
+
+/// UniFFI projection of `RemoteCommandGateFlags` (`host_status` `remote*` capability flags).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct FfiRemoteCommandGateFlags {
+    pub remote_panels: bool,
+    pub remote_settings: bool,
+    pub remote_storage_supported: Option<bool>,
+    pub remote_provider_setup: bool,
+    pub remote_provider_flows_supported: Option<bool>,
+    pub remote_mcp_edit: bool,
+    pub remote_source_control: bool,
+    pub remote_computer_use: bool,
+    pub remote_devices: bool,
+    pub remote_secrets: bool,
+    pub remote_memory: bool,
+    pub remote_fleet_routing: bool,
+    pub remote_bots: bool,
+    pub remote_skills_mcp: bool,
+}
+
+impl From<RemoteCommandGateFlags> for FfiRemoteCommandGateFlags {
+    fn from(v: RemoteCommandGateFlags) -> Self {
+        Self {
+            remote_panels: v.remote_panels,
+            remote_settings: v.remote_settings,
+            remote_storage_supported: v.remote_storage_supported,
+            remote_provider_setup: v.remote_provider_setup,
+            remote_provider_flows_supported: v.remote_provider_flows_supported,
+            remote_mcp_edit: v.remote_mcp_edit,
+            remote_source_control: v.remote_source_control,
+            remote_computer_use: v.remote_computer_use,
+            remote_devices: v.remote_devices,
+            remote_secrets: v.remote_secrets,
+            remote_memory: v.remote_memory,
+            remote_fleet_routing: v.remote_fleet_routing,
+            remote_bots: v.remote_bots,
+            remote_skills_mcp: v.remote_skills_mcp,
+        }
+    }
+}
+
+impl From<FfiRemoteCommandGateFlags> for RemoteCommandGateFlags {
+    fn from(v: FfiRemoteCommandGateFlags) -> Self {
+        Self {
+            remote_panels: v.remote_panels,
+            remote_settings: v.remote_settings,
+            remote_storage_supported: v.remote_storage_supported,
+            remote_provider_setup: v.remote_provider_setup,
+            remote_provider_flows_supported: v.remote_provider_flows_supported,
+            remote_mcp_edit: v.remote_mcp_edit,
+            remote_source_control: v.remote_source_control,
+            remote_computer_use: v.remote_computer_use,
+            remote_devices: v.remote_devices,
+            remote_secrets: v.remote_secrets,
+            remote_memory: v.remote_memory,
+            remote_fleet_routing: v.remote_fleet_routing,
+            remote_bots: v.remote_bots,
+            remote_skills_mcp: v.remote_skills_mcp,
+        }
+    }
+}
+
+fn gate_category_label(category: RemoteGateCategory) -> &'static str {
+    match category {
+        RemoteGateCategory::Panels => "panels",
+        RemoteGateCategory::Settings => "settings",
+        RemoteGateCategory::ProviderFlows => "provider_flows",
+        RemoteGateCategory::Storage => "storage",
+    }
+}
+
+fn wire_header_kind_label(kind: ClientFrameWireHeaderKind) -> &'static str {
+    match kind {
+        ClientFrameWireHeaderKind::Command => "command",
+        ClientFrameWireHeaderKind::RequestNoClientRequestId => "request_no_client_request_id",
+        ClientFrameWireHeaderKind::Subscription => "subscription",
+        ClientFrameWireHeaderKind::Bare => "bare",
+    }
+}
+
+/// UniFFI record describing a remote command gate refusal (`R-19A`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiRemoteCommandBlock {
+    pub category: String,
+    pub code: String,
+    pub reason: String,
+    pub detail_message: String,
+    pub retryable: bool,
+}
+
+impl From<RemoteCommandBlock> for FfiRemoteCommandBlock {
+    fn from(v: RemoteCommandBlock) -> Self {
+        Self {
+            category: gate_category_label(v.category).to_owned(),
+            code: v.code,
+            reason: v.reason,
+            detail_message: v.message,
+            retryable: v.retryable,
+        }
+    }
+}
+
+/// Canonical routed Host WS RPC envelope ready for socket transmission (redacted `Debug`).
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiRoutedRpcEnvelope {
+    pub method: String,
+    pub target_node_id: String,
+    pub transport_env_id: String,
+    pub is_remote: bool,
+    pub injected_machine: Option<FfiWireMachineRef>,
+    /// `"command"`, `"request_no_client_request_id"`, `"subscription"`, or `"bare"`.
+    pub wire_header_kind: String,
+    pub payload_json: String,
+}
+
+impl fmt::Debug for FfiRoutedRpcEnvelope {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FfiRoutedRpcEnvelope")
+            .field("method", &self.method)
+            .field("target_node_id", &self.target_node_id)
+            .field("transport_env_id", &self.transport_env_id)
+            .field("is_remote", &self.is_remote)
+            .field("injected_machine", &self.injected_machine)
+            .field("wire_header_kind", &self.wire_header_kind)
+            .field("payload_json", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl From<RoutedRpcEnvelope> for FfiRoutedRpcEnvelope {
+    fn from(v: RoutedRpcEnvelope) -> Self {
+        Self {
+            method: v.method,
+            target_node_id: v.target_node_id,
+            transport_env_id: v.transport_env_id,
+            is_remote: v.is_remote,
+            injected_machine: v.injected_machine.map(Into::into),
+            wire_header_kind: wire_header_kind_label(v.wire_header_kind).to_owned(),
+            payload_json: v.payload_json,
+        }
+    }
+}
+
+/// Panic-safe, Kotlin-safe fail-closed error taxonomy for `build_routed_rpc_envelope` (`R-19A`).
+///
+/// No variant carries a field named `message`, preventing Kotlin `Exception.message` collisions.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
+pub enum FfiRoutedRpcError {
+    #[error("invalid identifier `{field}`: {reason}")]
+    InvalidIdentifier { field: String, reason: String },
+    #[error("invalid host environment id for `{field}`")]
+    InvalidHostEnvironmentId { field: String },
+    #[error("pen transport node id cannot be used for `{field}`")]
+    ConflatedPenNodeId { field: String },
+    #[error("invalid params_json: {reason}")]
+    InvalidParamsJson { reason: String },
+    #[error("params_json must not override reserved wire key `{key}`")]
+    ReservedEnvelopeKey { key: String },
+    #[error("params_json.threadId must not carry unparsed `goat2-remote:` prefix")]
+    UnparsedRemoteThreadId,
+    #[error("invalid params_json.machine: {reason}")]
+    InvalidMachineRef { reason: String },
+    #[error("params_json.machine.nodeId conflicts with target_node_id")]
+    ConflictingMachineTarget,
+    #[error("method `{method}` is local-only and cannot be routed to a remote peer")]
+    LocalOnlyRemoteAttempt { method: String },
+    #[error("method `{method}` does not support remote peer execution yet")]
+    RemoteUnsupported { method: String },
+    #[error("unknown method `{method}` cannot be routed to a remote peer")]
+    UnknownRemoteMethod { method: String },
+    #[error("method `{method}` requires a non-empty `client_request_id`")]
+    MissingClientRequestId { method: String },
+    #[error("remote command gate blocked `{method}` ({reason}): {detail}")]
+    RemoteCapabilityBlocked {
+        method: String,
+        category: String,
+        code: String,
+        reason: String,
+        detail: String,
+    },
+    #[error("routed RPC frame of {bytes} bytes exceeds limit of {limit} bytes")]
+    PayloadTooLarge { bytes: u64, limit: u64 },
+}
+
+impl From<RoutedRpcError> for FfiRoutedRpcError {
+    fn from(err: RoutedRpcError) -> Self {
+        match err {
+            RoutedRpcError::InvalidIdentifier { field, reason } => {
+                Self::InvalidIdentifier { field, reason }
+            }
+            RoutedRpcError::InvalidHostEnvironmentId { field } => {
+                Self::InvalidHostEnvironmentId { field }
+            }
+            RoutedRpcError::ConflatedPenNodeId { field } => Self::ConflatedPenNodeId { field },
+            RoutedRpcError::InvalidParamsJson { reason } => Self::InvalidParamsJson { reason },
+            RoutedRpcError::ReservedEnvelopeKey { key } => Self::ReservedEnvelopeKey { key },
+            RoutedRpcError::UnparsedRemoteThreadId => Self::UnparsedRemoteThreadId,
+            RoutedRpcError::InvalidMachineRef { reason } => Self::InvalidMachineRef { reason },
+            RoutedRpcError::ConflictingMachineTarget => Self::ConflictingMachineTarget,
+            RoutedRpcError::LocalOnlyRemoteAttempt { method } => {
+                Self::LocalOnlyRemoteAttempt { method }
+            }
+            RoutedRpcError::RemoteUnsupported { method } => Self::RemoteUnsupported { method },
+            RoutedRpcError::UnknownRemoteMethod { method } => Self::UnknownRemoteMethod { method },
+            RoutedRpcError::MissingClientRequestId { method } => {
+                Self::MissingClientRequestId { method }
+            }
+            RoutedRpcError::RemoteCapabilityBlocked { method, block } => {
+                Self::RemoteCapabilityBlocked {
+                    method,
+                    category: gate_category_label(block.category).to_owned(),
+                    code: block.code,
+                    reason: block.reason,
+                    detail: block.message,
+                }
+            }
+            RoutedRpcError::PayloadTooLarge { bytes, limit } => {
+                Self::PayloadTooLarge { bytes, limit }
+            }
+        }
+    }
+}
+
+/// Fail-closed baseline remote command gate flags (no capabilities advertised yet).
+#[uniffi::export]
+pub fn default_remote_command_gate_flags() -> FfiRemoteCommandGateFlags {
+    RemoteCommandGateFlags::none().into()
+}
+
+/// Convenience flags with every remote command gate enabled.
+#[uniffi::export]
+pub fn all_supported_remote_command_gate_flags() -> FfiRemoteCommandGateFlags {
+    RemoteCommandGateFlags::all_supported().into()
+}
+
+/// Single canonical routed Host WS RPC envelope builder (`R-19A`).
+///
+/// Validates `remote_gates`, auto-injects `machine` for remote peers (`target_node_id !=
+/// transport_env_id`), and fails closed on local-only, refused, or unknown remote attempts.
+#[uniffi::export]
+pub fn build_routed_rpc_envelope(
+    method: String,
+    params_json: String,
+    target_node_id: String,
+    transport_env_id: String,
+    req_id: String,
+    client_request_id: Option<String>,
+) -> Result<FfiRoutedRpcEnvelope, FfiRoutedRpcError> {
+    core_build_routed_rpc_envelope(
+        &method,
+        &params_json,
+        &target_node_id,
+        &transport_env_id,
+        &req_id,
+        client_request_id.as_deref(),
+    )
+    .map(Into::into)
+    .map_err(Into::into)
+}
+
+/// Canonical routed Host WS RPC envelope builder with optional human-readable `target_machine_name`
+/// and connected-host `FfiRemoteCommandGateFlags` enforcement (`R-19A`).
+#[allow(clippy::too_many_arguments)] // -- UniFFI export keeps explicit target/transport/gate parameters
+#[uniffi::export]
+pub fn build_routed_rpc_envelope_with_gates(
+    method: String,
+    params_json: String,
+    target_node_id: String,
+    target_machine_name: Option<String>,
+    transport_env_id: String,
+    req_id: String,
+    client_request_id: Option<String>,
+    gate_flags: Option<FfiRemoteCommandGateFlags>,
+) -> Result<FfiRoutedRpcEnvelope, FfiRoutedRpcError> {
+    let core_flags: Option<RemoteCommandGateFlags> = gate_flags.map(Into::into);
+    core_build_routed_rpc_envelope_with_gates(
+        &method,
+        &params_json,
+        &target_node_id,
+        target_machine_name.as_deref(),
+        &transport_env_id,
+        &req_id,
+        client_request_id.as_deref(),
+        core_flags.as_ref(),
+    )
+    .map(Into::into)
+    .map_err(Into::into)
+}
 
 /// Default Host WS RPC multiplexer configuration exported to Swift and Kotlin.
 #[uniffi::export]

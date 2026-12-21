@@ -440,9 +440,10 @@ fn domain_rpc_methods_canonicalize_to_goat2_contracts_wire_tags() {
     use goat2_client_ffi::native_client_ffi::canonical_host_ws_method;
 
     let pairs = [
-        ("notes.create", "write_bot_notes"),
-        ("notes.update", "write_bot_notes"),
-        ("notes.list", "list_bot_notes"),
+        ("notes.create", "notes.create"),
+        ("notes.update", "notes.update"),
+        ("notes.write", "notes.write"),
+        ("notes.list", "notes.list"),
         ("memory.edit", "memory_write_file"),
         ("memory.upsert", "memory_write_file"),
         ("memory.forget", "memory_forget"),
