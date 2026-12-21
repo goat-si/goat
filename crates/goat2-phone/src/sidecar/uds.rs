@@ -263,6 +263,121 @@ pub(super) fn map_uds_error(err: Option<super::UdsError>) -> PhoneError {
     map_normalized_error(code, err.message)
 }
 
+/// Allowlisted Apple / CoreSimulator error domains permitted to surface in sanitized
+/// `launch_rejected` diagnostics.
+const LAUNCH_REJECTION_ALLOWED_DOMAINS: &[&str] = &[
+    "FBSOpenApplicationServiceErrorDomain",
+    "RBSRequestErrorDomain",
+    "NSOSStatusErrorDomain",
+    "CoreSimulator.SimError",
+    "SimErrorDomain",
+];
+
+/// Allowlisted static reason categories permitted alongside an allowlisted domain in sanitized
+/// `launch_rejected` diagnostics.
+const LAUNCH_REJECTION_ALLOWED_CATEGORIES: &[&str] = &[
+    "bundle_not_launchable",
+    "permission_denied",
+    "launch_failed",
+    "app_not_installed",
+    "invalid_bundle_id",
+];
+
+fn is_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn find_bounded_token(haystack: &str, needle: &str) -> Option<usize> {
+    let bytes = haystack.as_bytes();
+    let nlen = needle.len();
+    let mut start = 0;
+    while let Some(rel) = haystack[start..].find(needle) {
+        let idx = start + rel;
+        let left_ok = idx == 0 || !is_ident_byte(bytes[idx - 1]);
+        let end = idx + nlen;
+        let right_ok = end == bytes.len() || !is_ident_byte(bytes[end]);
+        if left_ok && right_ok {
+            return Some(idx);
+        }
+        start = idx + 1;
+    }
+    None
+}
+
+fn extract_bounded_code(slice: &str) -> Option<i64> {
+    let bytes = slice.as_bytes();
+    let mut i = 0;
+    while i + 4 < bytes.len() {
+        let left_ok = i == 0 || !is_ident_byte(bytes[i - 1]);
+        if left_ok && bytes[i..i + 4].eq_ignore_ascii_case(b"code") {
+            let mut j = i + 4;
+            while j < bytes.len() && bytes[j] == b' ' {
+                j += 1;
+            }
+            if j < bytes.len() && (bytes[j] == b'=' || bytes[j] == b':') {
+                j += 1;
+                while j < bytes.len() && bytes[j] == b' ' {
+                    j += 1;
+                }
+                let num_start = j;
+                if j < bytes.len() && bytes[j] == b'-' {
+                    j += 1;
+                }
+                let digits_start = j;
+                while j < bytes.len() && bytes[j].is_ascii_digit() {
+                    j += 1;
+                }
+                let digit_count = j - digits_start;
+                let right_ok = j == bytes.len() || !is_ident_byte(bytes[j]);
+                if (1..=10).contains(&digit_count)
+                    && right_ok
+                    && let Ok(parsed) = slice[num_start..j].parse::<i64>()
+                {
+                    return Some(parsed);
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Extracts ONLY strictly allowlisted launch-rejection metadata (an Apple/CoreSimulator error
+/// domain, optional static category, and optional numeric error code) from a raw sidecar error
+/// message. Returns `None` whenever no allowlisted domain is present, ensuring raw stderr, file
+/// paths, or bundle diagnostics can never cross the boundary.
+pub fn sanitize_launch_rejection_detail(message: &str) -> Option<String> {
+    let (domain_idx, domain) = LAUNCH_REJECTION_ALLOWED_DOMAINS
+        .iter()
+        .filter_map(|&d| find_bounded_token(message, d).map(|idx| (idx, d)))
+        .min_by_key(|(idx, _)| *idx)?;
+    let category = LAUNCH_REJECTION_ALLOWED_CATEGORIES
+        .iter()
+        .copied()
+        .find(|&cat| find_bounded_token(message, cat).is_some());
+    let after_domain = &message[domain_idx + domain.len()..];
+    let code =
+        extract_bounded_code(after_domain).or_else(|| extract_bounded_code(&message[..domain_idx]));
+
+    let parens = match code {
+        Some(c) => format!("({domain}, code={c})"),
+        None => format!("({domain})"),
+    };
+    Some(match category {
+        Some(cat) => format!("{cat} {parens}"),
+        None => parens,
+    })
+}
+
+/// Formats a strictly sanitized `launch_rejected` reason from a raw sidecar message.
+/// Always falls back to `"application launch rejected"` when no allowlisted domain is present.
+pub fn sanitize_launch_rejection_reason(message: &str) -> String {
+    match sanitize_launch_rejection_detail(message) {
+        Some(detail) => format!("application launch rejected: {detail}"),
+        None => "application launch rejected".to_owned(),
+    }
+}
+
 fn map_normalized_error(code: String, message: String) -> PhoneError {
     match code.as_str() {
         "unimplemented" | "method_not_found" => PhoneError::Unimplemented(message),
@@ -297,7 +412,9 @@ fn map_normalized_error(code: String, message: String) -> PhoneError {
         | "sensitive_notification_shade"
         | "secure_overlay_detected"
         | "surface_metadata_invalid"
-        | "operator_only" => PhoneError::PolicyDenied {
+        | "operator_only"
+        | "background_hid_unavailable"
+        | "secret_handle_required" => PhoneError::PolicyDenied {
             code,
             reason: message,
         },
@@ -313,7 +430,7 @@ fn map_normalized_error(code: String, message: String) -> PhoneError {
         "accessibility_busy" => PhoneError::Transport(format!("{code}: {message}")),
         "launch_rejected" => PhoneError::PolicyDenied {
             code: "launch_rejected".to_owned(),
-            reason: "application launch rejected".to_owned(),
+            reason: sanitize_launch_rejection_reason(&message),
         },
         "tainted_session" => PhoneError::TaintedSession {
             call_id: 0,
@@ -378,7 +495,8 @@ pub(super) fn map_observe_uds_error(err: Option<super::UdsError>) -> PhoneError 
         | "hid_unavailable"
         | "tunnel_unavailable"
         | "accessibility_unavailable"
-        | "screen_capture_unavailable" => PhoneError::PolicyDenied {
+        | "screen_capture_unavailable"
+        | "client_disconnected" => PhoneError::PolicyDenied {
             code,
             reason: err.message,
         },

@@ -427,6 +427,18 @@ fn classify_wait_security(detail: &Value) -> WaitSecurityState {
     let Ok(has_password_flag) = optional_bool_strict(detail, "hasPasswordField") else {
         return WaitSecurityState::HardCurtain;
     };
+    let Ok(surface_attested_flag) = optional_bool_strict(detail, "surfaceAttested") else {
+        return WaitSecurityState::HardCurtain;
+    };
+    let Ok(surface_attested_snake) = optional_bool_strict(detail, "surface_attested") else {
+        return WaitSecurityState::HardCurtain;
+    };
+    if surface_attested_flag.is_some()
+        && surface_attested_snake.is_some()
+        && surface_attested_flag != surface_attested_snake
+    {
+        return WaitSecurityState::HardCurtain;
+    }
     let Ok(hard_banner) = has_hard_security_banner_strict(detail) else {
         return WaitSecurityState::HardCurtain;
     };
@@ -437,18 +449,30 @@ fn classify_wait_security(detail: &Value) -> WaitSecurityState {
     if hard_banner || hard_signal {
         return WaitSecurityState::HardCurtain;
     }
+    let explicit_transient = transient_flag == Some(true) && platform_transient != Some(false);
+    let android_scan_transition = is_android_scan_transition_signal_strict(detail);
+    let retryable_transition = (explicit_transient || android_scan_transition)
+        && locked_flag == Some(false)
+        && has_password_flag != Some(true);
+
     if curtain_flag == Some(true) || secure_flag == Some(true) {
-        let explicit_transient = transient_flag == Some(true) && platform_transient != Some(false);
-        let android_scan_transition = is_android_scan_transition_signal_strict(detail);
-        let retryable = (explicit_transient || android_scan_transition)
-            && locked_flag == Some(false)
-            && has_password_flag != Some(true);
-        return if retryable {
+        return if retryable_transition {
             WaitSecurityState::RetryableTransientCurtain
         } else {
             WaitSecurityState::HardCurtain
         };
     }
+
+    let surface_unattested =
+        surface_attested_flag == Some(false) || surface_attested_snake == Some(false);
+    if surface_unattested {
+        return if retryable_transition {
+            WaitSecurityState::RetryableTransientCurtain
+        } else {
+            WaitSecurityState::NotClear
+        };
+    }
+
     if locked_flag == Some(false) && secure_flag == Some(false) && curtain_flag == Some(false) {
         WaitSecurityState::Clear
     } else {

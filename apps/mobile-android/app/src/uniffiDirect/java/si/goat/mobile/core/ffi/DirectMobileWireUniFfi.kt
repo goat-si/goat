@@ -14,6 +14,7 @@ import expo.modules.goatpenrs.core.wireParseRemoteThreadId as nativeWireParseRem
 import expo.modules.goatpenrs.core.wireProjectBoardReadResultJson as nativeWireProjectBoardReadResultJson
 import expo.modules.goatpenrs.core.wireProjectBoardUpdateJson as nativeWireProjectBoardUpdateJson
 import expo.modules.goatpenrs.core.wireProjectThreadCaughtUpJson as nativeWireProjectThreadCaughtUpJson
+import expo.modules.goatpenrs.core.wireProjectThreadPageJson as nativeWireProjectThreadPageJson
 import expo.modules.goatpenrs.core.wireResolveMachineRef as nativeWireResolveMachineRef
 import expo.modules.goatpenrs.core.wireResolvePenRelays as nativeWireResolvePenRelays
 import expo.modules.goatpenrs.core.wireValidatePhoneClientFrame as nativeWireValidatePhoneClientFrame
@@ -169,4 +170,56 @@ internal object DirectMobileWireUniFfi {
         } catch (_: LinkageError) {
             null
         }
+
+    // ---- Wave 17-C & Wave 19-A additions ----
+
+    fun projectThreadPageJson(rawPageJson: String, optionsJson: String? = null): String? =
+        try {
+            nativeWireProjectThreadPageJson(rawPageJson, optionsJson).takeIf { it.isNotBlank() }
+        } catch (_: LinkageError) {
+            null
+        } catch (_: FfiMobileWireException) {
+            null
+        }
+
+    fun buildRoutedRpcEnvelope(
+        method: String,
+        paramsJson: String,
+        targetNodeId: String,
+        transportEnvId: String,
+        reqId: String,
+        clientRequestId: String?,
+    ): RustRoutedRpcResult = DirectWave19RoutingAndDeliveryUniFfi.wireBuildRoutedRpcEnvelope(
+        method, paramsJson, targetNodeId, transportEnvId, reqId, clientRequestId,
+    )
+
+    fun buildRoutedRpcEnvelopeWithGates(
+        method: String,
+        paramsJson: String,
+        targetNodeId: String,
+        targetMachineName: String?,
+        transportEnvId: String,
+        reqId: String,
+        clientRequestId: String?,
+        gateFlags: RustRemoteCommandGateFlags?,
+    ): RustRoutedRpcResult = DirectWave19RoutingAndDeliveryUniFfi.wireBuildRoutedRpcEnvelopeWithGates(
+        method, paramsJson, targetNodeId, targetMachineName, transportEnvId, reqId, clientRequestId, gateFlags,
+    )
+
+    fun checkRemoteCommandGate(
+        method: String,
+        paramsJson: String,
+        machine: MobileWireFfi.WireMachineRef?,
+        gateFlags: RustRemoteCommandGateFlags,
+    ): RustRemoteGateCheckResult =
+        DirectWave19RoutingAndDeliveryUniFfi.wireCheckRemoteCommandGate(method, paramsJson, machine, gateFlags)
+
+    fun parseRemoteGateFlagsJson(hostStatusJson: String): RustRemoteCommandGateFlags? =
+        DirectWave19RoutingAndDeliveryUniFfi.wireParseRemoteGateFlagsJson(hostStatusJson)
+
+    fun methodSupportsRemoteMachine(method: String): Boolean? =
+        DirectWave19RoutingAndDeliveryUniFfi.wireMethodSupportsRemoteMachine(method)
+
+    fun classifyClientFrameMachineSupport(method: String): String? =
+        DirectWave19RoutingAndDeliveryUniFfi.wireClassifyClientFrameMachineSupport(method)
 }

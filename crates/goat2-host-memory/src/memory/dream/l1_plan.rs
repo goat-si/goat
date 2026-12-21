@@ -767,7 +767,8 @@ pub(super) async fn stage_l1_and_archive_plans(
     let mut pending_l1_archive_deps = BTreeSet::new();
     let existing_pending_l1 = if opts.require_l1_approval {
         engine
-            .pending_l1_approvals()?
+            .pending_l1_approvals_settled()
+            .await?
             .into_iter()
             .find(|p| p.path.as_deref().unwrap_or("MEMORY.md") == "MEMORY.md")
     } else {

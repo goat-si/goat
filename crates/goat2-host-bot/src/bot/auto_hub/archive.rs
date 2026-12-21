@@ -16,6 +16,7 @@ use crate::bot::{
 use crate::core::Host;
 use publication::{directory, publish, read};
 
+mod attach;
 pub(crate) mod boards;
 pub mod channels;
 mod history;
@@ -107,23 +108,30 @@ fn clean<T: Serialize + serde::de::DeserializeOwned>(host: &Host, object: &T) ->
     serde_json::from_value(value).map_err(|_| "unrepresentable archive object".into())
 }
 
+/// Bytes may travel only when they fit one blob and redaction would leave them unchanged, read as
+/// text: secret-like text inside any file never leaves the machine.
+fn portable(host: &Host, data: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(data);
+    data.len() <= MAX_BLOB && redact(host, &text) == text
+}
+fn hex(data: &[u8]) -> String {
+    const HEX: &[u8] = b"0123456789abcdef";
+    let mut encoded = String::with_capacity(data.len() * 2);
+    for byte in data {
+        encoded.push(HEX[(byte >> 4) as usize] as char);
+        encoded.push(HEX[(byte & 15) as usize] as char);
+    }
+    encoded
+}
 fn add_blob(host: &Host, blobs: &mut BTreeMap<String, String>, data: &[u8]) -> ResultOf<String> {
     let key = hash(data);
     if !blobs.contains_key(&key) {
-        let text = String::from_utf8_lossy(data);
-        if data.len() > MAX_BLOB
-            || redact(host, &text) != text
+        if !portable(host, data)
             || blobs.values().map(String::len).sum::<usize>() + 2 * data.len() > MAX_BYTES
         {
             return Err("nonportable or excessive attachment".into());
         }
-        const HEX: &[u8] = b"0123456789abcdef";
-        let mut encoded = String::with_capacity(data.len() * 2);
-        for byte in data {
-            encoded.push(HEX[(byte >> 4) as usize] as char);
-            encoded.push(HEX[(byte & 15) as usize] as char);
-        }
-        blobs.insert(key.clone(), encoded);
+        blobs.insert(key.clone(), hex(data));
     }
     Ok(key)
 }
@@ -148,6 +156,36 @@ fn scoped(root: &Path, path: &Path) -> ResultOf<Option<Vec<u8>>> {
     read(path, MAX_BLOB)
 }
 
+/// The cheap part of [capture]: a roster conversation that is mid-turn or waits on a machine-local
+/// approval cannot be copied yet. Reads only in-memory state, so a caller can retry it freely and
+/// keep its backoff for exports that failed after reading history.
+pub(super) fn ready(host: &Host, roster: &Roster) -> ResultOf<()> {
+    let cards = host.store().cards();
+    for id in roster.values() {
+        let bot = host.bot(&BotId::new(id)).ok_or("missing Hub bot")?;
+        for thread in conversations(host, &bot, &cards)?.1 {
+            if let Some((_, fold)) = host.store().card_and_fold(&thread) {
+                history::pending(&fold)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The conversations a bot's copy carries: its session, its channel threads and its chat tabs.
+fn conversations(
+    host: &Host,
+    bot: &BotProfile,
+    cards: &[goat2_contracts::ThreadCard],
+) -> ResultOf<(channels::Bindings, Vec<ThreadId>)> {
+    let channels = channels::for_export(host, bot, cards)?;
+    let mut ids = vec![bot.session_thread_id.clone()];
+    ids.extend(channels.keys().cloned());
+    ids.extend(bot.chat_tabs.iter().map(|t| t.thread_id.clone()));
+    ids.sort();
+    Ok((channels, ids))
+}
+
 fn capture(host: &Host, roster: &Roster) -> ResultOf<(Vec<u8>, bool)> {
     if roster.is_empty() || roster.len() > 256 {
         return Err("invalid Hub roster".into());
@@ -155,6 +193,8 @@ fn capture(host: &Host, roster: &Roster) -> ResultOf<(Vec<u8>, bool)> {
     let root = &host.options().data_dir;
     let mut bots = BTreeMap::new();
     let mut blobs = BTreeMap::new();
+    let mut deferred = attach::Deferred::default();
+    let mut omitted = 0;
     let mut remaining = MAX_BYTES;
     let cards = host.store().cards();
     let mut threads = BTreeSet::new();
@@ -185,7 +225,13 @@ fn capture(host: &Host, roster: &Roster) -> ResultOf<(Vec<u8>, bool)> {
                 .ok_or("invalid bot avatar")?;
             let image =
                 scoped(root, &root.join("bots/avatars").join(file))?.ok_or("missing bot avatar")?;
-            Some(add_blob(host, &mut blobs, &image)?)
+            // An avatar that cannot travel leaves the copied profile without one.
+            let key = add_blob(host, &mut blobs, &image).ok();
+            if key.is_none() {
+                profile.face.image_url = None;
+                omitted += 1;
+            }
+            key
         } else {
             None
         };
@@ -211,11 +257,7 @@ fn capture(host: &Host, roster: &Roster) -> ResultOf<(Vec<u8>, bool)> {
         } else {
             None
         };
-        let channels = channels::for_export(host, &bot, &cards)?;
-        let mut ids = vec![bot.session_thread_id.clone()];
-        ids.extend(channels.keys().cloned());
-        ids.extend(bot.chat_tabs.iter().map(|t| t.thread_id.clone()));
-        ids.sort();
+        let (channels, ids) = conversations(host, &bot, &cards)?;
         let mut chats = Vec::new();
         for thread in ids {
             if !threads.insert(thread.clone()) || threads.len() > MAX_CHATS {
@@ -225,7 +267,7 @@ fn capture(host: &Host, roster: &Roster) -> ResultOf<(Vec<u8>, bool)> {
                 host,
                 &thread,
                 &bot.bot_id,
-                &mut blobs,
+                &mut deferred,
                 &mut remaining,
             )?);
         }
@@ -245,7 +287,7 @@ fn capture(host: &Host, roster: &Roster) -> ResultOf<(Vec<u8>, bool)> {
             .ok_or("Hub memory exceeds budget")?;
         bots.insert(logical.clone(), member);
     }
-    let archive = Manifest {
+    let mut archive = Manifest {
         version: 1,
         bots,
         blobs,
@@ -253,6 +295,14 @@ fn capture(host: &Host, roster: &Roster) -> ResultOf<(Vec<u8>, bool)> {
         routines: routines::capture(host, &threads)?,
         boards: boards::capture(host, &threads)?,
     };
+    let room = MAX_BYTES.saturating_sub(canonical(&archive)?.len());
+    omitted += attach::attach(host, &mut archive.bots, &mut archive.blobs, deferred, room)?;
+    if omitted > 0 {
+        tracing::info!(
+            omitted,
+            "Hub copy leaves out attachments that cannot travel"
+        );
+    }
     archive.mapping("validation")?;
     let bytes = canonical(&archive)?;
     if bytes.len() > MAX_BYTES {

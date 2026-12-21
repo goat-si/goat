@@ -61,6 +61,7 @@ mod interest;
 mod link_events;
 mod live_heads;
 mod machines;
+mod memory_backoff;
 mod mux;
 mod mux_conn;
 mod peer_streams;
@@ -482,6 +483,8 @@ pub struct PenLinks {
     /// Peer usage ledgers read over /mesh/usage in the last [usage::PEER_USAGE_CACHE_TTL], keyed by
     /// device id, so repeated Usage page reads do not dial every peer again (usage.rs).
     usage_cache: Mutex<HashMap<String, usage::CachedPeerUsage>>,
+    /// Outbound memory sync waits per peer after failed rounds (memory_backoff.rs).
+    memory_backoff: Mutex<memory_backoff::MemorySyncBackoff>,
     /// Live Pen peer capability access table for fail-closed outbound `/mesh/memory` gating.
     peer_access: Mutex<Option<Arc<crate::ws::peer::PeerAccess>>>,
     /// Verified Pen founder `node_id` (Pen Hub) loaded from `<pen_dir>/mesh.json`, if available.
@@ -673,6 +676,7 @@ impl PenLinks {
             mux_reuses: AtomicU64::new(0),
             lru_evictions: AtomicU64::new(0),
             usage_cache: Mutex::new(HashMap::new()),
+            memory_backoff: Mutex::default(),
             peer_access: Mutex::new(None),
             founder_node_id: Mutex::new(None),
             on_peer_connected: Mutex::new(None),

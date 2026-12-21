@@ -584,6 +584,83 @@ async fn launch_rejected_stays_untainted_with_static_reason_and_swipe_uses_conta
 
 #[cfg(unix)]
 #[tokio::test]
+async fn launch_rejected_surfaces_allowlisted_apple_domain_and_code_without_leaking_raw_paths() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::UnixListener;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let sock_path = tmp.path().join("launch-rejected-domain.sock");
+    let listener = UnixListener::bind(&sock_path).unwrap();
+    let server = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let (read_half, mut write_half) = stream.into_split();
+            let mut line = String::new();
+            if BufReader::new(read_half)
+                .read_line(&mut line)
+                .await
+                .is_err()
+                || line.is_empty()
+            {
+                continue;
+            }
+            let req: Value = serde_json::from_str(line.trim()).unwrap();
+            let id = req["id"].clone();
+            let resp = json!({
+                "id": id,
+                "ok": false,
+                "error": {
+                    "code": "launch_rejected",
+                    "message": "bundle_not_launchable: Error Domain=FBSOpenApplicationServiceErrorDomain Code=4 UserInfo={NSLocalizedDescription=/Users/private/secret.app}"
+                }
+            });
+            let mut out = serde_json::to_string(&resp).unwrap();
+            out.push('\n');
+            let _ = write_half.write_all(out.as_bytes()).await;
+        }
+    });
+
+    let adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock_path);
+    let receipt = adapter
+        .act(
+            CommandTarget::with_epoch("sim-02", 4),
+            PhoneCommand::OpenApp {
+                bundle_id: "com.example.missing".to_owned(),
+            },
+        )
+        .await;
+    assert_eq!(receipt.verdict, CommandVerdict::Refused);
+    assert_eq!(receipt.effect, ActionEffect::NotSent);
+    assert!(receipt.nothing_sent);
+    assert_eq!(receipt.error_code.as_deref(), Some("launch_rejected"));
+    let detail_str = receipt.detail.to_string();
+    assert!(
+        detail_str.contains("application launch rejected: bundle_not_launchable (FBSOpenApplicationServiceErrorDomain, code=4)"),
+        "expected allowlisted domain/code in receipt detail, got: {detail_str}"
+    );
+    assert!(
+        !detail_str.contains("/Users/private") && !detail_str.contains("NSLocalizedDescription"),
+        "raw path/UserInfo must never leak into receipt detail: {detail_str}"
+    );
+    assert!(
+        !adapter.is_tainted("sim-02").await.unwrap_or(true),
+        "launch_rejected with allowlisted domain must not taint session"
+    );
+
+    // Direct parser checks for negative codes and unrecognized text.
+    assert_eq!(
+        crate::sanitize_launch_rejection_reason("NSOSStatusErrorDomain code=-10814 /tmp/leak"),
+        "application launch rejected: (NSOSStatusErrorDomain, code=-10814)"
+    );
+    assert_eq!(
+        crate::sanitize_launch_rejection_reason("unrecognized raw stderr /private/var/foo"),
+        "application launch rejected"
+    );
+
+    server.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn observe_capture_withholds_screenshot_on_password_signals_without_secure_elements() {
     use base64::Engine as _;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};

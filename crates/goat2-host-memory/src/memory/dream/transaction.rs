@@ -77,6 +77,49 @@ impl MemoryDreamEngine {
         opts: &TransactionalDreamOptions,
     ) -> Result<TransactionalDreamResult, MemoryError> {
         let run_id = format!("dream-{}", Uuid::new_v4().simple());
+        self.run_transactional(service, now, opts, run_id, false)
+            .await
+    }
+
+    /// [`Self::run_transactional_dream`] under a run id the caller chose, so it can publish an
+    /// error under the same id a "Dream now" that joined this run follows.
+    pub(crate) async fn run_transactional_dream_as(
+        &self,
+        service: &MemoryService,
+        now: DateTime<Utc>,
+        opts: &TransactionalDreamOptions,
+        run_id: String,
+    ) -> Result<TransactionalDreamResult, MemoryError> {
+        self.run_transactional(service, now, opts, run_id, false)
+            .await
+    }
+
+    /// [`Self::run_transactional_dream`] for a run that already holds the slot through
+    /// [`Self::try_admit`]: it keeps the admitted id and leaves the slot to the admission.
+    pub async fn run_transactional_dream_admitted(
+        &self,
+        service: &MemoryService,
+        now: DateTime<Utc>,
+        opts: &TransactionalDreamOptions,
+        admission: &DreamAdmission,
+    ) -> Result<TransactionalDreamResult, MemoryError> {
+        if !admission.is_for(self) {
+            return Err(MemoryError::Io(std::io::Error::other(
+                "dream admission belongs to another engine",
+            )));
+        }
+        self.run_transactional(service, now, opts, admission.run_id().to_owned(), true)
+            .await
+    }
+
+    async fn run_transactional(
+        &self,
+        service: &MemoryService,
+        now: DateTime<Utc>,
+        opts: &TransactionalDreamOptions,
+        run_id: String,
+        admitted: bool,
+    ) -> Result<TransactionalDreamResult, MemoryError> {
         let ts_str = format_rfc3339(now);
         let today = now.format("%Y-%m-%d").to_string();
         let started_wall = std::time::Instant::now();
@@ -113,20 +156,14 @@ impl MemoryDreamEngine {
             return Ok(cancelled_transactional_result(run_id, &ts_str, 0));
         }
 
-        if self
-            .running
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_err()
-        {
-            return Ok(skip(0, "already_running".into()));
-        }
-        self.cancel_flag.store(false, Ordering::SeqCst);
-        self.running_tx.send_replace(true);
-        let _guard = RunningGuard {
-            flag: &self.running,
-            cancel_flag: &self.cancel_flag,
-            running_tx: &self.running_tx,
-            stage_tx: &self.stage_tx,
+        // An admitted run already holds the slot (and a Cancel since admission stays set).
+        let _guard = if admitted {
+            None
+        } else {
+            if !self.claim_slot(Some(run_id.clone())) {
+                return Ok(skip(0, "already_running".into()));
+            }
+            Some(RunningGuard(self))
         };
 
         // ---- Stage 1: COLLECT ----

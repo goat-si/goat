@@ -105,6 +105,18 @@ pub fn physical_ios_recovery_hint(code: &str) -> Option<&'static str> {
         "launch_rejected" => {
             "The requested app could not be launched on this device: verify the bundle or package identifier is installed and launchable."
         }
+        "background_hid_unavailable" => {
+            "Headless background HID is unavailable for this iOS Simulator (CoreDevice UniversalHID failed closed without stealing macOS focus): verify simulator/Xcode CoreDevice readiness or restart the simulator, then retry observe."
+        }
+        "partial_touch_injection_refused" => {
+            "A touch gesture failed partway through after initial contact (best-effort ACTION_CANCEL sent; effect unknown): observe to verify screen state (and call releaseHid if needed) before acting again."
+        }
+        "client_disconnected" => {
+            "The sidecar or device client disconnected before finishing the request: check device.list / screen.discover() and observe again before retrying."
+        }
+        "secret_handle_required" => {
+            "A secret handle is required for this secure operation: request a credential with goat_handoff_create and pass it to phone.fillSecret()."
+        }
         _ => return None,
     })
 }
@@ -116,7 +128,7 @@ pub fn device_quick_start(device: &DeviceSummary) -> String {
         serde_json::to_string(&device.id).unwrap_or_else(|_| format!("{:?}", device.id));
     let platform_notes = match (device.platform, device.physical) {
         (DevicePlatform::Ios, false) => {
-            "iOS Simulator: Driven natively via screen.phone() in goat_screen_run (powered by agent-iphone). Use xcrun simctl only as a fallback for capabilities screen.phone() does not cover (such as installing .app bundles or opening custom simulator settings)."
+            "iOS Simulator: Driven headlessly in the background via screen.phone() in goat_screen_run (powered by agent-iphone) without foregrounding Simulator.app or DeviceHub.app (Xcode 27+); if headless HID is unavailable it fails closed with background_hid_unavailable instead of stealing macOS focus. Use xcrun simctl only as a fallback for capabilities screen.phone() does not cover (such as installing .app bundles or opening custom simulator settings)."
         }
         (DevicePlatform::Ios, true) => {
             "Physical iOS/iPadOS: Driven over GOAT's CoreDevice Phone Use bridge and screen.phone() in goat_screen_run. Errors carry hints: sensor_conflict_9022 -> stop-all-streams then retry once; device_locked -> ask the person to unlock, then wait-auth; stale_screen -> observe again; control_disabled or device_paused -> stop and ask the person (only they can re-enable)."

@@ -1421,6 +1421,71 @@ async fn unsealed_bot_timer_claim_stays_due_records_why_and_fires_once_later() {
     host.shutdown().await;
 }
 
+/// A Hub that keeps refusing bot timer claims was asked on every 5 s tick, each time holding its
+/// copy lock and exporting the whole Hub (devlog 2026-12-21-host-cpu-autohub-livelock). The ticker
+/// now asks again after 15 s, 30 s, then every 60 s; plain timers keep firing in between, the bot
+/// timer stays due, and a sealed claim restores the normal cadence.
+#[tokio::test]
+async fn refused_hub_timer_claims_back_off_while_plain_timers_keep_firing() {
+    let (_dir, host, _fake) = open_host(true).await;
+    let (svc, _thread, id, due) = due_bot_timer(&host);
+    let plain = svc
+        .create_task(request(
+            StoredSchedule::Interval {
+                every_ms: MIN as u64,
+            },
+            None,
+        ))
+        .unwrap()
+        .scheduled_task_id;
+    let mut asked = Vec::new();
+    let mut plain_fired = Vec::new();
+    for second in (0..=160).step_by(5) {
+        let claimed = svc
+            .runner()
+            .claim_due_gated(
+                &host,
+                due + second * 1000,
+                true,
+                async |_claim, _release| {
+                    asked.push(second);
+                    Err("Hub copy in progress".to_owned())
+                },
+            )
+            .await
+            .unwrap();
+        assert!(claimed.iter().all(|task| task.id == plain));
+        if !claimed.is_empty() {
+            plain_fired.push(second);
+        }
+    }
+    assert_eq!(asked, [0, 15, 45, 105]);
+    assert!(
+        plain_fired.iter().any(|second| !asked.contains(second)),
+        "plain timers fire while the Hub claim waits: {plain_fired:?}"
+    );
+    assert_eq!(svc.task_record_for_test(&id).next_run_at_ms, Some(due));
+    // The wait ends at 165 s; that claim seals and the next one asks the Hub at once.
+    let claimed = svc
+        .runner()
+        .claim_due_gated(&host, due + 165_000, true, async |claim, release| {
+            host.bot_runtime()
+                .claim_bot_timers(&host, claim, release)
+                .await
+        })
+        .await
+        .unwrap();
+    assert!(
+        claimed.iter().any(|task| task.id == id),
+        "the bot timer fires"
+    );
+    assert_eq!(
+        *svc.hub_claim_backoff().lock().unwrap(),
+        goat2_host_ports::scheduled_tasks::guards::HubClaimBackoff::default()
+    );
+    host.shutdown().await;
+}
+
 /// A release never overrides what happened to the row after the claim: an edit or pause wins.
 #[tokio::test]
 async fn releasing_a_claim_leaves_a_routine_changed_since_the_claim_alone() {

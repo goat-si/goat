@@ -22,7 +22,7 @@ pub(super) struct Chat {
     mode: RuntimeMode,
     follow: FollowUpMode,
     last: u64,
-    lines: Vec<LogLine>,
+    pub(super) lines: Vec<LogLine>,
     pending: Pending,
     // Stop and queue CAS are host sidecars, independent of the event fold.
     // Missing metadata must fail closed, even for an otherwise valid history.
@@ -32,13 +32,13 @@ pub(super) struct Chat {
 
 #[derive(PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Pending {
+pub(super) struct Pending {
     queue: Vec<InputId>,
     holds: Vec<(RequestId, Vec<InputId>)>,
     asks: Vec<RequestId>,
 }
 
-fn pending(fold: &Fold) -> ResultOf<Pending> {
+pub(super) fn pending(fold: &Fold) -> ResultOf<Pending> {
     // A provider switch already changed the card's model. Its handoff waits for
     // the next turn, possibly across restarts. Leave that intent on the source:
     // the receiver starts fresh with Chat.model and the projected conversation.
@@ -164,17 +164,22 @@ fn project(event: &mut LogEvent) -> bool {
 }
 
 fn attachments(event: &mut LogEvent) -> &mut [ChatAttachment] {
+    attachment_list(event).map_or(&mut [], |list| list.as_mut_slice())
+}
+
+/// The attachment list of a replayable message, for leaving attachments out of a Hub copy.
+pub(super) fn attachment_list(event: &mut LogEvent) -> Option<&mut Vec<ChatAttachment>> {
     match event {
-        LogEvent::InputAccepted(i) => &mut i.attachments,
+        LogEvent::InputAccepted(i) => Some(&mut i.attachments),
         LogEvent::ItemCompleted(i) => match &mut i.item.body {
             TurnItemBody::UserMessage { attachments, .. }
             | TurnItemBody::AssistantMessage {
                 attachments: Some(attachments),
                 ..
-            } => attachments,
-            _ => &mut [],
+            } => Some(attachments),
+            _ => None,
         },
-        _ => &mut [],
+        _ => None,
     }
 }
 
@@ -188,7 +193,7 @@ pub(super) fn capture(
     host: &Host,
     id: &ThreadId,
     bot: &BotId,
-    blobs: &mut BTreeMap<String, String>,
+    deferred: &mut attach::Deferred,
     remaining: &mut usize,
 ) -> ResultOf<Chat> {
     let queue_control = || {
@@ -243,11 +248,9 @@ pub(super) fn capture(
             }
             for a in attachments(&mut line.event) {
                 let reference = a.blob.as_mut().ok_or("attachment bytes missing")?;
-                if a.size_bytes != reference.size_bytes {
-                    return Err("attachment size mismatch".into());
-                }
-                let data = read_blob(host, id, reference)?;
-                reference.path = add_blob(host, blobs, &data)?;
+                // The bytes are read and checked after the rest of the copy is built (attach.rs).
+                // A record whose size disagrees with its blob is left out there.
+                deferred.defer(id, reference, a.size_bytes);
             }
             *remaining = remaining
                 .checked_sub(canonical(&line)?.len())

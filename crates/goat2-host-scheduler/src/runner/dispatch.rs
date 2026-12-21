@@ -40,9 +40,10 @@ impl Runner {
         host: &Host,
         now: i64,
     ) -> Result<Vec<TaskRecord>, ScheduleError> {
-        self.claim_due_with(
+        self.claim_due_gated(
             host,
             now,
+            true,
             async |claim: &mut (dyn FnMut() + Send + '_),
                    release: &mut (dyn FnMut(&str) + Send + '_)| {
                 host.bot_runtime()
@@ -53,10 +54,28 @@ impl Runner {
         .await
     }
 
+    /// [Self::claim_due] with a stand-in Hub claim and no backoff, for tests that retry at once.
+    #[cfg(test)]
     pub(crate) async fn claim_due_with(
         &self,
         host: &Host,
         now: i64,
+        claim_bot_timers: impl AsyncFnOnce(
+            &mut (dyn FnMut() + Send + '_),
+            &mut (dyn FnMut(&str) + Send + '_),
+        ) -> Result<(), String>,
+    ) -> Result<Vec<TaskRecord>, ScheduleError> {
+        self.claim_due_gated(host, now, false, claim_bot_timers)
+            .await
+    }
+
+    /// `backoff`: the ticker's path. After a Hub claim fails, bot timers stay due without asking
+    /// the Hub until [goat2_host_ports::scheduled_tasks::guards::HubClaimBackoff] allows it.
+    pub(crate) async fn claim_due_gated(
+        &self,
+        host: &Host,
+        now: i64,
+        backoff: bool,
         claim_bot_timers: impl AsyncFnOnce(
             &mut (dyn FnMut() + Send + '_),
             &mut (dyn FnMut(&str) + Send + '_),
@@ -75,6 +94,15 @@ impl Runner {
                     true
                 }
             })?;
+        let hub_claims = || {
+            self.hub_claim_backoff()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+        };
+        if backoff && !pending.borrow().is_empty() && hub_claims().blocked(now) {
+            tracing::debug!("Hub timer claim waits after a failure; bot timers stay due");
+            return Ok(claimed);
+        }
         let mut allowed = std::collections::BTreeMap::new();
         for (key, id) in pending.into_inner() {
             match check_target(host, &id).await {
@@ -137,6 +165,9 @@ impl Runner {
             }
         };
         let sealed = claim_bot_timers(&mut claim, &mut release).await;
+        if backoff {
+            hub_claims().record(now, sealed.is_ok());
+        }
         let bots = bots
             .into_inner()
             .unwrap_or_else(|p| p.into_inner())

@@ -59,6 +59,7 @@ pub(crate) use uds::{SIDECAR_SOCKET_FILE, make_uid_scoped_socket_dir};
 use uds::{
     map_fill_uds_error, map_observe_uds_error, map_uds_error, uds_roundtrip, wait_for_sidecar_ready,
 };
+pub use uds::{sanitize_launch_rejection_detail, sanitize_launch_rejection_reason};
 
 /// Hard maximum byte size of a single NDJSON UDS RPC line (`8 MiB`).
 pub const MAX_UDS_LINE_BYTES: usize = 8 * 1024 * 1024;

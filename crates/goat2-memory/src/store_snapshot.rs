@@ -407,6 +407,7 @@ impl MemoryStore {
             dream_last_run_tier: None,
             dream_last_run_model: None,
             dream_last_run_summary: None,
+            dream_recent_outcomes: Vec::new(),
             tombstone_purge_progress: Vec::new(),
             has_git_dir: has_git_dir(&self.root),
         })

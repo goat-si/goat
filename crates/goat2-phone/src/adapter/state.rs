@@ -817,9 +817,9 @@ impl Goat2PhoneAdapter {
         target: impl Into<CommandTarget>,
         include_image: bool,
     ) -> CommandReceipt {
-        const OBSERVE_TRANSITION_MAX_RETRIES: usize = 4;
+        const OBSERVE_TRANSITION_MAX_RETRIES: usize = 6;
         const OBSERVE_TRANSITION_RETRY_DELAY: std::time::Duration =
-            std::time::Duration::from_millis(200);
+            std::time::Duration::from_millis(250);
 
         let target = target.into();
         let device_id = target.device_id.clone();

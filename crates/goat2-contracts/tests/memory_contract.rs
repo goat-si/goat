@@ -104,8 +104,53 @@ fn sample_status() -> MemoryStatusSnapshot {
         dream_last_run_tier: None,
         dream_last_run_model: None,
         dream_last_run_summary: None,
+        dream_recent_outcomes: Vec::new(),
         tombstone_purge_progress: Vec::new(),
     }
+}
+
+#[test]
+fn dream_recent_outcomes_are_additive_and_roundtrip() {
+    let mut snap = sample_status();
+    let empty = serde_json::to_value(&snap).unwrap();
+    assert!(empty.get("dreamRecentOutcomes").is_none());
+
+    snap.dream_recent_outcomes = vec![
+        MemoryDreamRunOutcome {
+            run_id: "dream-b".into(),
+            status: MemoryDreamStatus::Failed,
+            finished_at: "2026-12-21T10:02:00.000Z".into(),
+            facts_written: 0,
+            fallback_reason: None,
+            note: None,
+            error: Some("I/O error: disk full".into()),
+        },
+        MemoryDreamRunOutcome {
+            run_id: "dream-a".into(),
+            status: MemoryDreamStatus::Skipped,
+            finished_at: "2026-12-21T10:01:00.000Z".into(),
+            facts_written: 0,
+            fallback_reason: None,
+            note: Some("cancelled".into()),
+            error: None,
+        },
+    ];
+    let wire = assert_roundtrip_and_schema(&snap);
+    let outcomes = &wire["dreamRecentOutcomes"];
+    assert_eq!(outcomes[0]["runId"], "dream-b");
+    assert_eq!(outcomes[0]["status"], "failed");
+    assert_eq!(outcomes[0]["error"], "I/O error: disk full");
+    assert!(outcomes[0].get("note").is_none());
+    assert_eq!(outcomes[1]["status"], "skipped");
+    assert_eq!(outcomes[1]["note"], "cancelled");
+    assert_eq!(outcomes[1]["factsWritten"], 0);
+
+    // A host that predates the field omits it; clients and older hosts' snapshots still parse.
+    let mut older = wire.clone();
+    older.as_object_mut().unwrap().remove("dreamRecentOutcomes");
+    let parsed: MemoryStatusSnapshot = serde_json::from_value(older).unwrap();
+    assert!(parsed.dream_recent_outcomes.is_empty());
+    assert_eq!(MEMORY_DREAM_RECENT_OUTCOMES_MAX, 8);
 }
 
 #[test]

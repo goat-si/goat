@@ -1479,3 +1479,92 @@ async fn sidecar_observe_retry_fails_closed_on_host_curtain_activation_and_aba_t
     assert_eq!(receipt_ok.verdict, CommandVerdict::Confirmed);
     assert_eq!(calls_ok.load(Ordering::SeqCst), 2);
 }
+
+#[tokio::test(start_paused = true)]
+async fn unattested_transient_transition_without_curtain_retries_while_bare_or_hard_security_fails_closed()
+ {
+    let (adapter, _driver) = Goat2PhoneAdapter::with_mock_default();
+
+    let transition_unattested = || {
+        let mut r = observation(labelled("Settings"));
+        r.detail["foregroundBundle"] = json!("com.apple.Preferences");
+        r.detail["surfaceAttested"] = json!(false);
+        r.detail["transientTransition"] = json!(true);
+        r.detail["privacyCurtainActive"] = json!(false);
+        r.detail["secureScreenDetected"] = json!(false);
+        r.detail["locked"] = json!(false);
+        r.detail["hasPasswordField"] = json!(false);
+        r
+    };
+
+    // 1) Explicit transientTransition + surfaceAttested:false (with curtain/secure false, unlocked,
+    //    no hard security signals) retries cleanly until an attested frame settles.
+    assert!(
+        adapter
+            .should_retry_sidecar_observe("sim-01", &transition_unattested())
+            .await,
+        "unattested transition frame with transientTransition:true must retry"
+    );
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_c = Arc::clone(&calls);
+    let (settled, _) = adapter
+        .observe_sidecar_with_transition_retries("sim-01", 6, Duration::from_millis(250), || {
+            let n = calls_c.fetch_add(1, Ordering::SeqCst);
+            let frame = if n < 2 {
+                transition_unattested()
+            } else {
+                let mut ok = observation(labelled("Settings"));
+                ok.detail["surfaceAttested"] = json!(true);
+                ok
+            };
+            async move { frame }
+        })
+        .await;
+    assert_eq!(settled.verdict, CommandVerdict::Confirmed);
+    assert_eq!(settled.detail["surfaceAttested"], json!(true));
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+
+    // 2) Bare surfaceAttested:false without transientTransition MUST STILL NOT retry.
+    let mut bare = observation(labelled("Settings"));
+    bare.detail["surfaceAttested"] = json!(false);
+    assert!(
+        !adapter.should_retry_sidecar_observe("sim-01", &bare).await,
+        "bare unattested frame without transientTransition must not retry"
+    );
+
+    // 3) Hard security signals, platform transient false, malformed fields, password field, or
+    //    blocked apps MUST NOT retry even with transientTransition:true.
+    let mut hard_banner = transition_unattested();
+    hard_banner.detail["banners"] = json!(["flag_secure_window"]);
+
+    let mut hard_signal = transition_unattested();
+    hard_signal.detail["curtainSignals"] = json!({ "platform": { "flag_secure": true } });
+
+    let mut platform_false = transition_unattested();
+    platform_false.detail["curtainSignals"] =
+        json!({ "platform": { "transientTransition": false } });
+
+    let mut password_field = transition_unattested();
+    password_field.detail["hasPasswordField"] = json!(true);
+
+    let mut malformed = transition_unattested();
+    malformed.detail["secureOverlay"] = json!("not-a-bool");
+
+    let mut blocked_app = transition_unattested();
+    blocked_app.detail["foregroundBundle"] = json!("com.1password.1password");
+
+    for (name, frame) in [
+        ("hard_banner", hard_banner),
+        ("hard_signal", hard_signal),
+        ("platform_false", platform_false),
+        ("password_field", password_field),
+        ("malformed", malformed),
+        ("blocked_app", blocked_app),
+    ] {
+        assert!(
+            !adapter.should_retry_sidecar_observe("sim-01", &frame).await,
+            "unattested transition case `{name}` must NOT retry"
+        );
+    }
+}

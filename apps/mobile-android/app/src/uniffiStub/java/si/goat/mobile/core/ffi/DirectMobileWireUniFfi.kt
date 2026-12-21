@@ -46,4 +46,32 @@ internal object DirectMobileWireUniFfi {
     fun projectBoardReadResultJson(rawJson: String): String? = null
     fun projectBoardUpdateJson(rawJson: String): String? = null
     fun validatePhoneClientFrame(method: String, paramsJson: String): MobileWireFfi.ContractValidation? = null
+    fun projectThreadPageJson(rawPageJson: String, optionsJson: String? = null): String? = null
+    fun buildRoutedRpcEnvelope(
+        method: String,
+        paramsJson: String,
+        targetNodeId: String,
+        transportEnvId: String,
+        reqId: String,
+        clientRequestId: String?,
+    ): RustRoutedRpcResult = RustRoutedRpcResult.Unavailable
+    fun buildRoutedRpcEnvelopeWithGates(
+        method: String,
+        paramsJson: String,
+        targetNodeId: String,
+        targetMachineName: String?,
+        transportEnvId: String,
+        reqId: String,
+        clientRequestId: String?,
+        gateFlags: RustRemoteCommandGateFlags?,
+    ): RustRoutedRpcResult = RustRoutedRpcResult.Unavailable
+    fun checkRemoteCommandGate(
+        method: String,
+        paramsJson: String,
+        machine: MobileWireFfi.WireMachineRef?,
+        gateFlags: RustRemoteCommandGateFlags,
+    ): RustRemoteGateCheckResult = RustRemoteGateCheckResult.Unavailable
+    fun parseRemoteGateFlagsJson(hostStatusJson: String): RustRemoteCommandGateFlags? = null
+    fun methodSupportsRemoteMachine(method: String): Boolean? = null
+    fun classifyClientFrameMachineSupport(method: String): String? = null
 }

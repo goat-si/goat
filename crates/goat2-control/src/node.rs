@@ -374,7 +374,10 @@ impl ControlNode {
         let superseded = Arc::new(tokio::sync::watch::channel(None).0);
         let dyn_transport: Arc<dyn DynTransport> = transport.clone();
         let network =
-            ControlNetworkFactory::new(id, lineage.clone(), superseded.clone(), transport);
+            ControlNetworkFactory::new(id, lineage.clone(), superseded.clone(), transport)
+                .with_replication_backoff_cap(std::time::Duration::from_millis(
+                    timings.election_min_ms,
+                ));
         let raft = Raft::new(id, config, network, log, state.clone()).await?;
         // Fail closed: once a newer lineage is seen, this record stops (the host persists the
         // signal in cluster.json and rejoins the new one; see ClusterInfo::superseded_by).

@@ -74,6 +74,26 @@ fn device_quick_start_guides_screen_phone_without_retired_cli() {
             !text.contains("agent-device"),
             "retired external CLI must not appear in quickStart: {text}"
         );
+        if platform == DevicePlatform::Ios && !physical {
+            assert!(
+                text.contains("Simulator.app")
+                    && text.contains("DeviceHub.app")
+                    && text.contains("background_hid_unavailable"),
+                "iOS Simulator quickStart should document headless background operation: {text}"
+            );
+        }
+    }
+
+    for code in [
+        "background_hid_unavailable",
+        "partial_touch_injection_refused",
+        "client_disconnected",
+        "secret_handle_required",
+    ] {
+        assert!(
+            physical_ios_recovery_hint(code).is_some(),
+            "missing recovery hint for {code}"
+        );
     }
 }
 

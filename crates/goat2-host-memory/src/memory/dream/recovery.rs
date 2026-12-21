@@ -15,22 +15,10 @@ impl MemoryDreamEngine {
     ) -> Result<DreamRecoverySummary, MemoryError> {
         // Atomically acquire `self.running` so recovery cannot race with a live dream run
         // materializing a `Staged` directory (or with another concurrent recovery pass).
-        if self
-            .running
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_err()
-        {
+        if !self.claim_slot(None) {
             return Ok(DreamRecoverySummary::default());
         }
-        self.running_tx.send_replace(true);
-        struct RecoveryRunningGuard<'a>(&'a AtomicBool, &'a watch::Sender<bool>);
-        impl Drop for RecoveryRunningGuard<'_> {
-            fn drop(&mut self) {
-                self.0.store(false, Ordering::SeqCst);
-                self.1.send_replace(false);
-            }
-        }
-        let _guard = RecoveryRunningGuard(&self.running, &self.running_tx);
+        let _guard = RunningGuard(self);
         let summary = self.recover_incomplete_dreams_inner(service).await?;
         self.expire_stale_pending_l1_approvals(service).await?;
         Ok(summary)
@@ -262,14 +250,17 @@ impl MemoryDreamEngine {
     /// (`MEMORY.md` or `USER.md`).
     ///
     /// Preserves still-fresh items and the `cleanupMigration` envelope flag; removes the file
-    /// completely when no fresh items remain. Contention with an active approve/dismiss lock
-    /// returns `Ok(Vec::new())` safely without failing startup or dreaming.
+    /// completely when no fresh items remain. Called at startup outside a runtime, so it never waits:
+    /// when an approve, dismiss or commit holds the proposal lock it skips (`Ok(Vec::new())`).
     pub fn expire_stale_pending_l1_approvals_sync(&self) -> Result<Vec<String>, MemoryError> {
-        let _guard = match self.lock_pending_l1() {
-            Ok(g) => g,
-            Err(MemoryError::Conflict { .. }) => return Ok(Vec::new()),
-            Err(e) => return Err(e),
+        let Ok(_guard) = self.pending_l1_lock.try_lock() else {
+            return Ok(Vec::new());
         };
+        self.expire_stale_pending_l1_locked()
+    }
+
+    /// Expires stale items; the caller holds `pending_l1_lock`.
+    fn expire_stale_pending_l1_locked(&self) -> Result<Vec<String>, MemoryError> {
         let (items, cleanup_migration) = self.read_pending_l1_envelope()?;
         if items.is_empty() {
             return Ok(Vec::new());
@@ -306,13 +297,16 @@ impl MemoryDreamEngine {
         Ok(expired)
     }
 
-    /// Async wrapper around [`Self::expire_stale_pending_l1_approvals_sync`] that also marks
-    /// `MemoryService` status dirty when any stale approval was cleared.
+    /// Like [`Self::expire_stale_pending_l1_approvals_sync`], but waits for a busy proposal lock, and
+    /// marks `MemoryService` status dirty when any stale approval was cleared.
     pub async fn expire_stale_pending_l1_approvals(
         &self,
         service: &MemoryService,
     ) -> Result<Vec<String>, MemoryError> {
-        let expired = self.expire_stale_pending_l1_approvals_sync()?;
+        let expired = {
+            let _guard = self.lock_pending_l1().await;
+            self.expire_stale_pending_l1_locked()?
+        };
         if !expired.is_empty() {
             service.mark_status_dirty();
         }
@@ -389,23 +383,32 @@ impl MemoryDreamEngine {
         Ok(self.read_pending_l1_approvals()?.into_iter().next())
     }
 
-    pub(super) fn lock_pending_l1(&self) -> Result<tokio::sync::MutexGuard<'_, ()>, MemoryError> {
-        self.pending_l1_lock
-            .try_lock()
-            .map_err(|_| MemoryError::Conflict {
-                current_revision: "dream_l1_pending".to_owned(),
-                current_content: String::new(),
-            })
+    /// Waits for the proposal lock. Every writer of `.dream/pending_l1_approval.json` (commit,
+    /// approve, dismiss, expiry) holds it, so their read-check-write steps never interleave. A busy
+    /// lock is never an error: it used to surface as a false "revision mismatch" (2026-12-21).
+    pub(super) async fn lock_pending_l1(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.pending_l1_lock.lock().await
     }
 
+    /// Loads the primary staged L1 approval without taking the lock: writers replace the file
+    /// atomically, so a reader sees it before or after a write, never a partial one.
     pub fn pending_l1_approval(&self) -> Result<Option<PendingL1Approval>, MemoryError> {
-        let _guard = self.lock_pending_l1()?;
         self.read_pending_l1_approval()
     }
 
-    /// Loads all staged L1 dreaming approvals (`MEMORY.md` and/or `USER.md`).
+    /// Loads all staged L1 dreaming approvals (`MEMORY.md` and/or `USER.md`) without taking the
+    /// lock (see [`Self::pending_l1_approval`]). An approve in flight may already have written its L1
+    /// file; use [`Self::pending_l1_approvals_settled`] when that matters.
     pub fn pending_l1_approvals(&self) -> Result<Vec<PendingL1Approval>, MemoryError> {
-        let _guard = self.lock_pending_l1()?;
+        self.read_pending_l1_approvals()
+    }
+
+    /// Loads the staged approvals after any approve, dismiss or commit in flight has finished, so the
+    /// proposals and the L1 files on disk belong to the same state.
+    pub(super) async fn pending_l1_approvals_settled(
+        &self,
+    ) -> Result<Vec<PendingL1Approval>, MemoryError> {
+        let _guard = self.lock_pending_l1().await;
         self.read_pending_l1_approvals()
     }
 
@@ -437,7 +440,7 @@ impl MemoryDreamEngine {
         expected_run_id: Option<&str>,
         conflict_on_mismatch: bool,
     ) -> Result<Option<(String, String)>, MemoryError> {
-        let _guard = self.lock_pending_l1()?;
+        let _guard = self.lock_pending_l1().await;
         let (items, cleanup_migration) = self.read_pending_l1_envelope()?;
         let Some(first) = items.first() else {
             return Ok(None);
@@ -655,26 +658,30 @@ impl MemoryDreamEngine {
     }
 
     /// Dismisses a proposal using the existing UI's no-op behavior for a stale run id.
-    pub fn dismiss_pending_l1(&self, expected_run_id: Option<String>) -> Result<bool, MemoryError> {
+    pub async fn dismiss_pending_l1(
+        &self,
+        expected_run_id: Option<String>,
+    ) -> Result<bool, MemoryError> {
         Ok(self
-            .dismiss_pending_l1_inner(expected_run_id.as_deref(), false)?
+            .dismiss_pending_l1_inner(expected_run_id.as_deref(), false)
+            .await?
             .is_some())
     }
 
     /// Dismisses a proposal and returns its run id, reporting a mismatched id as a conflict.
-    pub fn dismiss_pending_l1_matching(
+    pub async fn dismiss_pending_l1_matching(
         &self,
         expected_run_id: Option<&str>,
     ) -> Result<Option<String>, MemoryError> {
-        self.dismiss_pending_l1_inner(expected_run_id, true)
+        self.dismiss_pending_l1_inner(expected_run_id, true).await
     }
 
-    pub(super) fn dismiss_pending_l1_inner(
+    pub(super) async fn dismiss_pending_l1_inner(
         &self,
         expected_run_id: Option<&str>,
         conflict_on_mismatch: bool,
     ) -> Result<Option<String>, MemoryError> {
-        let _guard = self.lock_pending_l1()?;
+        let _guard = self.lock_pending_l1().await;
         let Some(pending) = self.read_pending_l1_approval()? else {
             return Ok(None);
         };

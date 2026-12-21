@@ -567,3 +567,93 @@ async fn open_app_launch_rejected_surfaces_static_refusal_without_leaking_or_tai
 
     server.abort();
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn open_app_launch_rejected_surfaces_allowlisted_apple_domain_and_code_without_leaking_paths()
+{
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::UnixListener;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let sock_path = tmp.path().join("open-app-launch-rejected-domain.sock");
+    let listener = UnixListener::bind(&sock_path).unwrap();
+    let server = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let (read_half, mut write_half) = stream.into_split();
+            let mut line = String::new();
+            if BufReader::new(read_half)
+                .read_line(&mut line)
+                .await
+                .is_err()
+                || line.is_empty()
+            {
+                continue;
+            }
+            let req: Value = serde_json::from_str(line.trim()).unwrap();
+            let id = req["id"].clone();
+            let resp = json!({
+                "id": id,
+                "ok": false,
+                "error": {
+                    "code": "launch_rejected",
+                    "message": "bundle_not_launchable: Error Domain=FBSOpenApplicationServiceErrorDomain Code=4 UserInfo={NSLocalizedDescription=/Users/private/secret.app}"
+                }
+            });
+            let mut out = serde_json::to_string(&resp).unwrap();
+            out.push('\n');
+            let _ = write_half.write_all(out.as_bytes()).await;
+        }
+    });
+
+    let adapter = Arc::new(Goat2PhoneAdapter::with_sidecar_socket(&sock_path));
+    let engine =
+        Goat2PhoneEngine::with_access_policy(Arc::clone(&adapter), Arc::new(AllowAllPhonePolicy));
+    let ctx = PhoneCallCtx {
+        thread: ThreadId::new("t-launch-rej-domain"),
+        run_id: RunId::new("run-launch-rej-domain"),
+        turn_id: "turn-1".to_owned(),
+        cell_id: "cell-1".to_owned(),
+        call_id: 1,
+        binding: Some(PhoneBinding {
+            device_id: "sim-launch-rej-domain".to_owned(),
+            control_epoch: Some(4),
+            host: None,
+        }),
+        target_ref: None,
+        limits: AppLimits::default(),
+        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+        secret_requests: None,
+        cursor_batch_hook: None,
+    };
+    let err = engine
+        .call(
+            ctx,
+            PhoneMethod::PhoneOpenApp,
+            json!({ "bundleId": "com.nonexistent.test" }),
+        )
+        .await
+        .expect_err("launch_rejected must refuse");
+    assert_eq!(err.code, "launch_rejected");
+    assert_eq!(err.effect, Effect::NotSent);
+    assert!(
+        err.message
+            .contains("bundle_not_launchable (FBSOpenApplicationServiceErrorDomain, code=4)"),
+        "expected allowlisted Apple domain and code in PhoneError.message, got: {}",
+        err.message
+    );
+    assert!(
+        !err.message.contains("/Users/private") && !err.message.contains("NSLocalizedDescription"),
+        "raw paths/UserInfo must never leak into PhoneError.message: {}",
+        err.message
+    );
+    assert!(
+        !adapter
+            .is_tainted("sim-launch-rej-domain")
+            .await
+            .unwrap_or(true),
+        "launch_rejected with allowlisted domain must not taint session"
+    );
+
+    server.abort();
+}

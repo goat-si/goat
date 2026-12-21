@@ -19,6 +19,7 @@ use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 mod adoption;
 mod migration;
 mod replication;
+mod retry;
 mod store;
 #[cfg(test)]
 pub(super) mod tests;
@@ -230,6 +231,13 @@ struct Gates {
     #[cfg(test)]
     offered: tokio::sync::Notify,
     copying: tokio::sync::Mutex<()>,
+    /// A failed export of the roster waits before reading every conversation again.
+    export: retry::Backoff<Roster>,
+    /// The same for a late solo's own export (adoption.rs).
+    solo: retry::Backoff<Roster>,
+    /// A failed background replication waits while the Hub, its leader and its online members
+    /// stay as they were; any change retries at once.
+    background: retry::Backoff<(HubState, String, u64, BTreeSet<String>)>,
 }
 fn gates(host: &Host) -> Outcome<Arc<Gates>> {
     static HOMES: Mutex<BTreeMap<PathBuf, Weak<Gates>>> = Mutex::new(BTreeMap::new());
@@ -518,7 +526,16 @@ pub(super) async fn tick(host: &Host) -> Outcome<()> {
         }
     }
     if !solo(&v) && v.me == v.hub.owner && v.hub.dirty.is_some() {
-        flush_pending(host, true).await?;
+        let g = gates(host)?;
+        let key = (v.hub.clone(), v.leader.clone(), v.term, v.online.clone());
+        if let Some(error) = g.background.wait(&key) {
+            return Err(error);
+        }
+        let flushed = flush_pending(host, true).await;
+        if !matches!(&flushed, Err(error) if retry::busy(error)) {
+            g.background.record(key, &flushed);
+        }
+        flushed?;
         v = View::read(host).await?;
     }
     if v.me == v.leader && !v.hub.ready() && v.hub.dirty.is_none() {

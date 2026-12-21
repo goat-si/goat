@@ -1998,6 +1998,30 @@ async fn refresh_status_now_populates_all_v2_runtime_fields_and_stage_subscriber
     assert_eq!(after_dream.dream_pending_sessions, 0);
 }
 
+/// Bounded wait for the outcome a background "Dream now" run publishes under `run_id`.
+async fn wait_for_dream_outcome(
+    svc: &MemoryService,
+    run_id: &str,
+) -> goat2_contracts::MemoryDreamRunOutcome {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(found) = svc
+            .dream_engine()
+            .recent_outcomes()
+            .into_iter()
+            .find(|o| o.run_id == run_id)
+        {
+            return found;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "no dream outcome for {run_id}"
+        );
+        // discipline-allow: test-fixed-sleep bounded 10 s poll of in-process dream outcomes, no child process
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 #[tokio::test]
 async fn pending_l1_approval_lifecycle_surfaces_in_status_survives_restart_and_supports_approve_and_reject()
  {
@@ -2023,10 +2047,10 @@ async fn pending_l1_approval_lifecycle_surfaces_in_status_survives_restart_and_s
     let dream_cmd = crate::memory::commands::dream_now(&svc, Some(false))
         .await
         .expect("dream_now");
-    assert_eq!(
-        dream_cmd.memory_dream.as_ref().map(|r| r.status),
-        Some(MemoryDreamStatus::Completed)
-    );
+    let started = dream_cmd.memory_dream.expect("dream report");
+    assert_eq!(started.status, MemoryDreamStatus::Running);
+    let outcome = wait_for_dream_outcome(&svc, &started.run_id).await;
+    assert_eq!(outcome.status, MemoryDreamStatus::Completed);
     // MEMORY.md must NOT be written yet while awaiting approval.
     assert!(svc.read_file("MEMORY.md".to_owned(), false).await.is_err());
 
@@ -2095,9 +2119,12 @@ async fn pending_l1_approval_lifecycle_surfaces_in_status_survives_restart_and_s
         "# Episodic Log — 2026-12-02 (device: home-mac)\n\n## 11:00 UTC · thread:t2 · project:goat2\n<!-- e:01JE9Z3A2B3C4D5E6F7G8H9J0L src:user observed:2026-12-02 scope:shared -->\n- Always keep CARGO_BUILD_JOBS=2 on shared lane machines.\n",
     )
     .unwrap();
-    let _ = crate::memory::commands::dream_now(&svc_restarted, Some(false))
+    let second = crate::memory::commands::dream_now(&svc_restarted, Some(false))
         .await
-        .expect("second dream_now");
+        .expect("second dream_now")
+        .memory_dream
+        .expect("second dream report");
+    wait_for_dream_outcome(&svc_restarted, &second.run_id).await;
     let pending2 = svc_restarted
         .pending_l1_approval()
         .unwrap()

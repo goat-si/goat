@@ -540,6 +540,33 @@ pub(super) fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str
             goat2_phone::recovery_next_step("developer_mode_disabled")
                 .unwrap_or(goat2_phone::DEVELOPER_MODE_REMEDIATION),
         ),
+        "background_hid_unavailable" => (
+            "background_hid_unavailable",
+            "Headless background HID is unavailable for this iOS Simulator (failed closed without stealing macOS focus); nothing was sent.",
+            goat2_phone::recovery_next_step("background_hid_unavailable").unwrap_or(
+                "Verify simulator/CoreDevice readiness or restart the simulator, then retry phone.observe().",
+            ),
+        ),
+        "partial_touch_injection_refused" => (
+            "partial_touch_injection_refused",
+            "A touch gesture failed partway through after initial contact (best-effort ACTION_CANCEL sent); check screen state before acting again.",
+            goat2_phone::recovery_next_step("partial_touch_injection_refused")
+                .unwrap_or("Call phone.observe() to verify screen state (and phone.releaseHid() if needed) before acting again."),
+        ),
+        "client_disconnected" => (
+            "client_disconnected",
+            "The phone sidecar or device client disconnected before completing the request; nothing was sent.",
+            goat2_phone::recovery_next_step("client_disconnected").unwrap_or(
+                "Check device.list / screen.discover() and call phone.observe() to verify connection state before retrying.",
+            ),
+        ),
+        "secret_handle_required" => (
+            "secret_handle_required",
+            "A secret handle is required for this secure operation; nothing was sent.",
+            goat2_phone::recovery_next_step("secret_handle_required").unwrap_or(
+                "Request a credential via goat_handoff_create and pass the secret handle to phone.fillSecret().",
+            ),
+        ),
         _ => (
             "phone_refused",
             "Phone command was refused before sending.",
@@ -603,6 +630,41 @@ pub(super) fn refusal(raw: &str) -> PhoneError {
         .with_detail(token)
 }
 
+/// Builds a `launch_rejected` refusal, appending strictly allowlisted Apple/CoreSimulator error
+/// domain/code metadata when `reason` carries a sanitized `"application launch rejected: ..."`
+/// payload while never echoing raw sidecar diagnostics.
+pub(super) fn launch_rejected_refusal(reason: Option<&str>, effect: Effect) -> PhoneError {
+    let (code, base_message, base_next_step) = static_refusal_info("launch_rejected");
+    let token = SafeRefusalCode::parse_or_unknown("launch_rejected");
+    if effect.may_have_landed() {
+        return PhoneError::new(
+            code,
+            "Phone input may have been delivered before the refusal.",
+            effect,
+        )
+        .with_next_step(UNCERTAIN_INPUT_STEP)
+        .with_raw_code(token.clone())
+        .with_detail(token);
+    }
+    let sanitized_suffix = reason.and_then(|raw| {
+        let trimmed = raw
+            .trim()
+            .strip_prefix("policy denied (launch_rejected):")
+            .map(str::trim)
+            .unwrap_or_else(|| raw.trim());
+        let rest = trimmed.strip_prefix("application launch rejected: ")?;
+        goat2_phone::sanitize_launch_rejection_detail(rest)
+    });
+    let mut err = PhoneError::new(code, base_message, effect)
+        .with_next_step(base_next_step)
+        .with_raw_code(token.clone())
+        .with_detail(token);
+    if let Some(detail) = sanitized_suffix {
+        err = err.with_sanitized_message(format!("{base_message} ({detail})"));
+    }
+    err
+}
+
 const DISCOVERY_ERR_SCAN_BYTES: usize = 4096;
 
 pub(super) fn map_discovery_error(err: &str) -> PhoneError {
@@ -649,6 +711,11 @@ pub(super) fn map_bind_adapter_error(err: &AdapterError) -> PhoneError {
 }
 
 pub(super) fn map_adapter_error(err: &AdapterError, default_effect: Effect) -> PhoneError {
+    if let AdapterError::PolicyDenied { code, reason } = err
+        && code == "launch_rejected"
+    {
+        return launch_rejected_refusal(Some(reason), default_effect);
+    }
     let raw = match err {
         AdapterError::StaleControlEpoch { .. } => "stale_control_epoch",
         AdapterError::ControlLocked(_) => "control_locked",

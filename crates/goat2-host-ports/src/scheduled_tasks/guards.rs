@@ -22,6 +22,44 @@ pub fn next_tick_backoff(current: Option<Duration>) -> Duration {
     }
 }
 
+/// The ticker's first wait after a Hub timer claim fails; it doubles per failure in a row.
+pub const HUB_CLAIM_BACKOFF_FIRST_MS: i64 = 15_000;
+/// The longest the ticker waits before asking the Hub again.
+pub const HUB_CLAIM_BACKOFF_MAX_MS: i64 = 60_000;
+
+/// Bot timers wait out a failed Hub claim instead of asking every [MAX_TICK_SLEEP]: each claim
+/// can hold the Hub's copy lock and export the whole Hub, and a Hub that keeps refusing turned
+/// that into a CPU loop (devlog 2026-12-21-host-cpu-autohub-livelock). The timers stay due.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct HubClaimBackoff {
+    failures: u32,
+    retry_at_ms: i64,
+}
+
+impl HubClaimBackoff {
+    /// Whether the ticker should leave bot timers due without asking the Hub at `now_ms`. A clock
+    /// that moved back further than one full wait never blocks.
+    pub fn blocked(&self, now_ms: i64) -> bool {
+        self.failures > 0
+            && now_ms < self.retry_at_ms
+            && self.retry_at_ms - now_ms <= HUB_CLAIM_BACKOFF_MAX_MS
+    }
+
+    /// Record a Hub claim at `now_ms`: a sealed claim clears the wait, a failure doubles it
+    /// (15 s, 30 s, then 60 s).
+    pub fn record(&mut self, now_ms: i64, sealed: bool) {
+        if sealed {
+            *self = Self::default();
+            return;
+        }
+        self.failures = self.failures.saturating_add(1);
+        let wait = HUB_CLAIM_BACKOFF_FIRST_MS
+            .saturating_mul(1 << (self.failures - 1).min(8))
+            .min(HUB_CLAIM_BACKOFF_MAX_MS);
+        self.retry_at_ms = now_ms.saturating_add(wait);
+    }
+}
+
 /// A deleted task's firings that may still wait in a thread's queue: (thread, firing ids).
 pub type ScheduleWakes = Vec<(ThreadId, Vec<String>)>;
 

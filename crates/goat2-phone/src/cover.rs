@@ -47,14 +47,30 @@ pub enum CoverRecheck {
 }
 
 /// Reads the snapshot elements from an observe receipt's `detail`. `None` when the list is
-/// missing, truncated or has an entry without a ref, role or bounds: a partial tree cannot prove
-/// that no secure element covers a target.
+/// missing, malformed, has an entry without a ref, role or bounds, or is truncated without
+/// explicit full-screen security attestation (`locked: false`, `secureScreenDetected: false`,
+/// `privacyCurtainActive: false`, `hasPasswordField: false`, `surfaceAttested: true`, and zero
+/// secure elements in the returned slice).
 pub(crate) fn parse_cover_elements(detail: &Value) -> Option<Vec<CoverElement>> {
-    let flag = |key: &str| detail.get(key).and_then(Value::as_bool) == Some(true);
-    if flag("truncated") || flag("elementsMalformed") {
+    let non_false = |key: &str| matches!(detail.get(key), Some(v) if v != &Value::Bool(false));
+    if non_false("elementsMalformed") {
         return None;
     }
-    detail
+    let is_truncated = non_false("truncated") || non_false("elementsTruncated");
+    if is_truncated {
+        let explicitly_attested_safe = detail.get("locked") == Some(&Value::Bool(false))
+            && detail.get("secureScreenDetected") == Some(&Value::Bool(false))
+            && detail.get("privacyCurtainActive") == Some(&Value::Bool(false))
+            && detail.get("hasPasswordField") == Some(&Value::Bool(false))
+            && detail.get("surfaceAttested") == Some(&Value::Bool(true))
+            && detail
+                .get("surface_attested")
+                .is_none_or(|v| v == &Value::Bool(true));
+        if !explicitly_attested_safe {
+            return None;
+        }
+    }
+    let elements: Vec<CoverElement> = detail
         .get("elements")?
         .as_array()?
         .iter()
@@ -90,7 +106,11 @@ pub(crate) fn parse_cover_elements(detail: &Value) -> Option<Vec<CoverElement>> 
                     .unwrap_or(false),
             })
         })
-        .collect()
+        .collect::<Option<Vec<_>>>()?;
+    if is_truncated && elements.iter().any(is_secure_element) {
+        return None;
+    }
+    Some(elements)
 }
 
 fn positive(b: &BoundingBox) -> bool {
@@ -101,12 +121,77 @@ fn contains_point(b: &BoundingBox, x: f64, y: f64) -> bool {
     positive(b) && x >= b.x && x <= b.x + b.width && y >= b.y && y <= b.y + b.height
 }
 
-/// Decides whether a security guard blocks tapping the center of `target_ref`.
+fn is_secure_element(el: &CoverElement) -> bool {
+    el.is_secure || is_secure_role(&norm(&el.role))
+}
+
+fn box_area(b: &BoundingBox) -> f64 {
+    if positive(b) { b.width * b.height } else { 0.0 }
+}
+
+fn overlap_area(a: &BoundingBox, b: &BoundingBox) -> f64 {
+    if !positive(a) || !positive(b) {
+        return 0.0;
+    }
+    let x0 = a.x.max(b.x);
+    let y0 = a.y.max(b.y);
+    let x1 = (a.x + a.width).min(b.x + b.width);
+    let y1 = (a.y + a.height).min(b.y + b.height);
+    if x1 > x0 && y1 > y0 {
+        (x1 - x0) * (y1 - y0)
+    } else {
+        0.0
+    }
+}
+
+fn is_passive_label_or_icon(role: &str) -> bool {
+    matches!(role, "statictext" | "text" | "label" | "image" | "icon")
+}
+
+/// True when `o` is a non-enclosing partial occluder of `t` (for example a side drawer or sheet
+/// covering part of a dismiss scrim while leaving an exposed strip). Enclosing ancestors and small
+/// contained children (button labels/icons, nested switches inside a row) return `false`.
+fn is_partial_occluder(t: &BoundingBox, o: &CoverElement) -> bool {
+    if !positive(&o.bounds) || encloses(&o.bounds, t) {
+        return false;
+    }
+    if !encloses(t, &o.bounds) {
+        return true;
+    }
+    let role = norm(&o.role);
+    if is_passive_label_or_icon(&role) {
+        return false;
+    }
+    let t_area = box_area(t);
+    t_area > 0.0 && overlap_area(t, &o.bounds) >= t_area * 0.5
+}
+
+fn collect_ignored_containers_at(
+    elements: &[CoverElement],
+    target_index: usize,
+    px: f64,
+    py: f64,
+) -> Vec<String> {
+    let mut ignored = Vec::new();
+    for (j, o) in elements.iter().enumerate() {
+        if j == target_index || !contains_point(&o.bounds, px, py) {
+            continue;
+        }
+        if !ignored.contains(&o.role) {
+            ignored.push(o.role.clone());
+        }
+    }
+    ignored
+}
+
+/// Decides whether a security guard blocks tapping `target_ref` and picks an exposed tap point.
 ///
 /// Non-secure overlapping UI elements (containers, backdrops, floating bars, badges, scroll bars,
 /// nested controls, modals, keyboards) never block taps; their roles are recorded in
-/// `ignored_containers` for auditability. Only disabled/secure targets or a secure element
-/// covering the target center fail closed.
+/// `ignored_containers` for auditability. When one or more non-enclosing sibling elements cover
+/// the target's center (such as a navigation drawer over a fullscreen dismiss scrim), probes
+/// candidate points inside `target` (inset from edges) to return an exposed non-occluded tap point
+/// while staying fail-closed if a secure element covers either the center or the exposed region.
 pub(crate) fn recheck_ref_tap_cover(elements: &[CoverElement], target_ref: &str) -> CoverRecheck {
     let mut matches = elements
         .iter()
@@ -122,31 +207,153 @@ pub(crate) fn recheck_ref_tap_cover(elements: &[CoverElement], target_ref: &str)
     if !positive(t) {
         return CoverRecheck::Unknown("degenerate_target_bounds");
     }
-    if !target.enabled || target.is_secure {
+    if !target.enabled || is_secure_element(target) {
         return CoverRecheck::Unknown("target_disabled_or_secure");
     }
-    let (px, py) = t.center();
+    let (cx, cy) = t.center();
 
-    let mut ignored_containers = Vec::new();
+    let mut center_ignored_containers = Vec::new();
+    let mut center_partial_occluders: Vec<&CoverElement> = Vec::new();
     for (j, o) in elements.iter().enumerate() {
-        if j == ti || !contains_point(&o.bounds, px, py) {
+        if j == ti || !contains_point(&o.bounds, cx, cy) {
             continue;
         }
-        if o.is_secure {
+        if is_secure_element(o) {
             return CoverRecheck::Covered {
                 by_ref: o.ref_id.clone(),
                 by_role: o.role.clone(),
                 reason: "secure_element",
             };
         }
-        if !ignored_containers.contains(&o.role) {
-            ignored_containers.push(o.role.clone());
+        if !center_ignored_containers.contains(&o.role) {
+            center_ignored_containers.push(o.role.clone());
+        }
+        if is_partial_occluder(t, o) {
+            center_partial_occluders.push(o);
         }
     }
+
+    if center_partial_occluders.is_empty() {
+        return CoverRecheck::Clear {
+            x: cx,
+            y: cy,
+            ignored_containers: center_ignored_containers,
+        };
+    }
+
+    const TAP_INSET: f64 = 6.0;
+    const OCCLUDER_PAD: f64 = 4.0;
+    let margin_x = TAP_INSET.min(t.width * 0.25);
+    let margin_y = TAP_INSET.min(t.height * 0.25);
+    let min_x = t.x + margin_x;
+    let max_x = t.x + t.width - margin_x;
+    let min_y = t.y + margin_y;
+    let max_y = t.y + t.height - margin_y;
+
+    let mut candidates: Vec<(f64, f64)> = Vec::new();
+    if max_x >= min_x && max_y >= min_y {
+        let clamped_cx = cx.clamp(min_x, max_x);
+        let clamped_cy = cy.clamp(min_y, max_y);
+        let q1_x = (t.x + t.width * 0.25).clamp(min_x, max_x);
+        let q3_x = (t.x + t.width * 0.75).clamp(min_x, max_x);
+        let q1_y = (t.y + t.height * 0.25).clamp(min_y, max_y);
+        let q3_y = (t.y + t.height * 0.75).clamp(min_y, max_y);
+
+        // First probe exposed horizontal/vertical strips outside each partial occluder covering
+        // the center (for example the exposed right strip beside a left drawer).
+        for o in &center_partial_occluders {
+            let o_right = o.bounds.x + o.bounds.width;
+            if o_right < max_x {
+                let rx = ((o_right + max_x) * 0.5)
+                    .max(o_right + OCCLUDER_PAD)
+                    .min(max_x);
+                candidates.extend([(rx, clamped_cy), (rx, q1_y), (rx, q3_y)]);
+            }
+            let o_left = o.bounds.x;
+            if o_left > min_x {
+                let lx = ((min_x + o_left) * 0.5)
+                    .min(o_left - OCCLUDER_PAD)
+                    .max(min_x);
+                candidates.extend([(lx, clamped_cy), (lx, q1_y), (lx, q3_y)]);
+            }
+            let o_bottom = o.bounds.y + o.bounds.height;
+            if o_bottom < max_y {
+                let by = ((o_bottom + max_y) * 0.5)
+                    .max(o_bottom + OCCLUDER_PAD)
+                    .min(max_y);
+                candidates.extend([(clamped_cx, by), (q1_x, by), (q3_x, by)]);
+            }
+            let o_top = o.bounds.y;
+            if o_top > min_y {
+                let ty = ((min_y + o_top) * 0.5).min(o_top - OCCLUDER_PAD).max(min_y);
+                candidates.extend([(clamped_cx, ty), (q1_x, ty), (q3_x, ty)]);
+            }
+        }
+
+        // Grid fallback handles L-shaped or multi-sibling partial occlusions.
+        let steps = 4usize;
+        for iy in 0..=steps {
+            let fy = iy as f64 / steps as f64;
+            let py = min_y + (max_y - min_y) * fy;
+            for ix in 0..=steps {
+                let fx = ix as f64 / steps as f64;
+                let px = min_x + (max_x - min_x) * fx;
+                candidates.push((px, py));
+            }
+        }
+    }
+
+    let partial_occluders: Vec<&CoverElement> = elements
+        .iter()
+        .enumerate()
+        .filter(|(j, o)| *j != ti && !is_secure_element(o) && is_partial_occluder(t, o))
+        .map(|(_, o)| o)
+        .collect();
+    let secure_elements: Vec<&CoverElement> = elements
+        .iter()
+        .enumerate()
+        .filter(|(j, o)| *j != ti && is_secure_element(o))
+        .map(|(_, o)| o)
+        .collect();
+
+    let mut secure_blocking_exposed: Option<&CoverElement> = None;
+    for (px, py) in candidates {
+        if !contains_point(t, px, py) {
+            continue;
+        }
+        if partial_occluders
+            .iter()
+            .any(|o| contains_point(&o.bounds, px, py))
+        {
+            continue;
+        }
+        if let Some(sec) = secure_elements
+            .iter()
+            .find(|o| contains_point(&o.bounds, px, py))
+        {
+            secure_blocking_exposed.get_or_insert(*sec);
+            continue;
+        }
+        let ignored_containers = collect_ignored_containers_at(elements, ti, px, py);
+        return CoverRecheck::Clear {
+            x: px,
+            y: py,
+            ignored_containers,
+        };
+    }
+
+    if let Some(sec) = secure_blocking_exposed {
+        return CoverRecheck::Covered {
+            by_ref: sec.ref_id.clone(),
+            by_role: sec.role.clone(),
+            reason: "secure_element",
+        };
+    }
+
     CoverRecheck::Clear {
-        x: px,
-        y: py,
-        ignored_containers,
+        x: cx,
+        y: cy,
+        ignored_containers: center_ignored_containers,
     }
 }
 

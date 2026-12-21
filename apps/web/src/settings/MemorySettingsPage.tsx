@@ -159,6 +159,7 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
     handleDreamNow,
     handleCancelDream,
     handleEnablePeerSync,
+    observeStatus: observeDreamStatus,
   } = useMemoryDreamActions({
     homeClient: hostCtx.client,
     client,
@@ -192,8 +193,13 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
 
   useSettingsV1Location(SETTINGS_MEMORY_PATH);
 
+  // Status frames also settle a "Dream now" run that answered `running`.
+  const observeDreamStatusRef = useLatestRef(observeDreamStatus);
   // oxlint-disable-next-line goat/react-effect-budget -- Subscribe to live host memory_status push frames via HostClient while Settings > Memory is mounted.
-  useEffect(() => client.watchMemoryStatus(setFeed), [client]);
+  useEffect(() => client.watchMemoryStatus((next) => {
+    setFeed(next);
+    observeDreamStatusRef.current(next);
+  }), [client, observeDreamStatusRef]);
 
   const statusReady = feed.state === "ready" && feed.status !== null;
   const status = feed.status;

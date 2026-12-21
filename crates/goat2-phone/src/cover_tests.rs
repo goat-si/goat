@@ -350,3 +350,162 @@ fn issue_6590_safe_fill_focus_point_avoids_inline_attachment_chip_and_fails_clos
     assert_eq!(find_safe_fill_focus_point(&secure_role_els, "@e2"), None);
     assert_eq!(find_safe_fill_focus_point(&secure_role_els, "@e4"), None);
 }
+
+#[test]
+fn partial_drawer_over_fullscreen_scrim_picks_exposed_strip_and_fails_closed_if_secure() {
+    // Fullscreen dismiss scrim button `{x:0, y:47, w:390, h:763}` behind a left drawer
+    // `{x:0, y:0, w:320, h:844}`: center (195, 428.5) is covered by the drawer, while the right
+    // strip x in (320..390) is exposed.
+    let tree = vec![
+        el("@e0", "window", 0.0, 0.0, 390.0, 844.0),
+        el("@e1", "button", 0.0, 47.0, 390.0, 763.0),
+        el("@e2", "group", 0.0, 0.0, 320.0, 844.0),
+    ];
+    match recheck_ref_tap_cover(&tree, "@e1") {
+        CoverRecheck::Clear {
+            x,
+            y,
+            ignored_containers,
+        } => {
+            assert!(
+                x > 320.0 && x < 390.0,
+                "expected tap point on exposed right strip (320..390), got ({x}, {y})"
+            );
+            assert!(
+                (47.0..=810.0).contains(&y),
+                "expected tap point inside scrim y range, got ({x}, {y})"
+            );
+            assert_eq!(ignored_containers, vec!["window".to_owned()]);
+        }
+        other => panic!("expected Clear on exposed strip, got {other:?}"),
+    }
+
+    // If a secure element covers the exposed right strip, cover recheck MUST fail closed.
+    let mut with_secure_strip = tree;
+    let mut secure = el("@e9", "secure_text_field", 320.0, 47.0, 70.0, 763.0);
+    secure.is_secure = true;
+    with_secure_strip.push(secure);
+    assert_eq!(
+        recheck_ref_tap_cover(&with_secure_strip, "@e1"),
+        CoverRecheck::Covered {
+            by_ref: "@e9".to_owned(),
+            by_role: "secure_text_field".to_owned(),
+            reason: "secure_element",
+        }
+    );
+}
+
+#[test]
+fn truncated_large_list_cover_recheck_requires_explicit_full_security_attestation() {
+    let row = json!({
+        "elementRef": { "snapshotId": "s1", "refId": "@e12" },
+        "role": "button",
+        "label": "Thread 12",
+        "bounds": { "x": 16.0, "y": 140.0, "width": 358.0, "height": 64.0 },
+        "enabled": true,
+        "isSecure": false
+    });
+    let wrapper = json!({
+        "elementRef": { "snapshotId": "s1", "refId": "@e1" },
+        "role": "scroll_area",
+        "label": "",
+        "bounds": { "x": 0.0, "y": 0.0, "width": 390.0, "height": 844.0 },
+        "enabled": true,
+        "isSecure": false
+    });
+
+    // 1) Unattested truncated trees (either `truncated` or `elementsTruncated`) fail closed.
+    assert_eq!(
+        parse_cover_elements(
+            &json!({ "elements": [wrapper.clone(), row.clone()], "truncated": true })
+        ),
+        None
+    );
+    assert_eq!(
+        parse_cover_elements(
+            &json!({ "elements": [wrapper.clone(), row.clone()], "elementsTruncated": true })
+        ),
+        None
+    );
+
+    // 2) Fully attested truncated large-list snapshot parses cleanly and supports cover recheck.
+    for trunc_key in ["truncated", "elementsTruncated"] {
+        let attested = json!({
+            "elements": [wrapper.clone(), row.clone()],
+            trunc_key: true,
+            "elementsMalformed": false,
+            "locked": false,
+            "secureScreenDetected": false,
+            "privacyCurtainActive": false,
+            "hasPasswordField": false,
+            "surfaceAttested": true
+        });
+        let parsed = parse_cover_elements(&attested)
+            .unwrap_or_else(|| panic!("attested {trunc_key}: true should parse"));
+        assert_eq!(
+            recheck_ref_tap_cover(&parsed, "@e12"),
+            CoverRecheck::Clear {
+                x: 195.0,
+                y: 172.0,
+                ignored_containers: vec!["scroll_area".to_owned()],
+            }
+        );
+    }
+
+    // 3) Even with attestations, malformed elements, password field, missing attestation, or any
+    //    secure element inside the slice MUST still fail closed (`None`).
+    let base_attested = || {
+        json!({
+            "elements": [wrapper.clone(), row.clone()],
+            "truncated": true,
+            "elementsMalformed": false,
+            "locked": false,
+            "secureScreenDetected": false,
+            "privacyCurtainActive": false,
+            "hasPasswordField": false,
+            "surfaceAttested": true
+        })
+    };
+    for (name, mut detail) in [
+        ("elementsMalformed", {
+            let mut d = base_attested();
+            d["elementsMalformed"] = json!(true);
+            d
+        }),
+        ("hasPasswordField", {
+            let mut d = base_attested();
+            d["hasPasswordField"] = json!(true);
+            d
+        }),
+        ("locked", {
+            let mut d = base_attested();
+            d["locked"] = json!(true);
+            d
+        }),
+        ("surfaceAttested_false", {
+            let mut d = base_attested();
+            d["surfaceAttested"] = json!(false);
+            d
+        }),
+        ("secure_element_present", {
+            let mut d = base_attested();
+            d["elements"].as_array_mut().unwrap().push(json!({
+                "elementRef": { "snapshotId": "s1", "refId": "@e99" },
+                "role": "secure_text_field",
+                "label": "Passcode",
+                "bounds": { "x": 16.0, "y": 300.0, "width": 200.0, "height": 44.0 },
+                "enabled": true,
+                "isSecure": true
+            }));
+            d
+        }),
+    ] {
+        assert_eq!(
+            parse_cover_elements(&detail),
+            None,
+            "truncated case `{name}` must fail closed"
+        );
+        // Ensure mutating back doesn't leak across iterations.
+        detail["truncated"] = json!(true);
+    }
+}

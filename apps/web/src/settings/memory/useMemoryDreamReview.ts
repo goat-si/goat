@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useHostContext } from "../../host/HostProvider.tsx";
 import {
   type MemoryDreamPendingApproval,
+  type MemoryStatusSnapshot,
 } from "../../host/memory.ts";
 import { memoryDreamPending, memoryDreamResolve } from "../../host/memoryReview.ts";
 import { useWebT } from "../../i18n/index.ts";
@@ -16,6 +17,17 @@ export interface MemoryDreamReviewState {
   readonly resolve: (approve: boolean) => Promise<boolean>;
 }
 
+/**
+ * Which staged proposals a status frame announces (run id and file of each), plus the last finished
+ * run, for hosts that do not announce proposals. Status frames arrive several times a second while
+ * Dreaming runs; the proposal only needs reloading when this changes.
+ */
+export function pendingApprovalsKey(status: MemoryStatusSnapshot | null): string {
+  const approvals = status?.pendingL1Approvals ?? (status?.pendingL1Approval ? [status.pendingL1Approval] : []);
+  const staged = approvals.map((approval) => `${approval.path ?? "MEMORY.md"}@${approval.runId}`).join("|");
+  return status?.dreamLastRunAt ? `${staged}#${status.dreamLastRunAt}` : staged;
+}
+
 /** `scopedClient`: another machine's memory (Settings > Memory there); this host's own by default. */
 export function useMemoryDreamReview(scopedClient?: RemoteMemoryClient | null): MemoryDreamReviewState {
   const webT = useWebT();
@@ -27,6 +39,8 @@ export function useMemoryDreamReview(scopedClient?: RemoteMemoryClient | null): 
   const [resolving, setResolving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const requestSeq = useRef(0);
+  // Proposals the last status frame announced; null until the next ready frame must reload.
+  const loadedKey = useRef<string | null>(null);
 
   // Kept by hand: the memory status subscription below depends on it (a new identity would resubscribe).
   const reload = useCallback(async () => {
@@ -34,6 +48,8 @@ export function useMemoryDreamReview(scopedClient?: RemoteMemoryClient | null): 
     const outcome = await memoryDreamPending(client, transport);
     if (requestSeq.current !== seq) return;
     if (!outcome.ok) {
+      // Retry on the next status frame instead of waiting for the proposals to change.
+      loadedKey.current = null;
       setProposal(null);
       setError(outcome.message);
     } else {
@@ -43,10 +59,20 @@ export function useMemoryDreamReview(scopedClient?: RemoteMemoryClient | null): 
     setLoading(false);
   }, [client, transport]);
 
-  // oxlint-disable-next-line goat/react-effect-budget -- Refresh the staged proposal from host commands whenever live memory status changes.
-  useEffect(() => client.watchMemoryStatus((feed) => {
-    if (feed.state === "ready") void reload();
-  }), [client, reload]);
+  // oxlint-disable-next-line goat/react-effect-budget -- Refresh the staged proposal from host commands when live memory status announces a different set of proposals.
+  useEffect(() => {
+    loadedKey.current = null;
+    return client.watchMemoryStatus((feed) => {
+      if (feed.state !== "ready") {
+        loadedKey.current = null;
+        return;
+      }
+      const key = pendingApprovalsKey(feed.status);
+      if (key === loadedKey.current) return;
+      loadedKey.current = key;
+      void reload();
+    });
+  }, [client, reload]);
 
   const resolve = async (approve: boolean) => {
     const expectedRunId = proposal?.runId;

@@ -103,6 +103,8 @@ internal interface NativeClientFfiSession {
     val rpcHandle: Any? get() = null
     val composerOutboxHandle: Any? get() = null
     val notesHandle: Any? get() = null
+    val cardIndexesHandle: Any? get() = null
+    val threadSessionHandle: Any? get() = null
 
     val shellCacheBackend: RustShellCacheBackend? get() = null
     val composerDraftsBackend: RustComposerDraftsBackend? get() = null
@@ -221,4 +223,21 @@ internal interface NativeClientFfiSession {
     fun trimMemory(keepActiveSurface: Boolean): NativeTrimReport
     fun shutdown(nowMs: Long): NativeQuiesceReport
     fun ffiMetrics(): FfiBoundaryMetricsSnapshot
+
+    // Wave 18-A: Managed sockets (GSB1/inline ping), SQLite v3 root cards, shell summary, card sync cursors
+    fun openManagedSocketWithOptions(
+        environmentId: String,
+        options: PenOpenSocketRequest,
+        managedOptions: RustManagedSocketOptions,
+        listener: RustManagedSocketListener?,
+        nowMs: Long,
+    ): Boolean = false
+    fun sendManagedText(socketId: String, text: String): Boolean = false
+    fun managedSocketInfo(socketId: String): RustManagedSocketInfo? = null
+    fun queryRootCardsPage(query: RustRootCardsPageQuery): RustShellCardsPage? = null
+    fun shellSummaryCounts(): RustShellSummaryCounts? = null
+    fun hydrateCardIndexes(): Long? = null
+    fun getCardSyncCursor(environmentId: String): String? = null
+    fun setCardSyncCursor(environmentId: String, cursor: String): Boolean = false
+    fun clearCardSyncCursor(environmentId: String): Boolean = false
 }

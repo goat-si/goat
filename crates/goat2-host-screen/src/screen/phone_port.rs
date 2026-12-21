@@ -8,6 +8,7 @@
 //!   and triggers an uncatchable `taint_abort` piercing guest `try/catch`. Only [`Effect::NotSent`]
 //!   reports `nothingSent: true`.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -276,7 +277,7 @@ pub struct PhoneCandidateHint {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PhoneError {
     code: &'static str,
-    message: &'static str,
+    message: Cow<'static, str>,
     effect: Effect,
     next_step: Option<&'static str>,
     raw_code: Option<SafeRefusalCode>,
@@ -295,12 +296,24 @@ impl PhoneError {
     pub fn new(code: &'static str, message: &'static str, effect: Effect) -> Self {
         Self {
             code,
-            message,
+            message: Cow::Borrowed(message),
             effect,
             next_step: None,
             raw_code: None,
             extra: None,
         }
+    }
+
+    /// Replaces the static refusal message with a strictly allowlisted, pre-sanitized string
+    /// (for example an allowlisted Apple/CoreSimulator launch-rejection error domain and code).
+    pub(super) fn with_sanitized_message(mut self, message: String) -> Self {
+        self.message = Cow::Owned(message);
+        self
+    }
+
+    pub(super) fn with_effect(mut self, effect: Effect) -> Self {
+        self.effect = effect;
+        self
     }
 
     pub fn not_sent(code: &'static str, next_step: &'static str) -> Self {
@@ -352,8 +365,8 @@ impl PhoneError {
         self.code
     }
 
-    pub fn message(&self) -> &'static str {
-        self.message
+    pub fn message(&self) -> &str {
+        self.message.as_ref()
     }
 
     pub fn effect(&self) -> Effect {

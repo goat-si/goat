@@ -92,6 +92,10 @@ pub fn extract_embedded_policy_subcode(detail: &serde_json::Value) -> Option<&'s
         "protected_surface" => Some("protected_surface"),
         "approval_prompt_blocked" => Some("approval_prompt_blocked"),
         "input_injector_unavailable" => Some("input_injector_unavailable"),
+        "background_hid_unavailable" => Some("background_hid_unavailable"),
+        "partial_touch_injection_refused" => Some("partial_touch_injection_refused"),
+        "client_disconnected" => Some("client_disconnected"),
+        "secret_handle_required" => Some("secret_handle_required"),
         _ => None,
     };
     if let Some(code) = detail
@@ -263,6 +267,10 @@ pub(crate) fn policy_denied_code(code: &str) -> &'static str {
         "stale_node" => "stale_node",
         "target_node_not_found" => "target_node_not_found",
         "ambiguous_after_ax_reconnect" => "ambiguous_after_ax_reconnect",
+        "background_hid_unavailable" => "background_hid_unavailable",
+        "partial_touch_injection_refused" => "partial_touch_injection_refused",
+        "client_disconnected" => "client_disconnected",
+        "secret_handle_required" => "secret_handle_required",
         other => secure_fill_refusal_code(other)
             .or_else(|| sensitive_surface_refusal_code(other))
             .or_else(|| transient_busy_code(other))
@@ -441,6 +449,18 @@ pub fn recovery_next_step(code: &str) -> Option<&'static str> {
         "screen_context_mismatch" => Some(
             "The screen context changed during capture (dimensions, rotation, foreground app, or active window); call phone.observe() again.",
         ),
+        "background_hid_unavailable" => Some(
+            "Headless background HID is unavailable for this iOS Simulator (CoreDevice UniversalHID failed closed without stealing macOS focus); nothing was sent. Verify simulator/Xcode CoreDevice readiness or restart the simulator, then retry phone.observe().",
+        ),
+        "partial_touch_injection_refused" => Some(
+            "A touch gesture failed partway through after initial contact (best-effort ACTION_CANCEL was sent; effect unknown). Call phone.observe() to verify screen state (and phone.releaseHid() if needed) before acting again.",
+        ),
+        "client_disconnected" => Some(
+            "The phone sidecar or device client disconnected before completing the request. Check device.list / screen.discover() and call phone.observe() to verify connection state before retrying.",
+        ),
+        "secret_handle_required" => Some(
+            "A secret handle is required for this secure operation; nothing was sent. Request a credential via goat_handoff_create and pass the secret handle to phone.fillSecret().",
+        ),
         _ => None,
     }
 }
@@ -494,6 +514,10 @@ mod tests {
             "stale_node",
             "target_node_not_found",
             "ambiguous_after_ax_reconnect",
+            "background_hid_unavailable",
+            "partial_touch_injection_refused",
+            "client_disconnected",
+            "secret_handle_required",
         ] {
             assert_eq!(
                 policy_denied_code(code),

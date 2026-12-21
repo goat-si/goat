@@ -385,6 +385,9 @@ pub async fn external_source_remove(service: &MemoryService, source_id: String) 
     Ok(external_value(res))
 }
 
+/// `memory_dream_now`. A real run answers at once with `status: "running"` and its run id, and
+/// settles in the background; the outcome arrives in `MemoryStatus.dreamRecentOutcomes`. An LLM run
+/// takes 30-180 s, past the client's 15 s command timeout. A dry run still answers with its report.
 pub async fn dream_now(service: &MemoryService, dry_run: Option<bool>) -> CommandReply {
     let dream_model = service.dream_model_config();
     let opts = super::dream::TransactionalDreamOptions {
@@ -396,6 +399,14 @@ pub async fn dream_now(service: &MemoryService, dry_run: Option<bool>) -> Comman
         pinned_options: dream_model.selection.and_then(|s| s.options),
         ..super::dream::TransactionalDreamOptions::default()
     };
+    if !opts.dry_run
+        && let Some(service) = service.upgrade_arc()
+    {
+        return Ok(CommandValue {
+            memory_dream: Some(Box::new(service.start_dream_now(opts))),
+            ..CommandValue::default()
+        });
+    }
     let outcome = service
         .run_transactional_dream_now(opts)
         .await
@@ -464,6 +475,7 @@ pub async fn resolve_dream(
         service
             .dream_engine()
             .dismiss_pending_l1(expected_run_id)
+            .await
             .map_err(map_cmd_err)?
     };
     if resolved && let Err(error) = service.refresh_status_now().await {

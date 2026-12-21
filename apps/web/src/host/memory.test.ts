@@ -736,6 +736,7 @@ describe("Memory v2 constants, readMemoryStatusDetail, and v2 command wrappers",
       dreamLastRunTier: null,
       dreamLastRunModel: null,
       dreamLastRunSummary: null,
+      dreamRecentOutcomes: [],
     });
 
     // Supports camelCase v2 status fields
@@ -750,6 +751,10 @@ describe("Memory v2 constants, readMemoryStatusDetail, and v2 command wrappers",
       dreamLastRunAt: "2026-12-02T04:00:00Z",
       dreamStage: "consolidate",
       hasGitDir: true,
+      dreamRecentOutcomes: [
+        { runId: "dream-b", status: "failed", finishedAt: "2026-12-02T04:02:00Z", factsWritten: 0, error: "I/O error: disk full" },
+        { runId: "dream-a", status: "completed", finishedAt: "2026-12-02T04:01:00Z", factsWritten: 3, fallbackReason: "agentic_timeout" },
+      ],
       semantic: {
         enabled: true,
         state: "ready_warm",
@@ -773,6 +778,10 @@ describe("Memory v2 constants, readMemoryStatusDetail, and v2 command wrappers",
     expect(camelDetail.semantic.indexedChunks).toBe(48);
     expect(camelDetail.semantic.lastBuiltAt).toBe("2026-12-02T04:00:00Z");
     expect(camelDetail.semantic.vectorBuild).toEqual({ reason: "changed_files", provider: "bekko", outcome: "committed", items: 2, chunks: 48, durationMs: 12 });
+    expect(camelDetail.dreamRecentOutcomes).toEqual([
+      { runId: "dream-b", status: "failed", finishedAt: "2026-12-02T04:02:00Z", factsWritten: 0, error: "I/O error: disk full" },
+      { runId: "dream-a", status: "completed", finishedAt: "2026-12-02T04:01:00Z", factsWritten: 3, fallbackReason: "agentic_timeout" },
+    ]);
 
     // Supports snake_case wire payloads defensively
     const snakeRaw = {
@@ -786,6 +795,12 @@ describe("Memory v2 constants, readMemoryStatusDetail, and v2 command wrappers",
       dream_last_run_at: "2026-12-01T23:00:00Z",
       dream_stage: "gate",
       has_git_dir: true,
+      dream_recent_outcomes: [
+        { run_id: "dream-c", status: "skipped", finished_at: "2026-12-01T23:01:00Z", facts_written: 0, note: "cancelled" },
+        { run_id: "", status: "completed" },
+        { run_id: "dream-d", status: "exploded" },
+        "not an outcome",
+      ],
       semantic: {
         enabled: true,
         state: "downloading",
@@ -807,6 +822,10 @@ describe("Memory v2 constants, readMemoryStatusDetail, and v2 command wrappers",
     expect(snakeDetail.semantic.state).toBe("downloading");
     expect(snakeDetail.semantic.downloadPercent).toBe(64);
     expect(snakeDetail.semantic.lastBuiltAt).toBe("2026-12-01T23:00:00Z");
+    // Malformed outcomes are dropped, never surfaced as a settled run.
+    expect(snakeDetail.dreamRecentOutcomes).toEqual([
+      { runId: "dream-c", status: "skipped", finishedAt: "2026-12-01T23:01:00Z", factsWritten: 0, note: "cancelled" },
+    ]);
   });
 
   it("sends v2 commands and parses camelCase/snake_case responses cleanly", async () => {

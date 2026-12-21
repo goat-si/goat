@@ -396,6 +396,139 @@ private class DirectNativeSupervisorFleetBinding(
         guardFfi("stats", 0) { handle.stats().activeSockets.toInt() }
     }
 
+    // ---- Wave 17-D: Cross-host Hub failover & one-hop machine interest folding ----
+
+    override fun configureHubFailover(config: RustHubFailoverConfig): Boolean = synchronized(lock) {
+        guardFfi("configureHubFailover", false) {
+            handle.configureHubFailover(DirectSupervisorFailoverMappers.toFfiConfig(config))
+            drainEventsQuietlyLocked()
+            true
+        }
+    }
+
+    override fun setPreferredHub(preferredHubId: String?, nowMs: Long): RustHubFailoverState? = synchronized(lock) {
+        val normalizedHubId = preferredHubId?.let(::clampUtf8Bytes)?.takeIf { it.isNotEmpty() }
+        guardFfi("setPreferredHub", null) {
+            val state = handle.setPreferredHub(normalizedHubId, nowMs.coerceAtLeast(0L).toULong())
+            drainEventsQuietlyLocked()
+            DirectSupervisorFailoverMappers.mapState(state)
+        }
+    }
+
+    override fun setHubFailoverCandidates(
+        preferredHubId: String?,
+        candidates: List<RustHubCandidate>,
+        nowMs: Long,
+    ): RustHubFailoverState? = synchronized(lock) {
+        val normalizedHubId = preferredHubId?.let(::clampUtf8Bytes)?.takeIf { it.isNotEmpty() }
+        val normalizedCandidates = candidates.mapNotNull { candidate ->
+            val envId = clampUtf8Bytes(candidate.environmentId)
+            if (envId.isEmpty()) null else DirectSupervisorFailoverMappers.toFfiCandidate(candidate.copy(environmentId = envId))
+        }
+        guardFfi("setHubFailoverCandidates", null) {
+            val state = handle.setHubFailoverCandidates(
+                preferredHubId = normalizedHubId,
+                candidates = normalizedCandidates,
+                nowMs = nowMs.coerceAtLeast(0L).toULong(),
+            )
+            drainEventsQuietlyLocked()
+            DirectSupervisorFailoverMappers.mapState(state)
+        }
+    }
+
+    override fun promoteStandbyHub(environmentId: String, nowMs: Long): RustHubFailoverState? = synchronized(lock) {
+        val envId = clampUtf8Bytes(environmentId)
+        if (envId.isEmpty()) return@synchronized null
+        guardFfi("promoteStandbyHub", null) {
+            val state = handle.promoteStandbyHub(envId, nowMs.coerceAtLeast(0L).toULong())
+            drainEventsQuietlyLocked()
+            DirectSupervisorFailoverMappers.mapState(state)
+        }
+    }
+
+    override fun reportHubHealth(
+        environmentId: String,
+        health: RustHubHealth,
+        nowMs: Long,
+    ): RustHubFailoverState? = synchronized(lock) {
+        val envId = clampUtf8Bytes(environmentId)
+        if (envId.isEmpty()) return@synchronized null
+        guardFfi("reportHubHealth", null) {
+            val state = handle.reportHubHealth(
+                environmentId = envId,
+                health = DirectSupervisorFailoverMappers.toFfiHealth(health),
+                nowMs = nowMs.coerceAtLeast(0L).toULong(),
+            )
+            drainEventsQuietlyLocked()
+            DirectSupervisorFailoverMappers.mapState(state)
+        }
+    }
+
+    override fun resetHubFailoverFailures(nowMs: Long): RustHubFailoverState? = synchronized(lock) {
+        guardFfi("resetHubFailoverFailures", null) {
+            val state = handle.resetHubFailoverFailures(nowMs.coerceAtLeast(0L).toULong())
+            drainEventsQuietlyLocked()
+            DirectSupervisorFailoverMappers.mapState(state)
+        }
+    }
+
+    override fun setHubFailbackProbeAllowed(allowed: Boolean, nowMs: Long): RustHubFailoverState? = synchronized(lock) {
+        guardFfi("setHubFailbackProbeAllowed", null) {
+            val state = handle.setHubFailbackProbeAllowed(allowed, nowMs.coerceAtLeast(0L).toULong())
+            drainEventsQuietlyLocked()
+            DirectSupervisorFailoverMappers.mapState(state)
+        }
+    }
+
+    override fun hubFailoverState(): RustHubFailoverState? = synchronized(lock) {
+        guardFfi("hubFailoverState", null) {
+            DirectSupervisorFailoverMappers.mapState(handle.hubFailoverState())
+        }
+    }
+
+    override fun hubFailoverNextDeadlineMs(nowMs: Long): Long? = synchronized(lock) {
+        guardFfi("hubFailoverNextDeadlineMs", null) {
+            handle.hubFailoverNextDeadlineMs(nowMs.coerceAtLeast(0L).toULong())?.toLong()
+        }
+    }
+
+    override fun hubFailoverWatchedIds(): List<String> = synchronized(lock) {
+        guardFfi("hubFailoverWatchedIds", emptyList()) { handle.hubFailoverWatchedIds() }
+    }
+
+    override fun foldMachineInterest(
+        input: RustMachineInterestInput,
+        nowMs: Long,
+    ): RustFoldedMachineInterestPlan? = synchronized(lock) {
+        val normalizedInput = input.copy(
+            routeEnvironmentId = input.routeEnvironmentId?.let(::clampUtf8Bytes)?.takeIf { it.isNotEmpty() },
+            explicitPeerId = input.explicitPeerId?.let(::clampUtf8Bytes)?.takeIf { it.isNotEmpty() },
+            persistedFocusedEnvironmentId = input.persistedFocusedEnvironmentId?.let(::clampUtf8Bytes)?.takeIf { it.isNotEmpty() },
+            visibleEnvironmentIds = input.visibleEnvironmentIds.map(::clampUtf8Bytes).filter { it.isNotEmpty() },
+        )
+        guardFfi("foldMachineInterest", null) {
+            val plan = handle.foldMachineInterest(
+                input = DirectSupervisorFailoverMappers.toFfiInterestInput(normalizedInput),
+                nowMs = nowMs.coerceAtLeast(0L).toULong(),
+            )
+            drainEventsQuietlyLocked()
+            DirectSupervisorFailoverMappers.mapPlan(plan)
+        }
+    }
+
+    override fun foldInterestLevels(
+        levels: List<RustMachineInterestLevel>,
+        hidden: Boolean,
+    ): RustMachineInterestLevel? = synchronized(lock) {
+        guardFfi("foldInterestLevels", null) {
+            val res = handle.foldInterestLevels(
+                levels = levels.map(DirectSupervisorFailoverMappers::toFfiInterestLevel),
+                hidden = hidden,
+            )
+            DirectSupervisorFailoverMappers.mapInterestLevel(res)
+        }
+    }
+
     override fun close() {
         runCatching { handle.close() }
     }

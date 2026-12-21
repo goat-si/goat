@@ -284,6 +284,7 @@ impl MemoryService {
             .as_ref()
             .and_then(|r| r.resolved_model.clone());
         snap.dream_last_run_summary = last_finished.as_ref().and_then(|r| r.usage_summary.clone());
+        snap.dream_recent_outcomes = self.dream.recent_outcomes();
         snap.tombstone_purge_progress = self.tombstone_purge_progress();
 
         self.status_tx.send_replace(snap.clone());

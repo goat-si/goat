@@ -47,6 +47,12 @@ internal object DirectNativeClientUniFfi {
         else -> null
     }
 
+    fun defaultManagedSocketOptions(): RustManagedSocketOptions? =
+        DirectNativeClientWave18Helpers.defaultManagedSocketOptions()
+
+    fun defaultRootCardsPageQuery(): RustRootCardsPageQuery? =
+        DirectNativeClientWave18Helpers.defaultRootCardsPageQuery()
+
     fun openSession(
         conversationsDbPath: String,
         shellStorePath: String?,
@@ -89,6 +95,7 @@ internal object DirectNativeClientUniFfi {
         private val rpc by lazy { handle.rpc() }
         private val composerOutbox by lazy { handle.composerOutbox() }
         private val notesStore by lazy { handle.notes() }
+        private val cardIndexes by lazy { handle.cardIndexes() }
         private val threadSession by lazy { handle.threadSession() }
 
         override val rawHandle: Any get() = handle
@@ -98,6 +105,8 @@ internal object DirectNativeClientUniFfi {
         override val rpcHandle: Any get() = rpc
         override val composerOutboxHandle: Any get() = composerOutbox
         override val notesHandle: Any get() = notesStore
+        override val cardIndexesHandle: Any get() = cardIndexes
+        override val threadSessionHandle: Any get() = threadSession
 
         override val shellCacheBackend: RustShellCacheBackend by lazy {
             DirectNativeClientMappers.wrapShellCache(shellCache)
@@ -632,5 +641,61 @@ internal object DirectNativeClientUniFfi {
                 offscreenSuppressedEventsTotal = raw.offscreenSuppressedEventsTotal.toLong(),
             )
         }
+
+        // ---- Wave 18-A: Managed sockets (GSB1/inline ping), SQLite v3 root cards, cursors ----
+
+        override fun openManagedSocketWithOptions(
+            environmentId: String,
+            options: PenOpenSocketRequest,
+            managedOptions: RustManagedSocketOptions,
+            listener: RustManagedSocketListener?,
+            nowMs: Long,
+        ): Boolean {
+            DirectNativeClientWave18Helpers.openManagedSocketWithOptions(
+                handle = handle,
+                environmentId = environmentId,
+                options = options,
+                managedOptions = managedOptions,
+                listener = listener,
+                nowMs = nowMs,
+            )
+            return true
+        }
+
+        override fun sendManagedText(socketId: String, text: String): Boolean {
+            handle.sendText(socketId, text)
+            return true
+        }
+
+        override fun managedSocketInfo(socketId: String): RustManagedSocketInfo? =
+            runCatching { handle.managedSocketInfo(socketId)?.let(DirectNativeClientWave18Helpers::mapManagedSocketInfo) }
+                .getOrNull()
+
+        override fun queryRootCardsPage(query: RustRootCardsPageQuery): RustShellCardsPage? =
+            runCatching {
+                val ffiQuery = DirectNativeClientWave18Helpers.toFfiRootCardsQuery(query)
+                DirectNativeClientWave18Helpers.mapCardsPage(handle.queryRootCardsPage(ffiQuery))
+            }.getOrNull()
+
+        override fun shellSummaryCounts(): RustShellSummaryCounts? =
+            runCatching { DirectNativeClientWave18Helpers.mapShellSummary(handle.shellSummaryCounts()) }.getOrNull()
+
+        override fun hydrateCardIndexes(): Long? =
+            runCatching { handle.hydrateCardIndexes().toLong() }.getOrNull()
+
+        override fun getCardSyncCursor(environmentId: String): String? =
+            runCatching { handle.getCardSyncCursor(environmentId) }.getOrNull()
+
+        override fun setCardSyncCursor(environmentId: String, cursor: String): Boolean =
+            runCatching {
+                handle.setCardSyncCursor(environmentId, cursor)
+                true
+            }.getOrDefault(false)
+
+        override fun clearCardSyncCursor(environmentId: String): Boolean =
+            runCatching {
+                handle.clearCardSyncCursor(environmentId)
+                true
+            }.getOrDefault(false)
     }
 }

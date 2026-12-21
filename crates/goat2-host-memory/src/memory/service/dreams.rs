@@ -74,16 +74,10 @@ impl MemoryService {
         &self,
         expected_run_id: Option<String>,
     ) -> Result<MemoryPendingL1ActionResult, MemoryError> {
-        let dream = Arc::clone(&self.dream);
-        let exp = expected_run_id.clone();
-        let dismissed =
-            tokio::task::spawn_blocking(move || dream.dismiss_pending_l1_matching(exp.as_deref()))
-                .await
-                .map_err(|e| {
-                    MemoryError::Io(std::io::Error::other(format!(
-                        "pending L1 dismiss worker failed: {e}"
-                    )))
-                })??;
+        let dismissed = self
+            .dream
+            .dismiss_pending_l1_matching(expected_run_id.as_deref())
+            .await?;
         let _ = self.refresh_status_now().await;
         match dismissed {
             Some(run_id) => Ok(MemoryPendingL1ActionResult {
@@ -127,7 +121,72 @@ impl MemoryService {
         opts: TransactionalDreamOptions,
         now: DateTime<Utc>,
     ) -> Result<TransactionalDreamResult, MemoryError> {
-        let outcome = self.dream.run_transactional_dream(self, now, &opts).await?;
+        // The service names the run so an error is published under the id a joined "Dream now"
+        // follows (the engine reports this id as the active run).
+        let run_id = format!("dream-{}", Uuid::new_v4().simple());
+        let result = self
+            .dream
+            .run_transactional_dream_as(self, now, &opts, run_id.clone())
+            .await;
+        self.settle_transactional_dream(&opts, result, run_id).await
+    }
+
+    /// Answers "Dream now" at once: claims the run slot, starts the run in the background and
+    /// returns a `running` report with its id. While another transactional run is active it returns
+    /// that run's id instead (the caller follows it in `dreamRecentOutcomes`); while recovery or the
+    /// legacy cycle holds the slot it returns a `skipped` report, as before.
+    pub fn start_dream_now(self: &Arc<Self>, opts: TransactionalDreamOptions) -> MemoryDreamReport {
+        let Some(admission) = self.dream.try_admit() else {
+            return match self.dream.active_run_id() {
+                Some(active) => crate::memory::dream::running_report(active),
+                None => crate::memory::dream::busy_report(),
+            };
+        };
+        let run_id = admission.run_id().to_owned();
+        let svc = Arc::clone(self);
+        let panicked_id = run_id.clone();
+        tokio::spawn(async move {
+            let worker = Arc::clone(&svc);
+            let run = tokio::spawn(async move {
+                let result = worker
+                    .dream
+                    .run_transactional_dream_admitted(&worker, Utc::now(), &opts, &admission)
+                    .await;
+                let run_id = admission.run_id().to_owned();
+                // The outcome is published before the slot is freed.
+                let _ = worker
+                    .settle_transactional_dream(&opts, result, run_id)
+                    .await;
+                drop(admission);
+            });
+            if let Err(err) = run.await {
+                tracing::error!(target: "goat2_host_memory::memory::dream", run_id = %panicked_id, %err, "background dream run task failed");
+                svc.dream
+                    .record_failed_run(panicked_id, "dream_task_panicked".to_owned(), false);
+                svc.mark_status_dirty();
+            }
+        });
+        crate::memory::dream::running_report(run_id)
+    }
+
+    /// Post-run work shared by every transactional run, then the run's published outcome: every
+    /// settled run except an "already_running" skip (dry runs too: a "Dream now" may have joined
+    /// one), and a failed outcome for an error.
+    async fn settle_transactional_dream(
+        &self,
+        opts: &TransactionalDreamOptions,
+        result: Result<TransactionalDreamResult, MemoryError>,
+        run_id: String,
+    ) -> Result<TransactionalDreamResult, MemoryError> {
+        let outcome = match result {
+            Ok(outcome) => outcome,
+            Err(err) => {
+                self.dream
+                    .record_failed_run(run_id, err.to_string(), opts.dry_run);
+                self.mark_status_dirty();
+                return Err(err);
+            }
+        };
         if !opts.dry_run
             && !outcome.cancelled
             && self.is_enabled()
@@ -179,7 +238,9 @@ impl MemoryService {
                 tracing::warn!(target: "goat2_host_memory::memory::service", %err, "failed to record dreaming run in .history/runs.jsonl");
             }
         }
-        if !opts.dry_run && !outcome.cancelled {
+        if outcome.note.as_deref() != Some("already_running") {
+            self.dream
+                .record_outcome(crate::memory::dream::outcome_of(&outcome));
             self.mark_status_dirty();
         }
         Ok(outcome)

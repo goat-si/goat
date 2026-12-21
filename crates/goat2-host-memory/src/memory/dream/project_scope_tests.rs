@@ -539,13 +539,34 @@ async fn unavailable_agentic_dream_leaves_pending_recovery_and_history_untouched
     fs::write(&pending, original).unwrap();
     let history = root.join(".history/runs.jsonl");
     let before = fs::read(&history).ok();
-    let outcome = crate::memory::commands::dream_now(&svc, None)
+    let started = crate::memory::commands::dream_now(&svc, None)
         .await
         .unwrap()
         .memory_dream
         .unwrap();
+    assert_eq!(started.status, MemoryDreamStatus::Running);
+    // The run settles in the background; its outcome and report follow in the status.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let outcome = loop {
+        if let Some(found) = svc
+            .dream_engine()
+            .recent_outcomes()
+            .into_iter()
+            .find(|o| o.run_id == started.run_id)
+        {
+            break found;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the dream never settled"
+        );
+        // discipline-allow: test-fixed-sleep bounded 10 s poll of in-process dream outcomes, no child process
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
     assert_eq!(outcome.status, MemoryDreamStatus::Failed);
-    assert_eq!(outcome.executed_tier.as_deref(), Some("agentic"));
+    let report = svc.last_dream_report().unwrap();
+    assert_eq!(report.run_id, started.run_id);
+    assert_eq!(report.executed_tier.as_deref(), Some("agentic"));
     assert_eq!(
         svc.refresh_status_now()
             .await
