@@ -2,6 +2,7 @@ package si.goat.mobile.features.prs.list
 
 import si.goat.mobile.features.prs.data.PullRequestLiveSubscriptionStore
 import si.goat.mobile.features.prs.data.PullRequestRefreshSignals
+import si.goat.mobile.features.prs.data.recordChangedRefreshEpochs
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -72,6 +73,7 @@ class PullRequestListStateHolder(
     private var loadMoreJob: Job? = null
     private var statsJob: Job? = null
     private var liveSubscriptionJob: Job? = null
+    private var liveEpochsSeeded = false
     private val seenRefreshEpochByEnv = mutableMapOf<String, Long>()
     private var actionPending = false
 
@@ -129,13 +131,16 @@ class PullRequestListStateHolder(
 
     fun startLiveSubscriptions() {
         if (liveSubscriptionJob?.isActive == true) return
+        if (!liveEpochsSeeded) {
+            seenRefreshEpochByEnv.putAll(PullRequestLiveSubscriptionStore.refreshEpochByEnv.value)
+            liveEpochsSeeded = true
+        }
         liveSubscriptionJob = scope.launch(dispatcher) {
             PullRequestLiveSubscriptionStore.refreshEpochByEnv.collect { epochs ->
                 val targetEnvs = environments.mapTo(mutableSetOf()) { it.id }
-                val bumped = epochs.any { (envId, epoch) ->
-                    (targetEnvs.isEmpty() || envId in targetEnvs) && seenRefreshEpochByEnv.put(envId, epoch) != epoch
+                if (recordChangedRefreshEpochs(epochs, targetEnvs, seenRefreshEpochByEnv) && environmentsLoaded) {
+                    reloadForCurrentScope(resetPages = true)
                 }
-                if (bumped && environmentsLoaded) reloadForCurrentScope(resetPages = true)
             }
         }
     }

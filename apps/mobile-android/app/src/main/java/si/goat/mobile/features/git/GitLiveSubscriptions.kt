@@ -125,9 +125,11 @@ internal class GitLiveSubscriptionController {
     private var activeKey: BindingKey? = null
     private var activeRpc: LiveViewHostRpc? = null
     private val activeSubs = mutableListOf<Pair<String, String>>()
+    private var workspaceSubId: String? = null
 
-    val isRunning: Boolean get() = activeKey != null
+    val isRunning: Boolean get() = activeKey != null && activeSubs.isNotEmpty()
     val activeSubIds: Set<String> get() = activeSubs.mapTo(LinkedHashSet()) { it.second }
+    val activeWorkspaceSubId: String? get() = workspaceSubId
 
     fun start(
         liveRpc: LiveViewHostRpc?,
@@ -155,7 +157,7 @@ internal class GitLiveSubscriptionController {
         }
         val workspaceParams = JSONObject()
             .put("cwd", cleanCwd)
-            .put("directories", JSONArray())
+            .put("directories", JSONArray().put(""))
             .apply {
                 cleanThread?.let { put("threadId", it) }
                 machineRef?.let { put("machine", JSONObject(it.toString())) }
@@ -173,10 +175,15 @@ internal class GitLiveSubscriptionController {
             environmentId = cleanEnv,
             topic = TOPIC_SUBSCRIBE_WORKSPACE,
             params = workspaceParams,
-        )?.let { subId -> activeSubs += cleanEnv to subId }
+        )?.let { subId ->
+            activeSubs += cleanEnv to subId
+            workspaceSubId = subId
+        }
 
-        activeRpc = liveRpc
-        activeKey = nextKey
+        if (activeSubs.isNotEmpty()) {
+            activeRpc = liveRpc
+            activeKey = nextKey
+        }
     }
 
     fun stop() {
@@ -187,6 +194,7 @@ internal class GitLiveSubscriptionController {
             }
         }
         activeSubs.clear()
+        workspaceSubId = null
         activeRpc = null
         activeKey = null
     }
@@ -209,6 +217,7 @@ internal fun BindGitLiveSubscriptions(
     threadId: String?,
     active: Boolean = true,
     onActiveChanged: (Boolean) -> Unit = {},
+    onWorkspaceSubIdChanged: (String?) -> Unit = {},
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
     val paneVisible = LocalWorkspacePaneVisible.current
@@ -226,21 +235,25 @@ internal fun BindGitLiveSubscriptions(
     val effectiveActive = active && paneVisible && lifecycleStarted
     val controller = remember { GitLiveSubscriptionController() }
     val latestOnActiveChanged by rememberUpdatedState(onActiveChanged)
+    val latestOnWorkspaceSubIdChanged by rememberUpdatedState(onWorkspaceSubIdChanged)
     val liveRpc = coreClient as? LiveViewHostRpc
 
     LaunchedEffect(controller, coreClient, liveRpc, environmentId, cwd, threadId, effectiveActive) {
-        latestOnActiveChanged(effectiveActive)
         if (effectiveActive && !cwd.isNullOrBlank()) {
             val (transportEnv, machineRef) = resolveGitSubscriptionRoute(coreClient, environmentId)
             controller.start(liveRpc, transportEnv, cwd, threadId, machineRef)
+            latestOnWorkspaceSubIdChanged(controller.activeWorkspaceSubId)
         } else {
             controller.stop()
+            latestOnWorkspaceSubIdChanged(null)
         }
+        latestOnActiveChanged(effectiveActive)
     }
 
     DisposableEffect(controller) {
         onDispose {
             controller.stop()
+            latestOnWorkspaceSubIdChanged(null)
             latestOnActiveChanged(false)
         }
     }

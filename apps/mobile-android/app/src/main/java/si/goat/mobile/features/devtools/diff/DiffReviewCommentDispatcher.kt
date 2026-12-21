@@ -1,5 +1,7 @@
 package si.goat.mobile.features.devtools.diff
 
+import java.net.URI
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -29,6 +31,12 @@ data class DiffInlinePrCommentEvent(
     val outcome: DiffInlinePrCommentOutcome,
 )
 
+internal sealed interface LinkedPrLookupResult {
+    data class Found(val ref: PullRequestRef) : LinkedPrLookupResult
+    data object None : LinkedPrLookupResult
+    data class Error(val message: String) : LinkedPrLookupResult
+}
+
 /**
  * Wires inline diff-line review comment submission from [DiffViewerScreen] / [DevToolsDestinations]
  * into canonical linked-PR review submission (`pull_request_submit_review`) and refresh signals.
@@ -56,25 +64,48 @@ object DiffReviewCommentDispatcher {
         }
     }
 
+    internal suspend fun lookupLinkedPrRef(
+        coreClient: GoatCoreClient,
+        environmentId: String,
+        threadId: String,
+    ): LinkedPrLookupResult {
+        val envId = environmentId.trim()
+        val rawTid = HostScopedThreadId.parse(threadId, envId).threadId.trim()
+        if (envId.isEmpty() || rawTid.isEmpty()) return LinkedPrLookupResult.None
+        val result = try {
+            coreClient.loadThreadPullRequests(envId, rawTid)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (ex: Exception) {
+            return LinkedPrLookupResult.Error(ex.message ?: "Failed to load linked pull requests.")
+        }
+        val linked = when (result) {
+            is CoreValueResult.Success -> result.value
+            is CoreValueResult.Failure -> {
+                return if (result.isUnavailable) LinkedPrLookupResult.None else LinkedPrLookupResult.Error(result.message)
+            }
+        }
+        val valid = linked.filter { '/' in it.repository && it.number > 0 }
+        val chosen = valid.firstOrNull { it.snapshot?.state == PullRequestState.OPEN }
+            ?: valid.firstOrNull()
+            ?: return LinkedPrLookupResult.None
+        val host = runCatching { URI(chosen.url).host }.getOrNull()?.takeIf { it.isNotBlank() }
+        return LinkedPrLookupResult.Found(
+            PullRequestRef(
+                environmentId = envId,
+                projectId = chosen.projectId.orEmpty(),
+                repository = chosen.repository,
+                number = chosen.number,
+                host = host,
+            ),
+        )
+    }
+
     suspend fun resolveLinkedPrRef(
         coreClient: GoatCoreClient,
         environmentId: String,
         threadId: String,
-    ): PullRequestRef? {
-        val envId = environmentId.trim()
-        val rawTid = HostScopedThreadId.parse(threadId, envId).threadId.trim()
-        if (envId.isEmpty() || rawTid.isEmpty()) return null
-        val linked = (runCatching { coreClient.loadThreadPullRequests(envId, rawTid) }.getOrNull()
-            as? CoreValueResult.Success)?.value.orEmpty()
-        val valid = linked.filter { '/' in it.repository && it.number > 0 }
-        val chosen = valid.firstOrNull { it.snapshot?.state == PullRequestState.OPEN } ?: valid.firstOrNull() ?: return null
-        return PullRequestRef(
-            environmentId = envId,
-            projectId = chosen.projectId.orEmpty(),
-            repository = chosen.repository,
-            number = chosen.number,
-        )
-    }
+    ): PullRequestRef? = (lookupLinkedPrRef(coreClient, environmentId, threadId) as? LinkedPrLookupResult.Found)?.ref
 
     suspend fun submitInlinePrReviewComment(
         coreClient: GoatCoreClient,
@@ -91,11 +122,24 @@ object DiffReviewCommentDispatcher {
         }
         val position = toPullRequestReviewPosition(target)
             ?: return DiffInlinePrCommentOutcome.Skipped("Selected diff line has no anchorable line number.")
-        val prRef = cachedPrRef ?: resolveLinkedPrRef(coreClient, environmentId, threadId)
-            ?: return DiffInlinePrCommentOutcome.NoLinkedPr
-        val expectedHeadSha = runCatching {
+        val prRef = cachedPrRef ?: when (val lookup = lookupLinkedPrRef(coreClient, environmentId, threadId)) {
+            is LinkedPrLookupResult.Found -> lookup.ref
+            is LinkedPrLookupResult.None -> return DiffInlinePrCommentOutcome.NoLinkedPr
+            is LinkedPrLookupResult.Error -> {
+                val failed = DiffInlinePrCommentOutcome.Failed(lookup.message)
+                emitOutcomeKey?.takeIf { it.isNotBlank() }?.let { key ->
+                    _outcomes.tryEmit(DiffInlinePrCommentEvent(threadKey = key, outcome = failed))
+                }
+                return failed
+            }
+        }
+        val expectedHeadSha = try {
             (coreClient.loadPullRequestDetail(prRef) as? CoreValueResult.Success)?.value?.headSha
-        }.getOrNull()?.takeIf { it.isNotBlank() }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            null
+        }?.takeIf { it.isNotBlank() }
 
         val result = try {
             coreClient.submitPullRequestReview(
@@ -113,6 +157,8 @@ object DiffReviewCommentDispatcher {
                     expectedHeadSha = expectedHeadSha,
                 ),
             )
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (ex: Exception) {
             CoreValueResult.Failure(ex.message ?: "Failed to submit inline PR review comment.")
         }

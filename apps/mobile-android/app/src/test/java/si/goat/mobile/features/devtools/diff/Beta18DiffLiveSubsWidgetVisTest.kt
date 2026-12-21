@@ -56,6 +56,8 @@ import si.goat.mobile.features.prs.data.PullRequestListInput
 import si.goat.mobile.features.prs.data.PullRequestListResult
 import si.goat.mobile.features.prs.data.PullRequestLiveSubscriptionController
 import si.goat.mobile.features.prs.data.PullRequestLiveSubscriptionStore
+import si.goat.mobile.features.prs.data.findMatchingLivePrChange
+import si.goat.mobile.features.prs.data.recordChangedRefreshEpochs
 import si.goat.mobile.features.prs.data.PullRequestMergeability
 import si.goat.mobile.features.prs.data.PullRequestRef
 import si.goat.mobile.features.prs.data.PullRequestRefreshSignals
@@ -300,9 +302,12 @@ class Beta18DiffLiveSubsWidgetVisTest {
                 ),
             )
 
-            // Verify delegated onSubmitReviewComment path (DevToolsDestinations -> DiffViewerScreen) submits once and surfaces errors.
+            // Verify delegated onSubmitReviewComment path (DevToolsDestinations -> DiffViewerScreen):
+            // 1) Rejected sendMessage must NEVER invoke delegated PR post.
+            // 2) Accepted sendMessage invokes delegated PR post AFTER banner update so PR errors are never overwritten.
             val submittedReviews = mutableListOf<PullRequestSubmitReviewInput>()
-            var failNext = true
+            var rejectThreadSend = true
+            var failNextPr = true
             val base = PreviewGoatCoreClient()
             val linked = ThreadPullRequestLink(
                 url = "https://github.com/goat-si/goat/pull/702",
@@ -316,13 +321,14 @@ class Beta18DiffLiveSubsWidgetVisTest {
             )
             val spyClient = object : GoatCoreClient by base {
                 override fun threadKey(environmentId: String, threadId: String): String = "$environmentId::$threadId"
-                override suspend fun sendMessage(threadId: String, text: String): CoreActionResult = CoreActionResult.Accepted
+                override suspend fun sendMessage(threadId: String, text: String): CoreActionResult =
+                    if (rejectThreadSend) CoreActionResult.Rejected("Thread is read-only") else CoreActionResult.Accepted
                 override suspend fun loadThreadPullRequests(environmentId: String, threadId: String): CoreValueResult<List<ThreadPullRequestLink>> =
                     CoreValueResult.Success(listOf(linked))
                 override suspend fun submitPullRequestReview(input: PullRequestSubmitReviewInput): CoreValueResult<Unit> {
                     submittedReviews += input
-                    return if (failNext) {
-                        failNext = false
+                    return if (failNextPr) {
+                        failNextPr = false
                         CoreValueResult.Failure("Review comments disabled")
                     } else {
                         CoreValueResult.Success(Unit)
@@ -341,33 +347,35 @@ class Beta18DiffLiveSubsWidgetVisTest {
             val path = vm.uiState.value.selectedFilePath!!
             val target = DiffLineCommentTarget(path, DiffLineItem("l-2", DiffLineKind.DELETION, 9, null, "old()"))
 
-            // Delegated submit: ViewModel skips direct PR post; DevToolsDestinations callback posts and emits failure outcome.
-            vm.submitReviewComment(target, "Check removal", postToLinkedPr = false)
-            val failOutcome = DiffReviewCommentDispatcher.submitInlinePrReviewComment(
-                coreClient = spyClient,
-                environmentId = "env-1",
-                threadId = "thr-delegated",
-                target = target,
-                commentBody = "Check removal",
-                emitOutcomeKey = "env-1::thr-delegated",
-            )
-            assertTrue(failOutcome is DiffInlinePrCommentOutcome.Failed)
+            val delegatedHandler: (DiffLineCommentTarget, String) -> Unit = { t, body ->
+                backgroundScope.launch {
+                    DiffReviewCommentDispatcher.submitInlinePrReviewComment(
+                        coreClient = spyClient,
+                        environmentId = "env-1",
+                        threadId = "thr-delegated",
+                        target = t,
+                        commentBody = body,
+                        emitOutcomeKey = "env-1::thr-delegated",
+                    )
+                }
+            }
+
+            // 1) Rejected sendMessage must gate delegatedHandler so PR is never posted.
+            vm.submitReviewComment(target, "Should not post to PR", postToLinkedPr = false, onAcceptedInlineComment = delegatedHandler)
+            assertEquals("Rejected thread send must not invoke PR review submit", 0, submittedReviews.size)
+            assertEquals("Thread is read-only", vm.uiState.value.actionBannerMessage)
+
+            // 2) Accepted sendMessage invokes delegatedHandler after state update; PR error is preserved.
+            rejectThreadSend = false
+            vm.submitReviewComment(target, "Check removal", postToLinkedPr = false, onAcceptedInlineComment = delegatedHandler)
             assertEquals(1, submittedReviews.size)
             assertTrue(
-                "Failure banner must surface PR error instead of hiding it",
+                "Failure banner must surface PR error instead of being overwritten",
                 vm.uiState.value.actionBannerMessage?.contains("Review comments disabled") == true,
             )
 
-            // Retry succeeds and emits Posted outcome cleanly.
-            val okOutcome = DiffReviewCommentDispatcher.submitInlinePrReviewComment(
-                coreClient = spyClient,
-                environmentId = "env-1",
-                threadId = "thr-delegated",
-                target = target,
-                commentBody = "Check removal",
-                emitOutcomeKey = "env-1::thr-delegated",
-            )
-            assertTrue(okOutcome is DiffInlinePrCommentOutcome.Posted)
+            // 3) Retry succeeds and updates banner deterministically.
+            vm.submitReviewComment(target, "Check removal again", postToLinkedPr = false, onAcceptedInlineComment = delegatedHandler)
             assertEquals(2, submittedReviews.size)
             assertEquals("Posted review comment & PR #702 inline comment.", vm.uiState.value.actionBannerMessage)
         }
@@ -378,8 +386,18 @@ class Beta18DiffLiveSubsWidgetVisTest {
 
     @Test
     fun p0_5_gitLiveSubscriptionsWireOverviewAndBranchesAndPauseOnStop() = runTest(UnconfinedTestDispatcher()) {
-        val rpc = RecordingLiveViewRpc()
+        // Offline / null subId must NOT latch activeKey so retries succeed when host attaches.
+        val offlineRpc = object : LiveViewHostRpc {
+            override suspend fun performLiveViewRpc(environmentId: String?, method: String, params: JSONObject, clientRequestId: String?) =
+                CoreValueResult.Failure("offline")
+            override fun subscribeLiveViewTopicWithId(scopeId: String, environmentId: String?, topic: String, params: JSONObject?): String? = null
+            override fun unsubscribeLiveViewTopic(environmentId: String?, subId: String) = Unit
+        }
         val subController = GitLiveSubscriptionController()
+        subController.start(offlineRpc, environmentId = "env-1", cwd = "/repo/goat", threadId = "thr-git")
+        assertFalse("Failed null subscriptions must not latch isRunning=true", subController.isRunning)
+
+        val rpc = RecordingLiveViewRpc()
         subController.start(rpc, environmentId = "env-1", cwd = "/repo/goat", threadId = "thr-git")
         assertTrue(subController.isRunning)
         assertEquals(2, rpc.subscriptions.size)
@@ -387,6 +405,10 @@ class Beta18DiffLiveSubsWidgetVisTest {
             setOf(GitLiveSubscriptionController.TOPIC_SUBSCRIBE_VCS_BRANCH, GitLiveSubscriptionController.TOPIC_SUBSCRIBE_WORKSPACE),
             rpc.subscriptions.map { it.topic }.toSet(),
         )
+        val wsCall = rpc.subscriptions.first { it.topic == GitLiveSubscriptionController.TOPIC_SUBSCRIBE_WORKSPACE }
+        assertEquals("subscribe_workspace must watch root dir [\"\"]", 1, wsCall.params?.optJSONArray("directories")?.length())
+        assertEquals("", wsCall.params?.optJSONArray("directories")?.optString(0))
+        val activeWsSubId = subController.activeWorkspaceSubId!!
 
         val base = PreviewGoatCoreClient()
         var statusCalls = 0
@@ -408,6 +430,7 @@ class Beta18DiffLiveSubsWidgetVisTest {
         }
         val overview = GitOverviewController(GoatThreadRef("env-1", "thr-git"), spyClient, backgroundScope)
         val branches = GitBranchesController(GoatThreadRef("env-1", "thr-git"), spyClient, backgroundScope)
+        overview.setActiveWorkspaceSubId(activeWsSubId)
         overview.startLiveSubscriptions()
         branches.startLiveSubscriptions()
         overview.load(refresh = false)
@@ -428,18 +451,30 @@ class Beta18DiffLiveSubsWidgetVisTest {
         assertEquals("feat/live-push", overview.uiState.value.status?.refName)
         assertEquals("feat/live-push", branches.uiState.value.status?.refName)
 
-        // Live workspace_changed triggers status refresh.
-        val callsBeforeWorkspace = statusCalls
+        // Unrelated workspace subId must NOT trigger cross-workspace reload even with root "".
+        val callsBeforeUnrelated = statusCalls
         assertTrue(
             GitLiveSubscriptionStore.acceptFrame(
                 JSONObject()
                     .put("type", "workspace_changed")
-                    .put("subId", "sub-2")
-                    .put("directories", JSONArray().put("/repo/goat/src"))
+                    .put("subId", "sub-other-repo")
+                    .put("directories", JSONArray().put(""))
                     .put("overflow", false),
             ),
         )
-        assertTrue("workspace_changed must refresh GitOverviewController", statusCalls > callsBeforeWorkspace)
+        assertEquals("Unrelated subId must not reload this GitOverviewController", callsBeforeUnrelated, statusCalls)
+
+        // Live workspace_changed for our active subId with relative dir triggers status refresh.
+        assertTrue(
+            GitLiveSubscriptionStore.acceptFrame(
+                JSONObject()
+                    .put("type", "workspace_changed")
+                    .put("subId", activeWsSubId)
+                    .put("directories", JSONArray().put("apps/mobile-android"))
+                    .put("overflow", false),
+            ),
+        )
+        assertTrue("workspace_changed with relative dir must refresh GitOverviewController", statusCalls > callsBeforeUnrelated)
 
         // Stop pauses both RPC subscriptions and controller collectors (hidden screens do zero work).
         subController.stop()
@@ -460,8 +495,8 @@ class Beta18DiffLiveSubsWidgetVisTest {
         GitLiveSubscriptionStore.acceptFrame(
             JSONObject()
                 .put("type", "workspace_changed")
-                .put("subId", "sub-2")
-                .put("directories", JSONArray().put("/repo/goat"))
+                .put("subId", activeWsSubId)
+                .put("directories", JSONArray().put(""))
                 .put("overflow", true),
         )
         assertEquals("Stopped overview controller must not update while paused", "feat/live-push", overview.uiState.value.status?.refName)
@@ -623,6 +658,44 @@ class Beta18DiffLiveSubsWidgetVisTest {
         assertEquals(listAfterStop, listCalls)
         assertEquals(detailAfterStop, detailCalls)
         assertEquals("Live Updated Title", detailVm.state.value.detail?.title)
+
+        // Stale replay prevention: opening a fresh holder/VM when store already has cached values must NOT double-load.
+        val listBeforeReopen = listCalls
+        val reopenedList = PullRequestListStateHolder(
+            coreClient = spyClient,
+            preferencesStore = InMemoryPullRequestListPreferencesStore(),
+            scope = backgroundScope,
+            dispatcher = dispatcher,
+        )
+        reopenedList.start()
+        assertEquals("Reopened list must only run initial load, not replay stale epoch", listBeforeReopen + 1, listCalls)
+
+        val detailBeforeReopen = detailCalls
+        val reopenedDetail = PullRequestDetailViewModel(
+            target = target,
+            coreClient = spyClient,
+            draftStore = ThreadDraftStore(),
+            scope = backgroundScope,
+            dispatcher = dispatcher,
+        )
+        assertEquals("Reopened detail must only run initial load, not replay stale change", detailBeforeReopen + 1, detailCalls)
+        reopenedList.stopLiveSubscriptions()
+        reopenedDetail.stopLiveSubscriptions()
+
+        // Multi-env epoch tracking must record ALL updated envs without short-circuiting.
+        val seen = mutableMapOf<String, Long>()
+        assertTrue(recordChangedRefreshEpochs(mapOf("env-1" to 5L, "env-2" to 7L), setOf("env-1", "env-2"), seen))
+        assertEquals(mapOf("env-1" to 5L, "env-2" to 7L), seen)
+        assertFalse("Second check with same epochs must not re-trigger", recordChangedRefreshEpochs(mapOf("env-1" to 5L, "env-2" to 7L), setOf("env-1", "env-2"), seen))
+
+        // Cross-host PR lookup must not collide when detailUrl host is known.
+        assertNull(
+            findMatchingLivePrChange(
+                byKey = PullRequestLiveSubscriptionStore.changesByKey.value,
+                detailUrl = "https://ghe.example.com/goat-si/goat/pull/88",
+                target = target,
+            ),
+        )
     }
 
     @Test

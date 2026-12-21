@@ -146,10 +146,25 @@ internal fun findMatchingLivePrChange(
     detailUrl: String?,
     target: PullRequestTarget,
 ): PullRequestChangedEvent? {
-    val detailHost = detailUrl?.let { runCatching { java.net.URI(it).host }.getOrNull() }
+    val detailHost = detailUrl?.let { runCatching { java.net.URI(it).host }.getOrNull() }?.takeIf { it.isNotBlank() }
     val exactKey = PullRequestLiveSubscriptionStore.keyFor(detailHost, target.repository, target.number)
-    return byKey[exactKey]
-        ?: byKey.values.firstOrNull { it.repository == target.repository && it.number == target.number }
+    byKey[exactKey]?.let { return it }
+    if (detailHost != null) return null
+    return byKey.values.firstOrNull { it.repository == target.repository && it.number == target.number }
+}
+
+internal fun recordChangedRefreshEpochs(
+    epochs: Map<String, Long>,
+    targetEnvs: Set<String>,
+    seenRefreshEpochByEnv: MutableMap<String, Long>,
+): Boolean {
+    var bumped = false
+    for ((envId, epoch) in epochs) {
+        if (targetEnvs.isEmpty() || envId in targetEnvs) {
+            if (seenRefreshEpochByEnv.put(envId, epoch) != epoch) bumped = true
+        }
+    }
+    return bumped
 }
 
 internal fun applyLivePrChangeToDetail(

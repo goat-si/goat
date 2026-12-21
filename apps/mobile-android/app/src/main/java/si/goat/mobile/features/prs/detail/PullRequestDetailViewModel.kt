@@ -54,6 +54,7 @@ class PullRequestDetailViewModel(
     private val previousPrompts = mutableMapOf<String, String>()
     private var liveChecksJob: Job? = null
     private var liveSubscriptionJob: Job? = null
+    private var liveBaselineSeeded = false
     private var lastAppliedLiveChange: PullRequestChangedEvent? = null
 
     // Each read takes a number; a response applies only while its read is the newest, so a slow older read
@@ -74,6 +75,10 @@ class PullRequestDetailViewModel(
 
     fun startLiveSubscriptions() {
         if (liveSubscriptionJob?.isActive == true) return
+        if (!liveBaselineSeeded) {
+            lastAppliedLiveChange = findMatchingLivePrChange(PullRequestLiveSubscriptionStore.changesByKey.value, _state.value.detail?.url, target)
+            liveBaselineSeeded = true
+        }
         liveSubscriptionJob = scope.launch(dispatcher) {
             PullRequestLiveSubscriptionStore.changesByKey.collect { byKey ->
                 val ev = findMatchingLivePrChange(byKey, _state.value.detail?.url, target) ?: return@collect

@@ -164,14 +164,23 @@ fun GoatDestinationRegistry.registerDevToolsDestinations(coreClient: GoatCoreCli
                 null
             },
             onSubmitReviewComment = { target, commentBody ->
+                val resolvedEnv = args.environmentId.ifBlank {
+                    coreClient.workspace.value.hosts.firstOrNull { it.isActive }?.id
+                        ?: coreClient.workspace.value.hosts.firstOrNull()?.id.orEmpty()
+                }
+                val resolvedKey = if (resolvedEnv.isNotEmpty()) {
+                    coreClient.threadKey(resolvedEnv, reviewRoute.ref.threadId)
+                } else {
+                    args.scopedThreadId
+                }
                 reviewScope.launch {
                     DiffReviewCommentDispatcher.submitInlinePrReviewComment(
                         coreClient = coreClient,
-                        environmentId = args.environmentId,
+                        environmentId = resolvedEnv,
                         threadId = reviewRoute.ref.threadId,
                         target = target,
                         commentBody = commentBody,
-                        emitOutcomeKey = args.scopedThreadId,
+                        emitOutcomeKey = resolvedKey,
                     )
                 }
             },

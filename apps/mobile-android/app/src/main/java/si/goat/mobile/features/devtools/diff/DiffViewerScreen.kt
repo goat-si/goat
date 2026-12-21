@@ -776,9 +776,12 @@ fun DiffViewerScreen(
                 val activeTarget = commentTarget
                 val trimmed = commentDraft.trim()
                 if (trimmed.isNotEmpty()) {
-                    val inlineHandler = if (activeTarget != null) onSubmitReviewComment else null
-                    viewModel.submitReviewComment(activeTarget, trimmed, postToLinkedPr = inlineHandler == null)
-                    if (activeTarget != null && inlineHandler != null) inlineHandler(activeTarget, trimmed)
+                    viewModel.submitReviewComment(
+                        target = activeTarget,
+                        commentBody = trimmed,
+                        postToLinkedPr = onSubmitReviewComment == null,
+                        onAcceptedInlineComment = onSubmitReviewComment,
+                    )
                 }
                 showCommentSheet = false
                 commentTarget = null

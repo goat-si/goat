@@ -112,9 +112,14 @@ fun PullRequestsScreen(
     LaunchedEffect(holder) { holder.start() }
 
     val uiState by holder.uiState.collectAsStateWithLifecycle()
+    val workspaceSnapshot by coreClient.workspace.collectAsStateWithLifecycle()
+    val connectedTargetEnvIds = remember(uiState.targetEnvironmentIds, workspaceSnapshot.hosts) {
+        val onlineIds = workspaceSnapshot.hosts.filter { it.isOnline }.mapTo(mutableSetOf()) { it.id }
+        if (onlineIds.isEmpty()) uiState.targetEnvironmentIds else uiState.targetEnvironmentIds.filter { it in onlineIds }
+    }
     BindPullRequestRefreshesSubscriptions(
         coreClient = coreClient,
-        environmentIds = uiState.targetEnvironmentIds,
+        environmentIds = connectedTargetEnvIds,
         onActiveChanged = { active ->
             if (active) holder.startLiveSubscriptions() else holder.stopLiveSubscriptions()
         },

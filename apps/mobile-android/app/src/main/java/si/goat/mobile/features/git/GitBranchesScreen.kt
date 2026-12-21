@@ -118,17 +118,23 @@ class GitBranchesController(
 
     private val loadedCursors = mutableSetOf<Int?>()
     private var liveSubscriptionJob: Job? = null
-    private var lastAppliedBranchEvent: VcsBranchChangedEvent? = null
+    private var liveBaselineSeeded = false
+    private var lastAppliedBranchesByCwd: Map<String, VcsBranchChangedEvent> = emptyMap()
 
     fun startLiveSubscriptions() {
         if (liveSubscriptionJob?.isActive == true) return
+        if (!liveBaselineSeeded) {
+            lastAppliedBranchesByCwd = GitLiveSubscriptionStore.branchesByCwd.value
+            liveBaselineSeeded = true
+        }
         liveSubscriptionJob = scope.launch {
             GitLiveSubscriptionStore.branchesByCwd.collect { byCwd ->
+                val previous = lastAppliedBranchesByCwd
+                lastAppliedBranchesByCwd = byCwd
                 val current = _uiState.value.status ?: return@collect
                 val cwd = current.cwd?.trim().takeUnless { it.isNullOrEmpty() } ?: return@collect
                 val event = byCwd[cwd] ?: return@collect
-                if (event == lastAppliedBranchEvent) return@collect
-                lastAppliedBranchEvent = event
+                if (event == previous[cwd]) return@collect
                 _uiState.update { state ->
                     val st = state.status ?: return@update state
                     state.copy(status = st.copy(refName = event.refName, isRepo = event.isRepo))

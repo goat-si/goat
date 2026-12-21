@@ -274,11 +274,7 @@ class DiffViewerViewModel(
         if (linkedPrResolved) return cachedLinkedPrRef
         val envId = resolvedEnvironmentId()?.takeIf { it.isNotBlank() } ?: return null
         val rawTid = rawThreadId()?.takeIf { it.isNotBlank() } ?: return null
-        val linked = runCatching { activeClient.loadThreadPullRequests(envId, rawTid) }.getOrNull() as? CoreValueResult.Success ?: return null
-        val first = linked.value.firstOrNull()
-        if (first != null && '/' in first.repository && first.number > 0) {
-            cachedLinkedPrRef = PullRequestRef(envId, first.projectId.orEmpty(), first.repository, first.number)
-        }
+        cachedLinkedPrRef = DiffReviewCommentDispatcher.resolveLinkedPrRef(activeClient, envId, rawTid)
         linkedPrResolved = true
         return cachedLinkedPrRef
     }
@@ -438,6 +434,7 @@ class DiffViewerViewModel(
         target: DiffLineCommentTarget?,
         commentBody: String,
         postToLinkedPr: Boolean = true,
+        onAcceptedInlineComment: ((DiffLineCommentTarget, String) -> Unit)? = null,
     ) {
         val trimmed = commentBody.trim(); if (trimmed.isEmpty()) return
         val threadKey = scopedThreadKey()
@@ -457,7 +454,8 @@ class DiffViewerViewModel(
                     val created = PrReviewCommentItem("local-${UUID.randomUUID()}", "You", trimmed, postedPath, target?.unifiedLineNumber, false)
                     if (postedPath.isNotEmpty()) localCommentsByFile.getOrPut(postedPath) { mutableListOf() }.add(created)
                     ReviewCommentSelectionStore.clear()
-                    val prOutcome = if (postToLinkedPr && target != null) {
+                    val delegated = target != null && onAcceptedInlineComment != null
+                    val prOutcome = if (!delegated && postToLinkedPr && target != null) {
                         val envId = resolvedEnvironmentId().orEmpty()
                         val rawTid = rawThreadId().orEmpty()
                         if (envId.isNotEmpty() && rawTid.isNotEmpty()) {
@@ -487,6 +485,11 @@ class DiffViewerViewModel(
                             reviewComments = if (postedPath.isNotEmpty() && cur.selectedFilePath == postedPath) cur.reviewComments + created else cur.reviewComments,
                             actionBannerMessage = banner,
                         )
+                    }
+                    // Dispatch delegated callback strictly AFTER sendMessage succeeds and banner is written
+                    // so rejected thread sends never post to PR and PR outcomes are never overwritten.
+                    if (delegated) {
+                        onAcceptedInlineComment?.invoke(target!!, trimmed)
                     }
                 }
                 is CoreActionResult.Rejected -> _uiState.update { it.copy(isSubmittingComment = false, actionBannerMessage = result.message.ifBlank { result.reason ?: "Failed to submit review comment." }) }
