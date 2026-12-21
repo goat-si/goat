@@ -38,6 +38,7 @@ public final class LiveVoiceV2SessionController {
     public private(set) var droppedUplinkAudioChunkCount: Int = 0
 
     @ObservationIgnored var rustSession: RustLiveVoiceSessionBridge?
+    private var capabilitiesByEnvironment: [String: LiveVoiceV2Capabilities] = [:]
     private var operationToken: UInt64 = 0
     private var activeOffer: LiveVoiceV2Offer?
     private var activeModel: String?
@@ -46,16 +47,20 @@ public final class LiveVoiceV2SessionController {
     private var binding: LiveVoiceV2Binding?
     private var activeSocket: (any LiveVoiceSocketChannel)?
     private var socketTask: Task<Void, Never>?
+    private var audioEventTask: Task<Void, Never>?
+    private var audioEventContinuation: AsyncStream<LiveVoiceAudioEvent>.Continuation?
+    private var uplinkQueue: LiveVoiceUplinkQueue?
     private var uplinkTask: Task<Void, Never>?
-    private var uplinkContinuation: AsyncStream<Data>.Continuation?
     private var elapsedTimerTask: Task<Void, Never>?
     private var activeOutputGeneration: String?
     private var stoppedOutputGeneration: String?
     private var resyncRequestedForSeq: UInt32?
     private var decidedRequestIDs: Set<String> = []
     private var hasAttemptedReconnectForSession = false
+    private var isAudioPausedForInterruption = false
     private var v1SessionID: String?
     private var v1TurnID: UInt64 = 0
+    private let uplinkGate = LiveVoiceUplinkDispatchGate()
 
     public init(
         client: any GoatCoreLiveVoiceProviding,
@@ -64,10 +69,8 @@ public final class LiveVoiceV2SessionController {
         socketFactory: (any LiveVoiceSocketChannelFactory)? = nil,
         reconnectDelayNanoseconds: UInt64 = 400_000_000
     ) {
-        self.client = client
-        self.audioManager = audioManager
-        self.permissionAuthorizer = permissionAuthorizer
-        self.socketFactory = socketFactory
+        self.client = client; self.audioManager = audioManager
+        self.permissionAuthorizer = permissionAuthorizer; self.socketFactory = socketFactory
         self.reconnectDelayNanoseconds = reconnectDelayNanoseconds
     }
 
@@ -76,7 +79,7 @@ public final class LiveVoiceV2SessionController {
             ?? transcriptSegments.last(where: { !$0.text.isEmpty })?.text
     }
 
-    public var canBargeIn: Bool { phase == .speaking || activeOutputGeneration != nil }
+    public var canBargeIn: Bool { !isOutputCut && (phase == .speaking || activeOutputGeneration != nil) }
 
     public var pendingApprovalCount: Int {
         workItems.filter { $0.state == .needsConfirmation && ($0.requestID.map { !decidedRequestIDs.contains($0) } ?? false) }.count
@@ -85,78 +88,87 @@ public final class LiveVoiceV2SessionController {
     /// Selects the highest-capability binary PCM offer supported by the host, falling back to
     /// 16 kHz `local_stt` so unsupported hosts still surface canonical `setup_needed` recovery.
     public nonisolated static func preferredPcmOffer(for capabilities: LiveVoiceV2Capabilities?) -> LiveVoiceV2Offer {
-        let uplinkRate = UInt32(LiveVoicePcmConstants.canonicalUplinkSampleRateHz)
+        let rate = UInt32(LiveVoicePcmConstants.canonicalUplinkSampleRateHz)
         if let capabilities {
-            if capabilities.supportsTransport(.geminiPcm) {
-                return .geminiPcm(format: .pcm16, sampleRateHz: uplinkRate)
-            }
-            if capabilities.supportsTransport(.xaiPcm) {
-                return .xaiPcm(format: .pcm16, sampleRateHz: uplinkRate)
-            }
-            if capabilities.supportsTransport(.localStt) {
-                return .localStt(format: .pcm16, sampleRateHz: uplinkRate)
-            }
+            if capabilities.supportsTransport(.geminiPcm) { return .geminiPcm(format: .pcm16, sampleRateHz: rate) }
+            if capabilities.supportsTransport(.xaiPcm) { return .xaiPcm(format: .pcm16, sampleRateHz: rate) }
+            if capabilities.supportsTransport(.localStt) { return .localStt(format: .pcm16, sampleRateHz: rate) }
         }
-        return .localStt(format: .pcm16, sampleRateHz: uplinkRate)
+        return .localStt(format: .pcm16, sampleRateHz: rate)
     }
 
     @discardableResult
     public func discoverCapabilities(environmentID: String) async throws -> LiveVoiceV2Capabilities {
         let caps = try await client.fetchLiveVoiceV2Capabilities(environmentID: environmentID)
-        capabilities = caps
+        capabilitiesByEnvironment[environmentID] = caps; capabilities = caps
         return caps
     }
 
-    /// Discovers host capabilities (best-effort) and starts a Live Voice v2 session using the
-    /// best supported binary PCM transport (`gemini_pcm` -> `xai_pcm` -> `local_stt`).
+    /// Advances `operationToken` and enters `.connecting` BEFORE capability discovery so
+    /// concurrent `endSession()` or cancellation mid-discovery never leaks microphone activation.
     public func startBestPcmSession(
-        target: LiveVoiceV2Target,
-        model: String? = nil,
-        voice: String? = nil,
-        locale: String? = Locale.current.identifier
-    ) async {
-        let discovered: LiveVoiceV2Capabilities?
-        if let cached = capabilities {
-            discovered = cached
-        } else {
-            discovered = try? await discoverCapabilities(environmentID: target.environmentID)
-        }
-        let offer = Self.preferredPcmOffer(for: discovered)
-        await startSession(target: target, offer: offer, model: model, voice: voice, locale: locale)
-    }
-
-    /// Retries the most recent target and negotiated offer (used by error recovery CTAs).
-    public func retryLastSession(fallbackTarget: LiveVoiceV2Target? = nil) async {
-        guard let target = activeTarget ?? fallbackTarget else { return }
-        let offer = activeOffer ?? Self.preferredPcmOffer(for: capabilities)
-        await startSession(
-            target: target,
-            offer: offer,
-            model: activeModel,
-            voice: activeVoice,
-            locale: activeLocale ?? Locale.current.identifier
-        )
-    }
-
-    // MARK: - Session Lifecycle
-
-    public func startSession(
-        target: LiveVoiceV2Target,
-        offer: LiveVoiceV2Offer,
-        model: String? = nil,
-        voice: String? = nil,
-        locale: String? = Locale.current.identifier
+        target: LiveVoiceV2Target, model: String? = nil, voice: String? = nil,
+        locale: String? = Locale.current.identifier, forceRefreshCapabilities: Bool = false
     ) async {
         guard let targetRef = target.targetRef else {
             transitionToError(.startFailed, detail: LiveVoiceV2Error.invalidTargetRef.localizedDescription)
             return
         }
         if phase.isActiveSession { await endSession(reason: "replaced_by_new_session") }
+        let token = prepareNewSessionState(target: target, offer: nil, model: model, voice: voice, locale: locale)
+        let discovered: LiveVoiceV2Capabilities?
+        if !forceRefreshCapabilities, let cached = capabilitiesByEnvironment[target.environmentID] {
+            discovered = cached; capabilities = cached
+        } else {
+            let fetched = try? await client.fetchLiveVoiceV2Capabilities(environmentID: target.environmentID)
+            guard !Task.isCancelled, isCurrent(token) else { return }
+            if let fetched {
+                capabilitiesByEnvironment[target.environmentID] = fetched
+                capabilities = fetched
+            }
+            discovered = fetched
+        }
+        guard !Task.isCancelled, isCurrent(token) else { return }
+        let offer = Self.preferredPcmOffer(for: discovered)
+        activeOffer = offer
+        await activateAndEstablish(token: token, target: target, targetRef: targetRef, offer: offer, model: model, voice: voice, locale: locale)
+    }
 
+    /// Retries the most recent target, refreshing capabilities for PCM sessions so newly
+    /// configured BYOK providers (`gemini_pcm` / `xai_pcm`) are picked up immediately.
+    public func retryLastSession(fallbackTarget: LiveVoiceV2Target? = nil) async {
+        guard let target = activeTarget ?? fallbackTarget else { return }
+        let locale = activeLocale ?? Locale.current.identifier
+        if let existingOffer = activeOffer, existingOffer.transport == .codexWebrtc || existingOffer.transport == .openaiWebrtc {
+            await startSession(target: target, offer: existingOffer, model: activeModel, voice: activeVoice, locale: locale)
+            return
+        }
+        capabilitiesByEnvironment.removeValue(forKey: target.environmentID)
+        await startBestPcmSession(target: target, model: activeModel, voice: activeVoice, locale: locale, forceRefreshCapabilities: true)
+    }
+
+    // MARK: - Session Lifecycle
+
+    public func startSession(
+        target: LiveVoiceV2Target, offer: LiveVoiceV2Offer, model: String? = nil,
+        voice: String? = nil, locale: String? = Locale.current.identifier
+    ) async {
+        guard let targetRef = target.targetRef else {
+            transitionToError(.startFailed, detail: LiveVoiceV2Error.invalidTargetRef.localizedDescription)
+            return
+        }
+        if phase.isActiveSession { await endSession(reason: "replaced_by_new_session") }
+        let token = prepareNewSessionState(target: target, offer: offer, model: model, voice: voice, locale: locale)
+        await activateAndEstablish(token: token, target: target, targetRef: targetRef, offer: offer, model: model, voice: voice, locale: locale)
+    }
+
+    private func prepareNewSessionState(
+        target: LiveVoiceV2Target, offer: LiveVoiceV2Offer?, model: String?, voice: String?, locale: String?
+    ) -> UInt64 {
         operationToken &+= 1
         let token = operationToken
         activeTarget = target; activeOffer = offer; activeModel = model; activeVoice = voice; activeLocale = locale
-        errorCause = nil; errorDetail = nil; isMuted = false; isOutputCut = false
+        errorCause = nil; errorDetail = nil; isMuted = false; isOutputCut = false; isAudioPausedForInterruption = false
         needsResync = false; lastSeq = 0; resyncRequestedForSeq = nil
         activeOutputGeneration = nil; stoppedOutputGeneration = nil
         decidedRequestIDs.removeAll(); hasAttemptedReconnectForSession = false
@@ -165,27 +177,36 @@ public final class LiveVoiceV2SessionController {
         downlinkSampleRateHz = LiveVoicePcmConstants.defaultDownlinkSampleRateHz
         receivedAudioChunkCount = 0; receivedAudioByteCount = 0; droppedCutAudioChunkCount = 0
         sentAudioChunkCount = 0; sentAudioByteCount = 0; droppedUplinkAudioChunkCount = 0
+        uplinkGate.setEnabled(false, queue: nil)
         phase = .connecting
+        return token
+    }
 
+    private func activateAndEstablish(
+        token: UInt64, target: LiveVoiceV2Target, targetRef: String, offer: LiveVoiceV2Offer,
+        model: String?, voice: String?, locale: String?
+    ) async {
         let rust = RustLiveVoiceSessionBridge(environmentID: target.environmentID)
         rustSession = rust
         try? rust.beginConnect(targetRef: targetRef, provider: nil, voice: voice, model: model)
 
         let permission = await permissionAuthorizer.requestMicrophonePermission()
-        guard isCurrent(token) else { return }
+        guard !Task.isCancelled, isCurrent(token) else { return }
         guard permission.granted else {
             transitionToError(.micDenied, detail: permission.reason)
             return
         }
+
+        let audioSink = startAudioEventConsumer(for: token)
         do {
-            try await audioManager.activateFullDuplex(speakerEnabled: isSpeakerEnabled) { [weak self] event in
-                Task { @MainActor [weak self] in await self?.handleAudioEvent(event, token: token) }
-            }
-            guard isCurrent(token) else {
+            try await audioManager.activateFullDuplex(speakerEnabled: isSpeakerEnabled, onEvent: audioSink)
+            guard !Task.isCancelled, isCurrent(token) else {
+                stopAudioEventConsumer()
                 await audioManager.deactivateAndTeardown(reason: .userEnded)
                 return
             }
         } catch {
+            stopAudioEventConsumer()
             guard isCurrent(token) else { return }
             transitionToError(.micBusy, detail: "Could not activate full-duplex audio.")
             return
@@ -194,9 +215,10 @@ public final class LiveVoiceV2SessionController {
     }
 
     public func bargeIn(reason: String = "user_barge_in") async {
-        guard phase.isActiveSession else { return }
+        guard phase.isActiveSession, canBargeIn else { return }
         _ = rustSession?.triggerBargeIn(reason: reason)
         let targetGeneration = activeOutputGeneration
+        activeOutputGeneration = nil
         isOutputCut = true
         if let targetGeneration { stoppedOutputGeneration = targetGeneration }
         await audioManager.cutAssistantPlayback()
@@ -216,7 +238,25 @@ public final class LiveVoiceV2SessionController {
     public func toggleMute() async { await setMuted(!isMuted) }
 
     public func setMuted(_ muted: Bool) async {
+        if !muted && isAudioPausedForInterruption && phase.isActiveSession {
+            let token = operationToken
+            let audioSink = startAudioEventConsumer(for: token)
+            do {
+                try await audioManager.activateFullDuplex(speakerEnabled: isSpeakerEnabled, onEvent: audioSink)
+                guard isCurrent(token), phase.isActiveSession else {
+                    stopAudioEventConsumer()
+                    await audioManager.deactivateAndTeardown(reason: .userEnded)
+                    return
+                }
+                isAudioPausedForInterruption = false
+            } catch {
+                stopAudioEventConsumer()
+                await failSession(cause: .micBusy, detail: "Could not resume audio after interruption.", token: token)
+                return
+            }
+        }
         isMuted = muted
+        uplinkGate.setMuted(muted)
         if muted { audioLevel = 0 }
         _ = rustSession?.setMuted(muted)
         await audioManager.setMuted(muted)
@@ -258,11 +298,13 @@ public final class LiveVoiceV2SessionController {
         _ = (reason == "background") ? rustSession?.onAppBackgrounded() : rustSession?.endSession(reason: reason)
         operationToken &+= 1
         stopUplinkPump()
+        stopAudioEventConsumer()
         socketTask?.cancel(); socketTask = nil
         elapsedTimerTask?.cancel(); elapsedTimerTask = nil
         activeSocket = nil; binding = nil; activeSession = nil; v1SessionID = nil
         activeOutputGeneration = nil; stoppedOutputGeneration = nil
-        isOutputCut = false; needsResync = false; resyncRequestedForSeq = nil; audioLevel = 0
+        isOutputCut = false; isAudioPausedForInterruption = false
+        needsResync = false; resyncRequestedForSeq = nil; audioLevel = 0
         phase = .idle
 
         if let currentSocket, let currentBinding {
@@ -286,22 +328,43 @@ public final class LiveVoiceV2SessionController {
     }
 
     public func handleAudioInterruption(began: Bool, shouldResume: Bool) async {
+        let token = operationToken
         if began {
-            isMuted = true; audioLevel = 0
-            if phase == .speaking { await audioManager.cutAssistantPlayback(); phase = .listening }
-            if phase.isActiveSession { await audioManager.pauseForInterruption() }
-            else { await audioManager.deactivateAndTeardown(reason: .audioInterruption) }
-        } else if shouldResume, phase.isActiveSession {
-            let token = operationToken
+            isMuted = true
+            uplinkGate.setMuted(true)
+            audioLevel = 0
+            if phase == .speaking {
+                activeOutputGeneration = nil
+                await audioManager.cutAssistantPlayback()
+                phase = .listening
+            }
+            if phase.isActiveSession {
+                isAudioPausedForInterruption = true
+                await audioManager.pauseForInterruption()
+            } else {
+                await audioManager.deactivateAndTeardown(reason: .audioInterruption)
+            }
+        } else if phase.isActiveSession {
+            guard shouldResume else {
+                // Keep session explicitly paused-muted until the user taps Unmute (which reactivates
+                // audio) or fails over cleanly; never leave uplink silently dead while claiming active.
+                isAudioPausedForInterruption = true
+                isMuted = true
+                uplinkGate.setMuted(true)
+                return
+            }
+            let audioSink = makeAudioEventSink()
             do {
-                try await audioManager.activateFullDuplex(speakerEnabled: isSpeakerEnabled) { [weak self] event in
-                    Task { @MainActor [weak self] in await self?.handleAudioEvent(event, token: token) }
-                }
-            } catch { return }
+                try await audioManager.activateFullDuplex(speakerEnabled: isSpeakerEnabled, onEvent: audioSink)
+            } catch {
+                await failSession(cause: .micBusy, detail: "Audio could not resume after interruption.", token: token)
+                return
+            }
             guard isCurrent(token), phase.isActiveSession else {
                 await audioManager.deactivateAndTeardown(reason: .userEnded)
                 return
             }
+            isAudioPausedForInterruption = false
             await audioManager.setMuted(isMuted)
         }
     }
@@ -311,6 +374,87 @@ public final class LiveVoiceV2SessionController {
     public func dismissError() {
         guard phase == .error else { return }
         errorCause = nil; errorDetail = nil; phase = .idle
+    }
+
+    // MARK: - Sequential Audio Event Consumer & FIFO Uplink Pump
+
+    private func startAudioEventConsumer(for token: UInt64) -> @Sendable (LiveVoiceAudioEvent) -> Void {
+        stopAudioEventConsumer()
+        var cont: AsyncStream<LiveVoiceAudioEvent>.Continuation!
+        let stream = AsyncStream<LiveVoiceAudioEvent> { continuation in
+            cont = continuation
+        }
+        audioEventContinuation = cont
+        audioEventTask = Task { @MainActor [weak self] in
+            for await event in stream {
+                guard let self, self.isCurrent(token) else { break }
+                await self.handleAudioEvent(event, token: token)
+            }
+        }
+        return makeAudioEventSink()
+    }
+
+    /// Returns a `@Sendable` sink that feeds raw `.capturedPcm16` straight into the lock-free-style
+    /// FIFO `LiveVoiceUplinkQueue` (zero MainActor hop, strict FIFO ordering) and feeds all
+    /// lifecycle/metering events into the single sequential `audioEventContinuation`.
+    private func makeAudioEventSink() -> @Sendable (LiveVoiceAudioEvent) -> Void {
+        let gate = uplinkGate
+        let cont = audioEventContinuation
+        return { event in
+            if case .capturedPcm16(let pcmData, _) = event {
+                gate.enqueueCapturedPcm16(pcmData)
+                return
+            }
+            cont?.yield(event)
+        }
+    }
+
+    private func stopAudioEventConsumer() {
+        audioEventContinuation?.finish()
+        audioEventContinuation = nil
+        audioEventTask?.cancel()
+        audioEventTask = nil
+    }
+
+    private func startUplinkPump(socket: any LiveVoiceSocketChannel, token: UInt64) {
+        stopUplinkPump()
+        let queue = LiveVoiceUplinkQueue(capacity: LiveVoicePcmConstants.maxUplinkQueueChunks)
+        uplinkQueue = queue
+        uplinkGate.setEnabled(true, queue: queue)
+        uplinkGate.setMuted(isMuted)
+        uplinkTask = Task { [weak self] in
+            while !Task.isCancelled, let chunk = await queue.next() {
+                if Task.isCancelled { break }
+                do {
+                    try await socket.sendBinary(chunk)
+                    let droppedSnapshot = queue.droppedCount
+                    await MainActor.run { [weak self] in
+                        guard let self, self.isCurrent(token) else { return }
+                        self.sentAudioChunkCount += 1
+                        self.sentAudioByteCount += chunk.count
+                        self.droppedUplinkAudioChunkCount = droppedSnapshot
+                    }
+                } catch {
+                    let droppedSnapshot = queue.droppedCount
+                    await MainActor.run { [weak self] in
+                        guard let self, self.isCurrent(token) else { return }
+                        self.droppedUplinkAudioChunkCount = droppedSnapshot
+                        Task { @MainActor [weak self] in
+                            await self?.handleUnexpectedSocketDrop(token: token)
+                        }
+                    }
+                    break
+                }
+            }
+        }
+    }
+
+    private func stopUplinkPump() {
+        uplinkGate.setEnabled(false, queue: nil)
+        uplinkQueue?.finish()
+        uplinkQueue = nil
+        uplinkTask?.cancel()
+        uplinkTask = nil
     }
 
     // MARK: - Internal Session Transport & Frame Reduction
@@ -371,37 +515,6 @@ public final class LiveVoiceV2SessionController {
                 }
             }
         }
-    }
-
-    private func startUplinkPump(socket: any LiveVoiceSocketChannel, token: UInt64) {
-        stopUplinkPump()
-        var cont: AsyncStream<Data>.Continuation!
-        let stream = AsyncStream<Data>(bufferingPolicy: .bufferingNewest(LiveVoicePcmConstants.maxUplinkQueueChunks)) { continuation in
-            cont = continuation
-        }
-        uplinkContinuation = cont
-        uplinkTask = Task { [weak self] in
-            for await chunk in stream {
-                if Task.isCancelled { break }
-                do {
-                    try await socket.sendBinary(chunk)
-                    await MainActor.run { [weak self] in
-                        guard let self, self.isCurrent(token) else { return }
-                        self.sentAudioChunkCount += 1
-                        self.sentAudioByteCount += chunk.count
-                    }
-                } catch {
-                    break
-                }
-            }
-        }
-    }
-
-    private func stopUplinkPump() {
-        uplinkContinuation?.finish()
-        uplinkContinuation = nil
-        uplinkTask?.cancel()
-        uplinkTask = nil
     }
 
     private func handleInboundBinaryAudio(_ rawData: Data, token: UInt64) async {
@@ -560,10 +673,12 @@ public final class LiveVoiceV2SessionController {
     }
 
     private func handleUnexpectedSocketDrop(token: UInt64) async {
-        guard isCurrent(token), phase.isActiveSession else { return }
+        guard isCurrent(token), phase.isActiveSession, activeSocket != nil else { return }
         stopUplinkPump()
         await audioManager.cutAssistantPlayback()
+        let droppedSocket = activeSocket
         activeSocket = nil; socketTask?.cancel(); socketTask = nil
+        if let droppedSocket { await droppedSocket.close(reason: "transport_drop") }
         guard !hasAttemptedReconnectForSession, let target = activeTarget, let targetRef = target.targetRef, let offer = activeOffer else {
             await failSession(cause: .disconnected, detail: nil, token: token); return
         }
@@ -582,23 +697,15 @@ public final class LiveVoiceV2SessionController {
             audioLevel = effective
             audioLevels = VoiceInputMetering.appendNormalizedLevel(effective, to: audioLevels)
         case .capturedPcm16(let pcmData, _):
-            guard phase.isActiveSession, !isMuted, activeSession?.media.isPcmTransport == true,
-                  let continuation = uplinkContinuation else { return }
-            let chunks = LiveVoiceV2PcmAudioCodec.splitUplinkChunks(pcmData)
-            for chunk in chunks {
-                if case .dropped = continuation.yield(chunk) {
-                    droppedUplinkAudioChunkCount += 1
-                }
-            }
+            uplinkGate.enqueueCapturedPcm16(pcmData)
         case .interruptionBegan: await handleAudioInterruption(began: true, shouldResume: false)
         case .interruptionEnded(let shouldResume): await handleAudioInterruption(began: false, shouldResume: shouldResume)
         case .routeChangedOldDeviceUnavailable: await setMuted(true)
         case .engineConfigurationChanged:
-            guard phase.isActiveSession else { return }
+            guard phase.isActiveSession, !isAudioPausedForInterruption else { return }
             await audioManager.recoverFromConfigurationChange()
             guard isCurrent(token), phase.isActiveSession else { return }
             await audioManager.setMuted(isMuted)
-            await audioManager.setSpeakerEnabled(isSpeakerEnabled)
         }
     }
 
@@ -621,9 +728,10 @@ public final class LiveVoiceV2SessionController {
     private func failSession(cause: LiveVoiceErrorCause, detail: String?, token: UInt64) async {
         guard isCurrent(token) else { return }
         stopUplinkPump()
+        stopAudioEventConsumer()
         socketTask?.cancel(); socketTask = nil; elapsedTimerTask?.cancel(); elapsedTimerTask = nil
         if let socket = activeSocket { activeSocket = nil; await socket.close(reason: cause.rawValue) }
-        binding = nil; activeSession = nil; audioLevel = 0
+        binding = nil; activeSession = nil; audioLevel = 0; isAudioPausedForInterruption = false
         await audioManager.deactivateAndTeardown(reason: .sessionFailed)
         transitionToError(cause, detail: detail)
     }

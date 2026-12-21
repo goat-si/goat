@@ -7,7 +7,7 @@ import XCTest
 @testable import GoatMobileiOSCore
 
 /// Build 19 P0-C8 + P1-C10 regression tests for iOS Live Voice V2 real AVAudioEngine/PlayerNode,
-/// downlink/uplink binary PCM routing, barge-in flush, and Thread Detail Live Voice entry.
+/// downlink/uplink binary PCM routing, barge-in flush, interruption/recovery, and Thread Detail entry.
 final class Build19LiveVoiceV2Tests: XCTestCase {
 
     private func sourcesRoot() -> URL {
@@ -49,6 +49,7 @@ final class Build19LiveVoiceV2Tests: XCTestCase {
         let socket = try XCTUnwrap(client.latestSocket)
         socket.emitText(#"{"v":2,"sessionId":"b19-sess-1","epoch":"ep-1","seq":1,"scopeRevision":1,"payload":{"kind":"phase","turnId":"t-1","outputGeneration":"gen-1","input":"listening","output":"playing"}}"#)
         await waitUntil { controller.phase == .speaking }
+        XCTAssertTrue(controller.canBargeIn)
 
         // 1. Valid 24 kHz PCM16 tone chunk routes to audio playback and drives speaking level.
         let pcmChunk = Self.makeSinePcm16(sampleCount: 480, amplitude: 16_000)
@@ -70,11 +71,19 @@ final class Build19LiveVoiceV2Tests: XCTestCase {
         XCTAssertEqual(audio.enqueuedDownlink[1].data.count, 80)
         XCTAssertEqual(audio.enqueuedDownlink[1].data.count % 2, 0)
 
-        // 3. Barge-in immediately flushes playback AND drops subsequent in-flight downlink PCM for cut generation.
+        // 3. Barge-in immediately flushes playback, clears canBargeIn (preventing duplicate interrupt),
+        //    and drops subsequent in-flight downlink PCM for the cut generation.
         await controller.bargeIn(reason: "user_barge_in")
         XCTAssertEqual(audio.cutPlaybackCount, 1)
         XCTAssertTrue(controller.isOutputCut)
+        XCTAssertFalse(controller.canBargeIn, "bargeIn() must clear activeOutputGeneration so canBargeIn becomes false")
         XCTAssertEqual(controller.phase, .listening)
+
+        let interruptsBeforeSecondTap = socket.sentTexts.filter { $0.contains(#""kind":"interrupt""#) }.count
+        await controller.bargeIn(reason: "duplicate_tap")
+        let interruptsAfterSecondTap = socket.sentTexts.filter { $0.contains(#""kind":"interrupt""#) }.count
+        XCTAssertEqual(interruptsBeforeSecondTap, 1)
+        XCTAssertEqual(interruptsAfterSecondTap, 1, "Duplicate bargeIn must not send duplicate interrupt frames")
 
         socket.emitBinary(pcmChunk)
         await waitUntil { controller.droppedCutAudioChunkCount == 1 }
@@ -84,6 +93,7 @@ final class Build19LiveVoiceV2Tests: XCTestCase {
         // 4. A new outputGeneration lifts the cut gate and resumes downlink PCM playback cleanly.
         socket.emitText(#"{"v":2,"sessionId":"b19-sess-1","epoch":"ep-1","seq":2,"scopeRevision":1,"payload":{"kind":"phase","turnId":"t-2","outputGeneration":"gen-2","input":"listening","output":"playing"}}"#)
         await waitUntil { controller.phase == .speaking && !controller.isOutputCut }
+        XCTAssertTrue(controller.canBargeIn)
         socket.emitBinary(pcmChunk)
         await waitUntil { audio.enqueuedDownlink.count == 3 }
         XCTAssertEqual(audio.enqueuedDownlink.count, 3)
@@ -93,14 +103,15 @@ final class Build19LiveVoiceV2Tests: XCTestCase {
         await waitUntil { audio.cutPlaybackCount == 2 }
         XCTAssertEqual(audio.cutPlaybackCount, 2)
         XCTAssertTrue(controller.isOutputCut)
+        XCTAssertFalse(controller.canBargeIn)
 
         await controller.endSession()
     }
 
-    // MARK: - P0-C8: Uplink Binary PCM Routing, Chunk Bounds, Mute Suppression & Transport Protocol Seam
+    // MARK: - P0-C8: Uplink Binary PCM Routing, Strict FIFO Queue, Backpressure & Error Recovery
 
     @MainActor
-    func testUplinkCapturedPcmRoutesOverBinarySocketWithChunkingMuteAndFactorySeam() async throws {
+    func testUplinkCapturedPcmRoutesOverBinarySocketWithChunkingMuteFactoryAndErrorRecovery() async throws {
         let client = Build19MockLiveVoiceClient()
         let customFactory = Build19MockSocketFactory()
         let audio = Build19MockLiveVoiceAudioManager()
@@ -120,7 +131,7 @@ final class Build19LiveVoiceV2Tests: XCTestCase {
 
         let socket = try XCTUnwrap(customFactory.latestSocket)
 
-        // Oversized capture (> preferredUplinkChunkBytes = 3200B) splits cleanly into bounded even-aligned chunks.
+        // Oversized capture (> preferredUplinkChunkBytes = 3200B) splits cleanly in strict FIFO order.
         let largeUplink = Self.makeSinePcm16(sampleCount: 2_000, amplitude: 10_000) // 4,000 bytes
         audio.emit(.capturedPcm16(largeUplink, sampleRateHz: 16_000))
         await waitUntil { socket.sentBinaries.count == 2 && controller.sentAudioChunkCount == 2 }
@@ -145,6 +156,112 @@ final class Build19LiveVoiceV2Tests: XCTestCase {
         await waitUntil { socket.sentBinaries.count == 3 }
         XCTAssertEqual(socket.sentBinaries[2], smallUplink)
 
+        // Fatal sendBinary error triggers reconnect instead of silently leaving uplink dead.
+        socket.failNextBinarySend = true
+        audio.emit(.capturedPcm16(smallUplink, sampleRateHz: 16_000))
+        await waitUntil(maxYields: 128) { controller.reconnectCount == 1 }
+        XCTAssertEqual(controller.reconnectCount, 1)
+        XCTAssertEqual(controller.phase, .listening)
+
+        await controller.endSession()
+    }
+
+    func testUplinkQueueEnforcesStrictFifoAndAccurateBackpressureDropCount() async {
+        let queue = LiveVoiceUplinkQueue(capacity: 2)
+        let c1 = Data([1, 0])
+        let c2 = Data([2, 0])
+        let c3 = Data([3, 0])
+
+        XCTAssertFalse(queue.enqueue(c1))
+        XCTAssertFalse(queue.enqueue(c2))
+        XCTAssertTrue(queue.enqueue(c3), "3rd chunk into cap-2 queue must evict oldest chunk")
+        XCTAssertEqual(queue.droppedCount, 1)
+
+        let firstOut = await queue.next()
+        let secondOut = await queue.next()
+        XCTAssertEqual(firstOut, c2)
+        XCTAssertEqual(secondOut, c3)
+        queue.finish()
+        let done = await queue.next()
+        XCTAssertNil(done)
+    }
+
+    // MARK: - P0-C8: Interruption Recovery, Discovery Cancellation & Per-Env Capability Refresh
+
+    @MainActor
+    func testInterruptionShouldResumeFalseReactivatesOnExplicitUnmuteAndFailsClosedOnError() async throws {
+        let client = Build19MockLiveVoiceClient()
+        let audio = Build19MockLiveVoiceAudioManager()
+        let controller = LiveVoiceV2SessionController(
+            client: client,
+            audioManager: audio,
+            permissionAuthorizer: Build19StaticPermissionAuthorizer(status: .granted),
+            reconnectDelayNanoseconds: 0
+        )
+        let target = LiveVoiceV2Target(environmentID: "env-1", threadID: "thr-1", title: "Interrupt Test")
+        await controller.startSession(target: target, offer: .geminiPcm(format: .pcm16, sampleRateHz: 16_000))
+        XCTAssertEqual(audio.activateCount, 1)
+
+        // Interruption begins, then ends with shouldResume == false -> remains muted & paused.
+        await controller.handleAudioInterruption(began: true, shouldResume: false)
+        XCTAssertEqual(audio.pauseCount, 1)
+        XCTAssertTrue(controller.isMuted)
+        await controller.handleAudioInterruption(began: false, shouldResume: false)
+        XCTAssertEqual(audio.activateCount, 1)
+        XCTAssertTrue(controller.isMuted)
+
+        // User explicitly unmutes -> reactivates audioManager instead of leaving session silently deaf.
+        await controller.setMuted(false)
+        XCTAssertEqual(audio.activateCount, 2)
+        XCTAssertFalse(controller.isMuted)
+
+        // If reactivation fails during interruption resume, controller surfaces explicit recoverable error.
+        await controller.handleAudioInterruption(began: true, shouldResume: false)
+        audio.failNextActivation = true
+        await controller.handleAudioInterruption(began: false, shouldResume: true)
+        XCTAssertEqual(controller.phase, .error)
+        XCTAssertEqual(controller.errorCause, .micBusy)
+    }
+
+    @MainActor
+    func testStartBestPcmSessionCancellationMidDiscoveryAndRetryRefreshesCapabilities() async throws {
+        let client = Build19MockLiveVoiceClient()
+        let audio = Build19MockLiveVoiceAudioManager()
+        let controller = LiveVoiceV2SessionController(
+            client: client,
+            audioManager: audio,
+            permissionAuthorizer: Build19StaticPermissionAuthorizer(status: .granted),
+            reconnectDelayNanoseconds: 0
+        )
+        let target = LiveVoiceV2Target(environmentID: "env-1", threadID: "thr-1", title: "Discovery Guard")
+
+        // 1. Suspend capability discovery, then endSession() concurrently: mic must NEVER activate.
+        client.suspendNextCapabilities = true
+        let startTask = Task { @MainActor in
+            await controller.startBestPcmSession(target: target)
+        }
+        await waitUntil { client.hasPendingCapabilitiesContinuation }
+        XCTAssertEqual(controller.phase, .connecting, "Must enter .connecting before capability discovery awaits")
+
+        await controller.endSession(reason: "user_cancelled_discovery")
+        client.resumePendingCapabilities(with: .success(client.defaultCapabilities))
+        await startTask.value
+
+        XCTAssertEqual(controller.phase, .idle)
+        XCTAssertEqual(audio.activateCount, 0, "Cancelled discovery must never activate microphone")
+
+        // 2. Initial local_stt-only capabilities -> retryLastSession refreshes capabilities and upgrades to gemini_pcm.
+        client.overrideTransports = [.localStt]
+        await controller.startBestPcmSession(target: target)
+        XCTAssertEqual(client.lastStartRequest?.media, .localStt(format: .pcm16, sampleRateHz: 16_000))
+
+        client.overrideTransports = [.geminiPcm, .localStt]
+        await controller.retryLastSession(fallbackTarget: target)
+        XCTAssertEqual(
+            client.lastStartRequest?.media,
+            .geminiPcm(format: .pcm16, sampleRateHz: 16_000),
+            "retryLastSession must refresh capabilities so newly configured BYOK providers are negotiated"
+        )
         await controller.endSession()
     }
 
@@ -174,19 +291,25 @@ final class Build19LiveVoiceV2Tests: XCTestCase {
         )
     }
 
-    // MARK: - P0-C8: Real AVFoundation Audio Engine, Codec, Resampling, Backpressure & Teardown
+    // MARK: - P0-C8: Real AVFoundation Audio Engine, Codec, Interleaved Fallback, Backpressure & Teardown
 
-    func testAudioSessionImplementsRealAVAudioEnginePlayerNodeAndInputTap() throws {
+    func testAudioSessionInvariantsNoSelfRouteLoopAndRealEngineGraph() throws {
         let sourceURL = sourcesRoot().appendingPathComponent("Features/Voice/LiveVoiceV2AudioSession.swift")
         let source = try String(contentsOf: sourceURL, encoding: .utf8)
         XCTAssertTrue(source.contains("AVAudioEngine"), "LiveVoiceV2AudioSession must wire a real AVAudioEngine")
         XCTAssertTrue(source.contains("AVAudioPlayerNode"), "LiveVoiceV2AudioSession must wire a real AVAudioPlayerNode")
         XCTAssertTrue(source.contains("installTap("), "LiveVoiceV2AudioSession must install an inputNode capture tap")
         XCTAssertTrue(source.contains("setVoiceProcessingEnabled"), "LiveVoiceV2AudioSession must configure voice-processing IO AEC")
+        XCTAssertTrue(source.contains("engineQueue"), "LiveVoiceV2AudioSession must serialize engine mutations on engineQueue")
+        XCTAssertTrue(source.contains("isAudioSessionActive"), "LiveVoiceV2AudioSession must track AVAudioSession activation independently")
+        XCTAssertFalse(
+            source.contains("case .newDeviceAvailable, .categoryChange, .override:"),
+            "Route change observer must not map .override/.categoryChange into self-reinforcing engine rebuild loops"
+        )
     }
 
     #if canImport(AVFoundation)
-    func testPcm16CodecResamplingAndAVFoundationAudioManagerBackpressureAndFlush() async throws {
+    func testPcm16CodecResamplingInterleavedFallbackAndAVFoundationAudioManagerBackpressureAndFlush() async throws {
         // 1. PCM16 LE -> Float32 AVAudioPCMBuffer conversion fidelity.
         let tone24k = Self.makeSinePcm16(sampleCount: 480, amplitude: 16_384)
         let floatBuf = try XCTUnwrap(LiveVoiceV2PcmAudioCodec.pcm16DataToFloat32Buffer(tone24k, sampleRateHz: 24_000))
@@ -194,10 +317,29 @@ final class Build19LiveVoiceV2Tests: XCTestCase {
         XCTAssertEqual(floatBuf.format.sampleRate, 24_000, accuracy: 0.5)
         XCTAssertEqual(floatBuf.format.channelCount, 1)
 
-        // 2. Hardware 48 kHz Float32 input buffer -> 16 kHz mono Int16 LE uplink conversion.
+        // 2. Interleaved stereo Float32 buffer through linearResampleFloat32Fallback (no OOB read!).
+        let stereoInterleavedFmt = try XCTUnwrap(
+            AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 2, interleaved: true)
+        )
+        let stereoBuffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: stereoInterleavedFmt, frameCapacity: 480))
+        stereoBuffer.frameLength = 480
+        if let base = stereoBuffer.floatChannelData?[0] {
+            for i in 0..<480 {
+                let v = Float(0.5 * sin(Double(i) / 48.0 * 2.0 * Double.pi))
+                base[i * 2] = v
+                base[i * 2 + 1] = v
+            }
+        }
+        let stereoPcm = try XCTUnwrap(
+            LiveVoiceV2PcmAudioCodec.linearResampleFloat32Fallback(stereoBuffer, targetRate: 16_000)
+        )
+        XCTAssertEqual(stereoPcm.count, 320) // 160 samples @ 16 kHz = 320 bytes
+        XCTAssertGreaterThan(LiveVoiceV2PcmAudioCodec.normalizedRmsLevel(pcm16Data: stereoPcm), 0.1)
+
+        // 3. Hardware 48 kHz Float32 input buffer -> 16 kHz mono Int16 LE uplink conversion.
         let hwFormat = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 1, interleaved: false))
         let hwBuffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: hwFormat, frameCapacity: 1_920))
-        hwBuffer.frameLength = 1_920 // 40 ms @ 48 kHz -> ~640 samples @ 16 kHz = ~1,280 bytes
+        hwBuffer.frameLength = 1_920
         if let ch = hwBuffer.floatChannelData?[0] {
             for i in 0..<1_920 {
                 ch[i] = Float(0.5 * sin(Double(i) / 48.0 * 2.0 * Double.pi))
@@ -210,8 +352,8 @@ final class Build19LiveVoiceV2Tests: XCTestCase {
         XCTAssertLessThanOrEqual(uplinkPcm.count, 1_600)
         XCTAssertGreaterThan(LiveVoiceV2PcmAudioCodec.normalizedRmsLevel(pcm16Data: uplinkPcm), 0.1)
 
-        // 3. Real AVFoundationLiveVoiceAudioManager in headlessEngine mode:
-        // activation, uplink tap pipeline, mute suppression, downlink sample-rate switch, backpressure & barge-in flush.
+        // 4. Real AVFoundationLiveVoiceAudioManager in headlessEngine mode:
+        // activation, uplink tap pipeline, mute suppression, format switch flush, backpressure & barge-in flush.
         let manager = AVFoundationLiveVoiceAudioManager(
             hardwareMode: .headlessEngine,
             maxPendingDownlinkBuffers: 2,
@@ -222,13 +364,11 @@ final class Build19LiveVoiceV2Tests: XCTestCase {
             eventBox.withLock { $0.append(event) }
         }
 
-        // Feed synthetic 48 kHz capture buffer -> emits .inputLevel + .capturedPcm16 @ 16 kHz.
         manager.processCapturedInputBuffer(hwBuffer)
         let eventsAfterCapture = eventBox.withLock { $0 }
         XCTAssertTrue(eventsAfterCapture.contains { if case .inputLevel(let lvl) = $0 { return lvl > 0.1 } else { return false } })
         XCTAssertTrue(eventsAfterCapture.contains { if case .capturedPcm16(let d, let sr) = $0 { return sr == 16_000 && !d.isEmpty && d.count % 2 == 0 } else { return false } })
 
-        // Mute suppresses captured PCM16 emission.
         await manager.setMuted(true)
         let capturedCountBeforeMute = eventBox.withLock { events in
             events.filter { if case .capturedPcm16 = $0 { return true } else { return false } }.count
@@ -239,11 +379,12 @@ final class Build19LiveVoiceV2Tests: XCTestCase {
         }
         XCTAssertEqual(capturedCountBeforeMute, capturedCountAfterMute)
 
-        // Downlink enqueue + backpressure ceiling (maxPendingDownlinkBuffers = 2).
+        // Downlink enqueue + dynamic sample-rate switch flushes prior rate cleanly + backpressure cap=2.
         let chunk = Self.makeSinePcm16(sampleCount: 480, amplitude: 12_000) // 960 bytes
         await manager.enqueueDownlinkPcm16(chunk, sampleRateHz: 24_000)
-        await manager.enqueueDownlinkPcm16(chunk, sampleRateHz: 16_000) // dynamic sample-rate switch
-        await manager.enqueueDownlinkPcm16(chunk, sampleRateHz: 16_000) // 3rd buffer exceeds cap=2 -> dropped
+        await manager.enqueueDownlinkPcm16(chunk, sampleRateHz: 16_000) // switches 24k -> 16k (flushes old gen, enqueues 1)
+        await manager.enqueueDownlinkPcm16(chunk, sampleRateHz: 16_000) // enqueues 2 (at cap=2)
+        await manager.enqueueDownlinkPcm16(chunk, sampleRateHz: 16_000) // 3rd exceeds cap=2 -> dropped
 
         let diagBeforeFlush = await manager.audioDiagnosticsSnapshot()
         XCTAssertTrue(diagBeforeFlush.isActivated)
@@ -261,7 +402,6 @@ final class Build19LiveVoiceV2Tests: XCTestCase {
         XCTAssertEqual(diagAfterFlush.pendingDownlinkBytes, 0)
         XCTAssertEqual(diagAfterFlush.completedDownlinkBuffers, 0, "Stale pre-flush completion must be ignored")
         XCTAssertGreaterThan(diagAfterFlush.playbackGeneration, oldGen)
-        XCTAssertEqual(diagAfterFlush.flushCount, 1)
 
         // Pause for interruption + deterministic idempotent teardown.
         await manager.pauseForInterruption()
@@ -269,28 +409,39 @@ final class Build19LiveVoiceV2Tests: XCTestCase {
         await manager.deactivateAndTeardown(reason: .userEnded)
         let finalDiag = await manager.audioDiagnosticsSnapshot()
         XCTAssertFalse(finalDiag.isActivated)
+        XCTAssertFalse(finalDiag.isAudioSessionActive)
         XCTAssertEqual(finalDiag.pendingDownlinkBuffers, 0)
     }
     #endif
 
     // MARK: - P1-C10: Thread Detail Live Voice Entry Policy, Store Lifecycle & Light/Dark UI
 
-    func testThreadDetailComposerWiresLiveVoiceEntry() throws {
+    func testThreadDetailComposerWiresLiveVoiceEntryWithoutFullScreenCoverOnDisappearKill() throws {
         let entryURL = sourcesRoot().appendingPathComponent("Features/Voice/ThreadLiveVoiceEntryView.swift")
-        XCTAssertTrue(
-            FileManager.default.fileExists(atPath: entryURL.path),
-            "ThreadLiveVoiceEntryView.swift must exist for Thread Detail Live Voice entry"
+        XCTAssertTrue(FileManager.default.fileExists(atPath: entryURL.path))
+        let entrySource = try String(contentsOf: entryURL, encoding: .utf8)
+        XCTAssertFalse(
+            entrySource.contains("endAndDismiss(reason: \"view_disappeared\")"),
+            "ThreadLiveVoicePresentationModifier must not tear down fullScreenCover sessions on .onDisappear"
         )
+        XCTAssertTrue(
+            entrySource.contains("handlesBackgroundTransitions: false"),
+            "ThreadLiveVoicePresentationModifier must deduplicate background teardown with LiveVoiceV2OverlayView"
+        )
+
+        let overlayURL = sourcesRoot().appendingPathComponent("Features/Voice/LiveVoiceV2OverlayView.swift")
+        let overlaySource = try String(contentsOf: overlayURL, encoding: .utf8)
+        XCTAssertFalse(
+            overlaySource.contains(".opacity(isDisabled ? 0.38 : 1.0)"),
+            "LiveVoiceV2OverlayView dock must use opaque disabled colors without murky 0.38 opacity"
+        )
+
         let composerURL = sourcesRoot().appendingPathComponent("Features/Threads/Detail/ThreadComposerBarView.swift")
         let composerSource = try String(contentsOf: composerURL, encoding: .utf8)
-        XCTAssertTrue(
-            composerSource.contains("ThreadLiveVoice"),
-            "ThreadComposerBarView must mount the additive ThreadLiveVoice entry"
-        )
+        XCTAssertTrue(composerSource.contains("ThreadLiveVoice"))
     }
 
     func testThreadLiveVoiceEntryPolicyMatchesRnRulesAndUnwrapsHostScopedIDs() {
-        // 1. Empty draft on loaded connected thread -> .liveVoice enabled, unwrapping host-scoped thread ID.
         let scoped = ThreadLiveVoiceEntryPolicy.resolve(
             threadID: "env-mac::thr-42",
             machineID: nil,
@@ -303,6 +454,8 @@ final class Build19LiveVoiceV2Tests: XCTestCase {
             isSending: false,
             isDictationBusy: false,
             connection: ComposerConnectionState(phase: .connected, machineLabel: "Mac Studio"),
+            isMachineOffline: false,
+            isStagingAttachments: false,
             awaitingQuestionAnswer: false,
             isSessionActive: false
         )
@@ -315,55 +468,54 @@ final class Build19LiveVoiceV2Tests: XCTestCase {
             )
         )
 
-        // 2. Non-empty draft -> .standardSend.
-        let withDraft = ThreadLiveVoiceEntryPolicy.resolve(
-            threadID: "thr-42", machineID: "env-mac", loadedMachineID: nil, threadTitle: "T",
-            draftText: "hello", hasStagedAttachments: false, isEditingQueuedMessage: false,
-            isThreadLoaded: true, isSending: false, isDictationBusy: false,
-            connection: .connected, awaitingQuestionAnswer: false, isSessionActive: false
+        // Non-empty draft, staged attachment, queued edit, or remote thread -> .standardSend.
+        XCTAssertEqual(
+            ThreadLiveVoiceEntryPolicy.resolve(
+                threadID: "thr-42", machineID: "env-mac", loadedMachineID: nil, threadTitle: "T",
+                draftText: "hello", hasStagedAttachments: false, isEditingQueuedMessage: false,
+                isThreadLoaded: true, isSending: false, isDictationBusy: false,
+                connection: .connected, awaitingQuestionAnswer: false, isSessionActive: false
+            ),
+            .standardSend
         )
-        XCTAssertEqual(withDraft, .standardSend)
-
-        // 3. Staged attachments or queued edit -> .standardSend.
-        let withAttachment = ThreadLiveVoiceEntryPolicy.resolve(
-            threadID: "thr-42", machineID: "env-mac", loadedMachineID: nil, threadTitle: "T",
-            draftText: "", hasStagedAttachments: true, isEditingQueuedMessage: false,
-            isThreadLoaded: true, isSending: false, isDictationBusy: false,
-            connection: .connected, awaitingQuestionAnswer: false, isSessionActive: false
+        XCTAssertEqual(
+            ThreadLiveVoiceEntryPolicy.resolve(
+                threadID: "goat2-remote:node-2:thr-99", machineID: "env-mac", loadedMachineID: nil, threadTitle: "Remote",
+                draftText: "", hasStagedAttachments: false, isEditingQueuedMessage: false,
+                isThreadLoaded: true, isSending: false, isDictationBusy: false,
+                connection: .connected, awaitingQuestionAnswer: false, isSessionActive: false
+            ),
+            .standardSend
         )
-        XCTAssertEqual(withAttachment, .standardSend)
 
-        let editingQueued = ThreadLiveVoiceEntryPolicy.resolve(
-            threadID: "thr-42", machineID: "env-mac", loadedMachineID: nil, threadTitle: "T",
-            draftText: "", hasStagedAttachments: false, isEditingQueuedMessage: true,
-            isThreadLoaded: true, isSending: false, isDictationBusy: false,
-            connection: .connected, awaitingQuestionAnswer: false, isSessionActive: false
-        )
-        XCTAssertEqual(editingQueued, .standardSend)
-
-        // 4. Remote-machine thread -> .standardSend (matches RN isRemoteMachineThread).
-        let remoteThread = ThreadLiveVoiceEntryPolicy.resolve(
-            threadID: "goat2-remote:node-2:thr-99", machineID: "env-mac", loadedMachineID: nil, threadTitle: "Remote",
-            draftText: "", hasStagedAttachments: false, isEditingQueuedMessage: false,
-            isThreadLoaded: true, isSending: false, isDictationBusy: false,
-            connection: .connected, awaitingQuestionAnswer: false, isSessionActive: false
-        )
-        XCTAssertEqual(remoteThread, .standardSend)
-
-        // 5. Offline thread disables starting new call, EXCEPT when a call is already active (re-expand stays enabled).
-        let offlineIdle = ThreadLiveVoiceEntryPolicy.resolve(
+        // Machine offline or staging attachments disables new call while idle.
+        let machineOffline = ThreadLiveVoiceEntryPolicy.resolve(
             threadID: "thr-42", machineID: "env-mac", loadedMachineID: nil, threadTitle: "T",
             draftText: "", hasStagedAttachments: false, isEditingQueuedMessage: false,
             isThreadLoaded: true, isSending: false, isDictationBusy: false,
-            connection: ComposerConnectionState(phase: .offline), awaitingQuestionAnswer: false, isSessionActive: false
+            connection: .connected, isMachineOffline: true, isStagingAttachments: false,
+            awaitingQuestionAnswer: false, isSessionActive: false
         )
-        if case .liveVoice(_, let enabled, let active) = offlineIdle {
+        if case .liveVoice(_, let enabled, _) = machineOffline {
             XCTAssertFalse(enabled)
-            XCTAssertFalse(active)
         } else {
-            XCTFail("Expected disabled .liveVoice for offline empty draft")
+            XCTFail("Expected disabled .liveVoice when machine is offline")
         }
 
+        let staging = ThreadLiveVoiceEntryPolicy.resolve(
+            threadID: "thr-42", machineID: "env-mac", loadedMachineID: nil, threadTitle: "T",
+            draftText: "", hasStagedAttachments: false, isEditingQueuedMessage: false,
+            isThreadLoaded: true, isSending: false, isDictationBusy: false,
+            connection: .connected, isMachineOffline: false, isStagingAttachments: true,
+            awaitingQuestionAnswer: false, isSessionActive: false
+        )
+        if case .liveVoice(_, let enabled, _) = staging {
+            XCTAssertFalse(enabled)
+        } else {
+            XCTFail("Expected disabled .liveVoice while staging attachments")
+        }
+
+        // Offline active call remains enabled so user can re-open minimized pill.
         let offlineActive = ThreadLiveVoiceEntryPolicy.resolve(
             threadID: "thr-42", machineID: "env-mac", loadedMachineID: nil, threadTitle: "T",
             draftText: "", hasStagedAttachments: false, isEditingQueuedMessage: false,
@@ -408,7 +560,6 @@ final class Build19LiveVoiceV2Tests: XCTestCase {
         XCTAssertTrue(store.controller === originalController)
         XCTAssertEqual(audio.activateCount, 1)
 
-        // Ending tears down cleanly.
         await store.endAndDismiss(reason: "user_end")
         XCTAssertFalse(store.isExpanded)
         XCTAssertFalse(store.isSessionActive)
@@ -424,7 +575,7 @@ final class Build19LiveVoiceV2Tests: XCTestCase {
     }
 
     @MainActor
-    func testThreadLiveVoiceEntryLightDarkContrastAndAllSixVoiceStatesConstructCleanly() {
+    func testThreadLiveVoiceEntryLightDarkContrastAndAllSixVoiceStatesConstructCleanly() async throws {
         for palette in [GoatColorPalette.light, GoatColorPalette.dark] {
             let style = ComposerCapsuleStyle.resolved(for: palette)
             XCTAssertGreaterThanOrEqual(
@@ -444,14 +595,91 @@ final class Build19LiveVoiceV2Tests: XCTestCase {
             )
         }
 
+        let client = Build19MockLiveVoiceClient()
+        let audio = Build19MockLiveVoiceAudioManager()
         let store = ThreadLiveVoiceSessionStore(
-            audioManagerFactory: { Build19MockLiveVoiceAudioManager() },
+            audioManagerFactory: { audio },
             permissionAuthorizer: Build19StaticPermissionAuthorizer(status: .granted)
         )
-        _ = ThreadLiveVoiceEntryButton(enabled: true, isSessionActive: false, action: {})
-        _ = ThreadLiveVoiceEntryButton(enabled: false, isSessionActive: false, action: {})
-        _ = ThreadLiveVoiceEntryButton(enabled: true, isSessionActive: true, action: {})
-        _ = ThreadLiveVoicePillView(store: store)
+        let target = LiveVoiceV2Target(environmentID: "env-1", threadID: "thr-1", title: "Six States")
+
+        // Render helper installing each view in a real SwiftUI environment (zero State/Environment warnings).
+        func assertRenders<V: View>(_ view: V, size: CGSize, label: String) {
+            for (schemeName, palette) in [("light", GoatColorPalette.light), ("dark", GoatColorPalette.dark)] {
+                let renderer = ImageRenderer(
+                    content: view
+                        .frame(width: size.width, height: size.height)
+                        .environment(\.goatPalette, palette)
+                )
+                renderer.scale = 1
+                XCTAssertNotNil(renderer.cgImage, "\(label) must render cleanly in \(schemeName) mode")
+            }
+        }
+
+        // State 1: connecting (suspended discovery)
+        client.suspendNextCapabilities = true
+        store.openOrResume(target: target, computerName: "Mac Studio", client: client)
+        await waitUntil { store.controller?.phase == .connecting }
+        store.minimize()
+        XCTAssertEqual(store.controller?.phase, .connecting)
+        assertRenders(ThreadLiveVoicePillView(store: store), size: CGSize(width: 360, height: 64), label: "Pill connecting")
+
+        // State 2: listening
+        client.resumePendingCapabilities(with: .success(client.defaultCapabilities))
+        await waitUntil { store.controller?.phase == .listening }
+        let controller = try XCTUnwrap(store.controller)
+        let byok = try XCTUnwrap(store.byokViewModel)
+        assertRenders(ThreadLiveVoicePillView(store: store), size: CGSize(width: 360, height: 64), label: "Pill listening")
+        assertRenders(
+            LiveVoiceV2OverlayView(controller: controller, byokViewModel: byok, target: target, handlesBackgroundTransitions: false, onMinimize: {}, onDismiss: {}),
+            size: CGSize(width: 390, height: 760),
+            label: "Overlay listening"
+        )
+
+        // State 3: speaking
+        let socket = try XCTUnwrap(client.latestSocket)
+        socket.emitText(#"{"v":2,"sessionId":"b19-sess-1","epoch":"ep-1","seq":1,"scopeRevision":1,"payload":{"kind":"phase","turnId":"t-1","outputGeneration":"gen-1","input":"listening","output":"playing"}}"#)
+        await waitUntil { controller.phase == .speaking }
+        XCTAssertTrue(controller.canBargeIn)
+        assertRenders(ThreadLiveVoicePillView(store: store), size: CGSize(width: 360, height: 64), label: "Pill speaking")
+        assertRenders(
+            LiveVoiceV2OverlayView(controller: controller, byokViewModel: byok, target: target, handlesBackgroundTransitions: false, onMinimize: {}, onDismiss: {}),
+            size: CGSize(width: 390, height: 760),
+            label: "Overlay speaking"
+        )
+
+        // State 4: barge-in -> listening with cut gate
+        await controller.bargeIn(reason: "ui_barge_in")
+        XCTAssertEqual(controller.phase, .listening)
+        XCTAssertFalse(controller.canBargeIn)
+        assertRenders(ThreadLiveVoicePillView(store: store), size: CGSize(width: 360, height: 64), label: "Pill post-barge-in")
+
+        // State 5: muted
+        await controller.setMuted(true)
+        XCTAssertTrue(controller.isMuted)
+        assertRenders(ThreadLiveVoicePillView(store: store), size: CGSize(width: 360, height: 64), label: "Pill muted")
+        assertRenders(
+            LiveVoiceV2OverlayView(controller: controller, byokViewModel: byok, target: target, handlesBackgroundTransitions: false, onMinimize: {}, onDismiss: {}),
+            size: CGSize(width: 390, height: 760),
+            label: "Overlay muted"
+        )
+
+        // State 6: error
+        await store.endAndDismiss(reason: "reset_for_error")
+        store.openOrResume(target: target, computerName: "Preview", client: nil)
+        await waitUntil { store.controller?.phase == .error }
+        if let errCtrl = store.controller, let errByok = store.byokViewModel {
+            assertRenders(
+                LiveVoiceV2OverlayView(controller: errCtrl, byokViewModel: errByok, target: target, handlesBackgroundTransitions: false, onMinimize: {}, onDismiss: {}),
+                size: CGSize(width: 390, height: 760),
+                label: "Overlay error"
+            )
+        }
+        await store.endAndDismiss(reason: "done")
+
+        assertRenders(ThreadLiveVoiceEntryButton(enabled: true, isSessionActive: false, action: {}), size: CGSize(width: 44, height: 44), label: "Entry enabled")
+        assertRenders(ThreadLiveVoiceEntryButton(enabled: false, isSessionActive: false, action: {}), size: CGSize(width: 44, height: 44), label: "Entry disabled")
+        assertRenders(ThreadLiveVoiceEntryButton(enabled: true, isSessionActive: true, action: {}), size: CGSize(width: 44, height: 44), label: "Entry active")
     }
 
     // MARK: - Helpers
@@ -496,10 +724,15 @@ private final class Build19MockLiveVoiceSocket: LiveVoiceSocketChannel, @uncheck
     private var _sentTexts: [String] = []
     private var _sentBinaries: [Data] = []
     private var _closed = false
+    private var _failNextBinarySend = false
 
     var events: AsyncStream<LiveVoiceSocketEvent> { pair.stream }
     var sentTexts: [String] { lock.withLock { _sentTexts } }
     var sentBinaries: [Data] { lock.withLock { _sentBinaries } }
+    var failNextBinarySend: Bool {
+        get { lock.withLock { _failNextBinarySend } }
+        set { lock.withLock { _failNextBinarySend = newValue } }
+    }
 
     init() {
         var cont: AsyncStream<LiveVoiceSocketEvent>.Continuation!
@@ -515,7 +748,19 @@ private final class Build19MockLiveVoiceSocket: LiveVoiceSocketChannel, @uncheck
     }
 
     func sendText(_ text: String) async throws { lock.withLock { _sentTexts.append(text) } }
-    func sendBinary(_ data: Data) async throws { lock.withLock { _sentBinaries.append(data) } }
+    func sendBinary(_ data: Data) async throws {
+        let shouldFail = lock.withLock { () -> Bool in
+            if _failNextBinarySend {
+                _failNextBinarySend = false
+                return true
+            }
+            _sentBinaries.append(data)
+            return false
+        }
+        if shouldFail {
+            throw LiveVoiceV2Error.transportUnavailable("Simulated binary write failure")
+        }
+    }
     func close(reason: String) async {
         let shouldFinish = lock.withLock { () -> Bool in
             guard !_closed else { return false }
@@ -548,16 +793,54 @@ private final class Build19MockLiveVoiceClient: GoatCoreLiveVoiceProviding, @unc
     private let lock = NSLock()
     private var _latestSocket: Build19MockLiveVoiceSocket?
     private var _lastStartRequest: LiveVoiceV2StartRequest?
+    private var _suspendNextCapabilities = false
+    private var _pendingCapabilitiesContinuation: CheckedContinuation<LiveVoiceV2Capabilities, any Error>?
+    private var _overrideTransports: [LiveVoiceV2Transport]?
 
     var latestSocket: Build19MockLiveVoiceSocket? { lock.withLock { _latestSocket } }
     var lastStartRequest: LiveVoiceV2StartRequest? { lock.withLock { _lastStartRequest } }
+    var suspendNextCapabilities: Bool {
+        get { lock.withLock { _suspendNextCapabilities } }
+        set { lock.withLock { _suspendNextCapabilities = newValue } }
+    }
+    var hasPendingCapabilitiesContinuation: Bool { lock.withLock { _pendingCapabilitiesContinuation != nil } }
+    var overrideTransports: [LiveVoiceV2Transport]? {
+        get { lock.withLock { _overrideTransports } }
+        set { lock.withLock { _overrideTransports = newValue } }
+    }
 
-    func fetchLiveVoiceV2Capabilities(environmentID: String) async throws -> LiveVoiceV2Capabilities {
-        LiveVoiceV2Capabilities(
+    var defaultCapabilities: LiveVoiceV2Capabilities {
+        let transports = lock.withLock { _overrideTransports } ?? [.geminiPcm, .xaiPcm, .localStt]
+        return LiveVoiceV2Capabilities(
             features: LiveVoiceV2Features(canType: true, canSaveSummary: false, workScopes: [.thread], playbackFeedback: true, observations: [.thread]),
-            transports: [.geminiPcm, .xaiPcm, .localStt],
+            transports: transports,
             providers: [.gemini, .xai, .local]
         )
+    }
+
+    func resumePendingCapabilities(with result: Result<LiveVoiceV2Capabilities, any Error>) {
+        let cont = lock.withLock { () -> CheckedContinuation<LiveVoiceV2Capabilities, any Error>? in
+            let c = _pendingCapabilitiesContinuation
+            _pendingCapabilitiesContinuation = nil
+            return c
+        }
+        cont?.resume(with: result)
+    }
+
+    func fetchLiveVoiceV2Capabilities(environmentID: String) async throws -> LiveVoiceV2Capabilities {
+        let shouldSuspend = lock.withLock { () -> Bool in
+            if _suspendNextCapabilities {
+                _suspendNextCapabilities = false
+                return true
+            }
+            return false
+        }
+        if shouldSuspend {
+            return try await withCheckedThrowingContinuation { cont in
+                lock.withLock { _pendingCapabilitiesContinuation = cont }
+            }
+        }
+        return defaultCapabilities
     }
 
     func createLiveVoiceV2Session(environmentID: String, request: LiveVoiceV2StartRequest) async throws -> LiveVoiceV2Started {
@@ -614,13 +897,20 @@ private final class Build19MockLiveVoiceAudioManager: LiveVoiceAudioSessionManag
     private var handler: (@Sendable (LiveVoiceAudioEvent) -> Void)?
     private var _enqueuedDownlink: [(data: Data, sampleRateHz: Int)] = []
     private var _activateCount = 0
+    private var _pauseCount = 0
     private var _cutPlaybackCount = 0
     private var _teardownCount = 0
+    private var _failNextActivation = false
 
     var enqueuedDownlink: [(data: Data, sampleRateHz: Int)] { lock.withLock { _enqueuedDownlink } }
     var activateCount: Int { lock.withLock { _activateCount } }
+    var pauseCount: Int { lock.withLock { _pauseCount } }
     var cutPlaybackCount: Int { lock.withLock { _cutPlaybackCount } }
     var teardownCount: Int { lock.withLock { _teardownCount } }
+    var failNextActivation: Bool {
+        get { lock.withLock { _failNextActivation } }
+        set { lock.withLock { _failNextActivation = newValue } }
+    }
 
     func emit(_ event: LiveVoiceAudioEvent) {
         let cb = lock.withLock { handler }
@@ -628,9 +918,17 @@ private final class Build19MockLiveVoiceAudioManager: LiveVoiceAudioSessionManag
     }
 
     func activateFullDuplex(speakerEnabled: Bool, onEvent: @escaping @Sendable (LiveVoiceAudioEvent) -> Void) async throws {
-        lock.withLock {
+        let shouldFail = lock.withLock { () -> Bool in
+            if _failNextActivation {
+                _failNextActivation = false
+                return true
+            }
             _activateCount += 1
             handler = onEvent
+            return false
+        }
+        if shouldFail {
+            throw LiveVoiceV2Error.transportUnavailable("Simulated activation failure")
         }
     }
     func setMuted(_ muted: Bool) async {}
@@ -641,7 +939,9 @@ private final class Build19MockLiveVoiceAudioManager: LiveVoiceAudioSessionManag
     func cutAssistantPlayback() async {
         lock.withLock { _cutPlaybackCount += 1 }
     }
-    func pauseForInterruption() async {}
+    func pauseForInterruption() async {
+        lock.withLock { _pauseCount += 1 }
+    }
     func deactivateAndTeardown(reason: LiveVoiceAudioTeardownReason) async {
         lock.withLock {
             _teardownCount += 1

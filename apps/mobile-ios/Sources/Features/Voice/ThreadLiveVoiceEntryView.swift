@@ -65,6 +65,8 @@ public enum ThreadLiveVoiceEntryPolicy: Equatable, Sendable {
         isSending: Bool,
         isDictationBusy: Bool,
         connection: ComposerConnectionState,
+        isMachineOffline: Bool = false,
+        isStagingAttachments: Bool = false,
         awaitingQuestionAnswer: Bool,
         isSessionActive: Bool
     ) -> ThreadLiveVoiceEntryPolicy {
@@ -82,7 +84,13 @@ public enum ThreadLiveVoiceEntryPolicy: Equatable, Sendable {
         }
 
         let enabled = isSessionActive
-            || (isThreadLoaded && !isSending && !isDictationBusy && connection.phase == .connected && !awaitingQuestionAnswer)
+            || (isThreadLoaded
+                && !isSending
+                && !isStagingAttachments
+                && !isDictationBusy
+                && connection.phase == .connected
+                && !isMachineOffline
+                && !awaitingQuestionAnswer)
         return .liveVoice(target: target, enabled: enabled, isSessionActive: isSessionActive)
     }
 }
@@ -108,6 +116,37 @@ struct ThreadUnattachedLiveVoiceProvider: GoatCoreLiveVoiceProviding {
     func synthesizeLiveVoiceByokTts(environmentID: String, request: LiveVoiceTtsRequest) async throws -> Data { throw Self.error }
 }
 
+/// Thread-safe teardown box released on `ThreadLiveVoiceSessionStore.deinit` so popping the
+/// owning thread screen always cleans up audio & secrets without relying on `.onDisappear`
+/// (which fires spuriously on iOS when `.fullScreenCover` presents or child routes push).
+private final class ThreadLiveVoiceDeinitCleanup: @unchecked Sendable {
+    private let lock = NSLock()
+    private var controller: LiveVoiceV2SessionController?
+    private var byokViewModel: LiveVoiceByokViewModel?
+
+    func update(controller: LiveVoiceV2SessionController?, byokViewModel: LiveVoiceByokViewModel?) {
+        lock.withLock {
+            self.controller = controller
+            self.byokViewModel = byokViewModel
+        }
+    }
+
+    func triggerCleanup(reason: String) {
+        let (ctrl, byok) = lock.withLock { () -> (LiveVoiceV2SessionController?, LiveVoiceByokViewModel?) in
+            let c = controller
+            let b = byokViewModel
+            controller = nil
+            byokViewModel = nil
+            return (c, b)
+        }
+        guard ctrl != nil || byok != nil else { return }
+        Task { @MainActor in
+            byok?.clearAllDraftSecrets()
+            await ctrl?.endSession(reason: reason)
+        }
+    }
+}
+
 /// `@Observable` coordinator owning one Thread Detail Live Voice v2 session across expanded
 /// overlay and minimized floating pill states (`GlobalVoiceInputControl.tsx:42` / `LiveOrb.tsx`).
 @Observable
@@ -121,6 +160,7 @@ public final class ThreadLiveVoiceSessionStore {
 
     private let audioManagerFactory: () -> any LiveVoiceAudioSessionManaging
     private let permissionAuthorizer: any VoicePermissionAuthorizing
+    private let deinitCleanup = ThreadLiveVoiceDeinitCleanup()
     private var startTask: Task<Void, Never>?
 
     public init(
@@ -131,7 +171,11 @@ public final class ThreadLiveVoiceSessionStore {
         self.permissionAuthorizer = permissionAuthorizer
     }
 
-    /// True while a live voice session is connecting, active, or displaying an error state.
+    deinit {
+        deinitCleanup.triggerCleanup(reason: "store_deallocated")
+    }
+
+    /// True while a live voice session is connecting or active.
     public var isSessionActive: Bool {
         guard let phase = controller?.phase else { return false }
         return phase.isActiveSession
@@ -178,6 +222,7 @@ public final class ThreadLiveVoiceSessionStore {
         self.computerName = computerName
         controller = nextController
         byokViewModel = nextByok
+        deinitCleanup.update(controller: nextController, byokViewModel: nextByok)
         isExpanded = true
 
         startTask = Task { @MainActor [weak self] in
@@ -215,6 +260,7 @@ public final class ThreadLiveVoiceSessionStore {
         computerName = nil
         controller = nil
         byokViewModel = nil
+        deinitCleanup.update(controller: nil, byokViewModel: nil)
         currentByok?.clearAllDraftSecrets()
         if let currentController {
             await currentController.endSession(reason: reason)
@@ -222,6 +268,8 @@ public final class ThreadLiveVoiceSessionStore {
     }
 
     public func handleBackgroundTransition() async {
+        startTask?.cancel()
+        startTask = nil
         byokViewModel?.clearAllDraftSecrets()
         guard let currentController = controller else { return }
         await currentController.handleBackgroundTransition()
@@ -231,6 +279,7 @@ public final class ThreadLiveVoiceSessionStore {
             computerName = nil
             controller = nil
             byokViewModel = nil
+            deinitCleanup.update(controller: nil, byokViewModel: nil)
         }
     }
 }
@@ -408,7 +457,9 @@ public struct ThreadLiveVoicePillView: View {
 }
 
 /// Platform-appropriate presentation host for Thread Detail Live Voice v2 (`.fullScreenCover` on
-/// iOS, `.sheet` on macOS), with deterministic teardown on background transition and thread switch.
+/// iOS, `.sheet` on macOS). Owns single-source background teardown and thread-switch cleanup,
+/// deliberately omitting `.onDisappear` teardown so presenting `.fullScreenCover` or pushing
+/// child thread routes while minimized never kills the active call.
 struct ThreadLiveVoicePresentationModifier: ViewModifier {
     @Environment(\.goatPalette) private var palette
     @Environment(\.scenePhase) private var scenePhase
@@ -438,11 +489,6 @@ struct ThreadLiveVoicePresentationModifier: ViewModifier {
                     Task { await store.endAndDismiss(reason: "thread_switched") }
                 }
             }
-            .onDisappear {
-                if store.controller != nil {
-                    Task { await store.endAndDismiss(reason: "view_disappeared") }
-                }
-            }
         #else
         content
             .sheet(isPresented: presented) { overlayContent }
@@ -454,11 +500,6 @@ struct ThreadLiveVoicePresentationModifier: ViewModifier {
             .onChange(of: threadID) { oldID, newID in
                 if oldID != newID {
                     Task { await store.endAndDismiss(reason: "thread_switched") }
-                }
-            }
-            .onDisappear {
-                if store.controller != nil {
-                    Task { await store.endAndDismiss(reason: "view_disappeared") }
                 }
             }
         #endif
@@ -474,6 +515,7 @@ struct ThreadLiveVoicePresentationModifier: ViewModifier {
                 byokViewModel: byokViewModel,
                 target: target,
                 computerName: store.computerName,
+                handlesBackgroundTransitions: false,
                 onMinimize: { store.minimize() },
                 onDismiss: {
                     Task { await store.endAndDismiss(reason: "user_end") }

@@ -145,7 +145,7 @@ public enum LiveVoiceV2PcmAudioCodec {
         }
         let targetRate = Double(sanitizedSampleRateHz(targetSampleRateHz, fallback: LiveVoicePcmConstants.canonicalUplinkSampleRateHz))
 
-        // Fast path when already 16 kHz mono Int16 interleaved.
+        // Fast path when already 16 kHz mono Int16.
         if inputBuffer.format.commonFormat == .pcmFormatInt16,
            inputBuffer.format.channelCount == 1,
            abs(inputBuffer.format.sampleRate - targetRate) < 0.5,
@@ -194,12 +194,25 @@ public enum LiveVoiceV2PcmAudioCodec {
             }
         }
 
-        // Deterministic linear resampling fallback for Float32 non-interleaved buffers if AVAudioConverter declines.
-        guard inputBuffer.format.commonFormat == .pcmFormatFloat32,
+        return linearResampleFloat32Fallback(inputBuffer, targetRate: targetRate)
+    }
+
+    /// Deterministic linear resampling fallback supporting BOTH interleaved and non-interleaved
+    /// multi-channel Float32 `AVAudioPCMBuffer`s without out-of-bounds channel pointer reads.
+    public static func linearResampleFloat32Fallback(
+        _ inputBuffer: AVAudioPCMBuffer,
+        targetRate: Double
+    ) -> Data? {
+        let inputFrames = Int(inputBuffer.frameLength)
+        guard inputFrames > 0,
+              inputBuffer.format.sampleRate > 0,
+              inputBuffer.format.channelCount > 0,
+              inputBuffer.format.commonFormat == .pcmFormatFloat32,
               let floatChannels = inputBuffer.floatChannelData else {
             return nil
         }
         let channelCount = Int(inputBuffer.format.channelCount)
+        let isInterleaved = inputBuffer.format.isInterleaved
         let ratio = targetRate / inputBuffer.format.sampleRate
         let outFrames = max(1, Int(floor(Double(inputFrames) * ratio)))
         var out = Data(capacity: outFrames * 2)
@@ -209,10 +222,19 @@ public enum LiveVoiceV2PcmAudioCodec {
             let idx1 = min(inputFrames - 1, idx0 + 1)
             let frac = Float(srcPos - Double(idx0))
             var mixed: Float = 0
-            for ch in 0..<channelCount {
-                let s0 = floatChannels[ch][idx0]
-                let s1 = floatChannels[ch][idx1]
-                mixed += s0 + (s1 - s0) * frac
+            if isInterleaved && channelCount > 1 {
+                let base = floatChannels[0]
+                for ch in 0..<channelCount {
+                    let s0 = base[idx0 * channelCount + ch]
+                    let s1 = base[idx1 * channelCount + ch]
+                    mixed += s0 + (s1 - s0) * frac
+                }
+            } else {
+                for ch in 0..<channelCount {
+                    let s0 = floatChannels[ch][idx0]
+                    let s1 = floatChannels[ch][idx1]
+                    mixed += s0 + (s1 - s0) * frac
+                }
             }
             mixed /= Float(max(1, channelCount))
             let clamped = max(-1.0 as Float, min(1.0 as Float, mixed))
@@ -242,9 +264,85 @@ public enum LiveVoiceV2PcmAudioCodec {
     #endif
 }
 
+/// Thread-safe, strict-FIFO bounded uplink queue that evicts the oldest stale PCM chunk when full
+/// and reports exact backpressure drop counts without blocking the CoreAudio tap thread.
+public final class LiveVoiceUplinkQueue: @unchecked Sendable {
+    private let lock = NSLock()
+    private let capacity: Int
+    private var buffer: [Data] = []
+    private var isFinished = false
+    private var waiter: CheckedContinuation<Data?, Never>?
+    private var _droppedCount = 0
+
+    public init(capacity: Int = LiveVoicePcmConstants.maxUplinkQueueChunks) {
+        self.capacity = max(1, capacity)
+    }
+
+    public var droppedCount: Int {
+        lock.withLock { _droppedCount }
+    }
+
+    /// Enqueues `chunk` in strict FIFO order. Returns `true` if an oldest chunk was evicted due to backpressure.
+    @discardableResult
+    public func enqueue(_ chunk: Data) -> Bool {
+        guard !chunk.isEmpty else { return false }
+        let (resumeWaiter, evicted) = lock.withLock { () -> (CheckedContinuation<Data?, Never>?, Bool) in
+            guard !isFinished else { return (nil, false) }
+            if let cont = waiter {
+                waiter = nil
+                return (cont, false)
+            }
+            var didEvict = false
+            if buffer.count >= capacity {
+                buffer.removeFirst()
+                _droppedCount += 1
+                didEvict = true
+            }
+            buffer.append(chunk)
+            return (nil, didEvict)
+        }
+        resumeWaiter?.resume(returning: chunk)
+        return evicted
+    }
+
+    public func next() async -> Data? {
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Data?, Never>) in
+                let immediate: (ready: Bool, value: Data?) = lock.withLock {
+                    if !buffer.isEmpty {
+                        return (true, buffer.removeFirst())
+                    }
+                    if isFinished {
+                        return (true, nil)
+                    }
+                    waiter = continuation
+                    return (false, nil)
+                }
+                if immediate.ready {
+                    continuation.resume(returning: immediate.value)
+                }
+            }
+        } onCancel: {
+            self.finish()
+        }
+    }
+
+    public func finish() {
+        let pending = lock.withLock { () -> CheckedContinuation<Data?, Never>? in
+            isFinished = true
+            buffer.removeAll()
+            let cont = waiter
+            waiter = nil
+            return cont
+        }
+        pending?.resume(returning: nil)
+    }
+}
+
 /// Snapshot of real-time Live Voice audio engine diagnostics for tests and observability.
 public struct LiveVoiceAudioDiagnostics: Sendable, Equatable {
     public let isActivated: Bool
+    public let isAudioSessionActive: Bool
     public let isEngineRunning: Bool
     public let isPlayerPlaying: Bool
     public let isVoiceProcessingEnabled: Bool
@@ -262,6 +360,7 @@ public struct LiveVoiceAudioDiagnostics: Sendable, Equatable {
 
     public init(
         isActivated: Bool = false,
+        isAudioSessionActive: Bool = false,
         isEngineRunning: Bool = false,
         isPlayerPlaying: Bool = false,
         isVoiceProcessingEnabled: Bool = false,
@@ -278,6 +377,7 @@ public struct LiveVoiceAudioDiagnostics: Sendable, Equatable {
         capturedUplinkBytes: Int = 0
     ) {
         self.isActivated = isActivated
+        self.isAudioSessionActive = isAudioSessionActive
         self.isEngineRunning = isEngineRunning
         self.isPlayerPlaying = isPlayerPlaying
         self.isVoiceProcessingEnabled = isVoiceProcessingEnabled
@@ -359,5 +459,36 @@ public struct LiveVoiceDownlinkBufferGate: Sendable, Equatable {
         pendingBytes = 0
         flushCount += 1
         return generation
+    }
+}
+
+/// Thread-safe bridge from CoreAudio capture callbacks straight into a bounded FIFO `LiveVoiceUplinkQueue`.
+internal final class LiveVoiceUplinkDispatchGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isEnabled = false
+    private var isMuted = false
+    private var queue: LiveVoiceUplinkQueue?
+
+    func setEnabled(_ enabled: Bool, queue: LiveVoiceUplinkQueue?) {
+        lock.withLock {
+            isEnabled = enabled
+            self.queue = queue
+        }
+    }
+
+    func setMuted(_ muted: Bool) {
+        lock.withLock { isMuted = muted }
+    }
+
+    func enqueueCapturedPcm16(_ data: Data) {
+        let activeQueue = lock.withLock { () -> LiveVoiceUplinkQueue? in
+            guard isEnabled, !isMuted else { return nil }
+            return queue
+        }
+        guard let activeQueue else { return }
+        let chunks = LiveVoiceV2PcmAudioCodec.splitUplinkChunks(data)
+        for chunk in chunks {
+            activeQueue.enqueue(chunk)
+        }
     }
 }

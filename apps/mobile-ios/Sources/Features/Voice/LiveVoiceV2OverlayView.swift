@@ -146,6 +146,7 @@ public struct LiveVoiceV2OverlayView: View {
     @Bindable public var byokViewModel: LiveVoiceByokViewModel
     public let target: LiveVoiceV2Target
     public let computerName: String?
+    public let handlesBackgroundTransitions: Bool
     public let onMinimize: (() -> Void)?
     public let onDismiss: () -> Void
     public let onOpenSystemSettings: (() -> Void)?
@@ -157,6 +158,7 @@ public struct LiveVoiceV2OverlayView: View {
         byokViewModel: LiveVoiceByokViewModel,
         target: LiveVoiceV2Target,
         computerName: String? = nil,
+        handlesBackgroundTransitions: Bool = true,
         onMinimize: (() -> Void)? = nil,
         onDismiss: @escaping () -> Void,
         onOpenSystemSettings: (() -> Void)? = nil
@@ -165,6 +167,7 @@ public struct LiveVoiceV2OverlayView: View {
         self.byokViewModel = byokViewModel
         self.target = target
         self.computerName = computerName
+        self.handlesBackgroundTransitions = handlesBackgroundTransitions
         self.onMinimize = onMinimize
         self.onDismiss = onDismiss
         self.onOpenSystemSettings = onOpenSystemSettings
@@ -212,11 +215,10 @@ public struct LiveVoiceV2OverlayView: View {
             }
         }
         .onChange(of: scenePhase) { _, nextPhase in
-            if nextPhase == .background {
-                Task {
-                    byokViewModel.clearAllDraftSecrets()
-                    await controller.handleBackgroundTransition()
-                }
+            guard handlesBackgroundTransitions, nextPhase == .background else { return }
+            Task {
+                byokViewModel.clearAllDraftSecrets()
+                await controller.handleBackgroundTransition()
             }
         }
     }
@@ -562,12 +564,24 @@ public struct LiveVoiceV2OverlayView: View {
         isDisabled: Bool,
         action: @escaping () -> Void
     ) -> some View {
-        let fill: Color = isDestructive
-            ? palette.danger.color
-            : (isPrimary ? palette.primary.color : palette.groupedCard.color)
-        let ink: Color = (isDestructive || isPrimary)
-            ? palette.primaryForeground.color
-            : palette.foreground.color
+        let style = ComposerCapsuleStyle.resolved(for: palette)
+        let fill: Color = {
+            if isDisabled {
+                return style.sendDisabledBackground.color
+            }
+            if isDestructive {
+                return palette.danger.color
+            }
+            return isPrimary ? palette.primary.color : palette.groupedCard.color
+        }()
+        let ink: Color = {
+            if isDisabled {
+                return style.sendDisabledForeground.color
+            }
+            return (isDestructive || isPrimary)
+                ? palette.primaryForeground.color
+                : palette.foreground.color
+        }()
 
         return Button(action: action) {
             VStack(spacing: 4) {
@@ -584,9 +598,8 @@ public struct LiveVoiceV2OverlayView: View {
                     .lineLimit(1)
             }
             .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget)
-            .opacity(isDisabled ? 0.38 : 1.0)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(OpaqueComposerActionButtonStyle())
         .disabled(isDisabled)
         .accessibilityLabel(label)
     }
