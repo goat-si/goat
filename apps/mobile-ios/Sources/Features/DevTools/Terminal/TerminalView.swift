@@ -31,7 +31,12 @@ public struct TerminalView: View {
     private var theme: TerminalThemeSpec { .make(dark: colorScheme == .dark) }
 
     private var headerSubtitle: String? {
-        terminalHeaderSubtitle(projectTitle: projectTitle, cwd: viewModel.activeSession?.cwd)
+        terminalHeaderSubtitle(
+            projectTitle: projectTitle ?? viewModel.threadProjectTitle,
+            cwd: viewModel.activeSession?.cwd,
+            branch: viewModel.threadBranch,
+            worktreePath: viewModel.activeSession?.worktreePath ?? viewModel.threadWorktreePath
+        )
     }
 
     public init(
@@ -178,7 +183,7 @@ public struct TerminalView: View {
                 Button { Task { await viewModel.openSession(session.sessionID) } } label: {
                     Label {
                         Text(session.metadata.title)
-                        Text("\(terminalMenuStatus(session.status)) · \(URL(fileURLWithPath: session.cwd).lastPathComponent)")
+                        Text("\(terminalMenuStatus(session.status)) · \(terminalPathBasename(session.cwd) ?? session.cwd)")
                     } icon: {
                         Image(systemName: session.sessionID == viewModel.activeSession?.sessionID ? "checkmark" : "terminal")
                     }
@@ -195,7 +200,7 @@ public struct TerminalView: View {
             Button { Task { await viewModel.openSession(nextOpenTerminalId(listed: viewModel.sessions.map(\.sessionID), active: viewModel.activeSession?.sessionID)) } } label: {
                 Label {
                     Text("Open new terminal")
-                    Text("Start another shell in \(viewModel.activeSession.map { URL(fileURLWithPath: $0.cwd).lastPathComponent } ?? "this workspace")")
+                    Text("Start another shell in \(terminalPathBasename(viewModel.activeSession?.cwd) ?? terminalPathBasename(viewModel.threadWorktreePath) ?? "this workspace")")
                 } icon: { Image(systemName: "plus") }
             }.disabled(!viewModel.access.canOperate)
             Button(role: .destructive) { showClose = true } label: {
