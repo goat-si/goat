@@ -297,6 +297,9 @@ public struct ComposerPickerState: Sendable, Equatable {
             modelID: id,
             providerInstanceID: providerInstanceID
         ), !isInert(model) else { return }
+        let hadReasoningSelection = config.optionSelections.contains(where: {
+            LiveThreadEngineConfig.reasoningOptionIDs.contains($0.id.lowercased())
+        })
         config.modelID = model.id
         config.modelLabel = model.displayName
         config.providerInstanceID = model.providerInstanceID
@@ -304,9 +307,14 @@ public struct ComposerPickerState: Sendable, Equatable {
         let hasDescriptor = model.optionDescriptors.contains(where: ComposerProviderOptions.isReasoning)
         if !hasDescriptor {
             let next = traits(for: model)
-            if !next.effortLevels.isEmpty, !next.effortLevels.contains(config.effort) {
-                config.effort = next.defaultEffort.flatMap { next.effortLevels.contains($0) ? $0 : nil }
-                    ?? next.effortLevels[next.effortLevels.count - 1]
+            if !next.effortLevels.isEmpty {
+                if !next.effortLevels.contains(config.effort) {
+                    config.effort = next.defaultEffort.flatMap { next.effortLevels.contains($0) ? $0 : nil }
+                        ?? next.effortLevels[next.effortLevels.count - 1]
+                }
+                if hadReasoningSelection {
+                    syncLegacyReasoningOptionSelection(for: config.effort)
+                }
             }
         }
         config.runtimeMode = ComposerRuntimeOptions.displayed(
@@ -419,17 +427,40 @@ public struct ComposerPickerState: Sendable, Equatable {
     public mutating func setEffort(_ level: ReasoningEffortLevel) {
         if let effortModel {
             guard let index = effortModel.steps.firstIndex(where: {
-                $0.id.caseInsensitiveCompare(level.rawValue) == .orderedSame
-                    || $0.label.caseInsensitiveCompare(level.rawValue) == .orderedSame
+                Self.effortLevel(matchingStep: $0) == level
             }) else { return }
             setEffort(index: index)
             return
         }
         guard isEffortAvailable, activeTraits.effortLevels.contains(level) else { return }
         config.effort = level
+        syncLegacyReasoningOptionSelection(for: level)
         if showsPersistentButton && isPersistent {
             upsert(ProviderOptionSelection(id: "persistenceMode", value: .bool(false)))
         }
+    }
+
+    private mutating func syncLegacyReasoningOptionSelection(for level: ReasoningEffortLevel) {
+        let existingID = config.optionSelections.first(where: {
+            LiveThreadEngineConfig.reasoningOptionIDs.contains($0.id.lowercased())
+        })?.id ?? "reasoningEffort"
+        config.optionSelections.removeAll { LiveThreadEngineConfig.reasoningOptionIDs.contains($0.id.lowercased()) }
+        config.optionSelections.append(
+            ProviderOptionSelection(id: existingID, value: .string(level.rawValue.lowercased()))
+        )
+    }
+
+    private static func effortLevel(matchingStep step: ComposerEffortStep) -> ReasoningEffortLevel? {
+        for candidate in [step.id, step.label] {
+            switch candidate.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "low", "minimal": return .low
+            case "medium", "med": return .medium
+            case "high": return .high
+            case "max", "xhigh", "__ultracode", "extra high": return .max
+            default: continue
+            }
+        }
+        return nil
     }
 
     public mutating func setEffort(index: Int) {
@@ -439,14 +470,9 @@ public struct ComposerPickerState: Sendable, Equatable {
             for change in changes {
                 upsert(change)
             }
-            if effortModel.steps.indices.contains(index) {
-                let step = effortModel.steps[index]
-                if let matched = ReasoningEffortLevel.allCases.first(where: {
-                    $0.rawValue.caseInsensitiveCompare(step.id) == .orderedSame
-                        || $0.rawValue.caseInsensitiveCompare(step.label) == .orderedSame
-                }) {
-                    config.effort = matched
-                }
+            if effortModel.steps.indices.contains(index),
+               let matched = Self.effortLevel(matchingStep: effortModel.steps[index]) {
+                config.effort = matched
             }
             if showsPersistentButton && isPersistent {
                 upsert(ProviderOptionSelection(id: "persistenceMode", value: .bool(false)))

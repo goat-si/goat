@@ -35,7 +35,7 @@ extension ThreadDetailViewModel {
     public func clearSession() async -> Bool {
         guard !isClearingSession else { return false }
         guard let actions = ThreadSessionActionsClientResolver.resolve(client) else {
-            sessionActionAlert = ComposerAlert(title: "Could not clear the session", message: "Clearing the session is unavailable on this host.")
+            sessionActionAlert = ClearSessionBlockerPresentation.unavailableAlert()
             return false
         }
         isClearingSession = true
@@ -48,7 +48,11 @@ extension ThreadDetailViewModel {
             applyLoadedDetail(detail, requestedAt: requested)
             return true
         } catch {
-            sessionActionAlert = ComposerAlert(title: "Could not clear the session", message: error.localizedDescription)
+            let classified = ClearSessionBlockerPresentation.classify(error: error)
+            sessionActionAlert = classified.alert
+            if classified.kind == .resendHold && openResendRequests.isEmpty {
+                requestLiveRefresh(debounceMs: 0)
+            }
             return false
         }
     }
@@ -94,7 +98,8 @@ extension ThreadDetailViewModel {
         do {
             let updated: OutboxMessageEntry
             if let actions = ThreadSessionActionsClientResolver.resolve(client) {
-                updated = try await actions.editQueuedMessage(threadID: threadID, entryID: entry.id, newText: trimmed)
+                let scopedTID = Self.scopedThreadIDForSessionAction(threadID: threadID, machineID: machineID)
+                updated = try await actions.editQueuedMessage(threadID: scopedTID, entryID: entry.id, newText: trimmed)
             } else {
                 updated = OutboxMessageEntry(
                     id: entry.id,
@@ -116,6 +121,7 @@ extension ThreadDetailViewModel {
                 status: updated.status
             )
             // Never re-insert a zombie entry if the queued message already drained or was cancelled while awaiting.
+            silentRefreshGeneration &+= 1
             if outboxEntries.contains(where: { $0.id == mergedEntry.id }) {
                 outboxEntries = ThreadQueuedMessages.replacingEntry(mergedEntry, in: outboxEntries)
                 locallyQueuedOutboxEntries = locallyQueuedOutboxEntries.map { local in
@@ -123,6 +129,14 @@ extension ThreadDetailViewModel {
                         ? LocallyQueuedOutboxEntry(entry: mergedEntry, queuedAfter: local.queuedAfter)
                         : local
                 }
+            }
+            if let hostIdx = hostQueuedInputs.firstIndex(where: { $0.inputID == mergedEntry.id }) {
+                let prior = hostQueuedInputs[hostIdx]
+                hostQueuedInputs[hostIdx] = ThreadQueuedInputSummary(
+                    inputID: prior.inputID,
+                    text: mergedEntry.text,
+                    mode: prior.mode
+                )
             }
             editingQueuedEntry = nil
             let stashed = stashedDraftBeforeQueuedEdit
@@ -166,6 +180,10 @@ extension ThreadDetailViewModel {
         let trimmed = rawDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         let attachmentsSnapshot = stagedAttachments
         guard !trimmed.isEmpty || !attachmentsSnapshot.isEmpty else { return false }
+        if let limitError = validateStagedAttachmentsForSend(attachmentsSnapshot) {
+            sendErrorMessage = limitError
+            return false
+        }
         if let side = ComposerSideChatCommand.parse(rawDraft) {
             await startSideChat(side)
             return false
@@ -266,6 +284,10 @@ extension ThreadDetailViewModel {
         let trimmed = rawDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         let attachmentsSnapshot = stagedAttachments
         guard !trimmed.isEmpty || !attachmentsSnapshot.isEmpty else { return }
+        if let limitError = validateStagedAttachmentsForSend(attachmentsSnapshot) {
+            sendErrorMessage = limitError
+            return
+        }
         if ComposerSideChatCommand.parse(rawDraft) != nil
             || resolveTypedSlashIntercept(text: rawDraft, attachmentCount: attachmentsSnapshot.count) != nil {
             return
@@ -332,6 +354,10 @@ extension ThreadDetailViewModel {
     }
 
     public func cancelOutboxEntry(id: String) async {
+        if !id.hasPrefix("outbox-") && hostQueuedInputs.contains(where: { $0.inputID == id }) {
+            _ = await cancelHostQueuedInput(id: id)
+            return
+        }
         guard !inFlightOutboxIDs.contains(id) else { return }
         inFlightOutboxIDs.insert(id)
         sendErrorMessage = nil
@@ -341,6 +367,7 @@ extension ThreadDetailViewModel {
 
         do {
             try await client.cancelOutboxMessage(entryID: id)
+            silentRefreshGeneration &+= 1
             locallyQueuedOutboxEntries.removeAll { $0.entry.id == id }
             outboxEntries.removeAll { $0.id == id }
             if editingQueuedEntry?.id == id {
@@ -434,20 +461,14 @@ extension ThreadDetailViewModel {
                 draftText = ""
                 _ = await clearSession()
             } else if isMachineOffline || connection.phase != .connected {
-                sessionActionAlert = ComposerAlert(
-                    title: "Could not clear the session",
-                    message: "Connect to this environment to clear the session."
-                )
+                sessionActionAlert = ClearSessionBlockerPresentation.offlineAlert()
             } else {
                 let rawThreadID = HostScopedThreadID.rawThreadID(from: threadID)
                 let isRemote = ThreadFloatingControlLogic.isRemoteMachineThread(threadID)
                     || ThreadFloatingControlLogic.isRemoteMachineThread(rawThreadID)
-                sessionActionAlert = ComposerAlert(
-                    title: "Could not clear the session",
-                    message: isRemote
-                        ? "Clearing a session is only supported on the local paired host."
-                        : "Clearing the session is unavailable on this host."
-                )
+                sessionActionAlert = isRemote
+                    ? ClearSessionBlockerPresentation.remoteUnsupportedAlert()
+                    : ClearSessionBlockerPresentation.unavailableAlert()
             }
         }
     }
@@ -558,7 +579,7 @@ extension ThreadDetailViewModel {
         configWriteGeneration &+= 1
         let generation = configWriteGeneration
         activeConfigWriteCount += 1
-        lastConfigWriteSnapshotMark = max(lastConfigWriteSnapshotMark, snapshotRequestCounter)
+        lastConfigWriteSnapshotMark = max(lastConfigWriteSnapshotMark, beginSnapshotRequest())
         composerConfig = next
         sendErrorMessage = nil
         patchLoadedComposerConfig(next)

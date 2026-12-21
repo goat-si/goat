@@ -279,13 +279,20 @@ extension LiveGoatCoreClient {
             throw GoatCoreError.environmentOffline(environmentID: envID)
         }
 
+        let preparedContext = ComposerContextSerializer.prepareForSend(
+            text: trimmed,
+            currentEnvironmentID: target.threadEnvironmentID
+        )
         var payload: [String: Any] = [
             "threadId": rawThreadID,
-            "text": trimmed,
+            "text": preparedContext.text,
             "mode": LiveGoatCoreClientProjections.wireInputMode(for: resolvedConfig, dispatchMode: dispatchMode),
         ]
         if let machine = target.remoteMachineWire {
             payload["machine"] = machine
+        }
+        if !preparedContext.wireContextRecords.isEmpty {
+            payload["contextRecords"] = preparedContext.wireContextRecords
         }
         if !uploadedWire.isEmpty {
             payload["attachments"] = uploadedWire
@@ -434,6 +441,8 @@ extension LiveGoatCoreClient {
         if let machine = target.remoteMachineWire {
             params["machine"] = machine
         }
+        let hasPendingUnconfirmedSwitch = lock.withLock { composerConfigByScopedThread[scoped] != nil }
+            || frames.catalog.composerConfigBaseline(forScopedThread: scoped) != nil
         if !enriched.modelID.isEmpty, enriched.modelID != "default" {
             let resolved = LiveThreadEngineConfig.resolveModelSelection(
                 for: enriched,
@@ -441,16 +450,41 @@ extension LiveGoatCoreClient {
                 availableModels: availableModels,
                 catalogFallbackInstanceID: nil
             )
-            enriched = resolved.sanitizedConfig
-            expectedOptions = resolved.resolvedOptions
-            var selection: [String: Any] = [
-                "instanceId": resolved.instanceID,
-                "model": enriched.modelID,
-            ]
-            if !resolved.wireOptions.isEmpty {
-                selection["options"] = resolved.wireOptions
+            let modelSelectionUnchanged: Bool
+            if !hasPendingUnconfirmedSwitch, let priorEngine {
+                let sameModel = priorEngine.modelID == resolved.sanitizedConfig.modelID
+                let sameProvider = resolved.instanceID == "default"
+                    || priorEngine.providerInstanceID == resolved.instanceID
+                let sameOptions: Bool
+                if !priorEngine.optionSelections.isEmpty {
+                    sameOptions = LiveThreadEngineConfig.normalizedOptions(priorEngine.optionSelections)
+                        == LiveThreadEngineConfig.normalizedOptions(resolved.resolvedOptions)
+                } else {
+                    let effectiveDefaultEffort = LiveThreadEngineConfig.defaultEffort(for: resolved.matchedModel) ?? .high
+                    sameOptions = configuration.optionSelections.isEmpty
+                        && configuration.effort == effectiveDefaultEffort
+                }
+                modelSelectionUnchanged = sameModel && sameProvider && sameOptions
+            } else {
+                modelSelectionUnchanged = false
             }
-            params["modelSelection"] = selection
+
+            if modelSelectionUnchanged, let priorEngine {
+                enriched = resolved.sanitizedConfig
+                enriched.optionSelections = priorEngine.optionSelections
+                expectedOptions = priorEngine.optionSelections
+            } else {
+                enriched = resolved.sanitizedConfig
+                expectedOptions = resolved.resolvedOptions
+                var selection: [String: Any] = [
+                    "instanceId": resolved.instanceID,
+                    "model": enriched.modelID,
+                ]
+                if !resolved.wireOptions.isEmpty {
+                    selection["options"] = resolved.wireOptions
+                }
+                params["modelSelection"] = selection
+            }
         }
         let preWriteMaxSeq = lock.withLock { maxSeqByScopedThread[scoped] ?? 0 }
         let (writeID, previousPending) = LivePendingComposerConfigStore.shared.beginWrite(

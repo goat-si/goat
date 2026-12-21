@@ -3,6 +3,120 @@ import Foundation
 import GoatClientCore
 #endif
 
+/// Seam for recording transient or permanent outbox drain failures so rejected entries transition
+/// to `retry_scheduled` / `failed_permanent` with Retry/Edit/Discard instead of deadlocking the outbox (S2-P0-2).
+public protocol NativeOutboxFailureRecordingBridge: AnyObject, Sendable {
+    /// True when the bridge implements Rust `takeReadyForDispatch` state transitions (backoff, edit locks,
+    /// and stale `in_flight` recovery); `drainPendingOutbox` must never bypass it via raw `listOutbox` fallback.
+    var usesNativeOutboxDispatch: Bool { get }
+    func takeReadyOutboxEntries(environmentID: String, maxEntries: UInt32) throws -> (generation: UInt64, entries: [NativeOutboxEntryRecord])?
+    func recordOutboxFailure(
+        entryID: String,
+        clientRequestID: String,
+        environmentID: String,
+        socketGeneration: UInt64,
+        error: String,
+        permanent: Bool
+    ) throws
+    func requeueAbortedOutboxEntry(
+        entryID: String,
+        clientRequestID: String,
+        environmentID: String,
+        socketGeneration: UInt64,
+        reason: String
+    ) throws
+}
+
+public extension NativeOutboxFailureRecordingBridge {
+    var usesNativeOutboxDispatch: Bool { false }
+    func takeReadyOutboxEntries(environmentID: String, maxEntries: UInt32) throws -> (generation: UInt64, entries: [NativeOutboxEntryRecord])? {
+        nil
+    }
+    func requeueAbortedOutboxEntry(
+        entryID: String,
+        clientRequestID: String,
+        environmentID: String,
+        socketGeneration: UInt64,
+        reason: String
+    ) throws {
+        try recordOutboxFailure(
+            entryID: entryID,
+            clientRequestID: clientRequestID,
+            environmentID: environmentID,
+            socketGeneration: socketGeneration,
+            error: reason,
+            permanent: false
+        )
+    }
+}
+
+#if canImport(GoatClientCore)
+extension UniFFINativeClientBridge: NativeOutboxFailureRecordingBridge {
+    public var usesNativeOutboxDispatch: Bool { true }
+
+    public func takeReadyOutboxEntries(environmentID: String, maxEntries: UInt32) throws -> (generation: UInt64, entries: [NativeOutboxEntryRecord])? {
+        let now = LiveGoatCoreClient.outboxNowMs()
+        let gen = lock.withLock {
+            Self.resolvedOutboxDispatchGeneration(
+                environmentID: environmentID,
+                activeSocketID: socketFence.activeSocketByEnv[environmentID],
+                attachmentEpochsBySocket: socketFence.attachmentEpochsBySocket,
+                latestEpochByEnv: socketFence.latestAttachmentEpochByEnv
+            )
+        }
+        let taken = try composerOutbox.takeReadyForDispatch(
+            environmentId: environmentID,
+            socketGeneration: gen,
+            nowMs: now,
+            maxEntries: maxEntries
+        )
+        var supported: [NativeOutboxEntryRecord] = []
+        supported.reserveCapacity(taken.count)
+        for item in taken {
+            if item.kind == .threadMessage || item.kind == .offlineApproval {
+                supported.append(Self.mapOutboxEntry(item))
+            } else {
+                // Never abandon non-thread outbox kinds (e.g. botMessage/triageAction) in InFlight.
+                _ = try? composerOutbox.recordTransientFailure(
+                    clientRequestId: item.clientRequestId,
+                    socketGeneration: gen,
+                    error: "Deferred unsupported outbox entry kind during thread drain",
+                    nowMs: now
+                )
+            }
+        }
+        return (generation: gen, entries: supported)
+    }
+
+    public func recordOutboxFailure(
+        entryID: String,
+        clientRequestID: String,
+        environmentID: String,
+        socketGeneration: UInt64,
+        error: String,
+        permanent: Bool
+    ) throws {
+        _ = (entryID, environmentID)
+        let now = LiveGoatCoreClient.outboxNowMs()
+        if permanent {
+            _ = try composerOutbox.recordPermanentFailure(
+                clientRequestId: clientRequestID,
+                socketGeneration: socketGeneration,
+                error: error,
+                nowMs: now
+            )
+        } else {
+            _ = try composerOutbox.recordTransientFailure(
+                clientRequestId: clientRequestID,
+                socketGeneration: socketGeneration,
+                error: error,
+                nowMs: now
+            )
+        }
+    }
+}
+#endif
+
 extension String {
     /// Trims leading/trailing whitespace and newlines, returning `nil` when blank.
     var trimmedNonEmpty: String? {
@@ -159,14 +273,31 @@ extension LiveGoatCoreClient {
         catch { GoatCoreLog.warning("drainPendingOutbox listOutbox failed env=\(envID): \(error)"); return }
         hydrateOutboxScopesFromRecords(rawEntries)
 
+        let failureBridge = bridge as? any NativeOutboxFailureRecordingBridge
+        let usesNativeDispatch = failureBridge?.usesNativeOutboxDispatch == true
         let drainable: Set<String> = ["queued", "retry_scheduled", "pending", "ready"]
         let pending = rawEntries.filter { drainable.contains($0.status.lowercased()) }.sorted { $0.createdAtMs != $1.createdAtMs ? $0.createdAtMs < $1.createdAtMs : $0.entryID < $1.entryID }
-        if pending.isEmpty { if !Self.hasPendingOutboxEntries(rawEntries) { markOutboxEmptyIfUnchanged([(envID, startGen)]) }; return }
+        let hasInFlight = rawEntries.contains { $0.status.lowercased() == "in_flight" }
+        if pending.isEmpty && !(usesNativeDispatch && hasInFlight) {
+            if !Self.hasPendingOutboxEntries(rawEntries) { markOutboxEmptyIfUnchanged([(envID, startGen)]) }
+            return
+        }
 
-        var blockedScopes = Set<String>(), anyDelivered = false
-        for rec in pending {
-            guard lock.withLock({ socketIDByEnv[envID] != nil && !revokedEnvIDs.contains(envID) }) else { break }
-            if !rec.scopeID.isEmpty && blockedScopes.contains(rec.scopeID) { continue }
+        var blockedScopes = Set<String>()
+        var anyDelivered = false
+
+        func requeueAborted(_ rec: NativeOutboxEntryRecord, dispatchGeneration: UInt64, reason: String) {
+            guard usesNativeDispatch, let failureBridge else { return }
+            try? failureBridge.requeueAbortedOutboxEntry(
+                entryID: rec.entryID,
+                clientRequestID: rec.clientRequestID,
+                environmentID: envID,
+                socketGeneration: max(1, dispatchGeneration),
+                reason: reason
+            )
+        }
+
+        func dispatchOne(_ rec: NativeOutboxEntryRecord, dispatchGeneration: UInt64) async -> Bool {
             let newThreadMsgID = Self.newThreadMessageID(entryID: rec.entryID)
             let method = rec.kind == .offlineApproval ? "resolve_request" : (newThreadMsgID != nil ? "start_thread" : "send_input")
             do {
@@ -177,29 +308,144 @@ extension LiveGoatCoreClient {
                             environmentID: envID, threadID: (method == "send_input" && !rec.scopeID.isEmpty) ? rec.scopeID : nil,
                             payloadObj: obj, fallbackPayloadJSON: rec.payloadJSON, entryID: rec.entryID, expectedAttachmentPathCount: rec.attachmentPathCount
                         ).paramsJSON
-                    } else if rec.attachmentPathCount > 0 { throw GoatCoreError.rpcFailure(message: "Queued message attachments could not be recovered after restart.") }
-                    else { dispatchPayload = rec.payloadJSON }
-                } else { dispatchPayload = rec.payloadJSON }
+                    } else if rec.attachmentPathCount > 0 {
+                        throw GoatCoreError.rpcFailure(message: "Queued message attachments could not be recovered after restart.")
+                    } else {
+                        dispatchPayload = rec.payloadJSON
+                    }
+                } else {
+                    dispatchPayload = rec.payloadJSON
+                }
 
                 let rpcJSON = try await performCanonicalRPC(environmentID: envID, method: method, paramsJSON: dispatchPayload, clientRequestID: rec.clientRequestID)
                 do { try bridge.ackOutboxDelivered(clientRequestID: rec.clientRequestID) } catch { _ = try? bridge.cancelOutbox(entryID: rec.entryID) }
-                Self.removeLocalOutboxAttachmentPaths(for: rec.entryID); anyDelivered = true
+                Self.removeLocalOutboxAttachmentPaths(for: rec.entryID)
+                anyDelivered = true
                 if let msgID = newThreadMsgID {
                     let o = LiveGoatCoreClientProjections.parseJSONObject(rpcJSON)
                     let tid = (o?["threadId"] as? String) ?? ((o?["thread"] as? [String: Any])?["threadId"] as? String) ?? rec.scopeID
                     lock.withLock { newThreadEnqueuedByMessageID[msgID] = GoatThreadRef(environmentId: envID, threadId: tid) }
-                    notifyPendingOutboxChanged()
+                    notifyPendingOutboxChanged(environmentID: envID, threadID: tid, isNewThreadCreation: true)
                 } else {
                     lock.withLock { _ = outboxScopeByEntryID.removeValue(forKey: rec.entryID) }
+                    notifyPendingOutboxChanged(environmentID: envID, threadID: rec.scopeID, isNewThreadCreation: false)
                     if !rec.scopeID.isEmpty { notifyThreadChanged(environmentID: envID, rawThreadID: rec.scopeID) }
                 }
-            } catch GoatCoreError.environmentOffline { break }
-            catch { GoatCoreLog.warning("drainPendingOutbox entry=\(rec.entryID) failed env=\(envID): \(error)"); if !rec.scopeID.isEmpty { blockedScopes.insert(rec.scopeID) } }
+                return true
+            } catch GoatCoreError.environmentOffline {
+                requeueAborted(rec, dispatchGeneration: dispatchGeneration, reason: "Environment disconnected before delivery ack")
+                return false
+            } catch is CancellationError {
+                requeueAborted(rec, dispatchGeneration: dispatchGeneration, reason: "Outbox dispatch cancelled before delivery ack")
+                return false
+            } catch {
+                let permanent = Self.isPermanentOutboxDrainError(error)
+                let errorMessage = GoatCoreError.userFacingMessage(for: error)
+                GoatCoreLog.warning("drainPendingOutbox entry=\(rec.entryID) failed permanent=\(permanent) env=\(envID): \(error)")
+                if let failureBridge {
+                    do {
+                        try failureBridge.recordOutboxFailure(
+                            entryID: rec.entryID,
+                            clientRequestID: rec.clientRequestID,
+                            environmentID: envID,
+                            socketGeneration: max(1, dispatchGeneration),
+                            error: errorMessage,
+                            permanent: permanent
+                        )
+                    } catch {
+                        GoatCoreLog.warning("drainPendingOutbox recordOutboxFailure failed entry=\(rec.entryID): \(error)")
+                    }
+                }
+                if !rec.scopeID.isEmpty { blockedScopes.insert(rec.scopeID) }
+                notifyPendingOutboxChanged(environmentID: envID, threadID: rec.scopeID, isNewThreadCreation: newThreadMsgID != nil)
+                if newThreadMsgID == nil, !rec.scopeID.isEmpty {
+                    notifyThreadChanged(environmentID: envID, rawThreadID: rec.scopeID)
+                }
+                return true
+            }
+        }
+
+        if usesNativeDispatch, let failureBridge {
+            for _ in 0..<4 {
+                guard lock.withLock({ socketIDByEnv[envID] != nil && !revokedEnvIDs.contains(envID) }) else { break }
+                let batch: (generation: UInt64, entries: [NativeOutboxEntryRecord])?
+                do {
+                    batch = try failureBridge.takeReadyOutboxEntries(environmentID: envID, maxEntries: 32)
+                } catch {
+                    GoatCoreLog.warning("drainPendingOutbox takeReadyOutboxEntries failed env=\(envID): \(error)")
+                    break
+                }
+                guard let batch, !batch.entries.isEmpty else { break }
+                var aborted = false
+                for idx in batch.entries.indices {
+                    let rec = batch.entries[idx]
+                    guard lock.withLock({ socketIDByEnv[envID] != nil && !revokedEnvIDs.contains(envID) }) else {
+                        for rem in batch.entries[idx...] {
+                            requeueAborted(rem, dispatchGeneration: batch.generation, reason: "Environment disconnected before dispatch")
+                        }
+                        aborted = true
+                        break
+                    }
+                    if !rec.scopeID.isEmpty && blockedScopes.contains(rec.scopeID) {
+                        requeueAborted(rec, dispatchGeneration: batch.generation, reason: "Deferred behind blocked scope")
+                        continue
+                    }
+                    let shouldContinue = await dispatchOne(rec, dispatchGeneration: batch.generation)
+                    if !shouldContinue {
+                        if idx + 1 < batch.entries.count {
+                            for rem in batch.entries[(idx + 1)...] {
+                                requeueAborted(rem, dispatchGeneration: batch.generation, reason: "Outbox drain interrupted before dispatch")
+                            }
+                        }
+                        aborted = true
+                        break
+                    }
+                }
+                if aborted || batch.entries.count < 32 { break }
+            }
+        } else {
+            for rec in pending {
+                guard lock.withLock({ socketIDByEnv[envID] != nil && !revokedEnvIDs.contains(envID) }) else { break }
+                if !rec.scopeID.isEmpty && blockedScopes.contains(rec.scopeID) { continue }
+                let shouldContinue = await dispatchOne(rec, dispatchGeneration: max(1, startGen))
+                if !shouldContinue { break }
+            }
         }
         if anyDelivered { notifyWorkspaceChanged() }
         if let rem = try? bridge.listOutbox(environmentID: envID, scopeID: "") {
             hydrateOutboxScopesFromRecords(rem); if !Self.hasPendingOutboxEntries(rem) { markOutboxEmptyIfUnchanged([(envID, startGen)]) }
         }
+    }
+
+    static func isPermanentOutboxDrainError(_ error: any Error) -> Bool {
+        if error is CancellationError { return false }
+        if let urlError = error as? URLError {
+            switch urlError.code {
+            case .timedOut, .networkConnectionLost, .notConnectedToInternet, .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed, .cancelled:
+                return false
+            default:
+                return true
+            }
+        }
+        if let coreError = error as? GoatCoreError {
+            switch coreError {
+            case .environmentOffline, .transportBackpressure, .authExpired:
+                return false
+            case .rpcFailure(let message):
+                let lower = message.lowercased()
+                let transientMarkers = [
+                    "timeout", "timed out", "temporarily unavailable", "unavailable",
+                    "connection closed", "socket closed", "connection reset", "broken pipe",
+                    "disconnected", "not connected", "rate limit", "too many requests",
+                    "busy", "overloaded", "try again", "backpressure",
+                    "http 408", "http 429", "http 500", "http 502", "http 503", "http 504",
+                ]
+                return !transientMarkers.contains(where: { lower.contains($0) })
+            case .coreBindingNotAttached, .invalidPairingInput, .mcpAppRefused, .remoteOutdated:
+                return true
+            }
+        }
+        return true
     }
 
     private static func hasPendingOutboxEntries(_ records: [NativeOutboxEntryRecord]) -> Bool {

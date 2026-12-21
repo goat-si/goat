@@ -63,11 +63,12 @@ struct ThreadQueueStripView: View {
     }
 
     private func hostQueuedRow(input: ThreadQueuedInputSummary, index: Int, count: Int) -> some View {
+        let isEditing = viewModel.editingQueuedEntry?.id == input.inputID
         let controls = ThreadQueueControlLogic.rowControls(
             index: index,
             count: count,
             busy: viewModel.isQueueMutating || viewModel.inFlightOutboxIDs.contains(input.inputID),
-            isEditing: false,
+            isEditing: isEditing,
             canReorder: viewModel.canUseThreadOpsControl && count > 1 && !viewModel.isMachineOffline,
             canPromoteToSteer: viewModel.canUseThreadOpsControl && !viewModel.isMachineOffline
         )
@@ -92,6 +93,12 @@ struct ThreadQueueStripView: View {
                         Task { _ = await viewModel.moveQueuedMessageDown(id: input.inputID) }
                     }
                 }
+                iconButton("pencil", label: "Edit queued message", disabled: !controls.canEdit || viewModel.isMachineOffline) {
+                    viewModel.beginEditingHostQueuedInput(input)
+                }
+                iconButton("trash", label: "Remove queued message", disabled: !controls.canRemove || viewModel.isMachineOffline, destructive: true) {
+                    Task { _ = await viewModel.cancelHostQueuedInput(id: input.inputID) }
+                }
             }
         }
         .padding(.horizontal, 10)
@@ -103,21 +110,45 @@ struct ThreadQueueStripView: View {
     private func localOutboxRow(entry: OutboxMessageEntry) -> some View {
         let busy = viewModel.inFlightOutboxIDs.contains(entry.id)
         let isEditing = viewModel.editingQueuedEntry?.id == entry.id
+        let isSending = entry.status == .sending
+        let failedReason: String? = {
+            if case .failed(let message) = entry.status {
+                let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmed.isEmpty ? "Failed to send" : trimmed
+            }
+            return nil
+        }()
         return HStack(alignment: .center, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(entry.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Queued attachment" : entry.text)
                     .font(.system(size: 14))
                     .foregroundStyle(palette.foreground.color)
                     .lineLimit(2)
-                Text("Waiting in outbox")
-                    .font(.caption2)
-                    .foregroundStyle(palette.foregroundMuted.color)
+                if let failedReason {
+                    Text(failedReason)
+                        .font(.caption2)
+                        .foregroundStyle(palette.danger.color)
+                        .lineLimit(2)
+                } else {
+                    Text("Waiting in outbox")
+                        .font(.caption2)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
             HStack(spacing: 2) {
-                iconButton("pencil", label: "Edit queued message", disabled: busy || isEditing) {
-                    viewModel.beginEditingQueuedMessage(entry)
+                if failedReason != nil {
+                    iconButton("arrow.clockwise", label: "Retry queued message", disabled: busy || isSending) {
+                        Task { await viewModel.retryOutboxEntry(id: entry.id) }
+                    }
+                }
+                iconButton("pencil", label: "Edit queued message", disabled: busy || isEditing || isSending || viewModel.editingQueuedEntry != nil) {
+                    if !entry.attachments.isEmpty || failedReason != nil {
+                        Task { _ = await viewModel.editPendingOutboxEntry(id: entry.id) }
+                    } else {
+                        viewModel.beginEditingQueuedMessage(entry)
+                    }
                 }
                 iconButton("trash", label: "Remove queued message", disabled: busy, destructive: true) {
                     Task { await viewModel.cancelOutboxEntry(id: entry.id) }

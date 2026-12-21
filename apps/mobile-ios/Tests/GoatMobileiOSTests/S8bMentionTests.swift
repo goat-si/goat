@@ -22,11 +22,10 @@ final class S8bMentionTests: XCTestCase {
         XCTAssertEqual(candidate.action, .insert("[GoatTokens.swift](apps/mobile-ios/Sources/DesignSystem/GoatTokens.swift)"))
     }
 
-    func testBareMentionHidesCategoriesWithoutANativeSource() throws {
+    func testBareMentionExposesAllFourWiredCategories() throws {
         let trigger = try XCTUnwrap(ComposerMentionSource.mentionTrigger(text: "@", cursorUTF16: 1))
         let ids = ComposerMentionSource.rows(trigger: trigger, candidates: []).map(\.id)
-        XCTAssertTrue(ids.contains("category:file"))
-        XCTAssertFalse(ids.contains("category:skill") || ids.contains("category:app") || ids.contains("category:thread"))
+        XCTAssertEqual(ids, ["category:skill", "category:app", "category:file", "category:thread"])
     }
 
     func testTypedMentionRanksFilesUnderFilesAndFolders() throws {

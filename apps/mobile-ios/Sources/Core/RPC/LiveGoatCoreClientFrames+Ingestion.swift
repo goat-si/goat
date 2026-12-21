@@ -365,6 +365,8 @@ extension LiveGoatCoreClientFrames {
                     registerInlineRequestTargets(in: [line], environmentID: targetEnv, rawThreadID: rawThreadID)
                 } else if frameType == "thread_event_batch", let lines = root["lines"] as? [[String: Any]] {
                     registerInlineRequestTargets(in: lines, environmentID: targetEnv, rawThreadID: rawThreadID)
+                } else if frameType == "thread_reset" {
+                    promptSuggestionStore.update(environmentID: targetEnv, threadID: rawThreadID, suggestion: nil)
                 }
                 onThreadChanged?(targetEnv, rawThreadID)
             }
@@ -395,7 +397,8 @@ extension LiveGoatCoreClientFrames {
 
         case "temporary_web_session_alert":
             handleTemporaryWebSessionAlertFrame(root, environmentID: environmentID)
-
+        case "prompt_suggestion":
+            handlePromptSuggestionFrame(root, environmentID: environmentID)
         case "error":
             let code = (root["code"] as? String) ?? "unknown"
             let msg = (root["message"] as? String) ?? ""

@@ -4,8 +4,146 @@ import UniformTypeIdentifiers
 /// Composer attachment staging: copies picked files into the app staging folder off the main actor and
 /// removes owned copies once they are sent or dropped.
 extension ThreadDetailViewModel {
+    /// Contract attachment caps (`packages/contracts/src/chatAttachment.ts:14-17`, Android `ComposerAttachLogic.kt:13-39`, S2-P1-7).
+    public nonisolated static let maxAttachmentsPerMessage = 100
+    public nonisolated static let maxImageAttachmentBytes: Int64 = 10 * 1024 * 1024
+    public nonisolated static let maxFileAttachmentBytes: Int64 = 50 * 1024 * 1024
+    public nonisolated static let maxTotalImageAttachmentBytes: Int64 = 80 * 1024 * 1024
+
+    private nonisolated static let imageFileExtensions: Set<String> = [
+        "jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "bmp",
+    ]
+
+    public nonisolated static func isImageAttachment(fileName: String, mimeType: String?) -> Bool {
+        let normalizedMime = mimeType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        if normalizedMime.hasPrefix("image/") { return true }
+        let ext = URL(fileURLWithPath: fileName).pathExtension.lowercased()
+        return imageFileExtensions.contains(ext)
+    }
+
+    public nonisolated static func attachmentByteSize(for attachment: ComposerAttachmentItem) -> Int64 {
+        let trimmedURI = attachment.localURI.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fileURL: URL? = if let parsed = URL(string: trimmedURI), parsed.isFileURL {
+            parsed
+        } else if trimmedURI.hasPrefix("/") {
+            URL(fileURLWithPath: trimmedURI)
+        } else {
+            nil
+        }
+        if let fileURL {
+            if let values = try? fileURL.resourceValues(forKeys: [.fileSizeKey]), let size = values.fileSize {
+                return Int64(max(0, size))
+            }
+            if let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
+               let num = attrs[.size] as? NSNumber {
+                return max(0, num.int64Value)
+            }
+        }
+        return parseSizeLabelBytes(attachment.sizeLabel)
+    }
+
+    public nonisolated static func totalImageAttachmentBytes(for attachments: [ComposerAttachmentItem]) -> Int64 {
+        var total: Int64 = 0
+        for attachment in attachments where isImageAttachment(fileName: attachment.fileName, mimeType: attachment.mimeType) {
+            let (next, overflow) = total.addingReportingOverflow(attachmentByteSize(for: attachment))
+            total = overflow ? Int64.max : next
+        }
+        return total
+    }
+
+    public func validateStagedAttachmentsForSend(_ attachments: [ComposerAttachmentItem]) -> String? {
+        guard !attachments.isEmpty else { return nil }
+        let isKo = GoatL10n.isKoreanLocale(GoatL10n.activeLocale)
+        if attachments.count > Self.maxAttachmentsPerMessage {
+            return Self.attachmentCountLimitErrorMessage(isKorean: isKo)
+        }
+        var totalImages: Int64 = 0
+        for item in attachments {
+            let size = Self.attachmentByteSize(for: item)
+            if Self.isImageAttachment(fileName: item.fileName, mimeType: item.mimeType) {
+                if size > Self.maxImageAttachmentBytes {
+                    return Self.imageSizeLimitErrorMessage(fileName: item.fileName, isKorean: isKo)
+                }
+                let (next, overflow) = totalImages.addingReportingOverflow(size)
+                if overflow || next > Self.maxTotalImageAttachmentBytes {
+                    return Self.totalImageLimitErrorMessage(isKorean: isKo)
+                }
+                totalImages = next
+            } else if size > Self.maxFileAttachmentBytes {
+                return Self.fileSizeLimitErrorMessage(fileName: item.fileName, isKorean: isKo)
+            }
+        }
+        return nil
+    }
+
+    private nonisolated static func parseSizeLabelBytes(_ label: String) -> Int64 {
+        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard !trimmed.isEmpty else { return 0 }
+        let parts = trimmed.split(separator: " ")
+        guard let first = parts.first, let value = Double(first), value.isFinite, value >= 0 else { return 0 }
+        let unit = parts.dropFirst().first.map(String.init) ?? "B"
+        let multiplier: Double = switch unit {
+        case "GB", "GIB": 1024 * 1024 * 1024
+        case "MB", "MIB": 1024 * 1024
+        case "KB", "KIB": 1024
+        default: 1
+        }
+        let product = (value * multiplier).rounded()
+        guard product.isFinite, product >= 0 else { return 0 }
+        if product >= Double(Int64.max) { return Int64.max }
+        return Int64(product)
+    }
+
+    nonisolated static func attachmentCountLimitErrorMessage(isKorean: Bool) -> String {
+        isKorean
+            ? "메시지당 최대 \(maxAttachmentsPerMessage)개의 파일만 첨부할 수 있습니다."
+            : "You can attach up to \(maxAttachmentsPerMessage) files per message."
+    }
+
+    nonisolated static func imageSizeLimitErrorMessage(fileName: String, isKorean: Bool) -> String {
+        isKorean
+            ? "'\(fileName)' 이미지가 10 MB 제한을 초과했습니다."
+            : "'\(fileName)' exceeds the 10 MB image size limit."
+    }
+
+    nonisolated static func fileSizeLimitErrorMessage(fileName: String, isKorean: Bool) -> String {
+        isKorean
+            ? "'\(fileName)' 파일이 50 MB 제한을 초과했습니다."
+            : "'\(fileName)' exceeds the 50 MB file size limit."
+    }
+
+    nonisolated static func totalImageLimitErrorMessage(isKorean: Bool) -> String {
+        isKorean
+            ? "첨부된 이미지의 총 크기가 메시지당 80 MB 제한을 초과했습니다."
+            : "Attached images exceed the 80 MB per-message limit."
+    }
+
     public func addStagedAttachment(_ attachment: ComposerAttachmentItem) {
         guard !stagedAttachments.contains(where: { $0.id == attachment.id }) else { return }
+        let isKo = GoatL10n.isKoreanLocale(GoatL10n.activeLocale)
+        guard stagedAttachments.count < Self.maxAttachmentsPerMessage else {
+            sendErrorMessage = Self.attachmentCountLimitErrorMessage(isKorean: isKo)
+            return
+        }
+        if Self.isImageAttachment(fileName: attachment.fileName, mimeType: attachment.mimeType) {
+            let itemBytes = Self.attachmentByteSize(for: attachment)
+            if itemBytes > Self.maxImageAttachmentBytes {
+                sendErrorMessage = Self.imageSizeLimitErrorMessage(fileName: attachment.fileName, isKorean: isKo)
+                return
+            }
+            let currentImageBytes = Self.totalImageAttachmentBytes(for: stagedAttachments)
+            let (nextTotal, overflow) = currentImageBytes.addingReportingOverflow(itemBytes)
+            if overflow || nextTotal > Self.maxTotalImageAttachmentBytes {
+                sendErrorMessage = Self.totalImageLimitErrorMessage(isKorean: isKo)
+                return
+            }
+        } else {
+            let itemBytes = Self.attachmentByteSize(for: attachment)
+            if itemBytes > Self.maxFileAttachmentBytes {
+                sendErrorMessage = Self.fileSizeLimitErrorMessage(fileName: attachment.fileName, isKorean: isKo)
+                return
+            }
+        }
         stagedAttachments.append(attachment)
     }
 
@@ -16,12 +154,21 @@ extension ThreadDetailViewModel {
         guard !urls.isEmpty else { return }
         sendErrorMessage = nil
         beginStagingOperation()
+        let existingCount = stagedAttachments.count
+        let existingImageBytes = Self.totalImageAttachmentBytes(for: stagedAttachments)
+        let isKorean = GoatL10n.isKoreanLocale(GoatL10n.activeLocale)
         let scopedInputs = urls.map { url in
             ScopedAttachmentURL(url: url, didStartScope: url.startAccessingSecurityScopedResource())
         }
         let task = Task { @MainActor [weak self] in
             let result = await Task.detached(priority: .userInitiated) {
-                Self.copyScopedAttachmentsToStaging(inputs: scopedInputs, stagingDirectory: nil)
+                Self.copyScopedAttachmentsToStaging(
+                    inputs: scopedInputs,
+                    stagingDirectory: nil,
+                    existingCount: existingCount,
+                    existingImageBytes: existingImageBytes,
+                    isKorean: isKorean
+                )
             }.value
             guard let self else {
                 // ViewModel deallocated mid-copy: immediately clean up orphaned staged copies (C-Gate R3 P2).
@@ -46,10 +193,19 @@ extension ThreadDetailViewModel {
     /// zero-copy `FileManager.copyItem` (avoiding `Data(contentsOf:)` full-file RAM spikes).
     public func stageImportedFileURLs(_ urls: [URL], stagingDirectory: URL) {
         sendErrorMessage = nil
+        let existingCount = stagedAttachments.count
+        let existingImageBytes = Self.totalImageAttachmentBytes(for: stagedAttachments)
+        let isKorean = GoatL10n.isKoreanLocale(GoatL10n.activeLocale)
         let scopedInputs = urls.map { url in
             ScopedAttachmentURL(url: url, didStartScope: url.startAccessingSecurityScopedResource())
         }
-        let result = Self.copyScopedAttachmentsToStaging(inputs: scopedInputs, stagingDirectory: stagingDirectory)
+        let result = Self.copyScopedAttachmentsToStaging(
+            inputs: scopedInputs,
+            stagingDirectory: stagingDirectory,
+            existingCount: existingCount,
+            existingImageBytes: existingImageBytes,
+            isKorean: isKorean
+        )
         applyStagingResult(result)
     }
 
@@ -58,11 +214,20 @@ extension ThreadDetailViewModel {
         guard !urls.isEmpty else { return }
         sendErrorMessage = nil
         beginStagingOperation()
+        let existingCount = stagedAttachments.count
+        let existingImageBytes = Self.totalImageAttachmentBytes(for: stagedAttachments)
+        let isKorean = GoatL10n.isKoreanLocale(GoatL10n.activeLocale)
         let scopedInputs = urls.map { url in
             ScopedAttachmentURL(url: url, didStartScope: url.startAccessingSecurityScopedResource())
         }
         let result = await Task.detached(priority: .userInitiated) {
-            Self.copyScopedAttachmentsToStaging(inputs: scopedInputs, stagingDirectory: stagingDirectory)
+            Self.copyScopedAttachmentsToStaging(
+                inputs: scopedInputs,
+                stagingDirectory: stagingDirectory,
+                existingCount: existingCount,
+                existingImageBytes: existingImageBytes,
+                isKorean: isKorean
+            )
         }.value
         applyStagingResult(result)
         endStagingOperation()
@@ -115,17 +280,29 @@ extension ThreadDetailViewModel {
         if let err = result.lastError {
             sendErrorMessage = err
         }
-        for (id, url) in result.ownedURLsByID {
-            ownedStagedFileURLsByID[id] = url
-        }
+        var rejectedURLs: [URL] = []
         for item in result.items {
+            let countBefore = stagedAttachments.count
             addStagedAttachment(item)
+            if stagedAttachments.count > countBefore {
+                if let url = result.ownedURLsByID[item.id] {
+                    ownedStagedFileURLsByID[item.id] = url
+                }
+            } else if let url = result.ownedURLsByID[item.id] {
+                rejectedURLs.append(url)
+            }
+        }
+        if !rejectedURLs.isEmpty {
+            enqueueBackgroundUnlink(rejectedURLs)
         }
     }
 
     nonisolated static func copyScopedAttachmentsToStaging(
         inputs: [ScopedAttachmentURL],
-        stagingDirectory: URL?
+        stagingDirectory: URL?,
+        existingCount: Int = 0,
+        existingImageBytes: Int64 = 0,
+        isKorean: Bool = false
     ) -> AttachmentStagingBatchResult {
         defer {
             for input in inputs where input.didStartScope {
@@ -155,8 +332,13 @@ extension ThreadDetailViewModel {
         var stagedItems: [ComposerAttachmentItem] = []
         var ownedURLs: [String: URL] = [:]
         var lastError: String?
+        var runningImageBytes = max(0, existingImageBytes)
 
         for input in inputs {
+            if existingCount + stagedItems.count >= maxAttachmentsPerMessage {
+                lastError = attachmentCountLimitErrorMessage(isKorean: isKorean)
+                break
+            }
             let url = input.url
             guard url.isFileURL else {
                 lastError = "Only local files can be attached."
@@ -180,25 +362,68 @@ extension ThreadDetailViewModel {
             }
 
             let sanitizedName = url.lastPathComponent.replacingOccurrences(of: "/", with: "_")
+            let mimeType = values.contentType?.preferredMIMEType ?? "application/octet-stream"
+            let byteCount: Int64
+            if let size = values.fileSize {
+                byteCount = Int64(max(0, size))
+            } else if let attrs = try? fileManager.attributesOfItem(atPath: url.path),
+                      let num = attrs[.size] as? NSNumber {
+                byteCount = max(0, num.int64Value)
+            } else {
+                byteCount = 0
+            }
+
+            let isImage = isImageAttachment(fileName: sanitizedName, mimeType: mimeType)
+            if isImage {
+                guard byteCount <= maxImageAttachmentBytes else {
+                    lastError = imageSizeLimitErrorMessage(fileName: sanitizedName, isKorean: isKorean)
+                    continue
+                }
+                let (nextTotal, overflow) = runningImageBytes.addingReportingOverflow(byteCount)
+                guard !overflow, nextTotal <= maxTotalImageAttachmentBytes else {
+                    lastError = totalImageLimitErrorMessage(isKorean: isKorean)
+                    continue
+                }
+            } else {
+                guard byteCount <= maxFileAttachmentBytes else {
+                    lastError = fileSizeLimitErrorMessage(fileName: sanitizedName, isKorean: isKorean)
+                    continue
+                }
+            }
+
             let stagedURL = targetDir.appendingPathComponent("\(UUID().uuidString.prefix(8))-\(sanitizedName)")
             do {
                 try fileManager.copyItem(at: url, to: stagedURL)
-                let byteCount: Int64
-                if let size = values.fileSize {
-                    byteCount = Int64(size)
+                let finalByteCount: Int64
+                if byteCount > 0 {
+                    finalByteCount = byteCount
                 } else if let attrs = try? fileManager.attributesOfItem(atPath: stagedURL.path),
                           let num = attrs[.size] as? NSNumber {
-                    byteCount = num.int64Value
+                    finalByteCount = max(0, num.int64Value)
                 } else {
-                    byteCount = 0
+                    finalByteCount = 0
                 }
-                let mimeType = values.contentType?.preferredMIMEType ?? "application/octet-stream"
+                if isImage {
+                    let (nextTotal, overflow) = runningImageBytes.addingReportingOverflow(finalByteCount)
+                    if finalByteCount > maxImageAttachmentBytes || overflow || nextTotal > maxTotalImageAttachmentBytes {
+                        try? fileManager.removeItem(at: stagedURL)
+                        lastError = finalByteCount > maxImageAttachmentBytes
+                            ? imageSizeLimitErrorMessage(fileName: sanitizedName, isKorean: isKorean)
+                            : totalImageLimitErrorMessage(isKorean: isKorean)
+                        continue
+                    }
+                    runningImageBytes = nextTotal
+                } else if finalByteCount > maxFileAttachmentBytes {
+                    try? fileManager.removeItem(at: stagedURL)
+                    lastError = fileSizeLimitErrorMessage(fileName: sanitizedName, isKorean: isKorean)
+                    continue
+                }
                 let itemID = "att-\(stagedURL.lastPathComponent)"
                 let item = ComposerAttachmentItem(
                     id: itemID,
                     fileName: sanitizedName,
                     mimeType: mimeType,
-                    sizeLabel: StorageCacheBreakdown.formatBytes(byteCount),
+                    sizeLabel: StorageCacheBreakdown.formatBytes(finalByteCount),
                     localURI: stagedURL.absoluteString
                 )
                 stagedItems.append(item)

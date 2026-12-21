@@ -302,20 +302,51 @@ public struct ThreadFeedRowView: View {
               entry.status != .sending,
               !viewModel.inFlightOutboxIDs.contains(entry.id) else { return nil }
         let vm = viewModel
+        if !entry.id.hasPrefix("outbox-") && vm.hostQueuedInputs.contains(where: { $0.inputID == entry.id }) {
+            guard !vm.isQueueMutating, !vm.isMachineOffline else { return nil }
+        }
+        if entry.id.hasPrefix("outbox-"), !entry.attachments.isEmpty || {
+            if case .failed = entry.status { return true }
+            return false
+        }() {
+            guard vm.editingQueuedEntry == nil else { return nil }
+            let entryID = entry.id
+            return {
+                Task { @MainActor in
+                    _ = await vm.editPendingOutboxEntry(id: entryID)
+                }
+            }
+        }
         return {
             vm.beginEditingQueuedMessage(entry)
         }
     }
 
-    private func cancelQueuedAction(for message: ThreadMessageItem) -> (@MainActor @Sendable () -> Void)? {
-        guard case .queued(let entry) = message.localTime else { return nil }
+    static func resolveCancelQueuedAction(
+        for message: ThreadMessageItem,
+        viewModel: ThreadDetailViewModel
+    ) -> (@MainActor @Sendable () -> Void)? {
+        guard case .queued(let entry) = message.localTime,
+              !viewModel.inFlightOutboxIDs.contains(entry.id) else { return nil }
         let vm = viewModel
         let entryID = entry.id
+        if !entryID.hasPrefix("outbox-") && vm.hostQueuedInputs.contains(where: { $0.inputID == entryID }) {
+            guard !vm.isQueueMutating, !vm.isMachineOffline else { return nil }
+            return {
+                Task { @MainActor in
+                    _ = await vm.cancelHostQueuedInput(id: entryID)
+                }
+            }
+        }
         return {
             Task { @MainActor in
                 await vm.cancelOutboxEntry(id: entryID)
             }
         }
+    }
+
+    private func cancelQueuedAction(for message: ThreadMessageItem) -> (@MainActor @Sendable () -> Void)? {
+        Self.resolveCancelQueuedAction(for: message, viewModel: viewModel)
     }
 
     private func promoteQueuedAction(for message: ThreadMessageItem) -> (@MainActor @Sendable () -> Void)? {

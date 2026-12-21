@@ -20,9 +20,12 @@ final class LiveHostCatalogStore: @unchecked Sendable {
     private var poolOwnerByEnv: [String: LivePoolOwnerRecord] = [:]
     private var botChatTabsSupportedByEnv: [String: Bool] = [:]
     private var composerConfigBaselineByScopedThread: [String: LiveThreadEngineConfig] = [:]
+    let providerSlashStore = LiveProviderSlashCommandsStore()
 
     func clearEnvironment(_ environmentID: String) {
         let scopedPrefix = "\(environmentID)::"
+        providerSlashStore.clearEnvironment(environmentID)
+        ThreadPromptSuggestionStore.shared.clear(environmentID: environmentID)
         lock.withLock {
             projectsByEnv.removeValue(forKey: environmentID)
             modelsByEnv.removeValue(forKey: environmentID)
@@ -309,6 +312,7 @@ final class LiveHostCatalogStore: @unchecked Sendable {
             }
         }
         let nextEnvModels = NewTaskEnvironmentModels(models: models, traits: traits)
+        let slashChanged = providerSlashStore.updateProviders(from: root, environmentID: environmentID)
         return lock.withLock {
             let changed = modelsByEnv[targetEnv] != nextEnvModels
                 || providerInstanceByEnvAndModel[targetEnv] != instanceMap
@@ -316,7 +320,7 @@ final class LiveHostCatalogStore: @unchecked Sendable {
             modelsByEnv[targetEnv] = nextEnvModels
             providerInstanceByEnvAndModel[targetEnv] = instanceMap
             providerInstancesByEnvAndModel[targetEnv] = instancesByModel
-            return changed
+            return changed || slashChanged
         }
     }
 
@@ -541,10 +545,15 @@ final class LiveHostCatalogStore: @unchecked Sendable {
             if let preferred = preferredInstanceID?.trimmingCharacters(in: .whitespacesAndNewlines),
                !preferred.isEmpty {
                 if let instances = providerInstancesByEnvAndModel[environmentID]?[modelID],
-                   instances.contains(preferred) {
+                   !instances.isEmpty {
+                    if instances.contains(preferred) {
+                        return preferred
+                    }
+                    // Catalog knows which providers offer `modelID`, and `preferred` is not one of them.
+                    // Never return a mismatched `preferred` instance; fall through to the model's real provider.
+                } else {
                     return preferred
                 }
-                return preferred
             }
             if let direct = providerInstanceByEnvAndModel[environmentID]?[modelID] {
                 return direct

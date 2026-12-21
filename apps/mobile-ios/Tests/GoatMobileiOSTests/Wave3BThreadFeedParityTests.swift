@@ -276,7 +276,7 @@ final class Wave3BThreadFeedParityTests: XCTestCase {
         let categoryRows = rows.filter { $0.section == "Categories" }
         XCTAssertEqual(capabilityRows.map(\.title), ["Computer", "Browser", "Phone"])
         XCTAssertTrue(capabilityRows[0].isInactive)
-        XCTAssertEqual(categoryRows.map(\.id), ["category:file"])
+        XCTAssertEqual(categoryRows.map(\.id), ["category:skill", "category:app", "category:file", "category:thread"])
 
         XCTAssertEqual(ComposerSurfaceUseKind.resolve(symbol: "surface:computer", rowID: "x"), .computer)
         XCTAssertEqual(ComposerSurfaceUseKind.resolve(symbol: "surface:browser", rowID: "x"), .browser)

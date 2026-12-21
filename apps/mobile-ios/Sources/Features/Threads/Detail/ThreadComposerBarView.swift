@@ -30,6 +30,7 @@ public struct ThreadComposerBarView: View {
     @State private var cursorRequest: Int?
     @State private var externalMutationRevision: UInt64 = 0
     @State private var draftOriginTracker = ComposerDraftOriginTracker()
+    @State private var skillCatalog = ComposerSkillCatalogController()
     @State private var voice: VoiceInputViewModel
     @State private var liveVoiceStore = ThreadLiveVoiceSessionStore()
     @State private var wrappedCompactLatchLength: Int?
@@ -310,21 +311,56 @@ public struct ThreadComposerBarView: View {
                     .foregroundStyle(palette.foregroundMuted.color)
             }
 
+            ThreadPromptSuggestionChipView(
+                environmentID: viewModel.resolvedComposerEnvironmentID,
+                threadID: viewModel.threadID,
+                isIdle: viewModel.runState.phase == .idle && !viewModel.isStreamingActive && !viewModel.isSending,
+                needsYou: viewModel.hasOpenApproval || viewModel.hasOpenUserInputRequest || viewModel.awaitingQuestionAnswer,
+                isPlanMode: ComposerPlanMode.isEnabled && viewModel.composerConfig.interactionMode == .plan,
+                isDraftEmpty: viewModel.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && viewModel.stagedAttachments.isEmpty
+            ) { suggestedText in
+                draftOriginTracker.resetPending()
+                viewModel.draftText = suggestedText
+                externalMutationRevision &+= 1
+                let end = (suggestedText as NSString).length
+                cursorUTF16 = end
+                cursorRequest = end
+            }
+
             composerCapsule
                 .animation(.snappy(duration: 0.18), value: layoutMode)
         }
-        // The '@' and '/' menus float above the composer, out of its layout (RN ComposerPopoverAnchor.tsx:16-23).
+        // The '$', '@' and '/' menus float above the composer, out of its layout (RN ComposerPopoverAnchor.tsx:16-23).
         .composerFloatingMenus {
-            ComposerMentionMenu(viewModel: viewModel, cursorUTF16: composerCursor) { text, cursor in
+            ComposerSkillMenu(
+                viewModel: viewModel,
+                catalog: skillCatalog,
+                cursorUTF16: composerCursor
+            ) { text, cursor in
                 draftOriginTracker.resetPending()
                 viewModel.draftText = text
                 externalMutationRevision &+= 1
                 cursorUTF16 = cursor
                 cursorRequest = cursor
             }
+            .id(viewModel.threadID)
+
+            ComposerMentionMenu(
+                viewModel: viewModel,
+                skillCatalog: skillCatalog,
+                cursorUTF16: composerCursor
+            ) { text, cursor in
+                draftOriginTracker.resetPending()
+                viewModel.draftText = text
+                externalMutationRevision &+= 1
+                cursorUTF16 = cursor
+                cursorRequest = cursor
+            }
+            .id(viewModel.threadID)
 
             ComposerSlashMenu(
                 viewModel: viewModel,
+                skillCatalog: skillCatalog,
                 cursorUTF16: composerCursor,
                 onOpenStatus: onOpenStatus,
                 onOpenBoard: onOpenBoard,
@@ -355,7 +391,19 @@ public struct ThreadComposerBarView: View {
         let style = capsuleStyle
         let isExpanded = layoutMode == .expandedTwoRow
 
+        let contextChips = ComposerContextSerializer.extractChips(from: viewModel.draftText)
         return VStack(alignment: .leading, spacing: 0) {
+            if !contextChips.isEmpty {
+                ComposerContextChipsStripView(chips: contextChips) { chip in
+                    let next = ComposerContextSerializer.removingChip(chip, from: viewModel.draftText)
+                    draftOriginTracker.resetPending()
+                    viewModel.draftText = next
+                    externalMutationRevision &+= 1
+                    let clamped = min(cursorUTF16, (next as NSString).length)
+                    cursorUTF16 = clamped
+                    cursorRequest = clamped
+                }
+            }
             if !viewModel.stagedAttachments.isEmpty {
                 stagedAttachmentsStrip
             }
@@ -406,6 +454,12 @@ public struct ThreadComposerBarView: View {
                 get: { viewModel.draftText },
                 set: { next in
                     draftOriginTracker.recordEditorEmit(next)
+                    if !next.isEmpty && !viewModel.isRestoringDraft {
+                        ThreadPromptSuggestionStore.shared.dismiss(
+                            environmentID: viewModel.resolvedComposerEnvironmentID,
+                            threadID: viewModel.threadID
+                        )
+                    }
                     viewModel.draftText = next
                 }
             ),
@@ -425,6 +479,9 @@ public struct ThreadComposerBarView: View {
             externalMutationRevision: externalMutationRevision,
             tracksExternalMutations: true,
             acceptsInput: !viewModel.isComposerSlotHidden,
+            onPasteImages: { payloads in
+                viewModel.stagePastedImages(payloads)
+            },
             onSubmit: { alternate in
                 guard viewModel.canSendDraft else { return }
                 send(alternate ? .alternate : .primary)
@@ -441,7 +498,18 @@ public struct ThreadComposerBarView: View {
         #else
         TextField(
             "",
-            text: $viewModel.draftText,
+            text: Binding(
+                get: { viewModel.draftText },
+                set: { next in
+                    if !next.isEmpty && !viewModel.isRestoringDraft {
+                        ThreadPromptSuggestionStore.shared.dismiss(
+                            environmentID: viewModel.resolvedComposerEnvironmentID,
+                            threadID: viewModel.threadID
+                        )
+                    }
+                    viewModel.draftText = next
+                }
+            ),
             prompt: Text(viewModel.composerPlaceholder).foregroundStyle(palette.iconMuted.color),
             axis: .vertical
         )
