@@ -20,7 +20,7 @@ extension UniFFINativeClientBridge {
             do {
                 // Serialize `attachSocket` + `recordAttachmentEpoch` under `ffiLifecycleLock` so
                 // `drainQueue` / `subscribeTopic` can never observe the open event with stale epoch 1 (`P0-5`).
-                let outcome = try bridge.ffiLifecycleLock.withLock { () -> FfiSocketAttachOutcome in
+                let outcome = try bridge.ffiLifecycleLock.withLock { () -> FfiRpcAttachOutcome in
                     let attached = try bridge.handle.attachSocket(
                         environmentId: environmentID,
                         socketId: socketId,
