@@ -517,9 +517,10 @@
 
     /// ART-UX (owner 2026-12-08): the owner's hosted web (a same-account verified browser on this
     /// host's Pen service) views this host's artifacts: it lists them, opens a render for the hosted
-    /// shell and reads that render through the same Pen session, with the route's frame policy. It
-    /// never writes one, never pivots to another machine, and a stream that is not admitted reads
-    /// nothing.
+    /// shell and reads that render through the same Pen session, with the route's frame policy. As an
+    /// owner-lineage client with the operate scope it may create an artifact (#6981: `artifact_create`
+    /// needs Owner + `orchestration:operate`, a temporary web session never may), saving one into a
+    /// thread workspace stays with the local UI, and a stream that is not admitted reads nothing.
     #[tokio::test]
     async fn hosted_web_views_this_hosts_artifacts_through_its_pen_session() {
         use futures_util::{SinkExt, StreamExt};
@@ -598,18 +599,23 @@
         let url = render["renderUrl"].as_str().unwrap().to_owned();
         let handle = render["bridgeHandle"].as_str().unwrap().to_owned();
 
-        // Another machine's artifacts and every write stay with the local UI.
-        let machine = json!({"nodeId": "node-other", "name": "Other"});
-        for (req, frame) in [
-            ("m", json!({"type": "artifact_list", "machine": machine})),
-            (
-                "w",
-                json!({"type": "artifact_create", "title": "x", "kind": "html", "text": "y"}),
-            ),
-        ] {
-            let refused = ask(req, frame).await;
-            assert_ne!(refused["ok"], true, "{req}: {refused}");
-        }
+        // The owner grant creates an artifact on this host; writing into a workspace stays local.
+        let created = ask(
+            "w",
+            json!({"type": "artifact_create", "title": "x", "kind": "html", "text": "y"}),
+        )
+        .await;
+        assert_eq!(created["ok"], true, "{created}");
+        let listed = ask("l2", json!({"type": "artifact_list"})).await;
+        let listed = listed["value"]["artifactList"]["artifacts"].as_array().unwrap();
+        assert_eq!(listed.len(), 2, "{listed:?}");
+        let saved = ask(
+            "s",
+            json!({"type": "artifact_save_to_workspace", "artifactId": id, "threadId": "t1", "path": "out.md"}),
+        )
+        .await;
+        assert_eq!(saved["ok"], false, "{saved}");
+        assert_eq!(saved["error"]["reason"], "not_authorized", "{saved}");
 
         // The render, read through the Pen session: the route's frame policy for the hosted shell.
         let (status, head, body) = send_raw_http(&h.streams, &browser, "GET", &url, &[], &[]).await;

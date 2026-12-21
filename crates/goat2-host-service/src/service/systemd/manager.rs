@@ -368,4 +368,48 @@ pub(in crate::service) fn bad_binary(exe: &Path) -> bool {
         || exe.starts_with("/var/tmp")
         || exe.starts_with(std::env::temp_dir())
         || exe.components().any(|c| c.as_os_str() == "target")
+        || in_cargo_build_dir(exe)
+}
+
+/// Cargo tags the root of every build directory with a `CACHEDIR.TAG`, whatever
+/// `CARGO_TARGET_DIR` names it (the lidge CI cache `~/.cache/goat-ci-target` has no `target`
+/// component), so a test or dev binary built there is refused like one under `target/`.
+fn in_cargo_build_dir(exe: &Path) -> bool {
+    exe.ancestors().skip(1).any(|dir| {
+        std::fs::read_to_string(dir.join("CACHEDIR.TAG"))
+            .is_ok_and(|tag| tag.contains("created by cargo"))
+    })
+}
+
+#[cfg(test)]
+mod bad_binary_tests {
+    use super::in_cargo_build_dir;
+
+    #[test]
+    fn a_binary_in_a_cargo_tagged_build_dir_of_any_name_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let build = root.path().join("goat-ci-target");
+        std::fs::create_dir_all(build.join("debug")).unwrap();
+        let exe = build.join("debug/goat2-host");
+        assert!(!in_cargo_build_dir(&exe), "no tag yet");
+        std::fs::write(
+            build.join("CACHEDIR.TAG"),
+            "Signature: 8a477f597d28d172789f06886806bc55\n# This file is a cache directory tag created by cargo.\n",
+        )
+        .unwrap();
+        assert!(in_cargo_build_dir(&exe));
+    }
+
+    #[test]
+    fn another_tools_cache_tag_does_not_refuse_an_installed_binary() {
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(
+            root.path().join("CACHEDIR.TAG"),
+            "Signature: 8a477f597d28d172789f06886806bc55\n# created by another tool\n",
+        )
+        .unwrap();
+        assert!(!in_cargo_build_dir(&bin.join("goat2-host")));
+    }
 }

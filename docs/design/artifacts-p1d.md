@@ -110,9 +110,12 @@ relay: `POST /v2/ws-ticket` -> `/v2/tunnel/<nodeId>` -> Noise_IK -> `GET /ws` (`
 machine it is a same-account verified client on the phone router.
 
 - **Policy** (`phone_frame_policy`): `subscribe_artifacts`, `artifact_list`, `artifact_get`,
-  `artifact_read_text` and `artifact_render_open` without `machine` need scope `orchestration:read`; with `machine`
-  they stay local UI only (a phone or the hosted web reads another machine from that machine itself, 1-hop), and every
-  write (`artifact_create`, `promote`, `restore`) stays local UI only. `host_status.remoteArtifacts` is false there.
+  `artifact_read_text` and `artifact_render_open` without `machine` need scope `orchestration:read`. Since #6981 the
+  same reads with `machine` need an owner pairing (the owner's hosted web is one) with `orchestration:read`;
+  `artifact_create` and edits of another machine's artifacts need an owner pairing with `orchestration:operate`,
+  `artifact_promote` also needs `filesystem:read`, and local edits need `orchestration:operate`. A temporary web
+  session never writes, and `artifact_save_to_workspace` stays local UI only. `host_status.remoteArtifacts` is false
+  there.
 - **Routes**: the phone router serves `/api/artifacts/render/...` and `/api/artifacts/storage/...` (behind the same
   admitted-client check), so the render a hosted shell opened is read over the same E2EE session.
 - **Frame**: an iframe cannot load a URL through a JS tunnel, so the hosted web frames its own page

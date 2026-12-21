@@ -162,6 +162,21 @@ pub fn dispatch(command: ServiceCommand, dir: &Path, os: &str) -> Result<Value, 
     let exe = std::env::current_exe()
         .and_then(std::fs::canonicalize)
         .map_err(|e| (1, e.to_string()))?;
+    // A dev or test binary is refused before the user manager is asked anything.
+    if matches!(
+        command,
+        ServiceCommand::Install {
+            allow_dev_binary: false,
+            ..
+        }
+    ) && bad_binary(&exe)
+    {
+        return Err((
+            1,
+            "refusing binary under a temporary or cargo target directory; use --allow-dev-binary"
+                .into(),
+        ));
+    }
     let account = service_account().map_err(|e| (1, e))?;
     let Some(unit_dir) = resolve_unit_dir(
         &ProcessRunner,
