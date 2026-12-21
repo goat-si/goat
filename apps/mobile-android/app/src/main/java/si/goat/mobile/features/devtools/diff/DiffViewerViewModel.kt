@@ -29,6 +29,9 @@ import si.goat.mobile.features.library.GoatRemoteMachinesSource
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.prs.data.PullRequestFileViewedChange
 import si.goat.mobile.features.prs.data.PullRequestRef
+import si.goat.mobile.features.threads.AttachmentKind
+import si.goat.mobile.features.threads.ComposerAttachment
+import si.goat.mobile.features.threads.ComposerSelection
 
 class DiffViewerViewModel(
     private val threadId: String? = null,
@@ -298,38 +301,68 @@ class DiffViewerViewModel(
         return merged.values.toList()
     }
 
-    fun load() {
+    fun load(isRefresh: Boolean = false) {
         val gen = ++snapshotGeneration
         val s = _uiState.value
-        _uiState.update { it.copy(snapshotState = DiffViewerLoadState.Loading, actionBannerMessage = null) }
-        activeScope.launch {
-            when (val result = fetchDiffSnapshot(s.selectedScope, s.selectedRunId, s.selectedCommitSha)) {
-                is CoreValueResult.Failure -> if (gen == snapshotGeneration) {
-                    _uiState.update { it.copy(snapshotState = DiffViewerLoadState.Failed(result.message), fileState = DiffFileLoadState.Idle) }
-                }
-                is CoreValueResult.Success -> {
-                    if (gen != snapshotGeneration) return@launch
-                    val snap = result.value
-                    _uiState.update {
-                        it.copy(
-                            snapshotState = DiffViewerLoadState.Loaded(snap),
-                            selectedRunId = snap.activeRunId ?: it.selectedRunId,
-                            selectedCommitSha = snap.activeCommitSha ?: it.selectedCommitSha,
-                        )
-                    }
-                    val existing = _uiState.value.selectedFilePath
-                    val targetPath = when {
-                        existing != null && snap.files.any { it.path == existing } -> existing
-                        snap.files.isNotEmpty() -> snap.files.first().path
-                        else -> null
-                    }
-                    if (targetPath != null) loadFile(targetPath) else {
-                        ++fileGeneration
-                        _uiState.update { it.copy(selectedFilePath = null, fileState = DiffFileLoadState.Idle, reviewComments = emptyList()) }
-                    }
-                }
+        _uiState.update {
+            if (isRefresh && it.snapshot != null) {
+                it.copy(isRefreshing = true, actionBannerMessage = null)
+            } else {
+                it.copy(snapshotState = DiffViewerLoadState.Loading, isRefreshing = isRefresh, actionBannerMessage = null)
             }
         }
+        activeScope.launch {
+            try {
+                when (val result = fetchDiffSnapshot(s.selectedScope, s.selectedRunId, s.selectedCommitSha)) {
+                    is CoreValueResult.Failure -> if (gen == snapshotGeneration) {
+                        _uiState.update {
+                            if (isRefresh && it.snapshot != null) {
+                                it.copy(isRefreshing = false, actionBannerMessage = result.message)
+                            } else {
+                                it.copy(snapshotState = DiffViewerLoadState.Failed(result.message), fileState = DiffFileLoadState.Idle, isRefreshing = false)
+                            }
+                        }
+                    }
+                    is CoreValueResult.Success -> {
+                        if (gen != snapshotGeneration) return@launch
+                        val snap = result.value
+                        _uiState.update {
+                            it.copy(
+                                snapshotState = DiffViewerLoadState.Loaded(snap),
+                                selectedRunId = snap.activeRunId ?: it.selectedRunId,
+                                selectedCommitSha = snap.activeCommitSha ?: it.selectedCommitSha,
+                                isRefreshing = false,
+                            )
+                        }
+                        val existing = _uiState.value.selectedFilePath
+                        val targetPath = when {
+                            existing != null && snap.files.any { it.path == existing } -> existing
+                            snap.files.isNotEmpty() -> snap.files.first().path
+                            else -> null
+                        }
+                        if (targetPath != null) loadFile(targetPath) else {
+                            ++fileGeneration
+                            _uiState.update { it.copy(selectedFilePath = null, fileState = DiffFileLoadState.Idle, reviewComments = emptyList()) }
+                        }
+                    }
+                }
+            } finally {
+                if (gen == snapshotGeneration) _uiState.update { if (it.isRefreshing) it.copy(isRefreshing = false) else it }
+            }
+        }
+    }
+
+    fun refresh() {
+        if (_uiState.value.isRefreshing) return
+        load(isRefresh = true)
+    }
+
+    fun toggleWordWrap() {
+        _uiState.update { it.copy(wordWrap = !it.wordWrap) }
+    }
+
+    fun setWordWrap(enabled: Boolean) {
+        _uiState.update { it.copy(wordWrap = enabled) }
     }
 
     fun selectScope(nextScope: DiffScope) {
@@ -435,8 +468,10 @@ class DiffViewerViewModel(
         commentBody: String,
         postToLinkedPr: Boolean = true,
         onAcceptedInlineComment: ((DiffLineCommentTarget, String) -> Unit)? = null,
+        attachments: List<ReviewCommentImageAttachment> = emptyList(),
     ) {
-        val trimmed = commentBody.trim(); if (trimmed.isEmpty()) return
+        val trimmed = commentBody.trim()
+        if (trimmed.isEmpty() && attachments.isEmpty()) return
         val threadKey = scopedThreadKey()
         if (threadKey.isNullOrBlank()) {
             _uiState.update { it.copy(actionBannerMessage = "Cannot submit review comment without an active thread.") }
@@ -444,10 +479,30 @@ class DiffViewerViewModel(
         }
         val s = _uiState.value
         val resolvedPath = target?.filePath?.takeIf { it.isNotBlank() } ?: s.selectedFilePath
-        val formatted = ReviewCommentFormatter.format(wireScope(s.selectedScope), s.selectedScope.label, resolvedPath, target, trimmed)
+        val effectiveBody = trimmed.ifEmpty { "Attached ${attachments.size} image(s)." }
+        val formatted = ReviewCommentFormatter.format(wireScope(s.selectedScope), s.selectedScope.label, resolvedPath, target, effectiveBody)
         _uiState.update { it.copy(isSubmittingComment = true, actionBannerMessage = null) }
         activeScope.launch {
-            val result = try { activeClient.sendMessage(threadKey, formatted) } catch (ex: Exception) { CoreActionResult.Unavailable(ex.message ?: "Failed to submit review comment.") }
+            val result = try {
+                if (attachments.isEmpty()) {
+                    activeClient.sendMessage(threadKey, formatted)
+                } else {
+                    val composerAttachments = attachments.map { att ->
+                        ComposerAttachment(
+                            id = att.id,
+                            name = att.filename,
+                            kind = AttachmentKind.IMAGE,
+                            sizeLabel = att.sizeLabel,
+                            uriString = att.uriString,
+                            mimeType = att.mimeType,
+                            sizeBytes = att.bytes.size.toLong(),
+                        )
+                    }
+                    activeClient.sendMessageWithOptions(threadKey, formatted, ComposerSelection(), composerAttachments)
+                }
+            } catch (ex: Exception) {
+                CoreActionResult.Unavailable(ex.message ?: "Failed to submit review comment.")
+            }
             when (result) {
                 is CoreActionResult.Accepted, is CoreActionResult.QueuedOffline -> {
                     val postedPath = resolvedPath.orEmpty()

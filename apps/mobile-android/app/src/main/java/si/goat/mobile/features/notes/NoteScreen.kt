@@ -43,6 +43,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import si.goat.mobile.R
 import si.goat.mobile.features.devtools.CoreValueResult
@@ -205,11 +206,13 @@ fun NoteDestination(
 
     BackHandler(enabled = dirty || saving) { requestBack() }
 
-    fun save(nextBody: String, nextStatus: NoteStatus) {
+    fun save(nextBody: String, nextStatus: NoteStatus, exitEditMode: Boolean = true) {
         if (!canWrite || deleting) return
         scope.launch {
             saving = true
-            updateBody(TextFieldValue(nextBody, TextRange(nextBody.length)))
+            if (exitEditMode) {
+                updateBody(TextFieldValue(nextBody, TextRange(nextBody.length)))
+            }
             editorState = editorState.copy(status = nextStatus)
             val edit = NoteEdit(
                 environmentId = environmentId,
@@ -235,7 +238,11 @@ fun NoteDestination(
                     savedSnapshotStatus = nextStatus,
                 )
                 if (bodyField.text == nextBody && editorState.status == nextStatus) {
-                    editorState = editorState.copy(dirty = false, editing = false)
+                    editorState = if (exitEditMode) {
+                        editorState.copy(dirty = false, editing = false)
+                    } else {
+                        editorState.copy(dirty = false)
+                    }
                 }
                 error = null
                 runCatching {
@@ -243,6 +250,26 @@ fun NoteDestination(
                 }.onFailure { err -> error = notesErrorMessage(err).resolve(context.resources) }
             }
             saving = false
+        }
+    }
+
+    LaunchedEffect(
+        editing,
+        dirty,
+        bodyField.text,
+        status,
+        canWrite,
+        restored,
+        saving,
+        deleting,
+        row?.state,
+    ) {
+        if (!shouldTriggerNoteAutosave(editing, dirty, canWrite, restored, saving, deleting, row?.state == NoteOutboxState.CONFLICT)) {
+            return@LaunchedEffect
+        }
+        delay(NOTE_AUTOSAVE_DEBOUNCE_MS)
+        if (shouldTriggerNoteAutosave(editing, dirty, canWrite, restored, saving, deleting, row?.state == NoteOutboxState.CONFLICT)) {
+            save(bodyField.text, status, exitEditMode = false)
         }
     }
 
@@ -624,6 +651,19 @@ fun NoteDestination(
         },
     )
 }
+
+internal const val NOTE_AUTOSAVE_DEBOUNCE_MS: Long = 1_500L
+
+/** Guard for debounced in-editor autosave (S1-P1-19). */
+internal fun shouldTriggerNoteAutosave(
+    editing: Boolean,
+    dirty: Boolean,
+    canWrite: Boolean,
+    restored: Boolean,
+    saving: Boolean,
+    deleting: Boolean,
+    hasConflict: Boolean,
+): Boolean = editing && dirty && canWrite && restored && !saving && !deleting && !hasConflict
 
 /**
  * Resolves the paired transport hub environment ID for Pen HTTP `/api/assets/...` downloads when

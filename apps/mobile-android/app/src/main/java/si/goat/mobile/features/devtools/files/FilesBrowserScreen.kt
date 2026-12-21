@@ -35,12 +35,14 @@ import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -111,6 +113,7 @@ fun ProjectFilesScreen(
     )
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FilesBrowserScreen(
     threadId: String?,
@@ -238,55 +241,61 @@ fun FilesBrowserScreen(
                             onPrimaryClick = { viewModel.updateSearchQuery("") },
                         )
                     }
-                    else -> LazyColumn(
-                        contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 88.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    else -> PullToRefreshBox(
+                        isRefreshing = state.isRefreshing,
+                        onRefresh = viewModel::refresh,
                         modifier = Modifier.fillMaxSize(),
                     ) {
-                        items(state.searchResults, key = { "match:${it.path}" }) { match ->
-                            val isDir = match.kind == FileEntryKind.DIRECTORY
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable {
-                                        viewModel.updateSearchQuery("")
-                                        if (isDir) {
-                                            viewModel.navigateToDirectory(match.path)
-                                        } else {
-                                            viewModel.openFilePreview(match.path)
+                        LazyColumn(
+                            contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 88.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            items(state.searchResults, key = { "match:${it.path}" }) { match ->
+                                val isDir = match.kind == FileEntryKind.DIRECTORY
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            viewModel.updateSearchQuery("")
+                                            if (isDir) {
+                                                viewModel.navigateToDirectory(match.path)
+                                            } else {
+                                                viewModel.openFilePreview(match.path)
+                                            }
                                         }
+                                        .heightIn(min = GoatTokens.MinTouchTarget)
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    if (isDir) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Folder,
+                                            contentDescription = null,
+                                            tint = colors.foregroundMuted,
+                                            modifier = Modifier.size(19.dp),
+                                        )
+                                    } else {
+                                        FileEntryTypeGlyph(name = match.name)
                                     }
-                                    .heightIn(min = GoatTokens.MinTouchTarget)
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                if (isDir) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Folder,
-                                        contentDescription = null,
-                                        tint = colors.foregroundMuted,
-                                        modifier = Modifier.size(19.dp),
-                                    )
-                                } else {
-                                    FileEntryTypeGlyph(name = match.name)
-                                }
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = match.name,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = colors.foreground,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = match.path,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colors.foregroundMuted,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = match.name,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = colors.foreground,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = match.path,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.foregroundMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -328,11 +337,16 @@ fun FilesBrowserScreen(
                             }
                         }
 
-                        LazyColumn(
-                            state = listState,
-                            contentPadding = PaddingValues(top = 8.dp, bottom = 88.dp),
+                        PullToRefreshBox(
+                            isRefreshing = state.isRefreshing,
+                            onRefresh = viewModel::refresh,
                             modifier = Modifier.fillMaxSize(),
                         ) {
+                            LazyColumn(
+                                state = listState,
+                                contentPadding = PaddingValues(top = 8.dp, bottom = 88.dp),
+                                modifier = Modifier.fillMaxSize(),
+                            ) {
                             when (val pState = state.previewState) {
                                 is FilePreviewLoadState.Idle -> Unit
                                 is FilePreviewLoadState.Loading -> item(key = "preview-loading") {
@@ -423,6 +437,7 @@ fun FilesBrowserScreen(
                             item(key = "files-bottom-spacer") {
                                 Spacer(modifier = Modifier.height(8.dp))
                             }
+                        }
                         }
                     }
                 }

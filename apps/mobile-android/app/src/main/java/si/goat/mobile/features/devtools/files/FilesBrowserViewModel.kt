@@ -297,48 +297,78 @@ class FilesBrowserViewModel(
     }
 
     fun refresh() {
+        val currentState = _uiState.value
+        if (currentState.isSearchActive) {
+            val trimmed = currentState.searchQuery.trim()
+            val gen = ++searchGeneration
+            searchJob?.cancel()
+            searchJob = null
+            _uiState.update { it.copy(isRefreshing = true, actionErrorMessage = null) }
+            searchJob = activeScope.launch {
+                try {
+                    val liveRpc = activeClient as? LiveViewHostRpc
+                    val res = if (liveRpc != null) searchFilesLive(liveRpc, trimmed, 40) else activeClient.searchFiles(threadId, trimmed, 40)
+                    if (gen != searchGeneration) return@launch
+                    when (res) {
+                        is CoreValueResult.Failure -> _uiState.update {
+                            it.copy(isRefreshing = false, isSearching = false, actionErrorMessage = res.message)
+                        }
+                        is CoreValueResult.Success -> _uiState.update {
+                            it.copy(searchResults = res.value, isRefreshing = false, isSearching = false)
+                        }
+                    }
+                } finally {
+                    if (gen == searchGeneration) _uiState.update { if (it.isRefreshing) it.copy(isRefreshing = false) else it }
+                }
+            }
+            return
+        }
         val gen = ++treeGeneration
         val observedPreviewGen = previewGeneration
-        val capturedPreviewPath = _uiState.value.selectedFilePath
+        val capturedPreviewPath = currentState.selectedFilePath
         val capturedStartLine = requestedPreviewStartLine
         val capturedEndLine = requestedPreviewEndLine
-        val dirPath = _uiState.value.currentDirectoryPath
-        _uiState.update { it.copy(actionErrorMessage = null) }
+        val dirPath = currentState.currentDirectoryPath
+        _uiState.update { it.copy(isRefreshing = true, actionErrorMessage = null) }
         activeScope.launch {
-            val liveRpc = activeClient as? LiveViewHostRpc
-            val res = if (liveRpc != null) {
-                val normalizedBase = LiveGoatCoreClientDevSurfaces.normalizeWorkspaceDirectoryPath(dirPath)
-                val expandedChildren = filesStore.visibleTree(normalizedBase)
-                    .filter { it.kind == FileEntryKind.DIRECTORY && it.expanded && it.path != normalizedBase }
-                    .map { it.path }
-                var latest = listEntriesLive(liveRpc, dirPath)
-                if (latest is CoreValueResult.Success) {
-                    for (childDir in expandedChildren) {
-                        val childRes = listEntriesLive(liveRpc, childDir)
-                        if (childRes is CoreValueResult.Success) latest = childRes
+            try {
+                val liveRpc = activeClient as? LiveViewHostRpc
+                val res = if (liveRpc != null) {
+                    val normalizedBase = LiveGoatCoreClientDevSurfaces.normalizeWorkspaceDirectoryPath(dirPath)
+                    val expandedChildren = filesStore.visibleTree(normalizedBase)
+                        .filter { it.kind == FileEntryKind.DIRECTORY && it.expanded && it.path != normalizedBase }
+                        .map { it.path }
+                    var latest = listEntriesLive(liveRpc, dirPath)
+                    if (latest is CoreValueResult.Success) {
+                        for (childDir in expandedChildren) {
+                            val childRes = listEntriesLive(liveRpc, childDir)
+                            if (childRes is CoreValueResult.Success) latest = childRes
+                        }
+                    }
+                    latest
+                } else {
+                    activeClient.invalidateFilePath(threadId, dirPath)
+                }
+                if (gen != treeGeneration) return@launch
+                when (res) {
+                    is CoreValueResult.Failure -> applyTreeFailureIfLoading(res.message)
+                    is CoreValueResult.Success -> {
+                        _uiState.update { it.copy(treeState = FilesBrowserLoadState.Loaded(res.value)) }
+                        if (capturedPreviewPath != null &&
+                            observedPreviewGen == previewGeneration &&
+                            _uiState.value.selectedFilePath == capturedPreviewPath
+                        ) {
+                            openFilePreview(
+                                path = capturedPreviewPath,
+                                startLine = capturedStartLine,
+                                endLine = capturedEndLine,
+                                scrollToPreview = false,
+                            )
+                        }
                     }
                 }
-                latest
-            } else {
-                activeClient.invalidateFilePath(threadId, dirPath)
-            }
-            if (gen != treeGeneration) return@launch
-            when (res) {
-                is CoreValueResult.Failure -> applyTreeFailureIfLoading(res.message)
-                is CoreValueResult.Success -> {
-                    _uiState.update { it.copy(treeState = FilesBrowserLoadState.Loaded(res.value)) }
-                    if (capturedPreviewPath != null &&
-                        observedPreviewGen == previewGeneration &&
-                        _uiState.value.selectedFilePath == capturedPreviewPath
-                    ) {
-                        openFilePreview(
-                            path = capturedPreviewPath,
-                            startLine = capturedStartLine,
-                            endLine = capturedEndLine,
-                            scrollToPreview = false,
-                        )
-                    }
-                }
+            } finally {
+                if (gen == treeGeneration) _uiState.update { if (it.isRefreshing) it.copy(isRefreshing = false) else it }
             }
         }
     }

@@ -399,6 +399,7 @@ fun DiffCodeLineRow(
     horizontalScrollState: ScrollState,
     isLastInHunk: Boolean,
     modifier: Modifier = Modifier,
+    wordWrap: Boolean = false,
     onClick: (() -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
@@ -434,11 +435,10 @@ fun DiffCodeLineRow(
                     Modifier
                 },
             )
-            .horizontalScroll(horizontalScrollState),
+            .then(if (wordWrap) Modifier else Modifier.horizontalScroll(horizontalScrollState)),
     ) {
         Row(
-            modifier = Modifier
-                .width(sharedRowWidth)
+            modifier = (if (wordWrap) Modifier.fillMaxWidth() else Modifier.width(sharedRowWidth))
                 .background(bg)
                 .padding(horizontal = 8.dp, vertical = 2.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -461,8 +461,9 @@ fun DiffCodeLineRow(
                 text = renderedText,
                 style = GoatTokens.MonoStyle,
                 color = fg,
-                softWrap = false,
-                maxLines = 1,
+                softWrap = wordWrap,
+                maxLines = if (wordWrap) Int.MAX_VALUE else 1,
+                modifier = if (wordWrap) Modifier.weight(1f) else Modifier,
             )
         }
     }
@@ -737,47 +738,5 @@ fun ReviewScreenHeader(
                 }
             }
         }
-    }
-}
-
-/**
- * RN empty review band (`ThreadReview--empty-no-review-diffs.png`): left-aligned bold `"No changes"`
- * + muted scope detail above a full-width hairline divider, leaving clean open canvas below.
- */
-@Composable
-fun ReviewEmptyChangesBanner(
-    scope: DiffScope,
-    modifier: Modifier = Modifier,
-) {
-    val colors = GoatTheme.colors
-    val detail = when (scope) {
-        DiffScope.WORKING_TREE -> "Staged, unstaged, and untracked files"
-        DiffScope.STAGED -> "No staged changes ready to commit"
-        DiffScope.BRANCH_BASE -> "No changes relative to branch base"
-        DiffScope.TURN -> "No file changes recorded for this turn"
-        DiffScope.COMMIT -> "No file changes recorded for this commit"
-    }
-    Column(modifier = modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Text(
-                text = stringResource(R.string.diff_no_changes),
-                style = MaterialTheme.typography.titleMedium.copy(
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                ),
-                color = colors.foreground,
-            )
-            Text(
-                text = detail,
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.foregroundMuted,
-            )
-        }
-        HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.border)
     }
 }

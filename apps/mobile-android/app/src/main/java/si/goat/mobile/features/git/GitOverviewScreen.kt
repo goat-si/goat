@@ -16,8 +16,10 @@ import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.RateReview
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -175,6 +177,7 @@ class GitOverviewController(
 /**
  * Entry composable for `GoatRoute.GitOverview` — 1:1 port of RN Android `GitOverviewSheet.tsx`.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GitOverviewDestination(
     route: GoatRoute.GitOverview,
@@ -326,14 +329,24 @@ fun GitOverviewDestination(
             },
         )
 
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
-                .padding(top = 8.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+        PullToRefreshBox(
+            isRefreshing = uiState.isRefreshing,
+            onRefresh = {
+                if (!busy && !uiState.isRefreshing) {
+                    controller.load(refresh = true)
+                    linkedPrs.load()
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
         ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp)
+                    .padding(top = 8.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
             GitActionFailureCard(
                 notification = notification,
                 onDismiss = { GitActionStateStore.dismissNotification(route.ref) },
@@ -502,6 +515,7 @@ fun GitOverviewDestination(
                         )
                     }
                 }
+            }
             }
         }
     }
