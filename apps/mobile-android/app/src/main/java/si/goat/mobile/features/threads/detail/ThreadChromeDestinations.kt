@@ -23,6 +23,7 @@ data class ThreadChromeDestinations(
     val openBoard: (() -> Unit)? = null,
     val copyThread: (() -> Unit)? = null,
     val openFind: (() -> Unit)? = null,
+    val openHistorySearch: ((query: String) -> Unit)? = null,
     val runProjectScript: ((scriptId: String) -> Unit)? = null,
     val openSideChat: (() -> Unit)? = null,
     val backToMainThread: (() -> Unit)? = null,
@@ -37,33 +38,45 @@ data class ThreadChromeDestinations(
     val resumeQueue: (() -> Unit)? = null,
     val revertCheckpoint: (() -> Unit)? = null,
 ) {
-    /** Fills in local-only actions (Copy thread, Find in thread, Board sheet) unless already provided. */
+    /** Fills in local-only actions (Copy thread, Find in thread, Search history, Board sheet) unless already provided. */
     fun withLocalActions(
         copyThread: (() -> Unit)? = null,
         openFind: (() -> Unit)? = null,
         openBoard: (() -> Unit)? = null,
+        openHistorySearch: ((query: String) -> Unit)? = null,
     ): ThreadChromeDestinations = copy(
         copyThread = this.copyThread ?: copyThread,
         openFind = this.openFind ?: openFind,
         openBoard = this.openBoard ?: openBoard,
+        openHistorySearch = this.openHistorySearch ?: openHistorySearch,
     )
 
     companion object {
         val None = ThreadChromeDestinations()
 
         /**
-         * Builds route-backed destinations through [navigator]. Every destination is populated
-         * only while `navigator.canOpen(routeName)` is true (lane rule: unregistered destinations
-         * stay hidden).
-         *
-         * Host-only actions (`mergeBack`, `openBoard`, side chat, computer-use history, bot follow)
-         * remain `null` until their Android clients exist.
+         * Builds route-backed destinations through [navigator], filling optional thread-action
+         * closures whenever the caller/host supports them. Every route-backed destination stays
+         * `null` while `navigator.canOpen(routeName)` is false so unregistered routes never render
+         * dead controls.
          */
         fun routed(
             navigator: GoatNavigator,
             ref: GoatThreadRef,
             cwd: String? = null,
             projectName: String? = null,
+            openBoard: (() -> Unit)? = null,
+            openFind: (() -> Unit)? = null,
+            openHistorySearch: ((query: String) -> Unit)? = null,
+            openSideChat: (() -> Unit)? = null,
+            backToMainThread: (() -> Unit)? = null,
+            archiveSideChat: (() -> Unit)? = null,
+            openComputerUseHistory: (() -> Unit)? = null,
+            mergeBack: (() -> Unit)? = null,
+            followThread: (() -> Unit)? = null,
+            stopFollowing: (() -> Unit)? = null,
+            restoreWorkspace: (() -> Unit)? = null,
+            resumeQueue: (() -> Unit)? = null,
         ): ThreadChromeDestinations {
             val hasEnv = ref.environmentId.isNotBlank()
             val filesOpen = hasEnv && navigator.canOpen(GoatRouteName.ThreadFiles)
@@ -112,6 +125,18 @@ data class ThreadChromeDestinations(
                 } else {
                     null
                 },
+                mergeBack = mergeBack,
+                openBoard = openBoard,
+                openFind = openFind,
+                openHistorySearch = openHistorySearch,
+                openSideChat = openSideChat,
+                backToMainThread = backToMainThread,
+                archiveSideChat = archiveSideChat,
+                openComputerUseHistory = openComputerUseHistory,
+                followThread = followThread,
+                stopFollowing = stopFollowing,
+                restoreWorkspace = restoreWorkspace,
+                resumeQueue = resumeQueue,
             )
         }
     }
