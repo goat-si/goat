@@ -1,0 +1,496 @@
+import SwiftUI
+
+/// Inline Worktree Setup status card (`B18-THR-01`, RN `worktree-setup-card.tsx`, GOAT 2 Recessed Precision).
+/// Shows active preparation stages, elapsed duration, quick Cancel action while running, and a Details button
+/// that opens `ThreadWorktreeSetupSheetView`. After agent handoff, collapses to a quiet chip or stays silent
+/// when healthy (`PHIL-02`).
+public struct ThreadWorktreeSetupCardView: View {
+    @Environment(\.goatPalette) private var palette
+    public let snapshot: WorktreeSetupSnapshot
+    public let turnStarted: Bool
+    public let detailsOpen: Bool
+    public let isCancelling: Bool
+    public let cancelErrorMessage: String?
+    public let onOpenDetails: () -> Void
+    public let onCancel: () -> Void
+
+    public init(
+        snapshot: WorktreeSetupSnapshot,
+        turnStarted: Bool,
+        detailsOpen: Bool,
+        isCancelling: Bool = false,
+        cancelErrorMessage: String? = nil,
+        onOpenDetails: @escaping () -> Void,
+        onCancel: @escaping () -> Void
+    ) {
+        self.snapshot = snapshot
+        self.turnStarted = turnStarted
+        self.detailsOpen = detailsOpen
+        self.isCancelling = isCancelling
+        self.cancelErrorMessage = cancelErrorMessage
+        self.onOpenDetails = onOpenDetails
+        self.onCancel = onCancel
+    }
+
+    private var isRunning: Bool { snapshot.phase == .running }
+    private var hasFailure: Bool {
+        snapshot.phase == .failed || snapshot.stages.contains { $0.status == .failed }
+    }
+
+    private var headerTitle: String {
+        switch snapshot.phase {
+        case .running: return "Setting up worktree…"
+        case .cancelled: return "Worktree setup cancelled"
+        case .failed: return "Worktree setup failed"
+        case .done: return hasFailure ? "Setup script failed" : "Worktree ready"
+        }
+    }
+
+    private var settledIconName: String {
+        if hasFailure { return "exclamationmark.circle" }
+        return snapshot.phase == .cancelled ? "xmark.circle" : "checkmark.circle"
+    }
+
+    public var body: some View {
+        if WorktreeSetupLogic.handedOff(snapshot, turnStarted: turnStarted) {
+            if isRunning {
+                compactSummaryRow(title: "Setting up worktree…", failed: false)
+            } else if WorktreeSetupLogic.wentWrong(snapshot) {
+                compactSummaryRow(title: headerTitle, failed: hasFailure)
+            }
+        } else {
+            if isRunning && !detailsOpen {
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    fullCard(now: context.date)
+                }
+            } else {
+                fullCard(now: Date())
+            }
+        }
+    }
+
+    private func fullCard(now: Date) -> some View {
+        let visibleStages = snapshot.stages.filter { $0.id != .agent }
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                if isRunning && !detailsOpen {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .tint(palette.foregroundMuted.color)
+                } else {
+                    Image(systemName: settledIconName)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(hasFailure ? palette.danger.color : palette.foregroundMuted.color)
+                }
+
+                Text(headerTitle)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(hasFailure ? palette.danger.color : palette.foreground.color)
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                if let elapsed = WorktreeSetupLogic.formatElapsed(start: snapshot.startedAt, end: snapshot.endedAt, now: now) {
+                    Text(elapsed)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(palette.foregroundMuted.color)
+                }
+
+                if isRunning {
+                    Button(role: .destructive, action: onCancel) {
+                        if isCancelling {
+                            ProgressView()
+                                .controlSize(.mini)
+                        } else {
+                            Text("Cancel")
+                                .font(.caption.weight(.medium))
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(palette.danger.color)
+                    .disabled(isCancelling)
+                    .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                    .padding(.horizontal, 4)
+                    .accessibilityLabel("Cancel worktree setup")
+                }
+
+                Button(action: onOpenDetails) {
+                    HStack(spacing: 4) {
+                        Text("Details")
+                            .font(.caption)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(palette.foregroundMuted.color)
+                    }
+                    .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                    .padding(.leading, 4)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Worktree setup details")
+            }
+            .padding(.horizontal, 12)
+            .overlay(alignment: .bottom) {
+                if !visibleStages.isEmpty {
+                    Rectangle()
+                        .fill(palette.border.color)
+                        .frame(height: GoatTokens.Layout.borderWidth)
+                }
+            }
+
+            if !visibleStages.isEmpty {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(visibleStages) { stage in
+                        WorktreeSetupStageRowView(
+                            stage: stage,
+                            scriptName: snapshot.setupScript?.name,
+                            now: now,
+                            compact: true,
+                            animate: !detailsOpen
+                        )
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+            }
+
+            if let cancelErrorMessage, !cancelErrorMessage.isEmpty {
+                Text(cancelErrorMessage)
+                    .font(.caption)
+                    .foregroundStyle(palette.danger.color)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 8)
+            }
+        }
+        .background(palette.card.color, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+        )
+        .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
+        .padding(.bottom, 6)
+        .threadFeedTapExcluded()
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Worktree setup")
+    }
+
+    private func compactSummaryRow(title: String, failed: Bool) -> some View {
+        Button(action: onOpenDetails) {
+            HStack(spacing: 8) {
+                if isRunning && !detailsOpen {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .tint(palette.foregroundMuted.color)
+                } else {
+                    Image(systemName: settledIconName)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(failed ? palette.danger.color : palette.foregroundMuted.color)
+                }
+                Text(title)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(failed ? palette.danger.color : palette.foregroundMuted.color)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                Text("Details")
+                    .font(.caption)
+                    .foregroundStyle(palette.foregroundMuted.color)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(palette.foregroundMuted.color)
+            }
+            .padding(.horizontal, 12)
+            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+            .background(palette.card.color, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+            )
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
+        .padding(.bottom, 6)
+        .threadFeedTapExcluded()
+        .accessibilityLabel("Worktree setup details")
+    }
+}
+
+/// Full Worktree Setup detail sheet (`worktree-setup-sheet.tsx` + `worktree-setup-card.tsx` `WorktreeSetupDetails`).
+/// Stage rows sit directly on the recessed sheet canvas so `WorktreeSetupOutputTailView` is the sole bordered well (`PHIL-01`).
+public struct ThreadWorktreeSetupSheetView: View {
+    @Environment(\.goatPalette) private var palette
+    public let snapshot: WorktreeSetupSnapshot
+    public let isCancelling: Bool
+    public let cancelErrorMessage: String?
+    public let onCancel: () -> Void
+    public let onClose: () -> Void
+
+    public init(
+        snapshot: WorktreeSetupSnapshot,
+        isCancelling: Bool = false,
+        cancelErrorMessage: String? = nil,
+        onCancel: @escaping () -> Void,
+        onClose: @escaping () -> Void
+    ) {
+        self.snapshot = snapshot
+        self.isCancelling = isCancelling
+        self.cancelErrorMessage = cancelErrorMessage
+        self.onCancel = onCancel
+        self.onClose = onClose
+    }
+
+    public var body: some View {
+        NavigationStack {
+            Group {
+                if snapshot.phase == .running {
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        sheetContent(now: context.date)
+                    }
+                } else {
+                    sheetContent(now: Date())
+                }
+            }
+            .background(palette.screen.color.ignoresSafeArea())
+            .navigationTitle("Worktree setup")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done", action: onClose)
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private func sheetContent(now: Date) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                if snapshot.branch != nil || snapshot.baseRef != nil || snapshot.worktreePath != nil {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if let branch = snapshot.branch {
+                            metadataRow(label: "Branch", value: branch)
+                        }
+                        if let baseRef = snapshot.baseRef {
+                            metadataRow(label: "Base", value: baseRef)
+                        }
+                        if let path = snapshot.worktreePath {
+                            metadataRow(label: "Worktree", value: path)
+                        }
+                    }
+                    .padding(12)
+                    .background(palette.card.color, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+                    )
+                }
+
+                // Flat stage rows directly on the sheet canvas so `WorktreeSetupOutputTailView` is never box-in-box (`PHIL-01`).
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(snapshot.stages) { stage in
+                        WorktreeSetupStageRowView(
+                            stage: stage,
+                            scriptName: snapshot.setupScript?.name,
+                            now: now,
+                            compact: false,
+                            animate: true
+                        )
+                        if !stage.tail.isEmpty {
+                            WorktreeSetupOutputTailView(
+                                lines: stage.tail,
+                                failed: stage.status == .failed
+                            )
+                        }
+                    }
+                }
+                .padding(.horizontal, 4)
+
+                if let errorText = snapshot.error, !errorText.isEmpty {
+                    Text(errorText)
+                        .font(.footnote)
+                        .foregroundStyle(palette.danger.color)
+                        .textSelection(.enabled)
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(palette.diffRemoveSurface.color, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+
+                if let cancelErrorMessage, !cancelErrorMessage.isEmpty {
+                    Text(cancelErrorMessage)
+                        .font(.footnote)
+                        .foregroundStyle(palette.danger.color)
+                        .padding(.horizontal, 4)
+                }
+
+                if snapshot.phase == .running {
+                    HStack {
+                        Spacer(minLength: 0)
+                        Button(role: .destructive, action: onCancel) {
+                            HStack(spacing: 6) {
+                                if isCancelling {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                }
+                                Text(isCancelling ? "Cancelling…" : "Cancel setup")
+                                    .font(.subheadline.weight(.medium))
+                            }
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(palette.danger.color)
+                        .disabled(isCancelling)
+                        .accessibilityLabel("Cancel worktree setup")
+                    }
+                    .padding(.top, 4)
+                }
+            }
+            .padding(GoatTokens.Layout.screenHorizontalPadding)
+        }
+    }
+
+    private func metadataRow(label: String, value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(label)
+                .font(.caption)
+                .foregroundStyle(palette.foregroundMuted.color)
+                .frame(width: 64, alignment: .leading)
+            Text(value)
+                .font(.caption.monospaced())
+                .foregroundStyle(palette.foreground.color)
+                .lineLimit(2)
+                .textSelection(.enabled)
+        }
+    }
+}
+
+private struct WorktreeSetupStageRowView: View {
+    @Environment(\.goatPalette) private var palette
+    let stage: WorktreeSetupStage
+    let scriptName: String?
+    let now: Date
+    let compact: Bool
+    let animate: Bool
+
+    private var label: String {
+        if stage.id == .setupScript, let scriptName, !scriptName.isEmpty {
+            return scriptName
+        }
+        return stage.id.defaultLabel
+    }
+
+    private var detailText: String? {
+        switch stage.status {
+        case .pending:
+            return nil
+        case .skipped:
+            return stage.detail ?? "skipped"
+        case .running where stage.id == .checkout && stage.percent != nil:
+            return "\(stage.percent ?? 0)%"
+        default:
+            return stage.detail
+        }
+    }
+
+    private var iconName: String {
+        switch stage.status {
+        case .pending: return "circle"
+        case .running: return "clock"
+        case .done: return "checkmark"
+        case .skipped: return "minus"
+        case .warning: return "exclamationmark.triangle"
+        case .failed: return "xmark"
+        }
+    }
+
+    private var iconColor: Color {
+        switch stage.status {
+        case .failed: return palette.danger.color
+        case .warning: return palette.warning.color
+        default: return palette.foregroundMuted.color
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ZStack {
+                if stage.status == .running && animate {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .tint(palette.foregroundMuted.color)
+                } else {
+                    Image(systemName: iconName)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(iconColor)
+                }
+            }
+            .frame(width: 22)
+
+            Text(label)
+                .font(.subheadline)
+                .foregroundStyle(stage.status == .failed ? palette.danger.color : palette.foregroundMuted.color)
+                .lineLimit(1)
+
+            Spacer(minLength: 6)
+
+            if let detailText, !detailText.isEmpty {
+                Text(detailText)
+                    .font(.caption)
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .lineLimit(1)
+            }
+
+            if stage.status != .pending && stage.status != .skipped,
+               let elapsed = WorktreeSetupLogic.formatElapsed(start: stage.startedAt, end: stage.endedAt, now: now) {
+                Text(elapsed)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(palette.foregroundMuted.color)
+            }
+        }
+        .frame(minHeight: compact ? 30 : GoatTokens.Layout.minTouchTarget)
+        .opacity(stage.status == .pending ? 0.4 : 1.0)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(label), \(stage.status.rawValue)")
+    }
+}
+
+private struct WorktreeSetupOutputTailView: View {
+    @Environment(\.goatPalette) private var palette
+    let lines: [String]
+    let failed: Bool
+
+    var body: some View {
+        let slots: [String] = (0..<4).map { idx in
+            let lineIndex = lines.count - 4 + idx
+            if lineIndex >= 0, lineIndex < lines.count, !lines[lineIndex].isEmpty {
+                return lines[lineIndex]
+            }
+            return "\u{00A0}"
+        }
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(Array(slots.enumerated()), id: \.offset) { _, line in
+                Text(line)
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(failed ? palette.danger.color : palette.foregroundMuted.color)
+                    .lineLimit(1)
+                    .textSelection(.enabled)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(
+            failed ? palette.diffRemoveSurface.color : palette.groupedCard.color,
+            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+        )
+        .padding(.leading, 30)
+        .padding(.bottom, 6)
+        .accessibilityLabel("Setup script output")
+    }
+}

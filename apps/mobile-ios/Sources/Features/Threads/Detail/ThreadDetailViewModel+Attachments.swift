@@ -317,4 +317,173 @@ extension ThreadDetailViewModel {
             }
         }
     }
+
+    // MARK: - Feed html.render Attachment URL Resolution (`threadFeedAttachmentURL`)
+
+    /// Environment ID used when minting host capability URLs (`create_asset_url`) for `html.render` feed items.
+    public var resolvedAttachmentEnvironmentID: String? {
+        if let explicit = machineID?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
+            return explicit
+        }
+        if case .loaded(let detail) = loadState {
+            let loaded = detail.summary.machineID.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !loaded.isEmpty { return loaded }
+        }
+        return HostScopedThreadID.environmentID(from: threadID)
+    }
+
+    /// Machine-isolated cache scope preventing collisions across paired machines even when `machineID == nil`.
+    public var resolvedAttachmentCacheScope: ThreadFeedAttachmentCacheScope {
+        let env = resolvedAttachmentEnvironmentID ?? "default"
+        let normalizedThread = HostScopedThreadID.rawThreadID(from: threadID)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return ThreadFeedAttachmentCacheScope(environmentID: env, threadID: normalizedThread)
+    }
+
+    /// Synchronous `threadFeedAttachmentURL` closure for `EnvironmentValues.threadFeedAttachmentURL`.
+    /// Returns the authenticated loopback/HTTPS URL from the thread's expiry-checked cache once resolved.
+    public func threadFeedAttachmentURLResolver(
+        cache: ThreadFeedAttachmentURLCache = .shared
+    ) -> (@Sendable (String) -> URL?) {
+        let scope = resolvedAttachmentCacheScope
+        return { attachmentID in
+            cache.validURL(scope: scope, attachmentID: attachmentID)
+        }
+    }
+
+    /// Async capability-URL loader for `html.render` cards (`create_asset_url` -> Pen HTTP -> `LiveLoopbackAssetServer`).
+    /// Preserves remote `goat2-remote:<nodeId>:<inner>` and fleet-peer routing via `GoatCoreMcpAppClient.mcpAppAssetURL`.
+    public func makeThreadFeedAttachmentURLLoader(
+        cache: ThreadFeedAttachmentURLCache = .shared
+    ) -> (@Sendable (String) async throws -> GoatMcpAppAssetURL)? {
+        guard let assetClient = client as? any GoatCoreMcpAppClient else { return nil }
+        let trimmedThreadID = threadID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedThreadID.isEmpty else { return nil }
+        let envID = resolvedAttachmentEnvironmentID
+        let scope = resolvedAttachmentCacheScope
+        return { attachmentID in
+            let trimmedAttachment = attachmentID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedAttachment.isEmpty else {
+                throw GoatCoreError.rpcFailure(message: "Attachment ID is required.")
+            }
+            if let cached = cache.validAsset(scope: scope, attachmentID: trimmedAttachment) {
+                return cached
+            }
+            let asset = try await assetClient.mcpAppAssetURL(
+                threadID: trimmedThreadID,
+                environmentID: envID,
+                attachmentID: trimmedAttachment
+            )
+            guard LiveHtmlSecurityPolicy.isValidAssetSourceURL(asset.url) else {
+                throw GoatCoreError.rpcFailure(message: "Host returned an unsafe HTML render asset URL.")
+            }
+            cache.store(
+                scope: scope,
+                attachmentID: trimmedAttachment,
+                url: asset.url,
+                expiresAt: asset.expiresAt
+            )
+            return asset
+        }
+    }
+
+    /// Evicts a cached capability URL so a manual Retry mints a fresh `create_asset_url` token.
+    public func makeThreadFeedAttachmentURLInvalidator(
+        cache: ThreadFeedAttachmentURLCache = .shared
+    ) -> (@Sendable (String) -> Void) {
+        let scope = resolvedAttachmentCacheScope
+        return { attachmentID in
+            cache.invalidate(scope: scope, attachmentID: attachmentID)
+        }
+    }
+}
+
+/// Composite `(environmentID, threadID)` scope isolating cached `html.render` URLs per machine and thread.
+public struct ThreadFeedAttachmentCacheScope: Hashable, Sendable {
+    public let environmentID: String
+    public let threadID: String
+
+    public init(environmentID: String, threadID: String) {
+        self.environmentID = environmentID
+        self.threadID = threadID
+    }
+}
+
+/// Bounded, thread-safe, expiry-aware cache backing synchronous `EnvironmentValues.threadFeedAttachmentURL`
+/// lookups for `html.render` cards across `LazyVStack` recycling.
+public final class ThreadFeedAttachmentURLCache: @unchecked Sendable {
+    public static let shared = ThreadFeedAttachmentURLCache()
+    private static let maxEntries = 64
+    static let expirySafetyMargin: TimeInterval = 5
+
+    private struct CacheKey: Hashable {
+        let scope: ThreadFeedAttachmentCacheScope
+        let attachmentID: String
+    }
+
+    private struct Entry {
+        let url: URL
+        let expiresAt: Date
+    }
+
+    private let lock = NSLock()
+    private var entriesByKey: [CacheKey: Entry] = [:]
+    private var lruKeys: [CacheKey] = []
+
+    public init() {}
+
+    public func validAsset(
+        scope: ThreadFeedAttachmentCacheScope,
+        attachmentID: String,
+        now: Date = Date()
+    ) -> GoatMcpAppAssetURL? {
+        let trimmed = attachmentID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !scope.environmentID.isEmpty, !scope.threadID.isEmpty, !trimmed.isEmpty else { return nil }
+        let key = CacheKey(scope: scope, attachmentID: trimmed)
+        return lock.withLock {
+            guard let entry = entriesByKey[key] else { return nil }
+            guard entry.expiresAt > now.addingTimeInterval(Self.expirySafetyMargin) else {
+                entriesByKey.removeValue(forKey: key)
+                lruKeys.removeAll { $0 == key }
+                return nil
+            }
+            lruKeys.removeAll { $0 == key }
+            lruKeys.append(key)
+            return GoatMcpAppAssetURL(url: entry.url, expiresAt: entry.expiresAt)
+        }
+    }
+
+    public func validURL(
+        scope: ThreadFeedAttachmentCacheScope,
+        attachmentID: String,
+        now: Date = Date()
+    ) -> URL? {
+        validAsset(scope: scope, attachmentID: attachmentID, now: now)?.url
+    }
+
+    public func store(scope: ThreadFeedAttachmentCacheScope, attachmentID: String, url: URL, expiresAt: Date) {
+        let trimmed = attachmentID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !scope.environmentID.isEmpty, !scope.threadID.isEmpty, !trimmed.isEmpty,
+              LiveHtmlSecurityPolicy.isValidAssetSourceURL(url) else { return }
+        let key = CacheKey(scope: scope, attachmentID: trimmed)
+        lock.withLock {
+            entriesByKey[key] = Entry(url: url, expiresAt: expiresAt)
+            lruKeys.removeAll { $0 == key }
+            lruKeys.append(key)
+            while lruKeys.count > Self.maxEntries {
+                let evicted = lruKeys.removeFirst()
+                entriesByKey.removeValue(forKey: evicted)
+            }
+        }
+    }
+
+    public func invalidate(scope: ThreadFeedAttachmentCacheScope, attachmentID: String) {
+        let trimmed = attachmentID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !scope.environmentID.isEmpty, !scope.threadID.isEmpty, !trimmed.isEmpty else { return }
+        let key = CacheKey(scope: scope, attachmentID: trimmed)
+        lock.withLock {
+            entriesByKey.removeValue(forKey: key)
+            lruKeys.removeAll { $0 == key }
+        }
+    }
 }
