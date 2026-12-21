@@ -167,13 +167,13 @@ final class LiveHostCatalogStore: @unchecked Sendable {
 
     func upsertProject(_ detail: LiveProjectDetail) {
         lock.withLock {
-            var list = projectsByEnv[detail.environmentID] ?? []
+            var list = projectsByEnv.removeValue(forKey: detail.environmentID) ?? []
+            defer { projectsByEnv[detail.environmentID] = list }
             if let idx = list.firstIndex(where: { $0.id == detail.id }) {
                 list[idx] = detail
             } else {
                 list.append(detail)
             }
-            projectsByEnv[detail.environmentID] = list
         }
     }
 
@@ -406,7 +406,8 @@ final class LiveHostCatalogStore: @unchecked Sendable {
                 }
             }
             let activeHome = fleetHomeNodeIDByTransport[transportEnvironmentID]
-            var peers = fleetPeersByTransport[transportEnvironmentID] ?? [:]
+            var peers = fleetPeersByTransport.removeValue(forKey: transportEnvironmentID) ?? [:]
+            defer { fleetPeersByTransport[transportEnvironmentID] = peers }
             // Spec/RN order: apply `updated` before `removed`.
             for entry in updated {
                 guard let machineObj = entry["machine"] as? [String: Any],
@@ -437,7 +438,6 @@ final class LiveHostCatalogStore: @unchecked Sendable {
                     }
                 }
             }
-            fleetPeersByTransport[transportEnvironmentID] = peers
         }
     }
 
