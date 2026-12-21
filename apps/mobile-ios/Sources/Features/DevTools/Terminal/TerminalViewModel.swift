@@ -255,6 +255,13 @@ public final class TerminalViewModel {
         catch { bannerMessage = error.localizedDescription }
     }
 
+    /// Commits a newly opened TUI snapshot into the terminal store and active view state (`U-P1-4`).
+    func applyOpenedTuiSnapshot(_ snapshot: TerminalSnapshot) {
+        let clamped = Self.clampedSnapshot(snapshot)
+        terminalStore.syncSnapshot(clamped)
+        loadState = .loaded(clamped)
+    }
+
     @ObservationIgnored private var inputTail: Task<Void, Never>?
     /// The most terminal actions that may wait behind a slow write. RN's action chain has no bound
     /// (ThreadTerminalRouteScreen.tsx:489-509); this keeps a stalled host from collecting input without end.

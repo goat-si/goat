@@ -106,11 +106,33 @@ public protocol RemoteBrowserServiceProtocol: Sendable {
     /// Thread-scoped stop so remote-machine (`goat2-remote:`) live views forward `machine` to the
     /// target peer instead of stopping computer use on the local hub (`P1-26`).
     func stopBrowserControl(surface: RemoteBrowserSurface, threadId: String, reason: String) async throws
+    /// Resumes computer use / remote browser control in-sheet (`resume_computer_use`, `U-P2-2`).
+    func resumeBrowserControl(surface: RemoteBrowserSurface, threadId: String) async throws
+    /// Closes one host-served browser tab (`live_view_close_tab`, `U-P0-4`).
+    func closeTab(threadId: String, tabId: String) async throws
 }
 
 public extension RemoteBrowserServiceProtocol {
     func stopBrowserControl(surface: RemoteBrowserSurface, threadId: String, reason: String) async throws {
         _ = threadId
         try await stopBrowserControl(surface: surface, reason: reason)
+    }
+
+    func resumeBrowserControl(surface: RemoteBrowserSurface, threadId: String) async throws {
+        _ = surface
+        _ = threadId
+        throw RemoteBrowserServiceError.refused(
+            reason: "not_available",
+            message: "Resume computer use is not available on this host."
+        )
+    }
+
+    func closeTab(threadId: String, tabId: String) async throws {
+        _ = threadId
+        _ = tabId
+        throw RemoteBrowserServiceError.refused(
+            reason: "not_available",
+            message: "Closing browser tabs is not available on this host."
+        )
     }
 }

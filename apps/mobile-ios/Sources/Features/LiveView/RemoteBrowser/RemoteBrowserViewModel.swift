@@ -42,9 +42,12 @@ public final class RemoteBrowserViewModel {
     public internal(set) var control: RemoteBrowserControlState?
     public internal(set) var isControlBusy = false
     public internal(set) var isStopping = false
+    public internal(set) var isResuming = false
+    public internal(set) var isClosingTab = false
     public internal(set) var isNavigating = false
     public internal(set) var isForeground = true
     public internal(set) var browserStoppedNotice: String?
+    public internal(set) var resumeFeedbackMessage: String?
     public internal(set) var errorMessage: String?
     public internal(set) var addressError: String?
     public var addressDraft = "" {
@@ -165,13 +168,35 @@ public final class RemoteBrowserViewModel {
 
     public var showsStop: Bool {
         loadState == .live && capabilities.computerUseStop && capabilities.canOperate && unavailableReason != .disconnected
-            && browserStoppedNotice == nil
+            && browserStoppedNotice == nil && streamUnavailableReason != .stopped
+    }
+
+    /// True whenever the browser or desktop live view is currently stopped and eligible for in-sheet Resume (`U-P2-2`).
+    public var isStopped: Bool {
+        browserStoppedNotice != nil || streamUnavailableReason == .stopped || unavailableReason == .stopped
+    }
+
+    /// In-sheet Resume button visibility when stopped and this phone can operate (`U-P2-2`).
+    public var showsResume: Bool {
+        loadState == .live && capabilities.canOperate && unavailableReason != .disconnected && isStopped
+    }
+
+    /// Whether the active browser tab can be closed via `live_view_close_tab` (`U-P0-4`).
+    public var canCloseActiveTab: Bool {
+        surface == .browser
+            && loadState == .live
+            && capabilities.liveControl
+            && capabilities.canOperate
+            && liveAccess == .watchAndControl
+            && activeTabId != nil
+            && !isClosingTab
+            && unavailableReason != .disconnected
     }
 
     public var stopDisclosure: String? {
         guard showsStop else { return nil }
         let machine = remoteMachineName ?? "this machine"
-        return "Stop pauses all agent control of browsers, screens and devices on \(machine) right away. The conversation keeps going. Resume on desktop."
+        return RemoteBrowserL10n.stopDisclosure(machine: machine)
     }
 
     public var statusNotice: String? {

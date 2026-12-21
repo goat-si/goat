@@ -203,6 +203,19 @@ public struct TerminalView: View {
                     Text("Start another shell in \(terminalPathBasename(viewModel.activeSession?.cwd) ?? terminalPathBasename(viewModel.threadWorktreePath) ?? "this workspace")")
                 } icon: { Image(systemName: "plus") }
             }.disabled(!viewModel.access.canOperate)
+            if viewModel.canOpenTui {
+                Button {
+                    let cols = localGrid?.cols ?? viewModel.activeSession?.dimensions.cols ?? 120
+                    let rows = localGrid?.rows ?? viewModel.activeSession?.dimensions.rows ?? 30
+                    Task { _ = await viewModel.openTuiSession(cols: cols, rows: rows) }
+                } label: {
+                    Label {
+                        Text(TerminalTuiL10n.openTuiTitle())
+                        Text(TerminalTuiL10n.openTuiSubtitle())
+                    } icon: { Image(systemName: "rectangle.and.text.magnifyingglass") }
+                }
+                .disabled(!viewModel.access.canOperate)
+            }
             Button(role: .destructive) { showClose = true } label: {
                 Label { Text("Close terminal"); Text("Stops its shell and clears its history") }
                     icon: { Image(systemName: "xmark") }
