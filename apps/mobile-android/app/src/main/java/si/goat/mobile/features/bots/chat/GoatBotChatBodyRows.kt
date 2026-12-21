@@ -48,6 +48,7 @@ internal fun GoatBotEntryBody(
                     avatarCrop = snap?.avatarCrop,
                     loadAvatarImage = loadAvatarImage,
                     visualScopeId = "goat-bot:${entry.id}",
+                    entryId = entry.id,
                 )
             }
             if (entry.options.isNotEmpty()) {

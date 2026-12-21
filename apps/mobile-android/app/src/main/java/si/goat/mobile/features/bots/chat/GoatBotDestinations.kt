@@ -113,6 +113,13 @@ fun GoatDestinationRegistry.registerGoatBot(coreClient: GoatCoreClient) {
             onEditBot = editTarget?.let { target -> { openGoatBotHomeTarget(navigator, target) } },
             onCustomize = customizeTarget?.let { target -> { openGoatBotHomeTarget(navigator, target) } },
             onPairComputer = pairTarget?.let { target -> { openGoatBotHomeTarget(navigator, target) } },
+            onManageComputers = if (navigator.canOpen(GoatRouteName.SettingsEnvironments)) {
+                {
+                    GoatRoute.settingsPageRoute(GoatRouteName.SettingsEnvironments)?.let { page ->
+                        navigator.push(page)
+                    }
+                }
+            } else null,
             canOpenThread = { envId, threadId ->
                 GoatBotHomeTargets.threadRoute(envId, threadId, navigator::canDraw) != null
             },
@@ -142,7 +149,8 @@ fun openGoatBotHomeTarget(navigator: GoatNavigator, target: GoatBotHomeActionTar
         if (!navigator.canOpen(GoatRouteName.SettingsEnvironmentNew)) false else navigator.push(target.route)
     }
     is GoatBotHomeActionTarget.OpenThread -> {
-        if (!navigator.canDraw(target.route)) false else navigator.selectDetail(target.route)
+        // Push over the originating Bot Chat so < Back and system Back return to the Bot Chat cleanly.
+        if (!navigator.canDraw(target.route)) false else navigator.push(target.route)
     }
     GoatBotHomeActionTarget.DraftNewRoutine -> false
 }

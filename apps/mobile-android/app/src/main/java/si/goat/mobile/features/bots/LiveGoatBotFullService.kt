@@ -373,6 +373,7 @@ internal class LiveGoatBotFullService(
         }
         val hasMore = scopedKey?.let { hasMoreHistoryByThread[it] } == true
         val botKey = resolvedBotId(route, profile)
+        val activeWork = LiveGoatBotFullSupport.buildActiveWork(cachedWorkTasks, ws.threads, botKey, rawTid, route.effectiveEnvId)
         return GoatBotFullSnapshot(
             botName = profile?.entry?.name ?: botSummary?.name ?: "GOAT Bot",
             machineName = host?.name ?: ws.activeEnvironmentName ?: "Host",
@@ -405,6 +406,8 @@ internal class LiveGoatBotFullService(
             botId = botKey,
             activeThreadId = rawTid,
             proactive = cachedProactive,
+            activeWork = activeWork,
+            botPurpose = profile?.entry?.purpose,
         ).also { lastSnapshot = it }
     }
 

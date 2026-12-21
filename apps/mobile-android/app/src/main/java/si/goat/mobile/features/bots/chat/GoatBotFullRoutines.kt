@@ -18,6 +18,25 @@ sealed interface GoatBotRoutineSchedule {
     ) : GoatBotRoutineSchedule
 }
 
+enum class GoatBotRoutineRunOutcome {
+    NEVER,
+    RUNNING,
+    COMPLETED,
+    UNCONFIRMED,
+    FAILED,
+}
+
+data class GoatBotRoutineRecentRun(
+    val firingId: String,
+    val status: String,
+    val quiet: Boolean = false,
+    val dispatchFailed: Boolean = false,
+    val requestedAtMillis: Long? = null,
+    val completedAtMillis: Long? = null,
+    val origin: String? = null,
+    val error: String? = null,
+)
+
 data class GoatBotRoutine(
     val id: String,
     val title: String,
@@ -30,6 +49,7 @@ data class GoatBotRoutine(
     val lastFailed: Boolean,
     val lastError: String?,
     val workTrigger: Boolean = false,
+    val recentRuns: List<GoatBotRoutineRecentRun> = emptyList(),
 )
 
 data class GoatBotRunConfirmation(
@@ -79,14 +99,86 @@ object GoatBotRoutineFormat {
         return if (diff <= 60_000L) "Next run due" else "Next run ${timeUntil(diff)}"
     }
 
+    fun resolveOutcome(routine: GoatBotRoutine): GoatBotRoutineRunOutcome {
+        if (routine.lastRunAtMillis == null && routine.lastRunLabel.isNullOrBlank() && routine.lastError.isNullOrBlank()) {
+            return GoatBotRoutineRunOutcome.NEVER
+        }
+        val label = routine.lastRunLabel?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        val err = routine.lastError?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        if (isUnconfirmedMessage(err) || label in UNCONFIRMED_LABELS) {
+            return GoatBotRoutineRunOutcome.UNCONFIRMED
+        }
+        if (routine.lastFailed || label == "failed" || label == "dispatch failed" || label == "error") {
+            return GoatBotRoutineRunOutcome.FAILED
+        }
+        if (err.isNotEmpty() && (label == "completed" || label == "succeeded" || label.isEmpty())) {
+            return GoatBotRoutineRunOutcome.UNCONFIRMED
+        }
+        if (label in RUNNING_LABELS) {
+            return GoatBotRoutineRunOutcome.RUNNING
+        }
+        if (label == "completed" || label == "succeeded") {
+            return GoatBotRoutineRunOutcome.COMPLETED
+        }
+        return if (routine.lastRunAtMillis != null) GoatBotRoutineRunOutcome.UNCONFIRMED else GoatBotRoutineRunOutcome.NEVER
+    }
+
+    fun resolveRecentRunOutcome(run: GoatBotRoutineRecentRun): GoatBotRoutineRunOutcome {
+        val status = run.status.trim().lowercase(Locale.ROOT)
+        val err = run.error?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        if (isUnconfirmedMessage(err) || status in UNCONFIRMED_LABELS) {
+            return GoatBotRoutineRunOutcome.UNCONFIRMED
+        }
+        if (run.dispatchFailed || status == "failed" || status == "error") {
+            return GoatBotRoutineRunOutcome.FAILED
+        }
+        if (err.isNotEmpty() && (status == "completed" || status == "succeeded")) {
+            return GoatBotRoutineRunOutcome.UNCONFIRMED
+        }
+        if (status in RUNNING_LABELS) return GoatBotRoutineRunOutcome.RUNNING
+        if (status == "completed" || status == "succeeded") return GoatBotRoutineRunOutcome.COMPLETED
+        return GoatBotRoutineRunOutcome.UNCONFIRMED
+    }
+
+    fun isUnconfirmedMessage(lowerText: String): Boolean {
+        if (lowerText.isEmpty()) return false
+        return lowerText.contains("could not confirm") ||
+            lowerText.contains("couldn't confirm") ||
+            lowerText.contains("unconfirmed") ||
+            lowerText.contains("outcome unavailable") ||
+            lowerText.contains("could not verify")
+    }
+
     fun lastText(routine: GoatBotRoutine, nowMillis: Long): String {
-        if (routine.lastRunAtMillis == null && routine.lastRunLabel.isNullOrBlank()) return "Not run yet"
+        val outcome = resolveOutcome(routine)
+        if (outcome == GoatBotRoutineRunOutcome.NEVER) return "Not run yet"
         val ago = routine.lastRunAtMillis?.let { " ${agoText(it, nowMillis)}" }.orEmpty()
-        val label = routine.lastRunLabel?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
-            ?: "outcome unavailable"
+        val label = when (outcome) {
+            GoatBotRoutineRunOutcome.UNCONFIRMED -> "unconfirmed"
+            GoatBotRoutineRunOutcome.FAILED -> routine.lastRunLabel?.trim()?.lowercase(Locale.ROOT)
+                ?.takeIf { it.isNotEmpty() && it != "completed" && it != "succeeded" } ?: "failed"
+            GoatBotRoutineRunOutcome.RUNNING -> routine.lastRunLabel?.trim()?.lowercase(Locale.ROOT)
+                ?.takeIf { it.isNotEmpty() } ?: "running"
+            GoatBotRoutineRunOutcome.COMPLETED -> "completed"
+            GoatBotRoutineRunOutcome.NEVER -> "not run yet"
+        }
         val error = routine.lastError?.lineSequence()?.firstOrNull()?.trim().orEmpty()
         return "Last run$ago · $label" + if (error.isEmpty()) "" else ": $error"
     }
+
+    fun agoTextPublic(atMillis: Long, nowMillis: Long): String = agoText(atMillis, nowMillis)
+
+    private val RUNNING_LABELS = setOf("running", "dispatching", "queued", "in_progress")
+    private val UNCONFIRMED_LABELS = setOf(
+        "unconfirmed",
+        "interrupted",
+        "rolled_back",
+        "rolled back",
+        "outcome unavailable",
+        "unknown",
+        "dispatched (legacy)",
+        "cancelled",
+    )
 
     fun switchLabel(enabled: Boolean, title: String): String = if (enabled) "Pause $title" else "Resume $title"
 

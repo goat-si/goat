@@ -406,6 +406,10 @@ data class GoatBotFullSnapshot(
     val activeThreadId: String? = null,
     /** Proactive bot briefings, contextual nudges, and reply drafts (`S3-08`). */
     val proactive: GoatBotProactiveState = GoatBotProactiveState(),
+    /** Running background tasks and child worker threads surfaced as the Active Work pill (`Beta 15`). */
+    val activeWork: List<GoatBotActiveWorkItem> = emptyList(),
+    /** Bot instructions / purpose summary shown on Bot Home sheet (`Beta 15`). */
+    val botPurpose: String? = null,
 )
 
 /** Bot connection and chat readiness state matching RN `GoatBotEmptyChat.tsx:26,51-85`. */
