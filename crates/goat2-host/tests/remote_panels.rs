@@ -2061,6 +2061,467 @@ async fn workspaceless_bot_thread_refuses_remote_read_terminal_and_git() {
     mesh.close().await;
 }
 
+/// Regression for #6968: a workspaceless Bot thread on Machine B keeps refusing remote file reads,
+/// terminals, and Git, while allowing `workspace_asset_url` (`ui_asset_open`) ONLY for valid media
+/// explicitly named in that thread's own assistant or tool output — strictly refusing unreferenced
+/// images, user-message-only paths, secret paths, non-media files, relative paths without a matching
+/// thread cwd / reference, path traversal, and symlink escapes.
+#[cfg(unix)]
+#[tokio::test]
+async fn workspaceless_bot_thread_allows_only_referenced_media_assets_over_peer_rpc() {
+    use goat2_contracts::{
+        Actor, AssistantMessagePhase, CreationSource, ItemCompleted, ItemId, LogEvent, MessageId,
+        RunId, TurnItemBody, TurnItemStatus, UserMessageInputIntent,
+    };
+
+    const VALID_PNG: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89";
+
+    let mesh = Mesh::new(true).await;
+
+    let base_dir = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(base_dir.path()).unwrap();
+    let fake_home = base.join("home-me");
+    let media_dir = fake_home.join("some-folder");
+    let ref_folder = fake_home.join("ref-folder");
+    let other_dir = base.join("other");
+    let ssh_dir = fake_home.join(".ssh");
+    for d in [&media_dir, &ref_folder, &other_dir, &ssh_dir] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+
+    let assistant_png = media_dir.join("shot.png");
+    let tool_png = other_dir.join("tool-shot.png");
+    let folder_png = ref_folder.join("in-folder.png");
+    let unreferenced_png = media_dir.join("unreferenced.png");
+    let user_only_png = other_dir.join("user-only.png");
+    let relative_only_png = fake_home.join("rel-only.png");
+    let outside_private_png = other_dir.join("private.png");
+    let escaped_symlink_png = ref_folder.join("escape.png");
+    let secret_ssh_key = ssh_dir.join("id_rsa");
+    let secret_ssh_png = ssh_dir.join("id_ed25519.png");
+    let secret_env = media_dir.join(".env");
+    let non_media_txt = media_dir.join("notes.txt");
+    let non_media_hwp = media_dir.join("doc.hwp");
+    let fake_png = media_dir.join("fake.png");
+
+    std::fs::write(&assistant_png, VALID_PNG).unwrap();
+    std::fs::write(&tool_png, VALID_PNG).unwrap();
+    std::fs::write(&folder_png, VALID_PNG).unwrap();
+    std::fs::write(&unreferenced_png, VALID_PNG).unwrap();
+    std::fs::write(&user_only_png, VALID_PNG).unwrap();
+    std::fs::write(&relative_only_png, VALID_PNG).unwrap();
+    std::fs::write(&outside_private_png, VALID_PNG).unwrap();
+    std::os::unix::fs::symlink(&outside_private_png, &escaped_symlink_png).unwrap();
+    std::fs::write(&secret_ssh_key, b"PRIVATE KEY").unwrap();
+    std::fs::write(&secret_ssh_png, VALID_PNG).unwrap();
+    std::fs::write(&secret_env, b"SECRET=1").unwrap();
+    std::fs::write(&non_media_txt, b"plain text").unwrap();
+    std::fs::write(&non_media_hwp, b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1hwp").unwrap();
+    std::fs::write(&fake_png, b"<html><script>alert(1)</script></html>").unwrap();
+
+    let bot_home_tid = ThreadId::new("bot-no-ws-home");
+    let bot_empty_tid = ThreadId::new("bot-no-ws-empty");
+    let make_bot_created = |cwd: String| ThreadCreated {
+        capability_ceiling: None,
+        kind: ThreadKind::Bot,
+        title: "bot without workspace".into(),
+        project_id: None,
+        bot_id: Some("bot-1".into()),
+        parent: None,
+        launched_by: None,
+        side_chat_of: None,
+        forked_from: None,
+        engine_ref: None,
+        workspace: None,
+        client_request_id: None,
+        request_hash: None,
+        engine: EngineConfig {
+            additional_workspace_roots: None,
+            provider_instance_id: "codex".into(),
+            model_selection: ModelSelection {
+                instance_id: "codex".into(),
+                model: "m".into(),
+                options: None,
+            },
+            runtime_mode: RuntimeMode::ApprovalRequired,
+            cwd,
+            interaction_mode: None,
+        },
+        follow_up_mode: FollowUpMode::Followup,
+        bot_work_kind: None,
+    };
+
+    mesh.b
+        .host
+        .store()
+        .create(
+            &bot_home_tid,
+            make_bot_created(fake_home.to_str().unwrap().to_owned()),
+        )
+        .unwrap();
+    mesh.b
+        .host
+        .store()
+        .create(&bot_empty_tid, make_bot_created(String::new()))
+        .unwrap();
+
+    let make_item = |tid: &ThreadId, n: u32, body: TurnItemBody| {
+        LogEvent::ItemCompleted(Box::new(ItemCompleted {
+            run_id: RunId::new("run-1"),
+            item: TurnItem {
+                id: ItemId::new(format!("item-{n}")),
+                thread_id: tid.clone(),
+                run_id: Some(RunId::new("run-1")),
+                provider_thread_id: None,
+                provider_turn_id: None,
+                native_item_ref: None,
+                parent_item_id: None,
+                ordinal: n,
+                status: TurnItemStatus::Completed,
+                title: None,
+                started_at: None,
+                completed_at: None,
+                updated_at: "2026-12-21T00:00:00Z".into(),
+                body,
+            },
+            engine_locator: None,
+            blob: None,
+        }))
+    };
+
+    for tid in [&bot_home_tid, &bot_empty_tid] {
+        mesh.b
+            .host
+            .store()
+            .append(
+                tid,
+                vec![
+                    make_item(
+                        tid,
+                        0,
+                        TurnItemBody::UserMessage {
+                            created_by: Actor::User,
+                            creation_source: CreationSource::Web,
+                            message_id: MessageId::new("u-1"),
+                            sender_thread_id: None,
+                            input_intent: UserMessageInputIntent::TurnStart,
+                            text: format!("please show {}", user_only_png.display()),
+                            attachments: vec![],
+                        },
+                    ),
+                    make_item(
+                        tid,
+                        1,
+                        TurnItemBody::AssistantMessage {
+                            phase: Some(AssistantMessagePhase::FinalAnswer),
+                            delivery: None,
+                            message_id: MessageId::new("a-1"),
+                            text: format!(
+                                "Here is the shot: ![shot]({}) and folder [ref]({}). Also mentioned: `{}`, `{}`, `{}`, `{}`, `{}`, `{}`, and relative ![rel](rel-only.png).",
+                                assistant_png.display(),
+                                ref_folder.display(),
+                                secret_ssh_key.display(),
+                                secret_ssh_png.display(),
+                                secret_env.display(),
+                                non_media_txt.display(),
+                                non_media_hwp.display(),
+                                fake_png.display(),
+                            ),
+                            attachments: None,
+                            streaming: false,
+                        },
+                    ),
+                    make_item(
+                        tid,
+                        2,
+                        TurnItemBody::DynamicTool {
+                            tool_name: Some("screenshot".into()),
+                            input: json!({ "path": tool_png.to_str().unwrap() }),
+                            output: None,
+                            output_omitted: Some(false),
+                            tool_summary: Some(format!("saved `{}`", tool_png.display())),
+                            output_meta: None,
+                        },
+                    ),
+                ],
+            )
+            .unwrap();
+    }
+
+    // Mount Machine A's HTTP asset router so we also prove bytes stream end-to-end over the peer link.
+    let a_assets_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let a_assets_addr = a_assets_listener.local_addr().unwrap();
+    let a_assets_app = goat2_host::assets::router(mesh.a.host.assets().unwrap());
+    let a_assets_server =
+        tokio::spawn(async move { axum::serve(a_assets_listener, a_assets_app).await.unwrap() });
+
+    let fake_home_str = fake_home.to_str().unwrap();
+    let mut ws = mesh.connect().await;
+
+    // 1. Remote file read, listing, terminal, and Git MUST STILL be refused even when the thread
+    //    has a non-empty default cwd (`$HOME`).
+    for (req_id, frame) in [
+        (
+            "still-read",
+            json!({
+                "type": "workspace_read_file",
+                "reqId": "still-read",
+                "clientRequestId": "c-still-read",
+                "cwd": fake_home_str,
+                "relativePath": "some-folder/notes.txt",
+                "threadId": bot_home_tid.as_str(),
+                "machine": remote_machine()
+            }),
+        ),
+        (
+            "still-term",
+            json!({
+                "type": "terminal_open",
+                "reqId": "still-term",
+                "clientRequestId": "c-still-term",
+                "threadId": bot_home_tid.as_str(),
+                "cols": 80,
+                "rows": 24,
+                "machine": remote_machine()
+            }),
+        ),
+        (
+            "still-git",
+            json!({
+                "type": "git_status",
+                "reqId": "still-git",
+                "clientRequestId": "c-still-git",
+                "cwd": fake_home_str,
+                "threadId": bot_home_tid.as_str(),
+                "machine": remote_machine()
+            }),
+        ),
+    ] {
+        send_json(&mut ws, frame).await;
+        let reply = read_until(&mut ws, |v| {
+            v["type"] == "command_result" && v["reqId"] == req_id
+        })
+        .await;
+        assert_eq!(reply["ok"], false, "must still refuse {req_id}: {reply}");
+        assert_eq!(
+            reply["error"]["reason"], "workspace_path_outside_root",
+            "expected workspace_path_outside_root for {req_id}: {reply}"
+        );
+    }
+
+    // 2. Workspaceless bot thread ALLOWS `workspace_asset_url` for media explicitly named in
+    //    assistant output (both absolute path and client-stripped relative path under `engine.cwd`),
+    //    media named in tool output, and media inside a referenced folder.
+    for (req_id, tid, cwd, rel_path) in [
+        (
+            "ok-assistant-abs",
+            &bot_empty_tid,
+            fake_home_str,
+            assistant_png.to_str().unwrap(),
+        ),
+        (
+            "ok-assistant-abs-with-home",
+            &bot_home_tid,
+            fake_home_str,
+            assistant_png.to_str().unwrap(),
+        ),
+        (
+            "ok-assistant-client-stripped",
+            &bot_home_tid,
+            fake_home_str,
+            "some-folder/shot.png",
+        ),
+        (
+            "ok-tool-abs",
+            &bot_home_tid,
+            fake_home_str,
+            tool_png.to_str().unwrap(),
+        ),
+        (
+            "ok-folder-child",
+            &bot_home_tid,
+            fake_home_str,
+            folder_png.to_str().unwrap(),
+        ),
+    ] {
+        send_json(
+            &mut ws,
+            json!({
+                "type": "workspace_asset_url",
+                "reqId": req_id,
+                "clientRequestId": format!("c-{req_id}"),
+                "cwd": cwd,
+                "relativePath": rel_path,
+                "threadId": tid.as_str(),
+                "machine": remote_machine()
+            }),
+        )
+        .await;
+        let reply = read_until(&mut ws, |v| {
+            v["type"] == "command_result" && v["reqId"] == req_id
+        })
+        .await;
+        assert_eq!(
+            reply["ok"], true,
+            "expected referenced media to succeed for {req_id}: {reply}"
+        );
+        let url = reply["value"]["assetUrl"]["relativeUrl"]
+            .as_str()
+            .expect("relativeUrl");
+        let resp = reqwest::get(format!("http://{a_assets_addr}{url}"))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200, "HTTP serve failed for {req_id}");
+        assert_eq!(resp.headers()["content-type"], "image/png");
+        assert_eq!(resp.bytes().await.unwrap().as_ref(), VALID_PNG);
+    }
+
+    // 3. Workspaceless bot thread REFUSES unreferenced images, user-message-only paths, secrets,
+    //    non-media files, fake media, relative paths without a matching cwd/reference, traversal,
+    //    and symlink escapes.
+    let traversal_abs = format!("{}/../some-folder/shot.png", ref_folder.display());
+    for (req_id, tid, cwd, rel_path, expected_reason) in [
+        (
+            "deny-unreferenced-abs",
+            &bot_home_tid,
+            fake_home_str,
+            unreferenced_png.to_str().unwrap(),
+            "workspace_path_outside_root",
+        ),
+        (
+            "deny-unreferenced-rel",
+            &bot_home_tid,
+            fake_home_str,
+            "some-folder/unreferenced.png",
+            "workspace_path_outside_root",
+        ),
+        (
+            "deny-user-only-ref",
+            &bot_home_tid,
+            fake_home_str,
+            user_only_png.to_str().unwrap(),
+            "workspace_path_outside_root",
+        ),
+        (
+            "deny-relative-only-ref",
+            &bot_home_tid,
+            fake_home_str,
+            "rel-only.png",
+            "workspace_path_outside_root",
+        ),
+        (
+            "deny-relative-empty-cwd",
+            &bot_empty_tid,
+            fake_home_str,
+            "some-folder/shot.png",
+            "workspace_path_outside_root",
+        ),
+        (
+            "deny-relative-wrong-cwd",
+            &bot_home_tid,
+            other_dir.to_str().unwrap(),
+            "tool-shot.png",
+            "workspace_path_outside_root",
+        ),
+        (
+            "deny-secret-ssh-tilde",
+            &bot_home_tid,
+            fake_home_str,
+            "~/.ssh/id_rsa",
+            "sensitive_path_blocked",
+        ),
+        (
+            "deny-secret-ssh-key",
+            &bot_home_tid,
+            fake_home_str,
+            secret_ssh_key.to_str().unwrap(),
+            "sensitive_path_blocked",
+        ),
+        (
+            "deny-secret-ssh-png",
+            &bot_home_tid,
+            fake_home_str,
+            secret_ssh_png.to_str().unwrap(),
+            "sensitive_path_blocked",
+        ),
+        (
+            "deny-secret-env",
+            &bot_home_tid,
+            fake_home_str,
+            secret_env.to_str().unwrap(),
+            "sensitive_path_blocked",
+        ),
+        (
+            "deny-non-media-txt",
+            &bot_home_tid,
+            fake_home_str,
+            non_media_txt.to_str().unwrap(),
+            "workspace_path_outside_root",
+        ),
+        (
+            "deny-non-media-hwp",
+            &bot_home_tid,
+            fake_home_str,
+            non_media_hwp.to_str().unwrap(),
+            "workspace_path_outside_root",
+        ),
+        (
+            "deny-fake-png",
+            &bot_home_tid,
+            fake_home_str,
+            fake_png.to_str().unwrap(),
+            "unsupported_media",
+        ),
+        (
+            "deny-traversal-rel",
+            &bot_home_tid,
+            fake_home_str,
+            "../other/tool-shot.png",
+            "workspace_path_outside_root",
+        ),
+        (
+            "deny-traversal-abs",
+            &bot_home_tid,
+            fake_home_str,
+            traversal_abs.as_str(),
+            "workspace_path_outside_root",
+        ),
+        (
+            "deny-symlink-escape",
+            &bot_home_tid,
+            fake_home_str,
+            escaped_symlink_png.to_str().unwrap(),
+            "resolved_path_outside_root",
+        ),
+    ] {
+        send_json(
+            &mut ws,
+            json!({
+                "type": "workspace_asset_url",
+                "reqId": req_id,
+                "clientRequestId": format!("c-{req_id}"),
+                "cwd": cwd,
+                "relativePath": rel_path,
+                "threadId": tid.as_str(),
+                "machine": remote_machine()
+            }),
+        )
+        .await;
+        let reply = read_until(&mut ws, |v| {
+            v["type"] == "command_result" && v["reqId"] == req_id
+        })
+        .await;
+        assert_eq!(reply["ok"], false, "must refuse {req_id}: {reply}");
+        assert_eq!(
+            reply["error"]["reason"], expected_reason,
+            "expected {expected_reason} for {req_id}: {reply}"
+        );
+    }
+
+    a_assets_server.abort();
+    mesh.close().await;
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn standalone_remote_terminal_input_before_subscribe_routes_via_rpc() {
