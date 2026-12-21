@@ -183,21 +183,59 @@ internal class LiveGoatCoreClientDevSurfacesTerminal(
         threadId: String?,
         cwd: String?,
         title: String?,
+        worktreePath: String? = null,
+        terminalId: String? = null,
+        cols: Int = DEFAULT_TERMINAL_COLS,
+        rows: Int = DEFAULT_TERMINAL_ROWS,
+        threadDetailWorktreePath: String? = null,
+        activeSessionLocation: TerminalLocationLike? = null,
     ): CoreValueResult<TerminalSessionItem> {
         val parsed = threadId?.let { HostScopedThreadId.parse(it) }
         val rawTid = parsed?.threadId?.takeIf { it.isNotEmpty() }
             ?: return CoreValueResult.Failure("Thread ID is required for terminal_open.")
         val targetEnv = parsed.environmentId.ifBlank { null }
+        val lookupEnv = targetEnv ?: runtime?.activeEnvironmentId?.ifBlank { null }
         val (transportEnv, machineRef) = owner.resolveRoute(targetEnv)
+        val requestedTerminalId = terminalId.normalizedTerminalPathOrNull()
+        val threadSessions = terminalState.snapshotForThread(targetEnv, rawTid).sessions
+        val terminalLocation = requestedTerminalId?.let { terminalState.getSession(it)?.toTerminalLocationOrNull() }
+        val resolvedActiveSessionLocation = activeSessionLocation.normalizedOrNull()
+            ?: if (requestedTerminalId == null) {
+                threadSessions.firstOrNull { it.status.isInteractive }?.toActiveSessionLocationOrNull()
+            } else {
+                null
+            }
+        val meta = runtime?.let { findThreadMetadata(it.frames.threadsListMetadata.value, lookupEnv, rawTid) }
+        val thread = runtime?.let { findThreadSummary(it.workspaceFlow.value.threads, lookupEnv, rawTid) }
+        val projects = runtime?.frames?.allNewTaskProjects().orEmpty()
+        val resolvedLocation = resolveTerminalOpenLocationForThread(
+            explicitCwd = cwd,
+            explicitWorktreePath = worktreePath,
+            terminalLocation = terminalLocation,
+            activeSessionLocation = resolvedActiveSessionLocation,
+            meta = meta,
+            thread = thread,
+            projects = projects,
+            targetEnvironmentId = lookupEnv,
+            threadDetailWorktreePath = threadDetailWorktreePath,
+            knownSessionsForThread = threadSessions,
+        )
         val params = JSONObject().apply {
             put("threadId", rawTid)
-            put("cols", DEFAULT_TERMINAL_COLS)
-            put("rows", DEFAULT_TERMINAL_ROWS)
-            if (!cwd.isNullOrBlank()) put("cwd", cwd)
+            requestedTerminalId?.let { put("terminalId", it) }
+            put("cols", cols.coerceIn(20, 500))
+            put("rows", rows.coerceIn(5, 200))
+            if (resolvedLocation.cwd.isNotBlank()) put("cwd", resolvedLocation.cwd)
+            resolvedLocation.worktreePath?.takeIf { it.isNotBlank() }?.let { put("worktreePath", it) }
             machineRef?.let { put("machine", it) }
         }
         return owner.mapRpc(transportEnv, METHOD_TERMINAL_OPEN, params, cid = owner.freshCid()) { raw ->
-            val created = parseTerminalSession(raw, cwd ?: "~", title ?: "Shell").let { item ->
+            val created = parseTerminalSession(
+                rawJson = raw,
+                fallbackCwd = resolvedLocation.cwd.ifBlank { "~" },
+                fallbackTitle = title ?: "Shell",
+                fallbackWorktreePath = resolvedLocation.worktreePath,
+            ).let { item ->
                 item.copy(
                     environmentId = item.environmentId.ifBlank { targetEnv.orEmpty() },
                     threadId = item.threadId.ifBlank { rawTid },
@@ -374,8 +412,8 @@ internal class LiveGoatCoreClientDevSurfacesTerminal(
     }
 
     companion object {
-        private const val DEFAULT_TERMINAL_COLS: Int = 80
-        private const val DEFAULT_TERMINAL_ROWS: Int = 24
+        internal const val DEFAULT_TERMINAL_COLS: Int = 80
+        internal const val DEFAULT_TERMINAL_ROWS: Int = 24
         private const val MAX_THREADS_TERMINAL_QUERIES: Int = 12
     }
 }

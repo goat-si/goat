@@ -17,14 +17,16 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
-import si.goat.mobile.core.transport.FleetHubClient
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.devtools.LiveGoatCoreClientDevSurfaces
 import si.goat.mobile.features.devtools.LiveTerminalStreamClient
 import si.goat.mobile.features.devtools.TerminalDimensions
 import si.goat.mobile.features.devtools.TerminalSessionItem
 import si.goat.mobile.features.devtools.TerminalSnapshot
-import si.goat.mobile.features.library.GoatRemoteMachinesSource
+import si.goat.mobile.features.devtools.applyResolvedWorktreePath
+import si.goat.mobile.features.devtools.mergeCreatedSessionIntoSnapshot
+import si.goat.mobile.features.devtools.resolveTerminalOpenLocationForClient
+import si.goat.mobile.features.devtools.resolveTerminalTransportAndMachine
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.navigation.GoatTerminalTarget
 
@@ -98,25 +100,8 @@ class TerminalViewModel(
             ?: threadId?.let { HostScopedThreadId.parse(it).environmentId.takeIf { env -> env.isNotBlank() } }
             ?: activeClient.workspace.value.hosts.firstOrNull { it.isActive }?.id
 
-    private fun resolveTransportAndMachine(targetEnv: String?): Pair<String?, JSONObject?> {
-        val target = targetEnv?.trim().orEmpty()
-        if (target.isEmpty()) return null to null
-        val catalogEnv = activeClient.newTaskCatalog.value.environments.firstOrNull { it.environmentId == target }
-        val fleet = catalogEnv?.fleet
-        if (fleet != null && fleet.transportEnvironmentId.isNotBlank() && fleet.transportEnvironmentId != target) {
-            return fleet.transportEnvironmentId to JSONObject().put("nodeId", target).put("name", catalogEnv.label.ifBlank { target })
-        }
-        val remoteMachinesMap = (activeClient as? GoatRemoteMachinesSource)?.remoteMachines?.value.orEmpty()
-        val peerDisplayName = remoteMachinesMap[target]
-        if (!peerDisplayName.isNullOrBlank()) {
-            val transportHub = (activeClient as? FleetHubClient)?.fleetHubId?.value
-                ?.takeIf { it.isNotBlank() && it != target && it !in remoteMachinesMap }
-                ?: activeClient.workspace.value.hosts.firstOrNull { it.isActive && it.id != target && !remoteMachinesMap.containsKey(it.id) }?.id
-                ?: activeClient.workspace.value.hosts.firstOrNull { it.isOnline && it.id != target && !remoteMachinesMap.containsKey(it.id) }?.id
-            return transportHub to JSONObject().put("nodeId", target).put("name", peerDisplayName)
-        }
-        return target to null
-    }
+    private fun resolveTransportAndMachine(targetEnv: String?): Pair<String?, JSONObject?> =
+        resolveTerminalTransportAndMachine(activeClient, targetEnv)
 
     private fun unsubscribeActiveSubscription(client: GoatCoreClient = activeClient) {
         val sub = activeSubscription ?: return
@@ -124,9 +109,14 @@ class TerminalViewModel(
         (client as? LiveViewHostRpc)?.unsubscribeLiveViewTopic(sub.environmentId, sub.subId)
     }
 
+    private fun upsertPreservingWorktree(item: TerminalSessionItem): TerminalSessionItem =
+        terminalStore.upsertItem(item).let { clamped ->
+            if (clamped.worktreePath == null && item.worktreePath != null) clamped.copy(worktreePath = item.worktreePath) else clamped
+        }
+
     private fun syncStoreFromSnapshot(snap: TerminalSnapshot, activeIdOverride: String? = snap.activeSessionId): TerminalSnapshot {
         terminalStore.clear()
-        val clampedSessions = snap.sessions.map { terminalStore.upsertItem(it) }
+        val clampedSessions = snap.sessions.map(::upsertPreservingWorktree)
         val resolvedActive = activeIdOverride?.takeIf { id -> clampedSessions.any { it.sessionId == id } }
             ?: clampedSessions.firstOrNull()?.sessionId
         terminalStore.setActiveSession(resolvedActive)
@@ -258,7 +248,7 @@ class TerminalViewModel(
         }
     }
 
-    fun createSession(cwd: String? = null, title: String? = null) {
+    fun createSession(cwd: String? = null, title: String? = null, worktreePath: String? = null, terminalId: String? = null) {
         val effectiveThreadKey = resolvedThreadKey() ?: run {
             _uiState.update { it.copy(bannerMessage = "Open a thread to start a terminal session.", bannerIsError = true) }
             return
@@ -266,27 +256,30 @@ class TerminalViewModel(
         val gen = ++loadGeneration
         val epoch = clientEpoch
         val client = activeClient
+        val currentState = _uiState.value
+        val resolvedLocation = resolveTerminalOpenLocationForClient(
+            client = client,
+            targetEnvironmentId = resolvedEnvironmentId(currentState.activeSession),
+            rawThreadId = HostScopedThreadId.parse(effectiveThreadKey).threadId,
+            explicitCwd = cwd,
+            explicitWorktreePath = worktreePath,
+            requestedTerminalId = terminalId,
+            sessions = currentState.sessions,
+            activeSession = currentState.activeSession,
+        )
         saveCurrentDraftAndClearBanner()
         activeScope.launch {
-            when (val created = client.createTerminalSession(effectiveThreadKey, cwd, title)) {
+            when (val created = client.createTerminalSession(effectiveThreadKey, resolvedLocation.cwd.ifBlank { null }, title)) {
                 is CoreValueResult.Failure -> {
                     if (gen != loadGeneration || epoch != clientEpoch) return@launch
                     _uiState.update { it.copy(bannerMessage = created.message, bannerIsError = true) }
                 }
                 is CoreValueResult.Success -> {
-                    val createdSession = terminalStore.upsertItem(created.value)
+                    val createdSession = upsertPreservingWorktree(applyResolvedWorktreePath(created.value, resolvedLocation))
                     closedSessionIds.remove(createdSession.sessionId)
-                    val nextSnap = when (val snap = client.loadTerminalSnapshot(effectiveThreadKey)) {
-                        is CoreValueResult.Failure -> {
-                            val existing = _uiState.value.snapshot?.sessions.orEmpty()
-                            val merged = if (existing.any { it.sessionId == createdSession.sessionId }) existing else existing + createdSession
-                            TerminalSnapshot((_uiState.value.snapshot?.revision ?: 0L) + 1L, createdSession.sessionId, sessions = merged)
-                        }
-                        is CoreValueResult.Success -> {
-                            val list = if (snap.value.sessions.any { it.sessionId == createdSession.sessionId }) snap.value.sessions else snap.value.sessions + createdSession
-                            snap.value.copy(activeSessionId = createdSession.sessionId, sessions = list)
-                        }
-                    }
+                    val nextSnap = mergeCreatedSessionIntoSnapshot(
+                        client.loadTerminalSnapshot(effectiveThreadKey), _uiState.value.snapshot, createdSession,
+                    )
                     if (gen != loadGeneration || epoch != clientEpoch) return@launch
                     val synced = syncStoreFromSnapshot(nextSnap, createdSession.sessionId)
                     _uiState.update { current ->
@@ -649,7 +642,7 @@ class TerminalViewModel(
     }
 
     private fun replaceSessionAfterReconnect(oldSessionId: String, restarted: TerminalSessionItem) {
-        val clamped = terminalStore.upsertItem(restarted)
+        val clamped = upsertPreservingWorktree(restarted)
         runCatching { terminalStore.completeReconnect(clamped.sessionId, clamped.reconnectGeneration, clamped.reconnectGeneration, 0L) }
         val newId = clamped.sessionId
         closedSessionIds.remove(newId)
@@ -753,7 +746,7 @@ class TerminalViewModel(
 
     private fun replaceSession(updated: TerminalSessionItem) {
         if (updated.sessionId in closedSessionIds) return
-        val clamped = terminalStore.upsertItem(updated)
+        val clamped = upsertPreservingWorktree(updated)
         _uiState.update { current ->
             val snap = current.snapshot ?: return@update current
             if (snap.sessions.none { it.sessionId == clamped.sessionId }) return@update current
