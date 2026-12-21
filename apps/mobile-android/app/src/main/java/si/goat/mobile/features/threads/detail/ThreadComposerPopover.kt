@@ -326,21 +326,21 @@ private fun buildSlashPopoverState(
         providerDriver = providerDriver,
     )
     val seenTitles = HashSet<String>()
-    val commandRows = ArrayList<ComposerPopoverRow>()
-    val skillRows = ArrayList<ComposerPopoverRow>()
+    val allRows = ArrayList<ComposerPopoverRow>()
     for (section in menuSections) {
         for (row in section.rows) {
             seenTitles.add(row.title.lowercase(Locale.ROOT))
-            val isSkillSection = section.label.equals("Skills", ignoreCase = true)
-            val popoverRow = ComposerPopoverRow(
-                id = row.id,
-                title = row.title,
-                description = row.description.orEmpty(),
-                insertText = row.insertText.ifEmpty { "${row.title} " },
-                icon = if (isSkillSection) ComposerPopoverIcon.SKILL else ComposerPopoverIcon.TERMINAL,
-                action = row.action,
+            val isSkillRow = row.title.startsWith("/skill:")
+            allRows.add(
+                ComposerPopoverRow(
+                    id = row.id,
+                    title = row.title,
+                    description = row.description.orEmpty(),
+                    insertText = row.insertText.ifEmpty { "${row.title} " },
+                    icon = if (isSkillRow) ComposerPopoverIcon.SKILL else ComposerPopoverIcon.TERMINAL,
+                    action = row.action,
+                ),
             )
-            if (isSkillSection) skillRows.add(popoverRow) else commandRows.add(popoverRow)
         }
     }
     val needle = trigger.query.trim().lowercase(Locale.ROOT)
@@ -349,7 +349,7 @@ private fun buildSlashPopoverState(
         val normalized = item.title.lowercase(Locale.ROOT)
         if (normalized in seenTitles) continue
         if (needle.isNotEmpty() && !normalized.contains(needle) && !item.subtitle.lowercase(Locale.ROOT).contains(needle)) continue
-        commandRows.add(
+        allRows.add(
             ComposerPopoverRow(
                 id = item.id,
                 title = item.title,
@@ -359,10 +359,7 @@ private fun buildSlashPopoverState(
             ),
         )
     }
-    val sections = buildList {
-        if (commandRows.isNotEmpty()) add(ComposerPopoverSection("Commands", commandRows))
-        if (skillRows.isNotEmpty()) add(ComposerPopoverSection("Skills", skillRows))
-    }
+    val sections = if (allRows.isEmpty()) emptyList() else listOf(ComposerPopoverSection("Commands", allRows))
     val empty = if (sections.isEmpty()) {
         ComposerTriggerMenuLogic.emptyMessage(ComposerTriggerKind.SLASH_COMMAND, trigger.query, loading = false)
     } else {
@@ -449,6 +446,7 @@ private fun buildMentionPopoverState(
         }
     }
 
+    var unprefixedCount = 0
     if (parsed.kind == MentionKind.SKILL || (parsed.kind == null && needle.isNotEmpty())) {
         val skillRows = ComposerTriggerMenuLogic.rankSkills(parsed.text, skills)
             .flatMap { it.rows }
@@ -464,6 +462,7 @@ private fun buildMentionPopoverState(
             }
         if (skillRows.isNotEmpty()) {
             sections.add(ComposerPopoverSection("Skills", skillRows))
+            if (parsed.kind == null) unprefixedCount += skillRows.size
         }
     }
 
@@ -471,7 +470,11 @@ private fun buildMentionPopoverState(
         val titleLower = item.title.lowercase(Locale.ROOT)
         val subLower = item.subtitle.lowercase(Locale.ROOT)
         val kindMatch = when (parsed.kind) {
-            null -> true
+            null -> when {
+                item.id.startsWith("app:") -> false
+                item.id.startsWith("model:") -> needle.length >= 2
+                else -> true
+            }
             MentionKind.FILE -> item.id.startsWith("file:")
             MentionKind.SKILL -> false // Skills handled by ranked skill section above.
             MentionKind.APP -> item.id.startsWith("app:")
@@ -481,6 +484,13 @@ private fun buildMentionPopoverState(
         }
         kindMatch && (needle.isEmpty() || titleLower.contains(needle) || subLower.contains(needle))
     }.map { item ->
+        val inferredKind = when {
+            item.id.startsWith("file:") -> MentionKind.FILE
+            item.id.startsWith("app:") -> MentionKind.APP
+            item.id.startsWith("thread:") -> MentionKind.THREAD
+            item.id.startsWith("model:") -> MentionKind.MODEL
+            else -> parsed.kind ?: MentionKind.FILE
+        }
         val icon = when {
             item.id.startsWith("file:") -> ComposerPopoverIcon.FOLDER
             item.id.startsWith("app:") -> ComposerPopoverIcon.COMPUTER
@@ -488,7 +498,7 @@ private fun buildMentionPopoverState(
             item.id.startsWith("skill:") -> ComposerPopoverIcon.SKILL
             else -> ComposerPopoverIcon.MENTION
         }
-        ComposerPopoverRow(
+        inferredKind to ComposerPopoverRow(
             id = item.id,
             title = item.title,
             description = item.subtitle,
@@ -498,8 +508,21 @@ private fun buildMentionPopoverState(
         )
     }
     if (mentionSuggestions.isNotEmpty()) {
-        val sectionTitle = parsed.kind?.sectionLabel ?: "Mentions"
-        sections.add(ComposerPopoverSection(sectionTitle, mentionSuggestions))
+        if (parsed.kind != null) {
+            sections.add(ComposerPopoverSection(parsed.kind.sectionLabel, mentionSuggestions.map { it.second }))
+        } else {
+            val buckets = LinkedHashMap<MentionKind, MutableList<ComposerPopoverRow>>()
+            for ((kind, row) in mentionSuggestions) {
+                if (unprefixedCount >= 8) break
+                val bucket = buckets.getOrPut(kind) { mutableListOf() }
+                if (bucket.size >= 3) continue
+                bucket.add(row)
+                unprefixedCount += 1
+            }
+            for ((kind, rows) in buckets) {
+                if (rows.isNotEmpty()) sections.add(ComposerPopoverSection(kind.sectionLabel, rows))
+            }
+        }
     }
 
     if (parsed.kind == null) {

@@ -106,7 +106,10 @@ internal class ThreadComposerTriggerCoordinator(
 
     fun isSideChatThread(): Boolean {
         val listClient = coreClient as? ThreadsListClient ?: return false
-        val meta = listClient.threadsListMetadata.value[threadId] ?: return false
+        val metadata = listClient.threadsListMetadata.value
+        val (envId, rawTid) = resolveEnvironmentAndRawThreadId()
+        val scopedKey = if (envId.isNotBlank() && rawTid.isNotBlank()) HostScopedThreadId.format(envId, rawTid) else threadId
+        val meta = metadata[threadId] ?: metadata[scopedKey] ?: metadata[rawTid] ?: return false
         return meta.isSideChat || !meta.sideChatOfThreadId.isNullOrBlank()
     }
 

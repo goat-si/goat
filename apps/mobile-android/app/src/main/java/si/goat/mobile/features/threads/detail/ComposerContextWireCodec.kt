@@ -251,7 +251,7 @@ object ComposerContextWireCodec {
                 is ComposerContextWireRecord.Bot -> "bot:${extra.botId}"
                 else -> extra.mentionId
             }
-            if (text.contains(extra.mentionId) || extra is ComposerContextWireRecord.Bot) {
+            if (nonCodeSegments.any { it.contains(extra.mentionId) }) {
                 addIfValid(extra, key)
             }
         }

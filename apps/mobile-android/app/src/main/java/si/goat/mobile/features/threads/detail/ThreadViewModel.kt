@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -31,6 +32,7 @@ import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ThreadExtendedActionsClient
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadRunBoundary
+import si.goat.mobile.features.threads.ThreadsListClient
 import si.goat.mobile.features.threads.agents.ComposerTriggerAction
 import si.goat.mobile.features.threads.agents.SubagentPillSegment
 import si.goat.mobile.features.threads.attach.ComposerAttachText
@@ -125,11 +127,17 @@ class ThreadViewModel(
         .map { it.connectionState }
         .distinctUntilChanged()
 
+    private val sideChatMetaFlow = (coreClient as? ThreadsListClient)?.threadsListMetadata
+        ?.map { triggerCoordinator.isSideChatThread() to triggerCoordinator.excludedSideChatThreadIds() }
+        ?.distinctUntilChanged()
+        ?: flowOf(false to emptySet())
+
     private val catalogSignalsFlow = combine(
         triggerCoordinator.liveData,
         ProviderSlashCommandParser.version,
         PromptSuggestionFrameStore.version,
-    ) { liveData, providersVer, suggestionVer -> Triple(liveData, providersVer, suggestionVer) }
+        sideChatMetaFlow,
+    ) { liveData, providersVer, suggestionVer, _ -> Triple(liveData, providersVer, suggestionVer) }
 
     val uiState: StateFlow<ThreadUiState> = combine(
         combine(coreClient.observeThread(threadId), invalidation, connectionStateFlow) { s, inv, conn -> Triple(s, inv, conn) },

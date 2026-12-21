@@ -148,14 +148,10 @@ object ComposerTriggerMenuLogic {
                 .map { it.seed }
         }
         val skillRows = rankSlashSkills(normalized, skills)
-        val sections = ArrayList<TriggerMenuSection>(2)
-        if (shownCommands.isNotEmpty()) {
-            sections.add(TriggerMenuSection("Commands", shownCommands.map { it.toRow() }))
-        }
-        if (skillRows.isNotEmpty()) {
-            sections.add(TriggerMenuSection("Skills", skillRows))
-        }
-        return sections
+        val combined = shownCommands.map { it.toRow() } + skillRows
+        if (combined.isEmpty()) return emptyList()
+        // ComposerCommandPopover.tsx:195 + use-composer-command-menu.ts:749
+        return listOf(TriggerMenuSection("Commands", combined))
     }
 
     /** Ranks `$` skills trigger candidates (composerTriggerParity.ts:656-736). */

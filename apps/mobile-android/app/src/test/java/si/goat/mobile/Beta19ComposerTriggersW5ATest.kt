@@ -271,7 +271,16 @@ class Beta19ComposerTriggersW5ATest {
             vm.selectPopoverRow(appRows.first { it.title == "Safari" })
             assertEquals("[@Safari](app:com.apple.Safari) ", vm.uiState.value.draftText)
 
-        // @file: hits searchFiles with stripped query, NEVER leaks model:gpt-5.4 or threads, and inserts canonical markdown link
+            // Unprefixed 1-char @g must NOT surface model: rows (2-char floor), and backspacing from @app: must NOT leak cached apps
+            vm.updateDraftText("@g")
+            val oneCharRows = vm.uiState.value.popoverState?.sections?.flatMap { it.rows }.orEmpty()
+            assertFalse("1-char unprefixed @ must not surface models", oneCharRows.any { it.id.startsWith("model:") })
+            vm.updateDraftText("@Saf")
+            val backspacedRows = vm.uiState.value.popoverState?.sections?.flatMap { it.rows }.orEmpty()
+            assertFalse("Unprefixed @ must not leak cached @app: rows", backspacedRows.any { it.id.startsWith("app:") })
+
+            // @file: hits searchFiles with stripped query, NEVER leaks model:gpt-5.4 or threads, and inserts canonical markdown link
+            fileSearchQueries.clear()
             vm.updateDraftText("@file:My")
             assertEquals(listOf("My"), fileSearchQueries)
             val fileRows = vm.uiState.value.popoverState?.sections?.flatMap { it.rows }.orEmpty()
@@ -376,6 +385,16 @@ class Beta19ComposerTriggersW5ATest {
         val localRec = localWithRemoteTracked.single() as ComposerContextWireRecord.Thread
         assertEquals("same-id", localRec.threadId)
         assertNull("Local thread mention must never leak remote MachineRef", localRec.machine)
+
+        // Passthrough Tab/Bot records must respect code fences and drop unreferenced/deleted mentions
+        val fencedPassthrough = ComposerContextWireCodec.collectReferencedContextRecords(
+            text = "Quoted `tab_1` in code only",
+            trackedRecords = listOf(
+                ComposerContextWireRecord.Tab("tab_1", "t-1", "Docs"),
+                ComposerContextWireRecord.Bot("bot_1", "b-1", "Shuffle"),
+            ),
+        )
+        assertTrue("Fenced/unreferenced passthrough records must be dropped", fencedPassthrough.isEmpty())
     }
 
     @Test
@@ -628,8 +647,9 @@ class Beta19ComposerTriggersW5ATest {
         assertEquals("run \$cxc-loop later", replacedMid)
         assertEquals("run \$cxc-loop ".length, cursorMid)
 
-        // Inside a side chat thread -> /side, /btw, /fork, /clear must be hidden
-        val sideVm = ThreadViewModel("env-mac::thr-side", fixture.client, backgroundScope)
+        // Inside a side chat thread -> /side, /btw, /fork, /clear must be hidden (also works with unscoped threadId)
+        val sideVm = ThreadViewModel("thr-side", fixture.client, backgroundScope)
+        assertTrue("Unscoped side chat threadId must resolve isSideChat via metadata", sideVm.uiState.value.isSideChat)
         sideVm.updateDraftText("/")
         val sideSlashTitles = sideVm.uiState.value.popoverState?.sections?.flatMap { it.rows }?.map { it.title }.orEmpty()
         assertFalse("Side chat must hide /side", "/side" in sideSlashTitles)
@@ -866,7 +886,7 @@ class Beta19ComposerTriggersW5ATest {
             override val settingsSuite: SettingsSuiteService = fakeSettings
             override val threadsListMetadata: StateFlow<Map<String, ThreadListItemMetadata>> = metaFlow
             override fun observeThread(threadId: String): StateFlow<ThreadDetailSnapshot?> =
-                if (threadId == "env-mac::thr-side") sideSnap else mainSnap
+                if (threadId == "env-mac::thr-side" || threadId == "thr-side") sideSnap else mainSnap
 
             override suspend fun searchFiles(
                 threadId: String?,
