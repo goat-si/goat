@@ -529,14 +529,21 @@ public enum ThreadInternalDeliveryClassifier {
     }
 
     /// Classifies a `.system` thread message for RN-parity wrapped delivery card rendering.
-    /// Genuine `.user` messages (including human-pasted `[GOAT: ...]` text) return nil here;
-    /// `<remote_reports>` on any role is handled separately by `ThreadRemoteReportsParser.parse`.
+    /// Genuine `.user` messages return nil; `<remote_reports>` on any role is handled separately.
     public static func classify(
         message: ThreadMessageItem,
         locale: Locale = GoatL10n.activeLocale
     ) -> ThreadInternalDeliveryPresentation? {
-        guard message.role == .system else { return nil }
-        return classify(rawText: message.body, isSystemRole: true, locale: locale)
+        guard message.role == .system,
+              let presentation = classify(rawText: message.body, isSystemRole: true, locale: locale) else { return nil }
+        if message.inputAttribution == .agent, presentation.kind == .systemNotice {
+            return ThreadInternalDeliveryPresentation(
+                kind: .crossThread, watchdogCode: presentation.watchdogCode,
+                senderLabel: presentation.senderLabel, senderThreadID: presentation.senderThreadID,
+                senderMachine: presentation.senderMachine, summary: presentation.summary, body: presentation.body
+            )
+        }
+        return presentation
     }
 
     public static func classify(
@@ -633,9 +640,12 @@ public enum ThreadInternalDeliveryClassifier {
                 body: stripped.body
             )
         }
-        // Plain `.system` messages without a host/cross-thread/watchdog/runtime/decision envelope
-        // stay on the open flat canvas so generic system notices & their attachments render inline.
-        return nil
+        // RN `classifyMobileInternalTurn`: any remaining `.system` message folds as `.systemNotice`.
+        return ThreadInternalDeliveryPresentation(
+            kind: .systemNotice, senderLabel: stripped.senderLabel,
+            senderThreadID: stripped.senderThreadID, senderMachine: stripped.senderMachine,
+            summary: stripped.summary, body: stripped.body
+        )
     }
 
     public static func stripEnvelope(_ text: String) -> (summary: String, body: String, senderLabel: String?, senderThreadID: String?, senderMachine: String?) {
@@ -718,29 +728,22 @@ public enum ThreadInternalDeliveryClassifier {
     }
 
     private static func firstNonEmptyLine(_ text: String) -> String {
-        text.replacingOccurrences(of: "\r\n", with: "\n")
-            .split(separator: "\n")
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .first(where: { !$0.isEmpty }) ?? ""
+        text.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }.first(where: { !$0.isEmpty }) ?? ""
     }
 
     private static func matchesAny(_ regexes: [NSRegularExpression?], in text: String) -> Bool {
-        regexes.contains { regex in
-            guard let regex else { return false }
-            return firstMatch(regex, in: text) != nil
-        }
+        regexes.contains { $0.map { firstMatch($0, in: text) != nil } ?? false }
     }
 
     private static func firstMatch(_ regex: NSRegularExpression, in text: String) -> NSTextCheckingResult? {
-        let range = NSRange(text.startIndex..., in: text)
-        return regex.firstMatch(in: text, range: range)
+        regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text))
     }
 
     private static func captureGroup(_ match: NSTextCheckingResult, at index: Int, in text: String) -> String? {
         guard index < match.numberOfRanges else { return nil }
-        let nsRange = match.range(at: index)
-        guard nsRange.location != NSNotFound, let range = Range(nsRange, in: text) else { return nil }
-        return String(text[range])
+        let r = match.range(at: index)
+        return (r.location != NSNotFound ? Range(r, in: text) : nil).map { String(text[$0]) }
     }
 }
 

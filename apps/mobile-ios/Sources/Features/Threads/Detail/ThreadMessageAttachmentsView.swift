@@ -268,9 +268,14 @@ public struct ThreadMessageAttachmentsView: View {
         case .single:
             if let first = images.first {
                 let ratio = Self.clampedAspectRatio(Self.previewAspectRatio(for: first.attachment))
-                imageTile(first, fillSlot: false)
+                // Reserve deterministic aspect-ratio geometry via `Color.clear` + overlay so loading,
+                // decoding, and decoded photo states keep identical intrinsic height (zero feed jump).
+                Color.clear
                     .aspectRatio(ratio, contentMode: .fit)
                     .frame(maxWidth: Self.maxCollageWidth)
+                    .overlay {
+                        imageTile(first, fillSlot: true)
+                    }
                     .clipShape(RoundedRectangle(cornerRadius: Self.singleImageCornerRadius, style: .continuous))
             }
         case .pair:
@@ -428,7 +433,7 @@ public struct ThreadMessageAttachmentsView: View {
 
     // MARK: - Helpers
 
-    private static let attachmentMaxPixelDimension = 960
+    static let attachmentMaxPixelDimension = 960
 
     private static func previewAspectRatio(for attachment: ThreadMessageAttachment) -> CGFloat? {
         guard let data = attachment.localPreviewData, !data.isEmpty else { return nil }

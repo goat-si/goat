@@ -87,6 +87,8 @@ struct ThreadFeedOlderHistoryHeader: View {
 /// One feed row (RN `renderFeedEntry`, `features/threads/thread-feed/renderFeedEntry.tsx:34-345`).
 public struct ThreadFeedRowView: View {
     @Environment(\.goatOpenFeedFile) private var openFeedFile
+    @Environment(\.locale) private var locale
+    @Environment(\.goatActiveThreadRef) private var activeThreadRef
     public let row: ThreadFeedRow
     @Bindable public var viewModel: ThreadDetailViewModel
     public let disclose: (() -> Void) -> Void
@@ -329,9 +331,31 @@ public struct ThreadFeedRowView: View {
         }
     }
 
+    /// Returns a `.systemNotice` fallback presentation for remaining `.system` messages that do not match
+    /// dedicated `<remote_reports>`, `pr_watch`, `board_wake`, `automation`, or `.agent` classifiers, so
+    /// the live thread feed ALWAYS folds them into `ThreadInternalDeliveryCardView` (RN `classifyMobileInternalTurn`).
+    static func plainSystemFallbackPresentation(
+        for message: ThreadMessageItem,
+        locale: Locale = GoatL10n.activeLocale
+    ) -> ThreadInternalDeliveryPresentation? {
+        guard message.role == .system,
+              message.proposedPlan == nil,
+              message.inputAttribution != .agent,
+              ThreadRemoteReportsParser.parse(message.body) == nil,
+              ThreadPrWatchParser.parse(message.body) == nil,
+              !ThreadBoardWakeParser.isBoardWakeText(message.body),
+              ThreadAutomationMessageClassifier.classifyAutomation(message: message) == nil,
+              let delivery = ThreadInternalDeliveryClassifier.classify(message: message, locale: locale),
+              delivery.kind == .systemNotice else {
+            return nil
+        }
+        return delivery
+    }
+
     @ViewBuilder
     private func messageRow(_ model: ThreadFeedMessageRow) -> some View {
         let message = model.message.item
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         let forkState = Self.resolveForkState(for: model, viewModel: viewModel)
         let foldedRowKey = ThreadAutomationMessageClassifier.foldedRowKey(for: message)
         let isAutomationRow = foldedRowKey?.hasPrefix("automation:") == true
@@ -339,6 +363,7 @@ public struct ThreadFeedRowView: View {
         let onToggleFolded: (() -> Void)? = foldedRowKey.map { key in
             { disclose { feedState.toggleWorkRow(key, standInGroupID: nil) } }
         }
+        let plainSystemNotice = Self.plainSystemFallbackPresentation(for: message, locale: effectiveLocale)
         VStack(alignment: .leading, spacing: 0) {
             if let proposedPlan = message.proposedPlan {
                 let isActionable = viewModel.actionableProposedPlan?.planID == proposedPlan.planID
@@ -361,6 +386,19 @@ public struct ThreadFeedRowView: View {
                     }
                 )
                 .id("\(message.id)::proposed-plan")
+            } else if let plainSystemNotice {
+                let expandedBinding: Binding<Bool>? = onToggleFolded.map { toggle in
+                    Binding(get: { isFoldedExpanded }, set: { _ in toggle() })
+                }
+                ThreadInternalDeliveryCardView(
+                    presentation: plainSystemNotice,
+                    timestampLabel: ThreadMessageTimestamp.label(for: message),
+                    attachments: message.attachments,
+                    inlineAttachmentIDs: message.inlineAttachmentIDs,
+                    threadRef: activeThreadRef,
+                    expanded: expandedBinding
+                )
+                .id("\(message.id)::system-notice")
             } else {
                 ThreadMessageCardView(
                     message: message,

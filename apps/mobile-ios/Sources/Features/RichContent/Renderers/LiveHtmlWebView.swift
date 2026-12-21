@@ -11,6 +11,62 @@ import UIKit
 import AppKit
 #endif
 
+/// Coalesces rapid `goatHeight` reports while a `live-html` block is still streaming (`!isFinal`)
+/// so the parent `LazyVStack` does not suffer 60Hz height-churn layout storms, while committing
+/// exact height immediately once finalized (`isFinal == true`) or revealed (`onReady`).
+public struct LiveHtmlHeightCoalescer: Sendable, Equatable {
+    public static let streamingDeltaThreshold: CGFloat = 8
+    public static let streamingMinIntervalSeconds: TimeInterval = 0.12
+
+    public private(set) var lastCommittedHeight: CGFloat
+    public private(set) var lastCommittedAt: TimeInterval?
+    public private(set) var pendingHeight: CGFloat?
+
+    public init(initialHeight: CGFloat) {
+        self.lastCommittedHeight = initialHeight
+    }
+
+    public mutating func receive(clampedHeight: CGFloat, isFinal: Bool, now: TimeInterval) -> CGFloat? {
+        if isFinal {
+            pendingHeight = nil
+            guard abs(clampedHeight - lastCommittedHeight) >= 1 else { return nil }
+            lastCommittedHeight = clampedHeight
+            lastCommittedAt = now
+            return clampedHeight
+        }
+        guard abs(clampedHeight - lastCommittedHeight) >= 1 else {
+            pendingHeight = nil
+            return nil
+        }
+        let elapsed = lastCommittedAt.map { now - $0 } ?? .greatestFiniteMagnitude
+        if abs(clampedHeight - lastCommittedHeight) >= Self.streamingDeltaThreshold
+            || elapsed >= Self.streamingMinIntervalSeconds
+        {
+            lastCommittedHeight = clampedHeight
+            lastCommittedAt = now
+            pendingHeight = nil
+            return clampedHeight
+        }
+        pendingHeight = clampedHeight
+        return nil
+    }
+
+    public mutating func flushPending(now: TimeInterval) -> CGFloat? {
+        guard let pending = pendingHeight else { return nil }
+        pendingHeight = nil
+        guard abs(pending - lastCommittedHeight) >= 1 else { return nil }
+        lastCommittedHeight = pending
+        lastCommittedAt = now
+        return pending
+    }
+
+    public mutating func reset(height: CGFloat) {
+        lastCommittedHeight = height
+        lastCommittedAt = nil
+        pendingHeight = nil
+    }
+}
+
 // MARK: - LiveHtmlWebView (SwiftUI Container)
 
 /// Hardened `WKWebView` container supporting `live-html`, `svg`, `html.render`, and `McpApp` fragments/URIs.
@@ -47,6 +103,7 @@ public struct LiveHtmlWebView: View {
     /// This view copy's claim on its pool slot.
     @State private var poolHolder = UUID()
     @State private var measuredHeight: CGFloat
+    @State private var heightCoalescer: LiveHtmlHeightCoalescer
     @State private var isReady: Bool = false
     @State private var crashRecovery = LiveHtmlCrashRecovery()
     @State private var runtimeError: String?
@@ -91,7 +148,9 @@ public struct LiveHtmlWebView: View {
         self.mcpChannel = mcpChannel
         let cached = slotID.flatMap { pool.cachedHeight(for: $0) }
         let initial = cached ?? LiveHtmlSecurityPolicy.defaultInitialHeight
-        self._measuredHeight = State(initialValue: LiveHtmlSecurityPolicy.clampContentHeight(initial, minHeight: minHeight, maxHeight: maxHeight))
+        let clampedInitial = LiveHtmlSecurityPolicy.clampContentHeight(initial, minHeight: minHeight, maxHeight: maxHeight)
+        self._measuredHeight = State(initialValue: clampedInitial)
+        self._heightCoalescer = State(initialValue: LiveHtmlHeightCoalescer(initialHeight: clampedInitial))
         self.onOpenExternalURL = onOpenExternalURL
         self.onExpand = onExpand
         self.onMcpAppMessage = onMcpAppMessage
@@ -137,21 +196,33 @@ public struct LiveHtmlWebView: View {
                             minHeight: minHeight,
                             maxHeight: maxHeight
                         )
-                        if abs(clamped - measuredHeight) >= 1 {
-                            measuredHeight = clamped
-                            pool.recordHeight(clamped, for: slotKey)
+                        if let committed = heightCoalescer.receive(
+                            clampedHeight: clamped,
+                            isFinal: isFinal,
+                            now: Date().timeIntervalSinceReferenceDate
+                        ) {
+                            measuredHeight = committed
+                            pool.recordHeight(committed, for: slotKey)
                         }
                     },
                     onReady: {
                         isReady = true
+                        if let flushed = heightCoalescer.flushPending(now: Date().timeIntervalSinceReferenceDate) {
+                            measuredHeight = flushed
+                            pool.recordHeight(flushed, for: slotKey)
+                        }
                     },
                     onOpenExternalURL: onOpenExternalURL,
                     onMcpAppMessage: { msg in
                         if case .sizeChanged(let h) = msg {
                             let clamped = LiveHtmlSecurityPolicy.clampContentHeight(h, minHeight: minHeight, maxHeight: maxHeight)
-                            if abs(clamped - measuredHeight) >= 1 {
-                                measuredHeight = clamped
-                                pool.recordHeight(clamped, for: slotKey)
+                            if let committed = heightCoalescer.receive(
+                                clampedHeight: clamped,
+                                isFinal: isFinal,
+                                now: Date().timeIntervalSinceReferenceDate
+                            ) {
+                                measuredHeight = committed
+                                pool.recordHeight(committed, for: slotKey)
                             }
                         } else if case .openLink(let url) = msg {
                             onOpenExternalURL?(url)
@@ -194,6 +265,7 @@ public struct LiveHtmlWebView: View {
         .frame(maxWidth: .infinity)
         .frame(height: fullscreen ? nil : measuredHeight)
         .frame(maxHeight: fullscreen ? .infinity : nil)
+        .background(showCardChrome ? palette.card.color : Color.clear)
 
         VStack(alignment: .leading, spacing: 6) {
             if showCardChrome {
@@ -240,13 +312,21 @@ public struct LiveHtmlWebView: View {
                 isReady = false
             }
         }
+        .onChange(of: isFinal) { _, final in
+            if final, let flushed = heightCoalescer.flushPending(now: Date().timeIntervalSinceReferenceDate) {
+                measuredHeight = flushed
+                pool.recordHeight(flushed, for: slotKey)
+            }
+        }
         .onChange(of: slotKey) { oldSlot, newSlot in
             if !fullscreen {
                 isReady = false
                 pool.release(slotID: oldSlot, holder: poolHolder)
                 pool.acquire(slotID: newSlot, holder: poolHolder)
                 if let cached = pool.cachedHeight(for: newSlot) {
-                    measuredHeight = LiveHtmlSecurityPolicy.clampContentHeight(cached, minHeight: minHeight, maxHeight: maxHeight)
+                    let clamped = LiveHtmlSecurityPolicy.clampContentHeight(cached, minHeight: minHeight, maxHeight: maxHeight)
+                    measuredHeight = clamped
+                    heightCoalescer.reset(height: clamped)
                 }
             }
         }
