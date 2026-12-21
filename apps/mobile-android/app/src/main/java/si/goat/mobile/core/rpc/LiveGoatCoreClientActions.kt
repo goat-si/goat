@@ -11,6 +11,8 @@ import java.util.concurrent.ConcurrentHashMap
 import si.goat.mobile.features.threads.ChatApprovalBinding
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerSelection
+import si.goat.mobile.features.threads.detail.ComposerContextWireCodec
+import si.goat.mobile.features.threads.detail.ComposerContextWireContext
 import si.goat.mobile.features.threads.detail.ComposerDispatchMode
 import si.goat.mobile.features.threads.detail.ComposerDispatchModeContext
 import si.goat.mobile.core.auth.CoreActionResult
@@ -287,18 +289,17 @@ internal class LiveGoatCoreClientActions(
             transportEnvId = transportEnvId,
             targetNodeId = targetNodeId,
         )
-        val effectiveDispatchMode = dispatchMode
-            ?: currentCoroutineContext()[ComposerDispatchModeContext]?.dispatchMode
-        val inputMode = effectiveDispatchMode?.wireInputMode
-            ?: LiveGoatCoreClientProjections.mapComposerModeToInputMode(selection.mode)
+        val effectiveDispatchMode = dispatchMode ?: currentCoroutineContext()[ComposerDispatchModeContext]?.dispatchMode
+        val inputMode = effectiveDispatchMode?.wireInputMode ?: LiveGoatCoreClientProjections.mapComposerModeToInputMode(selection.mode)
+        val preparedWire = ComposerContextWireCodec.prepareForWire(
+            text = text.trim(),
+            trackedRecords = currentCoroutineContext()[ComposerContextWireContext]?.records.orEmpty(),
+        )
         val payload = JSONObject().apply {
-            put("threadId", scoped.threadId)
-            put("text", text.trim())
-            put("mode", inputMode)
+            put("threadId", scoped.threadId); put("text", preparedWire.text); put("mode", inputMode)
             if (encodedAttachments != null) put("attachments", encodedAttachments)
-            remoteMachine?.let { (nodeId, name) ->
-                put("machine", JSONObject().put("nodeId", nodeId).put("name", name))
-            }
+            if (preparedWire.contextRecords.isNotEmpty()) put("contextRecords", ComposerContextWireCodec.toJsonArray(preparedWire.contextRecords))
+            remoteMachine?.let { (nodeId, name) -> put("machine", JSONObject().put("nodeId", nodeId).put("name", name)) }
             expectedPoolOwner?.let { put("expectedPoolOwner", it) }
         }
         val queued = if (change == null) payload else JSONObject().put("params", payload).put("changeThread", change)
@@ -408,8 +409,14 @@ internal class LiveGoatCoreClientActions(
 
     suspend fun createSideChat(threadId: String, prompt: String?): Pair<CoreActionResult, String?> {
         val scoped = runtime.resolveScopedThreadId(threadId)
+        val rawPrompt = prompt?.trim()?.takeIf { it.isNotEmpty() }
+        val trackedRecords = currentCoroutineContext()[ComposerContextWireContext]?.records.orEmpty()
+        val prepared = rawPrompt?.let { ComposerContextWireCodec.prepareForWire(it, trackedRecords) }
         val params = JSONObject().put("threadId", scoped.threadId).apply {
-            prompt?.trim()?.takeIf { it.isNotEmpty() }?.let { put("prompt", it) }
+            prepared?.let {
+                put("prompt", it.text)
+                if (it.contextRecords.isNotEmpty()) put("contextRecords", ComposerContextWireCodec.toJsonArray(it.contextRecords))
+            }
         }
         return when (val res = runtime.performRoutedRpc(scoped.environmentId.ifBlank { null }, "create_side_chat", params, "crq-${UUID.randomUUID()}")) {
             is CoreValueResult.Failure -> (if (res.isUnavailable) CoreActionResult.Unavailable(res.message) else CoreActionResult.Rejected(res.message)) to null
@@ -419,8 +426,7 @@ internal class LiveGoatCoreClientActions(
                     obj.optString("threadId", "").ifBlank { obj.optJSONObject("thread")?.optString("id", "").orEmpty() }
                 }.getOrDefault("")
                 val envId = scoped.environmentId.ifBlank { runtime.activeEnvironmentId.orEmpty() }
-                val composite = createdId.takeIf { it.isNotEmpty() }?.let { HostScopedThreadId.format(envId, it) }
-                CoreActionResult.Accepted to composite
+                CoreActionResult.Accepted to createdId.takeIf { it.isNotEmpty() }?.let { HostScopedThreadId.format(envId, it) }
             }
         }
     }
@@ -488,39 +494,19 @@ internal class LiveGoatCoreClientActions(
         return directRpcToAction(scoped.environmentId.ifBlank { null }, "send_chat_approval", params)
     }
 
-    suspend fun stopStalledWork(
-        workerThreadId: String,
-        runId: String,
-        lastActivityAt: String,
-    ): CoreActionResult {
-        val cleanRunId = runId.trim()
-        val cleanLastActivity = lastActivityAt.trim()
-        if (cleanRunId.isEmpty() || cleanLastActivity.isEmpty()) {
-            return CoreActionResult.Rejected("Stalled worker runId and lastActivityAt are required.")
-        }
+    suspend fun stopStalledWork(workerThreadId: String, runId: String, lastActivityAt: String): CoreActionResult {
+        val cleanRunId = runId.trim(); val cleanLastActivity = lastActivityAt.trim()
+        if (cleanRunId.isEmpty() || cleanLastActivity.isEmpty()) return CoreActionResult.Rejected("Stalled worker runId and lastActivityAt are required.")
         val scoped = runtime.resolveScopedThreadId(workerThreadId)
-        val params = JSONObject()
-            .put("threadId", scoped.threadId)
-            .put("runId", cleanRunId)
-            .put("lastActivityAt", cleanLastActivity)
+        val params = JSONObject().put("threadId", scoped.threadId).put("runId", cleanRunId).put("lastActivityAt", cleanLastActivity)
         return directRpcToAction(scoped.environmentId.ifBlank { null }, "work_stall_stop", params)
     }
 
-    suspend fun waitOnStalledWork(
-        workerThreadId: String,
-        runId: String,
-        lastActivityAt: String,
-    ): CoreActionResult {
-        val cleanRunId = runId.trim()
-        val cleanLastActivity = lastActivityAt.trim()
-        if (cleanRunId.isEmpty() || cleanLastActivity.isEmpty()) {
-            return CoreActionResult.Rejected("Stalled worker runId and lastActivityAt are required.")
-        }
+    suspend fun waitOnStalledWork(workerThreadId: String, runId: String, lastActivityAt: String): CoreActionResult {
+        val cleanRunId = runId.trim(); val cleanLastActivity = lastActivityAt.trim()
+        if (cleanRunId.isEmpty() || cleanLastActivity.isEmpty()) return CoreActionResult.Rejected("Stalled worker runId and lastActivityAt are required.")
         val scoped = runtime.resolveScopedThreadId(workerThreadId)
-        val params = JSONObject()
-            .put("threadId", scoped.threadId)
-            .put("runId", cleanRunId)
-            .put("lastActivityAt", cleanLastActivity)
+        val params = JSONObject().put("threadId", scoped.threadId).put("runId", cleanRunId).put("lastActivityAt", cleanLastActivity)
         return directRpcToAction(scoped.environmentId.ifBlank { null }, "work_stall_wait", params)
     }
 

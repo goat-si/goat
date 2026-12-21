@@ -1,10 +1,9 @@
 package si.goat.mobile.features.threads.detail
 
-import androidx.compose.foundation.BorderStroke
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,24 +11,18 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.rounded.AllInclusive
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MoveToInbox
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -48,13 +41,13 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.core.rpc.ComposerPromptSuggestion
+import si.goat.mobile.core.rpc.PromptSuggestionFrameStore
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSelection
-import si.goat.mobile.features.threads.ComposerSuggestion
 import si.goat.mobile.features.threads.InlineDecisionState
-import si.goat.mobile.features.threads.OutboxMessageItem
-import si.goat.mobile.features.threads.OutboxStatus
 import si.goat.mobile.features.threads.attach.ComposerAttachmentStrip
 import si.goat.mobile.features.adaptive.adaptiveComposerInput
 import si.goat.mobile.features.voice.live.ThreadLiveVoiceTriggerButton
@@ -72,131 +65,6 @@ import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatRadius
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
-
-@Composable
-internal fun OutboxQueueSection(
-    items: List<OutboxMessageItem>,
-    onRetry: (String) -> Unit,
-    onCancel: (String) -> Unit,
-) {
-    val colors = GoatTheme.colors
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(max = 140.dp)
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        items.forEach { item ->
-            val isFailed = item.status == OutboxStatus.FAILED
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = if (isFailed) colors.dangerSurface else colors.warningSurface,
-                border = BorderStroke(
-                    GoatTokens.BorderWidth,
-                    if (isFailed) colors.dangerBorder else colors.warningBorder,
-                ),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (isFailed) "Delivery failed" else "Queued in offline outbox",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (isFailed) colors.danger else colors.warning,
-                        )
-                        Text(
-                            text = item.errorReason ?: item.text,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.foreground,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    IconButton(
-                        onClick = { onRetry(item.id) },
-                        modifier = Modifier.size(GoatTokens.MinTouchTarget),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Refresh,
-                            contentDescription = "Retry queued message",
-                            tint = colors.foreground,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                    IconButton(
-                        onClick = { onCancel(item.id) },
-                        modifier = Modifier.size(GoatTokens.MinTouchTarget),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Close,
-                            contentDescription = "Cancel queued message",
-                            tint = colors.foregroundMuted,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun ComposerAutocompletePanel(
-    suggestions: List<ComposerSuggestion>,
-    onSelect: (ComposerSuggestion) -> Unit,
-) {
-    val colors = GoatTheme.colors
-    Surface(
-        shape = RoundedCornerShape(GoatTokens.CardRadius),
-        color = colors.card,
-        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(max = 168.dp)
-            .padding(horizontal = 12.dp, vertical = 4.dp),
-    ) {
-        Column(
-            modifier = Modifier
-                .verticalScroll(rememberScrollState())
-                .padding(6.dp),
-        ) {
-            suggestions.take(4).forEach { item ->
-                Surface(
-                    onClick = { onSelect(item) },
-                    shape = RoundedCornerShape(10.dp),
-                    color = colors.card,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = GoatTokens.MinTouchTarget),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        Text(
-                            text = item.title,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = colors.foreground,
-                        )
-                        Text(
-                            text = item.subtitle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.foregroundMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
 
 internal fun composerPlaceholderText(
     state: ThreadUiState,
@@ -231,6 +99,9 @@ internal data class ThreadComposerRenderSlice(
     val sendBlockedReason: String?,
     val dictationActive: Boolean,
     val hasVisiblePopover: Boolean = false,
+    val promptSuggestion: ComposerPromptSuggestion? = null,
+    val hasPendingApproval: Boolean = false,
+    val isPlanMode: Boolean = false,
 )
 
 internal fun buildThreadComposerRenderSlice(
@@ -256,6 +127,9 @@ internal fun buildThreadComposerRenderSlice(
     sendBlockedReason = sendBlockedReason,
     dictationActive = dictationActive,
     hasVisiblePopover = state.popoverState?.isVisible == true,
+    promptSuggestion = state.promptSuggestion,
+    hasPendingApproval = hasPendingApproval || state.hasPendingApproval,
+    isPlanMode = state.isPlanMode,
 )
 
 /**
@@ -320,6 +194,8 @@ internal fun ThreadComposerBar(
     hasPendingApproval: Boolean = false,
     onStartLiveVoice: (() -> Unit)? = null,
     liveVoiceActive: Boolean = false,
+    onSelectionChange: ((Int) -> Unit)? = null,
+    onPasteImageUris: ((List<Uri>) -> Unit)? = null,
 ) {
     val slice = buildThreadComposerRenderSlice(
         state = state,
@@ -342,6 +218,8 @@ internal fun ThreadComposerBar(
         dictation = dictation,
         onStartLiveVoice = onStartLiveVoice,
         liveVoiceActive = liveVoiceActive,
+        onSelectionChange = onSelectionChange,
+        onPasteImageUris = onPasteImageUris,
     )
 }
 
@@ -359,6 +237,8 @@ private fun ThreadComposerBarContent(
     dictation: (@Composable (Modifier) -> Unit)?,
     onStartLiveVoice: (() -> Unit)? = null,
     liveVoiceActive: Boolean = false,
+    onSelectionChange: ((Int) -> Unit)? = null,
+    onPasteImageUris: ((List<Uri>) -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     val revisionTracker = remember(slice.threadId) {
@@ -390,12 +270,33 @@ private fun ThreadComposerBarContent(
     }
     val showModelTrigger = slice.hasSnapshot && slice.availableModels.isNotEmpty()
 
-    Box(
+    val parsedThread = remember(slice.threadId) { HostScopedThreadId.parse(slice.threadId) }
+    val promptSuggestion = slice.promptSuggestion
+    val canShowPromptSuggestion = !slice.isStreaming &&
+        !slice.hasPendingApproval &&
+        !slice.isPlanMode &&
+        slice.draftText.isEmpty() &&
+        !slice.dictationActive &&
+        !slice.hasVisiblePopover
+
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = GoatLayout.ComposerScreenInset)
             .padding(top = 4.dp, bottom = 10.dp),
     ) {
+        if (canShowPromptSuggestion && promptSuggestion != null) {
+            ComposerPromptSuggestionChip(
+                suggestion = promptSuggestion,
+                onFill = { suggestedText ->
+                    PromptSuggestionFrameStore.dismiss(parsedThread.environmentId, parsedThread.threadId)
+                    onDraftChange(suggestedText)
+                },
+                onDismiss = {
+                    PromptSuggestionFrameStore.dismiss(parsedThread.environmentId, parsedThread.threadId)
+                },
+            )
+        }
         if (dictation != null && slice.dictationActive) {
             val shape = RoundedCornerShape(GoatRadius.ComposerCompact)
             val surface = GoatComposerStyle.surface(colors)
@@ -462,6 +363,8 @@ private fun ThreadComposerBarContent(
                         enabled = slice.hasSnapshot && !slice.isSending,
                         externalRevision = effectiveRevision,
                         resetKey = slice.threadId,
+                        onSelectionChange = onSelectionChange,
+                        onPasteImageUris = onPasteImageUris,
                         // Lane A10 hook: composer focus is "composer editing" for the split's soft-keyboard rule.
                         modifier = Modifier.adaptiveComposerInput(),
                     )

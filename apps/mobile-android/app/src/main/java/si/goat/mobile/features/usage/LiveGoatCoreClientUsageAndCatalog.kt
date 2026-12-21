@@ -42,6 +42,7 @@ internal class LiveGoatCoreClientUsageAndCatalog(
     fun clearEnvironment(environmentId: String) {
         usageOps.removeEnvironmentUsage(environmentId)
         providerAccountsStore.clearEnvironment(environmentId)
+        ProviderSlashCommandParser.clearEnvironment(environmentId)
         synchronized(lock) {
             instanceByEnvAndModel.remove(environmentId)
             instancesByEnvAndModel.remove(environmentId)
@@ -63,6 +64,7 @@ internal class LiveGoatCoreClientUsageAndCatalog(
         if (root.isNull("machine")) {
             providerAccountsStore.receiveProvidersFrame(environmentId, root)
         }
+        ProviderSlashCommandParser.parseAndStore(targetEnv, wireTargetEnv, providersArr)
         val instanceMap = LinkedHashMap<String, String>()
         val instancesMap = HashMap<String, LinkedHashSet<String>>()
         val descriptorMap = HashMap<Pair<String, String>, ModelDescriptorsRecord>()
