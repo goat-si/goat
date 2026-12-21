@@ -241,6 +241,14 @@ pub fn create_thread_with_workspace_and_capabilities(
         Some((root, strategy)) => {
             let expand = crate::worktree::home_path::expand_home_path;
             let root = root.to_str().map_or_else(|| root.to_path_buf(), expand);
+            host.inner
+                .forge
+                .repository_keys()
+                .seed_from_workspace_strategy(
+                    &root.to_string_lossy(),
+                    &strategy,
+                    crate::projects::repository_identity::NEGATIVE_TTL,
+                );
             let initial =
                 crate::worktree::wiring::stage_initial_workspace(host, &id, &root, strategy)?;
             staged_launch = initial.preparation.is_some();

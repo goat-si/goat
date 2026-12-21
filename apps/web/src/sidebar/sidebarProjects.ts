@@ -91,6 +91,29 @@ export function remoteCardGroupOf(
   return group;
 }
 
+/**
+ * The unique non-scratch project group matching a local project-less card by exact `repositoryKey`
+ * (e.g. a locally bootstrapped bare-repo worktree thread sharing `github.com/goat-si/goat` with a
+ * registered local checkout). Null for remote cards, cards with a projectId, or unkeyed/ambiguous cards.
+ */
+export function localRepositoryCardGroupOf(
+  card: Goat2SidebarCard,
+  groups: ReadonlyArray<SidebarProjectSnapshot>,
+): SidebarProjectSnapshot | null {
+  if (card.machine || card.projectId != null) return null;
+  const key = card.repositoryKey?.trim() || null;
+  if (key === null) return null;
+  let match: SidebarProjectSnapshot | null = null;
+  for (const candidate of groups) {
+    if (candidate.isScratch) continue;
+    if (groupMembers(candidate).some((member) => member.repositoryKey === key)) {
+      if (match !== null) return null;
+      match = candidate;
+    }
+  }
+  return match;
+}
+
 const keyOfIdentity = (identity: RepositoryIdentity | null | undefined): string | null =>
   identity ? repositoryGroupingKeyOf(identity) : null;
 
@@ -288,10 +311,14 @@ export function remoteScopedProjectKeysOf<T extends { readonly environmentId: st
   let out: Set<string> | null = null;
   for (const shell of shells) {
     const card = cardByKey.get(keyOf(shell));
-    if (!card?.machine) continue;
+    if (!card) continue;
     const key = `${shell.environmentId}:${shell.projectId}`;
     if (scoped.has(key) || out?.has(key)) continue;
-    const group = remoteCardGroupOf(card, groups);
+    const group = card.machine
+      ? remoteCardGroupOf(card, groups)
+      : card.projectId === null
+        ? localRepositoryCardGroupOf(card, groups)
+        : null;
     if (!group?.memberProjectRefs.some((ref) => scoped.has(`${ref.environmentId}:${ref.projectId}`))) continue;
     out ??= new Set(scoped);
     out.add(key);

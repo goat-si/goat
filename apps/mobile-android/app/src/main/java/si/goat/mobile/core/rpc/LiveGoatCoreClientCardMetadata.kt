@@ -76,7 +76,9 @@ internal object LiveGoatCoreClientCardMetadata {
 
         val projectId = obj.optNonNullString("projectId").trim()
         val workspaceObj = obj.optJSONObject("workspace")
+        val checkoutRoot = obj.optJSONObject("checkout")?.optNonNullString("mainRoot")?.trim()?.ifEmpty { null }
         val projectRoot = projectRootsById[projectId]?.takeIf { it.isNotBlank() }
+            ?: checkoutRoot
             ?: workspaceObj?.optNonNullString("root")?.ifBlank { null }
             ?: obj.optNonNullString("workspaceRoot").ifBlank { null }
         val worktreePath = workspaceObj?.optNonNullString("worktreePath")?.ifBlank { null }

@@ -134,6 +134,16 @@ describe("buildProjectPickerRows", () => {
         "/Users/jun/.goat/desktop-nightly/worktrees/goat/b-0123456789abcdef",
       ),
     ).toBe("goat");
+    expect(
+      managedWorktreeSourceFolder(
+        "/home/ubuntu/.goat2/worktrees/goat--daba010135ed.git/lane-135dd0628862eb6b",
+      ),
+    ).toBe("goat");
+    expect(
+      managedWorktreeSourceFolder(
+        "/home/ubuntu/.goat2/worktrees/goat--daba010135ed/fix-bare-repo-bootstrap-135dd0628862eb6b",
+      ),
+    ).toBe("goat");
     expect(managedWorktreeSourceFolder("/Users/jun/Developer/worktrees/app/feature")).toBeNull();
     expect(displayWorkspacePath("/Users/cpa")).toBe("~");
     expect(displayWorkspacePath("C:\\Users\\jun\\code\\app")).toBe("~/code/app");

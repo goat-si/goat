@@ -34,7 +34,7 @@ import { currentPalettePort } from "../palette/palettePort.ts";
 import { folderPlacementOf, projectHoldingCard } from "@goat2/contracts-rs";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import type { Goat2SidebarCard } from "./cardShell.ts";
-import { remoteCardGroupOf, sortSettledSidebarThreads } from "./sidebarProjects.ts";
+import { localRepositoryCardGroupOf, remoteCardGroupOf, sortSettledSidebarThreads } from "./sidebarProjects.ts";
 import { setThreadSidebarScopeKeys } from "./ThreadSidebarHeader.tsx";
 import { copySidebarText } from "./threadMenu.ts";
 import { SidebarProjectArtifacts, type SidebarArtifactEntry } from "./SidebarProjectArtifacts.tsx";
@@ -499,7 +499,7 @@ export function ThreadSidebarProjectsView({
       : card?.projectId != null
         ? groupKeyByMemberRef.get(`${thread.environmentId}:${card.projectId}`)
         : card
-          ? projectHoldingCard(card, localGroupRoots)?.id
+          ? (projectHoldingCard(card, localGroupRoots)?.id ?? localRepositoryCardGroupOf(card, projectGroups)?.projectKey)
           : undefined;
     const matchedBucket = matchedGroupKey === undefined ? undefined : bucketsByKey.get(matchedGroupKey);
     if (matchedBucket !== undefined) {

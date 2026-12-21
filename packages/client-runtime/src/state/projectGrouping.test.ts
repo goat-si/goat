@@ -512,6 +512,46 @@ describe("project pins and archives", () => {
     ]);
     expect(pickable.map((entry) => entry.key)).toEqual(["c", "a"]);
   });
+
+  it("merges a bare-repo bootstrap folder checkout into the same repository group as local checkouts", () => {
+    const remoteEnv = EnvironmentId.make("remote-linux");
+    const goatIdentity = {
+      canonicalKey: "github.com/goat-si/goat",
+      locator: {
+        source: "git-remote" as const,
+        remoteName: "origin",
+        remoteUrl: "https://github.com/goat-si/goat.git",
+      },
+      displayName: "goat-si/goat",
+      name: "goat",
+    };
+    const localGoat = makeProject("local-goat", "/Users/jun/Developer/goat2", {
+      title: "goat2",
+      repositoryIdentity: { ...goatIdentity, rootPath: "/Users/jun/Developer/goat2" },
+    });
+    const bareRoot = "/home/ubuntu/.goat2/repos/github.com/goat-si/goat--daba010135ed.git";
+    const bareBootstrap = makeProject(`goat2-folder:${bareRoot}`, bareRoot, {
+      environmentId: remoteEnv,
+      title: "goat",
+      repositoryIdentity: { ...goatIdentity, rootPath: bareRoot },
+    });
+    for (const mode of ["repository", "repository_path"] as const) {
+      const merged = buildProjectGroups({
+        projects: [localGoat, bareBootstrap],
+        settings: settings(mode),
+      });
+      expect(merged).toHaveLength(1);
+      expect(merged[0]?.key).toBe("github.com/goat-si/goat");
+      expect(merged[0]?.members).toHaveLength(2);
+      expect(merged[0]?.label).not.toContain("daba010135ed");
+    }
+    const standalone = buildProjectGroups({
+      projects: [bareBootstrap],
+      settings: settings("repository"),
+    });
+    expect(standalone).toHaveLength(1);
+    expect(standalone[0]?.label).toBe("goat");
+  });
 });
 
 describe("sortProjectsByGroupOrder", () => {

@@ -8,6 +8,7 @@
 // folder without a git remote, a key not read yet) and a project here without an identity are matched by their
 // repository folder name (the last segment of the workspace root, else of the engine cwd) as a fallback.
 // Limit: when two projects here match equally the thread matches none and keeps its own folder bucket.
+import { stripManagedBareRepoSuffix } from "@goat2/contracts-rs";
 import type { Goat2SidebarCard } from "./sidebar/cardShell.ts";
 
 type RemoteCardFields = Pick<Goat2SidebarCard, "machine" | "engine"> & {
@@ -30,11 +31,14 @@ export function folderNameOf(path: string): string {
  * The repository folder name of a thread on another machine: the last folder of its workspace root, else of its engine
  * cwd. A root that is itself a GOAT-managed worktree (a lane started inside another lane's worktree) sits at
  * `<worktrees dir>/<repository folder>/<name>` (goat2-host-worktree create.rs:865-885), so it names that folder.
+ * Strips GOAT's internal bare-repo cache suffix (`<repo>--<sha256_12>.git` / `<repo>--<sha256_12>`) for matching.
  */
 export function remoteRepositoryFolderOf(card: RemoteCardFields): string {
   const segments = (card.workspace?.root?.trim() || card.engine.cwd).split(/[\\/]+/).filter(Boolean);
-  if (segments.length >= 3 && segments.at(-3) === "worktrees") return segments.at(-2) ?? "";
-  return segments.at(-1) ?? "";
+  const raw = segments.length >= 3 && segments.at(-3) === "worktrees"
+    ? (segments.at(-2) ?? "")
+    : (segments.at(-1) ?? "");
+  return stripManagedBareRepoSuffix(raw);
 }
 
 function isRemote(card: RemoteCardFields): boolean {

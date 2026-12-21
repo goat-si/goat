@@ -171,12 +171,54 @@ pub(crate) mod stuck_probe {
 
 mod remote;
 
-pub use remote::{identity_from_git_output, strip_remote_credentials};
+pub use remote::{identity_from_git_output, repository_key_from_remote, strip_remote_credentials};
 
 /// Why a read could not tell whether the folder has an identity (git missing, a timeout); the stored identity
 /// stays as it is.
 #[derive(Debug)]
 pub struct ResolveFailed;
+
+async fn canonicalize_on_probe(
+    probe: std::path::PathBuf,
+    resolve_root: impl FnOnce(std::path::PathBuf) -> std::path::PathBuf + Send + 'static,
+) -> Result<std::path::PathBuf, ResolveFailed> {
+    // Share the bounded detached-probe slots with directory checks: a stalled filesystem
+    // cannot accumulate an unbounded number of canonicalization threads.
+    {
+        let mut outstanding = PROBES.outstanding.lock().unwrap_or_else(|e| e.into_inner());
+        if outstanding.len() >= PROBES.max || !outstanding.insert(probe.clone()) {
+            return Err(ResolveFailed);
+        }
+    }
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let key = probe.clone();
+    let outstanding = PROBES.outstanding.clone();
+    if std::thread::Builder::new()
+        .name("goat2-checkout-probe".into())
+        .spawn(move || {
+            let common = std::fs::canonicalize(&key).unwrap_or_else(|_| key.clone());
+            let root = resolve_root(common);
+            let result = std::fs::canonicalize(&root).unwrap_or(root);
+            outstanding
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&key);
+            let _ = tx.send(result);
+        })
+        .is_err()
+    {
+        PROBES
+            .outstanding
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&probe);
+        return Err(ResolveFailed);
+    }
+    tokio::time::timeout(PROBE_TIMEOUT, rx)
+        .await
+        .map_err(|_| ResolveFailed)?
+        .map_err(|_| ResolveFailed)
+}
 
 /// Read a folder's main checkout; None means the folder does not exist.
 pub async fn resolve_main_checkout(
@@ -192,6 +234,13 @@ pub async fn resolve_main_checkout(
         }
         Workspace::GitOrPlain => {}
     }
+    let git_env = || {
+        NON_INTERACTIVE_ENV
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .chain(std::iter::once(("LC_ALL".into(), "C".into())))
+            .collect()
+    };
     let out = git
         .run(
             "repository_identity.checkout",
@@ -199,19 +248,45 @@ pub async fn resolve_main_checkout(
             &["rev-parse", "--show-toplevel", "--git-common-dir"],
             GitOptions {
                 allow_non_zero_exit: true,
-                env: NON_INTERACTIVE_ENV
-                    .iter()
-                    .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-                    .chain(std::iter::once(("LC_ALL".into(), "C".into())))
-                    .collect(),
+                env: git_env(),
                 ..Default::default()
             },
         )
         .await
         .map_err(|_| ResolveFailed)?;
     if !out.success() {
+        if (out.stderr.contains("must be run in a work tree")
+            || out.stderr.contains("cannot use bare repository"))
+            && git.allows_explicit_bare_root(cwd)
+        {
+            let bare_out = git
+                .run(
+                    "repository_identity.bare_checkout",
+                    cwd,
+                    &["rev-parse", "--is-bare-repository", "--git-common-dir"],
+                    GitOptions {
+                        allow_non_zero_exit: true,
+                        env: git_env(),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .map_err(|_| ResolveFailed)?;
+            if bare_out.success() && !bare_out.stdout_truncated && !bare_out.stdout_unfinished {
+                let mut lines = bare_out.stdout.lines();
+                let is_bare = lines.next() == Some("true");
+                if is_bare && let Some(common) = lines.next().filter(|s| !s.is_empty()) {
+                    let root = canonicalize_on_probe(cwd.join(common), |common| common).await?;
+                    let root = goat2_engine_api::verbatim::plain_path(&root).into_owned();
+                    return Ok(Some(goat2_contracts::CardCheckout {
+                        main_root: Some(root.to_str().ok_or(ResolveFailed)?.to_owned()),
+                    }));
+                }
+            }
+        }
         if out.stderr.contains("not a git repository")
             || out.stderr.contains("must be run in a work tree")
+            || out.stderr.contains("cannot use bare repository")
         {
             return Ok(Some(goat2_contracts::CardCheckout { main_root: None }));
         }
@@ -231,48 +306,15 @@ pub async fn resolve_main_checkout(
         .filter(|s| !s.is_empty())
         .ok_or(ResolveFailed)?
         .to_owned();
-    let common = cwd.join(common);
-    // Share the bounded detached-probe slots with directory checks: a stalled filesystem
-    // cannot accumulate an unbounded number of canonicalization threads.
-    {
-        let mut outstanding = PROBES.outstanding.lock().unwrap_or_else(|e| e.into_inner());
-        if outstanding.len() >= PROBES.max || !outstanding.insert(common.clone()) {
-            return Err(ResolveFailed);
-        }
-    }
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    let probe = common.clone();
     let top = std::path::PathBuf::from(top);
-    let outstanding = PROBES.outstanding.clone();
-    if std::thread::Builder::new()
-        .name("goat2-checkout-probe".into())
-        .spawn(move || {
-            let common = std::fs::canonicalize(&probe).unwrap_or_else(|_| probe.clone());
-            let root = if common.file_name().is_some_and(|name| name == ".git") {
-                common.parent().map(Path::to_path_buf).unwrap_or(top)
-            } else {
-                top
-            };
-            let result = std::fs::canonicalize(&root).unwrap_or(root);
-            outstanding
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&probe);
-            let _ = tx.send(result);
-        })
-        .is_err()
-    {
-        PROBES
-            .outstanding
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&common);
-        return Err(ResolveFailed);
-    }
-    let root = tokio::time::timeout(PROBE_TIMEOUT, rx)
-        .await
-        .map_err(|_| ResolveFailed)?
-        .map_err(|_| ResolveFailed)?;
+    let root = canonicalize_on_probe(cwd.join(common), move |common| {
+        if common.file_name().is_some_and(|name| name == ".git") {
+            common.parent().map(Path::to_path_buf).unwrap_or(top)
+        } else {
+            top
+        }
+    })
+    .await?;
     // Plain on Windows (canonicalize-verbatim-path): clients compare it with stored project roots and show it.
     let root = goat2_engine_api::verbatim::plain_path(&root).into_owned();
     Ok(Some(goat2_contracts::CardCheckout {
@@ -325,26 +367,52 @@ pub async fn resolve_repository_identity_probed(
         &["rev-parse", "--show-toplevel"],
     )
     .await?;
-    if !top.success() {
+    let (git_cwd, root): (std::path::PathBuf, String) = if top.success() {
+        // Git appends LF on every platform; a preceding CR belongs to the path.
+        let root = top
+            .stdout
+            .strip_suffix('\n')
+            .unwrap_or(&top.stdout)
+            .to_owned();
+        if root.is_empty() {
+            return Ok(None);
+        }
+        (std::path::PathBuf::from(&root), root)
+    } else if top.stderr.contains("must be run in a work tree")
+        && git.allows_explicit_bare_root(cwd)
+    {
+        let bare = run(
+            "repository_identity.bare",
+            cwd,
+            &["rev-parse", "--is-bare-repository", "--git-common-dir"],
+        )
+        .await?;
+        if !bare.success() {
+            return Ok(None);
+        }
+        let mut lines = bare.stdout.lines();
+        let is_bare = lines.next() == Some("true");
+        let Some(common) = lines.next().filter(|s| !s.is_empty()) else {
+            return Ok(None);
+        };
+        if !is_bare {
+            return Ok(None);
+        }
+        let bare_root = canonicalize_on_probe(cwd.join(common), |common| common).await?;
+        let bare_root = goat2_engine_api::verbatim::plain_path(&bare_root).into_owned();
+        let root = bare_root.to_str().ok_or(ResolveFailed)?.to_owned();
+        // Run remote/config probes in `cwd` so `bare_git_dir_for` keeps explicit `GIT_DIR`.
+        (cwd.to_path_buf(), root)
+    } else {
         return Ok(None);
-    }
-    // Git appends LF on every platform; a preceding CR belongs to the path.
-    let root = top
-        .stdout
-        .strip_suffix('\n')
-        .unwrap_or(&top.stdout)
-        .to_owned();
-    if root.is_empty() {
-        return Ok(None);
-    }
-    let root_dir = Path::new(&root);
-    let remotes = run("repository_identity.remotes", root_dir, &["remote", "-v"]).await?;
+    };
+    let remotes = run("repository_identity.remotes", &git_cwd, &["remote", "-v"]).await?;
     if !remotes.success() {
         return Ok(None);
     }
     let config = run(
         "repository_identity.config",
-        root_dir,
+        &git_cwd,
         &["config", "--get-regexp", r"^remote\..*\.(url|gh-resolved)$"],
     )
     .await?;

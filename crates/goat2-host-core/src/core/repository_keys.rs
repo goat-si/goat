@@ -25,7 +25,7 @@ use crate::api::CardUpdate;
 use crate::projects::repository_identity::{CONCURRENCY, NEGATIVE_TTL, POSITIVE_TTL};
 
 pub use goat2_host_ports::core::repository_keys::{
-    READ_TIMEOUT, RepositoryKeys, folder_of, read_key, take_due,
+    READ_TIMEOUT, RepositoryKeys, folder_of, read_key, read_key_in, take_due,
 };
 
 /// Republish every stored card of the folder at its cardSeq, so subscribers get its new key, and
@@ -49,13 +49,13 @@ fn republish(host: &Host, folder: &str) {
 /// Keeps every card folder's key known while the host runs: seeded from the stored cards, then each
 /// changed card whose folder is due. Ends when the host goes away.
 pub(crate) async fn sync(inner: Weak<Inner>) {
-    let (mut rx, mut pending) = {
+    let (data_dir, mut rx, mut pending) = {
         let Some(inner) = inner.upgrade() else { return };
         // Subscribe before reading the store: no card falls between the two.
         let rx = inner.cards_tx.subscribe();
         let cards = inner.store.cards();
         let pending = take_due(inner.forge.repository_keys(), &cards);
-        (rx, pending)
+        (inner.opts.data_dir.clone(), rx, pending)
     };
     loop {
         let mut reads = tokio::task::JoinSet::new();
@@ -63,8 +63,9 @@ pub(crate) async fn sync(inner: Weak<Inner>) {
         loop {
             while reads.len() < CONCURRENCY {
                 let Some(folder) = queue.next() else { break };
+                let dir = data_dir.clone();
                 reads.spawn(async move {
-                    let read = read_key(PathBuf::from(&folder)).await;
+                    let read = read_key_in(Some(&dir), PathBuf::from(&folder)).await;
                     (folder, read)
                 });
             }
@@ -240,5 +241,126 @@ mod tests {
         assert!(!card_file.contains("repositoryKey"));
         assert!(!card_file.contains("checkout"));
         host.shutdown().await;
+        drop(host);
+    }
+
+    /// A bare-repo bootstrapped thread (`githubRepo: "goat-si/goat"`) receives its canonical
+    /// `repository_key` immediately upon creation (even before the bare cache directory exists),
+    /// keeps it across missing-dir sync ticks, and recovers it from disk after a cold host restart.
+    #[tokio::test]
+    async fn bare_repo_bootstrap_seeds_and_recovers_repository_key() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let strategy: goat2_contracts::WorkspaceStrategy = serde_json::from_value(
+            serde_json::json!({ "type": "worktree", "githubRepo": "goat-si/goat" }),
+        )
+        .unwrap();
+        let https_url = strategy.repo_source_url().unwrap().unwrap();
+        let bare_root =
+            goat2_host_worktree::managed_repo::managed_repo_path(&data, &https_url).unwrap();
+        let bare_root_str = bare_root.to_string_lossy().into_owned();
+
+        let (store, _) = crate::store::LaneAStore::open(&data).unwrap();
+        let host = crate::core::Host::open(
+            crate::core::HostOptions::new(data.clone(), 1, "t".into(), data.display().to_string()),
+            Arc::new(store),
+            Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+            crate::stall::StallRecorder::open(&data).unwrap(),
+        )
+        .unwrap();
+        let mut new_thread = crate::core::commands::NewThread {
+            project_id: None,
+            kind: goat2_contracts::ThreadKind::User,
+            side_chat_of: None,
+            title: "Bare bootstrap".into(),
+            bot_id: None,
+            parent: None,
+            launched_by: None,
+            engine: crate::test_store::created().engine,
+            bot_work_kind: None,
+        };
+        new_thread.engine.cwd = bare_root_str.clone();
+        let created = crate::core::commands::create_thread_with_workspace(
+            &host,
+            Some(ThreadId::new("t-bare")),
+            new_thread,
+            Some((&bare_root, strategy)),
+        )
+        .unwrap();
+        assert!(!bare_root.exists(), "bare cache does not exist yet");
+
+        // Immediately available via `with_fence` before any git probe runs.
+        let immediate = host.with_fence(created);
+        assert_eq!(
+            immediate.repository_key.as_deref(),
+            Some("github.com/goat-si/goat")
+        );
+        assert_eq!(
+            immediate
+                .checkout
+                .as_ref()
+                .and_then(|c| c.main_root.as_deref()),
+            Some(bare_root_str.as_str())
+        );
+        // A missing-directory probe must not wipe the pre-seeded key while cloning.
+        let changed = host.inner.forge.repository_keys().record(
+            &bare_root_str,
+            None,
+            None,
+            tokio::time::Instant::now() + Duration::from_secs(60),
+        );
+        assert!(!changed);
+        assert_eq!(
+            host.with_fence(host.inner.store.card(&ThreadId::new("t-bare")).unwrap())
+                .repository_key
+                .as_deref(),
+            Some("github.com/goat-si/goat")
+        );
+        host.shutdown().await;
+        drop(host);
+
+        // Materialize a verified managed bare repo on disk and open a fresh host (cold cache).
+        std::fs::create_dir_all(&bare_root).unwrap();
+        git(&bare_root, &["init", "-q", "--bare"]);
+        git(&bare_root, &["remote", "add", "origin", https_url.as_str()]);
+        git(
+            &bare_root,
+            &["config", "goat2.managedCanonicalUrl", https_url.as_str()],
+        );
+        assert!(
+            goat2_host_worktree::managed_repo::is_verified_managed_bare_repo(&data, &bare_root)
+        );
+        let (store2, _) = crate::store::LaneAStore::open(&data).unwrap();
+        let host2 = crate::core::Host::open(
+            crate::core::HostOptions::new(data.clone(), 1, "t".into(), data.display().to_string()),
+            Arc::new(store2),
+            Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+            crate::stall::StallRecorder::open(&data).unwrap(),
+        )
+        .unwrap();
+        host2.start(&[]).await.unwrap();
+        let tid = ThreadId::new("t-bare");
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let recovered = loop {
+            let card = host2.with_fence(host2.inner.store.card(&tid).unwrap());
+            if card.repository_key.is_some() || std::time::Instant::now() >= deadline {
+                break card;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        };
+        assert_eq!(
+            recovered.repository_key.as_deref(),
+            Some("github.com/goat-si/goat")
+        );
+        assert_eq!(
+            recovered
+                .checkout
+                .as_ref()
+                .and_then(|c| c.main_root.as_deref()),
+            goat2_host_worktree::verbatim::plain_path(&std::fs::canonicalize(&bare_root).unwrap())
+                .to_str()
+        );
+        host2.shutdown().await;
     }
 }

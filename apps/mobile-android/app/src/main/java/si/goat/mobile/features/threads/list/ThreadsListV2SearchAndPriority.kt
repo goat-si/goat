@@ -2,6 +2,7 @@ package si.goat.mobile.features.threads.list
 
 import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.ThreadListStatus
+import si.goat.mobile.features.threads.ThreadProjectLabel
 import si.goat.mobile.core.models.ThreadSummary
 
 /**
@@ -346,9 +347,5 @@ internal fun applyTrailingDividers(entries: List<ThreadListV2Entry>): List<Threa
 
 internal fun threadScopeKey(thread: ThreadSummary): String = "${thread.environmentId}:${thread.id}"
 
-internal fun extractFolderName(workspaceRoot: String?): String? {
-    val trimmed = workspaceRoot?.trim()?.trimEnd('/', '\\') ?: return null
-    if (trimmed.isEmpty()) return null
-    val slash = maxOf(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'))
-    return if (slash >= 0) trimmed.substring(slash + 1).ifEmpty { null } else trimmed
-}
+internal fun extractFolderName(workspaceRoot: String?): String? =
+    ThreadProjectLabel.folderLabel(workspaceRoot)

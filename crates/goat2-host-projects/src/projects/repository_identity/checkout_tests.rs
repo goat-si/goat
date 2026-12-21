@@ -116,6 +116,46 @@ async fn checkout_placement_for_worktrees() {
             .as_deref(),
         Some(plain(&bare_worktree).as_str())
     );
+    // An unauthorized bare repo root stays fail-closed (no implicit GIT_DIR).
+    assert_eq!(
+        resolve_main_checkout(&git_client, &bare)
+            .await
+            .unwrap()
+            .unwrap()
+            .main_root,
+        None
+    );
+    assert_eq!(
+        resolve_repository_identity_probed(&git_client, &bare)
+            .await
+            .unwrap(),
+        None
+    );
+    // An explicitly authorized bare repo root resolves both its checkout root and remote identity.
+    git(
+        &bare,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/goat-si/goat.git",
+        ],
+    );
+    let bare_git = git_client.for_bare_repo(&bare);
+    assert_eq!(
+        resolve_main_checkout(&bare_git, &bare)
+            .await
+            .unwrap()
+            .unwrap()
+            .main_root
+            .as_deref(),
+        Some(plain(&bare).as_str())
+    );
+    let bare_identity = resolve_repository_identity_probed(&bare_git, &bare)
+        .await
+        .unwrap()
+        .expect("authorized bare repo resolves identity");
+    assert_eq!(bare_identity.grouping_key(), "github.com/goat-si/goat");
 }
 
 #[cfg(unix)]

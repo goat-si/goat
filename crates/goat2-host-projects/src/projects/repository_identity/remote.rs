@@ -264,7 +264,7 @@ fn normalize_git_remote_url(value: &str) -> String {
 
 /// v1 registry `repositoryKeyFromRemote` (definition.ts:749-758) with the gitlab, bitbucket and azure-devops
 /// spellings (their definition.ts:27-36, 29-38, 35-47).
-fn repository_key_from_remote(remote_url: &str) -> String {
+pub fn repository_key_from_remote(remote_url: &str) -> String {
     static GITLAB_ALT_SSH: LazyLock<Regex> = LazyLock::new(|| re(r"^altssh\.gitlab\.com/(.+)$"));
     static BITBUCKET_SSH: LazyLock<Regex> =
         LazyLock::new(|| re(r"^(?:alt)?ssh\.bitbucket\.org/([^/]+/[^/]+)$"));

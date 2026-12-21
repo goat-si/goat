@@ -191,4 +191,14 @@ describe("threads on other machines grouped by their repository key (lane goat2_
   it("matches by folder name when the owning host sends no key (an older host, a folder without a remote)", () => {
     expect(nameOf(remote("/home/ubuntu/Developer/goat2"))).toBe("goat2");
   });
+  it("matches a remote bare-repo bootstrap card by repositoryKey or stripped bare-cache folder name", () => {
+    const bareRoot = "/home/ubuntu/.goat2/repos/github.com/goat-si/goat--daba010135ed.git";
+    const bareWorktree = "/home/ubuntu/.goat2/worktrees/goat--daba010135ed.git/lane-135dd0628862eb6b";
+    expect(nameOf(remote(bareRoot, "github.com/goat-si/goat"))).toBe("goat2");
+    expect(nameOf(remote(bareWorktree, "github.com/goat-si/goat"))).toBe("goat2");
+    // Even without repositoryKey, a local unkeyed `goat` checkout matches via stripped folder name.
+    const unkeyedGroups = sidebarProjectGroupsOf(environmentProjectsOf([project("goat")]));
+    expect(remoteCardGroupOf(remote(bareRoot), unkeyedGroups)?.displayName).toBe("goat");
+    expect(remoteCardGroupOf(remote(bareWorktree), unkeyedGroups)?.displayName).toBe("goat");
+  });
 });

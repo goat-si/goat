@@ -21,6 +21,7 @@ import si.goat.mobile.features.threads.LiveThreadModels
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.ThreadListStatus
+import si.goat.mobile.features.threads.ThreadProjectLabel
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
@@ -241,9 +242,10 @@ internal class LiveGoatCoreClientCardsStore(
             val id = proj.optNonNullString("id").trim()
             if (id.isEmpty()) continue
             val workspaceRoot = proj.optNonNullString("workspaceRoot").trim()
-            val title = proj.optNonNullString("title").trim()
+            val rawTitle = proj.optNonNullString("title").trim()
                 .ifEmpty { proj.optNonNullString("name").trim() }
-                .ifEmpty { LiveGoatCoreClientProjections.lastPathSegment(workspaceRoot).orEmpty() }
+            val title = ThreadProjectLabel.folderLabel(workspaceRoot, rawTitle.ifEmpty { null })
+                ?: rawTitle.ifEmpty { LiveGoatCoreClientProjections.lastPathSegment(workspaceRoot).orEmpty() }
             if (title.isNotEmpty()) map[id] = title
             if (workspaceRoot.isNotEmpty()) roots[id] = workspaceRoot
             records.add(

@@ -2,6 +2,7 @@ package si.goat.mobile.features.threads.newtask
 
 import si.goat.mobile.core.models.NewTaskCatalog
 import si.goat.mobile.core.models.NewTaskProject
+import si.goat.mobile.features.threads.ThreadProjectLabel
 
 /**
  * One row of "Choose project" (RN ProjectPickerRow, new-task-project-picker.ts:17-25): one project however
@@ -33,7 +34,11 @@ fun managedWorktreeSourceFolder(workspaceRoot: String): String? {
     val segments = workspaceRoot.trim().split('/', '\\').filter { it.isNotEmpty() }
     val count = segments.size
     if (count < 4 || segments[count - 3] != "worktrees") return null
-    return if (segments.take(count - 3).any { it.startsWith(".goat") }) segments[count - 2] else null
+    return if (segments.take(count - 3).any { it.startsWith(".goat") }) {
+        ThreadProjectLabel.stripManagedBareRepoSuffix(segments[count - 2])
+    } else {
+        null
+    }
 }
 
 /** RN `workspaceFolderName`: empty and drive roots have no folder name. */

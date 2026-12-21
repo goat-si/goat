@@ -100,6 +100,37 @@ fn managed_repo_path_and_containment_layout() {
             .join(&expected_leaf)
     );
     assert!(is_managed_bare_repo_root(dir.path(), &path));
+    assert_eq!(strip_managed_bare_repo_suffix(&expected_leaf), "goat");
+    assert_eq!(
+        crate::worktree::prepare::project_title_for_root(&path, "fallback"),
+        "goat"
+    );
+    assert_eq!(strip_managed_bare_repo_suffix("goat--daba010135ed"), "goat");
+    assert_eq!(
+        strip_managed_bare_repo_suffix("my--repo--0123456789ab.git"),
+        "my--repo"
+    );
+    assert_eq!(strip_managed_bare_repo_suffix("my--project"), "my--project");
+    assert_eq!(
+        strip_managed_bare_repo_suffix("foo--1234567890a.git"),
+        "foo--1234567890a.git"
+    );
+    assert_eq!(
+        strip_managed_bare_repo_suffix("foo--1234567890abc.git"),
+        "foo--1234567890abc.git"
+    );
+    assert_eq!(
+        strip_managed_bare_repo_suffix("foo-daba010135ed.git"),
+        "foo-daba010135ed.git"
+    );
+    assert_eq!(
+        strip_managed_bare_repo_suffix("--daba010135ed.git"),
+        "--daba010135ed.git"
+    );
+    assert_eq!(
+        crate::worktree::prepare::project_title_for_root(Path::new("/tmp/plain.git"), "fallback"),
+        "plain"
+    );
     assert!(!is_managed_bare_repo_root(
         dir.path(),
         &dir.path().join("repos")

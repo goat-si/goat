@@ -467,4 +467,69 @@ describe("shellProjection hoisted single-pass decoding", () => {
     const tasks = snap.threads.find((t) => t.id === "parent")?.pendingBackgroundTasks ?? [];
     expect(tasks.map((t) => t.taskId)).toEqual(["local-child", "goat2-remote:peer-1:remote-child"]);
   });
+
+  it("labels standalone bare-repo bootstrap threads cleanly and merges them into the shared repository group", async () => {
+    const { scopeProject } = await import("../state/models.ts");
+    const { buildProjectGroups } = await import("../state/projectGrouping.ts");
+    const bareRoot = "/home/ubuntu/.goat2/repos/github.com/goat-si/goat--daba010135ed.git";
+    const worktreePath = "/home/ubuntu/.goat2/worktrees/goat--daba010135ed/fix-bare-135dd0628862eb6b";
+    const bareCard = card("bare-lane", {
+      projectId: null,
+      engine: { ...card("x").engine, cwd: bareRoot },
+      workspace: {
+        mode: "worktree",
+        root: bareRoot,
+        worktreePath,
+        branch: "fix/bare-repo",
+        baseRef: "goat2",
+        managed: true,
+        preparation: "ready",
+      } as NonNullable<ThreadCard["workspace"]>,
+      repositoryKey: "github.com/goat-si/goat",
+      checkout: { mainRoot: bareRoot },
+    });
+    const remoteSnap = projectShellSnapshot([bareCard], [], "peer-linux");
+    valid(remoteSnap);
+    const bareFolderProject = remoteSnap.projects.find((p) => p.workspaceRoot === bareRoot)!;
+    expect(bareFolderProject).toBeDefined();
+    // Standalone: scopeProject applies projectDisplayTitle -> "goat", never "goat--daba010135ed.git".
+    const scopedBare = scopeProject(EnvironmentId.make("peer-linux"), bareFolderProject);
+    expect(scopedBare.title).toBe("goat");
+    expect(scopedBare.workspaceRoot).toBe(bareRoot);
+    const standaloneGroups = buildProjectGroups({
+      projects: [scopedBare],
+      settings: { sidebarProjectGroupingMode: "repository", sidebarProjectGroupingOverrides: {} },
+    });
+    expect(standaloneGroups).toHaveLength(1);
+    expect(standaloneGroups[0]?.label).toBe("goat");
+
+    // Combined with a local goat2 checkout sharing github.com/goat-si/goat: folds into ONE group.
+    const localProject = {
+      id: "proj-local-goat",
+      title: "goat2",
+      workspaceRoot: "/Users/jun/Developer/goat2",
+      repositoryIdentity: {
+        canonicalKey: "github.com/goat-si/goat",
+        locator: { source: "git-remote", remoteName: "origin", remoteUrl: "https://github.com/goat-si/goat.git" },
+        displayName: "goat-si/goat",
+        name: "goat",
+        rootPath: "/Users/jun/Developer/goat2",
+      },
+      defaultModelSelection: null,
+      scripts: [],
+      createdAt: at,
+      updatedAt: at,
+      deletedAt: null,
+    } as unknown as Project;
+    const localSnap = projectShellSnapshot([], [localProject], "local-mac");
+    const scopedLocal = scopeProject(EnvironmentId.make("local-mac"), localSnap.projects[0]!);
+    const mergedGroups = buildProjectGroups({
+      projects: [scopedLocal, scopedBare],
+      settings: { sidebarProjectGroupingMode: "repository", sidebarProjectGroupingOverrides: {} },
+    });
+    expect(mergedGroups).toHaveLength(1);
+    expect(mergedGroups[0]?.key).toBe("github.com/goat-si/goat");
+    expect(mergedGroups[0]?.members).toHaveLength(2);
+    expect(mergedGroups[0]?.label).not.toContain("daba010135ed");
+  });
 });

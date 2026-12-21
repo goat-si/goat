@@ -3,6 +3,7 @@ package si.goat.mobile.features.threads.list
 import si.goat.mobile.features.threads.PendingThreadDraft
 import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.ThreadListStatus
+import si.goat.mobile.features.threads.ThreadProjectLabel
 import si.goat.mobile.core.models.ThreadMessageSearchMatch
 import si.goat.mobile.core.models.ThreadSummary
 
@@ -547,7 +548,8 @@ private fun buildThreadRowEntry(
         variant == ThreadListV2RowVariant.CARD && (statusWord != null || isWoke || isUnread) -> ""
         else -> thread.updatedRelativeLabel
     }
-    val folder = extractFolderName(meta?.projectWorkspaceRoot) ?: thread.projectName.trim().ifEmpty { null }
+    val folder = extractFolderName(meta?.projectWorkspaceRoot)
+        ?: ThreadProjectLabel.folderLabel(null, thread.projectName)
     val folderAndOrigin = listOfNotNull(folder, meta?.originLabel?.takeIf { it.isNotBlank() }).joinToString(" · ")
     val lastError = if (
         variant == ThreadListV2RowVariant.CARD &&

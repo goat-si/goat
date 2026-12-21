@@ -92,7 +92,7 @@ public func managedWorktreeSourceFolder(_ workspaceRoot: String) -> String? {
     let count = segments.count
     guard count >= 4, segments[count - 3] == "worktrees" else { return nil }
     let hasGoatAncestor = segments[0..<(count - 3)].contains { $0.hasPrefix(".goat") }
-    return hasGoatAncestor ? segments[count - 2] : nil
+    return hasGoatAncestor ? ThreadProjectLabel.stripManagedBareRepoSuffix(segments[count - 2]) : nil
 }
 
 /// RN `workspaceFolderName` (`new-task-project-selection.ts:40-42`):

@@ -32,6 +32,25 @@ final class ThreadsProjectLabelTests: XCTestCase {
         XCTAssertEqual(label("/srv/worktrees/goat/feature", nil), "feature", "an ordinary worktrees folder is kept")
     }
 
+    func testFolderLabelStripsManagedBareRepoCacheSuffix() {
+        let label = ThreadProjectLabel.folderLabel
+        XCTAssertEqual(label("/home/ubuntu/.goat2/repos/github.com/goat-si/goat--daba010135ed.git", nil), "goat")
+        XCTAssertEqual(label("/home/ubuntu/.goat2/repos/github.com/goat-si/goat--daba010135ed.git", "goat--daba010135ed.git"), "goat")
+        XCTAssertEqual(label("/home/ubuntu/.goat2/worktrees/goat--daba010135ed.git/lane-135dd0628862eb6b", nil), "goat")
+        XCTAssertEqual(label("/home/ubuntu/.goat2/worktrees/goat--daba010135ed/fix-bare-repo-bootstrap-135dd0628862eb6b", nil), "goat")
+        XCTAssertEqual(label("/home/ubuntu/.goat2/worktrees/my--repo--0123456789ab.git/lane-135dd0628862eb6b", nil), "my--repo")
+        XCTAssertEqual(label(nil, "goat--daba010135ed.git"), "goat")
+        XCTAssertEqual(label("/home/ubuntu/.goat2/repos/github.com/goat-si/goat--daba010135ed.git", "Custom GOAT"), "Custom GOAT")
+        // Non-matching normal folder names must never be altered.
+        XCTAssertEqual(label("/Users/j/dev/my--project", nil), "my--project")
+        XCTAssertEqual(label("/Users/j/dev/foo--1234567890a.git", nil), "foo--1234567890a.git")
+        XCTAssertEqual(label("/Users/j/dev/foo--1234567890abc.git", nil), "foo--1234567890abc.git")
+        XCTAssertEqual(label("/Users/j/dev/foo-daba010135ed.git", nil), "foo-daba010135ed.git")
+        XCTAssertEqual(label("/Users/j/dev/--daba010135ed.git", nil), "--daba010135ed.git")
+        XCTAssertEqual(managedWorktreeSourceFolder("/home/ubuntu/.goat2/worktrees/goat--daba010135ed.git/lane-135dd0628862eb6b"), "goat")
+        XCTAssertEqual(managedWorktreeSourceFolder("/home/ubuntu/.goat2/worktrees/goat--daba010135ed/lane-135dd0628862eb6b"), "goat")
+    }
+
     func testTheRowNeverPrintsAProjectID() {
         let live = thread("live", projectID: uuid, projectName: uuid)
         XCTAssertNil(live.projectLabel)
