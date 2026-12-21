@@ -86,22 +86,37 @@ internal class LiveGoatCoreClientUsageAndCatalog(
                             .ifEmpty { rawModel.optNonNullString("displayName").trim() }
                             .ifEmpty { rawModel.optNonNullString("label").trim() }
                             .ifEmpty { slug }
-                        val reasoningOpt = rawModel.optJSONArray("options")?.let { opts ->
-                            (0 until opts.length()).firstNotNullOfOrNull { idx ->
-                                opts.optJSONObject(idx)?.takeIf { o ->
-                                    o.optNonNullString("role") == "reasoning" || o.optNonNullString("id") == "reasoningEffort"
+                        val capsObj = rawModel.optJSONObject("capabilities")
+                        val descriptorArrays = listOfNotNull(
+                            capsObj?.optJSONArray("optionDescriptors"),
+                            rawModel.optJSONArray("options"),
+                        )
+                        val reasoningOpt = descriptorArrays.firstNotNullOfOrNull { arr ->
+                            (0 until arr.length()).firstNotNullOfOrNull { idx ->
+                                arr.optJSONObject(idx)?.takeIf { o ->
+                                    val role = o.optNonNullString("role")
+                                    val optId = o.optNonNullString("id")
+                                    role == "reasoning" || optId == "reasoningEffort" || optId == "effort"
                                 }
                             }
                         }
-                        val optionEfforts = reasoningOpt?.optJSONArray("values")?.let { vals ->
+                        val rawChoices = reasoningOpt?.optJSONArray("options") ?: reasoningOpt?.optJSONArray("values")
+                        val optionEfforts = rawChoices?.let { vals ->
                             buildList(vals.length()) {
                                 for (v in 0 until vals.length()) {
-                                    val raw = if (vals.isNull(v)) "" else vals.optString(v, "").trim()
-                                    if (raw.isNotEmpty()) add(raw.replaceFirstChar { it.uppercaseChar() })
+                                    val obj = vals.optJSONObject(v)
+                                    val label = if (obj != null) {
+                                        obj.optNonNullString("label").trim()
+                                            .ifEmpty { obj.optNonNullString("id").trim().replaceFirstChar { it.uppercaseChar() } }
+                                    } else {
+                                        (if (vals.isNull(v)) "" else vals.optString(v, "").trim())
+                                            .replaceFirstChar { it.uppercaseChar() }
+                                    }
+                                    if (label.isNotEmpty()) add(label)
                                 }
                             }
                         }.orEmpty()
-                        val supportsReasoning = rawModel.optJSONObject("capabilities")?.optBoolean("supportsReasoning", false)
+                        val supportsReasoning = capsObj?.optBoolean("supportsReasoning", false)
                             ?: rawModel.optBoolean("supportsReasoningEffort", false)
                         val efforts = when {
                             optionEfforts.isNotEmpty() -> optionEfforts

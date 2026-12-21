@@ -324,12 +324,16 @@ internal class LiveGoatCoreClientOutboxSync(
                 val card = lineObj.optJSONObject("card") ?: continue
                 if (card.optJSONObject("engine") != null) {
                     val lineSeq = lineObj.optLong("seq", 0L)
-                    val cardToApply = if (card.optLong("appliedSeq", 0L) <= 0L && lineSeq > 0L) {
-                        JSONObject(card.toString()).put("appliedSeq", lineSeq)
-                    } else {
-                        card
+                    val cardSeq = card.optLong("appliedSeq", 0L)
+                    val effectiveSeq = maxOf(cardSeq, lineSeq)
+                    if (effectiveSeq > 0L || frames.threadModels.current(scoped.compositeId).modelId.isEmpty()) {
+                        val cardToApply = if (cardSeq <= 0L && lineSeq > 0L) {
+                            JSONObject(card.toString()).put("appliedSeq", lineSeq)
+                        } else {
+                            card
+                        }
+                        frames.threadModels.card(scoped.compositeId, cardToApply)
                     }
-                    frames.threadModels.card(scoped.compositeId, cardToApply)
                 }
             } else {
                 val seq = lineObj.optLong("seq", 0L)
@@ -438,9 +442,21 @@ internal class LiveGoatCoreClientOutboxSync(
             } else {
                 base.composerSelection
             }
+            val hubActiveName = workspaceFlow.value.activeEnvironmentName?.trim().orEmpty()
+            val nextEnvName = if (
+                hydratedEnvName == scoped.environmentId &&
+                base.environmentName.isNotBlank() &&
+                base.environmentName != scoped.environmentId &&
+                base.environmentName != "Host" &&
+                base.environmentName != hubActiveName
+            ) {
+                base.environmentName
+            } else {
+                hydratedEnvName
+            }
             base.copy(
                 title = hydratedTitle ?: base.title,
-                environmentName = hydratedEnvName,
+                environmentName = nextEnvName,
                 projectName = hydratedProjectName ?: base.projectName,
                 modelLabel = nextSelection.modelLabel,
                 composerSelection = nextSelection,

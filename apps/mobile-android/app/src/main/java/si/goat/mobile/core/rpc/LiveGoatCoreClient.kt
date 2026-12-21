@@ -642,10 +642,16 @@ class LiveGoatCoreClient private constructor(
         val remoteNodeId = machineRef.optString("nodeId", "").trim()
         if (transportEnvId.isBlank() || remoteNodeId.isEmpty() || remoteNodeId == transportEnvId) return
         val attached = runtime.resolveAttachedSocket(transportEnvId) ?: return
+        val scopeId = "ws:providers:remote:$transportEnvId:$remoteNodeId"
         val dedupKey = "$transportEnvId::$remoteNodeId"
+        if (remoteProvidersSentSocketByKey[dedupKey] == attached.socketId) return
+        if (runtime.rpcCoordinator.subscriptionIdForScope(transportEnvId, scopeId) != null) {
+            remoteProvidersSentSocketByKey[dedupKey] = attached.socketId
+            return
+        }
         if (remoteProvidersSentSocketByKey.put(dedupKey, attached.socketId) == attached.socketId) return
         val subscribed = runtime.subscribeOnHost(
-            scopeId = "ws:providers:remote:$transportEnvId:$remoteNodeId",
+            scopeId = scopeId,
             environmentId = transportEnvId,
             topic = TOPIC_SUBSCRIBE_PROVIDERS,
             params = JSONObject().put("machine", JSONObject(machineRef.toString())),

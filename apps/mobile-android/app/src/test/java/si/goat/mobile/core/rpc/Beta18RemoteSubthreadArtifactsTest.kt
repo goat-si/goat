@@ -443,7 +443,8 @@ class Beta18RemoteSubthreadArtifactsTest {
         }
         assertEquals("switchActiveHost to remote peer must send subscribe_providers { machine }", 1, subsFirst.size)
 
-        // Emit providers frame with reasoning options array (`role = reasoning`).
+        // Emit providers frame using canonical `goat2-contracts` `capabilities.optionDescriptors[].options[]`
+        // (omitting `supportsReasoning`) AND legacy `options[].values[]`.
         bridge.emitInboundFrame(
             HUB_ENV,
             socketId,
@@ -454,25 +455,57 @@ class Beta18RemoteSubthreadArtifactsTest {
                     "providers",
                     JSONArray().put(
                         JSONObject()
-                            .put("instanceId", "antigravity")
-                            .put("driver", "antigravity")
-                            .put("displayName", "Antigravity")
+                            .put("instanceId", "claude")
+                            .put("driver", "claude")
+                            .put("displayName", "Claude")
                             .put(
                                 "models",
-                                JSONArray().put(
-                                    JSONObject()
-                                        .put("id", "gemini-4-neon")
-                                        .put("label", "Gemini Neon")
-                                        .put(
-                                            "options",
-                                            JSONArray().put(
-                                                JSONObject()
-                                                    .put("id", "thought_level")
-                                                    .put("role", "reasoning")
-                                                    .put("values", JSONArray().put("low").put("medium").put("high").put("xhigh")),
+                                JSONArray()
+                                    .put(
+                                        JSONObject()
+                                            .put("slug", "claude-opus-5-5")
+                                            .put("name", "Claude Opus 5.5")
+                                            .put(
+                                                "capabilities",
+                                                JSONObject().put(
+                                                    "optionDescriptors",
+                                                    JSONArray()
+                                                        .put(
+                                                            JSONObject()
+                                                                .put("type", "select")
+                                                                .put("id", "effort")
+                                                                .put("label", "Effort")
+                                                                .put("role", "reasoning")
+                                                                .put(
+                                                                    "options",
+                                                                    JSONArray()
+                                                                        .put(JSONObject().put("id", "high").put("label", "High").put("isDefault", true))
+                                                                        .put(JSONObject().put("id", "max").put("label", "Max")),
+                                                                ),
+                                                        )
+                                                        .put(
+                                                            JSONObject()
+                                                                .put("type", "boolean")
+                                                                .put("id", "fastMode")
+                                                                .put("label", "Fast mode"),
+                                                        ),
+                                                ),
                                             ),
-                                        ),
-                                ),
+                                    )
+                                    .put(
+                                        JSONObject()
+                                            .put("id", "gemini-4-neon")
+                                            .put("label", "Gemini Neon")
+                                            .put(
+                                                "options",
+                                                JSONArray().put(
+                                                    JSONObject()
+                                                        .put("id", "thought_level")
+                                                        .put("role", "reasoning")
+                                                        .put("values", JSONArray().put("low").put("medium").put("high").put("xhigh")),
+                                                ),
+                                            ),
+                                    ),
                             ),
                     ),
                 )
@@ -480,11 +513,16 @@ class Beta18RemoteSubthreadArtifactsTest {
         )
         runCurrent()
         val models = client.runtime.frames.usageAndCatalog.availableModels(REMOTE_NODE)
-        assertEquals(1, models.size)
-        assertEquals("Gemini Neon", models.single().label)
-        assertEquals(listOf("Low", "Medium", "High", "Xhigh"), models.single().efforts)
+        assertEquals(2, models.size)
+        val opus = models.first { it.id == "claude-opus-5-5" }
+        assertEquals("Claude Opus 5.5", opus.label)
+        assertEquals(listOf("High", "Max"), opus.efforts)
+        val neon = models.first { it.id == "gemini-4-neon" }
+        assertEquals("Gemini Neon", neon.label)
+        assertEquals(listOf("Low", "Medium", "High", "Xhigh"), neon.efforts)
 
-        // Simulate disconnect + reconnect on a new socket; remote providers must re-subscribe cleanly.
+        // Simulate disconnect + reconnect on a new socket; remote providers must re-subscribe cleanly ONCE
+        // and subsequent remote thread opens on the reconnected socket must NOT send a duplicate.
         bridge.emitChange(
             NativeClientChange(
                 revision = 2L,
@@ -516,7 +554,127 @@ class Beta18RemoteSubthreadArtifactsTest {
             sub.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_PROVIDERS &&
                 sub.paramsJson?.contains(REMOTE_NODE) == true
         }
-        assertTrue("Reconnect must re-subscribe remote subscribe_providers { machine }", subsAfterReconnect.size >= 2)
+        assertEquals("Reconnect must replay remote subscribe_providers { machine } exactly once", 2, subsAfterReconnect.size)
+
+        // Opening another remote thread on the reconnected socket must NOT send a duplicate subscribe_providers.
+        client.observeThread("$REMOTE_NODE::thr-sub-after-reconnect")
+        runCurrent()
+        val subsAfterObserve = bridge.sentSubscriptions.filter { sub ->
+            sub.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_PROVIDERS &&
+                sub.paramsJson?.contains(REMOTE_NODE) == true
+        }
+        assertEquals("Opening remote thread after reconnect replay must NOT duplicate subscribe_providers", 2, subsAfterObserve.size)
+    }
+
+    @Test
+    fun p0_7_resyncPagePreservesHydratedFriendlyEnvNameAndIgnoresUnsequencedCheckpointModel() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val bridge = FakeNativeClientBridge()
+        var pageCall = 0
+        bridge.rpcResponder = { rpc ->
+            when (rpc.method) {
+                LiveGoatCoreClient.METHOD_READ_PAGE -> {
+                    pageCall += 1
+                    val json = if (pageCall == 1) {
+                        JSONObject()
+                            .put("machine", JSONObject().put("nodeId", "node-macbookpro2").put("name", "MacBook Pro 2"))
+                            .put(
+                                "lines",
+                                JSONArray().put(
+                                    JSONObject()
+                                        .put("seq", 50L)
+                                        .put("type", "thread.created")
+                                        .put("title", "MBP2 Task")
+                                        .put(
+                                            "engine",
+                                            JSONObject().put(
+                                                "modelSelection",
+                                                JSONObject().put("instanceId", "codex").put("model", "gpt-6.1-terra"),
+                                            ),
+                                        ),
+                                ),
+                            )
+                            .toString()
+                    } else {
+                        // Resync page with no top-level machine and an unsequenced stale checkpoint card (`seq=0, appliedSeq=0`).
+                        JSONObject()
+                            .put(
+                                "lines",
+                                JSONArray()
+                                    .put(
+                                        JSONObject()
+                                            .put("seq", 0L)
+                                            .put("type", "checkpoint")
+                                            .put(
+                                                "card",
+                                                JSONObject()
+                                                    .put("id", "thr-mbp2")
+                                                    .put("appliedSeq", 0L)
+                                                    .put(
+                                                        "engine",
+                                                        JSONObject().put(
+                                                            "modelSelection",
+                                                            JSONObject().put("instanceId", "pi").put("model", "stale-model"),
+                                                        ),
+                                                    ),
+                                            ),
+                                    )
+                                    .put(
+                                        JSONObject()
+                                            .put("seq", 51L)
+                                            .put("type", "item.completed")
+                                            .put(
+                                                "item",
+                                                JSONObject()
+                                                    .put("id", "msg-resync-1")
+                                                    .put("type", "assistant_message")
+                                                    .put("text", "Resynced message"),
+                                            ),
+                                    ),
+                            )
+                            .toString()
+                    }
+                    true to json
+                }
+                else -> true to "{}"
+            }
+        }
+        val (client, socketId) = attachHubWithRemotePeer(bridge, dispatcher, seedFleetPeer = false, seedRemoteCard = false)
+        // Register peer with raw nodeId as its initial fleet name so `read_page` routes via HUB_ENV
+        // and page 1's friendly `machine.name` ("MacBook Pro 2") is tested against page 2's resync fallback.
+        bridge.emitInboundFrame(
+            HUB_ENV,
+            socketId,
+            JSONObject()
+                .put("type", "fleet_summary")
+                .put("subId", "sub-fleet-summary")
+                .put("seq", 1)
+                .put(
+                    "machines",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("machine", JSONObject().put("nodeId", "node-macbookpro2").put("name", ""))
+                            .put("state", "online")
+                            .put("running", 1),
+                    ),
+                )
+                .toString(),
+        )
+        runCurrent()
+
+        val scoped = "node-macbookpro2::thr-mbp2"
+        client.runtime.outboxSync.loadThreadPage(scoped)
+        runCurrent()
+        val first = client.observeThread(scoped).value!!
+        assertEquals("MacBook Pro 2", first.environmentName)
+        assertEquals("gpt-6.1-terra", first.composerSelection.modelId)
+
+        // Second resync load must preserve friendly "MacBook Pro 2" and NOT overwrite live model with unsequenced checkpoint.
+        client.runtime.outboxSync.loadThreadPage(scoped)
+        runCurrent()
+        val second = client.observeThread(scoped).value!!
+        assertEquals("Resync page must preserve already-hydrated friendly machine name", "MacBook Pro 2", second.environmentName)
+        assertEquals("Unsequenced checkpoint must not overwrite existing live model", "gpt-6.1-terra", second.composerSelection.modelId)
     }
 
     // -------------------------------------------------------------------------
