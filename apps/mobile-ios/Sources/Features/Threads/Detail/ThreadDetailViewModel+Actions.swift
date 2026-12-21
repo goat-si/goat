@@ -179,6 +179,9 @@ extension ThreadDetailViewModel {
             return await enqueueSnapshotToOutbox(rawDraft: rawDraft, trimmed: trimmed, attachments: attachmentsSnapshot)
         }
 
+        // Starting a new turn clears any prior run's stop/unresponsive state so a fresh turn never inherits it.
+        ThreadRunStopCoordinator.shared.clear(for: self)
+
         let dispatchMode = ComposerSendPresentation.dispatchMode(trailingControlInput, action: action)
         // The saved copies stay while this send reads them, whatever is typed meanwhile.
         pinDraftAttachments(attachmentsSnapshot)
@@ -263,6 +266,10 @@ extension ThreadDetailViewModel {
         let trimmed = rawDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         let attachmentsSnapshot = stagedAttachments
         guard !trimmed.isEmpty || !attachmentsSnapshot.isEmpty else { return }
+        if ComposerSideChatCommand.parse(rawDraft) != nil
+            || resolveTypedSlashIntercept(text: rawDraft, attachmentCount: attachmentsSnapshot.count) != nil {
+            return
+        }
         await enqueueSnapshotToOutbox(rawDraft: rawDraft, trimmed: trimmed, attachments: attachmentsSnapshot)
     }
 
@@ -357,18 +364,20 @@ extension ThreadDetailViewModel {
         let requested = beginSnapshotRequest()
         do {
             let detail = try await client.stopThreadRun(threadID: threadID)
-            guard gen == explicitLoadGeneration else { return }
+            if gen != explicitLoadGeneration {
+                if !isStreamingActive && !runState.canStop {
+                    ThreadRunStopCoordinator.shared.clear(for: self)
+                }
+                return
+            }
             applyLoadedDetail(detail, requestedAt: requested)
             if !isStreamingActive && !runState.canStop {
                 ThreadRunStopCoordinator.shared.clear(for: self)
             }
         } catch {
             sendErrorMessage = error.localizedDescription
-            if !Self.isCancellation(error) && (isStreamingActive || runState.canStop) {
-                ThreadRunStopCoordinator.shared.markUnresponsive(for: self)
-            } else if !isStreamingActive && !runState.canStop {
-                ThreadRunStopCoordinator.shared.clear(for: self)
-            }
+            // Match RN `ThreadDetailScreen.tsx:582-598`: clear pending stop on interrupt RPC failure so user can retry.
+            ThreadRunStopCoordinator.shared.clear(for: self)
         }
     }
 
@@ -657,7 +666,11 @@ final class ThreadSlashInterceptRegistry {
     }
 
     func remove(for viewModel: ThreadDetailViewModel) {
-        entries.removeValue(forKey: ObjectIdentifier(viewModel))
+        remove(forID: ObjectIdentifier(viewModel))
+    }
+
+    func remove(forID key: ObjectIdentifier) {
+        entries.removeValue(forKey: key)
         prune()
     }
 

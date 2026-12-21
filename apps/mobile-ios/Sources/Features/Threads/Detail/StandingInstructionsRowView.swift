@@ -60,7 +60,7 @@ public enum StandingInstructionsParser {
         let expectedVersion = String(message[versionRange])
         var searchStart = openingRange.upperBound
         while searchStart < message.endIndex,
-              let closeRange = message.range(of: closingTag, options: [], range: searchStart..<message.endIndex) {
+              let closeRange = message.range(of: closingTag, options: [.literal], range: searchStart..<message.endIndex) {
             let candidate = String(message[openingRange.upperBound..<closeRange.lowerBound])
             let rest = message[closeRange.upperBound...]
             if version(for: candidate) == expectedVersion && (rest.isEmpty || rest.hasPrefix("\n\n")) {

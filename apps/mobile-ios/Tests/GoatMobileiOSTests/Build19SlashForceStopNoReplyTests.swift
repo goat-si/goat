@@ -614,4 +614,152 @@ final class Build19SlashForceStopNoReplyTests: XCTestCase {
         XCTAssertEqual(botRows.count, 1)
         XCTAssertEqual(botRows.first?.text, "Build 19 is green.")
     }
+
+    // MARK: - C-Gate R1 Regression Tests (P1-1, P1-2, P1-3, P1-4)
+
+    func testSlashInterceptRegistryHasNoRetainCycleWhenViewModelDeallocates() {
+        weak var weakVM: ThreadDetailViewModel?
+        do {
+            let client = Build19TestClient()
+            let vm = ThreadDetailViewModel(threadID: "thr-leak-check", machineID: "mac-studio", client: client)
+            weakVM = vm
+            vm.configureSlashInterceptHandlers(
+                ComposerSlashInterceptHandlers(
+                    boardOffered: true,
+                    usageLimitsOffered: true,
+                    onOpenStatus: {},
+                    onOpenBoard: {},
+                    onOpenUsageLimits: { true }
+                )
+            )
+        }
+        XCTAssertNil(weakVM, "ThreadSlashInterceptRegistry must not strongly retain ThreadDetailViewModel")
+    }
+
+    func testStaleUnresponsiveStopNeverLeaksOntoNewRunAndPinnedRunIDTargetsOriginalRun() async {
+        let client = Build19TestClient()
+        let run1Snap = makeSnapshot(threadID: "thr-multi-run", isRunning: true, runID: "run-1")
+        let run2Snap = makeSnapshot(threadID: "thr-multi-run", isRunning: true, runID: "run-2")
+        client.detailOverride = run1Snap
+        client.stopRunResult = run1Snap
+
+        let vm = ThreadDetailViewModel(threadID: "thr-multi-run", machineID: "mac-studio", client: client)
+        defer { ThreadRunStopCoordinator.shared.clear(for: vm) }
+
+        await vm.load()
+        ThreadRunStopCoordinator.shared.markUnresponsive(for: vm, runID: "run-1")
+        XCTAssertEqual(FloatingWorkingStatus.runStopStatus(for: vm)?.action, .forceStop)
+
+        // When Run 2 starts via a live snapshot advance (without calling clear), Run 1's stop must not bleed onto Run 2.
+        client.detailOverride = run2Snap
+        await vm.load()
+        XCTAssertNil(FloatingWorkingStatus.runStopStatus(for: vm))
+
+        // Starting a new turn via `sendDraft` also clears any prior unresponsive record.
+        ThreadRunStopCoordinator.shared.markUnresponsive(for: vm, runID: "run-2")
+        XCTAssertEqual(FloatingWorkingStatus.runStopStatus(for: vm)?.action, .forceStop)
+        vm.draftText = "Next turn"
+        let sent = await vm.sendDraft()
+        XCTAssertTrue(sent)
+        XCTAssertNil(FloatingWorkingStatus.runStopStatus(for: vm))
+
+        // Passing an explicit pinned runID targets the original stuck run, never the active newer run.
+        let ok = await vm.forceStopActiveRun(runID: "run-1")
+        XCTAssertTrue(ok)
+        XCTAssertEqual(client.forceStopCalls.last?.runID, "run-1")
+    }
+
+    func testBotStreamingNoReplyPrefixesStayHiddenWithoutPrematureReadReceipt() throws {
+        let lines: [[String: Any]] = [
+            [
+                "seq": 1,
+                "type": "run.started",
+                "runId": "r-stream",
+                "at": "2026-12-22T01:10:00Z",
+            ],
+            [
+                "seq": 2,
+                "type": "input.accepted",
+                "inputId": "u-stream",
+                "at": "2026-12-22T01:10:00Z",
+                "text": "Ping",
+                "createdBy": "user",
+            ],
+        ]
+        let pageData = try JSONSerialization.data(withJSONObject: ["lines": lines])
+        let pageJSON = String(data: pageData, encoding: .utf8)
+
+        for prefix in ["NO_REP", "[SIL", "```\nNO_RE", "NO_REPLY\n<USER_REQ", "(응답"] {
+            let snapshot = GoatBotPageProjection.project(
+                pageJSON: pageJSON,
+                activeMarkdownOverride: prefix,
+                botID: "bot-main",
+                chatID: "chat-1",
+                canOperate: true
+            )
+            XCTAssertTrue(snapshot.rows.filter { $0.kind == .bot }.isEmpty, "Streaming prefix leaked: \(prefix)")
+            let userRow = try XCTUnwrap(snapshot.rows.first(where: { $0.kind == .user }))
+            XCTAssertEqual(userRow.delivery, .sent, "Suppressed streaming prefix must not mark user message .read: \(prefix)")
+        }
+
+        // Legitimate non-plaintext code fence prefix must NOT be held back.
+        let codeSnapshot = GoatBotPageProjection.project(
+            pageJSON: pageJSON,
+            activeMarkdownOverride: "```swift\nlet x",
+            botID: "bot-main",
+            chatID: "chat-1",
+            canOperate: true
+        )
+        XCTAssertEqual(codeSnapshot.rows.filter { $0.kind == .bot }.count, 1)
+    }
+
+    func testUserNotifiedMirrorDeduplicatesAgainstAssistantMessageWithLeakedProtocolBlock() throws {
+        let lines: [[String: Any]] = [
+            [
+                "seq": 1,
+                "type": "run.started",
+                "runId": "r-dedup",
+                "at": "2026-12-22T01:20:00Z",
+            ],
+            [
+                "seq": 2,
+                "type": "item.completed",
+                "runId": "r-dedup",
+                "at": "2026-12-22T01:20:01Z",
+                "item": [
+                    "id": "a-dedup",
+                    "type": "assistant_message",
+                    "text": "Build 19 is green.\n\nuser\n<USER_REQUEST>\n[GOAT: leaked block]\n</USER_REQUEST>",
+                ],
+            ],
+            [
+                "seq": 3,
+                "type": "user.notified",
+                "runId": "r-dedup",
+                "kind": "result",
+                "source": "session",
+                "at": "2026-12-22T01:20:02Z",
+                "text": "Build 19 is green.",
+            ],
+            [
+                "seq": 4,
+                "type": "run.finished",
+                "runId": "r-dedup",
+                "at": "2026-12-22T01:20:03Z",
+            ],
+        ]
+        let pageData = try JSONSerialization.data(withJSONObject: ["lines": lines])
+        let pageJSON = String(data: pageData, encoding: .utf8)
+
+        let snapshot = GoatBotPageProjection.project(
+            pageJSON: pageJSON,
+            activeMarkdownOverride: nil,
+            botID: "bot-main",
+            chatID: "chat-1",
+            canOperate: true
+        )
+        let botRows = snapshot.rows.filter { $0.kind == .bot }
+        XCTAssertEqual(botRows.count, 1, "Leaked protocol block must not break user.notified mirror dedup")
+        XCTAssertEqual(botRows.first?.text, "Build 19 is green.")
+    }
 }

@@ -40,6 +40,20 @@ extension GoatBotPageProjection {
         ".", "!", "?", "…", "。", "！", "？",
     ]
 
+    private static let streamingInternalTailPrefixes: [String] = [
+        "user", "assistant", "model", "system",
+        "<user_request>", "</user_request>",
+        "<additional_metadata>", "</additional_metadata>",
+        "<remote_reports>", "</remote_reports>",
+        "[goat watchdog:", "[goat work ledger:", "[goat work queue]",
+        "[goat runtime note:",
+        "[goat: the agent in goat thread",
+        "[goat: this message came through goat's tools",
+    ]
+    private static let plaintextFenceInfos: [String] = [
+        "text", "txt", "plain", "plaintext", "markdown", "md",
+    ]
+
     struct UserNotifiedEntry {
         let seq: UInt64
         let runID: String?
@@ -62,22 +76,32 @@ extension GoatBotPageProjection {
         activeStreamingTexts: [String]
     ) -> Set<Int> {
         guard !entries.isEmpty else { return [] }
-        var remainingByRun = completedAssistantTextsByRun
-        var remainingStreaming = activeStreamingTexts
+        // Normalize completed & streaming texts through `sanitizeBotReplyText` so a leaked protocol block
+        // trailing an assistant_message never prevents deduplicating its clean `user.notified` mirror.
+        var remainingByRun: [String: [String]] = completedAssistantTextsByRun.mapValues { texts in
+            texts.map(sanitizeBotReplyText).filter { !$0.isEmpty }
+        }
+        var remainingStreaming = activeStreamingTexts.map(sanitizeBotReplyText).filter { !$0.isEmpty }
         var selected: Set<Int> = []
         for pair in entries {
             let entry = pair.entry
             if isPlaceholder(entry.text) { continue }
+            let sanitizedNotified = sanitizeBotReplyText(entry.text)
+            if sanitizedNotified.isEmpty || isPlaceholder(sanitizedNotified) { continue }
             if let rid = entry.runID, entry.source == "session" {
                 if var completed = remainingByRun[rid], !completed.isEmpty {
                     let allowSuffix = entry.kind == "result"
-                    if let idx = completed.firstIndex(where: { allowSuffix ? isFinalTextMirror(assistantText: $0, notifiedText: entry.text) : $0 == entry.text }) {
+                    if let idx = completed.firstIndex(where: {
+                        allowSuffix
+                            ? isFinalTextMirror(assistantText: $0, notifiedText: sanitizedNotified)
+                            : $0 == sanitizedNotified
+                    }) {
                         completed.remove(at: idx)
                         remainingByRun[rid] = completed
                         continue
                     }
                 }
-                if rid == activeRunID, let sIdx = remainingStreaming.firstIndex(of: entry.text) {
+                if rid == activeRunID, let sIdx = remainingStreaming.firstIndex(of: sanitizedNotified) {
                     remainingStreaming.remove(at: sIdx)
                     continue
                 }
@@ -369,7 +393,62 @@ extension GoatBotPageProjection {
         return (marker: marker, length: count, rest: line[end...])
     }
 
-    private static func isInternalTailAfterNoReply(_ rawTail: String) -> Bool {
+    /// Suppresses partial streaming prefixes of `NO_REPLY`, `[SILENT]`, `(응답 없음)`, fenced `NO_REPLY`,
+    /// or leaked `<USER_REQUEST>` tails (matching RN `mobileInternalTurnNotice.ts:310-371`) without stalling
+    /// legitimate non-plaintext code fences such as ```` ```swift ```` or ```` ```ts ````.
+    static func isSuppressedStreamingBotText(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return true }
+        if isPlaceholder(trimmed) { return true }
+        if isStreamingNonPlaintextCodeFence(trimmed) { return false }
+        if MobileWireFeedBridge.couldBeNoReplySuppressedPrefix(trimmed) { return true }
+
+        let normalized = trimmed
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        if isStreamingFencedNoReplyPrefix(normalized) { return true }
+
+        let splitIdx = normalized.firstIndex(of: "\n")
+        let firstLine = splitIdx.map { String(normalized[..<$0]) } ?? normalized
+        let rest = splitIdx.map { String(normalized[normalized.index(after: $0)...]) } ?? ""
+        if matchesRegex(noReplyFirstLineRegex, in: firstLine)
+            || matchesRegex(silentFirstLineRegex, in: firstLine) {
+            if isInternalTailAfterNoReply(rest, streaming: true) { return true }
+        }
+        if isInternalTailAfterNoReply(normalized, streaming: true) { return true }
+        return false
+    }
+
+    private static func isStreamingNonPlaintextCodeFence(_ text: String) -> Bool {
+        let firstLine = text.split(maxSplits: 1, omittingEmptySubsequences: false, whereSeparator: { $0 == "\n" || $0 == "\r" })
+            .first.map(String.init) ?? text
+        guard let opener = matchFenceRun(firstLine) else { return false }
+        let info = opener.rest.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !info.isEmpty else { return false }
+        return !plaintextFenceInfos.contains { $0.hasPrefix(info) }
+    }
+
+    private static func isStreamingFencedNoReplyPrefix(_ normalized: String) -> Bool {
+        let lines = normalized.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        guard let first = lines.first, let opener = matchFenceRun(first) else { return false }
+        let info = opener.rest.trimmingCharacters(in: .whitespaces).lowercased()
+        if !info.isEmpty && !plaintextFenceInfos.contains(where: { $0.hasPrefix(info) }) {
+            return false
+        }
+        let bodyLines = lines.dropFirst().map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        guard let firstBody = bodyLines.first else { return true }
+        let upper = firstBody.trimmingCharacters(in: CharacterSet(charactersIn: "`\"'()*[]<>_.-—–!…。")).uppercased()
+        if bodyLines.count == 1 {
+            return "NO_REPLY".hasPrefix(upper) || matchesRegex(noReplyFirstLineRegex, in: firstBody)
+        }
+        if matchesRegex(noReplyFirstLineRegex, in: firstBody), bodyLines.count == 2 {
+            let second = bodyLines[1]
+            return second.allSatisfy { $0 == opener.marker }
+        }
+        return false
+    }
+
+    private static func isInternalTailAfterNoReply(_ rawTail: String, streaming: Bool = false) -> Bool {
         let stripped = sanitizeBotReplyText(rawTail)
         if stripped.isEmpty { return true }
         let tailLines = stripped
@@ -385,7 +464,21 @@ extension GoatBotPageProjection {
             if tailLines.count == 1 || !standaloneRoleHeaders.contains(first.lowercased()) {
                 return true
             }
-            return matchesRegex(internalTailLineRegex, in: tailLines[1])
+            let second = tailLines[1]
+            if matchesRegex(internalTailLineRegex, in: second) { return true }
+            if streaming && tailLines.count == 2 {
+                let lowerSecond = second.lowercased()
+                if streamingInternalTailPrefixes.contains(where: { $0.hasPrefix(lowerSecond) }) {
+                    return true
+                }
+            }
+            return false
+        }
+        if streaming && tailLines.count == 1 {
+            let lowerFirst = first.lowercased()
+            if streamingInternalTailPrefixes.contains(where: { $0.hasPrefix(lowerFirst) }) {
+                return true
+            }
         }
         return false
     }
@@ -553,15 +646,22 @@ extension GoatBotPageProjection {
     }
 
     /// Strips leaked `<USER_REQUEST>` / `<ADDITIONAL_METADATA>` / `<remote_reports>` protocol blocks from
-    /// emitted `.bot` rows and removes any `.bot` row that becomes empty or suppressed after stripping.
+    /// emitted `.bot` rows and removes any `.bot` row that becomes empty or suppressed (including streaming
+    /// `NO_REPLY` / `[SILENT]` / fenced prefixes) BEFORE read-receipt correlation runs.
     private static func sanitizeBotRows(_ rows: inout [GoatBotChatRow]) {
         var cleaned: [GoatBotChatRow] = []
         cleaned.reserveCapacity(rows.count)
         for var row in rows {
             if row.kind == .bot {
-                if isPlaceholder(row.text) { continue }
+                if row.isStreaming {
+                    if isSuppressedStreamingBotText(row.text) { continue }
+                } else {
+                    if isPlaceholder(row.text) { continue }
+                }
                 let sanitized = sanitizeBotReplyText(row.text)
-                if sanitized.isEmpty || isPlaceholder(sanitized) { continue }
+                if sanitized.isEmpty || (row.isStreaming ? isSuppressedStreamingBotText(sanitized) : isPlaceholder(sanitized)) {
+                    continue
+                }
                 if sanitized != row.text { row.text = sanitized }
             }
             cleaned.append(row)

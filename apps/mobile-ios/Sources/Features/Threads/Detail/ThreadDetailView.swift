@@ -249,10 +249,16 @@ public struct ThreadDetailView: View {
             ThreadSessionStatusSheetView(viewModel: viewModel, chrome: chrome)
                 .environment(\.goatPalette, palette)
         }
-        .onAppear { syncSlashInterceptHandlers() }
-        .onChange(of: chrome.snapshot.board?.boardID) { _, _ in syncSlashInterceptHandlers() }
-        .onChange(of: viewModel.isDetailLoaded) { _, _ in syncSlashInterceptHandlers() }
-        .onDisappear { viewModel.clearSlashInterceptHandlers() }
+        .modifier(
+            ThreadSlashAndStopLifecycleModifier(
+                viewModel: viewModel,
+                chrome: chrome,
+                hasBoard: composerBoardOpener != nil,
+                canOpenUsage: navigator?.canOpen(.settingsUsage) == true,
+                navigator: navigator,
+                isSessionStatusSheetPresented: $isSessionStatusSheetPresented
+            )
+        )
         .sheet(isPresented: historySearchPresented) {
             if let history = historySearchViewModel {
                 HistorySearchSheetView(
@@ -529,23 +535,6 @@ public struct ThreadDetailView: View {
             available: chrome.available(with: resolvedDestinations)
         ) else { return nil }
         return { chrome.perform(.openBoard, destinations: resolvedDestinations, messages: viewModel.messages) }
-    }
-
-    private func syncSlashInterceptHandlers() {
-        let canOpenUsage = navigator?.canOpen(.settingsUsage) == true
-        viewModel.configureSlashInterceptHandlers(
-            ComposerSlashInterceptHandlers(
-                boardOffered: composerBoardOpener != nil,
-                usageLimitsOffered: canOpenUsage,
-                onOpenStatus: { isSessionStatusSheetPresented = true },
-                onOpenBoard: composerBoardOpener,
-                onOpenUsageLimits: canOpenUsage ? {
-                    guard let route = GoatRoute.settingsPageRoute(.settingsUsage) else { return false }
-                    navigator?.navigate(route)
-                    return true
-                } : nil
-            )
-        )
     }
 
     private var deliveryContext: ThreadDeliveryContext {
