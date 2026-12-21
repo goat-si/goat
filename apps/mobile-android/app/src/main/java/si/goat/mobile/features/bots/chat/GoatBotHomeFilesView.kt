@@ -1,6 +1,5 @@
 package si.goat.mobile.features.bots.chat
 
-import android.graphics.BitmapFactory
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -44,13 +43,17 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
@@ -406,7 +409,7 @@ private fun BotFilesFilterPills(
             Surface(
                 modifier = Modifier
                     .weight(1f)
-                    .heightIn(min = 38.dp)
+                    .heightIn(min = GoatTokens.MinTouchTarget)
                     .clip(CircleShape)
                     .clickable(role = Role.Tab) { onSelect(pill) }
                     .semantics { this.selected = isSelected },
@@ -618,21 +621,36 @@ internal fun GoatBotFilePreviewSheet(
                         }
                     }
                     state.preview is GoatBotFilePreview.Image -> {
-                        val decoded = remember(state.preview.bytes) {
-                            decodeBoundedMediaBitmap(state.preview.bytes, targetWidthPx = 1024)?.image
-                                ?: BitmapFactory.decodeByteArray(state.preview.bytes, 0, state.preview.bytes.size)?.asImageBitmap()
+                        val decodeState by produceState<BotImageDecodeState>(
+                            initialValue = BotImageDecodeState.Decoding,
+                            key1 = state.preview.bytes,
+                        ) {
+                            value = withContext(Dispatchers.Default) {
+                                val img = decodeBoundedMediaBitmap(state.preview.bytes, targetWidthPx = 1024)?.image
+                                if (img != null) BotImageDecodeState.Ready(img) else BotImageDecodeState.Failed
+                            }
                         }
-                        if (decoded != null) {
-                            Image(
-                                bitmap = decoded,
+                        when (val current = decodeState) {
+                            BotImageDecodeState.Decoding -> Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.foregroundMuted)
+                                Text(
+                                    text = if (isKo) "미리보기 불러오는 중…" else "Loading preview…",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.foregroundMuted,
+                                )
+                            }
+                            is BotImageDecodeState.Ready -> Image(
+                                bitmap = current.bitmap,
                                 contentDescription = state.file.fileName,
                                 contentScale = ContentScale.Fit,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp)),
                             )
-                        } else {
-                            Text(
+                            BotImageDecodeState.Failed -> Text(
                                 text = if (isKo) "이미지를 디코딩할 수 없습니다." else "Could not decode image preview.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.foregroundMuted,
@@ -651,4 +669,10 @@ internal fun GoatBotFilePreviewSheet(
             Spacer(modifier = Modifier.size(4.dp))
         }
     }
+}
+
+private sealed interface BotImageDecodeState {
+    data object Decoding : BotImageDecodeState
+    data class Ready(val bitmap: ImageBitmap) : BotImageDecodeState
+    data object Failed : BotImageDecodeState
 }

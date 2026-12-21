@@ -3,7 +3,6 @@ package si.goat.mobile.features.bots.chat
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -186,9 +185,6 @@ private fun GoatBotChatScreenContent(
         if (viewModel.uiState.value.loadState is GoatBotLoadState.Idle) {
             viewModel.load()
         }
-    }
-    BackHandler(enabled = state.findOpen) {
-        viewModel.closeFind()
     }
     val snapshot = state.snapshot
     val botName = snapshot?.botName?.takeIf { it.isNotBlank() } ?: "GOAT Bot"

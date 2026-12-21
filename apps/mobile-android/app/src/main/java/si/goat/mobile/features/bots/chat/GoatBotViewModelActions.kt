@@ -258,7 +258,7 @@ internal class GoatBotHistoryRefreshController(
                     }
                     is M4CResult.Success -> if (generation == loadGeneration.get()) {
                         snapshotEpoch.incrementAndGet()
-                        editState { it.copy(loadState = GoatBotLoadState.Loaded(result.value)) }
+                        editState { s -> reconcileBotFilesWithSnapshot(s.copy(loadState = GoatBotLoadState.Loaded(result.value)), s.snapshot, result.value, explicitReload = true) }
                         ensureLiveUpdates()
                     }
                 }
@@ -285,7 +285,7 @@ internal class GoatBotHistoryRefreshController(
                     }
                     is M4CResult.Success -> if (generation == loadGeneration.get()) {
                         snapshotEpoch.incrementAndGet()
-                        editState { it.copy(loadState = GoatBotLoadState.Loaded(result.value)) }
+                        editState { s -> reconcileBotFilesWithSnapshot(s.copy(loadState = GoatBotLoadState.Loaded(result.value)), s.snapshot, result.value, explicitReload = false) }
                     }
                 }
             } catch (cancelled: CancellationException) {
@@ -299,4 +299,40 @@ internal class GoatBotHistoryRefreshController(
             }
         }
     }
+}
+
+/**
+ * Reconciles `botFiles*` state against newly loaded snapshots (`S2-P1-8`) so `pullRefresh()` /
+ * `load()` updates always surface in Bot Home -> Files and stale offline `FAILED` states clear
+ * automatically on reconnect.
+ */
+internal fun reconcileBotFilesWithSnapshot(
+    state: GoatBotFullUiState,
+    previousSnapshot: GoatBotFullSnapshot?,
+    snapshot: GoatBotFullSnapshot,
+    explicitReload: Boolean,
+): GoatBotFullUiState {
+    if (!snapshot.isOnline || state.botFilesPhase == GoatBotFilesLoadPhase.LOADING) return state
+    val hadStickyFailure = state.botFilesPhase == GoatBotFilesLoadPhase.FAILED
+    val snapshotFilesChanged = previousSnapshot == null ||
+        snapshot.libraryFiles != previousSnapshot.libraryFiles ||
+        snapshot.librarySupported != previousSnapshot.librarySupported ||
+        snapshot.libraryTruncated != previousSnapshot.libraryTruncated
+    val shouldAdopt = hadStickyFailure ||
+        (explicitReload && (snapshot.libraryFiles.isNotEmpty() || snapshotFilesChanged || !snapshot.librarySupported)) ||
+        (snapshotFilesChanged && (snapshot.libraryFiles.isNotEmpty() || !snapshot.librarySupported || state.botFiles == previousSnapshot?.libraryFiles))
+    if (!shouldAdopt) return state
+    val nextPhase = when {
+        hadStickyFailure -> GoatBotFilesLoadPhase.LOADED
+        state.botFilesPhase == GoatBotFilesLoadPhase.LOADED -> GoatBotFilesLoadPhase.LOADED
+        snapshot.libraryFiles.isNotEmpty() || !snapshot.librarySupported -> GoatBotFilesLoadPhase.LOADED
+        else -> state.botFilesPhase
+    }
+    return state.copy(
+        botFilesPhase = nextPhase,
+        botFiles = snapshot.libraryFiles,
+        botFilesSupported = snapshot.librarySupported,
+        botFilesTruncated = snapshot.libraryTruncated,
+        botFilesError = null,
+    )
 }

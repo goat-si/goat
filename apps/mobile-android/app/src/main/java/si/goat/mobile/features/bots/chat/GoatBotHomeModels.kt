@@ -596,6 +596,13 @@ internal fun renderGoatBotUiState(
         state.findSelectedIndex in findMatches.indices -> state.findSelectedIndex
         else -> findMatches.lastIndex
     }
+    val resolvedFocusedFind = if (!state.findOpen || findMatches.isEmpty()) {
+        null
+    } else {
+        state.focusedFindMatch?.takeIf { prev ->
+            findMatches.any { it.entryId == prev.entryId && it.occurrence == prev.occurrence }
+        } ?: findMatches.getOrNull(selectedFind)
+    }
     val hasDraft = state.composerText.isNotBlank() || state.attachments.isNotEmpty()
     val hasActiveRun = !snap?.activeRunId.isNullOrBlank()
     val chatReady = snap?.isOnline == true &&
@@ -611,6 +618,7 @@ internal fun renderGoatBotUiState(
         findMatchEntryIds = findMatchEntryIds,
         findMatches = findMatches,
         findSelectedIndex = selectedFind,
+        focusedFindMatch = resolvedFocusedFind,
         showsStopAction = !hasDraft && hasActiveRun,
         composerMenuActions = if (chatReady) GoatBotComposerMenuResolver.actions(snap) else emptyList(),
     )

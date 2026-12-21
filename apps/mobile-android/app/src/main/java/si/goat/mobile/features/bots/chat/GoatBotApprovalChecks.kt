@@ -71,13 +71,18 @@ internal fun applyGoatBotLoadedSnapshot(
     snapshot: GoatBotFullSnapshot,
     submittedText: String?,
     submittedAttachmentIds: Set<String>,
-): GoatBotFullUiState = state.copy(
-    loadState = GoatBotLoadState.Loaded(snapshot),
-    composerText = if (submittedText != null && state.composerText == submittedText) "" else state.composerText,
-    attachments = if (submittedAttachmentIds.isEmpty()) {
-        state.attachments
-    } else {
-        state.attachments.filterNot { a -> a.id in submittedAttachmentIds }
-    },
-    actionErrorMessage = null,
+): GoatBotFullUiState = reconcileBotFilesWithSnapshot(
+    state = state.copy(
+        loadState = GoatBotLoadState.Loaded(snapshot),
+        composerText = if (submittedText != null && state.composerText == submittedText) "" else state.composerText,
+        attachments = if (submittedAttachmentIds.isEmpty()) {
+            state.attachments
+        } else {
+            state.attachments.filterNot { a -> a.id in submittedAttachmentIds }
+        },
+        actionErrorMessage = null,
+    ),
+    previousSnapshot = state.snapshot,
+    snapshot = snapshot,
+    explicitReload = false,
 )

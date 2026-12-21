@@ -119,6 +119,8 @@ internal object LiveGoatBotFullSupport {
                 generation = 0L,
                 createdAtMs = runtime.clockMs(),
                 baselineProfileJson = null,
+                baselineThreadModelSignature = null,
+                isPrimarySessionThread = isPrimarySessionThread,
                 scopedThreadKey = scopedKey,
             )
         },

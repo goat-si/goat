@@ -272,14 +272,9 @@ internal fun GoatBotTranscript(
         onAnswerFreeform(id, text)
     }
 
-    PullToRefreshBox(
-        isRefreshing = isRefreshing,
-        onRefresh = { onRefresh?.invoke() },
-        modifier = Modifier
-            .fillMaxSize()
-            .testTag("goat-bot-chat-ptr"),
-    ) {
-        LazyColumn(
+    val transcriptBody: @Composable () -> Unit = {
+        Box(modifier = Modifier.fillMaxSize()) {
+            LazyColumn(
             state = listState,
             reverseLayout = true,
             modifier = Modifier.fillMaxSize(),
@@ -390,6 +385,20 @@ internal fun GoatBotTranscript(
                     .padding(bottom = 8.dp),
             )
         }
+        }
+    }
+    if (onRefresh != null) {
+        PullToRefreshBox(
+            isRefreshing = isRefreshing,
+            onRefresh = onRefresh,
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("goat-bot-chat-ptr"),
+        ) {
+            transcriptBody()
+        }
+    } else {
+        transcriptBody()
     }
 }
 

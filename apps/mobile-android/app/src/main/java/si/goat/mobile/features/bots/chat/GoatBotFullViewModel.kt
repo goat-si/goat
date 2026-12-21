@@ -99,7 +99,7 @@ class GoatBotFullViewModel(
                         autoRecoveryReloads = 0
                     }
                     snapshotEpoch.incrementAndGet()
-                    edit { it.copy(loadState = GoatBotLoadState.Loaded(result.value)) }
+                    edit { s -> reconcileBotFilesWithSnapshot(s.copy(loadState = GoatBotLoadState.Loaded(result.value)), s.snapshot, result.value, explicitReload = true) }
                     ensureLiveUpdatesStarted()
                 }
             }
@@ -146,7 +146,7 @@ class GoatBotFullViewModel(
                     return@collect
                 }
                 if (nextSnap != null) {
-                    edit { it.copy(loadState = GoatBotLoadState.Loaded(nextSnap)) }
+                    edit { s -> reconcileBotFilesWithSnapshot(s.copy(loadState = GoatBotLoadState.Loaded(nextSnap)), s.snapshot, nextSnap, explicitReload = false) }
                 }
             }
         }
@@ -392,8 +392,14 @@ class GoatBotFullViewModel(
 
     // An error left in the chat stays there; the sheet alerts only for its own actions (RN MobileBotFollowedThread.tsx:48-50).
     fun openHomeSheet() {
-        edit { it.copy(homeSheetOpen = true, findOpen = false, actionErrorMessage = null) }
+        edit {
+            it.copy(
+                homeSheetOpen = true, findOpen = false, findQuery = "", findMatchEntryIds = emptyList(),
+                findMatches = emptyList(), findSelectedIndex = -1, focusedFindMatch = null, actionErrorMessage = null,
+            )
+        }
         if (uiState.value.snapshot?.routineContext != null) load()
+        if (uiState.value.homeTab == GoatBotHomeTab.LIBRARY) filesController.loadBotFiles(force = true)
     }
 
     fun dismissActionError() = edit { it.copy(actionErrorMessage = null) }
@@ -454,20 +460,20 @@ class GoatBotFullViewModel(
     fun openNewChat() {
         val state = _uiState.value
         if (state.isSwitchingChat || state.snapshot?.chatTabsSupported != true) return
-        runMutating({ it.copy(isSwitchingChat = true, actionErrorMessage = null) }, { it.copy(isSwitchingChat = false) }, { service.openNewChat() })
+        runMutating({ it.copy(isSwitchingChat = true, findOpen = false, findQuery = "", focusedFindMatch = null, actionErrorMessage = null) }, { it.copy(isSwitchingChat = false) }, { service.openNewChat() })
     }
 
     fun reopenClosedChat() {
         val state = _uiState.value
         val snap = state.snapshot ?: return
         if (state.isSwitchingChat || !snap.chatTabsSupported || !snap.canReopenClosedChat) return
-        runMutating({ it.copy(isSwitchingChat = true, actionErrorMessage = null) }, { it.copy(isSwitchingChat = false) }, { service.reopenClosedChat() })
+        runMutating({ it.copy(isSwitchingChat = true, findOpen = false, findQuery = "", focusedFindMatch = null, actionErrorMessage = null) }, { it.copy(isSwitchingChat = false) }, { service.reopenClosedChat() })
     }
 
     fun selectChatTab(tabId: String, threadId: String) {
         val state = _uiState.value
         if (state.isSwitchingChat || state.snapshot?.activeChatTabId == tabId) return
-        runMutating({ it.copy(isSwitchingChat = true, actionErrorMessage = null) }, { it.copy(isSwitchingChat = false) }, { service.selectChatTab(tabId, threadId) })
+        runMutating({ it.copy(isSwitchingChat = true, findOpen = false, findQuery = "", focusedFindMatch = null, actionErrorMessage = null) }, { it.copy(isSwitchingChat = false) }, { service.selectChatTab(tabId, threadId) })
     }
 
     fun closeChatTab(threadId: String) {

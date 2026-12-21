@@ -453,6 +453,15 @@ class Beta19BotsDeferredFilesTest {
         svc.loadSnapshot()
         svc.selectModel(ComposerSelection(modelId = "gemini-4-neon", effort = "High", providerInstanceId = "antigravity"))
 
+        // 0. P1-#1 regression: refreshFromLocalState() BEFORE async bot_changed arrives MUST keep
+        //    the optimistic pick (baselineProfileJson is pre-RPC, so zero premature snap-back!).
+        val beforeBotChanged = (svc.refreshFromLocalState() as M4CResult.Success).value
+        assertEquals(
+            "Pre-bot_changed refresh must retain optimistic selection without snapping back",
+            "gemini-4-neon",
+            beforeBotChanged.selectedModel?.modelId,
+        )
+
         // 1. Authoritative bot_changed from another device clears pending override immediately.
         bridge.emitInboundFrame(
             "env-hub",
@@ -624,6 +633,30 @@ class Beta19BotsDeferredFilesTest {
         client.runtime.threadFlows[scopedKey]!!.value = client.runtime.defaultThreadSnapshot(scopedKey).copy(isStreaming = false)
         val afterFinish = (svc.refreshFromLocalState() as M4CResult.Success).value
         assertNull("Deferred switch clears automatically when run ends", afterFinish.deferredModelSwitch)
+
+        // P1-#2 regression: secondary chat tab does NOT inherit primary deferredModelSwitch and
+        // routes selectModel via `change_thread` instead of mutating primary `update_bot`.
+        val tab2ScopedKey = HostScopedThreadId.format("env-hub", "thr-tab-2")
+        client.runtime.frames.threadModels.apply(
+            tab2ScopedKey,
+            JSONObject().put("modelSelection", JSONObject().put("instanceId", "codex").put("model", "gpt-5.4")),
+        )
+        client.runtime.threadFlows.getOrPut(tab2ScopedKey) {
+            kotlinx.coroutines.flow.MutableStateFlow(client.runtime.defaultThreadSnapshot(tab2ScopedKey))
+        }.value = client.runtime.defaultThreadSnapshot(tab2ScopedKey).copy(isStreaming = true)
+        val tab2Loaded = (svc.selectChatTab("tab-2", "thr-tab-2") as M4CResult.Success).value
+        assertNull("Secondary chat tab must NOT show primary bot's deferred switch banner", tab2Loaded.deferredModelSwitch)
+
+        val updateBotCountBeforeTab2 = bridge.sentRpcs.count { it.method == "update_bot" }
+        assertTrue(
+            svc.selectModel(ComposerSelection(modelId = "gemini-4-neon", effort = "High", providerInstanceId = "antigravity"))
+                is M4CResult.Success,
+        )
+        assertEquals("Secondary tab selectModel must NOT call update_bot", updateBotCountBeforeTab2, bridge.sentRpcs.count { it.method == "update_bot" })
+        val changeThreadRpc = bridge.sentRpcs.last { it.method == "change_thread" }
+        val changeParams = JSONObject(changeThreadRpc.paramsJson)
+        assertEquals("thr-tab-2", changeParams.getString("threadId"))
+        assertEquals("thought_level", changeParams.getJSONObject("modelSelection").getJSONArray("options").getJSONObject(0).getString("id"))
     }
 
     // ---- S1-P1-17: Remote Hub bot routines never hit local secondary & resolveProposal routes direct Hub ----
@@ -942,18 +975,55 @@ class Beta19BotsDeferredFilesTest {
         assertEquals(listOf(GoatBotFilesPeriod.TODAY, GoatBotFilesPeriod.WEEK), grouped.groups.map { it.period })
         assertEquals(1, grouped.hiddenCount)
 
-        // ViewModel Home -> Library tab auto-loads files and opens inline preview.
-        val previewSvc = PreviewGoatBotFullService(
-            GoatBotFullSnapshot(
-                botName = "GOAT Bot",
-                machineName = "Mac Studio",
-                isOnline = true,
-                entries = emptyList(),
-                routines = emptyList(),
-                libraryFiles = listOf(todayFile, weekFile),
-            ),
+        // P2-#6 regression: binary base64 payloads return Unavailable (never garbled U+FFFD text)
+        // and SVG returns Text instead of raster Image.
+        val binaryBytes = byteArrayOf(0xFF.toByte(), 0xFE.toByte(), 0x00, 0x01, 0x80.toByte())
+        val binaryPreview = si.goat.mobile.features.bots.LiveGoatBotFilesClient.parseBotArtifactReadPreview(
+            JSONObject()
+                .put("status", "chunk")
+                .put("eof", true)
+                .put("mimeType", "application/octet-stream")
+                .put("dataBase64", Base64.encodeToString(binaryBytes, Base64.NO_WRAP)),
+            GoatBotLibraryFile("bin/archive.bin", 5L, 0L),
         )
-        val vm = GoatBotFullViewModel(service = previewSvc, clock = { nowMs })
+        assertTrue("Binary payload must return Unavailable, not garbled UTF-8 text", binaryPreview is GoatBotFilePreview.Unavailable)
+
+        val svgBytes = "<svg xmlns=\"http://www.w3.org/2000/svg\"/>".toByteArray(Charsets.UTF_8)
+        val svgPreview = si.goat.mobile.features.bots.LiveGoatBotFilesClient.parseBotArtifactReadPreview(
+            JSONObject()
+                .put("status", "chunk")
+                .put("eof", true)
+                .put("mimeType", "image/svg+xml")
+                .put("dataBase64", Base64.encodeToString(svgBytes, Base64.NO_WRAP)),
+            GoatBotLibraryFile("icons/logo.svg", svgBytes.size.toLong(), 0L, mimeType = "image/svg+xml"),
+        )
+        assertEquals(
+            "SVG must decode as Text rather than failing raster BitmapFactory decode",
+            GoatBotFilePreview.Text("<svg xmlns=\"http://www.w3.org/2000/svg\"/>", truncated = false),
+            svgPreview,
+        )
+
+        // ViewModel Home -> Library tab auto-loads files, reconciles pullRefresh(), clears sticky offline failure, and opens preview.
+        val newFile = GoatBotLibraryFile("reports/new-after-ptr.md", 2048L, nowMs)
+        var currentSnap = GoatBotFullSnapshot(
+            botName = "GOAT Bot",
+            machineName = "Mac Studio",
+            isOnline = true,
+            entries = emptyList(),
+            routines = emptyList(),
+            libraryFiles = listOf(todayFile, weekFile),
+        )
+        val dynamicSvc = object : PreviewGoatBotFullService(currentSnap) {
+            override suspend fun loadSnapshot(): M4CResult<GoatBotFullSnapshot> = M4CResult.Success(currentSnap)
+            override suspend fun refreshSnapshot(): M4CResult<GoatBotFullSnapshot> = M4CResult.Success(currentSnap)
+            override suspend fun loadBotFiles(): M4CResult<si.goat.mobile.features.bots.chat.GoatBotFilesListingResult> =
+                if (!currentSnap.isOnline) {
+                    M4CResult.Failure(M4CServiceError.Offline("Offline"))
+                } else {
+                    M4CResult.Success(si.goat.mobile.features.bots.chat.GoatBotFilesListingResult(currentSnap.libraryFiles))
+                }
+        }
+        val vm = GoatBotFullViewModel(service = dynamicSvc, clock = { nowMs })
         vm.load()
         runCurrent()
         vm.openHomeSheet()
@@ -961,6 +1031,24 @@ class Beta19BotsDeferredFilesTest {
         runCurrent()
         assertEquals(GoatBotFilesLoadPhase.LOADED, vm.uiState.value.botFilesPhase)
         assertEquals(2, vm.uiState.value.botFiles.size)
+
+        // P1-#3a regression: pullRefresh() surfaces new snapshot.libraryFiles even after botFilesPhase == LOADED.
+        currentSnap = currentSnap.copy(libraryFiles = listOf(todayFile, weekFile, newFile))
+        vm.pullRefresh()
+        runCurrent()
+        assertEquals("pullRefresh must reconcile state.botFiles with fresh snapshot.libraryFiles", 3, vm.uiState.value.botFiles.size)
+
+        // P1-#3b regression: offline failure clears when reconnecting with an online empty snapshot.
+        currentSnap = currentSnap.copy(isOnline = false, libraryFiles = emptyList())
+        vm.loadBotFiles(force = true)
+        runCurrent()
+        assertEquals(GoatBotFilesLoadPhase.FAILED, vm.uiState.value.botFilesPhase)
+        currentSnap = currentSnap.copy(isOnline = true, libraryFiles = emptyList())
+        vm.pullRefresh()
+        runCurrent()
+        assertEquals("Online reconnect must clear sticky offline FAILED phase", GoatBotFilesLoadPhase.LOADED, vm.uiState.value.botFilesPhase)
+        assertNull(vm.uiState.value.botFilesError)
+
         vm.openBotFilePreview(todayFile)
         runCurrent()
         assertNotNull(vm.uiState.value.presentedFilePreview)
@@ -1045,6 +1133,15 @@ class Beta19BotsDeferredFilesTest {
         // Verify GoatBotChatChrome delegates to ConversationFindBar (FocusRequester auto-focus + excerpt).
         val chromeSrc = readMainSource("features/bots/chat/GoatBotChatChrome.kt")
         assertTrue("GoatBotChatChrome must use ConversationFindBar", chromeSrc.contains("ConversationFindBar("))
+
+        // P1-#4 regression: opening Home sheet closes Find AND clears focusedFindMatch so auto-scroll is never stuck.
+        assertNotNull(vm.uiState.value.focusedFindMatch)
+        vm.openHomeSheet()
+        runCurrent()
+        assertFalse(vm.uiState.value.findOpen)
+        assertEquals("", vm.uiState.value.findQuery)
+        assertTrue(vm.uiState.value.findMatches.isEmpty())
+        assertNull("openHomeSheet must clear focusedFindMatch", vm.uiState.value.focusedFindMatch)
     }
 
     // ---- S2-P1-13: BotChat Pull-to-Refresh ----
@@ -1115,5 +1212,50 @@ class Beta19BotsDeferredFilesTest {
         } finally {
             controller.pause().stop().destroy()
         }
+    }
+
+    // ---- Board seq 920 P2 Addendum: Bot list preview strips markdown table separators (EN & KO) ----
+
+    @Test
+    fun seq920_botPlainLineAndStatusStripMarkdownTableSeparatorsAndPipesEnKo() {
+        val koTable = """
+            | 항목 | 상태 |
+            | --- | :---: |
+            | 빌드 | 완료 |
+        """.trimIndent()
+        assertEquals("항목 상태 빌드 완료", si.goat.mobile.features.bots.botPlainLine(koTable))
+
+        val enTable = """
+            | Service | Result |
+            | :--- | ---: |
+            | Android | Green |
+        """.trimIndent()
+        assertEquals("Service Result Android Green", si.goat.mobile.features.bots.botPlainLine(enTable))
+
+        // Already-flattened separator fragments from card latestAnswerExcerpt (observed on bot "아이린").
+        assertEquals(
+            "항목 상태 빌드 완료",
+            si.goat.mobile.features.bots.botPlainLine("항목 상태 --- --- 빌드 완료"),
+        )
+        assertEquals(
+            "Service Result Android Green",
+            si.goat.mobile.features.bots.botPlainLine("Service Result :--- ---: Android Green"),
+        )
+        assertEquals("", si.goat.mobile.features.bots.botPlainLine("| --- | --- |"))
+        assertEquals("", si.goat.mobile.features.bots.botPlainLine("--- ---"))
+        assertEquals("", si.goat.mobile.features.bots.botPlainLine("___"))
+
+        // When a bot's latestAnswer is only a table separator, botStatusLine falls back to purpose/role instead of "--- ---".
+        val irene = si.goat.mobile.features.bots.BotRosterEntry(
+            id = "bot-irene",
+            name = "아이린",
+            isMain = false,
+            purpose = "일정 요약 도우미",
+            latestAnswer = "| --- | --- |",
+        )
+        assertEquals(
+            "일정 요약 도우미",
+            si.goat.mobile.features.bots.botStatusLine(irene, "Mac Studio", 0L).subtitle,
+        )
     }
 }

@@ -205,4 +205,29 @@ internal object LiveGoatBotSendAndProactive {
         .put("text", text)
         .put("approvedTextSha256", sha256HexUtf8(text))
         .apply { if (!expectedThreadTs.isNullOrBlank()) put("expectedThreadTs", expectedThreadTs) }
+
+    fun buildQuestionAnswerParams(
+        route: BotTargetRoute,
+        rawTid: String,
+        messageId: String,
+        optionIndex: Int?,
+        freeformText: String?,
+        runtime: LiveGoatCoreClientRuntime,
+    ): JSONObject? {
+        val scopedKey = si.goat.mobile.core.models.HostScopedThreadId.format(route.effectiveEnvId, rawTid)
+        val ask = runtime.threadFlows[scopedKey]?.value?.items
+            ?.firstOrNull { it.id == messageId || it.ask?.askId == messageId }?.ask
+        val realRequestId = ask?.askId?.takeIf { it.isNotBlank() } ?: messageId
+        val questionId = ask?.questionId?.takeIf { it.isNotBlank() } ?: realRequestId
+        val answerText = (freeformText?.trim()?.takeIf { it.isNotEmpty() }
+            ?: optionIndex?.let { ask?.options?.getOrNull(it) ?: it.toString() }).orEmpty()
+        if (answerText.isBlank()) return null
+        return JSONObject()
+            .put("threadId", rawTid)
+            .put("requestId", realRequestId)
+            .put("outcome", "answered")
+            .put("text", answerText)
+            .put("answers", JSONObject().put(questionId, answerText))
+            .withRoute(route, runtime, includeExpectedPoolOwner = false)
+    }
 }

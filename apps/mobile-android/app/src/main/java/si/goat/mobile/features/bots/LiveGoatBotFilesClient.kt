@@ -16,6 +16,8 @@ import si.goat.mobile.features.bots.chat.GoatBotLibraryFile
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.M4CServiceError
+import java.nio.ByteBuffer
+import java.nio.charset.CodingErrorAction
 import java.util.Locale
 
 /**
@@ -300,15 +302,34 @@ internal object LiveGoatBotFilesClient {
         if (!dataB64.isNullOrBlank()) {
             val decoded = runCatching { Base64.decode(dataB64, Base64.DEFAULT) }.getOrNull()
             if (decoded != null) {
-                val isImg = mime.lowercase(Locale.ROOT).startsWith("image/") || file.fileKind == GoatBotFileKind.IMAGE
-                if (isImg) {
+                val mimeLower = mime.lowercase(Locale.ROOT)
+                val isSvg = mimeLower == "image/svg+xml" ||
+                    GoatBotFilesFormatting.pathExtension(file.relativePath) == "svg"
+                val isRasterImg = !isSvg &&
+                    (mimeLower.startsWith("image/") || file.fileKind == GoatBotFileKind.IMAGE)
+                if (isRasterImg) {
                     return GoatBotFilePreview.Image(decoded, mimeType = mime.ifBlank { "image/png" })
                 }
-                val text = decoded.toString(Charsets.UTF_8)
-                return GoatBotFilePreview.Text(text, truncated = !eof)
+                if (file.fileKind == GoatBotFileKind.VIDEO || file.fileKind == GoatBotFileKind.AUDIO) {
+                    return GoatBotFilePreview.Unavailable("Preview unavailable for this file type.")
+                }
+                val strictUtf8 = decodeStrictUtf8Text(decoded)
+                if (strictUtf8 != null) {
+                    return GoatBotFilePreview.Text(strictUtf8, truncated = !eof)
+                }
             }
         }
         return GoatBotFilePreview.Unavailable("Preview unavailable for this file type.")
+    }
+
+    private fun decodeStrictUtf8Text(bytes: ByteArray): String? {
+        if (bytes.any { it == 0.toByte() }) return null
+        return runCatching {
+            val decoder = Charsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+            decoder.decode(ByteBuffer.wrap(bytes)).toString()
+        }.getOrNull()
     }
 
     internal fun isUnsupportedBotArtifactsError(message: String, errorCode: String? = null): Boolean {
