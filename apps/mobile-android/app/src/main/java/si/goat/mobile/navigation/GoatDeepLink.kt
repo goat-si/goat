@@ -1,8 +1,11 @@
 package si.goat.mobile.navigation
 
 import java.net.URLDecoder
+import java.net.URLEncoder
 import java.util.concurrent.atomic.AtomicInteger
+import org.json.JSONObject
 import si.goat.mobile.BuildConfig
+import si.goat.mobile.core.models.HostScopedThreadId
 
 /**
  * What an app link opens, resolved the way RN's linking config does (App.tsx:231-257, lib/appLinking.ts).
@@ -122,6 +125,214 @@ sealed interface GoatDeepLink {
 
         private fun decodeQuery(value: String): String =
             runCatching { URLDecoder.decode(value, Charsets.UTF_8.name()) }.getOrDefault(value)
+
+        private fun encodeUriPart(value: String): String =
+            URLEncoder.encode(value, Charsets.UTF_8.name()).replace("+", "%20")
+
+        private val SILENT_DISMISS_KINDS = setOf("dismiss", "notification_dismissed", "silent_dismiss")
+        private val SILENT_DISMISS_REASONS = setOf("request_resolved", "thread_read")
+        private val EXPLICIT_URL_KEYS = listOf("url", "deepLink", "deep_link", "link")
+        private val ENV_ID_KEYS = listOf("environmentId", "environment_id", "machineId", "machine_id", "nodeId", "node_id")
+        private val THREAD_ID_KEYS = listOf("threadId", "thread_id", "taskId", "task_id")
+        private val BOT_ID_KEYS = listOf("botId", "bot_id")
+        private val REQUEST_ID_KEYS = listOf("requestId", "request_id", "decisionId", "decision_id", "handoffId", "handoff_id")
+        private val ARTIFACT_ID_KEYS = listOf("artifactId", "artifact_id")
+        private val PROJECT_ID_KEYS = listOf("projectId", "project_id")
+        private val REPO_KEYS = listOf("repository", "repo")
+        private val PR_NUMBER_KEYS = listOf("prNumber", "pr_number", "pullRequestNumber", "number")
+        private val VERSION_KEYS = listOf("version", "artifactVersion")
+        private val MACHINE_LABEL_KEYS = listOf("machineLabel", "machine_label", "environmentName")
+
+        internal fun flattenNotificationPayload(raw: Map<String, String>): Map<String, String> {
+            val out = LinkedHashMap<String, String>()
+            for (container in listOf("data", "goat")) {
+                val nested = raw[container]?.trim() ?: continue
+                if (nested.startsWith("{") && nested.endsWith("}")) {
+                    runCatching { JSONObject(nested) }.getOrNull()?.let { obj ->
+                        val keys = obj.keys()
+                        while (keys.hasNext()) {
+                            val k = keys.next()
+                            if (!obj.isNull(k)) {
+                                val v = obj.opt(k)?.toString()?.trim().orEmpty()
+                                if (v.isNotEmpty()) out[k] = v
+                            }
+                        }
+                    }
+                }
+            }
+            for ((k, v) in raw) {
+                val trimmed = v.trim()
+                if (trimmed.isNotEmpty()) out[k] = trimmed
+            }
+            return out
+        }
+
+        private fun validOpaqueId(raw: String?): String? {
+            val s = raw?.trim().orEmpty()
+            if (s.isEmpty() || s.length > 256) return null
+            if (s == "." || s == ".." || s.contains("..")) return null
+            if (s.any { it.isWhitespace() || it.isISOControl() || it == '\\' }) return null
+            return s
+        }
+
+        private fun firstOpaqueId(payload: Map<String, String>, keys: List<String>): String? =
+            keys.firstNotNullOfOrNull { key -> validOpaqueId(payload[key]) }
+
+        private fun firstPositiveInt(payload: Map<String, String>, keys: List<String>): Int? =
+            keys.firstNotNullOfOrNull { key -> payload[key]?.trim()?.toIntOrNull()?.takeIf { it > 0 } }
+
+        private fun buildQuery(params: List<Pair<String, String?>>): String {
+            val pairs = params.mapNotNull { (k, v) ->
+                val clean = v?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                "${encodeUriPart(k)}=${encodeUriPart(clean)}"
+            }
+            return if (pairs.isEmpty()) "" else "?" + pairs.joinToString("&")
+        }
+
+        /** True when a push payload is a silent dismissal (`dismiss`, `notification_dismissed`, `request_resolved`, `thread_read`). */
+        fun isSilentNotificationDismiss(data: Map<String, String>): Boolean {
+            val payload = flattenNotificationPayload(data)
+            val kind = (payload["type"] ?: payload["kind"]).orEmpty().trim().lowercase()
+            if (kind in SILENT_DISMISS_KINDS) return true
+            val reason = payload["reason"].orEmpty().trim().lowercase()
+            return reason in SILENT_DISMISS_REASONS
+        }
+
+        private fun isBlockedNotificationPath(rawPath: String): Boolean {
+            val trimmed = rawPath.trim('/').lowercase()
+            if (trimmed.isEmpty() || RustDeepLinkRouterBridge.isBlockedPath(trimmed)) return true
+            val expoIdx = trimmed.indexOf("/--/")
+            if (expoIdx >= 0) {
+                val afterExpo = trimmed.substring(expoIdx + 4)
+                if (afterExpo.isEmpty() || RustDeepLinkRouterBridge.isBlockedPath(afterExpo)) return true
+            }
+            return false
+        }
+
+        /**
+         * Validates and normalizes an explicit `url` / `deepLink` field from a push notification.
+         * Accepts this build's allowed app schemes (`GoatDeepLink.schemes`) or a safe relative path
+         * (`/threads/env/tid`, `/decisions`, `/artifacts/env/id`, `/bot?...`). Fails closed on
+         * blocked approval links, dangerous schemes, userinfo (`@`), control/CRLF chars, path
+         * traversal, or unroutable URLs without conflating Rust's narrower route table with blocks.
+         */
+        internal fun validateNotificationExplicitUrl(rawUrl: String): String? {
+            val trimmed = rawUrl.trim()
+            if (trimmed.isEmpty() || trimmed.any { it.isISOControl() || it == '\\' }) return null
+            val lower = trimmed.lowercase()
+            if (lower.contains("%0d") || lower.contains("%0a") || lower.contains("%5c") || lower.contains("%252e")) {
+                return null
+            }
+            val candidate = when {
+                trimmed.startsWith("/") -> {
+                    if (trimmed.startsWith("//")) return null
+                    val pathPart = trimmed.substringBefore('#').substringBefore('?')
+                    if (pathPart.contains('@') || isBlockedNotificationPath(pathPart)) return null
+                    "${appScheme}://${trimmed.removePrefix("/")}"
+                }
+                trimmed.contains("://") -> {
+                    val scheme = trimmed.substringBefore("://").lowercase()
+                    if (scheme !in schemes) return null
+                    val body = trimmed.substringAfter("://").substringBefore('#').substringBefore('?')
+                    if (body.isEmpty() || body.contains('@') || isBlockedNotificationPath(body)) return null
+                    trimmed
+                }
+                else -> return null
+            }
+            if (parse(candidate) == null) return null
+            return candidate
+        }
+
+        /**
+         * Converts an FCM/local push payload map into a canonical, security-validated deep-link URL
+         * matching RN (`doorbell.ts`, `notificationPayload.ts`) and iOS (`GoatDeepLink.fromNotificationUserInfo`).
+         * Returns `null` for silent dismissals, blocked URLs, or payloads with no routable target.
+         */
+        fun buildNotificationDeepLinkUrl(data: Map<String, String>): String? {
+            if (isSilentNotificationDismiss(data)) return null
+            val payload = flattenNotificationPayload(data)
+            val kind = payload["kind"].orEmpty().trim().lowercase()
+            if (kind == "settings_test") return null
+
+            for (urlKey in EXPLICIT_URL_KEYS) {
+                val rawUrl = payload[urlKey]?.trim()
+                if (!rawUrl.isNullOrEmpty()) {
+                    return validateNotificationExplicitUrl(rawUrl)
+                }
+            }
+
+            val rawEnv = firstOpaqueId(payload, ENV_ID_KEYS)
+            val rawThread = firstOpaqueId(payload, THREAD_ID_KEYS)
+            val parsedScoped = rawThread?.let { HostScopedThreadId.parse(it, rawEnv.orEmpty()) }
+            val resolvedEnv = rawEnv
+                ?: parsedScoped?.environmentId?.takeIf { it.isNotEmpty() }
+            val normalizedThread = rawThread?.let { tid ->
+                if (resolvedEnv != null) RustWave2WireAndFindAdapter.unwrapThreadId(tid, resolvedEnv)
+                else parsedScoped?.threadId?.takeIf { it.isNotEmpty() } ?: tid
+            }?.takeIf { validOpaqueId(it) != null }
+            val botId = firstOpaqueId(payload, BOT_ID_KEYS)
+            val requestId = firstOpaqueId(payload, REQUEST_ID_KEYS)
+            val artifactId = firstOpaqueId(payload, ARTIFACT_ID_KEYS)
+            val projectId = firstOpaqueId(payload, PROJECT_ID_KEYS)
+            val repository = payload.let { p -> REPO_KEYS.firstNotNullOfOrNull { k -> p[k]?.trim()?.takeIf { it.isNotEmpty() && !it.contains("..") && it.none(Char::isISOControl) } } }
+            val prNumber = firstPositiveInt(payload, PR_NUMBER_KEYS)
+            val version = firstPositiveInt(payload, VERSION_KEYS)
+            val machineLabel = MACHINE_LABEL_KEYS.firstNotNullOfOrNull { k -> payload[k]?.trim()?.takeIf { it.isNotEmpty() && it.length <= 128 && it.none(Char::isISOControl) } }
+
+            fun threadUrl(): String? {
+                val env = resolvedEnv ?: return null
+                val tid = normalizedThread ?: return null
+                val q = buildQuery(listOf("requestId" to requestId))
+                return "${appScheme}://threads/${encodeUriPart(env)}/${encodeUriPart(tid)}$q"
+            }
+
+            return when (kind) {
+                "artifact" -> when {
+                    resolvedEnv != null && artifactId != null -> {
+                        val q = buildQuery(listOf("version" to version?.toString(), "machineLabel" to machineLabel))
+                        "${appScheme}://artifacts/${encodeUriPart(resolvedEnv)}/${encodeUriPart(artifactId)}$q"
+                    }
+                    else -> threadUrl() ?: "${appScheme}://library"
+                }
+                "pr", "pull_request", "pull-request" -> when {
+                    resolvedEnv != null && projectId != null && repository != null && prNumber != null ->
+                        "${appScheme}://pull-requests/${encodeUriPart(resolvedEnv)}/${encodeUriPart(projectId)}/${encodeUriPart(repository)}/$prNumber"
+                    resolvedEnv != null && normalizedThread != null ->
+                        "${appScheme}://threads/${encodeUriPart(resolvedEnv)}/${encodeUriPart(normalizedThread)}/pull-requests"
+                    else -> "${appScheme}://pull-requests"
+                }
+                "bot_reply", "goat-bot-attention" -> when {
+                    botId != null -> {
+                        val q = buildQuery(listOf("botId" to botId, "rosterEnvironmentId" to resolvedEnv))
+                        "${appScheme}://bot$q"
+                    }
+                    else -> threadUrl() ?: "${appScheme}://bot"
+                }
+                "decision", "handoff" -> {
+                    threadUrl() ?: "${appScheme}://decisions${buildQuery(listOf("requestId" to requestId, "environmentId" to resolvedEnv, "kind" to kind))}"
+                }
+                "needs_you" -> {
+                    threadUrl() ?: "${appScheme}://decisions${buildQuery(listOf("requestId" to requestId, "environmentId" to resolvedEnv))}"
+                }
+                "turn_completed", "turn_failed" -> {
+                    threadUrl() ?: "${appScheme}://threads"
+                }
+                else -> when {
+                    resolvedEnv != null && artifactId != null && normalizedThread == null -> {
+                        val q = buildQuery(listOf("version" to version?.toString(), "machineLabel" to machineLabel))
+                        "${appScheme}://artifacts/${encodeUriPart(resolvedEnv)}/${encodeUriPart(artifactId)}$q"
+                    }
+                    threadUrl() != null -> threadUrl()
+                    botId != null -> "${appScheme}://bot${buildQuery(listOf("botId" to botId, "rosterEnvironmentId" to resolvedEnv))}"
+                    requestId != null -> "${appScheme}://decisions${buildQuery(listOf("requestId" to requestId, "environmentId" to resolvedEnv))}"
+                    else -> null
+                }
+            }
+        }
+
+        /** Parses a notification payload map directly into a typed [GoatDeepLink], or `null` if unroutable/blocked. */
+        fun fromNotificationData(data: Map<String, String>): GoatDeepLink? =
+            buildNotificationDeepLinkUrl(data)?.let(::parse)
     }
 }
 

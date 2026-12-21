@@ -8,6 +8,7 @@ import org.json.JSONObject
 import si.goat.mobile.core.ffi.DirectFleetBoardUsageUniFfi
 import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
 import si.goat.mobile.core.transport.PersistedPairedHost
+import si.goat.mobile.features.settings.provideraccounts.LiveProviderAccountsStore
 import si.goat.mobile.features.threads.AttachmentKind
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerModelOption
@@ -27,6 +28,7 @@ internal class LiveGoatCoreClientUsageAndCatalog(
 ) {
     private val lock = Any()
     private val usageOps = RustWave2UsageQueueAdapter.createHandle()
+    internal val providerAccountsStore = LiveProviderAccountsStore()
     private val instanceByEnvAndModel = HashMap<String, LinkedHashMap<String, String>>()
     private val instancesByEnvAndModel = HashMap<String, HashMap<String, LinkedHashSet<String>>>()
     private val modelsByEnv = HashMap<String, List<ComposerModelOption>>()
@@ -38,6 +40,7 @@ internal class LiveGoatCoreClientUsageAndCatalog(
 
     fun clearEnvironment(environmentId: String) {
         usageOps.removeEnvironmentUsage(environmentId)
+        providerAccountsStore.clearEnvironment(environmentId)
         synchronized(lock) {
             instanceByEnvAndModel.remove(environmentId)
             instancesByEnvAndModel.remove(environmentId)
@@ -53,6 +56,10 @@ internal class LiveGoatCoreClientUsageAndCatalog(
         val providersArr = root.optJSONArray("providers") ?: return
         val targetEnv = root.optJSONObject("machine")?.optNonNullString("nodeId")?.trim()
             ?.takeIf { it.isNotEmpty() } ?: environmentId
+        // Paired phones manage directly paired host providers only (iOS LiveGoatCoreClient+ProviderAccounts.swift:229).
+        if (root.isNull("machine")) {
+            providerAccountsStore.receiveProvidersFrame(environmentId, root)
+        }
         val instanceMap = LinkedHashMap<String, String>()
         val instancesMap = HashMap<String, LinkedHashSet<String>>()
         val modelOptions = ArrayList<ComposerModelOption>()
@@ -515,16 +522,65 @@ internal class LiveGoatCoreClientUsageAndCatalog(
             else -> UsageLimitAccountStatus.READY
         }
         val accountLabel = usageObj.optNonNullString("accountLabel").trim().takeIf { it.isNotEmpty() }
+        val resetCredits = parseResetCredits(usageObj.optJSONObject("resetCredits"))
         val account = UsageLimitAccount(
             key = usageObj.optNonNullString("accountKey").trim().ifEmpty { "$environmentId:$instId" },
             accountId = instId.ifEmpty { providerKind.id },
             environmentId = environmentId, provider = providerKind, displayName = accountLabel ?: providerLabel,
             email = accountLabel, status = accountStatus, note = statusDetail, sourceLabel = providerLabel,
-            observedAtEpochMs = checkedAtMs, aggregated = true, windows = windows,
+            observedAtEpochMs = checkedAtMs, aggregated = true, windows = windows, resetCredits = resetCredits,
         )
         return UsageLimitGroup(
             id = "$environmentId:$instId", provider = providerKind, origin = UsageLimitOriginKind.LOGIN,
             title = providerLabel, detail = statusDetail, groupWindows = windows, accounts = listOf(account),
+        )
+    }
+
+    private fun parseResetCredits(obj: JSONObject?): UsageResetCredits? {
+        if (obj == null) return null
+        val availableCount = obj.optInt("availableCount", -1).takeIf { it >= 0 } ?: return null
+        val nextExpiresAtMs = LiveGoatCoreClientProjections.parseRfc3339Ms(obj.optNonNullString("nextExpiresAt"))
+        val nextCreditId = obj.optNonNullString("nextCreditId").trim().takeIf { it.isNotEmpty() }
+        val rawOptions = obj.optJSONArray("options")
+        val options = if (rawOptions != null && rawOptions.length() > 0) {
+            buildList(rawOptions.length()) {
+                for (i in 0 until rawOptions.length()) {
+                    val opt = rawOptions.optJSONObject(i) ?: continue
+                    val cid = opt.optNonNullString("creditId").trim()
+                    val label = opt.optNonNullString("label").trim()
+                    if (cid.isEmpty() || label.isEmpty()) continue
+                    val count = opt.optInt("availableCount", 0).coerceAtLeast(0)
+                    val desc = opt.optNonNullString("description").trim()
+                        .ifEmpty { "Redeeming a reset credit clears your current rate-limit window." }
+                    add(
+                        UsageResetCreditOption(
+                            creditId = cid,
+                            label = label,
+                            remainingCount = count,
+                            expiresAtEpochMs = LiveGoatCoreClientProjections.parseRfc3339Ms(opt.optNonNullString("expiresAt")),
+                            confirmDescription = desc,
+                        ),
+                    )
+                }
+            }
+        } else if (nextCreditId != null && availableCount > 0) {
+            listOf(
+                UsageResetCreditOption(
+                    creditId = nextCreditId,
+                    label = "Reset window",
+                    remainingCount = availableCount,
+                    expiresAtEpochMs = nextExpiresAtMs,
+                    confirmDescription = "Redeeming a reset credit clears your current rate-limit window.",
+                ),
+            )
+        } else {
+            emptyList()
+        }
+        return UsageResetCredits(
+            bankedCount = availableCount,
+            nextExpiresAtEpochMs = nextExpiresAtMs,
+            canManageProviders = true,
+            options = options,
         )
     }
 

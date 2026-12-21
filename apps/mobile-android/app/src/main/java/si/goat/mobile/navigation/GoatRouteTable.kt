@@ -152,6 +152,7 @@ private const val THREAD = "threads/:environmentId/:threadId"
  */
 val GoatRouteName.linkingPath: String?
     get() = when (this) {
+        GoatRouteName.ArtifactViewer -> "artifacts/:environmentId/:artifactId"
         GoatRouteName.MediaStudio -> "media/:environmentId"
         GoatRouteName.Notes -> "notes"
         GoatRouteName.Note -> "notes/:environmentId/:path"
@@ -234,6 +235,9 @@ val GoatRouteName.linkingPath: String?
 /** RN linking aliases (Stack.tsx:820-829): `new/draft` opens a Thread draft, `new/project` Choose project. */
 val GoatRouteName.linkingAliases: List<String>
     get() = when (this) {
+        GoatRouteName.ArtifactViewer -> listOf("artifact/:environmentId/:artifactId")
+        GoatRouteName.Decisions -> listOf("handoffs", "handoff")
+        GoatRouteName.GoatBot -> listOf("bot/:rosterEnvironmentId/:botId", "bots/:rosterEnvironmentId/:botId")
         GoatRouteName.Thread -> listOf("new/draft")
         GoatRouteName.NewTaskProject -> listOf("new/project")
         else -> emptyList()

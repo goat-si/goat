@@ -46,6 +46,7 @@ import si.goat.mobile.features.usage.LiveGoatCoreClientUsageAndCatalog
 import si.goat.mobile.features.usage.ScopedUsageLedgerData
 import si.goat.mobile.features.usage.UsageFleetOverview
 import si.goat.mobile.features.usage.UsageResetCreditOutcome
+import si.goat.mobile.features.usage.UsageResetCreditStatus
 import si.goat.mobile.features.usage.UsageScopedTarget
 import si.goat.mobile.features.usage.UsageSnapshotData
 import si.goat.mobile.features.usage.UsageWindowRequest
@@ -145,8 +146,90 @@ internal class LiveCloudAndNewTaskCalls(
         environmentId: String,
         accountId: String,
         creditId: String?,
-    ): CoreValueResult<UsageResetCreditOutcome> =
-        CoreValueResult.Failure("Usage reset credit redemption is not supported on this host.", isUnavailable = false)
+    ): CoreValueResult<UsageResetCreditOutcome> {
+        val cleanEnv = environmentId.trim()
+        val cleanAccount = accountId.trim()
+        val cleanCredit = creditId?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanEnv.isEmpty() || cleanAccount.isEmpty()) {
+            return CoreValueResult.Failure("Provider account is required to redeem a reset credit.")
+        }
+        val sourceMatch = parseUsageLimitSourceTarget(cleanAccount)
+        if (sourceMatch != null && cleanCredit == null) {
+            return CoreValueResult.Failure("A reset credit identifier is required for this account.")
+        }
+        val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(cleanEnv)
+        if (transportEnv.isNullOrBlank()) {
+            return CoreValueResult.Failure("Host is not connected.", isUnavailable = true)
+        }
+        val params = buildConsumeResetCreditParams(cleanAccount, cleanCredit, sourceMatch, machineRef)
+        return when (val res = runtime.performCanonicalRpc(transportEnv, METHOD_PROVIDER_CONSUME_RESET_CREDIT, params, freshCid())) {
+            is CoreValueResult.Failure -> {
+                val code = res.errorCode?.trim()?.lowercase().orEmpty()
+                val msg = res.message.trim()
+                val unavailable = res.isUnavailable ||
+                    code in UNSUPPORTED_RESET_CREDIT_ERROR_CODES ||
+                    msg.contains("unsupported", ignoreCase = true) ||
+                    msg.contains("unknown method", ignoreCase = true) ||
+                    msg.contains("not implemented", ignoreCase = true) ||
+                    msg.contains("desktop", ignoreCase = true)
+                CoreValueResult.Failure(
+                    message = msg.ifEmpty { "Could not use the reset credit." },
+                    isUnavailable = unavailable,
+                    errorCode = res.errorCode,
+                )
+            }
+            is CoreValueResult.Success -> parseConsumeResetCreditResult(res.value)
+        }
+    }
+
+    private fun buildConsumeResetCreditParams(
+        accountId: String,
+        creditId: String?,
+        sourceMatch: Pair<String, String>?,
+        machineRef: JSONObject?,
+    ): JSONObject {
+        val params = JSONObject()
+        if (sourceMatch != null && creditId != null) {
+            params.put("sourceId", sourceMatch.first)
+            params.put("accountId", sourceMatch.second)
+            params.put("creditId", creditId)
+        } else {
+            params.put("instanceId", accountId)
+            if (creditId != null) params.put("creditId", creditId)
+        }
+        if (machineRef != null) params.put("machine", machineRef)
+        return params
+    }
+
+    private fun parseUsageLimitSourceTarget(accountId: String): Pair<String, String>? {
+        val prefixes = listOf("source:", "hub:")
+        val prefix = prefixes.firstOrNull { accountId.startsWith(it) } ?: return null
+        val rest = accountId.removePrefix(prefix)
+        val sep = rest.indexOf(':')
+        if (sep <= 0 || sep >= rest.lastIndex) return null
+        val sourceId = rest.substring(0, sep).trim()
+        val rawAccountId = rest.substring(sep + 1).trim()
+        return if (sourceId.isNotEmpty() && rawAccountId.isNotEmpty()) sourceId to rawAccountId else null
+    }
+
+    private fun parseConsumeResetCreditResult(rawJson: String): CoreValueResult<UsageResetCreditOutcome> {
+        val root = runCatching { JSONObject(rawJson) }.getOrNull()
+            ?: return CoreValueResult.Failure("Invalid reset credit response from host.")
+        val payload = root.optJSONObject("value") ?: root.optJSONObject("result") ?: root
+        val rawOutcome = if (payload.isNull("outcome")) "" else payload.optString("outcome", "").trim()
+        val status = when (rawOutcome) {
+            "reset" -> UsageResetCreditStatus.RESET
+            "nothingToReset", "nothing_to_reset" -> UsageResetCreditStatus.NOTHING_TO_RESET
+            "noCredit", "no_credit" -> UsageResetCreditStatus.NO_CREDIT
+            "alreadyRedeemed", "already_redeemed" -> UsageResetCreditStatus.ALREADY_REDEEMED
+            else -> return CoreValueResult.Failure(
+                "Host did not confirm reset credit redemption.",
+                isUnavailable = false,
+            )
+        }
+        val warning = if (payload.isNull("warning")) null else payload.optString("warning", "").trim().takeIf { it.isNotEmpty() }
+        return CoreValueResult.Success(UsageResetCreditOutcome(status = status, warning = warning))
+    }
 
     // S10-05: Rust `ClientFrame::UpdateSettings` does not expose a Cursor keychain usage toggle.
     suspend fun enableCursorKeychainUsage(environmentId: String): CoreActionResult =
@@ -355,5 +438,17 @@ internal class LiveCloudAndNewTaskCalls(
                 CoreValueResult.Success(ThreadPersistenceState(supported = true, enabled = enabled, disabled = false))
             }
         }
+    }
+
+    companion object {
+        const val METHOD_PROVIDER_CONSUME_RESET_CREDIT: String = "provider.consumeResetCredit"
+        private val UNSUPPORTED_RESET_CREDIT_ERROR_CODES: Set<String> = setOf(
+            "unsupported",
+            "unknown_method",
+            "method_not_found",
+            "local_ui_only",
+            "forbidden",
+            "not_implemented",
+        )
     }
 }

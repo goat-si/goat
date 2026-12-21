@@ -69,6 +69,11 @@ class SettingsSuiteViewModel(
         }
     }
     val modelFavorites = SettingsModelFavoritesController(service, viewModelScope)
+    private var cachedProviderAuthController: si.goat.mobile.features.settings.provideraccounts.ProviderAuthController? = null
+    internal fun providerAuthController(): si.goat.mobile.features.settings.provideraccounts.ProviderAuthController? =
+        cachedProviderAuthController ?: si.goat.mobile.features.settings.provideraccounts.ProviderAuthClientRegistry.resolve(service)
+            ?.let { si.goat.mobile.features.settings.provideraccounts.ProviderAuthController(it, viewModelScope) }
+            ?.also { cachedProviderAuthController = it }
     private var loadGeneration = 0
     private var memoryFilesGeneration = 0
     private var memoryEditorGeneration = 0
@@ -778,4 +783,6 @@ class SettingsSuiteViewModel(
     }
     private fun runMemoryUndoOp(op: suspend (SettingsSuiteUiState) -> SettingsSuiteUiState) =
         launchSettingsMemoryUndoOp(viewModelScope, writeMutex, state, { ++loadGeneration }, op)
+
+    override fun onCleared() { cachedProviderAuthController?.clearAllDrafts(); super.onCleared() }
 }

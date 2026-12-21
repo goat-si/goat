@@ -12,10 +12,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import org.json.JSONObject
-import si.goat.mobile.BuildConfig
 import si.goat.mobile.app.GoatNativeApplication
 import si.goat.mobile.core.auth.NotificationPrivacyMode
-import si.goat.mobile.navigation.RustWave2WireAndFindAdapter
+import si.goat.mobile.navigation.GoatDeepLink
 
 /**
  * Android messaging service registered for `com.google.firebase.MESSAGING_EVENT` (`P0-16` / `S4-01`).
@@ -144,31 +143,62 @@ object GoatPushMessageHandler {
     }
 
     fun onPushData(context: Context, data: Map<String, String>) {
-        val kind = data["kind"]?.trim()?.lowercase().orEmpty()
-        if (kind == "dismiss") {
+        if (GoatDeepLink.isSilentNotificationDismiss(data)) {
             PhoneAlertPoster.dismissFromPushData(context, data)
             return
         }
-        val envId = data["environmentId"]?.trim().orEmpty()
-        val threadId = data["threadId"]?.trim().orEmpty()
-        val eventId = data["eventId"]?.trim().orEmpty()
-            .ifEmpty { data["google.message_id"]?.trim().orEmpty() }
-            .ifEmpty { "fcm-${System.currentTimeMillis()}" }
-        if (envId.isEmpty() || threadId.isEmpty()) return
+        val payload = GoatDeepLink.flattenNotificationPayload(data)
+        val kind = payload["kind"]?.trim()?.lowercase().orEmpty()
+        if (kind == "settings_test") return
+        val deepLinkUrl = GoatDeepLink.buildNotificationDeepLinkUrl(payload) ?: return
+        val realEnvId = listOf("environmentId", "environment_id", "machineId", "machine_id", "nodeId", "node_id")
+            .firstNotNullOfOrNull { key -> payload[key]?.trim()?.takeIf { it.isNotEmpty() } }
+        val envId = realEnvId ?: "fcm"
+        val threadId = listOf("threadId", "thread_id", "taskId", "task_id")
+            .firstNotNullOfOrNull { key -> payload[key]?.trim()?.takeIf { it.isNotEmpty() } }
+        val eventId = listOf("eventId", "event_id", "google.message_id")
+            .firstNotNullOfOrNull { key -> payload[key]?.trim()?.takeIf { it.isNotEmpty() } }
+            ?: "fcm-${System.currentTimeMillis()}"
         val alertKind = when (kind) {
-            "bot_reply", "needs_you", "turn_completed", "turn_failed" -> kind
+            "bot_reply", "goat-bot-attention" -> "bot_reply"
+            "needs_you", "decision", "handoff" -> kind
+            "pr", "pull_request", "pull-request" -> "pr"
+            "artifact" -> "artifact"
+            "turn_completed", "turn_failed" -> kind
             else -> "needs_you"
         }
         val frame = JSONObject()
             .put("type", "phone_alert")
             .put("viaPush", false)
             .put("eventId", eventId)
-            .put("threadId", threadId)
             .put("kind", alertKind)
+            .put("resolvedDeepLink", deepLinkUrl)
             .apply {
-                data["botId"]?.trim()?.takeIf { it.isNotEmpty() }?.let { put("botId", it) }
-                data["requestId"]?.trim()?.takeIf { it.isNotEmpty() }?.let { put("requestId", it) }
-                data["preview"]?.trim()?.takeIf { it.isNotEmpty() }?.let { put("preview", it) }
+                if (realEnvId == null) put("syntheticEnv", true)
+                threadId?.let { put("threadId", it) }
+                listOf("botId", "bot_id").firstNotNullOfOrNull { payload[it]?.trim()?.takeIf(String::isNotEmpty) }
+                    ?.let { put("botId", it) }
+                listOf("requestId", "request_id", "decisionId", "decision_id", "handoffId", "handoff_id")
+                    .firstNotNullOfOrNull { payload[it]?.trim()?.takeIf(String::isNotEmpty) }
+                    ?.let { put("requestId", it) }
+                listOf("artifactId", "artifact_id").firstNotNullOfOrNull { payload[it]?.trim()?.takeIf(String::isNotEmpty) }
+                    ?.let { put("artifactId", it) }
+                listOf("projectId", "project_id").firstNotNullOfOrNull { payload[it]?.trim()?.takeIf(String::isNotEmpty) }
+                    ?.let { put("projectId", it) }
+                listOf("repository", "repo").firstNotNullOfOrNull { payload[it]?.trim()?.takeIf(String::isNotEmpty) }
+                    ?.let { put("repository", it) }
+                listOf("prNumber", "pr_number", "pullRequestNumber", "number")
+                    .firstNotNullOfOrNull { payload[it]?.trim()?.takeIf(String::isNotEmpty) }
+                    ?.let { put("prNumber", it) }
+                listOf("version", "artifactVersion").firstNotNullOfOrNull { payload[it]?.trim()?.takeIf(String::isNotEmpty) }
+                    ?.let { put("version", it) }
+                listOf("machineLabel", "machine_label", "environmentName")
+                    .firstNotNullOfOrNull { payload[it]?.trim()?.takeIf(String::isNotEmpty) }
+                    ?.let { put("machineLabel", it) }
+                listOf("url", "deepLink", "deep_link", "link")
+                    .firstNotNullOfOrNull { payload[it]?.trim()?.takeIf(String::isNotEmpty) }
+                    ?.let { put("deepLink", it) }
+                payload["preview"]?.trim()?.takeIf { it.isNotEmpty() }?.let { put("preview", it) }
             }
         val privacy = (context.applicationContext as? GoatNativeApplication)
             ?.coreClient?.preferences?.value?.notificationPrivacy
@@ -183,27 +213,12 @@ object GoatPushMessageHandler {
      */
     fun extractDeepLinkFromPushExtras(extras: Bundle?): String? {
         if (extras == null) return null
-        val kind = extras.getString("kind")?.trim()?.lowercase().orEmpty()
-        if (kind == "dismiss") return null
-        val envId = extras.getString("environmentId")?.trim().orEmpty()
-        val botId = extras.getString("botId")?.trim().orEmpty()
-        val threadId = extras.getString("threadId")?.trim().orEmpty()
-        if (envId.isEmpty()) return null
-        if ((kind == "bot_reply" || kind == "goat-bot-attention") && botId.isNotEmpty()) {
-            return android.net.Uri.parse("${BuildConfig.APP_SCHEME}://bot").buildUpon()
-                .appendQueryParameter("botId", botId)
-                .appendQueryParameter("rosterEnvironmentId", envId)
-                .build()
-                .toString()
+        val map = LinkedHashMap<String, String>()
+        for (key in extras.keySet()) {
+            @Suppress("DEPRECATION")
+            val value = extras.getString(key) ?: extras.get(key)?.toString() ?: continue
+            map[key] = value
         }
-        if (threadId.isNotEmpty()) {
-            val rawTid = RustWave2WireAndFindAdapter.unwrapThreadId(threadId, envId)
-            return android.net.Uri.parse("${BuildConfig.APP_SCHEME}://threads").buildUpon()
-                .appendPath(envId)
-                .appendPath(rawTid)
-                .build()
-                .toString()
-        }
-        return null
+        return GoatDeepLink.buildNotificationDeepLinkUrl(map)
     }
 }

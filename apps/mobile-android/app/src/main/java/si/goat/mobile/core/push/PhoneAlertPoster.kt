@@ -20,6 +20,7 @@ import si.goat.mobile.BuildConfig
 import si.goat.mobile.app.MainActivity
 import si.goat.mobile.R
 import si.goat.mobile.core.auth.NotificationPrivacyMode
+import si.goat.mobile.navigation.GoatDeepLink
 import si.goat.mobile.navigation.RustWave2WireAndFindAdapter
 
 /** Deterministic, non-zero per-notification requestCode preventing Android PendingIntent collisions. */
@@ -104,8 +105,17 @@ internal class PhoneAlertPoster(
         if (frame.opt("type") != "phone_alert") return
         val viaPush = frame.opt("viaPush") as? Boolean ?: return
         if (viaPush && pushRegistered()) return
-        val thread = frame.id("threadId") ?: return
-        post(environmentId, frame, thread, frame.optString("kind"), privacy, legacy = false)
+        val thread = frame.id("threadId")
+        val kind = frame.optString("kind").trim().lowercase()
+        val hasNonThreadTarget = frame.id("botId") != null ||
+            frame.id("requestId") != null ||
+            frame.id("artifactId") != null ||
+            (frame.opt("resolvedDeepLink") as? String)?.isNotBlank() == true ||
+            (frame.opt("deepLink") as? String)?.isNotBlank() == true ||
+            (frame.opt("url") as? String)?.isNotBlank() == true ||
+            kind in NON_THREAD_ALERT_KINDS
+        if (thread == null && !hasNonThreadTarget) return
+        post(environmentId, frame, thread, kind, privacy, legacy = false)
     }
 
     /**
@@ -135,10 +145,10 @@ internal class PhoneAlertPoster(
         val key = Uri.encode(env) + "/" + Uri.encode(event)
         if (key in seen) return
         val (channel, resource, category) = when (kind) {
-            "bot_reply" -> Triple("bot_replies", R.string.notifications_generic_bot_reply, RustNotificationCategory.BOT_REPLY)
-            "needs_you" -> Triple("needs_you", R.string.notifications_generic_needs_attention, RustNotificationCategory.NEEDS_APPROVAL)
-            "turn_completed" -> Triple("turn_updates", R.string.notifications_generic_turn_finished, RustNotificationCategory.TURN_COMPLETED)
-            "turn_failed" -> Triple("turn_updates", R.string.notifications_generic_turn_failed, RustNotificationCategory.TURN_FAILED)
+            "bot_reply" -> Triple(CHANNEL_BOT_REPLIES, R.string.notifications_generic_bot_reply, RustNotificationCategory.BOT_REPLY)
+            "needs_you", "decision", "handoff" -> Triple(CHANNEL_NEEDS_YOU, R.string.notifications_generic_needs_attention, RustNotificationCategory.NEEDS_APPROVAL)
+            "turn_completed", "pr", "pull_request", "pull-request", "artifact" -> Triple(CHANNEL_TURN_UPDATES, R.string.notifications_generic_turn_finished, RustNotificationCategory.TURN_COMPLETED)
+            "turn_failed" -> Triple(CHANNEL_TURN_UPDATES, R.string.notifications_generic_turn_failed, RustNotificationCategory.TURN_FAILED)
             else -> return
         }
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
@@ -153,18 +163,43 @@ internal class PhoneAlertPoster(
         }
         val bot = frame.id("botId")
         val request = frame.id("requestId") ?: if (legacy) frame.optJSONObject("request")?.id("requestId") else null
+        val artifactId = frame.id("artifactId")
+        val projectId = frame.id("projectId")
+        val repository = (frame.opt("repository") as? String)?.trim()?.takeIf { it.isNotEmpty() && !it.contains("..") && it.none(Char::isISOControl) }
+        val prNumber = (frame.opt("prNumber") as? String)?.trim()?.takeIf { it.toIntOrNull()?.let { n -> n > 0 } == true }
         val scheme = BuildConfig.APP_SCHEME
-        val normalizedThreadId = thread?.let { RustWave2WireAndFindAdapter.unwrapThreadId(it, env) }
-        val uri = if ((legacy || normalizedThreadId == null) && bot != null) {
-            Uri.parse("$scheme://bot").buildUpon()
-                .appendQueryParameter("botId", bot)
-                .appendQueryParameter("rosterEnvironmentId", env)
-        } else {
-            val rawThreadId = normalizedThreadId ?: return
-            Uri.parse("$scheme://threads").buildUpon()
-                .appendPath(env)
-                .appendPath(rawThreadId)
-        }.appendQueryParameter("eventId", event).build()
+        val syntheticEnv = frame.optBoolean("syntheticEnv", false)
+        val realEnv = if (syntheticEnv) null else env
+        val normalizedThreadId = thread?.let { RustWave2WireAndFindAdapter.unwrapThreadId(it, realEnv ?: env) }
+        val preResolved = (frame.opt("resolvedDeepLink") as? String)?.let(GoatDeepLink::validateNotificationExplicitUrl)
+        val uri = when {
+            preResolved != null -> Uri.parse(preResolved).buildUpon().appendQueryParameter("eventId", event).build()
+            (legacy || normalizedThreadId == null) && bot != null && kind !in setOf("artifact", "pr", "pull_request", "pull-request") ->
+                Uri.parse("$scheme://bot").buildUpon()
+                    .appendQueryParameter("botId", bot)
+                    .apply { realEnv?.let { appendQueryParameter("rosterEnvironmentId", it) } }
+                    .appendQueryParameter("eventId", event)
+                    .build()
+            else -> {
+                val framePayload = buildMap {
+                    realEnv?.let { put("environmentId", it) }
+                    put("kind", kind)
+                    thread?.let { put("threadId", it) }
+                    bot?.let { put("botId", it) }
+                    request?.let { put("requestId", it) }
+                    artifactId?.let { put("artifactId", it) }
+                    projectId?.let { put("projectId", it) }
+                    repository?.let { put("repository", it) }
+                    prNumber?.let { put("prNumber", it) }
+                    (frame.opt("version") as? String)?.trim()?.takeIf { it.isNotEmpty() }?.let { put("version", it) }
+                    (frame.opt("machineLabel") as? String)?.trim()?.takeIf { it.isNotEmpty() }?.let { put("machineLabel", it) }
+                    (frame.opt("url") as? String)?.trim()?.takeIf { it.isNotEmpty() }?.let { put("url", it) }
+                    (frame.opt("deepLink") as? String)?.trim()?.takeIf { it.isNotEmpty() }?.let { put("deepLink", it) }
+                }
+                val routed = GoatDeepLink.buildNotificationDeepLinkUrl(framePayload) ?: return
+                Uri.parse(routed).buildUpon().appendQueryParameter("eventId", event).build()
+            }
+        }
         val rustPrivacy = if (privacy == NotificationPrivacyMode.FULL) RustNotificationPrivacyMode.FULL_PREVIEW else RustNotificationPrivacyMode.SAFE_GENERIC
         val decision = runCatching {
             coordinator.evaluateIncoming(
@@ -192,11 +227,15 @@ internal class PhoneAlertPoster(
         thread?.let { intent.putExtra("threadId", it) }
         bot?.let { intent.putExtra("botId", it) }
         request?.let { intent.putExtra("requestId", it) }
+        artifactId?.let { intent.putExtra("artifactId", it) }
+        projectId?.let { intent.putExtra("projectId", it) }
+        repository?.let { intent.putExtra("repository", it) }
+        prNumber?.let { intent.putExtra("prNumber", it) }
         if (legacy) {
             (frame.id("taskId") ?: frame.id("threadId"))?.let { intent.putExtra("taskId", it) }
             intent.putExtra("generation", frame.optLong("generation"))
         }
-        val requestCode = notificationPendingIntentRequestCode(key, thread, request)
+        val requestCode = notificationPendingIntentRequestCode(key, thread ?: bot ?: artifactId ?: kind, request)
         val tap = PendingIntent.getActivity(context, requestCode, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         fun builder(): Notification.Builder {
             val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, channel) else Notification.Builder(context)
@@ -208,11 +247,12 @@ internal class PhoneAlertPoster(
                 putString("goat.host", env)
                 putString("goat.thread", thread)
                 putString("goat.request", request)
-                putBoolean("goat.ask", kind == "needs_you")
+                putBoolean("goat.ask", kind in setOf("needs_you", "decision", "handoff"))
             })
         if (privacy == NotificationPrivacyMode.FULL) {
             val name = if (legacy) frame.opt("botName") as? String else thread?.let { threadName(env, it) }
-            notification.setContentTitle(alertHeading(context.resources.configuration.locales[0].language, kind,
+            val headingKind = if (kind == "decision" || kind == "handoff") "needs_you" else kind
+            notification.setContentTitle(alertHeading(context.resources.configuration.locales[0].language, headingKind,
                 name, if (legacy) frame.optString("kind") else null))
             notification.setContentText(if (legacy) "" else alertPreviewLine(frame.opt("preview") as? String).orEmpty())
         }
@@ -239,6 +279,7 @@ internal class PhoneAlertPoster(
     }
 
     companion object {
+        private val NON_THREAD_ALERT_KINDS = setOf("bot_reply", "needs_you", "decision", "handoff", "pr", "pull_request", "pull-request", "artifact")
         const val GROUP_BOTS: String = "goat_bots"
         const val CHANNEL_NEEDS_YOU: String = "needs_you"
         const val CHANNEL_BOT_REPLIES: String = "bot_replies"
@@ -286,16 +327,24 @@ internal class PhoneAlertPoster(
 
         /** Cancels active OS notifications matching a silent FCM `kind: "dismiss"` payload. */
         fun dismissFromPushData(context: Context, data: Map<String, String>) {
-            val host = data["environmentId"]?.trim().orEmpty()
-            val thread = data["threadId"]?.trim().orEmpty()
+            val payload = GoatDeepLink.flattenNotificationPayload(data)
+            val host = listOf("environmentId", "environment_id", "machineId", "machine_id", "nodeId", "node_id")
+                .firstNotNullOfOrNull { payload[it]?.trim()?.takeIf(String::isNotEmpty) }
+                .orEmpty()
+            val thread = listOf("threadId", "thread_id", "taskId", "task_id")
+                .firstNotNullOfOrNull { payload[it]?.trim()?.takeIf(String::isNotEmpty) }
+                .orEmpty()
             if (host.isEmpty() || thread.isEmpty()) return
+            val requestId = listOf("requestId", "request_id")
+                .firstNotNullOfOrNull { payload[it]?.trim()?.takeIf(String::isNotEmpty) }
             val frame = JSONObject()
                 .put("type", "notification_dismissed")
                 .put("threadId", thread)
-                .put("reason", data["reason"]?.trim().orEmpty().ifEmpty { "thread_read" })
+                .put("reason", payload["reason"]?.trim().orEmpty().ifEmpty { "thread_read" })
                 .apply {
-                    data["requestId"]?.trim()?.takeIf { it.isNotEmpty() }?.let { put("requestId", it) }
-                    data["threadOpenAsks"]?.toIntOrNull()?.let { put("threadOpenAsks", it) }
+                    requestId?.let { put("requestId", it) }
+                    payload["threadOpenAsks"]?.toIntOrNull()?.let { put("threadOpenAsks", it) }
+                    payload["sequence"]?.toLongOrNull()?.let { put("sequence", it) }
                 }
             PhoneAlertPoster(context = context.applicationContext, foreground = { true })
                 .onFrame(host, frame.toString(), NotificationPrivacyMode.SAFE_GENERIC)

@@ -72,6 +72,7 @@ import si.goat.mobile.features.settings.bot.isCustomAutomationOrProjectRoute
 import si.goat.mobile.features.settings.localizedSettingsText
 import si.goat.mobile.features.settings.memory.SettingsMemoryV2Screen
 import si.goat.mobile.features.settings.notifications.rememberSettingsNotificationsCopy
+import si.goat.mobile.features.settings.provideraccounts.SettingsProviderAccountsScreen
 import si.goat.mobile.features.settings.bot.scheduledTaskTargets
 
 /**
@@ -216,6 +217,8 @@ private fun SettingsSubScreenContent(
             SettingsAccountDeleteForm(viewModel, state)
         } else if (route == SettingsRoute.MEMORY) {
             SettingsMemoryV2Screen(viewModel = viewModel, routeEnvironmentId = environmentId)
+        } else if (route == SettingsRoute.PROVIDER_ACCOUNTS) {
+            SettingsProviderAccountsScreen(viewModel = viewModel, suiteState = state, routeEnvironmentId = environmentId)
         } else if (route == SettingsRoute.SCHEDULED_TASKS) {
             ScheduledList(viewModel.scheduledList, state, actions)
         } else if (isCustomAutomationOrProjectRoute(route)) {

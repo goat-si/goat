@@ -7,9 +7,11 @@ import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.persistence.HotShellOverlayGoatCoreClient
 import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.features.settings.notifications.SettingsPreviewSuppression
+import si.goat.mobile.features.settings.provideraccounts.ProviderAuthClientRegistry
 import si.goat.mobile.features.threads.detail.ModelPickerFavoritesStore
 import java.lang.ref.WeakReference
 import java.util.Locale
@@ -45,7 +47,8 @@ internal object LiveSettingsBeta17Registry {
     }
 
     fun onClientAttached(client: GoatCoreClient) {
-        cutoverWrapperRef = if (client is CutoverGatedGoatCoreClient) {
+        ProviderAuthClientRegistry.onClientAttached(client)
+        cutoverWrapperRef = if (client is CutoverGatedGoatCoreClient || client is HotShellOverlayGoatCoreClient) {
             WeakReference(client.settingsSuite)
         } else {
             null
@@ -75,6 +78,7 @@ internal object LiveSettingsBeta17Registry {
 
 internal fun LiveSettingsSuiteService.registerLiveBeta17Service() {
     LiveSettingsBeta17Registry.registerLiveService(this)
+    ProviderAuthClientRegistry.registerLiveService(this)
     attachComposerModelFavoritesSyncBridge()
 }
 
