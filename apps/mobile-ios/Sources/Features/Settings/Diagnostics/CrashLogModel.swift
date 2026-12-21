@@ -2,13 +2,15 @@ import Foundation
 
 /// One crash the diagnostics screen can show. Field names follow crash-log-model.ts StartupCrashRecord.
 public struct StartupCrashRecord: Equatable, Sendable, Identifiable {
+    public var reportID: String?
     public var timestamp: Date
     public var description: String
     public var frames: [String]
     public var detail: String
-    public var id: String { "\(timestamp.timeIntervalSince1970)-\(description)" }
+    public var id: String { reportID ?? "\(timestamp.timeIntervalSince1970)-\(description)" }
 
-    public init(timestamp: Date, description: String, frames: [String], detail: String) {
+    public init(reportID: String? = nil, timestamp: Date, description: String, frames: [String], detail: String) {
+        self.reportID = reportID
         self.timestamp = timestamp
         self.description = description
         self.frames = frames
@@ -100,29 +102,35 @@ public final class LocalCrashLogSource: CrashLogSource, CrashCaptureOptInControl
     }
 
     public func load() async -> CrashLogSnapshot {
-        var combinedRecords: [StartupCrashRecord] = []
+        let manager = self.crashCaptureManager
+        let legacyURL = self.fileURL
+        return await Task.detached(priority: .utility) {
+            var combinedRecords: [StartupCrashRecord] = []
 
-        if let manager = crashCaptureManager {
-            let optedIn = manager.isOptedIn()
-            for summary in manager.listPendingReports() {
-                if optedIn, case .exported(let report, _) = manager.exportRedactedReport(id: summary.id) {
-                    combinedRecords.append(Self.mapExportedReport(report))
-                } else {
-                    combinedRecords.append(Self.mapSummaryReport(summary))
+            if let manager {
+                let optedIn = manager.isOptedIn()
+                for summary in manager.listPendingReports() {
+                    if optedIn, case .exported(let report, _) = manager.exportRedactedReport(id: summary.id) {
+                        combinedRecords.append(Self.mapExportedReport(report))
+                    } else {
+                        combinedRecords.append(Self.mapSummaryReport(summary))
+                    }
                 }
             }
-        }
 
-        let legacyResult = loadLegacyFatalErrors()
-        combinedRecords.append(contentsOf: legacyResult.records)
-        // Sort newest-first using `<` comparison (safe across iOS 27 / macOS 27.2 Date thunks).
-        combinedRecords.sort { $0.timestamp.timeIntervalSince1970 > $1.timestamp.timeIntervalSince1970 }
+            let legacyResult = Self.loadLegacyFatalErrors(from: legacyURL)
+            combinedRecords.append(contentsOf: legacyResult.records)
+            // Sort newest-first using raw epoch comparison (safe across iOS 27 / macOS 27.2 Date thunks).
+            combinedRecords.sort { $0.timestamp.timeIntervalSince1970 > $1.timestamp.timeIntervalSince1970 }
 
-        let status: StartupCrashLogStatus = combinedRecords.isEmpty ? legacyResult.status : .kept
-        return CrashLogSnapshot(records: combinedRecords, startupLog: status, recordedLog: true)
+            let status: StartupCrashLogStatus = combinedRecords.isEmpty ? legacyResult.status : .kept
+            return CrashLogSnapshot(records: combinedRecords, startupLog: status, recordedLog: true)
+        }.value
     }
 
-    private func loadLegacyFatalErrors() -> (records: [StartupCrashRecord], status: StartupCrashLogStatus) {
+    private nonisolated static func loadLegacyFatalErrors(
+        from fileURL: URL?
+    ) -> (records: [StartupCrashRecord], status: StartupCrashLogStatus) {
         guard let fileURL else {
             return ([], .kept)
         }
@@ -149,7 +157,7 @@ public final class LocalCrashLogSource: CrashLogSource, CrashCaptureOptInControl
         return (records, .kept)
     }
 
-    private static func mapSummaryReport(_ summary: CrashReportSummary) -> StartupCrashRecord {
+    private nonisolated static func mapSummaryReport(_ summary: CrashReportSummary) -> StartupCrashRecord {
         let timestamp = Date(timeIntervalSince1970: Double(summary.timestampMs) / 1000.0)
         let signalSuffix = summary.signalName.map { " (\($0))" } ?? ""
         let header = "\(summary.title)\(signalSuffix)"
@@ -161,6 +169,7 @@ public final class LocalCrashLogSource: CrashLogSource, CrashCaptureOptInControl
             "Details: Enable crash detail opt-in to inspect redacted stack traces.",
         ].compactMap { $0 }
         return StartupCrashRecord(
+            reportID: summary.id,
             timestamp: timestamp,
             description: header,
             frames: [],
@@ -168,7 +177,7 @@ public final class LocalCrashLogSource: CrashLogSource, CrashCaptureOptInControl
         )
     }
 
-    private static func mapExportedReport(_ report: CrashReport) -> StartupCrashRecord {
+    private nonisolated static func mapExportedReport(_ report: CrashReport) -> StartupCrashRecord {
         let timestamp = Date(timeIntervalSince1970: Double(report.timestampMs) / 1000.0)
         let summaryHeader: String
         if report.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -192,6 +201,7 @@ public final class LocalCrashLogSource: CrashLogSource, CrashCaptureOptInControl
         if !report.message.isEmpty { detailLines.append("Message: \(report.message)") }
         if !report.stackTrace.isEmpty { detailLines.append("Stack:\n\(report.stackTrace)") }
         return StartupCrashRecord(
+            reportID: report.id,
             timestamp: timestamp,
             description: summaryHeader,
             frames: frames,

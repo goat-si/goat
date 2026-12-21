@@ -176,7 +176,10 @@ public final class SettingsThreadBehaviorPageModel {
     /// RN alerts "Could not save settings" with one line per computer that refused (useSettingsWriter.ts:25-40).
     private func reportWriteFailure(_ hostSettings: any SettingsThreadHostSettingsServing) {
         if let message = hostSettings.lastWriteFailure {
-            hostError = SettingsThreadHostError(title: "Could not save settings", message: message)
+            hostError = SettingsThreadHostError(
+                title: SettingsL10n.pair(en: "Could not save settings", ko: "설정을 저장하지 못했습니다"),
+                message: message
+            )
         }
     }
 

@@ -15,7 +15,7 @@ public struct SettingsClientStoragePage: View {
                 content(locale: effectiveLocale).listRowBackground(palette.groupedCard.color)
             }
             Section {
-                Button(role: .destructive) { model.requestClearAll() } label: {
+                Button(role: .destructive) { model.requestClearAll(locale: effectiveLocale) } label: {
                     HStack(spacing: 12) {
                         Image(systemName: "trash").frame(width: 24).accessibilityHidden(true)
                         Text(model.localizedClearTitle(locale: effectiveLocale))
@@ -60,8 +60,8 @@ public struct SettingsClientStoragePage: View {
                 stateBlock(symbol: "checkmark.circle", tint: palette.icon.color,
                            title: model.localizedEmptyTitle(locale: locale), detail: model.localizedEmptyDetail(locale: locale))
             } else {
-                ForEach(model.environmentRows, id: \.id) { row in
-                    Button(role: .destructive) { model.requestClear(environmentID: row.id) } label: {
+                ForEach(model.environmentRows(locale: locale), id: \.id) { row in
+                    Button(role: .destructive) { model.requestClear(environmentID: row.id, locale: locale) } label: {
                         HStack(spacing: 12) {
                             Image(systemName: row.symbol).frame(width: 24).accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: 2) {

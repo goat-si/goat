@@ -3,6 +3,54 @@ import Foundation
 /// Live `HostNotificationSettings`, `SettingsThreadServerSettings`, execution machine, and appearance
 /// bindings on `LiveGoatCoreClient`, backed by Rust `SettingsSuiteStoreHandle` (`MIG-05`).
 extension LiveGoatCoreClient {
+    // MARK: - Live One-Shot `subscribe_settings` Probe (Reads Full `HostSettings` Including `hidePreviews` & `modelFavorites`)
+
+    private struct LiveHostSettingsSlice: Sendable {
+        let notifications: HostNotificationSettings?
+        let modelFavorites: [HostModelFavorite]
+    }
+
+    /// Opens a bounded one-shot `subscribe_settings` feed on the active attachment, takes the first
+    /// `"settings"` frame, and immediately unsubscribes via `LiveMemoryStore.subscribe` termination.
+    /// Matches RN `readHostSettings(wire)` (`packages/client-runtime/src/goat2/notificationsMethods.ts`).
+    private func readLiveHostSettingsSlice(
+        environmentID: String,
+        socketID: String,
+        timeout: Duration = .milliseconds(1500)
+    ) async -> LiveHostSettingsSlice? {
+        guard let session = frames.memory.session(environmentID, socketID: socketID) else {
+            return nil
+        }
+        guard let stream = try? frames.memory.subscribe(
+            session,
+            bridge: bridge,
+            topic: "subscribe_settings",
+            response: "settings",
+            timeout: timeout,
+            decode: { frame in
+                guard let settingsObj = frame["settings"] as? [String: Any] else {
+                    throw GoatCoreError.rpcFailure(message: "Missing settings payload.")
+                }
+                let notifications = (settingsObj["notifications"] as? [String: Any])
+                    .map(Self.parseHostNotificationSettingsWithPrivacy)
+                // Rust omits `modelFavorites` when empty (`skip_serializing_if = "Vec::is_empty"`),
+                // so a present `settings` object without `modelFavorites` explicitly means `[]`.
+                let favorites = HostModelFavorite.parseList(settingsObj["modelFavorites"]) ?? []
+                return LiveHostSettingsSlice(notifications: notifications, modelFavorites: favorites)
+            }
+        ) else {
+            return nil
+        }
+        do {
+            for try await slice in stream {
+                return slice
+            }
+        } catch {
+            return nil
+        }
+        return nil
+    }
+
     // MARK: - Host Notification Settings (Settings > Notifications)
 
     static func parseHostNotificationSettingsWithPrivacy(_ obj: [String: Any]) -> HostNotificationSettings {
@@ -12,19 +60,30 @@ extension LiveGoatCoreClient {
     }
 
     public func loadHostNotificationSettings(environmentID: String) async throws -> HostNotificationSettingsSnapshot {
-        let (envID, _) = try requireConnectedSettingsHost(environmentID)
+        try await loadHostNotificationSettings(environmentID: environmentID, liveReadTimeout: .milliseconds(1500))
+    }
+
+    public func loadHostNotificationSettings(
+        environmentID: String,
+        liveReadTimeout: Duration
+    ) async throws -> HostNotificationSettingsSnapshot {
+        let (envID, socketID) = try requireConnectedSettingsHost(environmentID)
         await waitForSettingsSnapshotIfNeeded(environmentID: envID)
         let snap = frames.botSettings.snapshot(for: envID)
-        var settings = snap.hostNotificationSettings ?? HostNotificationSettings()
-        if !settings.hidePreviews,
-           let cachedSnap = try? RustSettingsSuiteStore.shared.snapshotSectionJSON(environmentID: envID, section: .notifications),
-           cachedSnap.revision > 0,
-           let cached = RustSettingsSuiteStore.decodeHostNotificationSettings(fromSectionPayloadJSON: cachedSnap.payloadJSON),
-           cached.hidePreviews {
-            settings.hidePreviews = true
-        }
-        if snap.hostNotificationSettings != nil {
-            RustSettingsSuiteStore.shared.hydrateConfirmedHostNotificationSettings(environmentID: envID, settings: settings)
+        let settings: HostNotificationSettings
+        if let liveNotifications = await readLiveHostSettingsSlice(
+            environmentID: envID,
+            socketID: socketID,
+            timeout: liveReadTimeout
+        )?.notifications {
+            settings = liveNotifications
+            RustSettingsSuiteStore.shared.hydrateConfirmedHostNotificationSettings(environmentID: envID, settings: liveNotifications)
+            frames.botSettings.updateLocalHostNotificationSettings(environmentID: envID, settings: liveNotifications)
+        } else {
+            settings = snap.hostNotificationSettings ?? HostNotificationSettings()
+            if snap.hostNotificationSettings != nil {
+                RustSettingsSuiteStore.shared.hydrateConfirmedHostNotificationSettings(environmentID: envID, settings: settings)
+            }
         }
         return HostNotificationSettingsSnapshot(settings: settings, canWrite: snap.canWriteSettings(connected: true))
     }
@@ -33,7 +92,19 @@ extension LiveGoatCoreClient {
         environmentID: String,
         settings: HostNotificationSettings
     ) async throws -> HostNotificationSettings {
-        let (envID, _) = try requireConnectedSettingsHost(environmentID)
+        try await updateHostNotificationSettings(
+            environmentID: environmentID,
+            settings: settings,
+            liveReadTimeout: .milliseconds(1500)
+        )
+    }
+
+    public func updateHostNotificationSettings(
+        environmentID: String,
+        settings: HostNotificationSettings,
+        liveReadTimeout: Duration
+    ) async throws -> HostNotificationSettings {
+        let (envID, socketID) = try requireConnectedSettingsHost(environmentID)
         guard frames.botSettings.snapshot(for: envID).canWriteSettings(connected: true) else {
             throw GoatCoreError.rpcFailure(message: "This phone does not have permission to change notification settings on this computer.")
         }
@@ -47,6 +118,13 @@ extension LiveGoatCoreClient {
            let notifObj = settingsObj["notifications"] as? [String: Any] {
             saved = Self.parseHostNotificationSettingsWithPrivacy(notifObj)
             confirmedHostObj = notifObj
+        } else if let readBack = await readLiveHostSettingsSlice(
+            environmentID: envID,
+            socketID: socketID,
+            timeout: liveReadTimeout
+        )?.notifications {
+            saved = readBack
+            confirmedHostObj = nil
         } else {
             saved = settings
             confirmedHostObj = nil
@@ -60,13 +138,24 @@ extension LiveGoatCoreClient {
 
     public func loadHostModelFavorites(
         environmentID: String,
-        store: HostModelFavoritesStore = .shared
+        store: HostModelFavoritesStore = .shared,
+        liveReadTimeout: Duration = .milliseconds(1500)
     ) async throws -> HostModelFavoritesSnapshot {
-        let (envID, _) = try requireConnectedSettingsHost(environmentID)
+        let (envID, socketID) = try requireConnectedSettingsHost(environmentID)
         await waitForSettingsSnapshotIfNeeded(environmentID: envID)
         let snap = frames.botSettings.snapshot(for: envID)
         let label = lock.withLock { pairedMachines[envID] }?.displayName ?? envID
-        let favorites = store.load(environmentID: envID)
+        let favorites: [HostModelFavorite]
+        if let slice = await readLiveHostSettingsSlice(
+            environmentID: envID,
+            socketID: socketID,
+            timeout: liveReadTimeout
+        ) {
+            favorites = slice.modelFavorites
+            store.save(favorites, for: envID)
+        } else {
+            favorites = store.load(environmentID: envID)
+        }
         let options: [HostModelFavoriteOption] = snap.modelChoices.map { choice in
             HostModelFavoriteOption(
                 provider: choice.instanceID,
@@ -87,9 +176,10 @@ extension LiveGoatCoreClient {
     public func updateHostModelFavorites(
         environmentID: String,
         changes: [HostModelFavoriteChange],
-        store: HostModelFavoritesStore = .shared
+        store: HostModelFavoritesStore = .shared,
+        liveReadTimeout: Duration = .milliseconds(1500)
     ) async throws -> [HostModelFavorite] {
-        let (envID, _) = try requireConnectedSettingsHost(environmentID)
+        let (envID, socketID) = try requireConnectedSettingsHost(environmentID)
         guard frames.botSettings.snapshot(for: envID).canWriteSettings(connected: true) else {
             throw GoatCoreError.rpcFailure(message: "This phone does not have permission to change favorite models on this computer.")
         }
@@ -106,9 +196,15 @@ extension LiveGoatCoreClient {
         )
         let confirmed: [HostModelFavorite]
         if let root = LiveGoatCoreClientProjections.parseJSONObject(raw),
-           let settingsObj = (root["settings"] as? [String: Any]) ?? root as [String: Any]?,
-           let parsed = HostModelFavorite.parseList(settingsObj["modelFavorites"]) {
-            confirmed = parsed
+           let settingsObj = root["settings"] as? [String: Any] {
+            // A present `settings` object omitting `modelFavorites` means the host list is now empty.
+            confirmed = HostModelFavorite.parseList(settingsObj["modelFavorites"]) ?? []
+        } else if let slice = await readLiveHostSettingsSlice(
+            environmentID: envID,
+            socketID: socketID,
+            timeout: liveReadTimeout
+        ) {
+            confirmed = slice.modelFavorites
         } else {
             confirmed = validatedNext
         }

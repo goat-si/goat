@@ -4,7 +4,7 @@ import Observation
 @MainActor
 public protocol SettingsHostModelFavoritesServing: AnyObject {
     func loadFavorites() async throws -> HostModelFavoritesSnapshot
-    func updateFavorites(changes: [HostModelFavoriteChange]) async throws -> [HostModelFavorite]
+    func updateFavorites(environmentID: String, changes: [HostModelFavoriteChange]) async throws -> [HostModelFavorite]
 }
 
 /// Live `SettingsHostModelFavoritesServing` backed by `LiveGoatCoreClient.update_settings`
@@ -13,31 +13,33 @@ public protocol SettingsHostModelFavoritesServing: AnyObject {
 public final class LiveSettingsHostModelFavoritesService: SettingsHostModelFavoritesServing {
     private let client: any GoatCoreClientProtocol
     private let machines: @MainActor () -> [SettingsMachineRecord]
+    private let scope: @MainActor () -> SettingsScopeSelection
     private let preferences: SettingsPreferences?
     private let store: HostModelFavoritesStore
-    private var previewFavorites: [HostModelFavorite] = [
-        HostModelFavorite(provider: "codex", model: "gpt-5.4"),
-    ]
+    private var previewFavoritesByEnv: [String: [HostModelFavorite]] = [:]
 
     public init(
         client: any GoatCoreClientProtocol,
         machines: @escaping @MainActor () -> [SettingsMachineRecord],
+        scope: @escaping @MainActor () -> SettingsScopeSelection = { SettingsScopeSelection() },
         preferences: SettingsPreferences? = nil,
         store: HostModelFavoritesStore = .shared
     ) {
         self.client = client
         self.machines = machines
+        self.scope = scope
         self.preferences = preferences
         self.store = store
     }
 
     private func targetMachine() -> SettingsMachineRecord? {
-        let all = machines()
+        let selection = scope()
+        let eligible = machines().filter { ($0.status == .online || $0.status == .degraded) && selection.includes($0.id) }
         if let preferredID = preferences?.document.goatBotEnvironmentId,
-           let preferred = all.first(where: { $0.id == preferredID && ($0.status == .online || $0.status == .degraded) }) {
+           let preferred = eligible.first(where: { $0.id == preferredID }) {
             return preferred
         }
-        return all.first(where: { $0.status == .online || $0.status == .degraded })
+        return eligible.first
     }
 
     public func loadFavorites() async throws -> HostModelFavoritesSnapshot {
@@ -50,11 +52,15 @@ public final class LiveSettingsHostModelFavoritesService: SettingsHostModelFavor
                 HostModelFavoriteOption(provider: "claudeAgent", providerLabel: "Claude", model: "claude-sonnet-4-6", displayName: "Claude Sonnet 4.6"),
                 HostModelFavoriteOption(provider: "antigravity", providerLabel: "Antigravity", model: "gemini-3-pro", displayName: "Gemini 3 Pro"),
             ]
+            let current = previewFavoritesByEnv[target.id] ?? [
+                HostModelFavorite(provider: "codex", model: "gpt-5.4"),
+            ]
+            previewFavoritesByEnv[target.id] = current
             return HostModelFavoritesSnapshot(
                 environmentID: target.id,
                 environmentLabel: target.label,
                 canWrite: true,
-                favorites: previewFavorites,
+                favorites: current,
                 availableModels: options
             )
         }
@@ -62,18 +68,19 @@ public final class LiveSettingsHostModelFavoritesService: SettingsHostModelFavor
         return try await live.loadHostModelFavorites(environmentID: target.id, store: store)
     }
 
-    public func updateFavorites(changes: [HostModelFavoriteChange]) async throws -> [HostModelFavorite] {
-        guard let target = targetMachine() else {
+    public func updateFavorites(environmentID: String, changes: [HostModelFavoriteChange]) async throws -> [HostModelFavorite] {
+        guard !environmentID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw GoatCoreError.rpcFailure(message: "No connected computer is available.")
         }
         if client is PreviewGoatCoreClient {
-            let next = try HostModelFavorite.applyChanges(changes, to: previewFavorites)
-            previewFavorites = next
-            store.save(next, for: target.id)
+            let existing = previewFavoritesByEnv[environmentID] ?? []
+            let next = try HostModelFavorite.applyChanges(changes, to: existing)
+            previewFavoritesByEnv[environmentID] = next
+            store.save(next, for: environmentID)
             return next
         }
         let live = try await mobileLiveClient(client)
-        return try await live.updateHostModelFavorites(environmentID: target.id, changes: changes, store: store)
+        return try await live.updateHostModelFavorites(environmentID: environmentID, changes: changes, store: store)
     }
 }
 
@@ -118,6 +125,8 @@ public final class SettingsModelFavoritesViewModel {
     public private(set) var errorMessage: String?
 
     @ObservationIgnored private let service: any SettingsHostModelFavoritesServing
+    @ObservationIgnored private var loadGeneration: UInt64 = 0
+    @ObservationIgnored private var pendingReloadAfterSave = false
 
     public init(service: any SettingsHostModelFavoritesServing) {
         self.service = service
@@ -150,19 +159,30 @@ public final class SettingsModelFavoritesViewModel {
     }
 
     public func load() async {
+        if isSaving {
+            pendingReloadAfterSave = true
+            return
+        }
         guard !isLoading else { return }
         isLoading = true
+        loadGeneration &+= 1
+        let gen = loadGeneration
         defer { isLoading = false }
         do {
-            snapshot = try await service.loadFavorites()
+            let loaded = try await service.loadFavorites()
+            guard !isSaving, loadGeneration == gen else { return }
+            snapshot = loaded
             errorMessage = nil
         } catch {
+            guard !isSaving, loadGeneration == gen else { return }
             snapshot = nil
         }
     }
 
     public func toggleFavorite(provider: String, model: String) async {
         guard var current = snapshot, current.canWrite, !isSaving else { return }
+        let targetEnvID = current.environmentID
+        let expectedGen = loadGeneration
         let nextFavorite = !isFavorite(provider: provider, model: model)
         let change = HostModelFavoriteChange(provider: provider, model: model, favorite: nextFavorite)
         let previous = current.favorites
@@ -176,17 +196,27 @@ public final class SettingsModelFavoritesViewModel {
         }
         isSaving = true
         errorMessage = nil
-        defer { isSaving = false }
         do {
-            let confirmed = try await service.updateFavorites(changes: [change])
-            snapshot?.favorites = confirmed
-            errorMessage = nil
+            let confirmed = try await service.updateFavorites(environmentID: targetEnvID, changes: [change])
+            if snapshot?.environmentID == targetEnvID, loadGeneration == expectedGen {
+                snapshot?.favorites = confirmed
+                errorMessage = nil
+            }
         } catch let GoatCoreError.rpcFailure(message) where !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            snapshot?.favorites = previous
-            errorMessage = message
+            if snapshot?.environmentID == targetEnvID, loadGeneration == expectedGen {
+                snapshot?.favorites = previous
+                errorMessage = message
+            }
         } catch {
-            snapshot?.favorites = previous
-            errorMessage = GoatL10n.string(.settingsHostSettingNotSaved)
+            if snapshot?.environmentID == targetEnvID, loadGeneration == expectedGen {
+                snapshot?.favorites = previous
+                errorMessage = GoatL10n.string(.settingsHostSettingNotSaved)
+            }
+        }
+        isSaving = false
+        if pendingReloadAfterSave {
+            pendingReloadAfterSave = false
+            await load()
         }
     }
 }

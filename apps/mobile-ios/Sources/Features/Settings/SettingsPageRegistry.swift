@@ -92,6 +92,7 @@ extension SettingsPageDestinations {
                     service: LiveSettingsHostModelFavoritesService(
                         client: context.client,
                         machines: context.machines,
+                        scope: { context.scope.selection },
                         preferences: preferences
                     )
                 ),

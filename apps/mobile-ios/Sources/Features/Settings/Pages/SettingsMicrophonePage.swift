@@ -27,12 +27,12 @@ public struct SettingsMicrophonePage: View {
                             .foregroundStyle(palette.icon.color)
                             .frame(width: 24)
                             .accessibilityHidden(true)
-                        Text(model.voiceInputLabel)
+                        Text(model.localizedVoiceInputLabel(locale: effectiveLocale))
                             .font(.body)
                             .foregroundStyle(palette.foreground.color)
                         Spacer()
                         if model.selectedVoiceEnvironmentID == nil {
-                            if let detail = model.voiceInputDetail {
+                            if let detail = model.localizedVoiceInputDetail(locale: effectiveLocale) {
                                 Text(detail)
                                     .font(.body)
                                     .foregroundStyle(palette.foregroundMuted.color)
@@ -77,16 +77,17 @@ public struct SettingsMicrophonePage: View {
                     .listRowBackground(palette.card.color)
                 }
             } header: {
-                sectionHeader(model.voiceSectionTitle)
+                sectionHeader(model.localizedVoiceSectionTitle(locale: effectiveLocale))
             } footer: {
-                if let footer = model.voiceSectionFooter {
+                if let footer = model.localizedVoiceSectionFooter(locale: effectiveLocale) {
                     Text(footer)
                         .font(.footnote)
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
             }
 
-            if let title = model.permissionSectionTitle, let action = model.permissionActionLabel {
+            if let title = model.localizedPermissionSectionTitle(locale: effectiveLocale),
+               let action = model.localizedPermissionActionLabel(locale: effectiveLocale) {
                 Section {
                     Button(action: permissionAction) {
                         HStack(spacing: 12) {
@@ -107,7 +108,7 @@ public struct SettingsMicrophonePage: View {
                 } header: {
                     sectionHeader(title)
                 } footer: {
-                    if let footer = model.permissionFooter {
+                    if let footer = model.localizedPermissionFooter(locale: effectiveLocale) {
                         Text(footer)
                             .font(.footnote)
                             .foregroundStyle(palette.foregroundMuted.color)
@@ -117,7 +118,7 @@ public struct SettingsMicrophonePage: View {
 
             Section {
                 ForEach(model.rows) { row in
-                    microphoneRow(row)
+                    microphoneRow(row, locale: effectiveLocale)
                 }
                 .onMove(perform: model.move)
             } header: {
@@ -132,7 +133,7 @@ public struct SettingsMicrophonePage: View {
                     }
                 }
             } footer: {
-                Text(model.preferredOrderFooter)
+                Text(model.localizedPreferredOrderFooter(locale: effectiveLocale))
                     .font(.footnote)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
@@ -169,7 +170,7 @@ public struct SettingsMicrophonePage: View {
     }
 
     @ViewBuilder
-    private func microphoneRow(_ row: SettingsMicrophoneRowState) -> some View {
+    private func microphoneRow(_ row: SettingsMicrophoneRowState, locale: Locale) -> some View {
         HStack(spacing: 12) {
             if model.isEditing {
                 if row.canForget {
@@ -180,7 +181,7 @@ public struct SettingsMicrophonePage: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.settingsRowAction)
-                    .accessibilityLabel("Forget " + row.title)
+                    .accessibilityLabel(SettingsL10n.pair(en: "Forget \(row.title)", ko: "\(row.title) 지우기", locale: locale))
                 } else {
                     Color.clear.frame(width: 44, height: 1)
                         .accessibilityHidden(true)

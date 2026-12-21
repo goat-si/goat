@@ -107,6 +107,7 @@ public final class SettingsDiagnosticsViewModel {
         // RN SettingsDiagnosticsRouteScreen.tsx:73 redacts displayed & copied crash records.
         let redacted = snapshot.records.map { record in
             StartupCrashRecord(
+                reportID: record.reportID,
                 timestamp: record.timestamp,
                 description: DiagnosticsRedactor.redact(record.description),
                 frames: record.frames.map { DiagnosticsRedactor.redact($0) },
@@ -119,9 +120,9 @@ public final class SettingsDiagnosticsViewModel {
         } else if redacted.isEmpty {
             crashSection = .empty(title: CrashLogCopy.emptyTitle, detail: CrashLogCopy.emptyDetail(snapshot.startupLog))
         } else {
-            crashSection = .records(redacted.map { record in
+            crashSection = .records(redacted.enumerated().map { idx, record in
                 SettingsCrashRow(
-                    id: CrashReportText.iso8601(record.timestamp) + record.description,
+                    id: record.reportID ?? "\(CrashReportText.iso8601(record.timestamp))-\(idx)-\(record.description)",
                     timestamp: record.timestamp,
                     message: record.description,
                     frames: Array(record.frames.prefix(4))
@@ -151,17 +152,29 @@ public final class SettingsDiagnosticsViewModel {
         case "copy-crash":
             guard ready else { return }
             let raw = CrashReportText.format(records: records, version: version, build: build)
-            guard let text = try? DiagnosticsRedactor.safeRedactedExport(raw) else { return }
+            let bounded = Self.boundExportPayload(raw)
+            guard let text = try? DiagnosticsRedactor.safeRedactedExport(bounded) else { return }
             if copier.copy(text) { crashCopied = true }
         case "copy-stream":
             guard let streams else { return }
             let raw = "GOAT \(version) (\(build)), copied \(CrashReportText.iso8601(copiedAt()))\n\n\(streams.currentReport())"
-            guard let text = try? DiagnosticsRedactor.safeRedactedExport(raw) else { return }
+            let bounded = Self.boundExportPayload(raw)
+            guard let text = try? DiagnosticsRedactor.safeRedactedExport(bounded) else { return }
             if copier.copy(text) { streamCopied = true }
         case "clear-crashes":
             await clearCrashReports()
         default:
             break
         }
+    }
+
+    /// Deterministically bounds oversized combined crash exports (e.g. 5 x 64 KiB = 320 KiB)
+    /// to fit within `DiagnosticsRedactor.maxDiagnosticsUTF8Bytes` (256 KiB) without splitting UTF-8 scalars.
+    private static func boundExportPayload(_ raw: String) -> String {
+        let limit = DiagnosticsRedactor.maxDiagnosticsUTF8Bytes
+        guard raw.utf8.count > limit else { return raw }
+        let suffix = "\n...[truncated]"
+        let budget = max(0, limit - suffix.utf8.count)
+        return CrashRedactor.truncateUTF8Safely(raw, maxBytes: budget) + suffix
     }
 }

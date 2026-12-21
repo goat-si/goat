@@ -54,11 +54,11 @@ public struct HostModelFavorite: Codable, Equatable, Hashable, Sendable, Identif
         }
     }
 
-    /// Mirrors Rust `model_favorites::is_valid`: trimmed, non-empty, <= 256 chars, zero control characters.
+    /// Mirrors Rust `model_favorites::is_valid`: trimmed, non-empty, <= 256 Unicode scalar chars, zero control characters.
     public static func isValidModelID(_ id: String) -> Bool {
         guard !id.isEmpty,
               id.trimmingCharacters(in: .whitespacesAndNewlines) == id,
-              id.count <= maxModelChars else {
+              id.unicodeScalars.count <= maxModelChars else {
             return false
         }
         return !id.unicodeScalars.contains { scalar in
@@ -78,7 +78,7 @@ public struct HostModelFavorite: Codable, Equatable, Hashable, Sendable, Identif
     /// Applies ordered star/unstar changes matching Rust `crates/goat2-contracts/src/settings.rs`:
     /// - Star appends at end unless already present (repeat star keeps existing position).
     /// - Unstar removes the matching entry.
-    /// - Refuses any change list > 256 or any star that would exceed 256 total favorites without mutating.
+    /// - Refuses any change list > 256 or any final list > 256 favorites without mutating.
     public static func applyChanges(
         _ changes: [HostModelFavoriteChange],
         to current: [HostModelFavorite]
@@ -94,25 +94,27 @@ public struct HostModelFavorite: Codable, Equatable, Hashable, Sendable, Identif
             let entry = HostModelFavorite(provider: change.provider, model: change.model)
             if change.favorite {
                 if !next.contains(entry) {
-                    guard next.count < maxCount else {
-                        throw HostModelFavoriteValidationError.exceedsFavoriteLimit
-                    }
                     next.append(entry)
                 }
             } else {
                 next.removeAll { $0 == entry }
             }
         }
+        guard next.count <= maxCount else {
+            throw HostModelFavoriteValidationError.exceedsFavoriteLimit
+        }
         return next
     }
 
-    /// Parses valid `HostSettings.modelFavorites` array entries from a raw JSON dictionary array.
+    /// Parses valid `HostSettings.modelFavorites` array entries from a raw JSON array, skipping
+    /// non-object or malformed elements to match Rust `model_favorites::deserialize_file`.
     public static func parseList(_ raw: Any?) -> [HostModelFavorite]? {
-        guard let array = raw as? [[String: Any]] else { return nil }
+        guard let array = raw as? [Any] else { return nil }
         var seen: Set<HostModelFavorite> = []
         var result: [HostModelFavorite] = []
-        for obj in array {
-            guard let provider = obj["provider"] as? String,
+        for item in array {
+            guard let obj = item as? [String: Any],
+                  let provider = obj["provider"] as? String,
                   let model = obj["model"] as? String,
                   isValidProviderInstanceID(provider),
                   isValidModelID(model) else {
@@ -216,7 +218,7 @@ public final class HostModelFavoritesStore: @unchecked Sendable {
             if let data = try? JSONEncoder().encode(all) {
                 userDefaults.set(data, forKey: Self.storageKey)
             }
-            mirrorToComposerLocked(favorites)
+            mirrorUnionToComposerLocked(all)
         }
     }
 
@@ -228,8 +230,10 @@ public final class HostModelFavoritesStore: @unchecked Sendable {
         return decoded
     }
 
-    private func mirrorToComposerLocked(_ favorites: [HostModelFavorite]) {
-        let modelIDs = Set(favorites.map(\.model)).sorted()
+    /// Mirrors the union across all paired environments into `goat.composer.favoriteModelIDs`
+    /// so saving favorites for Environment B never erases Environment A's starred models.
+    private func mirrorUnionToComposerLocked(_ all: [String: [HostModelFavorite]]) {
+        let modelIDs = Set(all.values.flatMap { $0 }.map(\.model)).sorted()
         userDefaults.set(modelIDs.joined(separator: "\n"), forKey: Self.composerFavoriteModelIDsKey)
     }
 }
