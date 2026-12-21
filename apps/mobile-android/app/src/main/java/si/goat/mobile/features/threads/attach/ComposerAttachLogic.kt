@@ -284,7 +284,7 @@ fun maxAttachmentsError(forFiles: Boolean): ComposerAttachText = if (forFiles) {
 }
 
 private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "bmp")
-private val VIDEO_EXTENSIONS = setOf("mp4", "mov", "m4v", "webm", "avi", "mkv", "3gp")
+private val VIDEO_EXTENSIONS = setOf("mp4", "mov", "m4v", "webm", "avi", "mkv", "3gp", "ogv")
 
 fun isImageMimeOrExtension(name: String, mimeType: String?): Boolean {
     val normalized = mimeType?.trim()?.lowercase(Locale.US).orEmpty()
@@ -295,9 +295,33 @@ fun isImageMimeOrExtension(name: String, mimeType: String?): Boolean {
 
 fun isVideoMimeOrExtension(name: String, mimeType: String?): Boolean {
     val normalized = mimeType?.trim()?.lowercase(Locale.US).orEmpty()
-    if (normalized.startsWith("video/")) return true
-    val ext = name.substringAfterLast('.', "").lowercase(Locale.US)
+    if (normalized.startsWith("video/") && normalized != "video/mp2t" && normalized != "video/vnd.dlna.mpeg-tts") return true
+    val cleanName = name.substringBefore('?').substringBefore('#')
+    val ext = cleanName.substringAfterLast('.', "").lowercase(Locale.US)
     return ext in VIDEO_EXTENSIONS
+}
+
+/**
+ * Resolves a concrete video MIME type from an explicit MIME type or filename extension
+ * (`video/mp4`, `video/quicktime`, `video/webm`, etc.) so `.mov` and `.webm` attachments never
+ * degrade to `"video/mp4"` when `ContentResolver.getType` returns null.
+ */
+fun inferVideoMimeType(name: String, mimeType: String?): String {
+    val normalized = mimeType?.trim()?.substringBefore(';')?.trim()?.lowercase(Locale.US).orEmpty()
+    if (normalized.startsWith("video/") && normalized != "video/mp2t" && normalized != "video/vnd.dlna.mpeg-tts") {
+        return normalized
+    }
+    val cleanName = name.substringBefore('?').substringBefore('#')
+    return when (cleanName.substringAfterLast('.', "").lowercase(Locale.US)) {
+        "mov" -> "video/quicktime"
+        "webm" -> "video/webm"
+        "mkv" -> "video/x-matroska"
+        "avi" -> "video/x-msvideo"
+        "ogv" -> "video/ogg"
+        "3gp" -> "video/3gpp"
+        "mp4", "m4v" -> "video/mp4"
+        else -> "video/mp4"
+    }
 }
 
 /** Mirrors `apps/mobile/src/lib/composerImages.ts:716` (`ComposerCameraRefusal`). */
@@ -422,7 +446,7 @@ fun validatePickedMediaCandidates(
                 kind = AttachmentKind.FILE,
                 sizeLabel = formatComposerAttachmentSize(candidate.sizeBytes),
                 uriString = candidate.uriString,
-                mimeType = normalizedMime.ifEmpty { "video/mp4" },
+                mimeType = inferVideoMimeType(videoName, normalizedMime),
                 sizeBytes = candidate.sizeBytes,
             )
             continue

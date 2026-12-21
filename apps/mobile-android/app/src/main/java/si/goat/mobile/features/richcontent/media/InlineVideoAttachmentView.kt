@@ -1,10 +1,13 @@
 package si.goat.mobile.features.richcontent.media
 
+import android.content.Intent
 import android.media.MediaMetadataRetriever
+import android.net.Uri
 import android.widget.MediaController
 import android.widget.VideoView
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,6 +22,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -30,6 +34,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -99,6 +104,7 @@ enum class InlineVideoPhase {
 data class InlineVideoState(
     val phase: InlineVideoPhase = InlineVideoPhase.POSTER,
     val videoFile: File? = null,
+    val directUri: String? = null,
     val aspectRatio: Float = DEFAULT_INLINE_VIDEO_ASPECT_RATIO,
 )
 
@@ -132,7 +138,7 @@ internal class InlineVideoController(
             }
             loadGeneration++
             val previous = takeOwnedFileLocked()
-            _state.value = _state.value.copy(phase = InlineVideoPhase.LOADING, videoFile = null)
+            _state.value = _state.value.copy(phase = InlineVideoPhase.LOADING, videoFile = null, directUri = null)
             true to previous
         }
         staleFile?.let { runCatching { it.delete() } }
@@ -144,7 +150,31 @@ internal class InlineVideoController(
             if (released) return
             loadGeneration++
             val previous = takeOwnedFileLocked()
-            _state.value = _state.value.copy(phase = InlineVideoPhase.LOADING, videoFile = null)
+            _state.value = _state.value.copy(phase = InlineVideoPhase.LOADING, videoFile = null, directUri = null)
+            previous
+        }
+        staleFile?.let { runCatching { it.delete() } }
+    }
+
+    fun onDirectUriReady(uri: String) {
+        val staleFile = synchronized(stateLock) {
+            if (released) return
+            loadGeneration++
+            val previous = takeOwnedFileLocked()
+            if (uri.isBlank()) {
+                _state.value = _state.value.copy(
+                    phase = InlineVideoPhase.ERROR,
+                    videoFile = null,
+                    directUri = null,
+                )
+            } else {
+                _state.value = InlineVideoState(
+                    phase = InlineVideoPhase.PLAYING,
+                    videoFile = null,
+                    directUri = uri,
+                    aspectRatio = _state.value.aspectRatio,
+                )
+            }
             previous
         }
         staleFile?.let { runCatching { it.delete() } }
@@ -210,6 +240,7 @@ internal class InlineVideoController(
                 _state.value = InlineVideoState(
                     phase = InlineVideoPhase.PLAYING,
                     videoFile = candidate,
+                    directUri = null,
                     aspectRatio = aspect,
                 )
             }
@@ -222,6 +253,7 @@ internal class InlineVideoController(
                     _state.value = _state.value.copy(
                         phase = InlineVideoPhase.ERROR,
                         videoFile = null,
+                        directUri = null,
                     )
                 }
             }
@@ -239,6 +271,7 @@ internal class InlineVideoController(
             _state.value = _state.value.copy(
                 phase = InlineVideoPhase.ERROR,
                 videoFile = null,
+                directUri = null,
             )
             previous
         }
@@ -251,7 +284,7 @@ internal class InlineVideoController(
             released = true
             loadGeneration++
             val previous = takeOwnedFileLocked()
-            _state.value = InlineVideoState(phase = InlineVideoPhase.POSTER, videoFile = null)
+            _state.value = InlineVideoState(phase = InlineVideoPhase.POSTER, videoFile = null, directUri = null)
             previous
         }
         staleFile?.let { runCatching { it.delete() } }
@@ -289,11 +322,66 @@ internal class InlineVideoController(
  * centered Play badge and bottom-right filename pill. Tapping Play downloads the attachment bytes
  * to a temp file and mounts `android.widget.VideoView` with `MediaController` inside `AndroidView`.
  */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun ThreadInlineVideoCard(
     attachment: MessageAttachmentRef,
     scope: RichContentScope?,
+    modifier: Modifier = Modifier,
+) {
+    ThreadInlineVideoPlayerCard(
+        cacheKey = "att:${attachment.attachmentId}",
+        displayName = attachment.name,
+        mimeType = attachment.mimeType,
+        canPlay = scope != null,
+        directRemoteUrl = null,
+        loadHostPayload = {
+            val activeScope = scope ?: return@ThreadInlineVideoPlayerCard null
+            activeScope.host.loadThreadAttachment(
+                activeScope.environmentId,
+                activeScope.threadId,
+                attachment.attachmentId,
+            )
+        },
+        modifier = modifier,
+    )
+}
+
+@Composable
+internal fun ThreadInlineMarkdownVideoCardImpl(
+    source: String,
+    label: String,
+    mimeType: String,
+    scope: RichContentScope?,
+    modifier: Modifier = Modifier,
+) {
+    val isDirect = isDirectRemoteVideoUrl(source)
+    ThreadInlineVideoPlayerCard(
+        cacheKey = "md:${scope?.environmentId.orEmpty()}:${scope?.threadId.orEmpty()}:$source",
+        displayName = label,
+        mimeType = mimeType,
+        canPlay = isDirect || scope != null,
+        directRemoteUrl = if (isDirect) source else null,
+        loadHostPayload = {
+            val activeScope = scope ?: return@ThreadInlineVideoPlayerCard null
+            activeScope.host.loadThreadImage(
+                activeScope.environmentId,
+                activeScope.threadId,
+                source,
+            )
+        },
+        modifier = modifier,
+    )
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ThreadInlineVideoPlayerCard(
+    cacheKey: String,
+    displayName: String,
+    mimeType: String,
+    canPlay: Boolean,
+    directRemoteUrl: String?,
+    loadHostPayload: suspend () -> HostCallResult<si.goat.mobile.core.media.HostMediaPayload>?,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -301,13 +389,16 @@ internal fun ThreadInlineVideoCard(
     val dispatchers = LocalAttachmentDispatchers.current
     val coroutineScope = rememberCoroutineScope()
 
-    val controller = remember(context, attachment.attachmentId) {
+    val controller = remember(context, cacheKey) {
         InlineVideoController(cacheDir = context.cacheDir)
     }
     val state by controller.state.collectAsStateWithLifecycle()
     var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
-    var sharing by remember(attachment.attachmentId) { mutableStateOf(false) }
+    var sharing by remember(cacheKey) { mutableStateOf(false) }
     var alertMessage by remember { mutableStateOf<String?>(null) }
+    var fullscreenOpen by remember(cacheKey) { mutableStateOf(false) }
+    var fullscreenStartMs by remember(cacheKey) { mutableIntStateOf(0) }
+    var resumePositionMs by remember(cacheKey) { mutableIntStateOf(0) }
 
     DisposableEffect(controller) {
         onDispose {
@@ -335,69 +426,70 @@ internal fun ThreadInlineVideoCard(
     }
 
     val startPlayback: () -> Unit = {
-        val activeScope = scope
-        if (activeScope != null && controller.tryMarkLoading()) {
-            coroutineScope.launch {
-                val result = withContext(dispatchers.io) {
-                    activeScope.host.loadThreadAttachment(
-                        activeScope.environmentId,
-                        activeScope.threadId,
-                        attachment.attachmentId,
-                    )
-                }
-                when (result) {
-                    is HostCallResult.Failure -> controller.markError()
-                    is HostCallResult.Success -> {
-                        val payload = result.value
-                        withContext(dispatchers.io) {
-                            controller.onBytesLoaded(
-                                bytes = payload.bytes,
-                                fileName = payload.name.ifBlank { attachment.name },
-                            )
+        if (!canPlay) {
+            controller.markError()
+        } else if (controller.tryMarkLoading()) {
+            if (!directRemoteUrl.isNullOrBlank()) {
+                controller.onDirectUriReady(directRemoteUrl)
+            } else {
+                coroutineScope.launch {
+                    val result = withContext(dispatchers.io) { loadHostPayload() }
+                    when (result) {
+                        null, is HostCallResult.Failure -> controller.markError()
+                        is HostCallResult.Success -> {
+                            val payload = result.value
+                            withContext(dispatchers.io) {
+                                controller.onBytesLoaded(
+                                    bytes = payload.bytes,
+                                    fileName = payload.name.ifBlank { displayName },
+                                )
+                            }
                         }
                     }
                 }
             }
-        } else if (activeScope == null) {
-            controller.markError()
         }
     }
 
     val shareVideo: () -> Unit = {
-        val activeScope = scope
-        if (activeScope != null && !sharing) {
-            sharing = true
-            coroutineScope.launch {
-                try {
-                    val result = withContext(dispatchers.io) {
-                        activeScope.host.loadThreadAttachment(
-                            activeScope.environmentId,
-                            activeScope.threadId,
-                            attachment.attachmentId,
-                        )
-                    }
-                    when (result) {
-                        is HostCallResult.Failure -> {
-                            alertMessage = result.error.displayMessage
-                                ?: context.getString(R.string.media_attachment_unavailable)
-                        }
-                        is HostCallResult.Success -> {
-                            val payload = result.value
-                            val shared = withContext(dispatchers.io) {
-                                RichContentSharing.shareBytes(
-                                    context = context,
-                                    fileName = payload.name.ifBlank { attachment.name },
-                                    mimeType = payload.mimeType.ifBlank { attachment.mimeType },
-                                    bytes = payload.bytes,
-                                )
+        if (!sharing && canPlay) {
+            if (!directRemoteUrl.isNullOrBlank()) {
+                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, directRemoteUrl)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                runCatching { context.startActivity(Intent.createChooser(shareIntent, displayName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                    .onFailure { alertMessage = context.getString(R.string.media_attachment_open_failed) }
+            } else {
+                sharing = true
+                coroutineScope.launch {
+                    try {
+                        val result = withContext(dispatchers.io) { loadHostPayload() }
+                        when (result) {
+                            null -> alertMessage = context.getString(R.string.media_attachment_unavailable)
+                            is HostCallResult.Failure -> {
+                                alertMessage = result.error.displayMessage
+                                    ?: context.getString(R.string.media_attachment_unavailable)
                             }
-                            if (!shared) {
-                                alertMessage = context.getString(R.string.media_attachment_open_failed)
+                            is HostCallResult.Success -> {
+                                val payload = result.value
+                                val shared = withContext(dispatchers.io) {
+                                    RichContentSharing.shareBytes(
+                                        context = context,
+                                        fileName = payload.name.ifBlank { displayName },
+                                        mimeType = payload.mimeType.ifBlank { mimeType },
+                                        bytes = payload.bytes,
+                                    )
+                                }
+                                if (!shared) {
+                                    alertMessage = context.getString(R.string.media_attachment_open_failed)
+                                }
                             }
                         }
+                    } finally {
+                        sharing = false
                     }
-                } finally {
-                    sharing = false
                 }
             }
         }
@@ -416,12 +508,12 @@ internal fun ThreadInlineVideoCard(
     ) {
         when (state.phase) {
             InlineVideoPhase.POSTER -> {
-                val playNamedA11y = stringResource(R.string.media_video_play_named_a11y, attachment.name)
+                val playNamedA11y = stringResource(R.string.media_video_play_named_a11y, displayName)
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .combinedClickable(
-                            enabled = scope != null,
+                            enabled = canPlay,
                             role = Role.Button,
                             onClick = startPlayback,
                             onLongClick = shareVideo,
@@ -444,7 +536,7 @@ internal fun ThreadInlineVideoCard(
                         )
                     }
                     Text(
-                        text = attachment.name,
+                        text = displayName,
                         style = MaterialTheme.typography.labelSmall,
                         color = Color.White,
                         maxLines = 1,
@@ -472,37 +564,76 @@ internal fun ThreadInlineVideoCard(
 
             InlineVideoPhase.PLAYING -> {
                 val file = state.videoFile
-                if (file != null) {
-                    AndroidView(
-                        modifier = Modifier.fillMaxSize(),
-                        factory = { ctx ->
-                            VideoView(ctx).apply {
-                                val mediaController = MediaController(ctx)
-                                mediaController.setAnchorView(this)
-                                setMediaController(mediaController)
-                                setOnPreparedListener { mp ->
-                                    mp.isLooping = false
-                                    start()
+                val direct = state.directUri
+                val sourceTag = file?.absolutePath ?: direct
+                if (sourceTag != null) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        if (!fullscreenOpen) {
+                            AndroidView(
+                                modifier = Modifier.fillMaxSize(),
+                                factory = { ctx ->
+                                    VideoView(ctx).apply {
+                                        val mediaController = MediaController(ctx)
+                                        mediaController.setAnchorView(this)
+                                        setMediaController(mediaController)
+                                        setOnPreparedListener { mp ->
+                                            mp.isLooping = false
+                                            if (resumePositionMs > 0) seekTo(resumePositionMs)
+                                            start()
+                                        }
+                                        setOnErrorListener { _, _, _ ->
+                                            controller.markError()
+                                            true
+                                        }
+                                        tag = sourceTag
+                                        if (file != null) {
+                                            setVideoPath(file.absolutePath)
+                                        } else if (direct != null) {
+                                            setVideoURI(Uri.parse(direct))
+                                        }
+                                        videoViewRef = this
+                                    }
+                                },
+                                update = { view ->
+                                    if (view.tag != sourceTag) {
+                                        view.tag = sourceTag
+                                        if (file != null) {
+                                            view.setVideoPath(file.absolutePath)
+                                        } else if (direct != null) {
+                                            view.setVideoURI(Uri.parse(direct))
+                                        }
+                                    }
+                                },
+                                onRelease = { view ->
+                                    runCatching { view.stopPlayback() }
+                                    if (videoViewRef === view) videoViewRef = null
+                                },
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(6.dp)
+                                .size(GoatTokens.MinTouchTarget)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.55f))
+                                .clickable(role = Role.Button) {
+                                    val pos = runCatching { videoViewRef?.currentPosition?.coerceAtLeast(0) }.getOrNull() ?: 0
+                                    runCatching { videoViewRef?.pause() }
+                                    fullscreenStartMs = pos
+                                    fullscreenOpen = true
                                 }
-                                setOnErrorListener { _, _, _ ->
-                                    controller.markError()
-                                    true
-                                }
-                                setVideoPath(file.absolutePath)
-                                videoViewRef = this
-                            }
-                        },
-                        update = { view ->
-                            if (view.tag != file.absolutePath) {
-                                view.tag = file.absolutePath
-                                view.setVideoPath(file.absolutePath)
-                            }
-                        },
-                        onRelease = { view ->
-                            runCatching { view.stopPlayback() }
-                            if (videoViewRef === view) videoViewRef = null
-                        },
-                    )
+                                .semantics { contentDescription = "Open fullscreen video $displayName" },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Fullscreen,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
                 }
             }
 
@@ -532,6 +663,19 @@ internal fun ThreadInlineVideoCard(
                 }
             }
         }
+    }
+
+    if (fullscreenOpen && (state.videoFile != null || !state.directUri.isNullOrBlank())) {
+        InlineVideoFullscreenDialog(
+            file = state.videoFile,
+            directUri = state.directUri,
+            title = displayName,
+            initialPositionMs = fullscreenStartMs,
+            onDismiss = { returnedPos ->
+                resumePositionMs = returnedPos
+                fullscreenOpen = false
+            },
+        )
     }
 
     alertMessage?.let { message ->

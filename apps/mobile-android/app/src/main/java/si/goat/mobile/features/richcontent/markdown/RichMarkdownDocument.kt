@@ -57,7 +57,11 @@ import si.goat.mobile.features.richcontent.livehtml.GENUI_MESSAGE_BUDGET
 import si.goat.mobile.features.richcontent.livehtml.GenUiBudget
 import si.goat.mobile.features.richcontent.math.NativeMathBlock
 import si.goat.mobile.features.richcontent.media.MarkdownImageRef
+import si.goat.mobile.features.richcontent.media.MarkdownParagraphSegment
 import si.goat.mobile.features.richcontent.media.RichMarkdownImage
+import si.goat.mobile.features.richcontent.media.ThreadInlineMarkdownVideoCard
+import si.goat.mobile.features.richcontent.media.isMarkdownVideoSource
+import si.goat.mobile.features.richcontent.media.splitMarkdownParagraphMedia
 import si.goat.mobile.navigation.GoatDeepLink
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRouteName
@@ -152,9 +156,9 @@ private val LocalDocumentMathRendering = staticCompositionLocalOf<Boolean?> { nu
 internal fun collectMarkdownImages(blocks: List<RichBlock>): List<MarkdownImageRef> = buildList {
     for (block in blocks) {
         when (block) {
-            is RichBlock.Paragraph -> findInlineImages(block.text).forEach {
-                add(MarkdownImageRef(it.source, it.alt, it.title))
-            }
+            is RichBlock.Paragraph -> findInlineImages(block.text)
+                .filterNot { isMarkdownVideoSource(it.source) }
+                .forEach { add(MarkdownImageRef(it.source, it.alt, it.title)) }
             is RichBlock.Details -> addAll(collectMarkdownImages(block.children))
             else -> Unit
         }
@@ -243,21 +247,25 @@ private val HEADING_SIZES = listOf(24.sp, 20.sp, 17.sp, 16.sp, 15.sp, 15.sp)
 
 @Composable
 private fun ParagraphView(text: String, style: TextStyle, gallery: List<MarkdownImageRef>) {
-    val images = remember(text) { findInlineImages(text) }
-    if (images.isEmpty()) {
+    val scope = LocalRichContentScope.current
+    val segments = remember(text) { splitMarkdownParagraphMedia(text) }
+    if (segments.size == 1 && segments[0] is MarkdownParagraphSegment.Text) {
         MarkdownText(text, style)
         return
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        var cursor = 0
-        images.forEach { image ->
-            val before = text.substring(cursor, image.range.first).trim()
-            if (before.isNotEmpty()) MarkdownText(before, style)
-            RichMarkdownImage(MarkdownImageRef(image.source, image.alt, image.title), gallery = gallery)
-            cursor = image.range.last + 1
+        segments.forEach { segment ->
+            when (segment) {
+                is MarkdownParagraphSegment.Text -> MarkdownText(segment.text, style)
+                is MarkdownParagraphSegment.Image -> RichMarkdownImage(segment.ref, gallery = gallery)
+                is MarkdownParagraphSegment.Video -> ThreadInlineMarkdownVideoCard(
+                    source = segment.source,
+                    label = segment.label,
+                    mimeType = segment.mimeType,
+                    scope = scope,
+                )
+            }
         }
-        val after = text.substring(cursor).trim()
-        if (after.isNotEmpty()) MarkdownText(after, style)
     }
 }
 

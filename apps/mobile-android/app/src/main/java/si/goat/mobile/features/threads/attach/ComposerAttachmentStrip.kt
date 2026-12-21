@@ -1,5 +1,7 @@
 package si.goat.mobile.features.threads.attach
 
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -26,6 +28,7 @@ import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Movie
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -52,6 +55,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import si.goat.mobile.R
 import si.goat.mobile.features.threads.AttachmentKind
 import si.goat.mobile.features.threads.ComposerAttachment
@@ -63,6 +67,10 @@ import si.goat.mobile.designsystem.theme.GoatTokens
 /** True when a composer attachment should display as a visual image thumbnail tile (PNG/JPEG/HEIC/WebP/GIF). */
 internal fun isComposerImageAttachment(attachment: ComposerAttachment): Boolean =
     attachment.kind == AttachmentKind.IMAGE || isImageMimeOrExtension(attachment.name, attachment.mimeType)
+
+/** True when a composer attachment should display as a visual video thumbnail tile with play badge. */
+internal fun isComposerVideoAttachment(attachment: ComposerAttachment): Boolean =
+    !isComposerImageAttachment(attachment) && isVideoMimeOrExtension(attachment.name, attachment.mimeType)
 
 /**
  * Horizontal attachment strip shown above the composer text input once photos or files are picked,
@@ -86,19 +94,118 @@ fun ComposerAttachmentStrip(
             items = attachments,
             key = { it.id },
         ) { attachment ->
-            if (isComposerImageAttachment(attachment)) {
-                ComposerPhotoAttachmentTile(
+            when {
+                isComposerImageAttachment(attachment) -> ComposerPhotoAttachmentTile(
                     attachment = attachment,
                     onRemove = { onRemove(attachment.id) },
                     decodeDispatcher = decodeDispatcher,
                 )
-            } else {
-                ComposerFileAttachmentTile(
+                isComposerVideoAttachment(attachment) -> ComposerVideoAttachmentTile(
+                    attachment = attachment,
+                    onRemove = { onRemove(attachment.id) },
+                    decodeDispatcher = decodeDispatcher,
+                )
+                else -> ComposerFileAttachmentTile(
                     attachment = attachment,
                     onRemove = { onRemove(attachment.id) },
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun ComposerVideoAttachmentTile(
+    attachment: ComposerAttachment,
+    onRemove: () -> Unit,
+    decodeDispatcher: CoroutineDispatcher,
+) {
+    val context = LocalContext.current
+    val colors = GoatTheme.colors
+    var thumbnail by remember(attachment.uriString) { mutableStateOf<ImageBitmap?>(null) }
+
+    LaunchedEffect(attachment.uriString) {
+        val rawUri = attachment.uriString ?: return@LaunchedEffect
+        val parsed = runCatching { Uri.parse(rawUri) }.getOrNull() ?: return@LaunchedEffect
+        val frame: Bitmap? = withContext(decodeDispatcher) {
+            runCatching {
+                val retriever = MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(context, parsed)
+                    retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                } finally {
+                    runCatching { retriever.release() }
+                }
+            }.getOrNull()
+        }
+        thumbnail = frame?.asImageBitmap()
+    }
+
+    val tileShape = RoundedCornerShape(GoatTokens.CardRadius)
+    Box(
+        modifier = Modifier
+            .size(72.dp)
+            .clip(tileShape)
+            .background(Color.Black),
+    ) {
+        Surface(
+            shape = tileShape,
+            color = if (thumbnail != null) Color.Black else colors.groupedCard,
+            border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                if (thumbnail != null) {
+                    Image(
+                        bitmap = thumbnail!!,
+                        contentDescription = attachment.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .background(Color(0x99000000)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 6.dp, vertical = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Movie,
+                            contentDescription = null,
+                            tint = colors.foregroundMuted,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Text(
+                            text = attachment.name,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.foreground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+        AttachmentRemoveBadge(
+            attachmentName = attachment.name,
+            onRemove = onRemove,
+            modifier = Modifier.align(Alignment.TopEnd),
+        )
     }
 }
 
