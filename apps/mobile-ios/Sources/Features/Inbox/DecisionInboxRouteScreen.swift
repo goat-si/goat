@@ -127,7 +127,8 @@ public struct DecisionInboxRouteScreen: View {
             DecisionHistoryScreenView(
                 viewModel: viewModel,
                 onPairMachine: pairMachine,
-                onOpenThread: openThread
+                onOpenThread: openThread,
+                reloadTrigger: machineStatusSignature
             )
         }
     }
@@ -149,6 +150,10 @@ public struct DecisionInboxRouteScreen: View {
 
     private var openThread: (String, String?) -> Void {
         InboxRoutes.workspaceDefault(workspace).openThread
+    }
+
+    private var machineStatusSignature: String {
+        workspace.machines.map { "\($0.id):\($0.status.rawValue)" }.joined(separator: ",")
     }
 
     /// P7T1a-08: RN pushes Add Environment with intent hub over the decision history

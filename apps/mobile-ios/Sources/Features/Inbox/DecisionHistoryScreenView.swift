@@ -2,8 +2,9 @@ import SwiftUI
 
 // Wave 12E-iOS decision inbox. The host pushes this view inside its NavigationStack
 // (RN SettingsDecisionInbox from InboxTabScreen). This view does not wrap another NavigationStack.
-// Visible controls follow SettingsDecisionInboxRouteScreen: no search, no filter chips
-// and no open-thread button. Every string comes from DecisionHistoryRules.
+// Visible controls follow SettingsDecisionInboxRouteScreen (no search or filter chips); when
+// `onOpenThread` is supplied, rows with a resolved thread ref can be tapped to open their source thread.
+// Every label string comes from DecisionHistoryRules.
 
 public struct DecisionHistoryScreenView: View {
     @Environment(\.goatPalette) private var palette
@@ -13,15 +14,19 @@ public struct DecisionHistoryScreenView: View {
     private let onPairMachine: (() -> Void)?
     /// Optional tap-to-open source thread callback for decision rows with a resolved thread ref.
     private let onOpenThread: ((String, String?) -> Void)?
+    /// Reload trigger keyed on machine connection statuses so offline->online transitions reload targets.
+    private let reloadTrigger: String
 
     public init(
         viewModel: DecisionHistoryViewModel,
         onPairMachine: (() -> Void)? = nil,
-        onOpenThread: ((String, String?) -> Void)? = nil
+        onOpenThread: ((String, String?) -> Void)? = nil,
+        reloadTrigger: String = ""
     ) {
         self.viewModel = viewModel
         self.onPairMachine = onPairMachine
         self.onOpenThread = onOpenThread
+        self.reloadTrigger = reloadTrigger
     }
 
     public var body: some View {
@@ -42,7 +47,7 @@ public struct DecisionHistoryScreenView: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
-        .task {
+        .task(id: reloadTrigger) {
             await viewModel.load()
         }
     }
@@ -282,6 +287,7 @@ public struct DecisionHistoryContent: View {
                         .padding(.top, 6)
                         .accessibilityHidden(true)
                 }
+                .frame(minHeight: GoatTokens.Layout.minTouchTarget, alignment: .top)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)

@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 #if canImport(UIKit)
 import UIKit
 #elseif canImport(AppKit)
@@ -19,6 +20,7 @@ struct InboxHandoffOpenedDetailsView: View {
     let onComplete: () -> Void
 
     @State private var copiedField: String?
+    @State private var isUserCodeRevealed = false
 
     static func completionButtonTitle(for handoff: InboxHandoffRequest?) -> String {
         let kind = (handoff?.kindLabel ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -26,6 +28,19 @@ struct InboxHandoffOpenedDetailsView: View {
             return "Approve"
         }
         return "I've completed this step"
+    }
+
+    /// Accepts only `http`/`https` URLs with a non-empty host (matching RN sign-in link guard).
+    static func validatedSignInURL(from raw: String) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = url.host,
+              !host.isEmpty else {
+            return nil
+        }
+        return url
     }
 
     var body: some View {
@@ -54,22 +69,24 @@ struct InboxHandoffOpenedDetailsView: View {
 
             if let rawURL = human.url {
                 InboxSubmitPill(title: "Open sign-in page", isEnabled: !isDisabled) {
-                    guard let url = URL(string: rawURL),
-                          let scheme = url.scheme?.lowercased(),
-                          scheme == "http" || scheme == "https" else {
+                    guard let url = Self.validatedSignInURL(from: rawURL) else {
                         onOpenURLFailed("Could not open the sign-in page.")
                         return
                     }
+                    #if os(iOS)
+                    openURL(url) { accepted in
+                        if !accepted {
+                            onOpenURLFailed("Could not open the sign-in page.")
+                        }
+                    }
+                    #else
                     openURL(url)
+                    #endif
                 }
             }
 
             if let userCode = human.userCode {
-                copyableMonospaceCard(
-                    fieldKey: "code",
-                    label: "Verification code",
-                    value: userCode
-                )
+                protectedUserCodeCard(value: userCode)
             }
 
             if let command = human.command {
@@ -81,7 +98,8 @@ struct InboxHandoffOpenedDetailsView: View {
                     copyableMonospaceCard(
                         fieldKey: "command",
                         label: "Command",
-                        value: command
+                        value: command,
+                        isSensitive: true
                     )
                 }
             }
@@ -99,7 +117,76 @@ struct InboxHandoffOpenedDetailsView: View {
         }
     }
 
-    private func copyableMonospaceCard(fieldKey: String, label: String, value: String) -> some View {
+    /// RN `ProtectedSecretValue` parity (`HumanHandoffCard.tsx:373-380`): masked by default,
+    /// concealed from passive assistive trees while hidden, and copied locally with 60s expiry.
+    private func protectedUserCodeCard(value: String) -> some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Verification code")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(palette.foregroundMuted.color)
+                if isUserCodeRevealed {
+                    Text(value)
+                        .font(.system(size: 14, design: .monospaced))
+                        .foregroundStyle(palette.foreground.color)
+                        .privacySensitive()
+                        .textSelection(.enabled)
+                        .accessibilityLabel("Verification code")
+                        .accessibilityValue(value)
+                } else {
+                    Text("••••••••")
+                        .font(.system(size: 14, design: .monospaced))
+                        .foregroundStyle(palette.foreground.color)
+                        .accessibilityLabel("Verification code")
+                        .accessibilityValue("Hidden")
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Button {
+                isUserCodeRevealed.toggle()
+            } label: {
+                Text(isUserCodeRevealed ? "Hide" : "Reveal")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(palette.foreground.color)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                    .background(RNWorkspaceSurfaces.rnGroupedCard(for: palette), in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(isDisabled)
+            .accessibilityLabel(isUserCodeRevealed ? "Hide verification code" : "Reveal verification code")
+
+            Button {
+                Self.copyToPasteboard(value, isSensitive: true)
+                copiedField = "code"
+            } label: {
+                Text(copiedField == "code" ? "Copied" : "Copy")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(palette.foreground.color)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                    .background(RNWorkspaceSurfaces.rnGroupedCard(for: palette), in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(isDisabled)
+            .accessibilityLabel("Copy verification code")
+        }
+        .padding(12)
+        .background(palette.screen.color)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+        }
+    }
+
+    private func copyableMonospaceCard(
+        fieldKey: String,
+        label: String,
+        value: String,
+        isSensitive: Bool
+    ) -> some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(label)
@@ -113,7 +200,7 @@ struct InboxHandoffOpenedDetailsView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
             Button {
-                Self.copyToPasteboard(value)
+                Self.copyToPasteboard(value, isSensitive: isSensitive)
                 copiedField = fieldKey
             } label: {
                 Text(copiedField == fieldKey ? "Copied" : "Copy")
@@ -136,12 +223,27 @@ struct InboxHandoffOpenedDetailsView: View {
         }
     }
 
-    private static func copyToPasteboard(_ text: String) {
+    private static func copyToPasteboard(_ text: String, isSensitive: Bool) {
         #if canImport(UIKit)
-        UIPasteboard.general.string = text
+        if isSensitive {
+            UIPasteboard.general.setItems(
+                [[UTType.plainText.identifier: text]],
+                options: [
+                    .localOnly: true,
+                    .expirationDate: Date().addingTimeInterval(60),
+                ]
+            )
+        } else {
+            UIPasteboard.general.string = text
+        }
         #elseif canImport(AppKit)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(text, forType: .string)
+        if isSensitive {
+            pb.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
+            pb.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+        }
         #endif
     }
 }

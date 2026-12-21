@@ -118,71 +118,161 @@ public enum DecisionHistoryThreadLookup {
 }
 
 extension LiveGoatCoreClient: DecisionHistoryRPCClientCalls {
+    private struct DecisionHistoryTargetRoute {
+        let transportEnvironmentID: String
+        let targetMachineID: String
+        let targetNodeID: String?
+        let hostName: String
+        let remoteMachineWire: [String: Any]?
+    }
+
+    private func resolveDecisionHistoryRoute(environmentID: String) throws -> DecisionHistoryTargetRoute {
+        let trimmed = environmentID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let directEnvID = try? resolveEnvironmentID(explicit: trimmed.isEmpty ? nil : trimmed)
+
+        // 1. Direct attached socket on this environment.
+        if let envID = directEnvID,
+           lock.withLock({ socketIDByEnv[envID] != nil }) {
+            let hostName = lock.withLock { pairedMachines[envID]?.displayName }
+                ?? frames.hostLabel(for: envID)
+                ?? envID
+            return DecisionHistoryTargetRoute(
+                transportEnvironmentID: envID,
+                targetMachineID: envID,
+                targetNodeID: lock.withLock { pairedMachines[envID]?.nodeID },
+                hostName: hostName,
+                remoteMachineWire: nil
+            )
+        }
+
+        // 2. Relayed fleet peer or 1-hop governor paired machine reachable via a connected Home Hub.
+        let requestedID = trimmed.isEmpty ? (directEnvID ?? "") : trimmed
+        let pairedMatch: (displayName: String, nodeID: String)? = lock.withLock {
+            guard let rec = pairedMachines[requestedID] else { return nil }
+            return (rec.displayName, rec.nodeID)
+        }
+        let connectedEnvs = Set(connectedEnvironmentIDs())
+        if !requestedID.isEmpty,
+           !connectedEnvs.isEmpty,
+           let peer = frames.catalog.liveFleetPeers(connectedTransports: connectedEnvs).first(where: { candidate in
+               guard !candidate.isHidden,
+                     candidate.isEnabled,
+                     candidate.isOnline,
+                     connectedEnvs.contains(candidate.transportEnvironmentID) else {
+                   return false
+               }
+               if candidate.nodeID == requestedID { return true }
+               if let pairedNode = pairedMatch?.nodeID, !pairedNode.isEmpty, candidate.nodeID == pairedNode {
+                   return true
+               }
+               return false
+           }) {
+            let label = peer.label.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+                ?? pairedMatch?.displayName.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+                ?? requestedID
+            return DecisionHistoryTargetRoute(
+                transportEnvironmentID: peer.transportEnvironmentID,
+                targetMachineID: requestedID,
+                targetNodeID: peer.nodeID,
+                hostName: label,
+                remoteMachineWire: ["nodeId": peer.nodeID, "name": label]
+            )
+        }
+
+        let fallbackEnvID = try resolveEnvironmentID(explicit: trimmed.isEmpty ? nil : trimmed)
+        _ = try requireAttachedSocket(for: fallbackEnvID)
+        let hostName = lock.withLock { pairedMachines[fallbackEnvID]?.displayName }
+            ?? frames.hostLabel(for: fallbackEnvID)
+            ?? fallbackEnvID
+        return DecisionHistoryTargetRoute(
+            transportEnvironmentID: fallbackEnvID,
+            targetMachineID: fallbackEnvID,
+            targetNodeID: lock.withLock { pairedMachines[fallbackEnvID]?.nodeID },
+            hostName: hostName,
+            remoteMachineWire: nil
+        )
+    }
+
     public func listDecisionHistory(
         environmentID: String,
         includeClosed: Bool,
         limit: Int
     ) async throws -> DecisionHistoryPage {
-        let envID = try resolveEnvironmentID(explicit: environmentID.isEmpty ? nil : environmentID)
-        _ = try requireAttachedSocket(for: envID)
+        let route = try resolveDecisionHistoryRoute(environmentID: environmentID)
+        _ = try requireAttachedSocket(for: route.transportEnvironmentID)
         let clampedLimit = max(1, min(limit, DecisionHistoryRules.pageLimit))
-        let hostName = lock.withLock { pairedMachines[envID]?.displayName }
-            ?? frames.hostLabel(for: envID)
-            ?? envID
 
         var params: [String: Any] = ["limit": clampedLimit]
         if !includeClosed {
             params["status"] = "open"
         }
+        if let machine = route.remoteMachineWire {
+            params["machine"] = machine
+            if let nodeID = route.targetNodeID, !nodeID.isEmpty {
+                params["host"] = nodeID
+            }
+        }
 
         do {
             let rawJSON = try await performCanonicalRPCWithStructuredError(
-                environmentID: envID,
+                environmentID: route.transportEnvironmentID,
                 method: "decision.list",
                 paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
                 clientRequestID: UUID().uuidString
             )
             return Self.parseDecisionHistoryPage(
                 rawJSON: rawJSON,
-                environmentID: envID,
-                defaultHostName: hostName,
+                environmentID: route.targetMachineID,
+                defaultHostName: route.hostName,
                 includeClosed: includeClosed,
                 limit: clampedLimit
             )
         } catch {
-            // Narrow compatibility fallback ONLY for open-only requests on older GOAT 2 hosts
-            // that explicitly reject `decision.list` as an unknown/unsupported method.
-            // Closed-history requests and all real RPC/permission/network errors fail closed.
-            guard !includeClosed, Self.isUnsupportedDecisionListError(error) else {
+            // Current GOAT 2 Host WS (`ClientFrame`) rejects `decision.list` with `bad_frame` /
+            // `"not a valid client frame"` (RN `decisionMethod.ts:476-515` serves `decision.list`
+            // from `subscribe_inbox` snapshots for both open-only and omitted-status queries).
+            // Fall back cleanly to the host's live `subscribe_inbox` snapshot on unsupported-frame
+            // errors; fail closed for all real RPC / permission / network / offline errors.
+            guard Self.isUnsupportedDecisionListError(error) else {
                 throw Self.unwrapDecisionHistoryError(error)
             }
-            return try openOnlyInboxFallbackPage(
-                environmentID: envID,
-                defaultHostName: hostName,
+            return try inboxSnapshotFallbackPage(
+                route: route,
                 limit: clampedLimit
             )
         }
     }
 
-    private func openOnlyInboxFallbackPage(
-        environmentID: String,
-        defaultHostName: String,
+    private func inboxSnapshotFallbackPage(
+        route: DecisionHistoryTargetRoute,
         limit: Int
     ) throws -> DecisionHistoryPage {
-        let socketID = try requireAttachedSocket(for: environmentID)
+        let socketID = try requireAttachedSocket(for: route.transportEnvironmentID)
         try? bridge.subscribeTopic(
             socketID: socketID,
-            environmentID: environmentID,
+            environmentID: route.transportEnvironmentID,
             topic: "subscribe_inbox",
             paramsJSON: LiveGoatCoreClientProjections.encodeJSON(["acceptParts": true]),
             cursor: nil
         )
-        let inboxItems = frames.liveInboxItems(environmentID: environmentID)
-        let capped = Array(inboxItems.prefix(limit))
+        let matchingItems: [InboxDecisionItem]
+        if route.remoteMachineWire != nil {
+            matchingItems = frames.liveInboxItems().filter { item in
+                item.machineID == route.targetMachineID
+                    || (route.targetNodeID.map { !$0.isEmpty && item.machineID == $0 } ?? false)
+            }
+        } else {
+            matchingItems = frames.liveInboxItems(environmentID: route.transportEnvironmentID).filter { item in
+                item.machineID.isEmpty
+                    || item.machineID == route.targetMachineID
+                    || (route.targetNodeID.map { !$0.isEmpty && item.machineID == $0 } ?? false)
+            }
+        }
+        let capped = Array(matchingItems.prefix(limit))
         let mapped: [DecisionHistoryItem] = capped.map { item in
-            let targetEnv = item.machineID.isEmpty ? environmentID : item.machineID
+            let targetEnv = item.machineID.isEmpty ? route.targetMachineID : item.machineID
             DecisionHistoryThreadLookup.register(
-                environmentID: environmentID,
+                environmentID: route.targetMachineID,
                 itemID: item.id,
                 threadID: item.threadID,
                 machineID: targetEnv
@@ -206,7 +296,7 @@ extension LiveGoatCoreClient: DecisionHistoryRPCClientCalls {
             return DecisionHistoryItem(
                 id: item.id,
                 environmentID: targetEnv,
-                host: defaultHostName,
+                host: route.hostName,
                 title: item.title,
                 context: item.summary,
                 status: .open,
@@ -219,7 +309,7 @@ extension LiveGoatCoreClient: DecisionHistoryRPCClientCalls {
         }
         return DecisionHistoryPage(
             items: mapped,
-            truncated: inboxItems.count > capped.count,
+            truncated: matchingItems.count > capped.count,
             unavailableHosts: []
         )
     }
@@ -402,16 +492,22 @@ extension LiveGoatCoreClient: DecisionHistoryRPCClientCalls {
         if let structured = error as? LiveStructuredRPCError {
             let reason = structured.reason.lowercased()
             let msg = structured.message.lowercased()
-            if reason == "unsupported" || reason == "unknown_method" || reason == "method_not_found" {
+            if reason == "bad_frame"
+                || reason == "unsupported"
+                || reason == "unknown_method"
+                || reason == "method_not_found"
+                || reason == "not_implemented" {
                 return true
             }
-            return msg.contains("unknown variant")
+            return msg.contains("not a valid client frame")
+                || msg.contains("unknown variant")
                 || msg.contains("unknown method")
                 || msg.contains("method not found")
                 || msg.contains("not supported")
         }
         let desc = error.localizedDescription.lowercased()
-        return desc.contains("unknown variant")
+        return desc.contains("not a valid client frame")
+            || desc.contains("unknown variant")
             || desc.contains("unknown method")
             || desc.contains("method not found")
     }

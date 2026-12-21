@@ -18,7 +18,7 @@ public final class InboxViewModel {
         didSet {
             if let previous = oldValue, previous != expandedItemID {
                 clearSecretDrafts(itemID: previous)
-                openedHandoffs[previous] = nil
+                invalidateHandoff(itemID: previous)
             }
         }
     }
@@ -33,6 +33,8 @@ public final class InboxViewModel {
     public var secretCardFields: [String: [String: String]] = [:]
     /// Opened `HandoffHuman` instructions keyed by item id (RN `HumanHandoffCard` `human` state).
     public private(set) var openedHandoffs: [String: InboxHandoffHuman] = [:]
+    /// Per-item generation counter guarding in-flight `openHandoff` against collapse / Focus advance / hide races.
+    @ObservationIgnored private var handoffLifetimeGenerations: [String: UInt64] = [:]
     public private(set) var inFlightItemIDs: Set<String> = []
     public private(set) var actionErrorMessage: String?
     public private(set) var itemErrors: [String: String] = [:]
@@ -85,6 +87,23 @@ public final class InboxViewModel {
 
     public func reportActionError(_ message: String) {
         actionErrorMessage = message
+    }
+
+    public func reportItemError(_ message: String, for itemID: String) {
+        itemErrors[itemID] = message
+    }
+
+    private func invalidateHandoff(itemID: String) {
+        handoffLifetimeGenerations[itemID, default: 0] &+= 1
+        openedHandoffs[itemID] = nil
+    }
+
+    private func invalidateAllHandoffs() {
+        let activeIDs = Set(openedHandoffs.keys).union(inFlightItemIDs).union(handoffLifetimeGenerations.keys)
+        for itemID in activeIDs {
+            handoffLifetimeGenerations[itemID, default: 0] &+= 1
+        }
+        openedHandoffs.removeAll()
     }
 
     /// The machine a request belongs to: always its own machine id (L8-10). The snapshot is not consulted, so a thread
@@ -151,7 +170,7 @@ public final class InboxViewModel {
         focusIndex = current % queue.count
         if let previousID {
             clearSecretDrafts(itemID: previousID)
-            openedHandoffs[previousID] = nil
+            invalidateHandoff(itemID: previousID)
         }
     }
 
@@ -162,7 +181,7 @@ public final class InboxViewModel {
             .union(secretAuthenticators.keys).union(secretCardFields.keys) {
             clearSecretDrafts(itemID: itemID)
         }
-        openedHandoffs.removeAll()
+        invalidateAllHandoffs()
         await flushStaged()
     }
 
@@ -341,8 +360,10 @@ public final class InboxViewModel {
         guard item.canOperate && !item.isPaused else { return nil }
         guard routes.openHandoff != nil || routes.respondHandoff != nil else { return nil }
         guard !inFlightItemIDs.contains(item.id) else { return nil }
+        let generation = handoffLifetimeGenerations[item.id] ?? 0
         inFlightItemIDs.insert(item.id)
         itemErrors[item.id] = nil
+        actionErrorMessage = nil
         defer { inFlightItemIDs.remove(item.id) }
         do {
             let human: InboxHandoffHuman
@@ -354,9 +375,15 @@ public final class InboxViewModel {
             } else {
                 return nil
             }
+            guard (handoffLifetimeGenerations[item.id] ?? 0) == generation else {
+                return nil
+            }
             openedHandoffs[item.id] = human
             return human
         } catch {
+            guard (handoffLifetimeGenerations[item.id] ?? 0) == generation else {
+                return nil
+            }
             let message = GoatCoreError.userFacingMessage(
                 for: error,
                 fallback: "Could not open this handoff. Check its status and your permissions."
@@ -377,16 +404,20 @@ public final class InboxViewModel {
         }
         guard item.canOperate && !item.isPaused else { return false }
         guard let respondHandoff = routes.respondHandoff else { return false }
+        let generation = handoffLifetimeGenerations[item.id] ?? 0
         let succeeded = await perform(itemID: item.id) {
             try await respondHandoff(item.id, response)
         }
         if succeeded {
             if response == .review {
+                guard (handoffLifetimeGenerations[item.id] ?? 0) == generation else {
+                    return false
+                }
                 openedHandoffs[item.id] = InboxHandoffHuman(
                     location: item.handoff?.location ?? InboxHandoffHuman.defaultLocation
                 )
             } else {
-                openedHandoffs[item.id] = nil
+                invalidateHandoff(itemID: item.id)
             }
         }
         return succeeded
@@ -396,6 +427,7 @@ public final class InboxViewModel {
         guard !inFlightItemIDs.contains(itemID) else { return false }
         inFlightItemIDs.insert(itemID)
         itemErrors[itemID] = nil
+        actionErrorMessage = nil
         defer { inFlightItemIDs.remove(itemID) }
         do {
             try await operation()

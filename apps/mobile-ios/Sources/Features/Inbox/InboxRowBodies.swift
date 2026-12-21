@@ -409,7 +409,7 @@ struct InboxExpandedBody: View {
                     isDisabled: handoffDisabled,
                     isBusy: viewModel.inFlightItemIDs.contains(item.id),
                     onOpenURLFailed: { message in
-                        viewModel.reportActionError(message)
+                        viewModel.reportItemError(message, for: item.id)
                     },
                     onComplete: {
                         Task {

@@ -259,8 +259,9 @@ final class Build17InboxParityTests: XCTestCase {
         XCTAssertNil(vm.section(for: "env-b17-1").page)
         XCTAssertEqual(vm.section(for: "env-b17-1").errorMessage, "Permission denied for orchestration:read")
 
-        // When an older host reports unknown method, open-only falls back to live inbox frames while
-        // includeClosed: true still fails closed.
+        // On a live GOAT 2 host where `decision.list` is not a ClientFrame (`bad_frame` /
+        // "not a valid client frame"), BOTH open-only AND includeClosed: true fall back cleanly
+        // to the host's live `subscribe_inbox` snapshot (matching RN `decisionMethod.ts:476-515`).
         let inboxFrame = """
         {
           "type": "inbox",
@@ -281,7 +282,7 @@ final class Build17InboxParityTests: XCTestCase {
         bridge.inboundFrameHandler?("env-b17-1", socketID, inboxFrame)
         bridge.rpcStructuredResponder = { method, _ in
             if method == "decision.list" {
-                return (false, nil, "unknown_method", "unknown variant `decision.list`")
+                return (false, nil, "bad_frame", "not a valid client frame")
             }
             return (true, "{}", nil, nil)
         }
@@ -291,10 +292,92 @@ final class Build17InboxParityTests: XCTestCase {
         XCTAssertEqual(vm.section(for: "env-b17-1").page?.items.map(\.id), ["decision:thr-fb:req-1"])
 
         await vm.toggleIncludeClosed()
-        XCTAssertNotNil(
+        XCTAssertNil(
             vm.section(for: "env-b17-1").errorMessage,
-            "includeClosed: true must fail closed when host rejects decision.list"
+            "bad_frame on live GOAT 2 hosts must fall back cleanly on includeClosed: true too"
         )
+        XCTAssertEqual(vm.section(for: "env-b17-1").page?.items.map(\.id), ["decision:thr-fb:req-1"])
+    }
+
+    func testS301DecisionHistoryRoutesHubRelayedPeerAndPartitionsFallbackItems() async throws {
+        let (client, bridge, socketID) = try await makeConnectedLiveClient(
+            envID: "env-hub-1",
+            displayName: "Home Hub"
+        )
+        let fleetSummaryFrame = """
+        {
+          "type": "fleet_summary",
+          "seq": 1,
+          "homeNodeId": "\(Self.sampleNode)",
+          "machines": [
+            {
+              "machine": { "nodeId": "node-peer-2", "name": "Linux Peer" },
+              "state": "online",
+              "enabled": true,
+              "route": "relay"
+            }
+          ]
+        }
+        """
+        bridge.inboundFrameHandler?("env-hub-1", socketID, fleetSummaryFrame)
+
+        let inboxFrame = """
+        {
+          "type": "inbox",
+          "items": [
+            {
+              "id": "decision:thr-hub:req-1",
+              "source": "decision",
+              "kind": "decision",
+              "status": "open",
+              "title": "Hub decision",
+              "context": "On Home Hub",
+              "from": { "threadId": "thr-hub" }
+            },
+            {
+              "id": "decision:thr-peer:req-2",
+              "source": "decision",
+              "kind": "decision",
+              "status": "open",
+              "title": "Peer decision",
+              "context": "On Linux Peer",
+              "machine": { "nodeId": "node-peer-2", "name": "Linux Peer" },
+              "from": { "threadId": "thr-peer" }
+            }
+          ]
+        }
+        """
+        bridge.inboundFrameHandler?("env-hub-1", socketID, inboxFrame)
+
+        // When host rejects `decision.list` with `bad_frame`, relayed peer resolves via Home Hub
+        // transport socket (no environmentOffline) and partitions items strictly by machine.
+        bridge.rpcStructuredResponder = { method, _ in
+            if method == "decision.list" {
+                return (false, nil, "bad_frame", "not a valid client frame")
+            }
+            return (true, "{}", nil, nil)
+        }
+
+        let peerPage = try await client.listDecisionHistory(
+            environmentID: "node-peer-2",
+            includeClosed: true,
+            limit: 100
+        )
+        XCTAssertEqual(peerPage.items.map(\.id), ["decision:thr-peer:req-2"])
+        XCTAssertEqual(peerPage.items.first?.host, "Linux Peer")
+
+        let hubPage = try await client.listDecisionHistory(
+            environmentID: "env-hub-1",
+            includeClosed: false,
+            limit: 100
+        )
+        XCTAssertEqual(hubPage.items.map(\.id), ["decision:thr-hub:req-1"])
+
+        let peerRPC = try XCTUnwrap(bridge.recordedRPCs.first(where: { $0.method == "decision.list" }))
+        XCTAssertEqual(peerRPC.environmentID, "env-hub-1")
+        let peerParams = LiveGoatCoreClientProjections.parseJSONObject(peerRPC.paramsJSON) ?? [:]
+        XCTAssertEqual(peerParams["host"] as? String, "node-peer-2")
+        XCTAssertEqual((peerParams["machine"] as? [String: Any])?["nodeId"] as? String, "node-peer-2")
     }
 
     func testS301DecisionHistoryExcludesOfflineMachinesFromTargetsAndResolvesPrefixedThreadIDs() async {
@@ -613,5 +696,227 @@ final class Build17InboxParityTests: XCTestCase {
         let declineRPC = try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "answer_secret_request" }))
         let declineParams = LiveGoatCoreClientProjections.parseJSONObject(declineRPC.paramsJSON) ?? [:]
         XCTAssertEqual((declineParams["answer"] as? [String: Any])?["type"] as? String, "decline")
+    }
+
+    func testS305SecretLoginAndCardEncodingAndRelayedMachineForwarding() async throws {
+        let (client, bridge, socketID) = try await makeConnectedLiveClient(
+            envID: "env-hub-sec",
+            displayName: "Hub"
+        )
+        let inboxFrame = """
+        {
+          "type": "inbox",
+          "items": [
+            {
+              "id": "pending:thr-rem:req-login",
+              "source": "pending_request",
+              "kind": "secret",
+              "status": "open",
+              "title": "Portal Login",
+              "machine": { "nodeId": "node-remote-9", "name": "Build Box" },
+              "from": { "threadId": "thr-rem" },
+              "pending": {
+                "threadId": "thr-rem",
+                "requestId": "req-login",
+                "kind": "secret",
+                "secret": { "label": "Portal Login", "reason": "Sign in", "kind": "login" }
+              }
+            },
+            {
+              "id": "pending:thr-rem:req-card",
+              "source": "pending_request",
+              "kind": "secret",
+              "status": "open",
+              "title": "Billing Card",
+              "machine": { "nodeId": "node-remote-9", "name": "Build Box" },
+              "from": { "threadId": "thr-rem" },
+              "pending": {
+                "threadId": "thr-rem",
+                "requestId": "req-card",
+                "kind": "secret",
+                "secret": { "label": "Billing Card", "reason": "Checkout", "kind": "card" }
+              }
+            },
+            {
+              "id": "pending:thr-rem:req-ho-rem",
+              "source": "pending_request",
+              "kind": "handoff",
+              "status": "open",
+              "title": "Remote Handoff",
+              "machine": { "nodeId": "node-remote-9", "name": "Build Box" },
+              "from": { "threadId": "thr-rem" },
+              "pending": {
+                "threadId": "thr-rem",
+                "requestId": "req-ho-rem",
+                "kind": "handoff",
+                "handoff": {
+                  "target": { "kind": "browser", "tabId": "tab-9" },
+                  "title": "Remote Handoff",
+                  "location": "Remote browser tab",
+                  "kind": "handoff",
+                  "state": "pending",
+                  "canCancel": true
+                }
+              }
+            }
+          ]
+        }
+        """
+        bridge.inboundFrameHandler?("env-hub-sec", socketID, inboxFrame)
+        let snapshot = try await client.loadWorkspaceSnapshot()
+        bridge.rpcResponder = { _, _ in (true, "{}", nil) }
+
+        let workspace = WorkspaceViewModel(client: client, identity: .preview)
+        let routes = InboxRoutes.workspaceDefault(workspace)
+        let vm = InboxViewModel(scheduler: ManualInboxUndoScheduler())
+
+        // 1. Login secret with optional authenticatorSetupKey + relayed machine forwarding.
+        let loginItem = try XCTUnwrap(snapshot.inboxItems.first(where: { $0.id == "pending:thr-rem:req-login" }))
+        vm.secretUsernames[loginItem.id] = "jun"
+        vm.secretPasswords[loginItem.id] = "s3cret"
+        vm.secretAuthenticators[loginItem.id] = "JBSWY3DPEHPK3PXP"
+        let loginSent = await vm.submitSecret(item: loginItem, routes: routes, declined: false)
+        XCTAssertTrue(loginSent)
+        let loginRPC = try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "answer_secret_request" }))
+        let loginParams = LiveGoatCoreClientProjections.parseJSONObject(loginRPC.paramsJSON) ?? [:]
+        XCTAssertEqual((loginParams["machine"] as? [String: Any])?["nodeId"] as? String, "node-remote-9")
+        let loginAnswer = loginParams["answer"] as? [String: Any]
+        XCTAssertEqual(loginAnswer?["type"] as? String, "save_login")
+        XCTAssertEqual(loginAnswer?["username"] as? String, "jun")
+        XCTAssertEqual(loginAnswer?["password"] as? String, "s3cret")
+        XCTAssertEqual(loginAnswer?["authenticatorSetupKey"] as? String, "JBSWY3DPEHPK3PXP")
+
+        // 2. Login secret without authenticatorSetupKey omits the optional key.
+        vm.secretUsernames[loginItem.id] = "jun"
+        vm.secretPasswords[loginItem.id] = "s3cret"
+        let loginNoAuthSent = await vm.submitSecret(item: loginItem, routes: routes, declined: false)
+        XCTAssertTrue(loginNoAuthSent)
+        let loginNoAuthRPC = try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "answer_secret_request" }))
+        let loginNoAuthAnswer = (LiveGoatCoreClientProjections.parseJSONObject(loginNoAuthRPC.paramsJSON)?["answer"]) as? [String: Any]
+        XCTAssertNil(loginNoAuthAnswer?["authenticatorSetupKey"])
+
+        // 3. Card secret normalizes spaces/dashes + forwards machine.
+        let cardItem = try XCTUnwrap(snapshot.inboxItems.first(where: { $0.id == "pending:thr-rem:req-card" }))
+        vm.secretCardFields[cardItem.id] = [
+            "number": "4242-4242 4242 4242",
+            "expiryMonth": "09",
+            "expiryYear": "2029",
+            "cvc": "123",
+            "name": "Jun",
+        ]
+        let cardSent = await vm.submitSecret(item: cardItem, routes: routes, declined: false)
+        XCTAssertTrue(cardSent)
+        let cardRPC = try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "answer_secret_request" }))
+        let cardParams = LiveGoatCoreClientProjections.parseJSONObject(cardRPC.paramsJSON) ?? [:]
+        XCTAssertEqual((cardParams["machine"] as? [String: Any])?["nodeId"] as? String, "node-remote-9")
+        let cardAnswer = cardParams["answer"] as? [String: Any]
+        XCTAssertEqual(cardAnswer?["type"] as? String, "save_card")
+        XCTAssertEqual(cardAnswer?["number"] as? String, "4242424242424242")
+
+        // 4. Relayed handoff openHandoff + complete forward `machine: { nodeId, name }`.
+        let hoItem = try XCTUnwrap(snapshot.inboxItems.first(where: { $0.id == "pending:thr-rem:req-ho-rem" }))
+        let human = await vm.openHandoff(item: hoItem, routes: routes)
+        XCTAssertEqual(human?.location, "Remote browser tab")
+        let takeOverRPC = try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "handoff_take_over" }))
+        let takeOverParams = LiveGoatCoreClientProjections.parseJSONObject(takeOverRPC.paramsJSON) ?? [:]
+        XCTAssertEqual((takeOverParams["machine"] as? [String: Any])?["nodeId"] as? String, "node-remote-9")
+
+        let completed = await vm.respondHandoff(item: hoItem, response: .complete, routes: routes)
+        XCTAssertTrue(completed)
+        let completeRPC = try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "resolve_request" }))
+        let completeParams = LiveGoatCoreClientProjections.parseJSONObject(completeRPC.paramsJSON) ?? [:]
+        XCTAssertEqual((completeParams["machine"] as? [String: Any])?["nodeId"] as? String, "node-remote-9")
+        XCTAssertEqual(completeParams["outcome"] as? String, "accept")
+    }
+
+    func testS305InFlightOpenHandoffRaceDropsStaleInstructionsAndValidatesURL() async {
+        let handoffItem = InboxDecisionItem(
+            id: "ho-race",
+            threadID: "env-1::thr-race",
+            kind: .handoff,
+            title: "Verify login",
+            summary: "2FA",
+            requiresBiometricApproval: false,
+            machineID: "env-1",
+            handoff: InboxHandoffRequest(
+                title: "Verify login",
+                reason: "2FA",
+                target: .browser,
+                kindLabel: "handoff",
+                stateLabel: "pending",
+                canCancel: true,
+                location: "Browser tab"
+            )
+        )
+
+        var resumeOpen: CheckedContinuation<InboxHandoffHuman, any Error>?
+        let routes = InboxRoutes(
+            openDecisionInbox: nil,
+            openMachines: nil,
+            openAddEnvironment: nil,
+            openThread: { _, _ in },
+            machineFilterID: { nil },
+            answerUserInput: nil,
+            answerSecretRequest: nil,
+            respondHandoff: { _, _ in },
+            openHandoff: { _ in
+                try await withCheckedThrowingContinuation { cont in
+                    resumeOpen = cont
+                }
+            }
+        )
+
+        let vm = InboxViewModel(scheduler: ManualInboxUndoScheduler())
+        vm.toggleRow(handoffItem.id)
+        vm.reportActionError("Previous stale error")
+
+        // Collapse row while openHandoff is still in flight -> late completion must be dropped!
+        let openTask = Task { await vm.openHandoff(item: handoffItem, routes: routes) }
+        while resumeOpen == nil { await Task.yield() }
+        XCTAssertNil(vm.actionErrorMessage, "Starting a new action must clear stale actionErrorMessage")
+        vm.toggleRow(handoffItem.id)
+        resumeOpen?.resume(returning: InboxHandoffHuman(location: "Leaked location", userCode: "9999-8888"))
+        let resultAfterCollapse = await openTask.value
+        XCTAssertNil(resultAfterCollapse)
+        XCTAssertNil(vm.openedHandoffs[handoffItem.id], "Stale in-flight openHandoff must not populate openedHandoffs after collapse")
+
+        // Hide inbox while openHandoff is in flight -> late completion must also be dropped!
+        resumeOpen = nil
+        let openTask2 = Task { await vm.openHandoff(item: handoffItem, routes: routes) }
+        while resumeOpen == nil { await Task.yield() }
+        await vm.inboxHidden()
+        resumeOpen?.resume(returning: InboxHandoffHuman(location: "Hidden leak", userCode: "1111-2222"))
+        let resultAfterHide = await openTask2.value
+        XCTAssertNil(resultAfterHide)
+        XCTAssertNil(vm.openedHandoffs[handoffItem.id])
+
+        // Advance focus while openHandoff is in flight -> late completion must also be dropped!
+        resumeOpen = nil
+        let secondItem = makeApproval(id: "next-item", machineID: "env-1")
+        let openTask3 = Task { await vm.openHandoff(item: handoffItem, routes: routes) }
+        while resumeOpen == nil { await Task.yield() }
+        vm.advanceFocus(in: [handoffItem, secondItem])
+        resumeOpen?.resume(returning: InboxHandoffHuman(location: "Focus leak", userCode: "3333-4444"))
+        let resultAfterAdvance = await openTask3.value
+        XCTAssertNil(resultAfterAdvance)
+        XCTAssertNil(vm.openedHandoffs[handoffItem.id])
+
+        // Sign-in URL validation & per-item error reporting.
+        XCTAssertNil(InboxHandoffOpenedDetailsView.validatedSignInURL(from: ""))
+        XCTAssertNil(InboxHandoffOpenedDetailsView.validatedSignInURL(from: "https://"))
+        XCTAssertNil(InboxHandoffOpenedDetailsView.validatedSignInURL(from: "javascript:alert(1)"))
+        XCTAssertNil(InboxHandoffOpenedDetailsView.validatedSignInURL(from: "file:///etc/passwd"))
+        XCTAssertEqual(
+            InboxHandoffOpenedDetailsView.validatedSignInURL(from: "https://github.com/login/device")?.absoluteString,
+            "https://github.com/login/device"
+        )
+
+        vm.reportItemError("Could not open the sign-in page.", for: handoffItem.id)
+        XCTAssertEqual(vm.itemErrors[handoffItem.id], "Could not open the sign-in page.")
+        var freshRoutes = routes
+        freshRoutes.openHandoff = { _ in InboxHandoffHuman(location: "Fresh") }
+        let reopened = await vm.openHandoff(item: handoffItem, routes: freshRoutes)
+        XCTAssertEqual(reopened?.location, "Fresh")
+        XCTAssertNil(vm.itemErrors[handoffItem.id])
     }
 }
