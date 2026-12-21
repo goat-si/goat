@@ -696,10 +696,18 @@ impl Goat2PhoneAdapter {
             ));
         }
         if require_fresh_secure_boxes && !fresh_boxes_complete {
-            return Err(refused(
-                "policy_denied",
-                "live screen could not be fully read to screen the swipe for secure elements; observe and retry",
-            ));
+            return Err(CommandReceipt {
+                verdict: CommandVerdict::Refused,
+                effect: ActionEffect::NotSent,
+                snapshot_id: None,
+                error_code: Some("policy_denied".to_owned()),
+                nothing_sent: true,
+                detail: json!({
+                    "method": method,
+                    "code": "screen_not_readable",
+                    "reason": "live screen could not be fully read to screen the swipe for secure elements; observe and retry",
+                }),
+            });
         }
         Ok(VerifiedSidecarForeground {
             bundle: fresh_fg,

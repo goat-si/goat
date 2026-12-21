@@ -218,22 +218,20 @@ impl Goat2PhoneAdapter {
             .and_then(|o| o.snapshot_id.clone())
     }
 
-    /// Rechecks a ref tap the sidecar refused with `target_covered` (issue #4777) on the cached
-    /// observation, which must be the snapshot `expected` the tap was resolved against.
-    /// [`CoverRecheck::Clear`] only when the refusal's `detail` names a same-window overlap, that
-    /// snapshot is complete, the phone was unlocked with no secure screen, no privacy curtain or
-    /// taint is active, and nothing over the target's center is a real occluder; every other case
-    /// keeps the refusal.
+    /// Rechecks a ref tap the sidecar refused with an AX cover/occlusion error (`target_covered`,
+    /// `occluded_by_higher_window`, `target_obscured_by_ime`) on the cached observation, which
+    /// must be the snapshot `expected` the tap was resolved against.
+    ///
+    /// Non-secure overlapping UI elements never block taps; only real security/state guards
+    /// (taint, privacy curtain, snapshot mismatch, locked/secure screen, incomplete tree, or a
+    /// secure/disabled target or secure element covering the center) keep the refusal.
     pub fn recheck_covered_ref_tap(
         &self,
         device_id: &str,
         ref_id: &str,
         expected: Option<&SnapshotId>,
-        refusal_detail: &Value,
+        _refusal_detail: &Value,
     ) -> CoverRecheck {
-        if !crate::cover::is_same_layer_cover_refusal(refusal_detail) {
-            return CoverRecheck::Unknown("not_a_same_layer_cover_refusal");
-        }
         if self.is_adapter_tainted(device_id) {
             return CoverRecheck::Unknown("tainted_session");
         }

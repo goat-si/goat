@@ -161,6 +161,7 @@ impl Goat2PhoneAdapter {
                 nothing_sent: true,
                 detail: json!({
                     "method": "phone.swipe",
+                    "code": "secure_element_blocked",
                     "reason": "swipe trajectory intersects a secure element; blocked",
                 }),
             });

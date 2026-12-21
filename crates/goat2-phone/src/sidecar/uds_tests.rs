@@ -37,7 +37,6 @@ fn android_observe_refusals_map_to_policy_denied_only_for_observe_rpcs() {
         ("foreground_app_unknown", "unknown app"),
         ("foreground_changed", "new app"),
         ("secure_screen_detected", "secure screen"),
-        ("secure_element_blocked", "secure field"),
         ("coord_space_uncalibrated", "missing screenshot"),
         ("window_offscreen_transition", "window animating offscreen"),
         (
@@ -581,4 +580,51 @@ fn alpha20_operator_only_and_ax_timeout_respect_fail_closed_mutation_invariant()
         json!(true),
         "outer flagSecureAllowedByHost:true must win fail-closed over inner false"
     );
+}
+
+#[test]
+fn policy_and_tier2_uds_error_codes_preserve_exact_code_as_unsent_policy_denied() {
+    for (raw_code, expected_code) in [
+        (
+            "secure_field_requires_fill_secret",
+            "secure_field_requires_fill_secret",
+        ),
+        ("secure_element_blocked", "secure_element_blocked"),
+        ("target_covered", "target_covered"),
+        ("target_disabled", "target_disabled"),
+        ("control_disabled", "control_disabled"),
+        ("active_call_in_progress", "active_call_in_progress"),
+        ("incoming_call_active", "incoming_call_active"),
+    ] {
+        let act_err = map_uds_error(Some(UdsError {
+            code: raw_code.to_owned(),
+            message: format!("specific reason for {raw_code}"),
+        }));
+        assert!(
+            matches!(
+                &act_err,
+                PhoneError::PolicyDenied { code, reason }
+                    if code == expected_code && reason.contains(raw_code)
+            ),
+            "expected PolicyDenied for {raw_code} on act, got {act_err:?}"
+        );
+        let act_receipt = crate::adapter_helpers::sidecar_error_receipt("act", &act_err, true);
+        assert_eq!(act_receipt.effect, crate::ActionEffect::NotSent);
+        assert!(act_receipt.nothing_sent);
+        assert_eq!(act_receipt.error_code.as_deref(), Some(expected_code));
+        assert_eq!(crate::refusal::policy_denied_code(raw_code), expected_code);
+        assert!(crate::recovery_next_step(raw_code).is_some(), "{raw_code}");
+
+        let obs_err = map_observe_uds_error(Some(UdsError {
+            code: raw_code.to_owned(),
+            message: format!("specific reason for {raw_code}"),
+        }));
+        assert!(
+            matches!(
+                &obs_err,
+                PhoneError::PolicyDenied { code, .. } if code == expected_code
+            ),
+            "expected PolicyDenied for {raw_code} on observe, got {obs_err:?}"
+        );
+    }
 }

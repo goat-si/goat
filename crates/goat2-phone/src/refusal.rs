@@ -59,6 +59,28 @@ pub fn extract_embedded_policy_subcode(detail: &serde_json::Value) -> Option<&'s
         "uiautomation_connect_failed" => Some("uiautomation_connect_failed"),
         "uiautomation_busy" => Some("uiautomation_busy"),
         "accessibility_busy" => Some("accessibility_busy"),
+        "secure_field_requires_fill_secret" => Some("secure_field_requires_fill_secret"),
+        "secure_element_blocked" => Some("secure_element_blocked"),
+        "secure_screen_detected" => Some("secure_screen_detected"),
+        "secure_screen_active" => Some("secure_screen_active"),
+        "blocked_bundle" => Some("blocked_bundle"),
+        "hard_denied_app" => Some("hard_denied_app"),
+        "control_disabled" => Some("control_disabled"),
+        "target_covered" => Some("target_covered"),
+        "target_disabled" => Some("target_disabled"),
+        "active_call_in_progress" => Some("active_call_in_progress"),
+        "incoming_call_active" => Some("incoming_call_active"),
+        "operator_only" => Some("operator_only"),
+        "foreground_app_unknown" => Some("foreground_app_unknown"),
+        "foreground_changed" => Some("foreground_changed"),
+        "app_unresponsive" => Some("app_unresponsive"),
+        "device_locked" => Some("device_locked"),
+        "sensitive_window_visible" => Some("sensitive_window_visible"),
+        "recents_sensitive_preview" => Some("recents_sensitive_preview"),
+        "sensitive_notification_shade" => Some("sensitive_notification_shade"),
+        "secure_overlay_detected" => Some("secure_overlay_detected"),
+        "surface_metadata_invalid" => Some("surface_metadata_invalid"),
+        "screen_not_readable" => Some("screen_not_readable"),
         _ => None,
     };
     if let Some(code) = detail
@@ -182,6 +204,12 @@ pub(crate) fn policy_denied_code(code: &str) -> &'static str {
         "secure_screen_detected" => "secure_screen_detected",
         "secure_screen_active" => "secure_screen_active",
         "secure_element_blocked" => "secure_element_blocked",
+        "secure_field_requires_fill_secret" => "secure_field_requires_fill_secret",
+        "control_disabled" => "control_disabled",
+        "target_covered" => "target_covered",
+        "target_disabled" => "target_disabled",
+        "incoming_call_active" => "incoming_call_active",
+        "screen_not_readable" => "screen_not_readable",
         "operation_id_conflict" => "operation_id_conflict",
         "ambiguous_selector" => "ambiguous_selector",
         "no_focused_field" => "no_focused_field",
@@ -319,8 +347,29 @@ pub fn recovery_next_step(code: &str) -> Option<&'static str> {
         "app_unresponsive" => Some(
             "The foreground app did not answer accessibility queries in time and may be hung; nothing was sent. Report an app hang, or call phone.press('home') to leave it, then phone.observe().",
         ),
-        "secure_screen_detected" | "secure_screen_active" | "secure_element_blocked" => Some(
+        "secure_screen_detected" | "secure_screen_active" => Some(
             "Ask the person to finish the secure step on the device before calling phone.observe().",
+        ),
+        "secure_element_blocked" => Some(
+            "Target or gesture intersects a secure element; nothing was sent. Use phone.fillSecret() for password fields, avoid secure elements in gestures, or ask the person to handle it.",
+        ),
+        "secure_field_requires_fill_secret" => Some(
+            "Call phone.observe() and use phone.fillSecret() with the secure field's ref. Never type a secret with phone.type().",
+        ),
+        "control_disabled" => Some(
+            "The device is in read-only mode; nothing was sent. Ask the person to grant control in Devices, then call phone.claimControl() before mutating.",
+        ),
+        "blocked_bundle" | "hard_denied_app" => Some(
+            "Phone Use cannot interact with this protected app; nothing was sent. Ask the person to handle it and switch to an allowed app before calling phone.observe().",
+        ),
+        "target_covered" => Some(
+            "Another UI element, overlay, sheet, or keyboard covers the target; nothing was sent. Call phone.observe() to inspect what covers it, dismiss the overlay or keyboard, or tap visible coordinates directly.",
+        ),
+        "target_disabled" => Some(
+            "The target element is disabled; nothing was sent. Call phone.observe() to check what prerequisite input or toggle enables this control before retrying.",
+        ),
+        "screen_not_readable" => Some(
+            "The live screen tree could not be fully read to verify secure elements; nothing was sent. Call phone.observe() to verify the screen and retry.",
         ),
         "active_call_in_progress" | "incoming_call_active" => Some(
             "A phone call is active or ringing; nothing was sent. Wait until the call ends, then call phone.observe().",

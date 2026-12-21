@@ -291,6 +291,10 @@ impl Goat2PhoneEngine {
             ctx.limits.image_bytes,
             pre_context.as_ref(),
         )?;
+        super::super::observe_image::attach_observe_coordinate_metadata(
+            &mut reply.value,
+            reply.image.as_ref(),
+        );
         let post_has_pw_or_redacted = reply.value.get("hasPasswordField").and_then(Value::as_bool)
             == Some(true)
             || reply.value.get("tierBRedacted").and_then(Value::as_bool) == Some(true);
@@ -395,12 +399,38 @@ impl Goat2PhoneEngine {
                 },
             )
             .await;
-        // The sidecar counts a container of the same window enclosing the target as covering it
-        // (#4777); GOAT rechecks the same snapshot and taps the element's center only if nothing
-        // real covers it.
+        // When the sidecar refuses a ref tap for AX cover/occlusion (`target_covered`,
+        // `occluded_by_higher_window`, `target_obscured_by_ime`), GOAT rechecks the same snapshot
+        // against real security guards only (locked/curtain/secure element) and taps the target's
+        // center directly if no secure element blocks it.
+        let cover_refusal_code = match receipt.error_code.as_deref() {
+            Some(
+                code @ ("target_covered" | "occluded_by_higher_window" | "target_obscured_by_ime"),
+            ) => Some(code),
+            Some("policy_denied") => match receipt
+                .detail
+                .get("code")
+                .and_then(Value::as_str)
+                .or_else(|| goat2_phone::extract_embedded_policy_subcode(&receipt.detail))
+            {
+                Some(
+                    code @ ("target_covered"
+                    | "occluded_by_higher_window"
+                    | "target_obscured_by_ime"),
+                ) => Some(code),
+                _ => None,
+            },
+            Some("driver_not_sent")
+                if goat2_phone::extract_driver_not_sent_code(&receipt.detail)
+                    == Some("occluded_by_higher_window") =>
+            {
+                Some("occluded_by_higher_window")
+            }
+            _ => None,
+        };
         if receipt.verdict == CommandVerdict::Refused
             && receipt.effect == ActionEffect::NotSent
-            && receipt.error_code.as_deref() == Some("target_covered")
+            && let Some(sidecar_refusal) = cover_refusal_code
             && let CoverRecheck::Clear {
                 x,
                 y,
@@ -418,7 +448,7 @@ impl Goat2PhoneEngine {
                 obj.insert(
                     "coverRecheck".into(),
                     json!({
-                        "sidecarRefusal": "target_covered",
+                        "sidecarRefusal": sidecar_refusal,
                         "ignoredContainers": ignored_containers,
                     }),
                 );

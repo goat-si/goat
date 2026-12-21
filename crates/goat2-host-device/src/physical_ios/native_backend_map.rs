@@ -329,8 +329,38 @@ pub(crate) fn map_phone_error(err: PhoneError) -> PhysicalIosError {
         {
             PhysicalIosError::DeveloperModeDisabled
         }
-        PhoneError::PolicyDenied { code, .. } if code.contains("blocked") => {
+        PhoneError::PolicyDenied { code, .. }
+            if matches!(code.as_str(), "blocked_bundle" | "hard_denied_app") =>
+        {
             PhysicalIosError::BlockedBundle
+        }
+        PhoneError::PolicyDenied { code, .. } if code == "control_disabled" => {
+            PhysicalIosError::ControlDisabled
+        }
+        PhoneError::PolicyDenied { code, .. }
+            if matches!(
+                code.as_str(),
+                "incoming_call_active" | "active_call_in_progress"
+            ) =>
+        {
+            PhysicalIosError::IncomingCallActive
+        }
+        PhoneError::PolicyDenied { code, .. }
+            if matches!(
+                code.as_str(),
+                "device_locked" | "secure_screen_detected" | "secure_screen_active"
+            ) =>
+        {
+            PhysicalIosError::DeviceLocked
+        }
+        PhoneError::PolicyDenied { code, reason }
+            if matches!(code.as_str(), "target_covered" | "target_disabled") =>
+        {
+            if reason.trim().is_empty() {
+                PhysicalIosError::UpstreamError(code)
+            } else {
+                PhysicalIosError::UpstreamError(format!("{code}: {reason}"))
+            }
         }
         PhoneError::PolicyDenied { .. }
         | PhoneError::SecretScopeMismatch { .. }
@@ -358,7 +388,39 @@ pub(crate) fn map_receipt_error(receipt: &CommandReceipt) -> Result<(), Physical
         Some("device_locked" | "secure_screen_active") => Err(PhysicalIosError::DeviceLocked),
         Some("incoming_call_active") => Err(PhysicalIosError::IncomingCallActive),
         Some("launch_rejected") => Err(PhysicalIosError::LaunchRejected),
-        Some("blocked_bundle" | "policy_denied") => Err(PhysicalIosError::BlockedBundle),
+        Some("blocked_bundle" | "hard_denied_app") => Err(PhysicalIosError::BlockedBundle),
+        Some("policy_denied") => {
+            let subcode = receipt
+                .detail
+                .get("code")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|c| !c.is_empty());
+            match subcode {
+                Some("blocked_bundle" | "hard_denied_app") => {
+                    return Err(PhysicalIosError::BlockedBundle);
+                }
+                Some("control_disabled") => return Err(PhysicalIosError::ControlDisabled),
+                Some("incoming_call_active" | "active_call_in_progress") => {
+                    return Err(PhysicalIosError::IncomingCallActive);
+                }
+                Some("device_locked" | "secure_screen_detected" | "secure_screen_active") => {
+                    return Err(PhysicalIosError::DeviceLocked);
+                }
+                _ => {}
+            }
+            let code = subcode.unwrap_or("policy_denied");
+            let reason = receipt
+                .detail
+                .get("reason")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|r| !r.is_empty());
+            Err(PhysicalIosError::UpstreamError(match reason {
+                Some(reason) => format!("{code}: {reason}"),
+                None => code.to_owned(),
+            }))
+        }
         Some(code)
             if receipt.effect == ActionEffect::NotSent
                 && goat2_phone::is_developer_mode_disabled_code(code) =>
