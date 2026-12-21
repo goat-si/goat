@@ -99,6 +99,7 @@ public struct TerminalSessionItem: Identifiable, Sendable, Equatable, Hashable {
     public let environmentID: String
     public let threadID: String
     public let cwd: String
+    public let worktreePath: String?
     public let status: TerminalStatus
     public let exitCode: Int?
     public let dimensions: TerminalDimensions
@@ -112,6 +113,7 @@ public struct TerminalSessionItem: Identifiable, Sendable, Equatable, Hashable {
         environmentID: String,
         threadID: String,
         cwd: String,
+        worktreePath: String? = nil,
         status: TerminalStatus,
         exitCode: Int? = nil,
         dimensions: TerminalDimensions = TerminalDimensions(),
@@ -124,6 +126,7 @@ public struct TerminalSessionItem: Identifiable, Sendable, Equatable, Hashable {
         self.environmentID = environmentID
         self.threadID = threadID
         self.cwd = cwd
+        self.worktreePath = worktreePath
         self.status = status
         self.exitCode = exitCode
         self.dimensions = dimensions

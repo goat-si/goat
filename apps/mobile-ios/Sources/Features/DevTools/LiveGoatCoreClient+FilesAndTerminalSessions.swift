@@ -122,6 +122,7 @@ extension LiveGoatCoreClient {
         target: LiveTerminalRouteTarget,
         fallbackID: String,
         fallbackCwd: String?,
+        fallbackWorktreePath: String? = nil,
         fallbackTitle: String,
         filterByWireThread: Bool
     ) throws -> (stored: LiveStoredTerminalSession, snapshot: TerminalSnapshot) {
@@ -132,6 +133,7 @@ extension LiveGoatCoreClient {
             target: target,
             fallbackID: fallbackID,
             fallbackCwd: fallbackCwd,
+            fallbackWorktreePath: fallbackWorktreePath,
             fallbackTitle: fallbackTitle
         ) else {
             throw GoatCoreError.rpcFailure(message: "Host did not return a terminal summary.")
@@ -157,6 +159,7 @@ extension LiveGoatCoreClient {
     public func openTerminal(threadID: String?, terminalID: String) async throws -> TerminalSnapshot {
         let snapshot = try await loadTerminalSnapshot(threadID: threadID)
         let rawRequested = LiveTerminalSessionID.rawTerminalIDValue(from: terminalID)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         if let matched = snapshot.sessions.first(where: {
             $0.sessionID == terminalID || LiveTerminalSessionID.rawTerminalIDValue(from: $0.sessionID) == rawRequested
         }) {
@@ -166,7 +169,37 @@ extension LiveGoatCoreClient {
                 sessions: snapshot.sessions
             )
         }
-        let created = try await createTerminalSession(threadID: threadID, cwd: nil, title: rawRequested)
+        let target = try resolveTerminalRouteTarget(
+            explicitEnvironmentID: nil,
+            scopedOrRawThreadID: threadID
+        )
+        let effectiveTerminalID = rawRequested.isEmpty ? nextTerminalIDForThread(target: target) : rawRequested
+        let location = resolveThreadTerminalOpenLocation(
+            for: target,
+            requestedTerminalID: effectiveTerminalID,
+            explicitCwd: nil
+        )
+        let payload = buildTerminalOpenPayload(
+            target: target,
+            terminalID: effectiveTerminalID,
+            location: location
+        )
+        let raw = try await performCanonicalRPC(
+            environmentID: target.transportEnvironmentID,
+            method: "terminal_open",
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
+            clientRequestID: UUID().uuidString
+        )
+        let opened = try commitOpenedTerminalSession(
+            rawResponse: raw,
+            target: target,
+            fallbackID: effectiveTerminalID,
+            fallbackCwd: location.cwd,
+            fallbackWorktreePath: location.worktreePath,
+            fallbackTitle: effectiveTerminalID,
+            filterByWireThread: true
+        )
+        let created = opened.stored.item
         var all = snapshot.sessions
         if !all.contains(where: { $0.sessionID == created.sessionID }) {
             all.append(created)
@@ -185,21 +218,42 @@ extension LiveGoatCoreClient {
         cwd: String?,
         initialInput: String?
     ) async throws -> TerminalSnapshot {
+        try await openTerminal(
+            environmentID: environmentID,
+            threadID: threadID,
+            terminalID: terminalID,
+            cwd: cwd,
+            worktreePath: nil,
+            initialInput: initialInput
+        )
+    }
+
+    func openTerminal(
+        environmentID: String,
+        threadID: String?,
+        terminalID: String,
+        cwd: String?,
+        worktreePath: String?,
+        initialInput: String?
+    ) async throws -> TerminalSnapshot {
         let target = try resolveTerminalRouteTarget(
             explicitEnvironmentID: environmentID.isEmpty ? nil : environmentID,
             scopedOrRawThreadID: threadID
         )
-        var payload: [String: Any] = [
-            "threadId": target.wireThreadID,
-            "cols": 80,
-            "rows": 24,
-        ]
-        if let cwd, !cwd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            payload["cwd"] = cwd
-        }
-        if let remoteMachine = target.remoteMachine {
-            payload["machine"] = remoteMachine.wireObject
-        }
+        let rawRequested = LiveTerminalSessionID.rawTerminalIDValue(from: terminalID)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveTerminalID = rawRequested.isEmpty ? nextTerminalIDForThread(target: target) : rawRequested
+        let location = resolveThreadTerminalOpenLocation(
+            for: target,
+            requestedTerminalID: effectiveTerminalID,
+            explicitCwd: cwd,
+            explicitWorktreePath: worktreePath
+        )
+        let payload = buildTerminalOpenPayload(
+            target: target,
+            terminalID: effectiveTerminalID,
+            location: location
+        )
         let raw = try await performCanonicalRPC(
             environmentID: target.transportEnvironmentID,
             method: "terminal_open",
@@ -209,8 +263,9 @@ extension LiveGoatCoreClient {
         let opened = try commitOpenedTerminalSession(
             rawResponse: raw,
             target: target,
-            fallbackID: LiveTerminalSessionID.rawTerminalIDValue(from: terminalID),
-            fallbackCwd: cwd,
+            fallbackID: rawRequested,
+            fallbackCwd: location.cwd,
+            fallbackWorktreePath: location.worktreePath,
             fallbackTitle: "Terminal",
             filterByWireThread: true
         )
@@ -240,13 +295,31 @@ extension LiveGoatCoreClient {
             environmentID: target.transportEnvironmentID,
             frameJSON: LiveGoatCoreClientProjections.encodeJSON(frame)
         )
-        if let updated = frames.botSettings.terminalSessions.updateDimensions(
+        if var updated = frames.botSettings.terminalSessions.updateDimensions(
             transportEnvironmentID: target.transportEnvironmentID,
             remoteNodeID: target.remoteMachine?.nodeID,
             rawTerminalID: target.rawTerminalID,
             cols: clampedCols,
             rows: clampedRows
         ) {
+            if updated.item.worktreePath == nil,
+               let existingWt = target.existing?.item.worktreePath {
+                updated.item = TerminalSessionItem(
+                    sessionID: updated.item.sessionID,
+                    environmentID: updated.item.environmentID,
+                    threadID: updated.item.threadID,
+                    cwd: updated.item.cwd,
+                    worktreePath: existingWt,
+                    status: updated.item.status,
+                    exitCode: updated.item.exitCode,
+                    dimensions: updated.item.dimensions,
+                    metadata: updated.item.metadata,
+                    reconnectGeneration: updated.item.reconnectGeneration,
+                    cursor: updated.item.cursor,
+                    outputLines: updated.item.outputLines
+                )
+                frames.botSettings.terminalSessions.upsert(updated)
+            }
             rememberTerminalSessions([updated.item])
             return updated.item
         }
@@ -256,6 +329,7 @@ extension LiveGoatCoreClient {
             environmentID: target.transportEnvironmentID,
             threadID: target.fullThreadID,
             cwd: existing?.cwd ?? ".",
+            worktreePath: existing?.worktreePath,
             status: existing?.status ?? .running,
             exitCode: existing?.exitCode,
             dimensions: TerminalDimensions(cols: clampedCols, rows: clampedRows),
@@ -274,27 +348,30 @@ extension LiveGoatCoreClient {
             scopedOrRawThreadID: threadID
         )
         let envID = target.transportEnvironmentID
-        let meta = frames.threadCardMetadata(environmentID: envID, rawThreadID: target.fullThreadID)
-            ?? frames.threadCardMetadata(environmentID: envID, rawThreadID: target.wireThreadID)
+        let workspaceContext = resolveThreadWorkspaceContext(for: target)
         guard let script = frames.botSettings.runtimeStore.projectScript(
             environmentID: envID,
-            projectID: meta?.projectID,
+            projectID: workspaceContext.projectID,
             scriptID: scriptID
         ) else {
             throw GoatCoreError.rpcFailure(message: "Project script '\(scriptID)' is not configured on this computer.")
         }
-        var payload: [String: Any] = [
-            "threadId": target.wireThreadID,
-            "cols": 80,
-            "rows": 24,
-            "shell": ["/bin/sh", "-lc", script.command],
-        ]
-        if let cwd = meta?.workspaceRoot, !cwd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            payload["cwd"] = cwd
-        }
-        if let remoteMachine = target.remoteMachine {
-            payload["machine"] = remoteMachine.wireObject
-        }
+        let effectiveTerminalID = nextTerminalIDForThread(target: target)
+        // Project scripts always run in the thread's worktree/workspace root (never hijacked
+        // by an unrelated custom-folder terminal session opened earlier on the same thread).
+        let location = Self.resolveTerminalOpenLocation(
+            terminalLocation: nil,
+            activeSessionLocation: nil,
+            workspaceRoot: workspaceContext.workspaceRoot,
+            threadShellWorktreePath: workspaceContext.worktreePath,
+            threadDetailWorktreePath: workspaceContext.worktreePath
+        )
+        let payload = buildTerminalOpenPayload(
+            target: target,
+            terminalID: effectiveTerminalID,
+            location: location,
+            shell: ["/bin/sh", "-lc", script.command]
+        )
         let raw = try await performCanonicalRPC(
             environmentID: envID,
             method: "terminal_open",
@@ -304,8 +381,9 @@ extension LiveGoatCoreClient {
         return try commitOpenedTerminalSession(
             rawResponse: raw,
             target: target,
-            fallbackID: "term-\(UUID().uuidString)",
-            fallbackCwd: meta?.workspaceRoot,
+            fallbackID: effectiveTerminalID,
+            fallbackCwd: location.cwd,
+            fallbackWorktreePath: location.worktreePath,
             fallbackTitle: script.name,
             filterByWireThread: false
         ).snapshot
