@@ -104,8 +104,8 @@ internal fun PickerModelStage(
     val visibleModels = picker.visibleModels(models)
     val steps = ModelPickerState.effortSteps(activeModel)
     val listState = rememberLazyListState()
-    LaunchedEffect(activeTab, picker.draft.modelId) {
-        val selectedIndex = visibleModels.indexOfFirst { it.id == picker.draft.modelId }
+    LaunchedEffect(activeTab, picker.draft.modelId, picker.draft.providerInstanceId) {
+        val selectedIndex = visibleModels.indexOfFirst { ModelPickerState.rowMarking(it, picker.draft).selectedFill }
         if (selectedIndex >= 0) listState.scrollToItem(selectedIndex)
     }
     Column(
@@ -211,17 +211,17 @@ internal fun PickerModelStage(
                             }
                         }
                     }
-                    items(visibleModels, key = { "model:${it.provider}:${it.id}" }) { option ->
+                    items(visibleModels, key = { "model:${it.selectionKey}:${it.provider}" }) { option ->
                         ModelPickerListRow(
                             option = option,
                             marking = ModelPickerState.rowMarking(option, picker.draft),
                             showProviderIcon = activeTab == ModelPickerProviderTab.Favorites,
-                            isFavorite = picker.isFavorite(option.id),
+                            isFavorite = picker.isFavorite(option),
                             isHidden = picker.isHidden(option),
                             manageHidden = picker.manageHidden,
                             onClick = { onChoose(option) },
                             onToggleHidden = { onToggleHidden(option) },
-                            onToggleFavorite = { onToggleFavorite(option.id) },
+                            onToggleFavorite = { onToggleFavorite(option.selectionKey) },
                         )
                     }
                 }
@@ -514,9 +514,11 @@ internal fun PickerModelStage(
     modifier: Modifier = Modifier,
     listModifier: Modifier = Modifier.height(360.dp),
 ) {
-    val activeModel = models.firstOrNull { it.matchesSelection(picker.draft) }
-        ?: models.firstOrNull { it.id == picker.draft.modelId }
-        ?: models.firstOrNull()
+    val activeModel = ComposerModelOption.resolve(
+        models = models,
+        modelId = picker.draft.modelId,
+        providerInstanceId = picker.draft.providerInstanceId,
+    ) ?: if (picker.draft.modelId.isBlank()) models.firstOrNull() else null
     PickerModelStage(
         models = models,
         activeModel = activeModel,

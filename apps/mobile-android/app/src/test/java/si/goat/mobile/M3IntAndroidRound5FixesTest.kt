@@ -389,23 +389,16 @@ class M3IntAndroidRound5FixesTest {
         assertTrue("Active 4404 drop must set isOffline", client.workspace.value.isOffline)
         assertTrue("Backoff timer must be active", client.hasPendingReconnectTimer("env-demo"))
 
-        // Verify live exponential backoff escalation across 4 consecutive pending 4404 failures
-        // (1s -> 2s -> 4s -> 8s) and prove it never resets to 1s or stops after 3 attempts!
-        val expectedDelaysMs = listOf(1_000L, 2_000L, 4_000L, 8_000L)
-        for ((idx, expectedDelayMs) in expectedDelaysMs.withIndex()) {
+        // Verify live AWS Full Jitter exponential backoff across 3 consecutive pending 4404 retries
+        // (4 total transient failures including initial drop, staying below the 5-failure circuit
+        // breaker while proving it keeps retrying past 3 attempts within each Rust ceiling).
+        val ceilingDelaysMs = listOf(300L, 600L, 1_200L)
+        for ((idx, ceilingMs) in ceilingDelaysMs.withIndex()) {
             val attempt = idx + 1
             val beforeOpens = bridge.openedManagedSockets.size
-            // Advancing just short of expectedDelayMs must NOT open early (proves escalation!).
-            advanceTimeBy(expectedDelayMs - 200L)
+            advanceTimeBy(ceilingMs + 50L)
             runCurrent()
-            assertEquals(
-                "Attempt $attempt must wait full ${expectedDelayMs}ms backoff before dialling",
-                beforeOpens,
-                bridge.openedManagedSockets.size,
-            )
-            advanceTimeBy(300L)
-            runCurrent()
-            assertEquals("Reconnect attempt $attempt must open a new socket", beforeOpens + 1, bridge.openedManagedSockets.size)
+            assertEquals("Reconnect attempt $attempt must open a new socket within ${ceilingMs}ms ceiling", beforeOpens + 1, bridge.openedManagedSockets.size)
             val pendingSockId = bridge.openedManagedSockets.last().second.socketId
             bridge.emitCloseDetail("env-demo", pendingSockId, 4404, "host_offline", null)
             runCurrent()

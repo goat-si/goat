@@ -197,7 +197,8 @@ internal fun ThreadAssistantMessageRow(
 /** Keep delta reads here. A10 spends one budget across the entire document, including nested details. */
 @Composable
 private fun ThreadReplyBody(item: ThreadFeedItem, delta: State<String>?) {
-    val markdown = item.body + delta?.value.orEmpty()
+    val raw = item.body + delta?.value.orEmpty()
+    val markdown = remember(raw) { ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(raw) }
     if (markdown.isNotBlank()) {
         val parent = checkNotNull(LocalRichContentScope.current)
         val scope = remember(parent, item.isStreaming) { parent.forReply(item.isStreaming) }

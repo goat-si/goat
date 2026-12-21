@@ -35,8 +35,12 @@ use crate::ws::peer::PeerIo;
 
 pub const PAIR_PATH: &str = "/api/pen/pair";
 pub const PAIR_RESULT_PATH: &str = "/api/pen/pair/result";
-/// How long GET /api/pen/pair/result is held (v1 pairingFlow: "held at most 25 s by the server").
+pub const PAIR_CANCEL_PATH: &str = "/api/pen/pair/cancel";
+/// Optional client-requested poll hold bound in milliseconds (clamped to `100ms..=RESULT_HOLD`).
+pub const PAIR_HOLD_MS_HEADER: &str = "x-goat-pair-hold-ms";
+/// How long GET /api/pen/pair/result is held by default (v1 pairingFlow: "held at most 25 s by the server").
 pub const RESULT_HOLD: Duration = Duration::from_secs(25);
+const MIN_RESULT_HOLD: Duration = Duration::from_millis(100);
 /// A pair request is a few short strings.
 const BODY_CAP: usize = 4096;
 
@@ -46,11 +50,21 @@ pub fn phone_machine(host: &dyn WsHost) -> Option<(String, String)> {
     host.this_machine().map(|m| (m.node_id, m.name))
 }
 
+#[derive(Debug)]
+enum ConnState {
+    Idle,
+    Started {
+        pairing_id: String,
+        decided: watch::Receiver<Option<Decision>>,
+    },
+    Cancelled,
+}
+
 /// One pairing stream: the identity Pen proved and the pairing its POST raised.
 #[derive(Debug)]
 struct PairingConn {
     pairing: ServicePairing,
-    started: tokio::sync::Mutex<Option<watch::Receiver<Option<Decision>>>>,
+    started: tokio::sync::Mutex<ConnState>,
 }
 
 #[derive(Debug, Clone)]
@@ -78,7 +92,7 @@ impl axum::serve::Listener for PairingListener {
                 io,
                 PairingAddr(Arc::new(PairingConn {
                     pairing,
-                    started: tokio::sync::Mutex::new(None),
+                    started: tokio::sync::Mutex::new(ConnState::Idle),
                 })),
             ),
             None => std::future::pending().await,
@@ -92,7 +106,7 @@ impl axum::serve::Listener for PairingListener {
                 noise_pub: String::new(),
                 sas: String::new(),
             },
-            started: tokio::sync::Mutex::new(None),
+            started: tokio::sync::Mutex::new(ConnState::Idle),
         })))
     }
 }
@@ -176,6 +190,7 @@ pub fn pairing_router(machine: MachineFn, phones: Arc<Phones>) -> Router {
     Router::new()
         .route(PAIR_PATH, axum::routing::post(pair))
         .route(PAIR_RESULT_PATH, axum::routing::get(result))
+        .route(PAIR_CANCEL_PATH, axum::routing::post(cancel))
         .layer(middleware::from_fn(pairing_origin_middleware))
         .layer(DefaultBodyLimit::max(BODY_CAP))
         .with_state(PairingApp { machine, phones })
@@ -256,9 +271,13 @@ async fn pair(
     // a replaced phone only by a well formed id; anything else replaces nothing
     let replaces = body.replaces_device_id.filter(|id| is_phone_id(id));
     let mut started = conn.started.lock().await;
-    if started.is_some() {
-        // one pairing per stream; a repeat of the request answers the same
-        return StatusCode::ACCEPTED.into_response();
+    match &*started {
+        ConnState::Started { .. } => {
+            // one pairing per stream; a repeat of the request answers the same
+            return StatusCode::ACCEPTED.into_response();
+        }
+        ConnState::Cancelled => return refused("cancelled"),
+        ConnState::Idle => {}
     }
     let Some(code) = goat2_mesh::pen::pair_code_from_sas(&conn.pairing.sas) else {
         return StatusCode::BAD_REQUEST.into_response();
@@ -294,9 +313,12 @@ async fn pair(
         platform,
         replaces,
     ) {
-        Ok((_, decided)) => {
+        Ok((pairing_id, decided)) => {
             tracing::info!("phone pairing waits for the person");
-            *started = Some(decided);
+            *started = ConnState::Started {
+                pairing_id,
+                decided,
+            };
             StatusCode::ACCEPTED.into_response()
         }
         Err(StartPairingError::Expired) => refused("expired"),
@@ -304,15 +326,27 @@ async fn pair(
     }
 }
 
+fn requested_hold_duration(headers: &HeaderMap) -> Duration {
+    headers
+        .get(PAIR_HOLD_MS_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .map(|ms| Duration::from_millis(ms).clamp(MIN_RESULT_HOLD, RESULT_HOLD))
+        .unwrap_or(RESULT_HOLD)
+}
+
 async fn result(
     State(app): State<PairingApp>,
     ConnectInfo(PairingAddr(conn)): ConnectInfo<PairingAddr>,
+    headers: HeaderMap,
 ) -> Response {
-    let Some(mut decided) = conn.started.lock().await.clone() else {
-        return refused("expired");
+    let mut decided = match &*conn.started.lock().await {
+        ConnState::Started { decided, .. } => decided.clone(),
+        ConnState::Cancelled => return refused("cancelled"),
+        ConnState::Idle => return refused("expired"),
     };
-    let decision = match tokio::time::timeout(RESULT_HOLD, decided.wait_for(Option::is_some)).await
-    {
+    let hold = requested_hold_duration(&headers);
+    let decision = match tokio::time::timeout(hold, decided.wait_for(Option::is_some)).await {
         Err(_) => return StatusCode::NO_CONTENT.into_response(),
         // the pairing went without an answer (cannot happen: every end sends one)
         Ok(Err(_)) => return refused("expired"),
@@ -335,6 +369,35 @@ async fn result(
             None => refused("expired"),
         },
     }
+}
+
+/// Phone-side cancel for the pairing opened on this exact Noise session (#6752).
+/// Idempotent (`204 No Content`, `Cache-Control: no-store`).
+async fn cancel(
+    State(app): State<PairingApp>,
+    ConnectInfo(PairingAddr(conn)): ConnectInfo<PairingAddr>,
+) -> Response {
+    let pairing_id = {
+        let mut started = conn.started.lock().await;
+        match std::mem::replace(&mut *started, ConnState::Cancelled) {
+            ConnState::Started { pairing_id, .. } => Some(pairing_id),
+            ConnState::Idle | ConnState::Cancelled => None,
+        }
+    };
+    if let Some(pairing_id) = pairing_id {
+        let cancelled = app
+            .phones
+            .cancel_pairing(&pairing_id, &conn.pairing.noise_pub)
+            .await;
+        if cancelled {
+            tracing::info!("phone cancelled its pending pairing request");
+        }
+    }
+    let mut response = StatusCode::NO_CONTENT.into_response();
+    response
+        .headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
 }
 
 #[cfg(test)]

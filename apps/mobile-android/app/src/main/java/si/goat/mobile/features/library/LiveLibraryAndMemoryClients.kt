@@ -3,16 +3,15 @@ package si.goat.mobile.features.library
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.media.HostCallResult
 import si.goat.mobile.core.media.LiveRichContentHost
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
+import si.goat.mobile.core.rpc.stateInWhileSubscribedOnDemand
 import si.goat.mobile.features.bots.BotLibraryContent
 import si.goat.mobile.features.bots.BotLibraryFile
 import si.goat.mobile.features.bots.BotLibraryListing
@@ -69,21 +68,42 @@ internal class LiveLibraryAndMemoryClients(
     internal fun memoryStoreFor(environmentId: String): RustMemoryStoreHandle =
         memoryStoresByEnv.computeIfAbsent(environmentId.trim(), RustMemoryStoreBridge::open)
 
+    private fun buildLibraryProjects(ws: si.goat.mobile.core.models.WorkspaceSnapshot): List<LibraryProject> {
+        val activeProjects = runtime.frames.allProjects().filterNot { (_, proj) -> proj.archived }
+        if (activeProjects.isEmpty()) return emptyList()
+        val counts = IntArray(activeProjects.size)
+        val indexByEnvAndId = HashMap<Pair<String, String>, Int>(activeProjects.size * 2)
+        val indicesByEnvAndLowerTitle = HashMap<Pair<String, String>, MutableList<Int>>(activeProjects.size * 2)
+        activeProjects.forEachIndexed { idx, (envId, proj) ->
+            indexByEnvAndId[envId to proj.id] = idx
+            indicesByEnvAndLowerTitle.getOrPut(envId to proj.title.lowercase()) { ArrayList(1) }.add(idx)
+        }
+        val metaMap = runtime.frames.threadsListMetadata.value
+        for (thread in ws.threads) {
+            val envId = thread.environmentId
+            val metaProjId = metaMap[thread.id]?.projectId
+            val matchedById = if (!metaProjId.isNullOrEmpty()) indexByEnvAndId[envId to metaProjId] else null
+            if (matchedById != null) counts[matchedById] += 1
+            val titleMatches = indicesByEnvAndLowerTitle[envId to thread.projectName.lowercase()]
+            if (titleMatches != null) {
+                for (idx in titleMatches) {
+                    if (idx != matchedById) counts[idx] += 1
+                }
+            }
+        }
+        return activeProjects.mapIndexed { idx, (envId, proj) ->
+            LibraryProject(envId, proj.id, proj.title, proj.workspaceRoot, counts[idx])
+        }
+    }
+
     override val libraryProjects: StateFlow<List<LibraryProject>> = combine(
         runtime.frames.projectsVersion,
         runtime.workspaceFlow,
     ) { _, ws ->
-        val threadsByEnv = ws.threads.groupBy { it.environmentId }
-        runtime.frames.allProjects()
-            .filterNot { (_, proj) -> proj.archived }
-            .map { (envId, proj) ->
-                val count = threadsByEnv[envId].orEmpty().count { thread ->
-                    runtime.frames.threadsListMetadata.value[thread.id]?.projectId == proj.id ||
-                        thread.projectName.equals(proj.title, ignoreCase = true)
-                }
-                LibraryProject(envId, proj.id, proj.title, proj.workspaceRoot, count)
-            }
-    }.stateIn(runtime.scope, SharingStarted.Eagerly, emptyList())
+        buildLibraryProjects(ws)
+    }.stateInWhileSubscribedOnDemand(runtime.scope, emptyList()) {
+        buildLibraryProjects(runtime.workspaceFlow.value)
+    }
 
     override val libraryPhoneCapabilities: StateFlow<Map<String, LibraryPhoneCapabilities>>
         get() = runtime.frames.phoneCapabilities

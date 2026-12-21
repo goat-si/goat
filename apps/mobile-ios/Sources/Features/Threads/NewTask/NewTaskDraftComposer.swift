@@ -35,12 +35,16 @@ struct NewTaskDraftComposer: View {
 
     private var railPhrase: ComposerRailPhrase {
         let config = viewModel.configuration ?? ComposerConfiguration()
-        let model = viewModel.availableModels.first { $0.id == config.modelID }
+        let model = ComposerModelOption.resolve(
+            in: viewModel.availableModels,
+            modelID: config.modelID,
+            providerInstanceID: config.providerInstanceID
+        )
         return ComposerRailPhrase(
             config: config,
             descriptors: model?.optionDescriptors ?? [],
             supportsEffort: model?.supportsReasoningEffort ?? true,
-            providerLabel: model?.providerLabel
+            providerLabel: model?.providerLabel ?? config.providerInstanceID
         )
     }
 

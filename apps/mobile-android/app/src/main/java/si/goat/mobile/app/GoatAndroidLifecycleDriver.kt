@@ -12,6 +12,7 @@ import si.goat.mobile.features.media.studio.UnifiedMediaCache
 import si.goat.mobile.features.richcontent.code.SyntaxHighlighter
 import si.goat.mobile.features.richcontent.livehtml.clearWidgetWebViewMemoryWarning
 import si.goat.mobile.features.richcontent.livehtml.evictWidgetWebViewsOnMemoryWarning
+import si.goat.mobile.features.richcontent.markdown.RichMarkdownBlockCache
 import si.goat.mobile.features.richcontent.mermaid.MermaidRenderCache
 import si.goat.mobile.features.threads.detail.ThreadMarkdownBlockCache
 import java.util.concurrent.Executor
@@ -61,6 +62,18 @@ interface GoatLifecycleParticipant {
 }
 
 /**
+ * Optional lifecycle participant that holds a [NativeClientBridge]. When the same bridge is also
+ * bound directly to [GoatAndroidLifecycleDriver], the driver takes sole ownership of bridge-level
+ * `quiesceAndClose` / `resumeWrites` / `willResignActive` / `trimMemory` calls so `ON_STOP` never
+ * double-quiesces the Rust SQLite handles.
+ */
+internal interface GoatBridgeLifecycleParticipant : GoatLifecycleParticipant {
+    val nativeClientBridge: NativeClientBridge
+    fun setBridgeLifecycleOwnedByDriver(owned: Boolean)
+    fun setBridgeMemoryOwnedByDriver(owned: Boolean) = Unit
+}
+
+/**
  * Memory & UI-cache eviction participant bound to `ComponentCallbacks2`.
  */
 interface GoatMemoryTrimParticipant {
@@ -94,6 +107,7 @@ class GoatJvmCacheMemoryTrimParticipant(
     private val onClearWidgetWebViewWarning: () -> Int = ::clearWidgetWebViewMemoryWarning,
     private val onClearMermaidCache: () -> Unit = MermaidRenderCache::clear,
     private val onClearMarkdownCache: () -> Unit = ThreadMarkdownBlockCache::clearForTests,
+    private val onClearRichMarkdownCache: () -> Unit = RichMarkdownBlockCache::clear,
     private val onClearMcpHeightCache: () -> Unit = McpAppInlineHeightCache::clear,
     private val onClearMediaMemoryCache: () -> Unit = UnifiedMediaCache::clearMemory,
     private val onClearSyntaxHighlightCache: () -> Unit = SyntaxHighlighter::clearCache,
@@ -110,6 +124,7 @@ class GoatJvmCacheMemoryTrimParticipant(
         onClearMermaidCache()
         onClearMediaMemoryCache()
         onClearMarkdownCache()
+        onClearRichMarkdownCache()
         onClearSyntaxHighlightCache()
         if (severity == MemoryPressureLevel.MODERATE || severity == MemoryPressureLevel.CRITICAL) {
             onClearMcpHeightCache()
@@ -173,6 +188,8 @@ class GoatAndroidLifecycleDriver(
     private var stateEpoch: Long = 0L
     private var state: ProcessAppState = ProcessAppState.BACKGROUND
     private var boundBridge: BoundBridge? = null
+    private var lastBridgeQuiescedAtEpoch: Pair<NativeClientBridge, Long>? = null
+    private var lastBridgeResignedAtEpoch: Pair<NativeClientBridge, Long>? = null
     private var attachedContext: Context? = null
     private var attachedOwner: LifecycleOwner? = null
 
@@ -226,25 +243,33 @@ class GoatAndroidLifecycleDriver(
             if (boundBridge?.bridge === bridge) return false
             if (bridge == null) {
                 boundBridge = null
+                syncBridgeOwnershipLocked()
                 return true
             }
             val assignedToken = nextRegistrationToken++
             boundBridge = BoundBridge(bridge, assignedToken)
+            syncBridgeOwnershipLocked()
             val catchUpState = state
             val capturedEpoch = stateEpoch
             when (catchUpState) {
                 ProcessAppState.ACTIVE -> false
                 ProcessAppState.INACTIVE -> enqueueOnLock {
-                    if (isBridgeBoundAtEpoch(bridge, assignedToken, capturedEpoch)) {
-                        guarded("rust.catchUp.willResignActive") { bridge.willResignActive(clockMs()) }
+                    val shouldRun = synchronized(lock) {
+                        isBridgeBoundAtEpoch(bridge, assignedToken, capturedEpoch) &&
+                            lastBridgeResignedAtEpoch != (bridge to capturedEpoch)
+                    }
+                    if (shouldRun && guarded("rust.catchUp.willResignActive") { bridge.willResignActive(clockMs()) }) {
+                        synchronized(lock) { lastBridgeResignedAtEpoch = bridge to capturedEpoch }
                     }
                 }
 
                 ProcessAppState.BACKGROUND -> enqueueOnLock {
-                    if (isBridgeBoundAtEpoch(bridge, assignedToken, capturedEpoch)) {
-                        guarded("rust.catchUp.didEnterBackground") {
-                            bridge.quiesceAndClose(quiesceDeadlineMs, clockMs())
-                        }
+                    val shouldRun = synchronized(lock) {
+                        isBridgeBoundAtEpoch(bridge, assignedToken, capturedEpoch) &&
+                            lastBridgeQuiescedAtEpoch != (bridge to capturedEpoch)
+                    }
+                    if (shouldRun && guarded("rust.catchUp.didEnterBackground") { bridge.quiesceAndClose(quiesceDeadlineMs, clockMs()) }) {
+                        synchronized(lock) { lastBridgeQuiescedAtEpoch = bridge to capturedEpoch }
                     }
                 }
             }
@@ -264,19 +289,36 @@ class GoatAndroidLifecycleDriver(
             if (lifecycleParticipants.any { it.participant === participant }) return false
             val assignedToken = nextRegistrationToken++
             lifecycleParticipants.add(RegisteredLifecycle(participant, assignedToken))
+            syncBridgeOwnershipLocked()
             val catchUpState = state
             val capturedEpoch = stateEpoch
             when (catchUpState) {
                 ProcessAppState.ACTIVE -> false
                 ProcessAppState.INACTIVE -> enqueueOnLock {
+                    val bridgeParticipant = participant as? GoatBridgeLifecycleParticipant
+                    val ownedByDriverBefore = synchronized(lock) {
+                        bridgeParticipant != null && boundBridge?.bridge === bridgeParticipant.nativeClientBridge
+                    }
                     if (isLifecycleRegistrationActiveAtEpoch(participant, assignedToken, capturedEpoch)) {
-                        guarded("catchUp.willResignActive") { participant.willResignActive() }
+                        if (guarded("catchUp.willResignActive") { participant.willResignActive() } &&
+                            bridgeParticipant != null && !ownedByDriverBefore
+                        ) {
+                            synchronized(lock) { lastBridgeResignedAtEpoch = bridgeParticipant.nativeClientBridge to capturedEpoch }
+                        }
                     }
                 }
 
                 ProcessAppState.BACKGROUND -> enqueueOnLock {
+                    val bridgeParticipant = participant as? GoatBridgeLifecycleParticipant
+                    val ownedByDriverBefore = synchronized(lock) {
+                        bridgeParticipant != null && boundBridge?.bridge === bridgeParticipant.nativeClientBridge
+                    }
                     if (isLifecycleRegistrationActiveAtEpoch(participant, assignedToken, capturedEpoch)) {
-                        guarded("catchUp.didEnterBackground") { participant.didEnterBackground() }
+                        if (guarded("catchUp.didEnterBackground") { participant.didEnterBackground() } &&
+                            bridgeParticipant != null && !ownedByDriverBefore
+                        ) {
+                            synchronized(lock) { lastBridgeQuiescedAtEpoch = bridgeParticipant.nativeClientBridge to capturedEpoch }
+                        }
                     }
                 }
             }
@@ -286,18 +328,44 @@ class GoatAndroidLifecycleDriver(
     }
 
     fun unregisterLifecycleParticipant(participant: GoatLifecycleParticipant): Boolean =
-        synchronized(lock) { lifecycleParticipants.removeAll { it.participant === participant } }
+        synchronized(lock) {
+            val removed = lifecycleParticipants.removeAll { it.participant === participant }
+            if (removed && participant is GoatBridgeLifecycleParticipant) {
+                participant.setBridgeLifecycleOwnedByDriver(false)
+            }
+            removed
+        }
 
     fun registerMemoryParticipant(participant: GoatMemoryTrimParticipant): Boolean =
         synchronized(lock) {
             if (memoryParticipants.any { it.participant === participant }) return@synchronized false
             val assignedToken = nextRegistrationToken++
             memoryParticipants.add(RegisteredMemory(participant, assignedToken))
+            syncBridgeOwnershipLocked()
             true
         }
 
     fun unregisterMemoryParticipant(participant: GoatMemoryTrimParticipant): Boolean =
-        synchronized(lock) { memoryParticipants.removeAll { it.participant === participant } }
+        synchronized(lock) {
+            val removed = memoryParticipants.removeAll { it.participant === participant }
+            if (removed && participant is GoatBridgeLifecycleParticipant) {
+                participant.setBridgeMemoryOwnedByDriver(false)
+            }
+            removed
+        }
+
+    /** Must be called only while holding [lock]. */
+    private fun syncBridgeOwnershipLocked() {
+        val activeBridge = boundBridge?.bridge
+        for (entry in lifecycleParticipants) {
+            val bp = entry.participant as? GoatBridgeLifecycleParticipant ?: continue
+            bp.setBridgeLifecycleOwnedByDriver(activeBridge != null && bp.nativeClientBridge === activeBridge)
+        }
+        for (entry in memoryParticipants) {
+            val bp = entry.participant as? GoatBridgeLifecycleParticipant ?: continue
+            bp.setBridgeMemoryOwnedByDriver(activeBridge != null && bp.nativeClientBridge === activeBridge)
+        }
+    }
 
     // DefaultLifecycleObserver (ProcessLifecycleOwner)
 
@@ -333,11 +401,13 @@ class GoatAndroidLifecycleDriver(
     }
 
     override fun onStop(owner: LifecycleOwner) {
-        // Genuine process backgrounding: notify participants first so they can flush or update
-        // surface state, then flush SQLite WAL and close handles cleanly via Rust.
+        // Genuine process backgrounding: skip if already BACKGROUND so duplicate ON_STOP never
+        // double-quiesces Rust SQLite handles. Notify participants first so they update surface
+        // state, then flush SQLite WAL and close handles cleanly once via Rust.
         dispatchLifecycle(
             what = "didEnterBackground",
             nextState = { ProcessAppState.BACKGROUND },
+            skipWhen = { current -> current == ProcessAppState.BACKGROUND },
             bridgeFirst = false,
             invokeBridge = { it.quiesceAndClose(quiesceDeadlineMs, clockMs()) },
         ) { it.didEnterBackground() }

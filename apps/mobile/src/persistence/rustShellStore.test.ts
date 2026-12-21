@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  RUST_PRIORITY_FLAG_ACTIVE_OVERRIDE,
+  RUST_PRIORITY_FLAG_NEEDS_YOU,
+  RUST_PRIORITY_FLAG_PINNED,
+  RUST_PRIORITY_FLAG_PROVIDER_WAIT,
+  RUST_PRIORITY_FLAG_REMOTE_DELEGATED,
+  RUST_PRIORITY_FLAG_RUNNING,
+  RUST_PRIORITY_FLAG_UNREAD,
+  RUST_PRIORITY_FLAG_WOKE,
+  RUST_PRIORITY_RESCUE_MASK,
   RustShellDeferredError,
   createActiveRustShellStore,
   createRustShellCardSync,
@@ -1048,5 +1057,427 @@ describe("rustShellStore", () => {
     expect(clearRes.status).toBe("saved");
     expect(fake.cards.size).toBe(0);
     expect([...fake.kv.keys()].filter((k) => k.startsWith("goat2:shell-env-keys:"))).toEqual([]);
+  });
+
+  it("supports v3 rootOnly, priorityOnly, launcherKey active-first paging with sortRank cursor, summary rollups, cardsEqual diffing, and raw cold-card mapping", async () => {
+    const launcherKey = "env-1:goat2goat";
+    const m1 = rustShellScopedMachineId("env-1", "env-1");
+    const m2 = rustShellScopedMachineId("env-1", "node-2");
+    const records: Array<RustShellCardRecord> = [
+      // Root launcher
+      {
+        machineId: m1,
+        threadId: "goat2goat",
+        projectId: "proj-a",
+        parentThreadId: null,
+        launcherKey: null,
+        isRoot: true,
+        priorityFlags: 0,
+        title: "GOAT2GOAT",
+        status: "idle",
+        running: false,
+        needsYou: false,
+        archived: false,
+        updatedAtMs: 1_000,
+        cardSeq: 1,
+      },
+      // Pinned root (priority bit, not running/needsYou)
+      {
+        machineId: m1,
+        threadId: "root-pinned",
+        projectId: "proj-a",
+        parentThreadId: null,
+        launcherKey: null,
+        isRoot: true,
+        priorityFlags: RUST_PRIORITY_FLAG_PINNED,
+        title: "Pinned Root",
+        status: "idle",
+        running: false,
+        needsYou: false,
+        archived: false,
+        updatedAtMs: 500,
+        cardSeq: 2,
+      },
+      // Remote-delegated running child (counts in runningCards, NOT liftRunningCards!)
+      {
+        machineId: m2,
+        threadId: "child-delegated",
+        projectId: "proj-b",
+        parentThreadId: null,
+        launcherKey,
+        isRoot: false,
+        priorityFlags: RUST_PRIORITY_FLAG_RUNNING | RUST_PRIORITY_FLAG_REMOTE_DELEGATED,
+        title: "Delegated Worker",
+        status: "running",
+        running: true,
+        needsYou: false,
+        archived: false,
+        updatedAtMs: 2_000,
+        cardSeq: 3,
+      },
+      // Folded child: needsYou (sortRank 0)
+      {
+        machineId: m1,
+        threadId: "child-needs",
+        projectId: "proj-a",
+        parentThreadId: null,
+        launcherKey,
+        isRoot: false,
+        priorityFlags: RUST_PRIORITY_FLAG_NEEDS_YOU,
+        title: "Child Needs You",
+        status: "waiting",
+        running: false,
+        needsYou: true,
+        archived: false,
+        updatedAtMs: 1_100,
+        cardSeq: 4,
+      },
+      // Folded child: running (sortRank 1)
+      {
+        machineId: m2,
+        threadId: "child-running",
+        projectId: "proj-b",
+        parentThreadId: null,
+        launcherKey,
+        isRoot: false,
+        priorityFlags: RUST_PRIORITY_FLAG_RUNNING,
+        title: "Child Running",
+        status: "running",
+        running: true,
+        needsYou: false,
+        archived: false,
+        updatedAtMs: 1_200,
+        cardSeq: 5,
+      },
+      // Folded child: unread (sortRank 2)
+      {
+        machineId: m1,
+        threadId: "child-unread",
+        projectId: "proj-a",
+        parentThreadId: null,
+        launcherKey,
+        isRoot: false,
+        priorityFlags: RUST_PRIORITY_FLAG_UNREAD,
+        title: "Child Unread",
+        status: "idle",
+        running: false,
+        needsYou: false,
+        archived: false,
+        updatedAtMs: 1_500,
+        cardSeq: 6,
+      },
+      // Folded child: quiet (sortRank 3, newest timestamp to verify active-first beats recency!)
+      {
+        machineId: m1,
+        threadId: "child-quiet",
+        projectId: "proj-a",
+        parentThreadId: null,
+        launcherKey,
+        isRoot: false,
+        priorityFlags: 0,
+        title: "Child Quiet",
+        status: "idle",
+        running: false,
+        needsYou: false,
+        archived: false,
+        updatedAtMs: 9_999,
+        cardSeq: 7,
+      },
+    ];
+
+    // rootOnly returns only roots
+    const rootsPage = queryCardsInMemoryFallback(records, { archived: false, rootOnly: true }, null, 50);
+    expect(rootsPage.cards.map((c) => c.threadId)).toEqual(["goat2goat", "root-pinned"]);
+
+    // priorityOnly + rootOnly returns pinned root
+    const priRoots = queryCardsInMemoryFallback(
+      records,
+      { archived: false, rootOnly: true, priorityOnly: true },
+      null,
+      50,
+    );
+    expect(priRoots.cards.map((c) => c.threadId)).toEqual(["root-pinned"]);
+    expect(RUST_PRIORITY_RESCUE_MASK).toBe(0x7f);
+
+    // launcherKey pages in active-first sortRank order across cursor boundaries with 0 duplicates
+    const cp1 = queryCardsInMemoryFallback(records, { archived: false, launcherKey }, null, 2);
+    expect(cp1.cards.map((c) => c.threadId)).toEqual(["child-needs", "child-delegated"]);
+    expect(cp1.hasMore).toBe(true);
+    expect(cp1.nextCursor?.sortRank).toBe(1);
+    const cp2 = queryCardsInMemoryFallback(records, { archived: false, launcherKey }, cp1.nextCursor!, 2);
+    expect(cp2.cards.map((c) => c.threadId)).toEqual(["child-running", "child-unread"]);
+    expect(cp2.hasMore).toBe(true);
+    expect(cp2.nextCursor?.sortRank).toBe(2);
+    const cp3 = queryCardsInMemoryFallback(records, { archived: false, launcherKey }, cp2.nextCursor!, 2);
+    expect(cp3.cards.map((c) => c.threadId)).toEqual(["child-quiet"]);
+    expect(cp3.hasMore).toBe(false);
+
+    // summarizeCardsInMemoryFallback returns exact totalRoots, rootCards, launchers, and projects
+    const summary = summarizeCardsInMemoryFallback(records);
+    expect(summary.totalRoots).toBe(2);
+    expect(summary.machines.find((m) => m.machineId === m1)?.rootCards).toBe(2);
+    expect(summary.machines.find((m) => m.machineId === m2)?.rootCards).toBe(0);
+    expect(summary.projects).toEqual([{ machineId: m1, projectId: "proj-a", rootCards: 2 }]);
+    expect(summary.launchers).toEqual([
+      {
+        launcherKey,
+        totalCards: 5,
+        runningCards: 2,
+        needsYouCards: 1,
+        unreadCards: 1,
+        liftRunningCards: 1,
+        latestUpdatedAtMs: 9_999,
+      },
+    ]);
+
+    // Older native binary without optional `getShellCards` still passes isRustShellStoreNative
+    const fake = createFakeNativeRustShellStore();
+    expect(isRustShellStoreNative(fake.native)).toBe(true);
+
+    // cardsEqual detects changes in launcherKey, isRoot, priorityFlags during syncMachineCards
+    const sync = createRustShellCardSync(fake.native);
+    await sync.syncMachineCards("env-1", [records[0]!]);
+    const updatedFlag = await sync.syncMachineCards("env-1", [
+      { ...records[0]!, priorityFlags: RUST_PRIORITY_FLAG_ACTIVE_OVERRIDE | RUST_PRIORITY_FLAG_PROVIDER_WAIT | RUST_PRIORITY_FLAG_WOKE },
+    ]);
+    expect(updatedFlag.upserted).toBe(1);
+
+    // writeShellColdIndexOrRustDelta maps raw ThreadCards into exact v3 launcherKey/isRoot/priorityFlags
+    const kvStore = new Map<string, string>();
+    const kv: ShellColdIndexKv = {
+      getStringSync: (k) => kvStore.get(k) ?? null,
+      setStringSync: (k, v) => { kvStore.set(k, v); },
+      deleteKeySync: (k) => { kvStore.delete(k); },
+    };
+    const activeStore = createActiveRustShellStore(fake.native);
+    await writeShellColdIndexOrRustDelta(
+      kv,
+      "env-cold",
+      {
+        cursor: null,
+        cards: [
+          {
+            id: "raw-child",
+            cardSeq: 1,
+            projectId: "p1",
+            title: "Raw Remote Child",
+            status: "queued",
+            unread: true,
+            providerWait: { reason: "rate_limit" },
+            wokeAt: "2026-12-18T11:00:00.000Z",
+            machine: { nodeId: "peer-9", name: "Peer 9" },
+            launchedBy: { kind: "launch", threadId: "parent-9", environmentId: null, via: "thread_launch" },
+            engine: { providerInstanceId: "p" },
+          },
+          {
+            id: "raw-fork",
+            cardSeq: 2,
+            projectId: "p1",
+            title: "Forked Root",
+            status: "idle",
+            settledOverride: "active",
+            forkedFrom: { threadId: "base-1" },
+            engine: { providerInstanceId: "p" },
+          },
+          {
+            id: "raw-side",
+            cardSeq: 3,
+            projectId: "p1",
+            title: "Side Chat",
+            status: "idle",
+            sideChatOf: "raw-fork",
+            engine: { providerInstanceId: "p" },
+          },
+        ],
+      },
+      createShellColdIndexMemo(),
+      activeStore,
+    );
+    const rawChildRec = [...fake.cards.values()].find((c) => c.threadId === "raw-child");
+    expect(rawChildRec?.isRoot).toBe(false);
+    expect(rawChildRec?.launcherKey).toBe("env-cold:goat2-remote:peer-9:parent-9");
+    expect(
+      (rawChildRec?.priorityFlags ?? 0) &
+        (RUST_PRIORITY_FLAG_RUNNING | RUST_PRIORITY_FLAG_UNREAD | RUST_PRIORITY_FLAG_PROVIDER_WAIT | RUST_PRIORITY_FLAG_WOKE),
+    ).toBe(
+      RUST_PRIORITY_FLAG_RUNNING | RUST_PRIORITY_FLAG_UNREAD | RUST_PRIORITY_FLAG_PROVIDER_WAIT | RUST_PRIORITY_FLAG_WOKE,
+    );
+    const rawForkRec = [...fake.cards.values()].find((c) => c.threadId === "raw-fork");
+    expect(rawForkRec?.isRoot).toBe(true);
+    expect((rawForkRec?.priorityFlags ?? 0) & RUST_PRIORITY_FLAG_ACTIVE_OVERRIDE).toBe(
+      RUST_PRIORITY_FLAG_ACTIVE_OVERRIDE,
+    );
+    const rawSideRec = [...fake.cards.values()].find((c) => c.threadId === "raw-side");
+    expect(rawSideRec?.isRoot).toBe(false);
+  });
+
+  it("P1-2 & P2-1: aligns relayed remote launcherKey with mapRemoteLaunchedBy, preserves fenced sticky flags, handles retrying/openResends, and matches Rust isRunning in fallback summary", async () => {
+    const fake = createFakeNativeRustShellStore();
+    const activeStore = createActiveRustShellStore(fake.native);
+    const kvStore = new Map<string, string>();
+    const kv: ShellColdIndexKv = {
+      getStringSync: (k) => kvStore.get(k) ?? null,
+      setStringSync: (k, v) => { kvStore.set(k, v); },
+      deleteKeySync: (k) => { kvStore.delete(k); },
+    };
+
+    await writeShellColdIndexOrRustDelta(
+      kv,
+      "env-relay",
+      {
+        cursor: null,
+        cards: [
+          // Local launcher thread held on the relay host
+          {
+            id: "local-parent",
+            cardSeq: 1,
+            projectId: "p1",
+            title: "Local Parent",
+            status: "idle",
+            engine: { providerInstanceId: "p" },
+          },
+          // Relayed remote card on peer-b launched by local-parent under an unknown Pen 2 host nodeId
+          {
+            id: "remote-from-local",
+            cardSeq: 2,
+            projectId: "p1",
+            title: "Remote From Local",
+            status: "retrying",
+            openResends: 2,
+            machine: { nodeId: "peer-b", name: "Peer B" },
+            launchedBy: {
+              kind: "launch",
+              threadId: "local-parent",
+              environmentId: "pen2-host-alias",
+              via: "thread_launch",
+            },
+            engine: { providerInstanceId: "p" },
+          },
+          // Relayed remote card on peer-b launched by a thread on peer-c
+          {
+            id: "remote-from-peer-c",
+            cardSeq: 3,
+            projectId: "p1",
+            title: "Remote From Peer C",
+            status: "idle",
+            machine: { nodeId: "peer-b", name: "Peer B" },
+            launchedBy: {
+              kind: "launch",
+              threadId: "peer-c-launcher",
+              environmentId: "peer-c",
+              via: "delegate_task",
+            },
+            engine: { providerInstanceId: "p" },
+          },
+          // Fenced card with sticky flags (PINNED, UNREAD, ACTIVE_OVERRIDE, REMOTE_DELEGATED)
+          {
+            id: "fenced-sticky",
+            cardSeq: 4,
+            projectId: "p1",
+            title: "Fenced Sticky",
+            status: "running",
+            fenced: { at: "2026-12-18T12:00:00.000Z", reason: "disconnect" },
+            pinnedAt: "2026-12-18T10:00:00.000Z",
+            unread: true,
+            settledOverride: "active",
+            openAsks: 1,
+            launchedBy: {
+              kind: "launch",
+              threadId: "some-launcher",
+              environmentId: "peer-x",
+              via: "delegate_task",
+            },
+            engine: { providerInstanceId: "p" },
+          },
+        ],
+      },
+      createShellColdIndexMemo(),
+      activeStore,
+    );
+
+    const fromLocal = [...fake.cards.values()].find((c) => c.threadId === "remote-from-local");
+    // Pen 2 alias resolved via makeLauncherOwnerIndex to local host (owner === null) -> "env-relay:local-parent"
+    expect(fromLocal?.launcherKey).toBe("env-relay:local-parent");
+    // status === "retrying" -> running; openResends > 0 -> needsYou
+    expect(fromLocal?.running).toBe(true);
+    expect(fromLocal?.needsYou).toBe(true);
+    expect((fromLocal?.priorityFlags ?? 0) & (RUST_PRIORITY_FLAG_RUNNING | RUST_PRIORITY_FLAG_NEEDS_YOU)).toBe(
+      RUST_PRIORITY_FLAG_RUNNING | RUST_PRIORITY_FLAG_NEEDS_YOU,
+    );
+
+    const fromPeerC = [...fake.cards.values()].find((c) => c.threadId === "remote-from-peer-c");
+    // Relayed remote card launched by peer-c -> always keyed under relay envId with encoded remote threadId!
+    expect(fromPeerC?.launcherKey).toBe("env-relay:goat2-remote:peer-c:peer-c-launcher");
+    expect((fromPeerC?.priorityFlags ?? 0) & RUST_PRIORITY_FLAG_REMOTE_DELEGATED).toBe(
+      RUST_PRIORITY_FLAG_REMOTE_DELEGATED,
+    );
+
+    const fencedSticky = [...fake.cards.values()].find((c) => c.threadId === "fenced-sticky");
+    expect(fencedSticky?.running).toBe(false);
+    expect(fencedSticky?.needsYou).toBe(false);
+    expect(
+      (fencedSticky?.priorityFlags ?? 0) &
+        (RUST_PRIORITY_FLAG_PINNED |
+          RUST_PRIORITY_FLAG_UNREAD |
+          RUST_PRIORITY_FLAG_ACTIVE_OVERRIDE |
+          RUST_PRIORITY_FLAG_REMOTE_DELEGATED),
+    ).toBe(
+      RUST_PRIORITY_FLAG_PINNED |
+        RUST_PRIORITY_FLAG_UNREAD |
+        RUST_PRIORITY_FLAG_ACTIVE_OVERRIDE |
+        RUST_PRIORITY_FLAG_REMOTE_DELEGATED,
+    );
+    expect(
+      (fencedSticky?.priorityFlags ?? 0) &
+        (RUST_PRIORITY_FLAG_RUNNING | RUST_PRIORITY_FLAG_NEEDS_YOU | RUST_PRIORITY_FLAG_PROVIDER_WAIT | RUST_PRIORITY_FLAG_WOKE),
+    ).toBe(0);
+
+    // P2-1: summarizeCardsInMemoryFallback makes isRunning mutually exclusive with isNeedsYou and includes PROVIDER_WAIT
+    const m = rustShellScopedMachineId("env-1", "env-1");
+    const fallbackSummary = summarizeCardsInMemoryFallback([
+      {
+        machineId: m,
+        threadId: "both-needs-and-running",
+        projectId: "p1",
+        parentThreadId: null,
+        launcherKey: "env-1:root",
+        isRoot: false,
+        priorityFlags: RUST_PRIORITY_FLAG_NEEDS_YOU | RUST_PRIORITY_FLAG_RUNNING,
+        title: "Needs + Running",
+        status: "waiting",
+        running: true,
+        needsYou: true,
+        archived: false,
+        updatedAtMs: 1_000,
+        cardSeq: 1,
+      },
+      {
+        machineId: m,
+        threadId: "provider-wait-only",
+        projectId: "p1",
+        parentThreadId: null,
+        launcherKey: "env-1:root",
+        isRoot: false,
+        priorityFlags: RUST_PRIORITY_FLAG_PROVIDER_WAIT,
+        title: "Provider Wait",
+        status: "idle",
+        running: false,
+        needsYou: false,
+        archived: false,
+        updatedAtMs: 2_000,
+        cardSeq: 2,
+      },
+    ]);
+    expect(fallbackSummary.launchers).toEqual([
+      {
+        launcherKey: "env-1:root",
+        totalCards: 2,
+        runningCards: 1,
+        needsYouCards: 1,
+        unreadCards: 0,
+        liftRunningCards: 1,
+        latestUpdatedAtMs: 2_000,
+      },
+    ]);
   });
 });

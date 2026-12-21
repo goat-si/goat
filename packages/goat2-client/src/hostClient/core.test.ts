@@ -145,7 +145,40 @@ describe("desktop push and launch paging", () => {
     expect(sent.filter((f) => f.type === "set_push")).toHaveLength(0);
     for (const frame of sent.filter((f) => f.type === "subscribe_cards")) {
       expect(frame.projectPage).not.toHaveProperty("launchChildren");
+      expect(frame.projectPage).not.toHaveProperty("crossMachineLaunchChildren");
     }
+  });
+
+  it("opts into crossMachineLaunchChildren when advertised and falls back cleanly on bad_frame", () => {
+    const { sent, deliver, transition } = setup();
+    const statusId = () => sent.filter((f) => f.type === "subscribe_host_status").at(-1)!.subId;
+    deliver({ type: "host_status", subId: statusId(), launchPages: true, crossMachineLaunchPages: true });
+    const crossSub = sent.filter((f) => f.type === "subscribe_cards").at(-1)!;
+    expect(crossSub).toMatchObject({
+      projectPage: { kind: "initial", launchChildren: true, crossMachineLaunchChildren: true },
+    });
+    // Repeat host_status does not resubscribe.
+    const countBeforeRepeat = sent.filter((f) => f.type === "subscribe_cards").length;
+    deliver({ type: "host_status", subId: statusId(), launchPages: true, crossMachineLaunchPages: true });
+    expect(sent.filter((f) => f.type === "subscribe_cards")).toHaveLength(countBeforeRepeat);
+
+    // bad_frame on crossMachineLaunchChildren falls back to same-machine launchChildren: true.
+    deliver({ type: "error", subId: crossSub.subId, code: "bad_frame", message: "unknown field crossMachineLaunchChildren" });
+    const fallbackLaunch = sent.filter((f) => f.type === "subscribe_cards").at(-1)!;
+    expect(fallbackLaunch.projectPage).toEqual({ kind: "initial", launchChildren: true });
+
+    // A second bad_frame falls back all the way to plain initial.
+    deliver({ type: "error", subId: fallbackLaunch.subId, code: "bad_frame", message: "unknown field launchChildren" });
+    const fallbackPlain = sent.filter((f) => f.type === "subscribe_cards").at(-1)!;
+    expect(fallbackPlain.projectPage).toEqual({ kind: "initial" });
+
+    // Reconnecting resets refusal state for the new connection.
+    transition("closed");
+    transition("open");
+    deliver({ type: "host_status", subId: statusId(), launchPages: true, crossMachineLaunchPages: true });
+    expect(sent.filter((f) => f.type === "subscribe_cards").at(-1)).toMatchObject({
+      projectPage: { kind: "initial", launchChildren: true, crossMachineLaunchChildren: true },
+    });
   });
 });
 

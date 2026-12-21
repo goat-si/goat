@@ -41,6 +41,7 @@ import { useHostGeneralSettings, type HostGeneralSettingsState } from "./general
 import { FallbackToastProviders } from "./V1AppRootOverlay";
 import { ComposerSettingsSection, LanguageRow } from "./GeneralSettingsComposer";
 import { LocalOnlyNotice, SnoozeSettingsSections } from "./GeneralSettingsSnooze";
+import { OpenAtLoginRow } from "./OpenAtLoginRow.tsx";
 import {
   TextGenerationSection,
   type GeneralSettingsModelPickerSlotProps,
@@ -108,6 +109,7 @@ function GeneralDisplaySection({ host }: { readonly host: HostGeneralSettingsSta
     <SettingsSection id="general" title={webT("settings.section.general")}>
       <ToolCallVisibilityRow />
       <LanguageRow />
+      <OpenAtLoginRow />
       {/* v1 KeepAwakeSetting.tsx:9-38 @ 916b5ccc1b2 */}
       <SettingsRow
         id="keep-awake-while-agents-work"
@@ -124,6 +126,28 @@ function GeneralDisplaySection({ host }: { readonly host: HostGeneralSettingsSta
           checked={host.settings.keepAwakeWhileAgentsWork}
           disabled={(!host.isRemoteScope && !keepAwakeSupported) || host.status !== "live" || host.saving.keepAwakeWhileAgentsWork}
           onCheckedChange={(checked) => void host.save("keepAwakeWhileAgentsWork", { keepAwakeWhileAgentsWork: Boolean(checked) })}
+        />}
+      />
+      <SettingsRow
+        id="keep-awake-display"
+        title={webT("settings.general.keepAwake.displayTitle")}
+        description={webT("settings.general.keepAwake.displayDescription")}
+        status={
+          !host.isRemoteScope && keepAwakeSupported === false
+            ? webT("settings.general.keepAwake.unsupported")
+            : host.errors.keepAwakeDisplay ??
+              (host.status === "unavailable" ? host.unavailableReason ?? undefined : undefined)
+        }
+        control={<Switch
+          aria-label={webT("settings.general.keepAwake.displayTitle")}
+          checked={host.settings.keepAwakeDisplay === true}
+          disabled={
+            (!host.isRemoteScope && !keepAwakeSupported) ||
+            !host.settings.keepAwakeWhileAgentsWork ||
+            host.status !== "live" ||
+            host.saving.keepAwakeDisplay
+          }
+          onCheckedChange={(checked) => void host.save("keepAwakeDisplay", { keepAwakeDisplay: Boolean(checked) })}
         />}
       />
       <SettingsRow

@@ -56,6 +56,8 @@
   "settings.search.interfaceFont.title": "Police de l’interface",
   "settings.search.keepAwake.description": "Empêche la mise en veille en cas d’inactivité pendant les exécutions actives sur cette machine.",
   "settings.search.keepAwake.title": "Rester éveillé pendant que les agents travaillent",
+  "settings.search.keepAwakeDisplay.description": "Maintient l’écran allumé pendant que les agents travaillent ou qu’une session distante est active.",
+  "settings.search.keepAwakeDisplay.title": "Garder l’écran allumé pendant l’activité",
   "settings.search.language.description": "Langue d’affichage des menus, libellés et dates.",
   "settings.search.language.title": "Langue",
   "settings.search.mathRendering.description": "Affiche les formules LaTeX dans les messages de discussion avec KaTeX.",

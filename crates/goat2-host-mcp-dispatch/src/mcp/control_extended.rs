@@ -302,6 +302,8 @@ mod tests {
             memory_dream_authorized_providers: vec!["codex".to_owned()],
             // Left out of the JSON while true (its default).
             enable_computer_screen_capture: false,
+            // Left out of the JSON while false (its default).
+            keep_awake_display: true,
             allowed_model_providers: vec!["codex".to_owned()],
             model_favorites: vec![goat2_contracts::ModelFavorite {
                 provider: "codex".to_owned(),

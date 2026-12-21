@@ -15,16 +15,20 @@ public enum DiagnosticsRedactionError: Error, Sendable, Equatable, LocalizedErro
 }
 
 /// Fail-closed secret redactor for Diagnostics telemetry and exported support bundles.
-/// Routes live scrubbing through Rust `wire_redact_diagnostics_text` / `wire_redact_diagnostics_json`
-/// (`crates/goat2-client-ffi/src/wire_rich_ffi.rs`), keeping a compact SwiftPM fallback when `GoatClientCore` is absent.
+/// Routes live scrubbing through ALREADY-EXPORTED Rust FFI:
+/// - `GoatClientCore.redactDiagnosticText(rawText:)` (`crates/goat2-client-ffi/src/core_platform_ffi/handles.rs:39`)
+/// - `GoatClientCore.wireRedactDiagnosticsJson(jsonStr:)` / `wireRedactDiagnosticsText(text:)` (`wire_rich_ffi.rs`)
+/// layered with mobile-specific credential & residual rules for defense-in-depth (covering `tskey-*`,
+/// `goat_*`, `pair_code`/`pairingUrl`, single-token URL userinfo in JSON, percent-encoded URLs, and
+/// lowercase PEM keys not yet covered by both Rust engines).
 public enum DiagnosticsRedactor {
     public static let redactionMarker = "[REDACTED]"
     public static let privateKeyRedactionMarker = "[REDACTED_PRIVATE_KEY]"
     public static let failClosedRedactionMarker = "[REDACTED_REDACTION_ENGINE_FAILURE]"
     public static let defaultExportFilename = "goat2-diagnostics-redacted.txt"
-    #if canImport(GoatClientCore)
-    private static let maxDiagnosticsUTF8Bytes = 256 * 1024
-    #endif
+    internal static let maxDiagnosticsUTF8Bytes = 256 * 1024
+    internal static let corePlatformChunkMaxUTF8Bytes = 60 * 1024
+    internal static let wireTextChunkMaxUTF8Bytes = 240 * 1024
 
     public struct CompiledRedactionRule: @unchecked Sendable {
         public let pattern: String
@@ -56,15 +60,19 @@ public enum DiagnosticsRedactor {
         public var isCompiled: Bool { regex != nil }
     }
 
-    private static let secretKeys =
-        "access[_-]?token|refresh[_-]?token|auth[_-]?token|id[_-]?token|pairing[_-]?token|pairing[_-]?code|pair[_-]?code|client[_-]?secret|api[_-]?key|x-api-key|x-auth-token|private[_-]?key|signing[_-]?key|session[_-]?id|password|passwd|secret|token|set-cookie|cookie|session|sid|credential|dpop|jwt|authorization|proxy-authorization|auth|pen|signature|sig|(?<!status )(?<!http )(?<!exit )(?<!error )code|key"
-
     private static let sensitiveNormalizedKeys: Set<String> = [
         "accesstoken", "refreshtoken", "authtoken", "idtoken", "pairingtoken", "pairingcode", "paircode",
         "pairingurl", "clientsecret", "apikey", "xapikey", "xauthtoken", "privatekey", "signingkey",
         "sessionid", "password", "passwd", "secret", "token", "cookie", "setcookie", "session", "sid",
         "credential", "dpop", "jwt", "authorization", "proxyauthorization", "auth", "pen", "signature", "sig", "code", "key",
     ]
+
+    private static let benignNumericStatusCodeRegex = try? NSRegularExpression(
+        pattern: #"(?i)\b(?:status|http|exit|error) code(?:\s*[:=]\s*)\d{1,5}\b"#
+    )
+
+    private static let secretKeys =
+        "access[_-]?token|refresh[_-]?token|auth[_-]?token|id[_-]?token|pairing[_-]?token|pairing[_-]?code|pair[_-]?code|client[_-]?secret|api[_-]?key|x-api-key|x-auth-token|private[_-]?key|signing[_-]?key|session[_-]?id|password|passwd|secret|token|set-cookie|cookie|session|sid|credential|dpop|jwt|authorization|proxy-authorization|auth|pen|signature|sig|(?<!status )(?<!http )(?<!exit )(?<!error )code|key"
 
     private static let vendorTokens =
         #"(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{12,}|sk-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|tskey-[A-Za-z0-9_-]{8,}|goat_(?:live|test|tok|pat|key|sec|auth|sess|pair)[A-Za-z0-9_-]{4,}|goat_[A-Za-z0-9_-]{12,}|xox[bpa]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}"#
@@ -103,17 +111,103 @@ public enum DiagnosticsRedactor {
 
     public static let hasCompilationFailure: Bool =
         compiledRules.contains(where: { !$0.isCompiled }) || compiledResidualPatterns.contains(where: { !$0.isCompiled })
-
     public static var compiledRuleCount: Int { compiledRules.count }
     public static var compiledResidualPatternCount: Int { compiledResidualPatterns.count }
 
+    /// Splits large diagnostic text safely on UTF-8 `0x0A` (handling both `\r\n` and `\n` cleanly)
+    /// and scalar boundaries so Rust `core_platform_ffi::redact_diagnostic_text` (64 KiB cap) and
+    /// `wire_redact_diagnostics_text` (256 KiB cap) never truncate valid bundles.
+    internal static func chunkForCorePlatformRedactor(_ text: String, maxBytes: Int = corePlatformChunkMaxUTF8Bytes) -> [String] {
+        guard text.utf8.count > maxBytes, maxBytes > 0 else { return [text] }
+        var chunks: [String] = []
+        let utf8 = text.utf8
+        var start = utf8.startIndex
+        while start < utf8.endIndex {
+            let remaining = utf8.distance(from: start, to: utf8.endIndex)
+            if remaining <= maxBytes {
+                chunks.append(String(text[start...]))
+                break
+            }
+            var end = utf8.index(start, offsetBy: maxBytes)
+            while end > start && end.samePosition(in: text) == nil {
+                end = utf8.index(before: end)
+            }
+            if end == start { end = text.index(after: start) }
+            // Scan raw UTF-8 bytes backwards for LF (`0x0A`), which cleanly terminates both `\n` and `\r\n`.
+            var cursor = end
+            while cursor > start {
+                let prev = utf8.index(before: cursor)
+                if utf8[prev] == 0x0A {
+                    end = cursor
+                    break
+                }
+                cursor = prev
+            }
+            chunks.append(String(text[start..<end]))
+            start = end
+        }
+        return chunks
+    }
+
+    /// Preserves strictly numeric benign status/http/exit/error codes (e.g. `HTTP status code: 404`)
+    /// across `core_platform_ffi::redact_diagnostic_text` (which treats bare `code` unconditionally as sensitive).
+    internal static func preservingBenignStatusCodes(_ text: String, transform: (String) -> String) -> String {
+        guard let regex = benignNumericStatusCodeRegex else { return transform(text) }
+        let matches = regex.matches(in: text, range: NSRange(text.startIndex..<text.endIndex, in: text))
+        guard !matches.isEmpty else { return transform(text) }
+        let nonce = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        var masked = text
+        var tokens: [(placeholder: String, original: String)] = []
+        for (idx, match) in matches.enumerated().reversed() {
+            guard let range = Range(match.range, in: masked) else { continue }
+            let placeholder = "GOATBENIGNSTATUS\(nonce)X\(idx)Z"
+            tokens.append((placeholder, String(masked[range])))
+            masked.replaceSubrange(range, with: placeholder)
+        }
+        var transformed = transform(masked)
+        for entry in tokens {
+            transformed = transformed.replacingOccurrences(of: entry.placeholder, with: entry.original)
+        }
+        return transformed
+    }
+
+    #if canImport(GoatClientCore)
+    private static func redactViaCorePlatformFFI(_ text: String) -> String {
+        guard !text.isEmpty else { return text }
+        return preservingBenignStatusCodes(text) { safeInput in
+            if safeInput.utf8.count <= corePlatformChunkMaxUTF8Bytes {
+                return GoatClientCore.redactDiagnosticText(rawText: safeInput)
+            }
+            return chunkForCorePlatformRedactor(safeInput)
+                .map { GoatClientCore.redactDiagnosticText(rawText: $0) }
+                .joined()
+        }
+    }
+
+    private static func redactViaWireTextFFI(_ text: String) -> String {
+        guard !text.isEmpty else { return text }
+        if text.utf8.count <= wireTextChunkMaxUTF8Bytes {
+            return GoatClientCore.wireRedactDiagnosticsText(text: text)
+        }
+        return chunkForCorePlatformRedactor(text, maxBytes: wireTextChunkMaxUTF8Bytes)
+            .map { GoatClientCore.wireRedactDiagnosticsText(text: $0) }
+            .joined()
+    }
+    #endif
+
     /// Scrubs all sensitive values via Rust `wire_redact_diagnostics_json` / `wire_redact_diagnostics_text`
-    /// when `GoatClientCore` is linked, layered with mobile-specific credential rules for defense-in-depth.
+    /// + `redact_diagnostic_text` (`core_platform_ffi/handles.rs:39`) on iOS, layered with mobile credential
+    /// rules for defense-in-depth across standalone JSON, percent-encoded URLs, and vendor tokens.
     public static func redact(_ rawText: String) -> String {
         #if canImport(GoatClientCore)
-        let rustScrubbed = isLikelyJSONContainer(rawText)
-            ? GoatClientCore.wireRedactDiagnosticsJson(jsonStr: rawText)
-            : GoatClientCore.wireRedactDiagnosticsText(text: rawText)
+        let rustScrubbed: String
+        if parseJSONContainer(rawText) != nil {
+            rustScrubbed = rawText.utf8.count <= maxDiagnosticsUTF8Bytes
+                ? GoatClientCore.wireRedactDiagnosticsJson(jsonStr: rawText)
+                : rawText
+        } else {
+            rustScrubbed = redactViaCorePlatformFFI(redactViaWireTextFFI(rawText))
+        }
         return redact(rustScrubbed, using: compiledRules)
         #else
         return redact(rawText, using: compiledRules)
@@ -129,16 +223,12 @@ public enum DiagnosticsRedactor {
     public static func containsResidualSecret(_ text: String) -> Bool {
         #if canImport(GoatClientCore)
         if text.utf8.count > maxDiagnosticsUTF8Bytes { return true }
-        if isLikelyJSONContainer(text) {
-            if let origObj = parseJSONContainer(text) as? NSObject {
-                let scrubbed = GoatClientCore.wireRedactDiagnosticsJson(jsonStr: text)
-                guard let nextObj = parseJSONContainer(scrubbed) as? NSObject,
-                      origObj.isEqual(nextObj) else { return true }
-            } else if GoatClientCore.wireRedactDiagnosticsText(text: text) != text {
-                return true
-            }
-        } else if GoatClientCore.wireRedactDiagnosticsText(text: text) != text {
-            return true
+        if let origObj = parseJSONContainer(text) as? NSObject {
+            let scrubbed = GoatClientCore.wireRedactDiagnosticsJson(jsonStr: text)
+            guard let nextObj = parseJSONContainer(scrubbed) as? NSObject, origObj.isEqual(nextObj) else { return true }
+        } else {
+            if GoatClientCore.wireRedactDiagnosticsText(text: text) != text { return true }
+            if redactViaCorePlatformFFI(text) != text { return true }
         }
         return containsResidualSecret(text, using: compiledResidualPatterns)
         #else
@@ -156,6 +246,11 @@ public enum DiagnosticsRedactor {
         guard !hasCompilationFailure else {
             throw DiagnosticsRedactionError.redactionFailed(
                 reason: "Diagnostics export blocked: redaction engine regex compilation failed (fail-closed)."
+            )
+        }
+        guard rawText.utf8.count <= maxDiagnosticsUTF8Bytes else {
+            throw DiagnosticsRedactionError.redactionFailed(
+                reason: "Diagnostics export blocked: payload exceeds \(maxDiagnosticsUTF8Bytes)-byte fail-closed inspection budget."
             )
         }
         let scrubbed = redact(rawText)

@@ -26,6 +26,7 @@ export {
 } from "./permissions/showPermissionGuide.ts";
 export { packagedGuideAvailable } from "./permissions/guideController.ts";
 export { closePermissionGuideIpc, openPermissionGuide, openSystemSettings } from "./permissions/systemSettings.ts";
+export { handleDesktopLoginItemGet, handleDesktopLoginItemSet } from "./settings/loginItemIpc.ts";
 export { requestComputerUsePermissionPrompt } from "./permissions/requestPermissionPrompt.ts";
 export { installAppWindowContextMenu, installGuestContextMenu } from "./window/guestContextMenu.ts";
 export { createBrowserPermissionDockBridge, installBrowserPermissions } from "./preview/BrowserPermissions.ts";

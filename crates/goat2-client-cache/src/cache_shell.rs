@@ -4,7 +4,8 @@
 use crate::cache::ClientCache;
 use crate::error::CacheError;
 use crate::model::{
-    CardQueryCursor, CardQueryFilter, KvEntry, ReadClass, ShellCardsPage, ShellSummary, Stamped,
+    CardQueryCursor, CardQueryFilter, KvEntry, ReadClass, ShellCardKey, ShellCardRecord,
+    ShellCardsPage, ShellSummary, Stamped,
 };
 use crate::{kv_store, shell_store};
 
@@ -80,12 +81,25 @@ impl ClientCache {
         })
     }
 
-    /// Global and per-machine counts read in O(machines) from `shell_machine_counts`.
+    /// Global, per-machine, per-launcher, and per-project counts read in
+    /// O(machines + launchers + projects) from materialized count tables.
     pub fn shell_summary(
         &self,
         generation: u64,
         class: ReadClass,
     ) -> Result<Stamped<ShellSummary>, CacheError> {
         self.read(generation, class, shell_store::shell_summary)
+    }
+
+    /// Batched primary-key lookup of shell cards by `(machine_id, thread_id)` in O(K log N).
+    pub fn get_shell_cards(
+        &self,
+        generation: u64,
+        class: ReadClass,
+        keys: &[ShellCardKey],
+    ) -> Result<Stamped<Vec<ShellCardRecord>>, CacheError> {
+        self.read(generation, class, |conn| {
+            shell_store::get_shell_cards(conn, keys)
+        })
     }
 }

@@ -155,7 +155,7 @@ pub const AGENT_WRITABLE_KEYS: [&str; 21] = [
     "sidebarAutoSettleKeepPullRequests",
 ];
 
-pub const PERSON_ONLY_KEYS: [&str; 37] = [
+pub const PERSON_ONLY_KEYS: [&str; 38] = [
     "defaultExecutionMachine",
     "pullRequestWatchPolicy",
     "githubAccountChoices",
@@ -165,6 +165,7 @@ pub const PERSON_ONLY_KEYS: [&str; 37] = [
     "proactiveBot",
     "allowedModelProviders",
     "keepAwakeWhileAgentsWork",
+    "keepAwakeDisplay",
     "lanConnections",
     "directMode",
     "penImpl",
@@ -195,7 +196,7 @@ pub const PERSON_ONLY_KEYS: [&str; 37] = [
     "remoteLiveAccess",
 ];
 
-pub const ALL_KNOWN_KEYS: [&str; 58] = [
+pub const ALL_KNOWN_KEYS: [&str; 59] = [
     "defaultExecutionMachine",
     "pullRequestWatchPolicy",
     "githubAccountChoices",
@@ -228,6 +229,7 @@ pub const ALL_KNOWN_KEYS: [&str; 58] = [
     "mcpServers",
     "goatBotAlerts",
     "keepAwakeWhileAgentsWork",
+    "keepAwakeDisplay",
     "lanConnections",
     "directMode",
     "penImpl",
@@ -266,7 +268,7 @@ pub struct SettingDescriptor {
     pub description: &'static str,
 }
 
-pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 58] = [
+pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 59] = [
     SettingDescriptor {
         key: "defaultExecutionMachine",
         value_type: "string",
@@ -416,6 +418,12 @@ pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 58] = [
         value_type: "boolean",
         agent_writable: false,
         description: "Keep this machine awake while agents are actively running.",
+    },
+    SettingDescriptor {
+        key: "keepAwakeDisplay",
+        value_type: "boolean",
+        agent_writable: false,
+        description: "Also keep the display awake while keep-awake assertions are active.",
     },
     SettingDescriptor {
         key: "lanConnections",
@@ -648,7 +656,7 @@ pub fn person_only_reason(key: &str) -> &'static str {
             "Proactive bot harvesting, channel opt-ins, and briefing schedules are person-only."
         }
         "allowedModelProviders" => "Model provider allowlist policy is person-only.",
-        "keepAwakeWhileAgentsWork" => "Machine sleep policy is person-only.",
+        "keepAwakeWhileAgentsWork" | "keepAwakeDisplay" => "Machine sleep policy is person-only.",
         "lanConnections" | "directMode" => "Connections on this network are person-only.",
         "penImpl" => {
             "A person chooses which Pen implementation carries this machine's connections."
@@ -1303,6 +1311,7 @@ pub fn build_update_frame(
         sidebar_auto_settle_on_merge,
         sidebar_auto_settle_keep_pull_requests,
         keep_awake_while_agents_work: None,
+        keep_awake_display: None,
         lan_connections: None,
         direct_mode: None,
         pen_impl: None,
@@ -1370,6 +1379,7 @@ pub fn text_generation_update_frame(
         sidebar_auto_settle_on_merge: None,
         sidebar_auto_settle_keep_pull_requests: None,
         keep_awake_while_agents_work: None,
+        keep_awake_display: None,
         lan_connections: None,
         direct_mode: None,
         pen_impl: None,
@@ -1529,6 +1539,7 @@ pub fn validate_human_value_for_key(key: &str, value: &Value) -> Result<(), Box<
             Ok(())
         }
         "keepAwakeWhileAgentsWork"
+        | "keepAwakeDisplay"
         | "lanConnections"
         | "automaticRuntimeUpdates"
         | "automaticServerUpdates"
@@ -1712,6 +1723,7 @@ pub fn build_human_update_frame(
     let mut sidebar_auto_settle_on_merge = None;
     let mut sidebar_auto_settle_keep_pull_requests = None;
     let mut keep_awake_while_agents_work = None;
+    let mut keep_awake_display = None;
     let mut lan_connections = None;
     let mut automatic_runtime_updates = None;
     let mut automatic_server_updates = None;
@@ -1785,6 +1797,9 @@ pub fn build_human_update_frame(
             }
             "keepAwakeWhileAgentsWork" => {
                 keep_awake_while_agents_work = Some(parse_bool_value(key, value)?);
+            }
+            "keepAwakeDisplay" => {
+                keep_awake_display = Some(parse_bool_value(key, value)?);
             }
             "lanConnections" => {
                 lan_connections = Some(parse_bool_value(key, value)?);
@@ -1973,6 +1988,7 @@ pub fn build_human_update_frame(
         sidebar_auto_settle_on_merge,
         sidebar_auto_settle_keep_pull_requests,
         keep_awake_while_agents_work,
+        keep_awake_display,
         lan_connections,
         direct_mode,
         pen_impl,
@@ -2168,6 +2184,7 @@ pub fn parse_human_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceE
             | "sidebarAutoSettleOnMerge"
             | "sidebarAutoSettleKeepPullRequests"
             | "keepAwakeWhileAgentsWork"
+            | "keepAwakeDisplay"
             | "lanConnections"
             | "automaticRuntimeUpdates"
             | "automaticServerUpdates"

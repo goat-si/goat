@@ -582,7 +582,6 @@ pub(super) async fn run_active_ws_session<S>(
                     }
                 }
                 WsMessage::Binary(bin) => {
-                    let data = bin.to_vec();
                     inner_r
                         .total_binary_frames_in
                         .fetch_add(1, Ordering::Relaxed);
@@ -594,7 +593,7 @@ pub(super) async fn run_active_ws_session<S>(
                         neg.decode_inbound_binary(
                             &slot_r.socket_id,
                             slot_r.is_speech,
-                            &data,
+                            &bin,
                             proc_ref,
                         )
                     };

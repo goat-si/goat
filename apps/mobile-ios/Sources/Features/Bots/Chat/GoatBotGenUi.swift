@@ -31,13 +31,22 @@ struct GoatBotCardReply: View {
     let parts: [GoatBotReplyPart]
     let ink: Color
     let host: GenUiHostActions
+    var isFailure: Bool = false
+    var onOpenThreadReference: ((String) -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(parts) { part in
                 switch part.content {
                 case .prose(let blocks):
-                    GoatBotMarkdownBlocksView(blocks: blocks, ink: ink)
+                    if isFailure {
+                        GoatBotMarkdownBlocksView(blocks: blocks, ink: ink)
+                    } else {
+                        ThreadMarkdownRendererView(
+                            blocks: blocks,
+                            onOpenThreadReference: onOpenThreadReference
+                        )
+                    }
                 case .card(let code, let isFinal, let title):
                     GenUiCardView(code: code, isFinal: isFinal, title: title) {
                         GoatBotCodeBlockView(code: code)

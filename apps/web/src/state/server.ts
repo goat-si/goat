@@ -46,7 +46,7 @@ import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
 import { applyServerSettingsPatch } from "@goat2/shared/serverSettings";
 import { officialAcpRegistryIconUrlForAgentId } from "@goat2/contracts";
 
-import { cleanupConfirmingAtom, cleanupReadyAtom, cleanupReportAtom, cleanupRunAtom, respondToCleanupPreview, writeStorageCleanupSettings } from "../worktreeCleanup.tsx";
+import { cleanupConfirmingAtom, cleanupReadyAtom, cleanupReportAtom, cleanupRunAtom, respondToCleanupPreview, writeStorageCleanupSettings } from "../worktreeCleanupStore.ts";
 import { currentWorkspaceRestorePort, restoreWorkspace, workspaceStatusAtom } from "../workspaceRestore";
 import type { ThreadWorkspaceRestoreInput, ThreadWorkspaceRestoreResult, ThreadWorkspaceStatusInput } from "@goat2/contracts";
 import type { AtomCommand, AtomCommandResult, EnvironmentAtomCommand } from "~/lib/atomCommands.ts";

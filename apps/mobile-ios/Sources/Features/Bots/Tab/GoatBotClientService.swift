@@ -6,6 +6,7 @@ import SwiftUI
 public protocol GoatBotClientCalls: Sendable {
     func goatBotList() async throws -> [GoatBotFullBot]
     func goatBotLoadChat(botID: String, chatID: String) async throws -> GoatBotChatSnapshot
+    func goatBotLoadOlderChat(botID: String, chatID: String, before: UInt64) async throws -> GoatBotChatSnapshot
     func goatBotChatEvents(botID: String, chatID: String) -> AsyncThrowingStream<GoatBotStreamEvent, any Error>
     func goatBotSend(botID: String, chatID: String, text: String, attachments: [ComposerAttachmentItem], clientKey: String) async throws
     func goatBotStopTurn(botID: String, chatID: String) async throws
@@ -32,6 +33,9 @@ private func unattached(_ operation: String) -> GoatCoreError { .coreBindingNotA
 public extension GoatBotClientCalls {
     func goatBotList() async throws -> [GoatBotFullBot] { throw unattached("listBots") }
     func goatBotLoadChat(botID: String, chatID: String) async throws -> GoatBotChatSnapshot { throw unattached("loadChat") }
+    func goatBotLoadOlderChat(botID: String, chatID: String, before: UInt64) async throws -> GoatBotChatSnapshot {
+        GoatBotChatSnapshot(botID: botID, chatID: chatID, rows: [], hasMoreHistory: false, oldestSeq: nil)
+    }
     func goatBotChatEvents(botID: String, chatID: String) -> AsyncThrowingStream<GoatBotStreamEvent, any Error> {
         AsyncThrowingStream { $0.finish(throwing: unattached("chatEvents")) }
     }
@@ -84,6 +88,9 @@ public struct ClientGoatBotFullService: GoatBotFullServicing {
     public func listBots() async throws -> [GoatBotFullBot] { try await calls.goatBotList() }
     public func loadChat(botID: String, chatID: String) async throws -> GoatBotChatSnapshot {
         try await calls.goatBotLoadChat(botID: botID, chatID: chatID)
+    }
+    public func loadOlderChat(botID: String, chatID: String, before: UInt64) async throws -> GoatBotChatSnapshot {
+        try await calls.goatBotLoadOlderChat(botID: botID, chatID: chatID, before: before)
     }
     public func chatEvents(botID: String, chatID: String) -> AsyncThrowingStream<GoatBotStreamEvent, any Error> {
         calls.goatBotChatEvents(botID: botID, chatID: chatID)

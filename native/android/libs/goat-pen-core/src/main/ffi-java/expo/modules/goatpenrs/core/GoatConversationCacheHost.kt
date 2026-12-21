@@ -210,11 +210,32 @@ class GoatConversationCacheHost(
       "hasMore" to page.hasMore,
     )
     page.nextCursor?.let { next ->
-      out["nextCursor"] = mapOf(
+      val cursorMap = mutableMapOf<String, Any>(
         "updatedAtMs" to next.updatedAtMs.toDouble(),
         "threadId" to next.threadId,
         "machineId" to next.machineId,
       )
+      next.sortRank?.let { cursorMap["sortRank"] = it.toDouble() }
+      out["nextCursor"] = cursorMap
+    }
+    return out
+  }
+
+  fun getShellCards(keys: List<FfiCacheShellCardKey>): List<Map<String, Any>> {
+    if (keys.isEmpty()) return emptyList()
+    val seen = HashSet<FfiCacheShellCardKey>(keys.size)
+    val unique = ArrayList<FfiCacheShellCardKey>(keys.size)
+    for (key in keys) {
+      if (seen.add(key)) {
+        unique.add(key)
+      }
+    }
+    val out = ArrayList<Map<String, Any>>(unique.size)
+    for (chunk in unique.chunked(512)) {
+      val cards = cache.getShellCards(cache.generation(), CacheReadClass.REQUIRED, chunk)
+      for (card in cards) {
+        out.add(encodeCard(card))
+      }
     }
     return out
   }
@@ -226,6 +247,7 @@ class GoatConversationCacheHost(
       "archivedCards" to summary.archivedCards.toDouble(),
       "totalRunning" to summary.totalRunning.toDouble(),
       "totalNeedsYou" to summary.totalNeedsYou.toDouble(),
+      "totalRoots" to summary.totalRoots.toDouble(),
       "machines" to summary.machines.map { m ->
         mapOf(
           "machineId" to m.machineId,
@@ -233,7 +255,26 @@ class GoatConversationCacheHost(
           "archivedCards" to m.archivedCards.toDouble(),
           "runningCards" to m.runningCards.toDouble(),
           "needsYouCards" to m.needsYouCards.toDouble(),
+          "rootCards" to m.rootCards.toDouble(),
           "latestUpdatedAtMs" to m.latestUpdatedAtMs.toDouble(),
+        )
+      },
+      "launchers" to summary.launchers.map { l ->
+        mapOf(
+          "launcherKey" to l.launcherKey,
+          "totalCards" to l.totalCards.toDouble(),
+          "runningCards" to l.runningCards.toDouble(),
+          "needsYouCards" to l.needsYouCards.toDouble(),
+          "unreadCards" to l.unreadCards.toDouble(),
+          "liftRunningCards" to l.liftRunningCards.toDouble(),
+          "latestUpdatedAtMs" to l.latestUpdatedAtMs.toDouble(),
+        )
+      },
+      "projects" to summary.projects.map { p ->
+        mapOf(
+          "machineId" to p.machineId,
+          "projectId" to p.projectId,
+          "rootCards" to p.rootCards.toDouble(),
         )
       },
     )
@@ -270,8 +311,11 @@ class GoatConversationCacheHost(
       "archived" to card.archived,
       "updatedAtMs" to card.updatedAtMs.toDouble(),
       "cardSeq" to card.cardSeq.toDouble(),
+      "isRoot" to card.isRoot,
+      "priorityFlags" to card.priorityFlags.toDouble(),
     )
     card.parentThreadId?.let { out["parentThreadId"] = it }
+    card.launcherKey?.let { out["launcherKey"] = it }
     if (card.payload.isNotEmpty()) {
       out["payload"] = card.payload.toString(Charsets.UTF_8)
     }

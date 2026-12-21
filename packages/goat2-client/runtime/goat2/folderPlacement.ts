@@ -10,6 +10,7 @@ export {
   projectFolderLabel,
   projectDisplayTitle,
   projectHoldingCard,
+  stripManagedBareRepoSuffix,
   trimFolder,
   type FolderPlacement,
   type FolderPlacementCard,

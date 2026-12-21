@@ -456,14 +456,15 @@ pub(super) fn switch_then_update(
     switch: impl FnOnce() -> Result<(), String>,
     update: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
-    let before: Vec<(PathBuf, Option<PathBuf>)> = ["goat2-host", "goat2", "goat2-pen"]
-        .iter()
-        .map(|name| {
-            let path = bin.join(name);
-            let target = fs::read_link(&path).ok();
-            (path, target)
-        })
-        .collect();
+    let before: Vec<(PathBuf, Option<PathBuf>)> =
+        ["goat2-host", "goat2", "goat2-pen", "goat2-pen-rust"]
+            .iter()
+            .map(|name| {
+                let path = bin.join(name);
+                let target = fs::read_link(&path).ok();
+                (path, target)
+            })
+            .collect();
     let result = switch().and_then(|()| update());
     if result.is_err() {
         for (path, target) in &before {

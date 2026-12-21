@@ -102,4 +102,24 @@ describe("bot chat tab bar", () => {
     expect(activeTab(container)).toBe(tabId);
     expect(container.querySelector("[data-bot-chat-reopen]")).toBeNull();
   });
+
+  it("focuses the composer when opening a new tab with the + button (#6594)", async () => {
+    const { container } = await mountBotHome({ botId: "standup" });
+    await waitFor(() => container.querySelector("[data-bot-chat-tabs]"), "the tab bar");
+    const addButton = container.querySelector<HTMLButtonElement>("[data-bot-chat-new]")!;
+    // Clicking the + button moves focus onto the button before it disables while busy.
+    await act(async () => { addButton.focus(); });
+    expect(document.activeElement).toBe(addButton);
+
+    await click(addButton, "New chat");
+    await waitFor(() => tabs(container).length === 2, "the new tab");
+    const secondId = tabs(container)[1]!.dataset.botChatTab!;
+    await waitFor(() => activeTab(container) === secondId, "the new tab active");
+    const editor = await waitFor(
+      () => container.querySelector<HTMLElement>('[data-bot-chat-column] [data-testid="composer-editor"], [data-bot-chat-column] [data-goat2-composer-editor="true"]'),
+      "the new tab composer",
+    );
+    await waitFor(() => document.activeElement === editor, "the composer focused after + click");
+    expect(document.activeElement).toBe(editor);
+  });
 });

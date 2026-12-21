@@ -46,15 +46,42 @@ struct LiveHostStatusCapabilities: Sendable, Equatable {
 final class LiveThreadListCatalogStore: @unchecked Sendable {
     private let lock = NSLock()
     private var lifecyclesByScopedID: [String: LiveThreadCardLifecycleRecord] = [:]
+    private var remoteNodeTransportCounts: [String: [String: Int]] = [:]
     private var hostStatusByEnv: [String: LiveHostStatusCapabilities] = [:]
     private var providerDriversByEnv: [String: [String: String]] = [:]
     private var localVisitedAtMsByScopedID: [String: Int64] = [:]
+
+    private func incrementRemoteTransportLocked(for record: LiveThreadCardLifecycleRecord) {
+        guard let remoteNodeID = record.remoteMachineNodeID else { return }
+        var counts = remoteNodeTransportCounts[remoteNodeID] ?? [:]
+        counts[record.transportEnvironmentID, default: 0] += 1
+        remoteNodeTransportCounts[remoteNodeID] = counts
+    }
+
+    private func decrementRemoteTransportLocked(for record: LiveThreadCardLifecycleRecord) {
+        guard let remoteNodeID = record.remoteMachineNodeID,
+              var counts = remoteNodeTransportCounts[remoteNodeID] else { return }
+        if let existing = counts[record.transportEnvironmentID] {
+            if existing <= 1 {
+                counts.removeValue(forKey: record.transportEnvironmentID)
+            } else {
+                counts[record.transportEnvironmentID] = existing - 1
+            }
+        }
+        if counts.isEmpty {
+            remoteNodeTransportCounts.removeValue(forKey: remoteNodeID)
+        } else {
+            remoteNodeTransportCounts[remoteNodeID] = counts
+        }
+    }
 
     func clearEnvironment(_ environmentID: String) {
         lock.withLock {
             let removedKeys = lifecyclesByScopedID.filter { $0.value.transportEnvironmentID == environmentID }.map(\.key)
             for key in removedKeys {
-                lifecyclesByScopedID.removeValue(forKey: key)
+                if let removed = lifecyclesByScopedID.removeValue(forKey: key) {
+                    decrementRemoteTransportLocked(for: removed)
+                }
                 localVisitedAtMsByScopedID.removeValue(forKey: key)
             }
             hostStatusByEnv.removeValue(forKey: environmentID)
@@ -75,7 +102,9 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
                 }.map(\.key)
             }
             for key in removedKeys {
-                lifecyclesByScopedID.removeValue(forKey: key)
+                if let removed = lifecyclesByScopedID.removeValue(forKey: key) {
+                    decrementRemoteTransportLocked(for: removed)
+                }
                 localVisitedAtMsByScopedID.removeValue(forKey: key)
             }
         }
@@ -83,13 +112,19 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
 
     func recordLifecycle(_ record: LiveThreadCardLifecycleRecord, forScopedID scopedID: String) {
         lock.withLock {
+            if let existing = lifecyclesByScopedID[scopedID] {
+                decrementRemoteTransportLocked(for: existing)
+            }
             lifecyclesByScopedID[scopedID] = record
+            incrementRemoteTransportLocked(for: record)
         }
     }
 
     func removeLifecycle(forScopedID scopedID: String) {
         lock.withLock {
-            _ = lifecyclesByScopedID.removeValue(forKey: scopedID)
+            if let removed = lifecyclesByScopedID.removeValue(forKey: scopedID) {
+                decrementRemoteTransportLocked(for: removed)
+            }
             _ = localVisitedAtMsByScopedID.removeValue(forKey: scopedID)
         }
     }
@@ -109,7 +144,8 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
         lock.withLock { (lifecyclesByScopedID, localVisitedAtMsByScopedID) }
     }
 
-    func updateHostStatus(from root: [String: Any], environmentID: String) {
+    @discardableResult
+    func updateHostStatus(from root: [String: Any], environmentID: String) -> Bool {
         var caps = LiveHostStatusCapabilities()
         caps.remoteMarkRead = (root["remoteMarkRead"] as? Bool) ?? false
         caps.remoteThreadCommands = (root["remoteThreadCommands"] as? Bool) ?? false
@@ -118,8 +154,10 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
         if let soft = root["softDeleteReceipts"] as? Bool {
             caps.softDeleteReceipts = soft
         }
-        lock.withLock {
+        return lock.withLock {
+            let changed = hostStatusByEnv[environmentID] != caps
             hostStatusByEnv[environmentID] = caps
+            return changed
         }
     }
 
@@ -298,12 +336,13 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
             for envID in envIDs {
                 envCaps[envID] = hostStatusByEnv[envID] ?? LiveHostStatusCapabilities()
             }
-            // Also include any remote machine nodes present in the store even if not in `threadIDs`.
-            for rec in lifecyclesByScopedID.values {
-                guard let remoteNodeID = rec.remoteMachineNodeID,
-                      envCaps[remoteNodeID] == nil,
-                      remoteHostStatus[remoteNodeID] == nil else { continue }
-                remoteHostStatus[remoteNodeID] = hostStatusByEnv[rec.transportEnvironmentID] ?? LiveHostStatusCapabilities()
+            // Also include any remote machine nodes present in the store via O(remoteNodes) index
+            // instead of scanning all 9,000+ lifecycles on every snapshot batch.
+            for (remoteNodeID, transportCounts) in remoteNodeTransportCounts {
+                guard envCaps[remoteNodeID] == nil,
+                      remoteHostStatus[remoteNodeID] == nil,
+                      let transportEnv = transportCounts.keys.min() else { continue }
+                remoteHostStatus[remoteNodeID] = hostStatusByEnv[transportEnv] ?? LiveHostStatusCapabilities()
             }
             return (lifecycles, envCaps, remoteHostStatus)
         }
@@ -505,12 +544,15 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
         )
     }
 
+    /// Quantizes `now` to the minute boundary so sub-second / 1.5s live lifecycle refreshes produce
+    /// byte-for-byte identical snooze presets instead of perpetually tripping `lifecycle != snapshot`.
     static func defaultSnoozePresets(now: Date) -> [ThreadListSnoozePreset] {
         let cal = Calendar.current
-        let in3Hours = now.addingTimeInterval(3 * 3600)
-        let tomorrowBase = cal.date(byAdding: .day, value: 1, to: now) ?? now.addingTimeInterval(86_400)
+        let quantizedNow = Date(timeIntervalSince1970: floor(now.timeIntervalSince1970 / 60.0) * 60.0)
+        let in3Hours = quantizedNow.addingTimeInterval(3 * 3600)
+        let tomorrowBase = cal.date(byAdding: .day, value: 1, to: quantizedNow) ?? quantizedNow.addingTimeInterval(86_400)
         let tomorrow = cal.date(bySettingHour: 9, minute: 0, second: 0, of: tomorrowBase) ?? tomorrowBase
-        let nextWeekBase = cal.date(byAdding: .day, value: 7, to: now) ?? now.addingTimeInterval(7 * 86_400)
+        let nextWeekBase = cal.date(byAdding: .day, value: 7, to: quantizedNow) ?? quantizedNow.addingTimeInterval(7 * 86_400)
         let nextWeek = cal.date(bySettingHour: 9, minute: 0, second: 0, of: nextWeekBase) ?? nextWeekBase
         return [
             ThreadListSnoozePreset(

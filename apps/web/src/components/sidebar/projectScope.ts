@@ -15,10 +15,13 @@ export type SidebarProjectScopeInput = ActiveThreadWorkInput & {
 export function isInSidebarProjectScope(
   thread: SidebarProjectScopeInput,
   scopedProjectKeys: ReadonlySet<string> | null,
+  admittedThreadKeys?: ReadonlySet<string> | null,
+  threadKey?: string,
 ): boolean {
   return (
     scopedProjectKeys === null ||
     scopedProjectKeys.has(`${thread.environmentId}:${thread.projectId}`) ||
+    (threadKey !== undefined && admittedThreadKeys?.has(threadKey) === true) ||
     isActiveThreadWork(thread)
   );
 }

@@ -107,6 +107,45 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
         let byStatus: [ShellCardStatusBucket]
     }
 
+    /// Single-query projection of Rust `NativeClientHandle::shell_cards_summary()` (`FfiShellCardCounts`)
+    /// into `NativeShellSummaryRecord`, eliminating the 1+M per-environment SQLite `cardsCounts` loop.
+    static func buildShellSummaryFromSingleQuery(
+        total: UInt64,
+        byStatus: [ShellCardStatusBucket],
+        byEnvironment: [ShellCardStatusBucket]
+    ) -> NativeShellSummaryRecord {
+        let globalCounts = aggregateStatusCounts(byStatus)
+        let envBuckets: [ShellCardEnvironmentBuckets]
+        if byEnvironment.count == 1, let only = byEnvironment.first {
+            envBuckets = [
+                ShellCardEnvironmentBuckets(
+                    environmentID: only.key,
+                    total: only.count,
+                    byStatus: byStatus
+                ),
+            ]
+        } else if globalCounts.running == 0 && globalCounts.needsYou == 0 && globalCounts.archived == 0 {
+            // Every environment has exact zero status counts when global status buckets are all zero.
+            envBuckets = byEnvironment.map { env in
+                ShellCardEnvironmentBuckets(
+                    environmentID: env.key,
+                    total: env.count,
+                    byStatus: []
+                )
+            }
+        } else {
+            // Per-environment running/needsYou breakdown is unavailable from one global query; leave
+            // `machines` empty so `LiveGoatCoreClient+WorkspaceSnapshot` preserves `hotMachine?.waiting`
+            // / `hotMachine?.running` fallback counts instead of clobbering them with fabricated zeros.
+            envBuckets = []
+        }
+        return buildShellSummary(
+            total: total,
+            byStatus: byStatus,
+            byEnvironment: envBuckets
+        )
+    }
+
     /// Maps Rust `NativeClientHandle::shell_cards_summary()` (`FfiShellCardCounts`) into
     /// `NativeShellSummaryRecord` without touching legacy `ConversationCache::shell_summary`.
     static func buildShellSummary(
@@ -168,9 +207,9 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
     let pairingService: GoatClientCore.PenPairingService
     let penChannel: GoatPenChannel
     let lock = NSLock()
-    /// Serializes `(isStaleSocket + handle.ingestRawFrame)` against `handle.onSocketClosed` so an
-    /// offloaded inbound frame can never enter Rust after `onClose` finishes (strict lock order:
-    /// `ffiLifecycleLock` -> `lock`).
+    /// Serializes socket attach/close lifecycle (`attachSocket` + `recordAttachmentEpoch`,
+    /// `onSocketClosed`, `closeManagedSocket`); `handle.ingestRawFrame` runs lock-free outside this
+    /// mutex using `isStaleSocket` + Rust `NativeClientHandle`'s internal Send+Sync epoch fencing.
     let ffiLifecycleLock = NSLock()
     let inboundFrameDispatcher = InboundFrameDispatcher()
     var penHttpMediaStorage: PenHttpMedia?
@@ -410,47 +449,13 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
         let globalStatusBuckets = counts.byStatus.map {
             ShellCardStatusBucket(key: $0.key, count: $0.count)
         }
-        let envBuckets: [ShellCardEnvironmentBuckets]
-        if counts.byEnvironment.count == 1, let only = counts.byEnvironment.first {
-            envBuckets = [
-                ShellCardEnvironmentBuckets(
-                    environmentID: only.key,
-                    total: only.count,
-                    byStatus: globalStatusBuckets
-                ),
-            ]
-        } else {
-            let shell = handle.shellCache()
-            var mapped: [ShellCardEnvironmentBuckets] = []
-            mapped.reserveCapacity(counts.byEnvironment.count)
-            for env in counts.byEnvironment {
-                let filter = FfiShellCardCountFilter(
-                    environmentId: env.key,
-                    kind: nil,
-                    ownedOnly: false
-                )
-                guard let envCounts = try? shell.cardsCounts(
-                    generation: shell.generation(),
-                    class: .required,
-                    filter: filter
-                ) else {
-                    return nil
-                }
-                let statusBuckets = envCounts.byStatus.map {
-                    ShellCardStatusBucket(key: $0.key, count: $0.count)
-                }
-                mapped.append(ShellCardEnvironmentBuckets(
-                    environmentID: env.key,
-                    total: env.count,
-                    byStatus: statusBuckets
-                ))
-            }
-            envBuckets = mapped
+        let environmentBuckets = counts.byEnvironment.map {
+            ShellCardStatusBucket(key: $0.key, count: $0.count)
         }
-        return Self.buildShellSummary(
+        return Self.buildShellSummaryFromSingleQuery(
             total: counts.total,
             byStatus: globalStatusBuckets,
-            byEnvironment: envBuckets
+            byEnvironment: environmentBuckets
         )
     }
 
@@ -461,6 +466,100 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
         )
         let page = try shell.cardsQueryPage(generation: shell.generation(), class: .required, query: query)
         return page.items.map(Self.mapShellCard)
+    }
+
+    public func queryShellCardsPage(
+        environmentID: String?,
+        rootOnly: Bool,
+        limit: UInt32
+    ) throws -> NativeShellCardPageResult {
+        let target = max(1, Int(limit))
+        let summaryRoots: Int? = shellSummary().flatMap { summary in
+            if let environmentID, !environmentID.isEmpty {
+                return summary.machines.first(where: { $0.machineID == environmentID })?.rootCards.map { Int(clamping: $0) }
+            }
+            return summary.totalRoots.map { Int(clamping: $0) }
+        }
+        let shell = handle.shellCache()
+        let generation = shell.generation()
+        let batchSize: UInt32 = 256
+        let maxPages = 64
+        var cursor: FfiShellCardCursor?
+        var collected: [NativeShellCardRecord] = []
+        collected.reserveCapacity(min(target, 256))
+        var hasMore = false
+        var reachedCursorEnd = false
+
+        for _ in 0..<maxPages {
+            let pageLimit: UInt32 = rootOnly
+                ? batchSize
+                : UInt32(clamping: min(Int(batchSize), max(1, (target + 1) - collected.count)))
+            let query = FfiShellCardPageQuery(
+                environmentId: environmentID,
+                kind: nil,
+                status: nil,
+                ownedOnly: false,
+                cursor: cursor,
+                limit: pageLimit
+            )
+            let page = try shell.cardsQueryPage(generation: generation, class: .required, query: query)
+            if page.items.isEmpty {
+                reachedCursorEnd = true
+                break
+            }
+            for item in page.items {
+                let mapped = Self.mapShellCard(item)
+                if rootOnly {
+                    guard !mapped.archived, mapped.isVisibleBrowseRoot(inEnvironmentID: environmentID) else {
+                        continue
+                    }
+                }
+                if collected.count < target {
+                    collected.append(mapped)
+                } else {
+                    hasMore = true
+                    break
+                }
+            }
+            if hasMore {
+                break
+            }
+            guard page.hasMore, let nextCursor = page.nextCursor else {
+                reachedCursorEnd = true
+                break
+            }
+            cursor = nextCursor
+        }
+
+        if !hasMore && !reachedCursorEnd {
+            if let summaryRoots, rootOnly {
+                hasMore = summaryRoots > collected.count
+            } else {
+                hasMore = true
+            }
+        }
+        if !hasMore, rootOnly, let summaryRoots, summaryRoots > collected.count {
+            hasMore = true
+        }
+
+        let resolvedTotalRoots: Int?
+        if rootOnly, let summaryRoots {
+            if summaryRoots > collected.count {
+                resolvedTotalRoots = summaryRoots
+            } else if !hasMore {
+                resolvedTotalRoots = max(summaryRoots, collected.count)
+            } else {
+                resolvedTotalRoots = nil
+            }
+        } else {
+            resolvedTotalRoots = nil
+        }
+
+        return NativeShellCardPageResult(
+            cards: collected,
+            hasMore: hasMore,
+            totalRoots: resolvedTotalRoots
+        )
     }
 
     public func listActivityItems(environmentID: String?) throws -> [NativeActivityItemRecord] {

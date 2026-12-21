@@ -53,6 +53,14 @@ export function folderTitleOf(root: string): string {
 }
 
 const UUID = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
+const MANAGED_BARE_REPO_SUFFIX = /--[0-9a-f]{12}(?:\.git)?$/i;
+
+/** Strips GOAT's internal bare-repository cache suffix (`<repo>--<sha256_12>.git`) for display. */
+export function stripManagedBareRepoSuffix(segment: string): string {
+  const match = MANAGED_BARE_REPO_SUFFIX.exec(segment);
+  if (!match || match.index === 0) return segment;
+  return segment.slice(0, match.index);
+}
 
 /** A display name only. Never use a repository slug to construct a path or a project id. */
 export function projectFolderLabel(path: string | null | undefined, title?: string | null): string | null {
@@ -60,14 +68,15 @@ export function projectFolderLabel(path: string | null | undefined, title?: stri
   const parts = path?.trim().split(/[\\/]+/).filter(Boolean) ?? [];
   const leaf = parts.at(-1);
   const name = title?.trim();
-  if (name && name !== leaf && !UUID.test(name)) return name;
+  if (name && name !== leaf && !UUID.test(name)) return stripManagedBareRepoSuffix(name);
   if (!leaf || /^[a-z]:$/i.test(leaf)) return null;
   // GOAT and legacy T3 put a generated checkout under worktrees/<repository>/<lane>.
   const managed = parts.at(-3)?.toLowerCase() === "worktrees" &&
     (UUID.test(leaf) || /-[a-f0-9]{16}(?:-\d+)?$/i.test(leaf) ||
       parts.slice(0, -3).some((part) => /^\.(?:goat2?|t3)(?:-.*)?$/i.test(part)));
   const folder = managed ? parts.at(-2) : leaf;
-  return folder && !UUID.test(folder) ? folder : null;
+  if (!folder || UUID.test(folder)) return null;
+  return stripManagedBareRepoSuffix(folder);
 }
 
 /** Preserve an explicit rename and leave invalid wire titles for the normal schema checks. */

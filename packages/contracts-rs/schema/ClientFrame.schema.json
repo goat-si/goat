@@ -5912,6 +5912,10 @@
           "additionalProperties": false,
           "description": "First ten ordinary roots per project, plus priority and context cards.",
           "properties": {
+            "crossMachineLaunchChildren": {
+              "description": "Also fold and page quiet launched threads across local and linked remote machines\n([CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]). Omitted when false.",
+              "type": "boolean"
+            },
             "kind": {
               "const": "initial",
               "type": "string"
@@ -11916,6 +11920,10 @@
             }
           ]
         },
+        "keepAwakeDisplay": {
+          "description": "Sets [crate::HostSettings::keep_awake_display]. Absent leaves it; null is invalid.\nA person's setting: this frame is the only way to change it.",
+          "type": "boolean"
+        },
         "keepAwakeWhileAgentsWork": {
           "description": "Sets [crate::HostSettings::keep_awake_while_agents_work] (C5-35). Absent leaves it; null is\ninvalid. A person's setting: this frame is the only way to change it.",
           "type": "boolean"
@@ -14071,6 +14079,38 @@
         "reqId",
         "clientRequestId",
         "attachment"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Removes an unused pending draft upload (`attachments.delete`, #6592). Only unowned,\nunsent, unbound draft uploads can be removed; already-deleted uploads succeed\nidempotently and missing/bound/foreign ids return `not_found`.",
+      "properties": {
+        "attachmentId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "delete_attachment_upload",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "attachmentId"
       ],
       "type": "object"
     },

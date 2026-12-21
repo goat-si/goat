@@ -267,7 +267,17 @@ extension LiveGoatCoreClientProjections {
 
     static func isNonHumanInput(_ entry: [String: Any]) -> Bool {
         let createdBy = ((entry["createdBy"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let creationSource = ((entry["creationSource"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let text = ((entry["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // `<remote_reports>` frames are always host-generated remote reports.
+        if text.hasPrefix("<remote_reports>") {
+            return true
+        }
         if createdBy == "system" || createdBy == "agent" || createdBy == "t3code" || createdBy == "automation" {
+            return true
+        }
+        if creationSource == "mcp" {
             return true
         }
         if let fromObj = entry["from"] as? [String: Any],
@@ -277,10 +287,17 @@ extension LiveGoatCoreClientProjections {
                 return true
             }
         }
-        if createdBy != "user",
-           let senderThread = (entry["senderThreadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+        if let senderThread = (entry["senderThreadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
            !senderThread.isEmpty
         {
+            return true
+        }
+        // Keep human-pasted `[GOAT: ...]` text as user messages when `createdBy == "user"` and
+        // `creationSource != "provider"` (matching RN `mobileInternalTurnNotice.ts:488`).
+        if createdBy == "user" && creationSource != "provider" {
+            return false
+        }
+        if ThreadInternalDeliveryClassifier.hasHostEnvelopePrefix(text) {
             return true
         }
         return false

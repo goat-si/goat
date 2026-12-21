@@ -9,8 +9,24 @@ use goat2_contracts::{
 };
 use std::{cmp::Reverse, sync::Mutex};
 
+#[path = "project_pages_cross.rs"]
+mod cross_machine;
 #[path = "project_pages_list.rs"]
 mod fleet_list;
+#[path = "project_pages_hidden.rs"]
+mod hidden;
+#[path = "project_pages_terminal.rs"]
+mod terminal_read;
+
+pub(super) use cross_machine::{ChildKey, LauncherKey};
+use cross_machine::{
+    CrossLaunchKey, cross_launch_key, fleet_family_ids, fleet_live_launchers,
+    folded_launcher_cross_machine, window_cross_launch,
+};
+use hidden::Coverage;
+pub(super) use hidden::Hidden;
+pub(super) use terminal_read::terminal;
+use terminal_read::{changed, send_terminal_cards};
 
 const INITIAL: usize = 10;
 const STEP: usize = 20;
@@ -343,109 +359,106 @@ fn ack(tx: &Tx, sub_id: &str, pages: Vec<ProjectCardPage>, node_id: Option<Strin
     );
 }
 
-/// Terminal reads on the same connection make previously hidden local rows live
-/// for same-sequence refreshes too. Each feed owns its own set, released on unsubscribe.
-#[derive(Clone, Default)]
-pub(super) struct Hidden(Arc<Mutex<Coverage>>, Arc<Mutex<HashMap<String, Hidden>>>);
-
-#[derive(Default)]
-struct Coverage {
-    ids: HashSet<ThreadId>,
-    // The historical scanner may discover every old answer after boot.
-    // Bound unread-only promotions too, without ever hiding a new live turn.
-    unread: HashMap<String, usize>,
-    /// Hidden launched threads by launcher, released when the launcher stops holding them (unfolds_launched).
-    launched: HashMap<String, Vec<ThreadId>>,
-}
-
-impl Hidden {
-    fn coverage(&self) -> std::sync::MutexGuard<'_, Coverage> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    pub(super) fn reveal(&self, id: &ThreadId) {
-        self.coverage().ids.remove(id);
-    }
-
-    fn remote_map(&self) -> std::sync::MutexGuard<'_, HashMap<String, Hidden>> {
-        self.1
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    pub(super) fn remote_refresh(&self, node: &str, card: &ThreadCard) -> bool {
-        self.remote_map()
-            .get(node)
-            .is_none_or(|hidden| hidden.refresh(card))
-    }
-
-    /// The hidden launched threads of \`launcher\` leave the hidden set; the caller sends them.
-    pub(super) fn release(&self, launcher: &str) -> Vec<ThreadId> {
-        let mut coverage = self.coverage();
-        let Some(ids) = coverage.launched.remove(launcher) else {
-            return Vec::new();
-        };
-        ids.into_iter()
-            .filter(|id| coverage.ids.remove(id))
-            .collect()
-    }
-
-    pub(super) fn remote_release(&self, node: &str, launcher: &str) -> Vec<ThreadId> {
-        self.remote_map()
-            .get(node)
-            .map(|hidden| hidden.release(launcher))
-            .unwrap_or_default()
-    }
-
-    pub(super) fn remote_reveal(&self, node: &str, id: &ThreadId) {
-        if let Some(hidden) = self.remote_map().get(node) {
-            hidden.reveal(id);
-        }
-    }
-
-    pub(super) fn refresh(&self, card: &ThreadCard) -> bool {
-        let mut coverage = self.coverage();
-        if !coverage.ids.contains(&card.id) {
-            return true;
-        }
-        // Any change to a hidden launched thread goes out: its row may now sort above the launch cursor.
-        if card.launched_by.is_none() && ordinary(card) {
-            let Some(project) = card.project_id.as_ref().filter(|_| card.unread) else {
-                return false;
-            };
-            let shown = coverage.unread.entry(project.to_string()).or_default();
-            if *shown >= INITIAL {
-                return false;
-            }
-            *shown += 1;
-        }
-        coverage.ids.remove(&card.id);
-        true
-    }
-}
-
 pub(super) struct ProjectFeed {
     order: Order,
     launch_children: bool,
+    cross_machine_launch_children: bool,
+    local_node_id: Option<String>,
     pub(super) hidden: Hidden,
     pending: Option<Vec<ProjectCardPage>>,
     scoped: BTreeMap<String, Vec<ProjectCardPage>>,
+    local_project_pages: Vec<ProjectCardPage>,
+    remote_project_pages: BTreeMap<String, Vec<ProjectCardPage>>,
+    launch_pages: Vec<ProjectCardPage>,
+    full_flush: bool,
+}
+
+fn project_root_pages(
+    cards: &[&ThreadCard],
+    order: Order,
+    node: Option<&str>,
+    family: &HashSet<LauncherKey>,
+) -> (HashSet<ThreadId>, Vec<ProjectCardPage>) {
+    let node_key = node.map(str::to_owned);
+    let mut groups: BTreeMap<&str, Vec<Key>> = BTreeMap::new();
+    let mut hidden = HashSet::new();
+    for card in cards {
+        if !ordinary(card) || family.contains(&(node_key.clone(), card.id.0.clone())) {
+            continue;
+        }
+        let Some(project) = &card.project_id else {
+            continue;
+        };
+        groups
+            .entry(project.as_str())
+            .or_default()
+            .push(order.key(card));
+        hidden.insert(card.id.clone());
+    }
+    let mut pages = Vec::new();
+    for (project, keys) in groups {
+        let (shown, page) = window(
+            keys,
+            order,
+            node.map(str::to_owned),
+            Some(project.to_owned()),
+            None,
+            INITIAL,
+            None,
+        );
+        for (_, _, id) in shown {
+            hidden.remove(&id);
+        }
+        if page.remaining > 0 {
+            pages.push(page);
+        }
+    }
+    (hidden, pages)
 }
 
 impl ProjectFeed {
-    pub(super) fn new(sort: Option<&str>, launch_children: bool) -> Result<Self, &'static str> {
+    pub(super) fn new(
+        sort: Option<&str>,
+        launch_children: bool,
+        cross_machine_launch_children: bool,
+        local_node_id: Option<String>,
+    ) -> Result<Self, &'static str> {
+        let launch_children = launch_children || cross_machine_launch_children;
         Ok(Self {
             order: Order::parse(sort)?,
             launch_children,
-            hidden: Hidden::default(),
+            cross_machine_launch_children,
+            local_node_id,
+            hidden: Hidden::new(cross_machine_launch_children),
             pending: None,
             scoped: BTreeMap::new(),
+            local_project_pages: Vec::new(),
+            remote_project_pages: BTreeMap::new(),
+            launch_pages: Vec::new(),
+            full_flush: false,
         })
     }
 
+    pub(super) fn cross_machine(&self) -> bool {
+        self.cross_machine_launch_children
+    }
+
+    pub(super) fn has_pending_flush(&self) -> bool {
+        self.pending.is_some() || self.full_flush || !self.scoped.is_empty()
+    }
+
+    fn all_pages(&self) -> Vec<ProjectCardPage> {
+        let mut pages = self.local_project_pages.clone();
+        pages.extend(self.remote_project_pages.values().flatten().cloned());
+        pages.extend(self.launch_pages.iter().cloned());
+        pages
+    }
+
     pub(super) fn local(&mut self, cards: &mut Vec<ThreadCard>) {
+        if self.cross_machine_launch_children {
+            self.bootstrap_fleet(cards, &mut []);
+            return;
+        }
         let (hidden, pages, launched) = initial(
             &cards.iter().collect::<Vec<_>>(),
             self.order,
@@ -468,9 +481,474 @@ impl ProjectFeed {
         self.pending = Some(pages);
     }
 
+    /// Unified local + remote bootstrap for `cross_machine_launch_children`: computes per-machine
+    /// project root pages and fleet-wide cross-machine launch rollup in one pass.
+    pub(super) fn bootstrap_fleet(
+        &mut self,
+        local_cards: &mut Vec<ThreadCard>,
+        remote_machines: &mut [goat2_mesh::remote::MachineAnswer],
+    ) {
+        let total_remote_omitted = u32::try_from(
+            remote_machines
+                .iter()
+                .map(|m| m.omitted)
+                .fold(0u64, u64::saturating_add),
+        )
+        .unwrap_or(u32::MAX);
+        let mut all_cards: Vec<(Option<&str>, &ThreadCard)> =
+            local_cards.iter().map(|c| (None, c)).collect();
+        for m in remote_machines.iter() {
+            let node = m.cursor.node_id.as_str();
+            for card in m.changes.iter().filter_map(changed) {
+                all_cards.push((Some(node), card));
+            }
+        }
+        let local_node = self.local_node_id.as_deref();
+        let family = fleet_family_ids(&all_cards, local_node);
+        let launchers = fleet_live_launchers(&all_cards);
+
+        let local_refs: Vec<&ThreadCard> = local_cards.iter().collect();
+        let (mut local_hidden, local_project_pages) =
+            project_root_pages(&local_refs, self.order, None, &family);
+
+        let mut remote_project_pages: BTreeMap<String, Vec<ProjectCardPage>> = BTreeMap::new();
+        let mut remote_root_hidden: HashMap<String, HashSet<ThreadId>> = HashMap::new();
+        for m in remote_machines.iter() {
+            let node = m.cursor.node_id.as_str();
+            let refs: Vec<&ThreadCard> = m.changes.iter().filter_map(changed).collect();
+            let (hidden, pages) = project_root_pages(&refs, self.order, Some(node), &family);
+            remote_project_pages.insert(node.to_owned(), pages);
+            remote_root_hidden.insert(node.to_owned(), hidden);
+        }
+
+        let mut launch_groups: BTreeMap<LauncherKey, Vec<CrossLaunchKey>> = BTreeMap::new();
+        for (child_node, card) in &all_cards {
+            if let Some(target) =
+                folded_launcher_cross_machine(*child_node, card, &launchers, &family, local_node)
+            {
+                launch_groups
+                    .entry(target)
+                    .or_default()
+                    .push(cross_launch_key(self.order, *child_node, card));
+            }
+        }
+
+        let mut remote_launch_hidden: HashMap<String, HashSet<ThreadId>> = HashMap::new();
+        let mut cross_launched: HashMap<LauncherKey, Vec<ChildKey>> = HashMap::new();
+        let mut launch_pages = Vec::new();
+        for (launcher_key, keys) in launch_groups {
+            let all_keys: Vec<ChildKey> = keys
+                .iter()
+                .map(|(_, _, child_node, child_id)| (child_node.clone(), child_id.clone()))
+                .collect();
+            let (shown, page) = window_cross_launch(
+                keys,
+                self.order,
+                launcher_key.0.clone(),
+                launcher_key.1.clone(),
+                None,
+                LAUNCH_PAGE_INITIAL,
+                total_remote_omitted,
+            );
+            let shown_set: HashSet<ChildKey> = shown
+                .into_iter()
+                .map(|(_, _, child_node, child_id)| (child_node, child_id))
+                .collect();
+            let mut hidden_children = Vec::new();
+            for child in all_keys {
+                if shown_set.contains(&child) {
+                    continue;
+                }
+                match &child.0 {
+                    None => {
+                        local_hidden.insert(child.1.clone());
+                    }
+                    Some(node) => {
+                        remote_launch_hidden
+                            .entry(node.clone())
+                            .or_default()
+                            .insert(child.1.clone());
+                    }
+                }
+                hidden_children.push(child);
+            }
+            if !hidden_children.is_empty() {
+                cross_launched.insert(launcher_key, hidden_children);
+            }
+            if page.remaining > 0 {
+                launch_pages.push(page);
+            }
+        }
+
+        local_cards.retain(|card| !local_hidden.contains(&card.id));
+        for m in remote_machines.iter_mut() {
+            let node = &m.cursor.node_id;
+            let root_h = remote_root_hidden.get(node);
+            let launch_h = remote_launch_hidden.get(node);
+            m.changes.retain(|change| {
+                changed(change).is_none_or(|c| {
+                    !root_h.is_some_and(|s| s.contains(&c.id))
+                        && !launch_h.is_some_and(|s| s.contains(&c.id))
+                })
+            });
+        }
+
+        let mut coverage = Coverage {
+            ids: local_hidden,
+            ..Coverage::default()
+        };
+        for card in local_cards.iter().filter(|c| c.unread && ordinary(c)) {
+            if let Some(project) = &card.project_id {
+                *coverage.unread.entry(project.to_string()).or_default() += 1;
+            }
+        }
+        *self.hidden.coverage() = coverage;
+        {
+            let mut remotes = self.hidden.remote_map();
+            remotes.clear();
+            for m in remote_machines.iter() {
+                let node = &m.cursor.node_id;
+                let remote = Hidden::default();
+                remote.coverage().ids = remote_launch_hidden.remove(node).unwrap_or_default();
+                remotes.insert(node.clone(), remote);
+            }
+        }
+        self.hidden.set_cross_launched(cross_launched);
+        self.local_project_pages = local_project_pages;
+        self.remote_project_pages = remote_project_pages;
+        self.launch_pages = launch_pages;
+        self.scoped.clear();
+        self.pending = None;
+        self.full_flush = true;
+    }
+
+    /// Reprojects a single remote peer `node` in cross-machine launch mode (cold-peer late sync,
+    /// rejoin, or machine-scoped reset), updates fleet-wide launch pages, and returns any
+    /// previously-hidden cards on local or other remote machines that must now be sent (released
+    /// children, top-10 promoted children, or previously-hidden local roots that became launchers).
+    pub(super) fn remote_cross_machine(
+        &mut self,
+        node: &str,
+        changes: &mut Vec<CardChange>,
+        node_omitted: u64,
+        host: &dyn WsHost,
+        hub: &RemoteCards,
+    ) -> Vec<ChildKey> {
+        let local_cards: Vec<ThreadCard> = host
+            .store()
+            .cards()
+            .into_iter()
+            .map(|card| host.serve_snapshot_card(card).0)
+            .collect();
+        let other_nodes: Vec<String> = self
+            .remote_project_pages
+            .keys()
+            .filter(|n| n.as_str() != node)
+            .cloned()
+            .collect();
+        let mut other_answers = Vec::new();
+        let mut total_remote_omitted_u64 = node_omitted;
+        for other in other_nodes {
+            if let Some(answer) = hub.answer_one(&other) {
+                total_remote_omitted_u64 = total_remote_omitted_u64.saturating_add(answer.omitted);
+                other_answers.push(answer);
+            }
+        }
+        let total_remote_omitted = u32::try_from(total_remote_omitted_u64).unwrap_or(u32::MAX);
+
+        let mut all_cards: Vec<(Option<&str>, &ThreadCard)> =
+            local_cards.iter().map(|c| (None, c)).collect();
+        for other in &other_answers {
+            let other_node = other.cursor.node_id.as_str();
+            for card in other.changes.iter().filter_map(changed) {
+                all_cards.push((Some(other_node), card));
+            }
+        }
+        let node_refs: Vec<&ThreadCard> = changes.iter().filter_map(changed).collect();
+        for card in &node_refs {
+            all_cards.push((Some(node), card));
+        }
+
+        let local_node = self.local_node_id.as_deref();
+        let family = fleet_family_ids(&all_cards, local_node);
+        let launchers = fleet_live_launchers(&all_cards);
+
+        let (node_root_hidden, node_project_pages) =
+            project_root_pages(&node_refs, self.order, Some(node), &family);
+
+        let mut launch_groups: BTreeMap<LauncherKey, Vec<CrossLaunchKey>> = BTreeMap::new();
+        let mut folded_children: HashSet<ChildKey> = HashSet::new();
+        for (child_node, card) in &all_cards {
+            if let Some(target) =
+                folded_launcher_cross_machine(*child_node, card, &launchers, &family, local_node)
+            {
+                folded_children.insert((child_node.map(str::to_owned), card.id.clone()));
+                launch_groups
+                    .entry(target)
+                    .or_default()
+                    .push(cross_launch_key(self.order, *child_node, card));
+            }
+        }
+
+        let mut revealed: Vec<ChildKey> = Vec::new();
+
+        // 1. Before overwriting `cross_launched`, release any previously-tracked child on local
+        //    or another remote that is no longer folded under a live launcher.
+        let prev_cross_launched: Vec<ChildKey> = self
+            .hidden
+            .cross_launched_map()
+            .values()
+            .flatten()
+            .cloned()
+            .collect();
+        for child in prev_cross_launched {
+            if child.0.as_deref() != Some(node)
+                && !folded_children.contains(&child)
+                && self.hidden.take_hidden(child.0.as_deref(), &child.1)
+            {
+                revealed.push(child);
+            }
+        }
+
+        // 3. If any previously-hidden local card entered `family` / `launch_groups` (for example,
+        //    an ordinary local root hidden on bootstrap before a cold peer synced its children),
+        //    reveal it and recompute `local_project_pages` excluding the updated `family` while
+        //    preserving already-sent cards.
+        let mut local_family_revealed = false;
+        for card in &local_cards {
+            let key = (None, card.id.0.clone());
+            if (family.contains(&key) || launch_groups.contains_key(&key))
+                && self.hidden.take_hidden(None, &card.id)
+            {
+                revealed.push((None, card.id.clone()));
+                local_family_revealed = true;
+            }
+        }
+        if local_family_revealed {
+            let local_refs: Vec<&ThreadCard> = local_cards.iter().collect();
+            let (new_local_root_hidden, new_local_project_pages) =
+                project_root_pages(&local_refs, self.order, None, &family);
+            for card in &local_refs {
+                if ordinary(card)
+                    && card.project_id.is_some()
+                    && !family.contains(&(None, card.id.0.clone()))
+                    && !new_local_root_hidden.contains(&card.id)
+                    && self.hidden.take_hidden(None, &card.id)
+                {
+                    revealed.push((None, card.id.clone()));
+                }
+            }
+            self.local_project_pages = new_local_project_pages;
+        }
+
+        let mut node_launch_hidden = HashSet::new();
+        let mut cross_launched: HashMap<LauncherKey, Vec<ChildKey>> = HashMap::new();
+        let mut new_launch_pages = Vec::new();
+        for (launcher_key, keys) in launch_groups {
+            let all_keys: Vec<ChildKey> = keys
+                .iter()
+                .map(|(_, _, child_node, child_id)| (child_node.clone(), child_id.clone()))
+                .collect();
+            let (shown, page) = window_cross_launch(
+                keys,
+                self.order,
+                launcher_key.0.clone(),
+                launcher_key.1.clone(),
+                None,
+                LAUNCH_PAGE_INITIAL,
+                total_remote_omitted,
+            );
+            let shown_set: HashSet<ChildKey> = shown
+                .into_iter()
+                .map(|(_, _, child_node, child_id)| (child_node, child_id))
+                .collect();
+            // 2. Promote any previously-hidden child on local or another remote that entered the
+            //    top-10 initial launch window.
+            for child in &shown_set {
+                if child.0.as_deref() != Some(node)
+                    && self.hidden.take_hidden(child.0.as_deref(), &child.1)
+                {
+                    revealed.push(child.clone());
+                }
+            }
+            let mut hidden_children = Vec::new();
+            for child in all_keys {
+                if child.0.as_deref() == Some(node) {
+                    if !shown_set.contains(&child) {
+                        node_launch_hidden.insert(child.1.clone());
+                        hidden_children.push(child);
+                    }
+                } else if !shown_set.contains(&child)
+                    && self.hidden.is_hidden(child.0.as_deref(), &child.1)
+                {
+                    hidden_children.push(child);
+                }
+            }
+            if !hidden_children.is_empty() {
+                cross_launched.insert(launcher_key, hidden_children);
+            }
+            if page.remaining > 0 {
+                new_launch_pages.push(page);
+            }
+        }
+
+        changes.retain(|change| {
+            changed(change).is_none_or(|c| {
+                !node_root_hidden.contains(&c.id) && !node_launch_hidden.contains(&c.id)
+            })
+        });
+
+        {
+            let remote = Hidden::default();
+            remote.coverage().ids = node_launch_hidden;
+            self.hidden.remote_map().insert(node.to_owned(), remote);
+        }
+        self.hidden.set_cross_launched(cross_launched);
+
+        let old_other_launches: Vec<&ProjectCardPage> = self
+            .launch_pages
+            .iter()
+            .filter(|p| p.node_id.as_deref() != Some(node))
+            .collect();
+        let new_other_launches: Vec<&ProjectCardPage> = new_launch_pages
+            .iter()
+            .filter(|p| p.node_id.as_deref() != Some(node))
+            .collect();
+        let other_changed = old_other_launches != new_other_launches;
+
+        self.remote_project_pages
+            .insert(node.to_owned(), node_project_pages.clone());
+        self.launch_pages = new_launch_pages;
+
+        if self.full_flush || other_changed || local_family_revealed {
+            self.full_flush = true;
+        } else {
+            let mut node_pages = node_project_pages;
+            node_pages.extend(
+                self.launch_pages
+                    .iter()
+                    .filter(|p| p.node_id.as_deref() == Some(node))
+                    .cloned(),
+            );
+            self.scoped.insert(node.to_owned(), node_pages);
+        }
+        revealed
+    }
+
     pub(super) fn forget(&mut self, node: &str) {
         self.scoped.remove(node);
+        self.remote_project_pages.remove(node);
         self.hidden.remote_map().remove(node);
+    }
+
+    /// Forgets a remote peer in cross-machine launch mode, recomputing fleet launch pages and
+    /// returning any previously hidden children on remaining machines that are now promoted into
+    /// a launcher's initial top window.
+    pub(super) fn forget_cross_machine(
+        &mut self,
+        node: &str,
+        host: &dyn WsHost,
+        hub: &RemoteCards,
+    ) -> Vec<ChildKey> {
+        self.scoped.remove(node);
+        self.remote_project_pages.remove(node);
+        self.hidden.remote_map().remove(node);
+
+        let local_cards: Vec<ThreadCard> = host
+            .store()
+            .cards()
+            .into_iter()
+            .map(|card| host.serve_snapshot_card(card).0)
+            .collect();
+        let other_nodes: Vec<String> = self.remote_project_pages.keys().cloned().collect();
+        let mut other_answers = Vec::new();
+        let mut total_remote_omitted_u64 = 0u64;
+        for other in other_nodes {
+            if let Some(answer) = hub.answer_one(&other) {
+                total_remote_omitted_u64 = total_remote_omitted_u64.saturating_add(answer.omitted);
+                other_answers.push(answer);
+            }
+        }
+        let total_remote_omitted = u32::try_from(total_remote_omitted_u64).unwrap_or(u32::MAX);
+
+        let mut all_cards: Vec<(Option<&str>, &ThreadCard)> =
+            local_cards.iter().map(|c| (None, c)).collect();
+        for other in &other_answers {
+            let other_node = other.cursor.node_id.as_str();
+            for card in other.changes.iter().filter_map(changed) {
+                all_cards.push((Some(other_node), card));
+            }
+        }
+        let local_node = self.local_node_id.as_deref();
+        let family = fleet_family_ids(&all_cards, local_node);
+        let launchers = fleet_live_launchers(&all_cards);
+
+        let mut launch_groups: BTreeMap<LauncherKey, Vec<CrossLaunchKey>> = BTreeMap::new();
+        for (child_node, card) in &all_cards {
+            if let Some(target) =
+                folded_launcher_cross_machine(*child_node, card, &launchers, &family, local_node)
+            {
+                launch_groups
+                    .entry(target)
+                    .or_default()
+                    .push(cross_launch_key(self.order, *child_node, card));
+            }
+        }
+
+        let mut promoted = Vec::new();
+        let mut cross_launched: HashMap<LauncherKey, Vec<ChildKey>> = HashMap::new();
+        let mut new_launch_pages = Vec::new();
+        for (launcher_key, keys) in launch_groups {
+            let all_keys: Vec<ChildKey> = keys
+                .iter()
+                .map(|(_, _, child_node, child_id)| (child_node.clone(), child_id.clone()))
+                .collect();
+            let (shown, page) = window_cross_launch(
+                keys,
+                self.order,
+                launcher_key.0.clone(),
+                launcher_key.1.clone(),
+                None,
+                LAUNCH_PAGE_INITIAL,
+                total_remote_omitted,
+            );
+            let shown_set: HashSet<ChildKey> = shown
+                .into_iter()
+                .map(|(_, _, child_node, child_id)| (child_node, child_id))
+                .collect();
+            for child in &shown_set {
+                if self.hidden.take_hidden(child.0.as_deref(), &child.1) {
+                    promoted.push(child.clone());
+                }
+            }
+            let mut hidden_children = Vec::new();
+            for child in all_keys {
+                if !shown_set.contains(&child)
+                    && self.hidden.is_hidden(child.0.as_deref(), &child.1)
+                {
+                    hidden_children.push(child);
+                }
+            }
+            if !hidden_children.is_empty() {
+                cross_launched.insert(launcher_key, hidden_children);
+            }
+            if page.remaining > 0 {
+                new_launch_pages.push(page);
+            }
+        }
+
+        self.hidden.set_cross_launched(cross_launched);
+        let old_other_launches: Vec<&ProjectCardPage> = self
+            .launch_pages
+            .iter()
+            .filter(|p| p.node_id.as_deref() != Some(node))
+            .collect();
+        let new_refs: Vec<&ProjectCardPage> = new_launch_pages.iter().collect();
+        if old_other_launches != new_refs {
+            self.full_flush = true;
+        }
+        self.launch_pages = new_launch_pages;
+        promoted
     }
 
     pub(super) fn remote(&mut self, node: &str, changes: &mut Vec<CardChange>) {
@@ -491,6 +969,19 @@ impl ProjectFeed {
     }
 
     pub(super) fn flush(&mut self, tx: &Tx, sub_id: &str) {
+        if self.cross_machine_launch_children {
+            if self.full_flush {
+                self.full_flush = false;
+                self.scoped.clear();
+                self.pending = None;
+                ack(tx, sub_id, self.all_pages(), None);
+            } else {
+                for (node, pages) in std::mem::take(&mut self.scoped) {
+                    ack(tx, sub_id, pages, Some(node));
+                }
+            }
+            return;
+        }
         let remote = std::mem::take(&mut self.scoped);
         if let Some(mut pages) = self.pending.take() {
             pages.extend(remote.into_values().flatten());
@@ -500,240 +991,5 @@ impl ProjectFeed {
                 ack(tx, sub_id, pages, Some(node));
             }
         }
-    }
-}
-
-fn changed(change: &CardChange) -> Option<&ThreadCard> {
-    match change {
-        CardChange::Changed(card) => Some(card),
-        CardChange::Removed { .. } => None,
-    }
-}
-
-/// One bounded read. No live receiver, bot replay, or advancement of CardsClient's cursor.
-pub(super) fn terminal(
-    host: &dyn WsHost,
-    tx: &Tx,
-    sub_id: &str,
-    request: ProjectCardRequest,
-    include_remote: bool,
-    subs: &HashMap<String, Sub>,
-) -> Result<(), &'static str> {
-    match request {
-        ProjectCardRequest::Search {
-            query,
-            scopes,
-            before,
-        } => fleet_list::search(
-            fleet_list::TerminalCtx {
-                host,
-                tx,
-                sub_id,
-                include_remote,
-                subs,
-            },
-            query,
-            scopes,
-            before,
-        ),
-        ProjectCardRequest::List {
-            node_id,
-            local_only,
-            status,
-            query,
-            sort,
-            limit,
-            before,
-        } => fleet_list::list(
-            fleet_list::TerminalCtx {
-                host,
-                tx,
-                sub_id,
-                include_remote,
-                subs,
-            },
-            fleet_list::ListParams {
-                node_id,
-                local_only,
-                status,
-                query,
-                sort,
-                limit,
-                before,
-            },
-        ),
-        ProjectCardRequest::Initial { .. } => Err("expected terminal project request"),
-        request => {
-            let node = match &request {
-                ProjectCardRequest::Lookup { node_id, .. }
-                | ProjectCardRequest::Next { node_id, .. }
-                | ProjectCardRequest::Children { node_id, .. } => node_id.as_deref(),
-                ProjectCardRequest::Initial { .. }
-                | ProjectCardRequest::Search { .. }
-                | ProjectCardRequest::List { .. } => unreachable!(),
-            };
-            if node.is_some() && !include_remote {
-                return Err("remote project reads require includeRemote");
-            }
-            let mut deferred = Vec::new();
-            let local = if node.is_none() {
-                // Even lookup uses the index. ThreadStore::card can verify a cold
-                // thread by refolding its log, which does not belong on the feed.
-                host.store()
-                    .cards()
-                    .into_iter()
-                    .filter(|card| match &request {
-                        ProjectCardRequest::Lookup { thread_ids, .. } => {
-                            thread_ids.contains(&card.id.0)
-                        }
-                        _ => true,
-                    })
-                    .map(|card| {
-                        let (card, unknown) = host.serve_snapshot_card(card);
-                        if unknown {
-                            deferred.push(card.id.clone());
-                        }
-                        card
-                    })
-                    .collect::<Vec<_>>()
-            } else {
-                Vec::new()
-            };
-            let hub = include_remote.then(|| host.remote_cards()).flatten();
-            let machines = if let Some(node) = node {
-                vec![
-                    hub.and_then(|h| h.answer_one(node))
-                        .ok_or("unknown project machine")?,
-                ]
-            } else {
-                Vec::new()
-            };
-            let mut cards: Vec<_> = local
-                .iter()
-                .chain(
-                    machines
-                        .iter()
-                        .flat_map(|m| m.changes.iter().filter_map(changed)),
-                )
-                .collect();
-            let mut pages = Vec::new();
-            match request {
-                ProjectCardRequest::Next {
-                    sort,
-                    node_id,
-                    project_id,
-                    before,
-                } => {
-                    let order = Order::parse(sort.as_deref())?;
-                    let key = before
-                        .as_deref()
-                        .map(|token| Anchor::decode(token, order, &node_id, &project_id))
-                        .transpose()?;
-                    let keys = roots(&cards)
-                        .filter(|c| {
-                            c.project_id.as_ref().map(|id| id.as_str()) == project_id.as_deref()
-                        })
-                        .map(|card| order.key(card))
-                        .collect();
-                    let (shown, page) =
-                        window(keys, order, node_id, project_id, key.as_ref(), STEP, None);
-                    pages.push(page);
-                    let by_id: HashMap<_, _> = cards.iter().map(|card| (&card.id, *card)).collect();
-                    cards = shown.iter().map(|(_, _, id)| by_id[id]).collect();
-                }
-                ProjectCardRequest::Lookup { thread_ids, .. } => {
-                    cards.retain(|card| thread_ids.contains(&card.id.0));
-                }
-                ProjectCardRequest::Children {
-                    parent_thread_id,
-                    node_id,
-                    before,
-                } => {
-                    let invalid = "invalid launch cursor";
-                    let (order, key) = if let Some(token) = before {
-                        let raw = URL_SAFE_NO_PAD.decode(token).map_err(|_| invalid)?;
-                        let (kind, order, node, parent, key): (
-                            String,
-                            Order,
-                            Option<String>,
-                            String,
-                            Key,
-                        ) = serde_json::from_slice(&raw).map_err(|_| invalid)?;
-                        if kind != "launch" || node != node_id || parent != parent_thread_id {
-                            return Err(invalid);
-                        }
-                        (order, Some(key))
-                    } else {
-                        (Order::Updated, None)
-                    };
-                    let family = family_ids(&cards);
-                    let launchers = live_ids(&cards);
-                    let keys = cards
-                        .iter()
-                        .filter(|c| {
-                            folded_launcher(c, &launchers, &family)
-                                == Some(parent_thread_id.as_str())
-                        })
-                        .map(|c| order.key(c))
-                        .collect();
-                    let (shown, page) = window(
-                        keys,
-                        order,
-                        node_id,
-                        None,
-                        key.as_ref(),
-                        LAUNCH_PAGE_STEP,
-                        Some(parent_thread_id),
-                    );
-                    pages.push(page);
-                    let by_id: HashMap<_, _> = cards.iter().map(|card| (&card.id, *card)).collect();
-                    cards = shown.iter().map(|(_, _, id)| by_id[id]).collect();
-                }
-                ProjectCardRequest::Initial { .. }
-                | ProjectCardRequest::Search { .. }
-                | ProjectCardRequest::List { .. } => unreachable!(),
-            }
-            send_terminal_cards(
-                host,
-                tx,
-                sub_id,
-                subs,
-                cards.into_iter().take(LAUNCH_PAGE_STEP).cloned(),
-                pages,
-                deferred,
-            );
-            Ok(())
-        }
-    }
-}
-
-fn send_terminal_cards(
-    host: &dyn WsHost,
-    tx: &Tx,
-    sub_id: &str,
-    subs: &HashMap<String, Sub>,
-    cards: impl IntoIterator<Item = ThreadCard>,
-    pages: Vec<ProjectCardPage>,
-    deferred: Vec<ThreadId>,
-) {
-    for card in cards {
-        for hidden in subs.values().filter_map(|s| s.hidden.as_ref()) {
-            if let Some(machine) = &card.machine {
-                hidden.remote_reveal(&machine.node_id, &card.id);
-            } else {
-                hidden.reveal(&card.id);
-            }
-        }
-        send(
-            tx,
-            HostFrame::CardChanged {
-                sub_id: sub_id.to_owned(),
-                card: Box::new(card),
-            },
-        );
-    }
-    ack(tx, sub_id, pages, None);
-    if !deferred.is_empty() {
-        host.refresh_snapshot_cards(deferred);
     }
 }

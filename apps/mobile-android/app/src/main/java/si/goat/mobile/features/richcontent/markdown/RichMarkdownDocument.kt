@@ -32,12 +32,14 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -106,7 +108,17 @@ fun RichMarkdownDocument(
         onDispose { streamingParser.close() }
     }
     val document = if (streaming) {
-        remember(markdown, streamingParser) { streamingParser.update(markdown) }
+        var flushed by remember(streamingParser) { mutableStateOf<Pair<String, ParsedRichDocument>?>(null) }
+        val immediateDoc = remember(markdown, streamingParser) {
+            streamingParser.updateThrottled(markdown)
+        }
+        LaunchedEffect(markdown, streamingParser) {
+            if (streamingParser.hasPendingProjection) {
+                delay(StreamingRichMarkdownParser.STREAMING_REPROJECT_THROTTLE_MS)
+                flushed = markdown to streamingParser.flushPending()
+            }
+        }
+        flushed?.takeIf { it.first == markdown }?.second ?: immediateDoc
     } else {
         remember(markdown, genUiBudget) { RichMarkdownBlockCache.getOrParse(markdown, genUiBudget) }
     }

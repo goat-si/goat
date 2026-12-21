@@ -226,6 +226,44 @@ describe("GOAT 2 mobile RPC methods", () => {
     );
   });
 
+  it("wires attachments.delete to delete_attachment_upload and maps not_found cleanly (#6592)", async () => {
+    const result = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const host = makeHostDouble({
+            command: (frame) => {
+              if (frame.type === "delete_attachment_upload") {
+                if (frame.attachmentId === "att-missing") {
+                  return {
+                    type: "command_result",
+                    ok: false,
+                    error: { code: "not_found", reason: "attachment_not_found", message: "attachment not found", retryable: false },
+                  };
+                }
+                return { type: "command_result", ok: true, value: {} };
+              }
+              return undefined;
+            },
+          });
+          const session = yield* makeGoat2RpcSession(makePrepared(), host.socket);
+          yield* session.client[WS_METHODS.attachmentsDelete]({ attachmentId: "att-1" });
+          const missing = yield* Effect.flip(
+            session.client[WS_METHODS.attachmentsDelete]({ attachmentId: "att-missing" }),
+          );
+          return { missing, sent: host.sent };
+        }),
+      ),
+    );
+
+    expect(result.missing._tag).toBe("AssetAttachmentNotFoundError");
+    expect(result.sent).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: "delete_attachment_upload", attachmentId: "att-1" }),
+        expect.objectContaining({ type: "delete_attachment_upload", attachmentId: "att-missing" }),
+      ]),
+    );
+  });
+
   it("mints tool-output-image asset URLs via get_turn_item + create_asset_url (Pen asset path)", async () => {
     const result = await run(
       Effect.scoped(

@@ -496,26 +496,20 @@ impl MegazordInner {
         self.purge_superseded_dirty_cards(fallback_env, actions)?;
 
         let queue = self.shell_cache.shell_write_queue();
-        if tokio::runtime::Handle::try_current().is_ok() {
-            // P1-3: Never run blocking SQLite transactions on Pen's 2-thread Tokio runtime;
-            // enqueue onto the ordered FIFO shell-write worker shared with dirty-card flushes.
-            let weak = Weak::clone(&self.self_weak);
-            let env_owned = fallback_env.to_owned();
-            let actions_owned = actions.to_vec();
-            queue.enqueue(move || {
-                if let Some(inner) = weak.upgrade() {
-                    let _ = inner.apply_shell_persist_actions_locked(
-                        &env_owned,
-                        &actions_owned,
-                        now_ms,
-                    );
-                }
-            });
-            return Ok(());
-        }
-        queue.run_serialized_sync(|| {
-            self.apply_shell_persist_actions_locked(fallback_env, actions, now_ms)
-        })
+        // R-1 / P1-3: ALWAYS offload blocking shell-store SQLite transactions onto the ordered
+        // FIFO `goat-shell-writer` worker, even when `ingest_raw_frame` is called from non-Tokio
+        // native threads (iOS GCD `bulkQueue` / Android JVM `callbackPool`). `flush_dirty_shell_cards_sync`
+        // and `quiesce_and_close` serialize/drain this queue so FIFO ordering and durability hold.
+        let weak = Weak::clone(&self.self_weak);
+        let env_owned = fallback_env.to_owned();
+        let actions_owned = actions.to_vec();
+        queue.enqueue(move || {
+            if let Some(inner) = weak.upgrade() {
+                let _ =
+                    inner.apply_shell_persist_actions_locked(&env_owned, &actions_owned, now_ms);
+            }
+        });
+        Ok(())
     }
 
     fn apply_shell_persist_actions_locked(
