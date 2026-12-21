@@ -343,6 +343,7 @@ public struct ThreadComposerBarView: View {
                 cursorUTF16 = cursor
                 cursorRequest = cursor
             }
+            .id(viewModel.threadID)
 
             ComposerMentionMenu(
                 viewModel: viewModel,
@@ -355,6 +356,7 @@ public struct ThreadComposerBarView: View {
                 cursorUTF16 = cursor
                 cursorRequest = cursor
             }
+            .id(viewModel.threadID)
 
             ComposerSlashMenu(
                 viewModel: viewModel,

@@ -398,7 +398,7 @@ final class ComposerMentionSearch {
                         if !appsResult.computerUseEnabled {
                             computerUnavailableReason = reason
                         }
-                        if appsResult.apps.isEmpty && fileQuery == nil && effectiveThreadQuery == nil {
+                        if (!appsResult.computerUseEnabled || appsResult.apps.isEmpty) && fileQuery == nil && effectiveThreadQuery == nil {
                             errorMessage = reason
                         }
                     }

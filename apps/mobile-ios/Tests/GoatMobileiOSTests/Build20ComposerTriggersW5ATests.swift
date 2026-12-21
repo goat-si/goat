@@ -819,6 +819,23 @@ final class Build20ComposerTriggersW5ATests: XCTestCase {
         await search.load(fileQuery: nil, threadQuery: nil, fetchApps: true)
         XCTAssertEqual(search.errorMessage, "Computer use needs permissions on this host.")
 
+        // P2-1 (R2): When computerUseEnabled == false AND host still populates apps, @app: surfaces disabled reason.
+        let disabledSearch = ComposerMentionSearch(
+            debounceDuration: .zero,
+            search: { _ in [] },
+            fetchApps: {
+                ComposerDesktopAppsResult(
+                    apps: [ComposerDesktopAppItem(id: "com.apple.Safari", name: "Safari", running: true)],
+                    computerUseEnabled: false,
+                    unavailableReason: "Computer use is off for this host."
+                )
+            }
+        )
+        await disabledSearch.load(fileQuery: nil, threadQuery: nil, fetchApps: true)
+        XCTAssertTrue(disabledSearch.candidates.isEmpty)
+        XCTAssertEqual(disabledSearch.errorMessage, "Computer use is off for this host.")
+        XCTAssertEqual(disabledSearch.computerUnavailableReason, "Computer use is off for this host.")
+
         // P2-4: Strict provider matching must not leak another provider's commands or planMode.
         let store = LiveHostCatalogStore()
         store.updateProviders(
