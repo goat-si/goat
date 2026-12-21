@@ -4,7 +4,7 @@ import { ActivityIndicator, Platform, Pressable, Text, View } from "react-native
 import type { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { useQuietThreadShells } from "../../state/entities";
 import { scopedThreadKey } from "../../lib/scopedEntities";
-import { useAfterSheetGone } from "../goat-bot/useAfterSheetGone";
+import { useAfterSheetGone } from "../../lib/useAfterSheetGone";
 import { useMobileBoard } from "./useMobileBoard";
 import { MobileBoardSheet } from "./MobileBoardSheet";
 import { MobileBoardAdaptiveSplit } from "./MobileBoardAdaptiveSplit";
