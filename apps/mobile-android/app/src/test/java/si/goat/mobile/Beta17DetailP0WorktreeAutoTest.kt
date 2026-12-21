@@ -988,7 +988,20 @@ class Beta17DetailP0WorktreeAutoTest {
     @Test
     fun cgate_p0_3_worktreeCancelFallsBackToStopThreadCancelsDraftJobAndSequentialsWorkLocally() =
         runTest(UnconfinedTestDispatcher()) {
-            // 1. Unknown frame fallback -> stopThreadRun (canonical GOAT 2 stop_thread).
+            // 1. Real GOAT 2 host `bad_frame` ("not a valid cancel_worktree_setup frame") fallback -> stopThreadRun.
+            val badFrameClient = RecordingRpcClient().apply {
+                rpcHandler = {
+                    CoreValueResult.Failure(
+                        message = "not a valid cancel_worktree_setup frame",
+                        errorCode = "bad_frame",
+                    )
+                }
+            }
+            val badFrameRes = cancelWorktreeSetupRpc(badFrameClient, "env-1", "thr-wt-bad")
+            assertEquals(CoreActionResult.Accepted, badFrameRes)
+            assertEquals(listOf("env-1::thr-wt-bad"), badFrameClient.stoppedThreadRuns)
+
+            // 1b. Unknown frame fallback -> stopThreadRun (canonical GOAT 2 stop_thread).
             val fallbackClient = RecordingRpcClient().apply {
                 rpcHandler = { CoreValueResult.Failure("unknown frame type: cancel_worktree_setup") }
             }
