@@ -37,6 +37,7 @@ internal class LiveGoatCoreClientThreadFrames(
     private val liveCoveredInputIdsByThread = ConcurrentHashMap<String, MutableSet<String>>()
     private val liveSuppressedInputIdsByThread = ConcurrentHashMap<String, MutableSet<String>>()
     private val liveInputHumanByThread = ConcurrentHashMap<String, ConcurrentHashMap<String, Boolean>>()
+    private val liveReadAtMsByThread = ConcurrentHashMap<String, ConcurrentHashMap<String, Long>>()
     private val nonAssistantStreamItems = ConcurrentHashMap.newKeySet<String>()
     private val rawTextAppendDrivenItems = ConcurrentHashMap.newKeySet<String>()
     private val rawTextAppendBufferByScopedId = ConcurrentHashMap<String, String>()
@@ -83,12 +84,16 @@ internal class LiveGoatCoreClientThreadFrames(
         liveCoveredInputIdsByThread.remove(scopedId)
         liveSuppressedInputIdsByThread.remove(scopedId)
         liveInputHumanByThread.remove(scopedId)
+        liveReadAtMsByThread.remove(scopedId)
         nonAssistantStreamItems.removeAll { it.startsWith("$scopedId::") }
         clearRawStreamBuffer(scopedId)
     }
 
     fun clearEnvironment(environmentId: String) {
         threadCursorByScopedId.keys.removeAll { key ->
+            HostScopedThreadId.parse(key, environmentId).environmentId == environmentId
+        }
+        liveReadAtMsByThread.keys.removeAll { key ->
             HostScopedThreadId.parse(key, environmentId).environmentId == environmentId
         }
     }
@@ -237,7 +242,10 @@ internal class LiveGoatCoreClientThreadFrames(
             Collections.newSetFromMap(ConcurrentHashMap())
         }
         val inputHumanMap = liveInputHumanByThread.computeIfAbsent(scopedId) { ConcurrentHashMap() }
+        val readAtMsByInputId = liveReadAtMsByThread.computeIfAbsent(scopedId) { ConcurrentHashMap() }
+        if (replace) readAtMsByInputId.clear()
         val newlySuppressedIds = HashSet<String>()
+        var sawNewReadAt = false
         var sawAnonymousRunFinish = false
         var sawNewUserTurn = false
         var latestAssistantExcerpt: String? = null
@@ -264,7 +272,21 @@ internal class LiveGoatCoreClientThreadFrames(
                 }
                 "input.cancelled", "input.dropped" -> suppressInput(line)
                 "input.changed" -> if (line.optBoolean("cancelled", false)) suppressInput(line)
-                "input.delivered" -> if (line.optNonNullString("outcome").equals("refused", ignoreCase = true)) suppressInput(line)
+                "input.delivered" -> {
+                    val outcome = line.optNonNullString("outcome")
+                    if (outcome.equals("refused", ignoreCase = true)) {
+                        suppressInput(line)
+                    } else if (outcome.equals("accepted", ignoreCase = true)) {
+                        val iid = lineInputId(line)
+                        val at = tsMs ?: clockMs()
+                        if (iid.isNotEmpty() && at > 0L && readAtMsByInputId.putIfAbsent(iid, at) == null) sawNewReadAt = true
+                    }
+                }
+                "input.steer_read" -> {
+                    val iid = lineInputId(line)
+                    val at = tsMs ?: clockMs()
+                    if (iid.isNotEmpty() && at > 0L && readAtMsByInputId.putIfAbsent(iid, at) == null) sawNewReadAt = true
+                }
                 "item.completed" -> {
                     val nested = line.optJSONObject("item")
                     if (nested != null && nested.optNonNullString("type").equals("user_message", ignoreCase = true)) {
@@ -279,7 +301,15 @@ internal class LiveGoatCoreClientThreadFrames(
                 }
                 "run.started" -> {
                     val rid = line.optNonNullString("runId").trim()
-                    if (rid.isNotEmpty() && !runStartMsById.containsKey(rid)) runStartMsById[rid] = tsMs ?: clockMs()
+                    val startedMs = tsMs ?: clockMs()
+                    if (rid.isNotEmpty() && !runStartMsById.containsKey(rid)) runStartMsById[rid] = startedMs
+                    val inputIds = line.optJSONArray("inputIds")
+                    if (inputIds != null && startedMs > 0L) {
+                        for (k in 0 until inputIds.length()) {
+                            val iid = inputIds.optString(k, "").trim()
+                            if (iid.isNotEmpty() && readAtMsByInputId.putIfAbsent(iid, startedMs) == null) sawNewReadAt = true
+                        }
+                    }
                 }
                 "run.finished" -> {
                     val rid = line.optNonNullString("runId").trim()
@@ -304,7 +334,9 @@ internal class LiveGoatCoreClientThreadFrames(
                 resolutionObjects.add(line)
                 continue
             }
-            LiveGoatCoreClientProjections.parseLogLine(line, index, hostRequestIdByItemId, runStartMsById, inputHumanMap)?.let { item ->
+            LiveGoatCoreClientProjections.parseLogLine(
+                line, index, hostRequestIdByItemId, runStartMsById, inputHumanMap, readAtMsByInputId,
+            )?.let { item ->
                 if (item.kind == ThreadMessageKind.ASSISTANT &&
                     !item.isStreaming &&
                     item.stallNotice == null &&
@@ -340,7 +372,9 @@ internal class LiveGoatCoreClientThreadFrames(
         if (maxSeq > 0L) latestSeqByThread[scopedId] = maxSeq
         val hasRunBoundaryUpdates = runStartMsById.isNotEmpty() || runFinishMsById.isNotEmpty() || sawAnonymousRunFinish
         val hasCompletedAssistant = parsedItems.any { it.kind == ThreadMessageKind.ASSISTANT && !it.isStreaming && !it.isNotificationAck }
-        if (parsedItems.isEmpty() && resolutionObjects.isEmpty() && newlySuppressedIds.isEmpty() && !hasRunBoundaryUpdates && !replace) return
+        if (parsedItems.isEmpty() && resolutionObjects.isEmpty() && newlySuppressedIds.isEmpty() &&
+            !hasRunBoundaryUpdates && !sawNewReadAt && !replace
+        ) return
 
         val nowMs = clockMs()
         var settledActiveRun = false
@@ -373,6 +407,15 @@ internal class LiveGoatCoreClientThreadFrames(
             ).toMutableList()
             for (resObj in resolutionObjects) {
                 LiveGoatCoreClientProjections.applyRequestResolution(resObj, merged)
+            }
+            if (readAtMsByInputId.isNotEmpty()) {
+                for (mIdx in merged.indices) {
+                    val cur = merged[mIdx]
+                    if (cur.kind == ThreadMessageKind.USER && cur.readAtEpochMs == null) {
+                        val readAt = readAtMsByInputId[cur.id]
+                        if (readAt != null && readAt > 0L) merged[mIdx] = cur.copy(readAtEpochMs = readAt)
+                    }
+                }
             }
             if (evictPartial) {
                 streamingDeltaFlows[scopedId]?.value = ""

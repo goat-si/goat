@@ -334,6 +334,142 @@ pub(crate) fn recheck_ref_tap_cover(elements: &[CoverElement], target_ref: &str)
     }
 }
 
+fn is_secure_role(role: &str) -> bool {
+    role.contains("secure") || role.contains("password")
+}
+
+fn is_editable_text_role(role: &str) -> bool {
+    matches!(
+        role,
+        "textfield" | "textarea" | "searchfield" | "edittext" | "textbox" | "combobox" | "textview"
+    )
+}
+
+/// Finds a safe text-area focus point inside `target_ref` that avoids interactive child controls
+/// (such as inline attachment chips inside a composer, #6590), keyboard bands, modals, and
+/// secure elements.
+pub(crate) fn find_safe_fill_focus_point(
+    elements: &[CoverElement],
+    target_ref: &str,
+) -> Option<(f64, f64)> {
+    let mut matches = elements
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.ref_id == target_ref);
+    let (ti, target) = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    let t = &target.bounds;
+    if !positive(t) || !target.enabled || target.is_secure {
+        return None;
+    }
+    let target_role = norm(&target.role);
+    if is_keyboard(&target_role)
+        || is_modal(&target_role)
+        || is_secure_role(&target_role)
+        || !is_editable_text_role(&target_role)
+    {
+        return None;
+    }
+    let others: Vec<(usize, &CoverElement)> = elements
+        .iter()
+        .enumerate()
+        .filter(|(j, e)| *j != ti && positive(&e.bounds))
+        .collect();
+    if others.iter().any(|(_, e)| is_modal(&norm(&e.role))) {
+        return None;
+    }
+
+    let keyboard: Vec<&CoverElement> = others
+        .iter()
+        .map(|(_, e)| *e)
+        .filter(|e| is_keyboard(&norm(&e.role)))
+        .collect();
+    let in_keyboard_band = |px: f64, py: f64| -> bool {
+        if keyboard.is_empty() {
+            return false;
+        }
+        let top = keyboard
+            .iter()
+            .map(|e| e.bounds.y)
+            .fold(f64::INFINITY, f64::min);
+        let left = keyboard
+            .iter()
+            .map(|e| e.bounds.x)
+            .fold(f64::INFINITY, f64::min);
+        let right = keyboard
+            .iter()
+            .map(|e| e.bounds.x + e.bounds.width)
+            .fold(f64::NEG_INFINITY, f64::max);
+        py >= top && px >= left && px <= right
+    };
+
+    let screen = others.iter().map(|(_, e)| e.bounds).fold(*t, |acc, b| {
+        let x = acc.x.min(b.x);
+        let y = acc.y.min(b.y);
+        BoundingBox {
+            x,
+            y,
+            width: (acc.x + acc.width).max(b.x + b.width) - x,
+            height: (acc.y + acc.height).max(b.y + b.height) - y,
+        }
+    });
+
+    let point_is_safe = |px: f64, py: f64| -> bool {
+        if !contains_point(t, px, py) || in_keyboard_band(px, py) {
+            return false;
+        }
+        for &(j, o) in &others {
+            if !contains_point(&o.bounds, px, py) {
+                continue;
+            }
+            let role = norm(&o.role);
+            if o.is_secure || is_secure_role(&role) {
+                return false;
+            }
+            if is_scroll_bar_indicator(&role, &o.label, o.is_secure) {
+                continue;
+            }
+            // Unlike tap recheck, interactive child elements (such as attachment chips or
+            // inline buttons) inside the editable target are treated as obstacles so focusing
+            // the input never taps them. Only passive text/label content or structural wrappers
+            // are ignored inside the target.
+            if encloses(t, &o.bounds)
+                && (matches!(role.as_str(), "statictext" | "text" | "label")
+                    || is_structural(&role))
+            {
+                continue;
+            }
+            let ancestor = j < ti && is_structural(&role);
+            let window_root = is_window_root(&role) && encloses(&o.bounds, &screen);
+            if encloses(&o.bounds, t) && (ancestor || window_root) {
+                continue;
+            }
+            return false;
+        }
+        true
+    };
+
+    let inset_x = (t.width * 0.1).clamp(4.0, 16.0).min(t.width * 0.45);
+    let inset_y = (t.height * 0.2).clamp(4.0, 14.0).min(t.height * 0.45);
+    let candidates = [
+        (t.x + t.width - inset_x, t.y + t.height - inset_y),
+        (t.x + inset_x, t.y + t.height - inset_y),
+        (t.x + t.width - inset_x, t.y + t.height * 0.5),
+        (t.x + inset_x, t.y + t.height * 0.5),
+        (t.x + t.width * 0.5, t.y + t.height - inset_y),
+        (t.x + t.width - inset_x, t.y + inset_y),
+        (t.x + inset_x, t.y + inset_y),
+        (t.x + t.width * 0.5, t.y + inset_y),
+        (t.x + t.width * 0.75, t.y + t.height * 0.5),
+        (t.x + t.width * 0.25, t.y + t.height * 0.5),
+    ];
+    candidates
+        .into_iter()
+        .find(|&(px, py)| point_is_safe(px, py))
+}
+
 #[cfg(test)]
 #[path = "cover_tests.rs"]
 mod tests;

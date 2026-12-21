@@ -641,6 +641,9 @@ export interface RustShellQueryAdapter {
     cursor?: RustCardQueryCursor | null,
     limit?: number,
   ) => Promise<RustShellCardsPage>;
+  readonly getShellCards?: (
+    keys: ReadonlyArray<RustShellCardKey>,
+  ) => Promise<ReadonlyArray<RustShellCardRecord>>;
   readonly shellSummary: () => Promise<RustShellSummary>;
   readonly trimMemory: () => Promise<RustShellTrimReport>;
 }
@@ -653,6 +656,11 @@ export function createRustShellQueryAdapter(native: RustShellStoreNative): RustS
         cursor,
         Math.max(1, Math.min(RUST_SHELL_MAX_PAGE_LIMIT, Math.floor(limit))),
       ),
+    ...(typeof native.getShellCards === "function"
+      ? {
+          getShellCards: (keys: ReadonlyArray<RustShellCardKey>) => native.getShellCards!(keys),
+        }
+      : {}),
     shellSummary: () => native.shellSummary(),
     trimMemory: () => native.trimMemory(),
   };

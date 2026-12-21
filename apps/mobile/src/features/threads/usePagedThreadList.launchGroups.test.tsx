@@ -58,6 +58,18 @@ vi.mock("../../state/olderSettledShelf", () => ({
 vi.mock("./remoteLauncherReads", () => ({ useRemoteLauncherReads: () => {} }));
 
 import { mobilePreferencesAtom } from "../../state/preferences";
+import {
+  createActiveRustShellStore,
+  queryCardsInMemoryFallback,
+  setActiveRustShellStore,
+  summarizeCardsInMemoryFallback,
+  type RustCardQueryCursor,
+  type RustShellCardKey,
+  type RustShellCardRecord,
+  type RustShellKvEntry,
+  type RustShellStoreNative,
+} from "../../persistence/rustShellStore";
+import { syncLiveShellThreadsToRustIndex } from "../../state/rustShellQueries";
 import { resetThreadListV2LaunchGroupSession } from "./use-thread-list-v2-launch-groups";
 import { usePagedThreadList } from "./usePagedThreadList";
 
@@ -597,6 +609,534 @@ describe("OPT-19 / OPT-5 open P2: saved & route-expanded launch group 25-row ini
       ]);
     } finally {
       await act(async () => root.unmount());
+      registry.dispose();
+    }
+  });
+
+  it("wires active Rust store end-to-end: exact 1,000 launcher count collapsed (0 children loaded), lazy 25-row SQLite expansion without unnecessary host fetch, and exact Show more (N) without host double-counting + omittedCount", async () => {
+    const cardMap = new Map<string, RustShellCardRecord>();
+    const kvMap = new Map<string, RustShellKvEntry>();
+    const native: RustShellStoreNative = {
+      start: async () => ({ phase: "active" }),
+      getKv: async (k) => kvMap.get(k) ?? null,
+      getKvBatch: async (keys) => keys.flatMap((k) => (kvMap.has(k) ? [kvMap.get(k)!] : [])),
+      listKvPrefix: async (prefix) => [...kvMap.values()].filter((e) => e.key.startsWith(prefix)),
+      putKv: async (key, value, version, updatedAtMs, expiresAtMs) => {
+        kvMap.set(key, { key, value, version, updatedAtMs, expiresAtMs });
+        return { status: "saved" };
+      },
+      deleteKv: async (k) => {
+        kvMap.delete(k);
+        return { status: "saved" };
+      },
+      pruneExpiredKv: async () => ({ status: "saved" }),
+      clearKvPrefix: async (prefix) => {
+        for (const k of [...kvMap.keys()]) if (k.startsWith(prefix)) kvMap.delete(k);
+        return { status: "saved" };
+      },
+      clearAllKv: async () => {
+        kvMap.clear();
+        return { status: "saved" };
+      },
+      upsertShellCards: async (cards) => {
+        for (const c of cards) cardMap.set(`${c.machineId}\0${c.threadId}`, c);
+        return { status: "saved" };
+      },
+      deleteShellCards: async (keys) => {
+        for (const k of keys) cardMap.delete(`${k.machineId}\0${k.threadId}`);
+        return { status: "saved" };
+      },
+      syncShellDelta: async (upserts, deletes, kvPuts, kvDeletes) => {
+        for (const c of upserts) cardMap.set(`${c.machineId}\0${c.threadId}`, c);
+        for (const k of deletes) cardMap.delete(`${k.machineId}\0${k.threadId}`);
+        for (const e of kvPuts) kvMap.set(e.key, e);
+        for (const k of kvDeletes) kvMap.delete(k);
+        return { status: "saved" };
+      },
+      clearShellMachine: async (machineId) => {
+        for (const [k, c] of [...cardMap.entries()]) if (c.machineId === machineId) cardMap.delete(k);
+        return { status: "saved" };
+      },
+      clearAllShellCards: async () => {
+        cardMap.clear();
+        return { status: "saved" };
+      },
+      queryShellCards: async (filter, cursor: RustCardQueryCursor | null, limit: number) =>
+        queryCardsInMemoryFallback([...cardMap.values()], filter, cursor, limit),
+      getShellCards: async (keys: ReadonlyArray<RustShellCardKey>) =>
+        keys.flatMap((k) => {
+          const rec = cardMap.get(`${k.machineId}\0${k.threadId}`);
+          return rec !== undefined ? [rec] : [];
+        }),
+      shellSummary: async () => summarizeCardsInMemoryFallback([...cardMap.values()]),
+      trimMemory: async () => ({
+        ran: true,
+        closedReaders: 0,
+        vacuumedPages: 0,
+        walBytesBefore: 0,
+        walBytesAfter: 0,
+      }),
+    };
+
+    const rustStore = createActiveRustShellStore(native);
+    setActiveRustShellStore(rustStore);
+
+    const hostRequests: ProjectCardRequest[] = [];
+    const pager = new ProjectCardPager(async (request): Promise<ProjectPageAnswer> => {
+      hostRequests.push(request);
+      return { cards: [], pages: [] };
+    }, () => undefined);
+    // Simulate a launch_pages/2 host whose launch totalCount covers local + cross-machine children.
+    if (
+      typeof (pager as { setCrossMachineLaunchSupport?: (v: boolean) => void })
+        .setCrossMachineLaunchSupport === "function"
+    ) {
+      (pager as { setCrossMachineLaunchSupport: (v: boolean) => void }).setCrossMachineLaunchSupport(
+        true,
+      );
+    } else {
+      Object.defineProperty(pager, "crossMachineLaunchSupported", {
+        value: true,
+        configurable: true,
+      });
+    }
+
+    // Build 1 launcher (GOAT2GOAT) + 200 folded SQLite children (1 running) + 120 ordinary idle roots on proj-1.
+    // Host reports 1,000 total children (800 unsent beyond SQLite's 200 -> 1,000 exact total!)
+    // AND host ProjectCardPage reports proj-1 has 150 total roots, 100 remaining, omittedCount: 3.
+    // Because SQLite already holds 121 roots in proj-1 (120 idle + 1 launcher), host unloaded beyond SQLite
+    // is min(100, 150 - 121) = 29 (ZERO double-counting of the 121 roots already in SQLite!).
+    const baseMs = Date.parse(NOW);
+    const goat2goat = makeShell("goat2goat");
+    const projectId = String(goat2goat.projectId);
+    const children200: EnvironmentThreadShell[] = Array.from({ length: 200 }, (_, i) => {
+      const base = makeShell(`g2g-child-${String(i).padStart(3, "0")}`, "goat2goat");
+      const iso = new Date(baseMs - 300_000 - i * 10).toISOString();
+      return {
+        ...base,
+        updatedAt: iso,
+        latestUserMessageAt: iso,
+        lastVisitedAt: iso,
+        ...(i === 150 ? { runtime: { status: "running" as const } } : {}),
+      } as EnvironmentThreadShell;
+    });
+    const idleRoots120: EnvironmentThreadShell[] = Array.from({ length: 120 }, (_, i) => {
+      const base = makeShell(`idle-root-${String(i).padStart(3, "0")}`);
+      const iso = new Date(baseMs - 600_000 - i * 1_000).toISOString();
+      return {
+        ...base,
+        updatedAt: iso,
+        latestUserMessageAt: iso,
+        lastVisitedAt: iso,
+      };
+    });
+    const allThreads = [goat2goat, ...children200, ...idleRoots120];
+    await syncLiveShellThreadsToRustIndex(rustStore, allThreads, { nowMs: baseMs });
+
+    pager.replace([
+      {
+        projectId,
+        totalCount: 150,
+        remaining: 100,
+        omittedCount: 3,
+        before: "proj-cur-1",
+      },
+      {
+        projectId: null,
+        parentThreadId: "goat2goat",
+        totalCount: 1000,
+        remaining: 990,
+        before: "launch-cur-1",
+      },
+    ]);
+    mocks.pagers.set(ENV_ID, pager);
+
+    const registry = AtomRegistry.make();
+    registry.set(preferencesAtom, AsyncResult.success({}));
+
+    let latest: ReturnType<typeof usePagedThreadList> | undefined;
+    const envs = new Set([ENV_ID]);
+
+    function Probe() {
+      const value = usePagedThreadList({
+        threads: allThreads,
+        pendingTasks: [],
+        environmentId: null,
+        projectRefs: null,
+        searchQuery: "",
+        searchMatches: new Map(),
+        settlementEnvironmentIds: envs,
+        snoozeEnvironmentIds: envs,
+        pinReorderEnvironmentIds: envs,
+        activeReorderEnvironmentIds: envs,
+        queuedThreadKeys: new Set(),
+        connected: [ENV_ID],
+        projectKey: null,
+        visible: true,
+        now: NOW,
+        pendingOrder: null,
+        shelfPreferencesLoaded: true,
+        workingShelfEnabled: false,
+        workingShelfExpanded: true,
+        snoozedShelfExpanded: true,
+        settledShelfExpanded: true,
+        selectedThreadKey: null,
+      });
+      useLayoutEffect(() => {
+        latest = value;
+      });
+      return null;
+    }
+
+    const flushMicrotasks = async () => {
+      for (let i = 0; i < 6; i += 1) {
+        await Promise.resolve();
+      }
+    };
+
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const root = createRoot(document.createElement("div"));
+    try {
+      await act(async () => {
+        root.render(
+          <RegistryContext.Provider value={registry}>
+            <Probe />
+          </RegistryContext.Provider>,
+        );
+        await flushMicrotasks();
+      });
+
+      // Collapsed GOAT2GOAT: 0 child rows rendered, exact 1000 threads + 1 running, and NO host children read!
+      expect(latest?.layout.items.some((item) => String(item.thread.id).startsWith("g2g-child-"))).toBe(false);
+      const collapsedGroup = latest?.layout.launchMarkers?.find(
+        (m) => m.entry.kind === "launch-group" && m.entry.parentKey === `${ENV_ID}:goat2goat`,
+      );
+      expect(collapsedGroup?.entry).toMatchObject({
+        kind: "launch-group",
+        expanded: false,
+        loaded: 0,
+        label: "1000 threads · 1 running",
+      });
+      expect(hostRequests).toEqual([]);
+
+      // Fix 4: Show more (N) reports exact remaining roots (NOT +1!) with ZERO double-counting:
+      // 121 SQLite roots total (1 goat2goat family + 120 ordinary idle roots).
+      // Page 1 loads 60 roots (1 goat2goat + 59 idle). PREVIEW shows 10 idle -> project.hiddenIdle = 49.
+      // sqliteRemainingRoots = 121 - 60 = 61.
+      // Host ProjectCardPage has totalCount 150, remaining 100; SQLite already has 121 -> unloaded = 150 - 121 = 29.
+      // Host omittedCount = 3.
+      // Total hidden = 49 + 61 + 29 + 3 = 142! (10 visible ordinary + 1 family + 142 hidden = 153 = 150 + 3 omitted!)
+      expect(latest?.paging.hidden).toBe(142);
+
+      // Expand GOAT2GOAT: lazily queries 25 active-first children from SQLite (ZERO host nextChildren call since SQLite has 200 >= 25!)
+      await act(async () => {
+        registry.set(
+          preferencesAtom,
+          AsyncResult.success({
+            threadListLaunchGroupsExpanded: { [`${ENV_ID}:goat2goat`]: true },
+          }),
+        );
+        await flushMicrotasks();
+      });
+      const renderedChildren1 =
+        latest?.layout.items.filter((item) => String(item.thread.id).startsWith("g2g-child-")) ?? [];
+      expect(renderedChildren1).toHaveLength(25);
+      // Running child #150 sorts FIRST!
+      expect(renderedChildren1[0]?.thread.id).toBe("g2g-child-150");
+      expect(hostRequests).toEqual([]);
+
+      // Tap "+25 more": loads next 25 from SQLite (50 total) still without needing host nextChildren!
+      await act(async () => {
+        latest?.launchGroups.showAll(`${ENV_ID}:goat2goat`);
+        await flushMicrotasks();
+      });
+      const renderedChildren2 =
+        latest?.layout.items.filter((item) => String(item.thread.id).startsWith("g2g-child-")) ?? [];
+      expect(renderedChildren2).toHaveLength(50);
+      expect(hostRequests).toEqual([]);
+      const moreMarker = latest?.layout.launchMarkers?.find(
+        (m) => m.entry.kind === "launch-more" && m.entry.parentKey === `${ENV_ID}:goat2goat`,
+      );
+      expect(moreMarker?.entry).toMatchObject({ kind: "launch-more", hidden: 950 });
+    } finally {
+      await act(async () => {
+        root.unmount();
+        setActiveRustShellStore(null);
+        await flushMicrotasks();
+      });
+      registry.dispose();
+    }
+  });
+
+  it("P1-3, P1-6, P2-3: skips launcherKey queries on legacy v2 Rust stores, avoids re-querying expanded children on streaming threadByKey ticks, and requires localOnly for local-machine listWindow omittedCount", async () => {
+    const flushMicrotasks = async () => {
+      for (let i = 0; i < 6; i += 1) {
+        await Promise.resolve();
+      }
+    };
+
+    const makeMockNative = (opts: { readonly legacyV2: boolean }) => {
+      const kvMap = new Map<string, RustShellKvEntry>();
+      const cardMap = new Map<string, RustShellCardRecord>();
+      const launcherKeyQueries: Array<string> = [];
+      const native: RustShellStoreNative = {
+        start: async () => undefined,
+        getKv: async (key) => kvMap.get(key) ?? null,
+        getKvBatch: async (keys) => keys.flatMap((k) => (kvMap.has(k) ? [kvMap.get(k)!] : [])),
+        listKvPrefix: async () => [],
+        putKv: async (key, value, version, updatedAtMs, expiresAtMs) => {
+          kvMap.set(key, { key, value, version, updatedAtMs, expiresAtMs });
+          return { status: "saved" };
+        },
+        deleteKv: async (key) => {
+          kvMap.delete(key);
+          return { status: "saved" };
+        },
+        pruneExpiredKv: async () => ({ status: "saved" }),
+        clearKvPrefix: async () => ({ status: "saved" }),
+        clearAllKv: async () => ({ status: "saved" }),
+        upsertShellCards: async (cards) => {
+          for (const c of cards) cardMap.set(`${c.machineId}\0${c.threadId}`, c);
+          return { status: "saved" };
+        },
+        deleteShellCards: async (keys) => {
+          for (const k of keys) cardMap.delete(`${k.machineId}\0${k.threadId}`);
+          return { status: "saved" };
+        },
+        syncShellDelta: async (upserts, deletes, kvPuts, kvDeletes) => {
+          for (const c of upserts) cardMap.set(`${c.machineId}\0${c.threadId}`, c);
+          for (const k of deletes) cardMap.delete(`${k.machineId}\0${k.threadId}`);
+          for (const e of kvPuts) kvMap.set(e.key, e);
+          for (const k of kvDeletes) kvMap.delete(k);
+          return { status: "saved" };
+        },
+        clearShellMachine: async (machineId) => {
+          for (const [k, c] of [...cardMap.entries()]) if (c.machineId === machineId) cardMap.delete(k);
+          return { status: "saved" };
+        },
+        clearAllShellCards: async () => {
+          cardMap.clear();
+          return { status: "saved" };
+        },
+        queryShellCards: async (filter, cursor: RustCardQueryCursor | null, limit: number) => {
+          if (filter.launcherKey != null) {
+            launcherKeyQueries.push(filter.launcherKey);
+          }
+          return queryCardsInMemoryFallback([...cardMap.values()], filter, cursor, limit);
+        },
+        ...(opts.legacyV2
+          ? {}
+          : {
+              getShellCards: async (keys: ReadonlyArray<RustShellCardKey>) =>
+                keys.flatMap((k) => {
+                  const rec = cardMap.get(`${k.machineId}\0${k.threadId}`);
+                  return rec !== undefined ? [rec] : [];
+                }),
+            }),
+        shellSummary: async () => {
+          const full = summarizeCardsInMemoryFallback([...cardMap.values()]);
+          if (opts.legacyV2) {
+            return {
+              totalCards: full.totalCards,
+              archivedCards: full.archivedCards,
+              totalRunning: full.totalRunning,
+              totalNeedsYou: full.totalNeedsYou,
+              machines: full.machines.map(({ rootCards: _drop, ...m }) => m),
+            };
+          }
+          return full;
+        },
+        trimMemory: async () => ({
+          ran: true,
+          closedReaders: 0,
+          vacuumedPages: 0,
+          walBytesBefore: 0,
+          walBytesAfter: 0,
+        }),
+      };
+      return { native, launcherKeyQueries };
+    };
+
+    const baseMs = Date.parse(NOW);
+    const parent = makeShell("launcher");
+    const child = makeShell("child-0", "launcher");
+    const envs = new Set([ENV_ID]);
+
+    const pager = new ProjectCardPager(async () => ({ cards: [], pages: [] }), () => undefined);
+    const listListeners = new Set<() => void>();
+    const origSubscribe = pager.subscribe;
+    Object.defineProperty(pager, "subscribe", {
+      value: (listener: () => void) => {
+        listListeners.add(listener);
+        const unsub = origSubscribe(listener);
+        return () => {
+          listListeners.delete(listener);
+          unsub();
+        };
+      },
+      configurable: true,
+    });
+    let currentListWindow: {
+      readonly request: { readonly kind: "list"; readonly nodeId?: string; readonly localOnly?: boolean };
+      readonly totalCount: number;
+      readonly remaining: number;
+      readonly omittedCount: number;
+      readonly partial: boolean;
+      readonly loading: boolean;
+      readonly failed: boolean;
+    } | null = null;
+    Object.defineProperty(pager, "getListSnapshot", {
+      value: () => currentListWindow,
+      configurable: true,
+    });
+    mocks.pagers.set(ENV_ID, pager);
+
+    // Part 1 (P1-3): Legacy v2 native store (no totalRoots/launchers) must NEVER issue launcherKey queries when expanded!
+    const v2Mock = makeMockNative({ legacyV2: true });
+    const v2Store = createActiveRustShellStore(v2Mock.native);
+    setActiveRustShellStore(v2Store);
+    await syncLiveShellThreadsToRustIndex(v2Store, [parent, child], { nowMs: baseMs });
+
+    const registry = AtomRegistry.make();
+    registry.set(
+      preferencesAtom,
+      AsyncResult.success({
+        threadListLaunchGroupsExpanded: { [`${ENV_ID}:launcher`]: true },
+      }),
+    );
+
+    let latest: ReturnType<typeof usePagedThreadList> | undefined;
+    function Probe(props: {
+      readonly threads: readonly EnvironmentThreadShell[];
+      readonly environmentId: EnvironmentId | null;
+    }) {
+      const value = usePagedThreadList({
+        threads: props.threads,
+        pendingTasks: [],
+        environmentId: props.environmentId,
+        projectRefs: null,
+        searchQuery: "",
+        searchMatches: new Map(),
+        settlementEnvironmentIds: envs,
+        snoozeEnvironmentIds: envs,
+        pinReorderEnvironmentIds: envs,
+        activeReorderEnvironmentIds: envs,
+        queuedThreadKeys: new Set(),
+        connected: [ENV_ID],
+        projectKey: null,
+        visible: true,
+        now: NOW,
+        pendingOrder: null,
+        shelfPreferencesLoaded: true,
+        workingShelfEnabled: false,
+        workingShelfExpanded: true,
+        snoozedShelfExpanded: true,
+        settledShelfExpanded: true,
+        selectedThreadKey: null,
+      });
+      useLayoutEffect(() => {
+        latest = value;
+      });
+      return null;
+    }
+
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const root = createRoot(document.createElement("div"));
+    try {
+      await act(async () => {
+        root.render(
+          <RegistryContext.Provider value={registry}>
+            <Probe threads={[parent, child]} environmentId={null} />
+          </RegistryContext.Provider>,
+        );
+        await flushMicrotasks();
+      });
+      expect(v2Mock.launcherKeyQueries).toEqual([]);
+
+      // Part 2 (P1-6): Under v3 store, streaming updates to an unrelated shell (or even the child's
+      // title when storeRevision hasn't bumped) must NOT re-query `launcherKey`, while expanded
+      // children synchronously reflect the updated shell via `useMemo`!
+      const v3Mock = makeMockNative({ legacyV2: false });
+      const v3Store = createActiveRustShellStore(v3Mock.native);
+      // Freeze live index bump for streaming-only ticks by capturing the initial revision after sync
+      await syncLiveShellThreadsToRustIndex(v3Store, [parent, child], { nowMs: baseMs });
+      // Stub `upsertLiveCards` to no-op on subsequent ticks so we isolate `threadByKey` identity changes
+      const origUpsertLive = v3Store.cardSync.upsertLiveCards;
+      let allowLiveBump = false;
+      (v3Store.cardSync as { upsertLiveCards: typeof origUpsertLive }).upsertLiveCards = async (
+        ...args
+      ) =>
+        allowLiveBump && origUpsertLive !== undefined
+          ? origUpsertLive(...args)
+          : { status: "deferred" as const, reason: "test-streaming-tick" };
+      await act(async () => {
+        setActiveRustShellStore(v3Store);
+        root.render(
+          <RegistryContext.Provider value={registry}>
+            <Probe threads={[parent, child]} environmentId={null} />
+          </RegistryContext.Provider>,
+        );
+        await flushMicrotasks();
+      });
+      expect(v3Mock.launcherKeyQueries).toEqual([`${ENV_ID}:launcher`]);
+
+      // Stream 3 ticks creating new `threads` & `threadByKey` references with updated child title!
+      for (let tick = 1; tick <= 3; tick += 1) {
+        const updatedChild = { ...child, title: `Streamed Title #${tick}` };
+        await act(async () => {
+          root.render(
+            <RegistryContext.Provider value={registry}>
+              <Probe threads={[parent, updatedChild]} environmentId={null} />
+            </RegistryContext.Provider>,
+          );
+          await flushMicrotasks();
+        });
+      }
+      // ZERO additional SQLite launcherKey queries across all 3 streaming ticks!
+      expect(v3Mock.launcherKeyQueries).toHaveLength(1);
+      // Expanded child synchronously reflects the latest streamed title from `threadByKey`!
+      const renderedChild = latest?.layout.items.find((item) => String(item.thread.id) === "child-0");
+      expect(renderedChild?.thread.title).toBe("Streamed Title #3");
+
+      // Part 3 (P2-3): When viewing the local machine (`environmentId = ENV_ID`, so `transport !== null && node === undefined`),
+      // a fleet-wide `listWindow` (`localOnly` absent) must NOT add `omittedCount`; `localOnly: true` MUST add it!
+      allowLiveBump = true;
+      await act(async () => {
+        setActiveRustShellStore(null);
+        currentListWindow = {
+          request: { kind: "list" },
+          totalCount: 50,
+          remaining: 0,
+          omittedCount: 7,
+          partial: true,
+          loading: false,
+          failed: false,
+        };
+        for (const notify of listListeners) notify();
+        root.render(
+          <RegistryContext.Provider value={registry}>
+            <Probe threads={[parent]} environmentId={ENV_ID} />
+          </RegistryContext.Provider>,
+        );
+        await flushMicrotasks();
+      });
+      expect(latest?.paging.hidden).toBe(0);
+
+      await act(async () => {
+        currentListWindow = {
+          ...currentListWindow!,
+          request: { kind: "list", localOnly: true },
+        };
+        for (const notify of listListeners) notify();
+        await flushMicrotasks();
+      });
+      expect(latest?.paging.hidden).toBe(7);
+    } finally {
+      await act(async () => {
+        root.unmount();
+        setActiveRustShellStore(null);
+        await flushMicrotasks();
+      });
       registry.dispose();
     }
   });

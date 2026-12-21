@@ -147,7 +147,11 @@ extension LiveGoatCoreClient {
                     return owner.nodeID
                 }
             )
+            let previousHubCount = cachedRemotePoolBotsByHub.count
             cachedRemotePoolBotsByHub = cachedRemotePoolBotsByHub.filter { activeHubs.contains($0.key) }
+            if cachedRemotePoolBotsByHub.count != previousHubCount {
+                workspaceStateGeneration &+= 1
+            }
             remotePoolHubRetryAttemptByHub = remotePoolHubRetryAttemptByHub.filter { activeHubs.contains($0.key) }
             remotePoolHubRetryPendingHubs = remotePoolHubRetryPendingHubs.intersection(activeHubs)
             remotePoolHubRetryExhaustedKeyByHub = remotePoolHubRetryExhaustedKeyByHub.filter { activeHubs.contains($0.key) }
@@ -261,6 +265,7 @@ extension LiveGoatCoreClient {
                               currentOwner.nodeID == candidate.hubNodeID,
                               currentOwner.cacheRevisionKey == candidate.revisionKey else { return (false, nil) }
                         cachedRemotePoolBotsByHub[candidate.hubNodeID] = (revisionKey: candidate.revisionKey, rawJSON: raw)
+                        workspaceStateGeneration &+= 1
                         remotePoolHubRetryAttemptByHub.removeValue(forKey: candidate.hubNodeID)
                         remotePoolHubRetryPendingHubs.remove(candidate.hubNodeID)
                         remotePoolHubRetryExhaustedKeyByHub.removeValue(forKey: candidate.hubNodeID)

@@ -14,6 +14,7 @@ import {
   type AssetResource,
   type AttachmentCreateUploadUrlInput,
   type AttachmentCreateUploadUrlResult,
+  type AttachmentDeleteInput,
 } from "@goat2/contracts";
 import { isKnownTurnItem, type AttachmentImageMimeType } from "@goat2/contracts-rs";
 import {
@@ -486,6 +487,26 @@ export function createGoat2AttachmentUploadUrl(
   );
 }
 
+export function deleteGoat2AttachmentUpload(
+  wire: Goat2Wire,
+  input: AttachmentDeleteInput,
+) {
+  return wire.command({ type: "delete_attachment_upload", attachmentId: input.attachmentId }).pipe(
+    Effect.asVoid,
+    Effect.mapError((error) => {
+      if (
+        error instanceof Goat2CommandError &&
+        (error.reason === "attachment_not_found" || error.reason === "not_found")
+      ) {
+        return new AssetAttachmentNotFoundError({
+          resource: { _tag: "attachment", attachmentId: input.attachmentId },
+        });
+      }
+      return error;
+    }),
+  );
+}
+
 export function resolveGoat2InlineToolOutputImage(
   wire: Goat2Wire,
   input: Goat2InlineToolOutputImageInput,
@@ -588,6 +609,8 @@ export const registerGoat2MediaMethods = () => ({
     createGoat2AssetUrl(wire, input as AssetCreateUrlInput),
   [WS_METHODS.attachmentsCreateUploadUrl]: (wire: Goat2Wire, input: unknown) =>
     createGoat2AttachmentUploadUrl(wire, input as AttachmentCreateUploadUrlInput),
+  [WS_METHODS.attachmentsDelete]: (wire: Goat2Wire, input: unknown) =>
+    deleteGoat2AttachmentUpload(wire, input as AttachmentDeleteInput),
   [GOAT2_INLINE_TOOL_OUTPUT_IMAGE_METHOD]: (wire: Goat2Wire, input: unknown) =>
     resolveGoat2InlineToolOutputImage(wire, input as Goat2InlineToolOutputImageInput),
   [GOAT2_SURFACE_ICON_URL_METHOD]: (wire: Goat2Wire, input: unknown) =>

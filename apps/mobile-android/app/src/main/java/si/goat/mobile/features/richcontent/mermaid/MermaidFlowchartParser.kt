@@ -214,6 +214,69 @@ internal object MermaidFlowchartParser {
         var idx = 0
         val count = line.length
 
+        fun stripOuterQuotes(raw: String): String {
+            val t = raw.trim()
+            if (t.length >= 2 && ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith('\'') && t.endsWith('\'')))) {
+                val q = t[0]
+                var i = 1
+                while (i < t.length - 1) {
+                    val c = t[i]
+                    if (c == '\\' && i + 1 < t.length - 1) {
+                        i += 2
+                        continue
+                    }
+                    if (c == q) return t
+                    i++
+                }
+                return t.substring(1, t.length - 1).replace("\\$q", q.toString()).trim()
+            }
+            return t
+        }
+
+        fun matchInlineLabelArrow(pos: Int): Triple<Int, Boolean, String>? {
+            if (pos > 0) {
+                val prev = line[pos - 1]
+                if (!prev.isWhitespace() && prev != ']' && prev != ')' && prev != '}') return null
+            }
+            if (pos + 2 >= count) return null
+            val next = line[pos + 2]
+            if (!next.isWhitespace() && next != '"' && next != '\'') return null
+            val (terminators, isDashed) = when {
+                line.startsWith("--", pos) -> listOf("-->", "---") to false
+                line.startsWith("-.", pos) -> listOf(".->") to true
+                line.startsWith("==", pos) -> listOf("==>") to false
+                else -> return null
+            }
+            var scan = pos + 2
+            var innerQuote: Char? = null
+            while (scan < count) {
+                val c = line[scan]
+                if (innerQuote != null) {
+                    if (c == '\\' && scan + 1 < count) {
+                        scan += 2
+                        continue
+                    }
+                    if (c == innerQuote) innerQuote = null
+                    scan++
+                    continue
+                }
+                if (c == '"' || c == '\'') {
+                    innerQuote = c
+                    scan++
+                    continue
+                }
+                for (term in terminators) {
+                    if (scan + term.length <= count && line.startsWith(term, scan)) {
+                        val rawLabel = line.substring(pos + 2, scan).trim()
+                        if (rawLabel.isEmpty()) return null
+                        return Triple(scan + term.length, isDashed, stripOuterQuotes(rawLabel))
+                    }
+                }
+                scan++
+            }
+            return null
+        }
+
         fun matchOperator(pos: Int): Pair<Int, Boolean>? {
             if (pos + 4 <= count && line.startsWith("-.->", pos)) return 4 to true
             if (pos + 3 <= count && line.startsWith("-->", pos)) return 3 to false
@@ -254,6 +317,19 @@ internal object MermaidFlowchartParser {
                 continue
             }
             if (bracketDepth == 0) {
+                val inlineMatched = matchInlineLabelArrow(idx)
+                if (inlineMatched != null) {
+                    segments.add(current.toString().trim())
+                    current.clear()
+                    idx = inlineMatched.first
+                    ops.add(
+                        ScannedArrowOp(
+                            isDashed = inlineMatched.second,
+                            label = inlineMatched.third.takeIf { it.isNotEmpty() },
+                        ),
+                    )
+                    continue
+                }
                 val matched = matchOperator(idx)
                 if (matched != null) {
                     segments.add(current.toString().trim())
@@ -269,7 +345,7 @@ internal object MermaidFlowchartParser {
                             idx++
                         }
                         if (idx < count && line[idx] == '|') idx++
-                        val cleaned = lbl.toString().trim()
+                        val cleaned = stripOuterQuotes(lbl.toString())
                         if (cleaned.isNotEmpty()) edgeLabel = cleaned
                     }
                     ops.add(ScannedArrowOp(isDashed = matched.second, label = edgeLabel))

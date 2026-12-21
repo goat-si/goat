@@ -377,10 +377,13 @@ class ThreadViewModel(
             ComposerTriggerAction.SET_PLAN_MODE ->
                 updateComposerSelection(uiState.value.composerSelection.copy(mode = "Plan"))
             ComposerTriggerAction.SET_DEFAULT_MODE -> {
-                val defaultMode = uiState.value.availableModels
-                    .firstOrNull { it.id == uiState.value.composerSelection.modelId }
-                    ?.modes?.firstOrNull() ?: "Code"
-                updateComposerSelection(uiState.value.composerSelection.copy(mode = defaultMode))
+                val sel = uiState.value.composerSelection
+                val defaultMode = si.goat.mobile.features.threads.ComposerModelOption.resolve(
+                    models = uiState.value.availableModels,
+                    modelId = sel.modelId,
+                    providerInstanceId = sel.providerInstanceId,
+                )?.modes?.firstOrNull() ?: "Code"
+                updateComposerSelection(sel.copy(mode = defaultMode))
             }
             ComposerTriggerAction.FORK -> launchGuarded("Could not fork thread.") {
                 val listActions = coreClient as? ThreadsListActionsClient

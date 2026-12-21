@@ -1,6 +1,6 @@
 //! Shared UniFFI records for the unified Rust shell store (`kv_entries` + indexed `shell_cards`,
-//! `query_cards`, and `shell_summary`), bridged to both `goat2-client-cache` (SQLite WAL) and
-//! `goat2-client-core` (`CardIndexes`).
+//! `query_cards`, `get_shell_cards`, and `shell_summary`), bridged to both `goat2-client-cache`
+//! (SQLite WAL) and `goat2-client-core` (`CardIndexes`).
 
 use goat2_client_cache as cache;
 use goat2_client_core as core;
@@ -67,6 +67,12 @@ pub struct FfiShellCardRecord {
     pub updated_at_ms: i64,
     pub card_seq: u64,
     pub payload: Vec<u8>,
+    #[uniffi(default = None)]
+    pub launcher_key: Option<String>,
+    #[uniffi(default = true)]
+    pub is_root: bool,
+    #[uniffi(default = 0)]
+    pub priority_flags: u32,
 }
 
 impl From<FfiShellCardRecord> for cache::ShellCardRecord {
@@ -84,6 +90,9 @@ impl From<FfiShellCardRecord> for cache::ShellCardRecord {
             updated_at_ms: card.updated_at_ms,
             card_seq: card.card_seq,
             payload: card.payload,
+            launcher_key: card.launcher_key,
+            is_root: card.is_root,
+            priority_flags: card.priority_flags,
         }
     }
 }
@@ -103,6 +112,9 @@ impl From<cache::ShellCardRecord> for FfiShellCardRecord {
             updated_at_ms: card.updated_at_ms,
             card_seq: card.card_seq,
             payload: card.payload,
+            launcher_key: card.launcher_key,
+            is_root: card.is_root,
+            priority_flags: card.priority_flags,
         }
     }
 }
@@ -122,6 +134,9 @@ impl From<FfiShellCardRecord> for core::ShellCardRecord {
             updated_at_ms: card.updated_at_ms,
             card_seq: card.card_seq,
             payload: card.payload,
+            launcher_key: card.launcher_key,
+            is_root: card.is_root,
+            priority_flags: card.priority_flags,
         }
     }
 }
@@ -141,6 +156,9 @@ impl From<core::ShellCardRecord> for FfiShellCardRecord {
             updated_at_ms: card.updated_at_ms,
             card_seq: card.card_seq,
             payload: card.payload,
+            launcher_key: card.launcher_key,
+            is_root: card.is_root,
+            priority_flags: card.priority_flags,
         }
     }
 }
@@ -155,6 +173,12 @@ pub struct FfiCardQueryFilter {
     pub running: Option<bool>,
     pub search_query: Option<String>,
     pub archived: Option<bool>,
+    #[uniffi(default = None)]
+    pub root_only: Option<bool>,
+    #[uniffi(default = None)]
+    pub priority_only: Option<bool>,
+    #[uniffi(default = None)]
+    pub launcher_key: Option<String>,
 }
 
 impl From<&FfiCardQueryFilter> for cache::CardQueryFilter {
@@ -167,6 +191,9 @@ impl From<&FfiCardQueryFilter> for cache::CardQueryFilter {
             running: filter.running,
             search_query: filter.search_query.clone(),
             archived: filter.archived,
+            root_only: filter.root_only,
+            priority_only: filter.priority_only,
+            launcher_key: filter.launcher_key.clone(),
         }
     }
 }
@@ -181,16 +208,22 @@ impl From<&FfiCardQueryFilter> for core::CardQueryFilter {
             running: filter.running,
             search_query: filter.search_query.clone(),
             archived: filter.archived,
+            root_only: filter.root_only,
+            priority_only: filter.priority_only,
+            launcher_key: filter.launcher_key.clone(),
         }
     }
 }
 
-/// Deterministic keyset cursor (`updated_at_ms DESC, thread_id ASC, machine_id ASC`).
+/// Deterministic keyset cursor (`updated_at_ms DESC, thread_id ASC, machine_id ASC`,
+/// or `child_sort_rank ASC, updated_at_ms DESC, thread_id ASC, machine_id ASC` for launcher queries).
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiCardQueryCursor {
     pub updated_at_ms: i64,
     pub thread_id: String,
     pub machine_id: String,
+    #[uniffi(default = None)]
+    pub sort_rank: Option<u8>,
 }
 
 impl From<&FfiCardQueryCursor> for cache::CardQueryCursor {
@@ -199,6 +232,7 @@ impl From<&FfiCardQueryCursor> for cache::CardQueryCursor {
             updated_at_ms: cursor.updated_at_ms,
             thread_id: cursor.thread_id.clone(),
             machine_id: cursor.machine_id.clone(),
+            sort_rank: cursor.sort_rank,
         }
     }
 }
@@ -209,6 +243,7 @@ impl From<cache::CardQueryCursor> for FfiCardQueryCursor {
             updated_at_ms: cursor.updated_at_ms,
             thread_id: cursor.thread_id,
             machine_id: cursor.machine_id,
+            sort_rank: cursor.sort_rank,
         }
     }
 }
@@ -219,6 +254,7 @@ impl From<&FfiCardQueryCursor> for core::CardQueryCursor {
             updated_at_ms: cursor.updated_at_ms,
             thread_id: cursor.thread_id.clone(),
             machine_id: cursor.machine_id.clone(),
+            sort_rank: cursor.sort_rank,
         }
     }
 }
@@ -229,6 +265,7 @@ impl From<core::CardQueryCursor> for FfiCardQueryCursor {
             updated_at_ms: cursor.updated_at_ms,
             thread_id: cursor.thread_id,
             machine_id: cursor.machine_id,
+            sort_rank: cursor.sort_rank,
         }
     }
 }
@@ -278,6 +315,8 @@ pub struct FfiMachineCardSummary {
     pub running_cards: u64,
     pub needs_you_cards: u64,
     pub latest_updated_at_ms: i64,
+    #[uniffi(default = 0)]
+    pub root_cards: u64,
 }
 
 impl From<cache::MachineCardSummary> for FfiMachineCardSummary {
@@ -289,6 +328,7 @@ impl From<cache::MachineCardSummary> for FfiMachineCardSummary {
             running_cards: m.running_cards,
             needs_you_cards: m.needs_you_cards,
             latest_updated_at_ms: m.latest_updated_at_ms,
+            root_cards: m.root_cards,
         }
     }
 }
@@ -302,11 +342,80 @@ impl From<core::MachineCardSummary> for FfiMachineCardSummary {
             running_cards: m.running_cards,
             needs_you_cards: m.needs_you_cards,
             latest_updated_at_ms: m.latest_updated_at_ms,
+            root_cards: m.root_cards,
         }
     }
 }
 
-/// Global and per-machine shell card counts (`shell_summary`).
+/// Per-launcher folded child counts.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiLauncherCardSummary {
+    pub launcher_key: String,
+    pub total_cards: u64,
+    pub running_cards: u64,
+    pub needs_you_cards: u64,
+    pub unread_cards: u64,
+    pub lift_running_cards: u64,
+    pub latest_updated_at_ms: i64,
+}
+
+impl From<cache::LauncherCardSummary> for FfiLauncherCardSummary {
+    fn from(l: cache::LauncherCardSummary) -> Self {
+        Self {
+            launcher_key: l.launcher_key,
+            total_cards: l.total_cards,
+            running_cards: l.running_cards,
+            needs_you_cards: l.needs_you_cards,
+            unread_cards: l.unread_cards,
+            lift_running_cards: l.lift_running_cards,
+            latest_updated_at_ms: l.latest_updated_at_ms,
+        }
+    }
+}
+
+impl From<core::LauncherCardSummary> for FfiLauncherCardSummary {
+    fn from(l: core::LauncherCardSummary) -> Self {
+        Self {
+            launcher_key: l.launcher_key,
+            total_cards: l.total_cards,
+            running_cards: l.running_cards,
+            needs_you_cards: l.needs_you_cards,
+            unread_cards: l.unread_cards,
+            lift_running_cards: l.lift_running_cards,
+            latest_updated_at_ms: l.latest_updated_at_ms,
+        }
+    }
+}
+
+/// Per-(machine, project) non-archived root counts.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiProjectRootSummary {
+    pub machine_id: String,
+    pub project_id: String,
+    pub root_cards: u64,
+}
+
+impl From<cache::ProjectRootSummary> for FfiProjectRootSummary {
+    fn from(p: cache::ProjectRootSummary) -> Self {
+        Self {
+            machine_id: p.machine_id,
+            project_id: p.project_id,
+            root_cards: p.root_cards,
+        }
+    }
+}
+
+impl From<core::ProjectRootSummary> for FfiProjectRootSummary {
+    fn from(p: core::ProjectRootSummary) -> Self {
+        Self {
+            machine_id: p.machine_id,
+            project_id: p.project_id,
+            root_cards: p.root_cards,
+        }
+    }
+}
+
+/// Global, per-machine, per-launcher, and per-project shell card counts (`shell_summary`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
 pub struct FfiShellSummary {
     pub total_cards: u64,
@@ -314,6 +423,12 @@ pub struct FfiShellSummary {
     pub total_running: u64,
     pub total_needs_you: u64,
     pub machines: Vec<FfiMachineCardSummary>,
+    #[uniffi(default = 0)]
+    pub total_roots: u64,
+    #[uniffi(default = [])]
+    pub launchers: Vec<FfiLauncherCardSummary>,
+    #[uniffi(default = [])]
+    pub projects: Vec<FfiProjectRootSummary>,
 }
 
 impl From<cache::ShellSummary> for FfiShellSummary {
@@ -327,6 +442,17 @@ impl From<cache::ShellSummary> for FfiShellSummary {
                 .machines
                 .into_iter()
                 .map(FfiMachineCardSummary::from)
+                .collect(),
+            total_roots: s.total_roots,
+            launchers: s
+                .launchers
+                .into_iter()
+                .map(FfiLauncherCardSummary::from)
+                .collect(),
+            projects: s
+                .projects
+                .into_iter()
+                .map(FfiProjectRootSummary::from)
                 .collect(),
         }
     }
@@ -343,6 +469,17 @@ impl From<core::ShellSummary> for FfiShellSummary {
                 .machines
                 .into_iter()
                 .map(FfiMachineCardSummary::from)
+                .collect(),
+            total_roots: s.total_roots,
+            launchers: s
+                .launchers
+                .into_iter()
+                .map(FfiLauncherCardSummary::from)
+                .collect(),
+            projects: s
+                .projects
+                .into_iter()
+                .map(FfiProjectRootSummary::from)
                 .collect(),
         }
     }

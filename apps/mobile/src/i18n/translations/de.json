@@ -4894,6 +4894,7 @@
   "f7f0aad8fbb4e498": "Dieser Build kann das Relay in diesem QR-Code nicht verwenden. Stellen Sie sicher, dass GOAT Desktop und diese App denselben Kanal nutzen und aktuell sind.",
   "f7f8f978ca8711fa": "Relay",
   "f7f92bd9664ac542": "Projekt archivieren",
+  "f811db5996f1302c": "Standardmäßig aus. Einschalten, damit Agenten nicht in Apps einfügen können und das Senden von Chatnachrichten, Klicks außerhalb des Fensters und Bearbeitungen von Tabellenzellen vorher geprüft werden. Wird in der Host-Desktop-App geändert.",
   "f8263b35697ea2de": "Keine Checks gemeldet",
   "f84879ada73428c9": "Installiert",
   "f84a568a46203b5d": "Nutzungsumgebungen filtern",

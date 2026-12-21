@@ -24,6 +24,18 @@ const ACTION_LABEL: Record<ActiveTurnComposerAction, string> = {
   restart: "Restart",
 };
 
+export function isComposerDeliveryDeferred(input: {
+  readonly isDraft: boolean;
+  readonly isRemoteMachineTarget: boolean;
+  readonly connectionState: string;
+  readonly queueCount: number;
+  readonly attachmentsUploading: boolean;
+}): boolean {
+  // Fleet machine New Tasks start directly on that machine rather than queuing into the local outbox (#6591).
+  if (input.isDraft && input.isRemoteMachineTarget) return false;
+  return input.connectionState !== "connected" || input.queueCount > 0 || input.attachmentsUploading;
+}
+
 export function resolveComposerSendPresentation(input: {
   readonly editingQueuedMessage: boolean;
   readonly running: boolean;

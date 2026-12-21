@@ -255,9 +255,25 @@ impl CardIndexes {
         })
     }
 
-    /// Global and per-machine shell card counts in O(machines).
+    /// Global, per-machine, per-launcher, and per-project shell card counts in
+    /// O(machines + launchers + projects).
     pub fn shell_summary(&self) -> Result<FfiShellSummary, ClientCoreError> {
         self.with(|indexes| FfiShellSummary::from(indexes.shell_summary()))
+    }
+
+    /// Batched primary-key lookup of held shell cards by `(machine_id, thread_id)` in O(K log N).
+    pub fn get_shell_cards(
+        &self,
+        keys: Vec<FfiCacheShellCardKey>,
+    ) -> Result<Vec<FfiShellCardRecord>, ClientCoreError> {
+        let core_keys: Vec<ShellCardKey> = keys.into_iter().map(Into::into).collect();
+        self.with(|indexes| {
+            indexes
+                .get_shell_cards(&core_keys)
+                .into_iter()
+                .map(FfiShellCardRecord::from)
+                .collect()
+        })
     }
 
     /// The card `thread_id` on machine `node_id`.

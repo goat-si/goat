@@ -169,6 +169,8 @@ public struct ComposerModelOption: Identifiable, Sendable, Equatable, Hashable {
     public let id: String
     public let displayName: String
     public let providerLabel: String
+    /// Wire `provider.instanceId` disambiguating shared slugs (e.g. `"default"`) across providers.
+    public let providerInstanceID: String?
     public let supportsReasoningEffort: Bool
     /// RN `packages/contracts/src/model.ts:130` `optionDescriptors`. Empty until the host reports them.
     public let optionDescriptors: [ProviderOptionDescriptor]
@@ -189,10 +191,17 @@ public struct ComposerModelOption: Identifiable, Sendable, Equatable, Hashable {
     /// RN `ModelOption.isUnavailable` (`ThreadSettingsModelStage.tsx:193`, inert row).
     public let isUnavailable: Bool
 
+    /// Unique key across providers even when multiple providers share a slug like `"default"`.
+    public var selectionKey: String {
+        let providerKey = (providerInstanceID?.isEmpty == false ? providerInstanceID! : providerLabel)
+        return "\(providerKey)::\(id)"
+    }
+
     public init(
         id: String,
         displayName: String,
         providerLabel: String,
+        providerInstanceID: String? = nil,
         supportsReasoningEffort: Bool = true,
         optionDescriptors: [ProviderOptionDescriptor] = [],
         supportedRuntimeModes: [ComposerRuntimeMode] = [],
@@ -207,6 +216,7 @@ public struct ComposerModelOption: Identifiable, Sendable, Equatable, Hashable {
         self.id = id
         self.displayName = displayName
         self.providerLabel = providerLabel
+        self.providerInstanceID = providerInstanceID
         self.supportsReasoningEffort = supportsReasoningEffort
         self.optionDescriptors = optionDescriptors
         self.supportedRuntimeModes = supportedRuntimeModes
@@ -218,11 +228,51 @@ public struct ComposerModelOption: Identifiable, Sendable, Equatable, Hashable {
         self.canHide = canHide
         self.isUnavailable = isUnavailable
     }
+
+    /// Resolves a model option by `(providerInstanceID, modelID)` first so shared slugs like `"default"`
+    /// never collide across providers (e.g., Pi stealing Codex/Antigravity's `"default"` logo).
+    public static func resolve(
+        in models: [ComposerModelOption],
+        modelID: String,
+        providerInstanceID: String? = nil,
+        fallbackProviderID: String? = nil
+    ) -> ComposerModelOption? {
+        let preferredProvider = providerInstanceID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallbackProvider = fallbackProviderID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let providerHint: String? = {
+            if let preferredProvider, !preferredProvider.isEmpty { return preferredProvider }
+            if let fallbackProvider, !fallbackProvider.isEmpty { return fallbackProvider }
+            return nil
+        }()
+
+        if let hint = providerHint {
+            if let exact = models.first(where: { $0.id == modelID && $0.providerInstanceID == hint }) {
+                return exact
+            }
+            let lowerHint = hint.lowercased()
+            if let byLabel = models.first(where: {
+                $0.id == modelID && (
+                    $0.providerInstanceID?.lowercased() == lowerHint
+                        || $0.providerLabel.lowercased() == lowerHint
+                        || ($0.providerInstanceID?.lowercased().hasPrefix(lowerHint) == true)
+                )
+            }) {
+                return byLabel
+            }
+            // Never fall back to an unrelated provider's generic `"default"` model when a specific
+            // provider was identified (prevents Pi's `"default"` stealing Codex/Antigravity threads).
+            if modelID == "default" {
+                return nil
+            }
+        }
+        return models.first(where: { $0.id == modelID })
+    }
 }
 
 public struct ComposerConfiguration: Sendable, Equatable, Hashable {
     public var modelID: String
     public var modelLabel: String
+    public var providerInstanceID: String?
     public var effort: ReasoningEffortLevel
     public var runtimeMode: ComposerRuntimeMode
     public var interactionMode: ComposerInteractionMode
@@ -231,6 +281,7 @@ public struct ComposerConfiguration: Sendable, Equatable, Hashable {
     public init(
         modelID: String = "default",
         modelLabel: String = "Default",
+        providerInstanceID: String? = nil,
         effort: ReasoningEffortLevel = .high,
         runtimeMode: ComposerRuntimeMode = .fullAccess,
         interactionMode: ComposerInteractionMode = .build,
@@ -238,6 +289,7 @@ public struct ComposerConfiguration: Sendable, Equatable, Hashable {
     ) {
         self.modelID = modelID
         self.modelLabel = modelLabel
+        self.providerInstanceID = providerInstanceID
         self.effort = effort
         self.runtimeMode = runtimeMode
         self.interactionMode = interactionMode

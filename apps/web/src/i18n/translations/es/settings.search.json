@@ -56,6 +56,8 @@
   "settings.search.interfaceFont.title": "Fuente de la interfaz",
   "settings.search.keepAwake.description": "Evita la suspensión por inactividad durante las ejecuciones activas en este equipo.",
   "settings.search.keepAwake.title": "Mantener activo mientras trabajan los agentes",
+  "settings.search.keepAwakeDisplay.description": "Mantiene la pantalla encendida mientras los agentes trabajan o hay una sesión remota activa.",
+  "settings.search.keepAwakeDisplay.title": "Mantener la pantalla encendida mientras haya actividad",
   "settings.search.language.description": "Idioma de menús, etiquetas y fechas.",
   "settings.search.language.title": "Idioma",
   "settings.search.mathRendering.description": "Renderiza expresiones matemáticas LaTeX en los mensajes del chat con KaTeX.",

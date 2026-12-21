@@ -110,8 +110,9 @@ export function pairingDevice(device: PairingDeps["device"]): PairingDeps["devic
   const platform = device.platform.toLowerCase();
   return { ...device, name: name || "Phone", platform: PLATFORM.test(platform) ? platform : "unknown" };
 }
-// The host holds GET /api/pen/pair/result for 25 s before answering 204; the request waits longer than that.
+// The host holds GET /api/pen/pair/result for up to 25 s before answering 204; the request waits longer than that.
 const PAIR_REQUEST_TIMEOUT_MS = 35000;
+const PAIR_CANCEL_TIMEOUT_MS = 5000;
 
 /** v1's record with each private key replaced by the SecureStore item that holds it (goat.pen.key.<publicKey>). */
 type StoredKey = { readonly publicKey: string; readonly privateKeyRef: string };
@@ -270,7 +271,40 @@ export function createPenPairing(options: PenPairingOptions) {
   let activeNodeId: string | null = null;
   let lastNodeId: string | null = null;
   let activePairingId: string | null = null;
+  let activePairSubmitted = false;
   let activePairPromise: Promise<PairingView | undefined> | null = null;
+  const closePromiseById = new Map<string, Promise<void>>();
+  const cancelPromiseById = new Map<string, Promise<void>>();
+  const cancelRemotePairing = (pairingId: string): Promise<void> => {
+    const existing = cancelPromiseById.get(pairingId);
+    if (existing) return existing;
+    const p = options.native
+      .pairRequest(pairingId, "POST", "/api/pen/pair/cancel", "", PAIR_CANCEL_TIMEOUT_MS)
+      .then(() => undefined)
+      .catch(() => undefined);
+    cancelPromiseById.set(pairingId, p);
+    return p;
+  };
+  const closePairingStream = (pairingId: string, sendCancel: boolean): Promise<void> => {
+    const existing = closePromiseById.get(pairingId);
+    if (existing) return existing;
+    if (activePairingId === pairingId) {
+      activePairingId = null;
+      activePairSubmitted = false;
+    }
+    const p = (async () => {
+      if (sendCancel) await cancelRemotePairing(pairingId);
+      await options.native.closePairing(pairingId).catch(() => {
+        if (!cancelled) closeFailed = true;
+      });
+    })().finally(() => {
+      closePromiseById.delete(pairingId);
+      cancelPromiseById.delete(pairingId);
+    });
+    closePromiseById.set(pairingId, p);
+    closing = p;
+    return p;
+  };
   // Tracked timers from checking()'s sleep/deadline so cancelActivePairing wakes checking() immediately after discard.
   const activeTimers = new Set<{ readonly cancel: () => void; readonly fire: () => void }>();
   const wrappedClock: Clock = {
@@ -371,13 +405,14 @@ export function createPenPairing(options: PenPairingOptions) {
       };
       return {
         handshakeHash: hash,
-        request: (body) => response("POST", "/api/pen/pair", JSON.stringify(body)),
+        request: (body) => {
+          activePairSubmitted = true;
+          return response("POST", "/api/pen/pair", JSON.stringify(body));
+        },
         poll: () => response("GET", "/api/pen/pair/result", ""),
+        cancel: () => cancelRemotePairing(opened.pairingId),
         close: () => {
-          if (activePairingId === opened.pairingId) activePairingId = null;
-          closing = options.native.closePairing(opened.pairingId).catch(() => {
-            if (!cancelled) closeFailed = true;
-          });
+          void closePairingStream(opened.pairingId, cancelled && activePairSubmitted);
         },
       };
     },
@@ -515,6 +550,7 @@ export function createPenPairing(options: PenPairingOptions) {
       dialGuard = createPairDialGuard();
       activeNodeId = null;
       activePairingId = null;
+      activePairSubmitted = false;
       const run = (async (): Promise<PairingView> => {
         try {
           const compiledRelays = await (options.relays ?? loadPenRelays)();
@@ -542,6 +578,7 @@ export function createPenPairing(options: PenPairingOptions) {
         } finally {
           activeNodeId = null;
           activePairingId = null;
+          activePairSubmitted = false;
           activePairPromise = null;
           pairingBusy.delete(options.storage);
         }
@@ -560,6 +597,7 @@ export function createPenPairing(options: PenPairingOptions) {
       dialGuard.cancel();
       const nodeId = activeNodeId ?? lastNodeId;
       const pairingId = activePairingId;
+      const wasSubmitted = activePairSubmitted;
       const pendingPromise = activePairPromise;
       if (cancelOptions?.discardPending && nodeId !== null) {
         await discardPairing(deps, nodeId).catch(() => undefined);
@@ -567,8 +605,7 @@ export function createPenPairing(options: PenPairingOptions) {
       // Wake any checking() sleep/deadline timers now that pending has been discarded so pair() exits immediately.
       flushTimers();
       if (pairingId !== null) {
-        activePairingId = null;
-        await options.native.closePairing(pairingId).catch(() => undefined);
+        await closePairingStream(pairingId, wasSubmitted);
       }
       if (pendingPromise !== null) {
         await pendingPromise.catch(() => undefined);

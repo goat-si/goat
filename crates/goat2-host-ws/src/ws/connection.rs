@@ -5,6 +5,19 @@ use super::*;
 mod dispatch;
 mod dispatch_rest;
 
+/// Returns `true` when an authenticated remote client frame represents active interaction that
+/// should extend the session's bounded keep-awake lease. Server keepalive `Pong` frames and
+/// unfocused/background presence heartbeats never extend the TTL.
+fn refreshes_keep_awake_lease(frame: &ClientFrame) -> bool {
+    match frame {
+        ClientFrame::Pong { .. } => false,
+        ClientFrame::SetClientPresence {
+            focused, visible, ..
+        } => *focused && *visible,
+        _ => true,
+    }
+}
+
 /// The connection locals that a frame reaching the end of the frame path reads or changes.
 struct FrameCx<'a> {
     app: &'a App,
@@ -37,6 +50,10 @@ pub(super) async fn connection(
         alive: conn_alive.clone(),
         provider_oauth_relay: app.provider_oauth_relay.clone(),
     };
+    let remote_activity_lease = phone
+        .as_ref()
+        .filter(|session| session.allows_keep_awake_lease())
+        .and_then(|_| app.host.acquire_remote_keep_awake_lease());
     let (mut sink, mut stream) = socket.split();
     let (raw_tx, mut rx) = mpsc::unbounded_channel::<Outgoing>();
     let tx = Tx::new(raw_tx, app.options.queue_cap_bytes);
@@ -353,6 +370,11 @@ pub(super) async fn connection(
                             let sub_id = value.get("subId").and_then(Value::as_str).map(str::to_owned);
                             phone::deny_frame(&tx, &frame, req_id, sub_id);
                             continue;
+                        }
+                        if let Some(ref lease) = remote_activity_lease
+                            && refreshes_keep_awake_lease(&frame)
+                        {
+                            lease.refresh_default();
                         }
                         // Consume every phone list here, before generic settings or local dispatch.
                         if let Some(ref p) = phone
@@ -838,5 +860,68 @@ pub(super) async fn connection(
     }
     if phone.is_some() {
         let _ = tokio::time::timeout(Duration::from_secs(1), sink.close()).await;
+    }
+}
+
+#[cfg(test)]
+mod keep_awake_lease_tests {
+    use super::*;
+
+    #[test]
+    fn pong_and_unfocused_presence_do_not_refresh_keep_awake_lease() {
+        let pong: ClientFrame = serde_json::from_value(
+            serde_json::json!({"type": "pong", "at": "2026-12-20T00:00:00Z"}),
+        )
+        .unwrap();
+        assert!(!refreshes_keep_awake_lease(&pong));
+
+        let bg_presence: ClientFrame = serde_json::from_value(serde_json::json!({
+            "type": "set_client_presence",
+            "seq": 1,
+            "deviceKind": "mobile",
+            "focused": false,
+            "visible": true,
+            "activeThreadIds": [],
+            "voiceActive": false,
+            "bannersDeliverable": true
+        }))
+        .unwrap();
+        assert!(!refreshes_keep_awake_lease(&bg_presence));
+
+        let fg_presence: ClientFrame = serde_json::from_value(serde_json::json!({
+            "type": "set_client_presence",
+            "seq": 2,
+            "deviceKind": "mobile",
+            "focused": true,
+            "visible": true,
+            "activeThreadIds": [],
+            "voiceActive": false,
+            "bannersDeliverable": true
+        }))
+        .unwrap();
+        assert!(refreshes_keep_awake_lease(&fg_presence));
+
+        let sub: ClientFrame = serde_json::from_value(serde_json::json!({
+            "type": "subscribe_projects",
+            "subId": "s1"
+        }))
+        .unwrap();
+        assert!(refreshes_keep_awake_lease(&sub));
+    }
+
+    #[test]
+    fn phone_policy_rejects_keep_awake_display_update() {
+        let frame: ClientFrame = serde_json::from_value(serde_json::json!({
+            "type": "update_settings",
+            "reqId": "r1",
+            "clientRequestId": "c1",
+            "keepAwakeDisplay": true
+        }))
+        .unwrap();
+        assert!(!phone::phone_frame_allowed_for_grant(
+            &frame,
+            goat2_contracts::PhoneTrustLevel::Owner,
+            &crate::phones::default_owner_scopes(),
+        ));
     }
 }

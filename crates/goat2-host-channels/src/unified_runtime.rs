@@ -71,6 +71,8 @@ mod unified_discord_interactions;
 mod unified_discord_outbox;
 #[path = "unified_outbox.rs"]
 mod unified_outbox;
+#[path = "unified_telegram_turns.rs"]
+mod unified_telegram_turns;
 
 pub use unified_conversations::{
     ChannelReplyItem, ReplyItems, extract_reply_items, extract_reply_texts,
@@ -207,6 +209,20 @@ pub trait UnifiedChannelInboundSink: Send + Sync {
     fn entitlement_credentials(&self) -> Option<(String, String)> {
         None
     }
+    /// Whether `thread_id` currently has an active agent run (used by Telegram typing/Stop).
+    async fn is_thread_running(&self, _thread_id: &ThreadId) -> bool {
+        false
+    }
+    /// Interrupts the active run of `thread_id` under `ceiling`. Returns `Ok(true)` if an active
+    /// run was interrupted, `Ok(false)` if nothing was running, or `Err` on authorization failure.
+    async fn interrupt_thread(
+        &self,
+        _thread_id: &ThreadId,
+        _ceiling: RuntimeMode,
+        _reason: String,
+    ) -> Result<bool, String> {
+        Ok(false)
+    }
 }
 
 struct SupervisedTask {
@@ -279,6 +295,7 @@ struct RuntimeDeps {
     discord_interactions: Arc<DiscordInteractionTracker>,
     managed_slack_dm_epochs: Arc<Mutex<SlackDmEpochMap>>,
     tg_notice_cooldown: Arc<Mutex<HashMap<(String, String), Instant>>>,
+    telegram_turns: Arc<crate::telegram::TelegramTurnTracker>,
     supervisor_state: Weak<Mutex<SupervisorState>>,
     app_event_sink: AppEventSinkSlot,
 }
@@ -344,6 +361,7 @@ impl UnifiedChannelSupervisor {
                 discord_interactions: Arc::new(DiscordInteractionTracker::default()),
                 managed_slack_dm_epochs: Arc::new(Mutex::new(BTreeMap::new())),
                 tg_notice_cooldown: Arc::new(Mutex::new(HashMap::new())),
+                telegram_turns: Arc::new(crate::telegram::TelegramTurnTracker::default()),
                 supervisor_state: Arc::downgrade(&state),
                 app_event_sink,
             },
@@ -525,6 +543,7 @@ impl UnifiedChannelSupervisor {
                 }
                 ChannelPlatform::Telegram => {
                     l.telegram.remove(cid);
+                    self.deps.telegram_turns.stop_connection(cid);
                 }
                 ChannelPlatform::Slack => {
                     l.slack.remove(cid);
@@ -583,6 +602,7 @@ impl UnifiedChannelSupervisor {
         )
     }
     pub async fn shutdown(&self) {
+        self.deps.telegram_turns.stop_all();
         let tasks: Vec<_> = {
             let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
             (st.started, st.sink) = (false, None);
@@ -2023,6 +2043,14 @@ async fn process_telegram_inbound(
         .or_else(|| callback_query_id.clone())
         .unwrap_or_else(|| event.message_id.clone());
     let chat_title = event.chat_title.clone();
+    if let Some(ref cb_id) = callback_query_id
+        && crate::telegram::is_stop_callback_data(&event.text)
+    {
+        return unified_telegram_turns::handle_telegram_stop_callback(
+            deps, sink, &event, origin, cb_id,
+        )
+        .await;
+    }
     let outcome = deps
         .telegram
         .admit_from_transport(event, now, Some(origin))
@@ -2109,18 +2137,40 @@ async fn process_telegram_inbound(
                 attachments: Vec::new(),
                 auth_header_value: None,
             };
-            let tid = match deps.route(&msg).await? {
-                Some(tid) => tid,
+            let (tid, routed_locally) = match deps.route(&msg).await? {
+                Some(tid) => (tid, false),
                 None => {
                     msg.attachments = attachments;
                     if !acc.byob_attachments.is_empty() {
                         msg.text = crate::channel_tools::with_identity(&text, identity);
                     }
-                    sink.deliver_inbound(msg).await?
+                    (sink.deliver_inbound(msg).await?, true)
                 }
             };
             if tid.as_str() != mapped.thread_id {
                 return Err("Telegram conversation changed during delivery".into());
+            }
+            if routed_locally {
+                let transport = unified_telegram_turns::RuntimeTelegramTurnTransport::shared(
+                    deps.clone(),
+                    sink.clone(),
+                );
+                let sink_for_running = sink.clone();
+                let _ = deps.telegram_turns.start_turn(
+                    crate::telegram::StartTelegramTurnRequest {
+                        connection_id: cid.clone(),
+                        conversation_key: acc.conversation_key.clone(),
+                        chat_id: chat_id.clone(),
+                        message_thread_id: acc.normalized_message_thread_id,
+                        initiator_user_id: sender_id.clone(),
+                        thread_id: tid.clone(),
+                    },
+                    transport,
+                    move |thread_id| {
+                        let s = sink_for_running.clone();
+                        async move { s.is_thread_running(&thread_id).await }
+                    },
+                );
             }
             if callback_query_id.is_none() {
                 let app_event = AppEventEnvelope {

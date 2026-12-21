@@ -56,6 +56,8 @@
   "settings.search.interfaceFont.title": "界面字体",
   "settings.search.keepAwake.description": "在这台设备上，运行期间阻止空闲休眠。",
   "settings.search.keepAwake.title": "智能体工作时保持唤醒",
+  "settings.search.keepAwakeDisplay.description": "在代理运行或远程会话活跃期间保持屏幕常亮。",
+  "settings.search.keepAwakeDisplay.title": "活动期间保持屏幕常亮",
   "settings.search.language.description": "菜单、标签和日期的显示语言。",
   "settings.search.language.title": "语言",
   "settings.search.mathRendering.description": "使用 KaTeX 渲染聊天消息中的 LaTeX 数学表达式。",

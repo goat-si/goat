@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 use goat2_contracts::{ProjectId, ProjectText, RepositoryIdentity};
 
 use super::repository_identity::{
-    identity_from_git_output, strip_remote_credentials, sync_repository_identities,
+    identity_from_git_output, identity_from_git_output_with_managed, strip_remote_credentials,
+    sync_repository_identities,
 };
 use super::{PROJECTS_FILE_NAME, ProjectCreate, Projects, ProjectsOptions};
 
@@ -196,6 +197,60 @@ fn remote_choice_and_keys_follow_v1() {
         .is_none()
     );
     assert!(identity("", "").is_none());
+
+    // Managed bare repo fallback: local NUL-delimited goat2.managedCanonicalUrl resolves when
+    // origin is local or absent, strips credentials, rejects local/shorthand values, and fails
+    // closed on any duplicate entry (including an empty value paired with a valid one).
+    let managed = identity_from_git_output_with_managed(
+        &remotes(&[("origin", "../local-fixture")]),
+        &config(&[("remote.origin.url", "../local-fixture")]),
+        Some("https://token:SEKRET@github.com/Goat-SI/Goat.git\0"),
+        Some("/work/repo"),
+    )
+    .expect("managed canonical url identity");
+    assert_eq!(managed.canonical_key.as_str(), "github.com/goat-si/goat");
+    assert!(!json(&managed).contains("SEKRET"));
+    assert!(
+        identity_from_git_output_with_managed(
+            "",
+            "",
+            Some("https://github.com/a/b.git\0https://github.com/c/d.git\0"),
+            Some("/work/repo"),
+        )
+        .is_none(),
+        "duplicate managedCanonicalUrl fails closed"
+    );
+    assert!(
+        identity_from_git_output_with_managed(
+            "",
+            "",
+            Some("\0https://github.com/a/b.git\0"),
+            Some("/work/repo"),
+        )
+        .is_none(),
+        "empty + valid duplicate managedCanonicalUrl fails closed"
+    );
+    assert!(
+        identity_from_git_output_with_managed(
+            "",
+            "",
+            Some("file:///tmp/repo.git\0"),
+            Some("/work/repo"),
+        )
+        .is_none(),
+        "local managedCanonicalUrl is rejected"
+    );
+    // Ordinary non-bare config lines with goat2.managedCanonicalUrl are ignored by identity_from_git_output.
+    assert!(
+        identity(
+            "",
+            &config(&[(
+                "goat2.managedcanonicalurl",
+                "https://github.com/goat-si/goat.git"
+            )]),
+        )
+        .is_none()
+    );
 
     // Host spellings (azure ssh, gitlab altssh, bitbucket ssh).
     let key = |url: &str| {

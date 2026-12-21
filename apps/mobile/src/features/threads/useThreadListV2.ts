@@ -11,8 +11,16 @@ import {
   subscribeActiveRustShellStore,
 } from "../../persistence/rustShellStore";
 import { useOlderSettledShelf, useOlderSettledShelfGrowth } from "../../state/olderSettledShelf";
-import { buildThreadByKeyMap } from "../../state/rustShellQueries";
-import { useRustShellThreadListQuery } from "../../state/useRustShellQueries";
+import {
+  buildThreadByKeyMap,
+  canonicalThreadLookupKey,
+  computeShellLauncherKey,
+} from "../../state/rustShellQueries";
+import {
+  useRustShellExpandedLauncherChildren,
+  useRustShellThreadListQuery,
+  type RustExpandedLauncherRequest,
+} from "../../state/useRustShellQueries";
 import { launchSubagentRowsAtom } from "../../state/threads";
 import type { PendingNewTask } from "../../state/use-pending-new-tasks";
 import { hiddenGoatBotThreadKeysAtom } from "./goatBotThreadVisibility";
@@ -23,7 +31,10 @@ import {
   getThreadListV2OrderedSection,
   threadListInboxReturns,
 } from "./threadListV2";
-import { threadListV2ReorderExcludedKeys } from "./threadListV2LaunchFold";
+import {
+  THREAD_LIST_V2_LAUNCH_PAGE,
+  threadListV2ReorderExcludedKeys,
+} from "./threadListV2LaunchFold";
 import {
   heldPriorityKeys,
   publishHeldPriorityKeys,
@@ -140,6 +151,10 @@ export function useThreadListV2(input: {
   readonly selectedThreadKey: string | null;
   /** Per launcher row key, the quiet launched threads the host counted but has not sent. */
   readonly launchUnsent?: ReadonlyMap<string, number>;
+  /** Per launcher row key, total launched count reported by host launch_pages (prevents double-counting with SQLite). */
+  readonly launchHostTotal?: ReadonlyMap<string, number>;
+  /** Per launcher row key, whether the host pager supports cross-machine launch rollups (`launch_pages/2`). */
+  readonly launchHostCrossMachine?: ReadonlyMap<string, boolean>;
 }) {
   const { threads, workingShelfEnabled } = input;
   const hiddenBotThreadKeys = useAtomValue(hiddenGoatBotThreadKeysAtom);
@@ -163,11 +178,67 @@ export function useThreadListV2(input: {
     threadByKey,
   });
   const rustPage = rustCardQuery.page;
+  const hasV3LauncherSupport =
+    rustPage?.summary?.totalRoots !== undefined || rustPage?.launcherRollup != null;
+  // Lazily query 25 active-first children from SQLite ONLY for expanded launch groups (0 for collapsed!),
+  // gated on v3 native schema support so older v2 binaries never run unscoped `launcherKey` queries.
+  const expandedLauncherRequests = useMemo<ReadonlyArray<RustExpandedLauncherRequest>>(() => {
+    if (!rustCardQuery.usedRust || !hasV3LauncherSupport || input.searchQuery.trim().length > 0) {
+      return [];
+    }
+    const keys = new Set<string>();
+    for (const [parentKey, isOpen] of Object.entries(launchGroups.state.expanded)) {
+      if (isOpen === true && !launchGroups.state.routeCollapsed.has(parentKey)) {
+        keys.add(parentKey);
+      }
+    }
+    if (input.selectedThreadKey != null) {
+      let cursorKey: string | null = input.selectedThreadKey;
+      const visited = new Set<string>();
+      for (let depth = 0; depth < 16 && cursorKey !== null && !visited.has(cursorKey); depth += 1) {
+        visited.add(cursorKey);
+        const sep = cursorKey.indexOf(":");
+        if (sep <= 0) break;
+        const shell = threadByKey.get(
+          canonicalThreadLookupKey(cursorKey.slice(0, sep), cursorKey.slice(sep + 1)),
+        );
+        if (shell === undefined) break;
+        const parentKey = computeShellLauncherKey(shell);
+        if (parentKey !== null && !launchGroups.state.routeCollapsed.has(parentKey)) {
+          keys.add(parentKey);
+        }
+        cursorKey = parentKey;
+      }
+    }
+    if (keys.size === 0) return [];
+    const result: Array<RustExpandedLauncherRequest> = [];
+    for (const launcherKey of keys) {
+      result.push({
+        launcherKey,
+        limit: launchGroups.state.limits?.get(launcherKey) ?? THREAD_LIST_V2_LAUNCH_PAGE,
+      });
+    }
+    return result;
+  }, [
+    rustCardQuery.usedRust,
+    hasV3LauncherSupport,
+    input.searchQuery,
+    launchGroups.state.expanded,
+    launchGroups.state.limits,
+    launchGroups.state.routeCollapsed,
+    input.selectedThreadKey,
+    threadByKey,
+  ]);
+  const expandedLauncherQuery = useRustShellExpandedLauncherChildren({
+    expandedRequests: expandedLauncherRequests,
+    threadByKey,
+  });
   // When native Rust is active, operate strictly on the O(page) Rust result — NEVER fall back to
   // scanning the full JS `threads` array during pending or failed native queries.
   const workingThreads = rustCardQuery.usedRust
     ? (rustPage?.pageThreads ?? EMPTY_THREADS)
     : threads;
+  const activeLauncherRollup = rustCardQuery.usedRust ? (rustPage?.launcherRollup ?? null) : null;
   // Folded and lifted rows sit outside the ordered sections on every reorder path.
   const reorderExcludedKeys = useMemo(() => threadListV2ReorderExcludedKeys({
     threads: workingThreads,
@@ -178,8 +249,9 @@ export function useThreadListV2(input: {
     snoozeEnvironmentIds: input.snoozeEnvironmentIds,
     queuedThreadKeys: input.queuedThreadKeys,
     listId: priority.listId,
+    launcherRollup: activeLauncherRollup,
   }), [workingThreads, launchOwners, hiddenBotThreadKeys, input.now, input.settlementEnvironmentIds,
-    input.snoozeEnvironmentIds, input.queuedThreadKeys, priority.listId]);
+    input.snoozeEnvironmentIds, input.queuedThreadKeys, priority.listId, activeLauncherRollup]);
   // A thread can stop working when the threads change, or when its exit grace expires.
   const inboxVersion = useSyncExternalStore(
     threadListInboxReturns.subscribe,
@@ -236,6 +308,10 @@ export function useThreadListV2(input: {
         launchOwners,
         launchGroups: launchGroups.state,
         launchUnsent: input.launchUnsent,
+        launchHostTotal: input.launchHostTotal,
+        launchHostCrossMachine: input.launchHostCrossMachine,
+        launcherRollup: activeLauncherRollup,
+        expandedLauncherChildren: rustCardQuery.usedRust ? expandedLauncherQuery.children : undefined,
         reorderExcludedKeys,
         priorityHolds: priority.holds,
         priorityReleases: priority.releases,
@@ -278,6 +354,10 @@ export function useThreadListV2(input: {
       launchOwners,
       launchGroups.state,
       input.launchUnsent,
+      input.launchHostTotal,
+      input.launchHostCrossMachine,
+      activeLauncherRollup,
+      expandedLauncherQuery.children,
       reorderExcludedKeys,
       priority.holds,
       priority.releases,
@@ -415,6 +495,7 @@ export function useThreadListV2(input: {
       toggle: (parentKey: string, expanded: boolean) =>
         launchGroups.toggle(parentKey, expanded, routeAncestorKeys.includes(parentKey)),
       showAll: launchGroups.showAll,
+      limits: launchGroups.state.limits,
     },
   };
 }

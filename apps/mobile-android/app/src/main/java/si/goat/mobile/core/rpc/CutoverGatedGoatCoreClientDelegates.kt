@@ -196,6 +196,36 @@ internal class CutoverGatedGoatCoreClientDelegates(
         }
         .stateIn(scope, started, initialValue)
 
+    private fun <T> gatedLazyStateFlow(
+        initialValue: T,
+        liveFlow: (GoatCoreClient) -> StateFlow<T>?,
+    ): StateFlow<T> = combine(cutoverState, resolvedClientFlow) { state, client -> state to client }
+        .flatMapLatest { (state, client) ->
+            (if (isAllowed(state) && client != null) liveFlow(client) else null) ?: flowOf(initialValue)
+        }
+        .stateInWhileSubscribedOnDemand(scope, initialValue) {
+            currentClient()?.let(liveFlow)?.value ?: initialValue
+        }
+
+    @OptIn(kotlinx.coroutines.ExperimentalForInheritanceCoroutinesApi::class)
+    private fun <T> gatedPassthroughStateFlow(
+        initialValue: T,
+        liveFlow: (GoatCoreClient) -> StateFlow<T>?,
+    ): StateFlow<T> {
+        val upstream = combine(cutoverState, resolvedClientFlow) { state, client -> state to client }
+            .flatMapLatest { (state, client) ->
+                (if (isAllowed(state) && client != null) liveFlow(client) else null) ?: flowOf(initialValue)
+            }
+        return object : StateFlow<T> {
+            override val value: T get() = currentClient()?.let(liveFlow)?.value ?: initialValue
+            override val replayCache: List<T> get() = listOf(value)
+            override suspend fun collect(collector: kotlinx.coroutines.flow.FlowCollector<T>): Nothing {
+                upstream.collect(collector)
+                kotlinx.coroutines.awaitCancellation()
+            }
+        }
+    }
+
     private suspend inline fun <T> gatedValue(block: (GoatCoreClient) -> CoreValueResult<T>): CoreValueResult<T> =
         resolveClient()?.let(block) ?: CoreValueResult.Failure(gateMessage(), isUnavailable = true)
 
@@ -221,7 +251,7 @@ internal class CutoverGatedGoatCoreClientDelegates(
     private val awaitingFlows = ConcurrentHashMap<String, StateFlow<Boolean>>()
     private val terminalSessionFlows = ConcurrentHashMap<String, StateFlow<TerminalSessionItem?>>()
 
-    val newTaskCatalog: StateFlow<NewTaskCatalog> = gatedFlow(NewTaskCatalog.NotAttached) { it.newTaskCatalog }
+    val newTaskCatalog: StateFlow<NewTaskCatalog> = gatedLazyStateFlow(NewTaskCatalog.NotAttached) { it.newTaskCatalog }
 
     val settingsSuite: SettingsSuiteService = object : SettingsSuiteService {
         override suspend fun loadSnapshot() = gatedM4c { it.settingsSuite.loadSnapshot() }
@@ -584,7 +614,7 @@ internal class CutoverGatedGoatCoreClientDelegates(
     override suspend fun setThreadPersistenceEnabled(threadId: String, enabled: Boolean) = gatedValue { it.setThreadPersistenceEnabled(threadId, enabled) }
 
     // InboxQueueClient, ThreadsListActionsClient, ThreadExtendedActionsClient
-    override val inboxQueue: StateFlow<InboxQueueSnapshot> = gatedFlow(InboxQueueSnapshot()) { (it as? InboxQueueClient)?.inboxQueue }
+    override val inboxQueue: StateFlow<InboxQueueSnapshot> = gatedLazyStateFlow(InboxQueueSnapshot()) { (it as? InboxQueueClient)?.inboxQueue }
     override suspend fun respondInboxApproval(ref: InboxRequestRef, decision: String) = optAction<InboxQueueClient>("Inbox unavailable.") { it.respondInboxApproval(ref, decision) }
     override suspend fun answerInboxQuestions(ref: InboxRequestRef, answers: Map<String, InboxQuestionAnswer>) = optAction<InboxQueueClient>("Inbox unavailable.") { it.answerInboxQuestions(ref, answers) }
     override suspend fun answerInboxDecision(ref: InboxRequestRef, optionId: String) = optAction<InboxQueueClient>("Inbox unavailable.") { it.answerInboxDecision(ref, optionId) }
@@ -661,17 +691,17 @@ internal class CutoverGatedGoatCoreClientDelegates(
     // ThreadsTerminalClient, ThreadsListClient, FleetHubClient, Library, RemoteMachines, Memory, BotLibrary
     override val threadsTerminals: StateFlow<List<ThreadsTerminalSummary>> = gatedFlow(emptyList()) { (it as? ThreadsTerminalClient)?.threadsTerminals }
     override suspend fun loadThreadsTerminals() = optValue<ThreadsTerminalClient, List<ThreadsTerminalSummary>>("Terminals unavailable.") { it.loadThreadsTerminals() }
-    override val threadsListMetadata: StateFlow<Map<String, ThreadListItemMetadata>> = gatedFlow(emptyMap()) { (it as? ThreadsListClient)?.threadsListMetadata }
+    override val threadsListMetadata: StateFlow<Map<String, ThreadListItemMetadata>> = gatedPassthroughStateFlow(emptyMap()) { (it as? ThreadsListClient)?.threadsListMetadata }
     override val pendingThreadDrafts: StateFlow<List<PendingThreadDraft>> = gatedFlow(emptyList()) { (it as? ThreadsListClient)?.pendingThreadDrafts }
     override suspend fun loadThreadsIndexPage(request: ThreadsIndexPageRequest) = optValue<ThreadsListClient, ThreadsIndexPageResult>("Threads list unavailable.") { it.loadThreadsIndexPage(request) }
     override suspend fun markThreadsRead(threadIds: List<String>, visitedAtEpochMs: Long) = optAction<ThreadsListClient>("Threads list unavailable.") { it.markThreadsRead(threadIds, visitedAtEpochMs) }
     override suspend fun acknowledgeThreadWoke(threadId: String, visitedAtEpochMs: Long) = optAction<ThreadsListClient>("Threads list unavailable.") { it.acknowledgeThreadWoke(threadId, visitedAtEpochMs) }
     override suspend fun loadShellSummaryCounts() = optValue<ThreadsListClient, Map<String, ThreadsShellMachineCounts>>("Threads list unavailable.") { it.loadShellSummaryCounts() }
-    override val fleetHubId: StateFlow<String?> = gatedFlow(null) { (it as? FleetHubClient)?.fleetHubId }
+    override val fleetHubId: StateFlow<String?> = gatedLazyStateFlow(null) { (it as? FleetHubClient)?.fleetHubId }
     override suspend fun setFleetHub(id: String) = optAction<FleetHubClient>("Fleet hub unavailable.") { it.setFleetHub(id) }
-    override val libraryProjects: StateFlow<List<LibraryProject>> = gatedFlow(emptyList()) { (it as? GoatLibraryClient)?.libraryProjects }
+    override val libraryProjects: StateFlow<List<LibraryProject>> = gatedLazyStateFlow(emptyList()) { (it as? GoatLibraryClient)?.libraryProjects }
     override val libraryPhoneCapabilities: StateFlow<Map<String, LibraryPhoneCapabilities>> = gatedFlow(emptyMap()) { (it as? GoatLibraryClient)?.libraryPhoneCapabilities }
-    override val remoteMachines: StateFlow<Map<String, String>> = gatedFlow(emptyMap()) { (it as? GoatRemoteMachinesSource)?.remoteMachines }
+    override val remoteMachines: StateFlow<Map<String, String>> = gatedLazyStateFlow(emptyMap()) { (it as? GoatRemoteMachinesSource)?.remoteMachines }
 
     override suspend fun memoryStatus(environmentId: String) = resolveAs<GoatMemoryClient>()?.memoryStatus(environmentId)
     override suspend fun memoryListFiles(environmentId: String) =

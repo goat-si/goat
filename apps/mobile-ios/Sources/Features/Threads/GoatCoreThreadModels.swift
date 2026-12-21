@@ -368,6 +368,9 @@ public struct ThreadSearchQuery: Sendable, Equatable {
     public let includeArchived: Bool
     public let cursor: String?
     public let limit: Int
+    /// When `true`, filters to top-level browse roots before paging/counting (excludes folded launched children,
+    /// hidden subagents, and side chats). Kept `false` by default for search and archive queries.
+    public var rootOnly: Bool
 
     public init(
         query: String = "",
@@ -377,7 +380,8 @@ public struct ThreadSearchQuery: Sendable, Equatable {
         ownedAgentsOnly: Bool = false,
         includeArchived: Bool = false,
         cursor: String? = nil,
-        limit: Int = 20
+        limit: Int = 20,
+        rootOnly: Bool = false
     ) {
         self.query = query
         self.machineID = machineID
@@ -387,6 +391,7 @@ public struct ThreadSearchQuery: Sendable, Equatable {
         self.includeArchived = includeArchived
         self.cursor = cursor
         self.limit = limit
+        self.rootOnly = rootOnly
     }
 }
 

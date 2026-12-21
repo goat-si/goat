@@ -38,6 +38,9 @@ fn sample_card(machine_idx: usize, card_idx: usize) -> ShellCardRecord {
         updated_at_ms: 1_700_000_000_000 + (card_idx as i64) * 1_000,
         card_seq: card_idx as u64 + 1,
         payload: format!(r#"{{"seq":{card_idx}}}"#).into_bytes(),
+        launcher_key: None,
+        is_root: true,
+        priority_flags: 0,
     }
 }
 

@@ -57,24 +57,59 @@ extension ThreadListPartition {
                     isSubagentLineage: isSubagent,
                     pinned: thread.isPinned
                 ) {
+                    let rawOriginID = HostScopedThreadID.rawThreadID(from: origin.threadID)
                     if let targetEnv = origin.environmentID, !targetEnv.isEmpty {
-                        if let exact = resolveSameMachine(machineID: targetEnv, rawID: origin.threadID, excluding: thread.id) {
+                        if let exact = resolveSameMachine(machineID: targetEnv, rawID: rawOriginID, excluding: thread.id) {
                             return exact
                         }
-                        if let unique = uniqueIDByRaw[origin.threadID] ?? nil, unique != thread.id {
+                        if let unique = uniqueIDByRaw[rawOriginID] ?? nil, unique != thread.id {
                             return unique
                         }
                         return nil
                     }
-                    return resolveSameMachine(machineID: thread.machineID, rawID: origin.threadID, excluding: thread.id)
+                    if let local = resolveSameMachine(machineID: thread.machineID, rawID: rawOriginID, excluding: thread.id) {
+                        return local
+                    }
+                    // Cross-host `launchedBy` may omit `environmentId` (null); match unambiguous
+                    // parent thread ID across the fleet so launched children fold under their parent.
+                    if let unique = uniqueIDByRaw[rawOriginID] ?? nil, unique != thread.id {
+                        return unique
+                    }
+                    return nil
                 }
+            } else if let launchedBy = thread.launchedBy,
+                      let parentRaw = thread.lineageParentThreadID,
+                      !parentRaw.isEmpty,
+                      foldsUnderLauncherRow(
+                          launchedByKind: launchedBy,
+                          via: thread.launchedByVia,
+                          launcherEnvironmentID: thread.launchedByEnvironmentID,
+                          isSubagentLineage: thread.parentThreadID != nil || thread.lineageRelationship?.lowercased() == "subagent",
+                          pinned: thread.isPinned
+                      ) {
+                if let targetEnv = thread.launchedByEnvironmentID, !targetEnv.isEmpty {
+                    if let exact = resolveSameMachine(machineID: targetEnv, rawID: parentRaw, excluding: thread.id) {
+                        return exact
+                    }
+                    if let unique = uniqueIDByRaw[parentRaw] ?? nil, unique != thread.id {
+                        return unique
+                    }
+                    return nil
+                }
+                return resolveSameMachine(machineID: thread.machineID, rawID: parentRaw, excluding: thread.id)
             }
 
             // Local `parent.threadId` child threads (`task.create` / `thread.start`) collapse cleanly
             // under their parent row whenever that parent is present. Forks (`lineageRelationship == "fork"`,
             // `parentThreadID == nil`) never fold.
             if let directParent = thread.parentThreadID, !directParent.isEmpty {
-                return resolveSameMachine(machineID: thread.machineID, rawID: directParent, excluding: thread.id)
+                let rawParentID = HostScopedThreadID.rawThreadID(from: directParent)
+                if let local = resolveSameMachine(machineID: thread.machineID, rawID: rawParentID, excluding: thread.id) {
+                    return local
+                }
+                if let unique = uniqueIDByRaw[rawParentID] ?? nil, unique != thread.id {
+                    return unique
+                }
             }
             return nil
         }
@@ -219,9 +254,9 @@ extension ThreadListPartition {
                     let childState = state(child)
                     let isRemoteTask = child.organizedParent == .unspecified
                         && isRemoteDelegatedChild(
-                            launchedByKind: child.launchOrigin?.kind,
-                            via: child.launchOrigin?.via,
-                            launcherEnvironmentID: child.launchOrigin?.environmentID,
+                            launchedByKind: child.launchOrigin?.kind ?? child.launchedBy,
+                            via: child.launchOrigin?.via ?? child.launchedByVia,
+                            launcherEnvironmentID: child.launchOrigin?.environmentID ?? child.launchedByEnvironmentID,
                             isSubagentLineage: child.parentThreadID != nil
                         )
                     // C-Gate P1-3 + Build 12 Bug C.3: local `parent.threadId` subagents are never individually
@@ -355,6 +390,40 @@ extension ThreadListPartition {
             for child in childrenByParent[parentID] ?? [] where known.insert(child.id).inserted {
                 result.append(child)
                 queue.append(child.id)
+            }
+        }
+        return result
+    }
+
+    /// Resolves missing launcher/parent ancestors in `candidates` for any child thread already in `listed`
+    /// so active cross-host child lanes fold under their parent instead of leaking into top-level Priority
+    /// when host pagination truncated the parent row.
+    static func collectFoldableAncestors(
+        of listed: [ThreadSummary],
+        from candidates: [ThreadSummary],
+        allowedMachineID: String? = nil
+    ) -> [ThreadSummary] {
+        guard !listed.isEmpty, !candidates.isEmpty else { return [] }
+        let liveCandidates = candidates.filter { !$0.isArchived && $0.sideChatOfThreadID == nil }
+        var combined: [ThreadSummary] = listed
+        var seenCombined = Set(listed.map(\.id))
+        for thread in liveCandidates where seenCombined.insert(thread.id).inserted {
+            combined.append(thread)
+        }
+        let index = ThreadLookupIndex(combined)
+        var known = Set(listed.map(\.id))
+        var result: [ThreadSummary] = []
+        var queue = listed
+        var cursor = 0
+        while cursor < queue.count {
+            let child = queue[cursor]
+            cursor += 1
+            guard let parentID = index.resolveCandidateParentID(for: child),
+                  let parent = index.byID[parentID] else { continue }
+            if let allowedMachineID, parent.machineID != allowedMachineID { continue }
+            if known.insert(parent.id).inserted {
+                result.append(parent)
+                queue.append(parent)
             }
         }
         return result

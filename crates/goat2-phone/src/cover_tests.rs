@@ -417,3 +417,57 @@ fn issue_6586_ios_system_alert_button_overlapped_by_scroll_bar_indicators_is_cle
         } if by_ref == "@e2"
     ));
 }
+
+#[test]
+fn issue_6590_safe_fill_focus_point_avoids_inline_attachment_chip_at_composer_center() {
+    use super::find_safe_fill_focus_point;
+
+    // iOS composer (x: 16..376, y: 680..760 -> center = 196, 720) contains an inline attachment
+    // preview chip button right over its center (x: 140..250, y: 700..740).
+    let detail = json!({
+        "elements": [
+            { "elementRef": { "snapshotId": "s1", "refId": "@e1" }, "role": "window", "label": "", "bounds": { "x": 0.0, "y": 0.0, "width": 392.0, "height": 852.0 }, "enabled": true, "isSecure": false },
+            { "elementRef": { "snapshotId": "s1", "refId": "@e2" }, "role": "textField", "label": "Message", "bounds": { "x": 16.0, "y": 680.0, "width": 360.0, "height": 80.0 }, "enabled": true, "isSecure": false },
+            { "elementRef": { "snapshotId": "s1", "refId": "@e3" }, "role": "button", "label": "image-chip.png", "bounds": { "x": 140.0, "y": 700.0, "width": 110.0, "height": 40.0 }, "enabled": true, "isSecure": false }
+        ]
+    });
+    let elements = parse_cover_elements(&detail).unwrap();
+    let (fx, fy) =
+        find_safe_fill_focus_point(&elements, "@e2").expect("must find safe point in composer");
+    assert!((16.0..=376.0).contains(&fx) && (680.0..=760.0).contains(&fy));
+    // Must avoid the inline attachment chip bounds (140..250, 700..740).
+    assert!(
+        !((140.0..=250.0).contains(&fx) && (700.0..=740.0).contains(&fy)),
+        "focus point ({fx}, {fy}) must not land on inline attachment chip"
+    );
+
+    // Secure text fields must NEVER get a coordinate tap focus fallback.
+    let secure_detail = json!({
+        "elements": [
+            { "elementRef": { "snapshotId": "s1", "refId": "@e2" }, "role": "textField", "label": "Password", "bounds": { "x": 16.0, "y": 680.0, "width": 360.0, "height": 80.0 }, "enabled": true, "isSecure": true }
+        ]
+    });
+    let secure_els = parse_cover_elements(&secure_detail).unwrap();
+    assert_eq!(find_safe_fill_focus_point(&secure_els, "@e2"), None);
+
+    // A modal sheet/alert on screen must keep the refusal (never tap behind a modal).
+    let modal_detail = json!({
+        "elements": [
+            { "elementRef": { "snapshotId": "s1", "refId": "@e2" }, "role": "textField", "label": "Message", "bounds": { "x": 16.0, "y": 680.0, "width": 360.0, "height": 80.0 }, "enabled": true, "isSecure": false },
+            { "elementRef": { "snapshotId": "s1", "refId": "@e9" }, "role": "alert", "label": "Confirm", "bounds": { "x": 40.0, "y": 300.0, "width": 310.0, "height": 180.0 }, "enabled": true, "isSecure": false }
+        ]
+    });
+    let modal_els = parse_cover_elements(&modal_detail).unwrap();
+    assert_eq!(find_safe_fill_focus_point(&modal_els, "@e2"), None);
+
+    // Secure text role with omitted/false isSecure MUST stay refused, as must non-editable roles.
+    let secure_role_detail = json!({
+        "elements": [
+            { "elementRef": { "snapshotId": "s1", "refId": "@e2" }, "role": "secureTextField", "label": "PIN", "bounds": { "x": 16.0, "y": 680.0, "width": 360.0, "height": 80.0 }, "enabled": true, "isSecure": false },
+            { "elementRef": { "snapshotId": "s1", "refId": "@e4" }, "role": "button", "label": "Submit", "bounds": { "x": 16.0, "y": 560.0, "width": 200.0, "height": 44.0 }, "enabled": true, "isSecure": false }
+        ]
+    });
+    let secure_role_els = parse_cover_elements(&secure_role_detail).unwrap();
+    assert_eq!(find_safe_fill_focus_point(&secure_role_els, "@e2"), None);
+    assert_eq!(find_safe_fill_focus_point(&secure_role_els, "@e4"), None);
+}

@@ -66,7 +66,13 @@ public enum ThreadRowEmphasis {
 /// with RN's left swipe (`swipeActions`) and long-press menu (`contextMenu`).
 struct ThreadRowView: View, Equatable {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.workspaceTabActive) private var isTabActive
+    @Environment(\.scenePhase) private var scenePhase
     let row: ThreadListRowModel
+
+    static func shouldAnimateRelativeTime(isTabActive: Bool, scenePhase: ScenePhase) -> Bool {
+        isTabActive && scenePhase == .active
+    }
     let swipe: ThreadRowSwipe
     let menu: [ThreadRowMenuEntry]
     let showsPreview: Bool
@@ -262,7 +268,7 @@ struct ThreadRowView: View, Equatable {
                 HStack(spacing: 4) {
                     Text(status.label)
                         .font(.footnote.weight(.bold))
-                    if status.showsSpinner {
+                    if status.showsSpinner && Self.shouldAnimateRelativeTime(isTabActive: isTabActive, scenePhase: scenePhase) {
                         // RN scales the 20 pt indicator to the 13 pt status icons (`thread-list-v2-row-meta.tsx:68-70`).
                         // The hidden icon keeps the row's baseline; the spinner draws over it.
                         Image(systemName: status.systemImage)
@@ -283,9 +289,16 @@ struct ThreadRowView: View, Equatable {
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(status.label)
             case .time:
-                // RN redraws the label when it next changes (`lib/time.ts:32-44`).
-                TimelineView(ThreadRelativeTimeSchedule(since: thread.updatedAt)) { context in
-                    Text(ThreadRelativeTime.label(since: thread.updatedAt, now: context.date))
+                // RN redraws the label when it next changes (`lib/time.ts:32-44`), paused while tab is hidden or backgrounded.
+                if Self.shouldAnimateRelativeTime(isTabActive: isTabActive, scenePhase: scenePhase) {
+                    TimelineView(ThreadRelativeTimeSchedule(since: thread.updatedAt)) { context in
+                        Text(ThreadRelativeTime.label(since: thread.updatedAt, now: context.date))
+                            .font(.footnote)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                            .goatTabularDigits()
+                    }
+                } else {
+                    Text(ThreadRelativeTime.label(since: thread.updatedAt, now: Date()))
                         .font(.footnote)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .goatTabularDigits()

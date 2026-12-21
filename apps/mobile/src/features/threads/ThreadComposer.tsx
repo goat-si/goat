@@ -99,7 +99,8 @@ import {
 import { useComposerTextRole } from "../settings/appearance/useScaledTextRole";
 import { resolveProviderOptionDescriptors } from "../../lib/providerOptions";
 import type { ActiveTurnComposerAction } from "@goat2/client-runtime/state/composer-dispatch";
-import { resolveComposerSendPresentation } from "./composerSendPresentation";
+import { resolveComposerSendPresentation, isComposerDeliveryDeferred } from "./composerSendPresentation";
+import { machineTransportId, parseRemoteMachineKey } from "../../lib/fleetMachineKey";
 import { FOLLOW_UP_ACTION_LABEL, SendActionButton } from "./SendActionButton";
 import { ComposerCommandPopover, shouldShowComposerMenu } from "./ComposerCommandPopover";
 import { ComposerPopoverAnchor } from "./ComposerPopoverAnchor";
@@ -190,17 +191,19 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     setResumingQueue(false);
   };
 
+  const uploadEnvironmentId = machineTransportId(props.environmentId);
+  const isRemoteFleetTarget = parseRemoteMachineKey(props.environmentId) !== null;
   const uploadStates = useAtomValue(composerAttachmentUploadsAtom);
   const stripAttachments = composerStripAttachments(
     draftAttachments,
     (attachment) =>
-      uploadStates[composerAttachmentUploadKey(props.environmentId, attachment.id)]?.status ===
+      uploadStates[composerAttachmentUploadKey(uploadEnvironmentId, attachment.id)]?.status ===
       "failed",
   );
   const attachmentsUploading =
     props.connectionState === "connected" &&
     composerAttachmentsStillUploading({
-      environmentId: props.environmentId,
+      environmentId: uploadEnvironmentId,
       attachments: draftAttachments,
       serverConfig: props.serverConfig,
       states: uploadStates,
@@ -295,8 +298,13 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       mobileComposerDraftIsLocal(draftMessage, props, draftAttachments, composerFork),
     canSteer: props.canSteerActiveTurn,
     followUpBehavior: props.followUpBehavior,
-    deliveryDeferred:
-      props.connectionState !== "connected" || props.queueCount > 0 || attachmentsUploading,
+    deliveryDeferred: isComposerDeliveryDeferred({
+      isDraft: Boolean(props.isDraft),
+      isRemoteMachineTarget: isRemoteFleetTarget,
+      connectionState: props.connectionState,
+      queueCount: props.queueCount,
+      attachmentsUploading,
+    }),
   });
   const sendLabel = sendPresentation.label;
   const statusScopeKey = scopedThreadKey(props.environmentId, props.selectedThread.id);
@@ -423,7 +431,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   const showsCompactDictation = isVoiceInputPresented;
   const isToolbarVisible = isVoiceInputPresented;
   const attachmentBlockReason = composerAttachmentUploadBlockReason({
-    environmentId: props.environmentId,
+    environmentId: uploadEnvironmentId,
     attachments: draftAttachments,
     connected: props.connectionState === "connected",
     serverConfig: props.serverConfig,
@@ -1200,7 +1208,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
         </ComposerSurface>
 
         <ThreadOperateNotice
-          environmentId={props.environmentId}
+          environmentId={uploadEnvironmentId}
           connected={props.connectionState === "connected"}
         />
       </Animated.View>

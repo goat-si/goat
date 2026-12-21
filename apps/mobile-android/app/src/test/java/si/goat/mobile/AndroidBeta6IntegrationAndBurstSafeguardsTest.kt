@@ -123,7 +123,10 @@ class AndroidBeta6IntegrationAndBurstSafeguardsTest {
         assertTrue("Expected wave 0 to dial active env-17 immediately, got $dialed", dialed.isNotEmpty())
         assertEquals("env-17", dialed.first())
         advanceUntilIdle()
-        assertEquals(20, dialed.size)
+        assertTrue(
+            "1-hop mobile socket governor must cap simultaneous reconnect dials to <= ${LiveGoatCoreClientReconnect.MAX_ACTIVE_MOBILE_SOCKETS} (got ${dialed.size})",
+            dialed.size <= LiveGoatCoreClientReconnect.MAX_ACTIVE_MOBILE_SOCKETS,
+        )
     }
 
     @Test

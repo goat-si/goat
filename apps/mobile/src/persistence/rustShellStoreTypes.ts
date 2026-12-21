@@ -13,6 +13,17 @@ export const RUST_SHELL_LEGACY_MIGRATION_SENTINEL_KEY = "goat2:legacy-hot-shell-
 export const RUST_SHELL_LEGACY_STAGING_KEY = "goat2:legacy-hot-shell-staging:v1";
 export const LEGACY_DB_MIGRATED_MARKER_KEY = "goat2:legacy-migrated-to-rust:v1";
 
+/** Priority flag bitmask constants shared with Rust `goat2-client-cache` (schema v3+). */
+export const RUST_PRIORITY_FLAG_NEEDS_YOU = 1 << 0;
+export const RUST_PRIORITY_FLAG_RUNNING = 1 << 1;
+export const RUST_PRIORITY_FLAG_UNREAD = 1 << 2;
+export const RUST_PRIORITY_FLAG_PINNED = 1 << 3;
+export const RUST_PRIORITY_FLAG_ACTIVE_OVERRIDE = 1 << 4;
+export const RUST_PRIORITY_FLAG_PROVIDER_WAIT = 1 << 5;
+export const RUST_PRIORITY_FLAG_WOKE = 1 << 6;
+export const RUST_PRIORITY_FLAG_REMOTE_DELEGATED = 1 << 7;
+export const RUST_PRIORITY_RESCUE_MASK = 0x7f;
+
 /** Disposable cache KV prefixes cleared by global cache clears. */
 export const DISPOSABLE_CACHE_KV_PREFIXES: ReadonlyArray<string> = [
   "goat2:shell-",
@@ -68,6 +79,9 @@ export interface RustShellCardRecord {
   readonly threadId: string;
   readonly projectId: string;
   readonly parentThreadId?: string | null;
+  readonly launcherKey?: string | null;
+  readonly isRoot?: boolean;
+  readonly priorityFlags?: number;
   readonly title: string;
   readonly status: string;
   readonly running: boolean;
@@ -86,12 +100,16 @@ export interface RustCardQueryFilter {
   readonly running?: boolean | null;
   readonly searchQuery?: string | null;
   readonly archived?: boolean | null;
+  readonly rootOnly?: boolean | null;
+  readonly priorityOnly?: boolean | null;
+  readonly launcherKey?: string | null;
 }
 
 export interface RustCardQueryCursor {
   readonly updatedAtMs: number;
   readonly threadId: string;
   readonly machineId: string;
+  readonly sortRank?: number | null;
 }
 
 export interface RustShellCardsPage {
@@ -106,7 +124,28 @@ export interface RustMachineCardSummary {
   readonly archivedCards: number;
   readonly runningCards: number;
   readonly needsYouCards: number;
+  readonly rootCards?: number;
   readonly latestUpdatedAtMs: number;
+}
+
+export interface RustLauncherCardSummary {
+  readonly launcherKey: string;
+  readonly totalCards: number;
+  readonly runningCards: number;
+  readonly needsYouCards: number;
+  readonly unreadCards: number;
+  readonly liftRunningCards: number;
+  readonly latestUpdatedAtMs: number;
+  /** Subtree lift urgency propagated from nested descendants (kept separate from direct-child badge counts). */
+  readonly liftedAttention?: boolean;
+  readonly liftedWorking?: boolean;
+  readonly liftedUnseen?: boolean;
+}
+
+export interface RustProjectRootSummary {
+  readonly machineId: string;
+  readonly projectId: string;
+  readonly rootCards: number;
 }
 
 export interface RustShellSummary {
@@ -114,7 +153,10 @@ export interface RustShellSummary {
   readonly archivedCards: number;
   readonly totalRunning: number;
   readonly totalNeedsYou: number;
+  readonly totalRoots?: number;
   readonly machines: ReadonlyArray<RustMachineCardSummary>;
+  readonly launchers?: ReadonlyArray<RustLauncherCardSummary>;
+  readonly projects?: ReadonlyArray<RustProjectRootSummary>;
 }
 
 export type RustShellSaveOutcome =
@@ -198,6 +240,9 @@ export interface RustShellStoreNative {
     cursor: RustCardQueryCursor | null,
     limit: number,
   ) => Promise<RustShellCardsPage>;
+  readonly getShellCards?: (
+    keys: ReadonlyArray<RustShellCardKey>,
+  ) => Promise<ReadonlyArray<RustShellCardRecord>>;
   readonly shellSummary: () => Promise<RustShellSummary>;
   readonly trimMemory: () => Promise<RustShellTrimReport>;
 }
@@ -240,11 +285,40 @@ export async function resolveRustShellStoreNative(): Promise<RustShellStoreNativ
   }
 }
 
+export function effectiveRustPriorityFlags(card: RustShellCardRecord): number {
+  if (card.archived) return 0;
+  return (
+    (card.priorityFlags ?? 0) |
+    (card.needsYou ? RUST_PRIORITY_FLAG_NEEDS_YOU : 0) |
+    (card.running ? RUST_PRIORITY_FLAG_RUNNING : 0)
+  );
+}
+
+export function isRustCardRoot(card: RustShellCardRecord): boolean {
+  if (card.isRoot !== undefined) return card.isRoot;
+  return card.launcherKey == null || card.launcherKey.length === 0;
+}
+
+/** Active-first sort rank for launcher child pagination: needsYou(0) < running/wait(1) < unread/woke(2) < quiet(3). Mirrors Rust `card_child_sort_rank`. */
+export function rustLauncherChildSortRank(card: RustShellCardRecord): number {
+  const flags = effectiveRustPriorityFlags(card);
+  if ((flags & RUST_PRIORITY_FLAG_NEEDS_YOU) !== 0) return 0;
+  if ((flags & (RUST_PRIORITY_FLAG_RUNNING | RUST_PRIORITY_FLAG_PROVIDER_WAIT)) !== 0) return 1;
+  if ((flags & (RUST_PRIORITY_FLAG_UNREAD | RUST_PRIORITY_FLAG_WOKE)) !== 0) return 2;
+  return 3;
+}
+
 export function compareRustShellCards(a: RustShellCardRecord, b: RustShellCardRecord): number {
   if (a.updatedAtMs !== b.updatedAtMs) return b.updatedAtMs - a.updatedAtMs;
   if (a.threadId !== b.threadId) return a.threadId < b.threadId ? -1 : 1;
   if (a.machineId !== b.machineId) return a.machineId < b.machineId ? -1 : 1;
   return 0;
+}
+
+function compareRustLauncherChildCards(a: RustShellCardRecord, b: RustShellCardRecord): number {
+  const rankDiff = rustLauncherChildSortRank(a) - rustLauncherChildSortRank(b);
+  if (rankDiff !== 0) return rankDiff;
+  return compareRustShellCards(a, b);
 }
 
 function isAfterCursor(card: RustShellCardRecord, cursor: RustCardQueryCursor): boolean {
@@ -253,6 +327,14 @@ function isAfterCursor(card: RustShellCardRecord, cursor: RustCardQueryCursor): 
   if (card.threadId > cursor.threadId) return true;
   if (card.threadId < cursor.threadId) return false;
   return card.machineId > cursor.machineId;
+}
+
+function isAfterLauncherCursor(card: RustShellCardRecord, cursor: RustCardQueryCursor): boolean {
+  const cardRank = rustLauncherChildSortRank(card);
+  const cursorRank = cursor.sortRank ?? 0;
+  if (cardRank > cursorRank) return true;
+  if (cardRank < cursorRank) return false;
+  return isAfterCursor(card, cursor);
 }
 
 /** Deterministic JS fallback matching Rust `query_cards` semantics when native bindings are absent. */
@@ -269,6 +351,7 @@ export function queryCardsInMemoryFallback(
     .split(/\s+/)
     .filter((term) => term.length > 0)
     .slice(0, 16);
+  const launcherKeyFilter = filter.launcherKey ?? null;
 
   const allMatched: Array<RustShellCardRecord> = [];
   for (const card of cards) {
@@ -276,6 +359,14 @@ export function queryCardsInMemoryFallback(
     if (filter.projectId != null && card.projectId !== filter.projectId) continue;
     if (filter.parentThreadId != null && (card.parentThreadId ?? null) !== filter.parentThreadId) {
       continue;
+    }
+    if (launcherKeyFilter !== null && (card.launcherKey ?? null) !== launcherKeyFilter) {
+      continue;
+    }
+    if (filter.rootOnly != null && isRustCardRoot(card) !== filter.rootOnly) continue;
+    if (filter.priorityOnly != null) {
+      const isPriority = (effectiveRustPriorityFlags(card) & RUST_PRIORITY_RESCUE_MASK) !== 0;
+      if (isPriority !== filter.priorityOnly) continue;
     }
     if (filter.needsYou != null && card.needsYou !== filter.needsYou) continue;
     if (filter.running != null && card.running !== filter.running) continue;
@@ -286,7 +377,9 @@ export function queryCardsInMemoryFallback(
     }
     allMatched.push(card);
   }
-  allMatched.sort(compareRustShellCards);
+
+  const useLauncherChildOrder = launcherKeyFilter !== null && foldedQuery.length === 0;
+  allMatched.sort(useLauncherChildOrder ? compareRustLauncherChildCards : compareRustShellCards);
 
   if (foldedQuery.length > 0) {
     const exactMatches = allMatched.filter((card) => card.title.toLowerCase() === foldedQuery);
@@ -366,7 +459,12 @@ export function queryCardsInMemoryFallback(
     };
   }
 
-  const matched = cursor === null ? allMatched : allMatched.filter((card) => isAfterCursor(card, cursor));
+  const matched =
+    cursor === null
+      ? allMatched
+      : allMatched.filter((card) =>
+          useLauncherChildOrder ? isAfterLauncherCursor(card, cursor) : isAfterCursor(card, cursor),
+        );
   const hasMore = matched.length > capped;
   const pageCards = hasMore ? matched.slice(0, capped) : matched;
   const last = pageCards[pageCards.length - 1];
@@ -378,6 +476,7 @@ export function queryCardsInMemoryFallback(
             updatedAtMs: last.updatedAtMs,
             threadId: last.threadId,
             machineId: last.machineId,
+            ...(useLauncherChildOrder ? { sortRank: rustLauncherChildSortRank(last) } : {}),
           }
         : null,
     hasMore,
@@ -390,24 +489,88 @@ export function summarizeCardsInMemoryFallback(
 ): RustShellSummary {
   const byMachine = new Map<
     string,
-    { total: number; archived: number; running: number; needsYou: number; latest: number }
+    {
+      total: number;
+      archived: number;
+      running: number;
+      needsYou: number;
+      rootCards: number;
+      latest: number;
+    }
   >();
+  const byLauncher = new Map<
+    string,
+    {
+      totalCards: number;
+      runningCards: number;
+      needsYouCards: number;
+      unreadCards: number;
+      liftRunningCards: number;
+      latestUpdatedAtMs: number;
+    }
+  >();
+  const byProject = new Map<string, { machineId: string; projectId: string; rootCards: number }>();
+
   for (const card of cards) {
     let entry = byMachine.get(card.machineId);
     if (entry === undefined) {
-      entry = { total: 0, archived: 0, running: 0, needsYou: 0, latest: card.updatedAtMs };
+      entry = { total: 0, archived: 0, running: 0, needsYou: 0, rootCards: 0, latest: card.updatedAtMs };
       byMachine.set(card.machineId, entry);
     } else if (card.updatedAtMs > entry.latest) {
       entry.latest = card.updatedAtMs;
     }
     if (card.archived) {
       entry.archived += 1;
-    } else {
-      entry.total += 1;
-      if (card.running) entry.running += 1;
-      if (card.needsYou) entry.needsYou += 1;
+      continue;
+    }
+    entry.total += 1;
+    if (card.running) entry.running += 1;
+    if (card.needsYou) entry.needsYou += 1;
+
+    const root = isRustCardRoot(card);
+    if (root) {
+      entry.rootCards += 1;
+      const pk = `${card.machineId}\0${card.projectId}`;
+      let proj = byProject.get(pk);
+      if (proj === undefined) {
+        proj = { machineId: card.machineId, projectId: card.projectId, rootCards: 0 };
+        byProject.set(pk, proj);
+      }
+      proj.rootCards += 1;
+    }
+
+    const launcherKey = card.launcherKey;
+    if (typeof launcherKey === "string" && launcherKey.length > 0) {
+      let l = byLauncher.get(launcherKey);
+      if (l === undefined) {
+        l = {
+          totalCards: 0,
+          runningCards: 0,
+          needsYouCards: 0,
+          unreadCards: 0,
+          liftRunningCards: 0,
+          latestUpdatedAtMs: card.updatedAtMs,
+        };
+        byLauncher.set(launcherKey, l);
+      } else if (card.updatedAtMs > l.latestUpdatedAtMs) {
+        l.latestUpdatedAtMs = card.updatedAtMs;
+      }
+      const flags = effectiveRustPriorityFlags(card);
+      const isNeedsYou = card.needsYou || (flags & RUST_PRIORITY_FLAG_NEEDS_YOU) !== 0;
+      const isRunning =
+        !isNeedsYou &&
+        (card.running || (flags & (RUST_PRIORITY_FLAG_RUNNING | RUST_PRIORITY_FLAG_PROVIDER_WAIT)) !== 0);
+      const isRemoteDelegated = (flags & RUST_PRIORITY_FLAG_REMOTE_DELEGATED) !== 0;
+      const isUnread =
+        !isRemoteDelegated && (flags & (RUST_PRIORITY_FLAG_UNREAD | RUST_PRIORITY_FLAG_WOKE)) !== 0;
+      l.totalCards += 1;
+      if (isRunning) l.runningCards += 1;
+      if (isNeedsYou) l.needsYouCards += 1;
+      if (isUnread) l.unreadCards += 1;
+      if (isRunning && !isRemoteDelegated) l.liftRunningCards += 1;
     }
   }
+
   const machines: Array<RustMachineCardSummary> = [...byMachine.entries()]
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
     .map(([machineId, m]) => ({
@@ -416,17 +579,41 @@ export function summarizeCardsInMemoryFallback(
       archivedCards: m.archived,
       runningCards: m.running,
       needsYouCards: m.needsYou,
+      rootCards: m.rootCards,
       latestUpdatedAtMs: m.latest,
     }));
+  const launchers: Array<RustLauncherCardSummary> = [...byLauncher.entries()]
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([launcherKey, l]) => ({
+      launcherKey,
+      ...l,
+    }));
+  const projects: Array<RustProjectRootSummary> = [...byProject.values()].sort((a, b) => {
+    if (a.machineId !== b.machineId) return a.machineId < b.machineId ? -1 : 1;
+    if (a.projectId !== b.projectId) return a.projectId < b.projectId ? -1 : 1;
+    return 0;
+  });
+
   let totalCards = 0;
   let archivedCards = 0;
   let totalRunning = 0;
   let totalNeedsYou = 0;
+  let totalRoots = 0;
   for (const m of machines) {
     totalCards += m.totalCards;
     archivedCards += m.archivedCards;
     totalRunning += m.runningCards;
     totalNeedsYou += m.needsYouCards;
+    totalRoots += m.rootCards ?? 0;
   }
-  return { totalCards, archivedCards, totalRunning, totalNeedsYou, machines };
+  return {
+    totalCards,
+    archivedCards,
+    totalRunning,
+    totalNeedsYou,
+    totalRoots,
+    machines,
+    launchers,
+    projects,
+  };
 }

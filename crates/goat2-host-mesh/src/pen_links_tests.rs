@@ -26,7 +26,13 @@ fn pen_binary_prefers_the_copy_beside_the_host_executable() {
     let local_bin = home.join(".local").join("bin");
     for dir in [&bundle, &on_path, &local_bin] {
         std::fs::create_dir_all(dir).expect("mkdir");
-        std::fs::write(dir.join(&name), b"pen").expect("write pen");
+        let bin = dir.join(&name);
+        std::fs::write(&bin, b"pen").expect("write pen");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
     }
     let path_var = || Some(std::env::join_paths([&on_path]).expect("PATH"));
     assert_eq!(

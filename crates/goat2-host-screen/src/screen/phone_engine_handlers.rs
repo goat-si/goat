@@ -197,6 +197,7 @@ impl Goat2PhoneEngine {
                         | "recents_sensitive_preview"
                         | "sensitive_notification_shade"
                         | "secure_overlay_detected"
+                        | "protected_surface"
                 )
             )
         {
@@ -215,6 +216,53 @@ impl Goat2PhoneEngine {
         {
             obj.insert("privacyCurtainActive".into(), json!(true));
             obj.insert("privacyCurtainTrigger".into(), json!(trigger));
+        }
+        // #6793: keep `observe().control.paused` consistent with the input/claim gate so observe
+        // never reports `paused: false` while taps/claims fail with `control_paused`.
+        let mutation_decision = self
+            .access_policy()
+            .check_mutation(&ctx.thread, &binding.device_id)
+            .await;
+        let policy_paused = matches!(
+            mutation_decision,
+            PhoneAccessDecision::Denied { code, .. } if is_paused_denial_code(code)
+        );
+        let control_paused = self.is_device_stopped(&binding.device_id)
+            || policy_paused
+            || reply
+                .value
+                .get("control")
+                .and_then(|c| c.get("paused"))
+                .and_then(Value::as_bool)
+                == Some(true);
+        if control_paused && let Some(obj) = reply.value.as_object_mut() {
+            let pause_source = self
+                .adapter
+                .pause_source(&binding.device_id)
+                .or(policy_paused.then_some(goat2_phone::PauseSource::Operator));
+            match obj.get_mut("control").and_then(Value::as_object_mut) {
+                Some(ctrl) => {
+                    ctrl.insert("paused".into(), json!(true));
+                    ctrl.insert("allowControl".into(), json!(false));
+                    ctrl.insert("owner".into(), Value::Null);
+                    if let Some(src) = pause_source {
+                        ctrl.insert("pauseSource".into(), json!(src.as_str()));
+                    }
+                }
+                None => {
+                    let mut ctrl = serde_json::Map::new();
+                    ctrl.insert("paused".into(), json!(true));
+                    ctrl.insert("allowControl".into(), json!(false));
+                    ctrl.insert("owner".into(), Value::Null);
+                    if let Some(src) = pause_source {
+                        ctrl.insert("pauseSource".into(), json!(src.as_str()));
+                    }
+                    obj.insert("control".into(), Value::Object(ctrl));
+                }
+            }
+            if let Some(src) = pause_source {
+                obj.insert("pauseSource".into(), json!(src.as_str()));
+            }
         }
         if let Some(ref snapshot_id) = confirmed_snapshot
             && let Some(obj) = reply.value.as_object_mut()
@@ -538,6 +586,9 @@ impl Goat2PhoneEngine {
     ) -> Result<PhoneReply, PhoneError> {
         self.check_privacy_curtain(&binding.device_id)?;
         let (ref_id, snapshot_id) = parse_phone_ref_and_snapshot(args)?;
+        let resolved_snapshot = snapshot_id
+            .clone()
+            .or_else(|| self.adapter.cached_snapshot_id(&binding.device_id));
         let text = args
             .get("text")
             .and_then(Value::as_str)
@@ -548,12 +599,54 @@ impl Goat2PhoneEngine {
             .act(
                 Self::command_target(binding),
                 PhoneCommand::Fill {
-                    ref_id,
-                    text,
+                    ref_id: ref_id.clone(),
+                    text: text.clone(),
                     snapshot_id,
                 },
             )
             .await;
+        // Host-side defense-in-depth for #6590: if the sidecar refuses `Fill` with
+        // `target_covered` (e.g. an inline attachment chip sits at the composer's center)
+        // and we have a safe non-child text point inside the editable ref, focus that safe
+        // point first and deliver text via live input.
+        if receipt.verdict == CommandVerdict::Refused
+            && receipt.effect == ActionEffect::NotSent
+            && receipt.error_code.as_deref() == Some("target_covered")
+            && let Some(epoch) = binding.control_epoch
+            && let Some((x, y)) = self.adapter.safe_fill_focus_point(
+                &binding.device_id,
+                &ref_id,
+                resolved_snapshot.as_ref(),
+                &receipt.detail,
+            )
+        {
+            self.tap_point(binding, x, y).await?;
+            let typed = self
+                .adapter
+                .send_live_input(&binding.device_id, epoch, LiveInputEvent::Text { text })
+                .await
+                .map_err(|err| map_adapter_error(&err, Effect::Unknown))?;
+            return match typed {
+                ActionEffect::Done => Ok(PhoneReply {
+                    value: json!({
+                        "method": "phone.type",
+                        "verdict": "delivered",
+                        "refId": ref_id,
+                        "screenVerified": false,
+                        "focusFallback": {
+                            "sidecarRefusal": "target_covered",
+                            "x": x,
+                            "y": y,
+                        },
+                    }),
+                    effect: Effect::Started,
+                    image: None,
+                }),
+                ActionEffect::NotSent | ActionEffect::Unknown => {
+                    Err(unknown_phone_error("fill_focus_fallback_unknown"))
+                }
+            };
+        }
         map_receipt(receipt, true)
     }
 

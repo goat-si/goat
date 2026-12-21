@@ -275,6 +275,56 @@ impl AttachmentUploads {
         Self::write_record(&dir, &record).map_err(|_| DiscardError::Storage)
     }
 
+    /// Removes one unowned, unsent, unbound draft upload from the `_drafts` area (`delete_attachment_upload`, #6592),
+    /// preserving its idempotency record. Never touches agent-owned (`made_by`), peer-staged (`peer_owner`),
+    /// already-sent, or thread-bound uploads.
+    pub fn discard_draft_upload(&self, attachment_id: &str) -> Result<(), DiscardError> {
+        if self.assets.write_refusal().is_some() {
+            return Err(DiscardError::Storage);
+        }
+        let thread_id = draft_id();
+        let lock = self.thread_lock(&thread_id);
+        let _guard = lock.lock().map_err(|_| DiscardError::Storage)?;
+        let dir = self.thread_dir(&thread_id).ok_or(DiscardError::NotFound)?;
+        let mut record = Self::read_record(&dir).map_err(|_| DiscardError::Storage)?;
+        let u = record
+            .uploads
+            .get_mut(attachment_id)
+            .ok_or(DiscardError::NotFound)?;
+        if u.made_by.is_some() || u.peer_owner.is_some() {
+            return Err(DiscardError::NotOwner);
+        }
+        if u.sent_at.is_some() || u.bound_to.is_some() || u.binding.is_some() {
+            return Err(DiscardError::Sent);
+        }
+        if u.swept_at.is_some() {
+            return Err(DiscardError::Swept);
+        }
+        if u.discarded_at.is_some() {
+            return Err(DiscardError::Discarded);
+        }
+        let name = Self::blob_name(attachment_id, u);
+        if !valid_blob_file(&name) {
+            return Err(DiscardError::Storage);
+        }
+        let blob_path = format!("{BLOB_DIR}/{name}");
+        let blobs = dir.join(BLOB_DIR);
+        match std::fs::symlink_metadata(&blobs) {
+            Ok(meta) if meta.is_dir() => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return Err(DiscardError::Storage),
+        }
+        match std::fs::remove_file(dir.join(&blob_path)) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(DiscardError::Storage),
+        }
+        u.discarded_at = Some(self.now());
+        u.blob = None;
+        u.sha256 = None;
+        Self::write_record(&dir, &record).map_err(|_| DiscardError::Storage)
+    }
+
     /// The upload a token names, when the token is this upload's and has not expired.
     fn claim(&self, token: &str) -> Result<(ThreadId, String, Upload), UploadError> {
         let (thread_id, attachment_id, secret) = parse_token(token).ok_or(UploadError::NotFound)?;

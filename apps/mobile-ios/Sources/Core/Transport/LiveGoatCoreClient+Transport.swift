@@ -4,85 +4,67 @@ import Foundation
 /// for `LiveGoatCoreClient`.
 extension LiveGoatCoreClient {
     func connectMachineSocket(_ machine: PersistedPairedMachineRecord) throws {
-        if MobileWireRoutingBridge.isValidHostEnvironmentID(machine.environmentID) {
-            frames.catalog.recordLocalNodeID(machine.environmentID, forTransport: machine.environmentID)
-        }
-        frames.memory.clear(machine.environmentID)
-        let phoneIdentity = try LiveGoatCoreClientPairing.loadPhoneIdentity(
-            for: machine,
-            bridge: bridge,
-            store: machineStore
-        )
-        let gen = lock.withLock { () -> UInt64 in
-            let next = (socketGenerationByEnv[machine.environmentID] ?? 0) + 1
-            socketGenerationByEnv[machine.environmentID] = next
-            return next
-        }
-        let resolvedRelays = MobileWireRoutingBridge.resolvePenRelays(
-            relays: machine.relays,
-            directEndpoints: machine.direct,
-            defaultRelays: bridge.compiledRelays()
-        )
-        let req = LiveGoatCoreClientPairing.openSocketRequest(
-            for: machine,
-            generation: gen,
-            localNoiseKeyB64: phoneIdentity.noiseKeyB64,
-            compiledRelays: resolvedRelays
-        )
-        let replacedPendingSocket = lock.withLock { () -> String? in
-            reconnectWorkItemByEnv.removeValue(forKey: machine.environmentID)?.cancel()
-            reconnectTokenByEnv.removeValue(forKey: machine.environmentID)
-            let previousPending = pendingSocketIDByEnv[machine.environmentID]
-            pendingSocketIDByEnv[machine.environmentID] = req.socketID
-            connectionStatusByEnv[machine.environmentID] = .connecting
-            subscribedThreadsByEnv.removeValue(forKey: machine.environmentID)
-            return previousPending == req.socketID ? nil : previousPending
-        }
-        if let replacedPendingSocket {
-            bridge.closeManagedSocket(socketID: replacedPendingSocket, reason: "superseded-pending")
-        }
-        do {
-            try bridge.openManagedSocket(environmentID: machine.environmentID, request: req)
-        } catch {
-            let shouldRetry = lock.withLock { () -> Bool in
-                if pendingSocketIDByEnv[machine.environmentID] == req.socketID {
-                    pendingSocketIDByEnv.removeValue(forKey: machine.environmentID)
-                }
-                connectionStatusByEnv[machine.environmentID] = .offline
-                return pairedMachines[machine.environmentID] != nil && !revokedEnvIDs.contains(machine.environmentID)
-            }
-            notifyWorkspaceChanged()
-            if shouldRetry {
-                scheduleReconnectBackoff(for: machine.environmentID)
-            }
-            throw error
-        }
+        try connectMachineSocket(machine, demand: .homeOrExisting)
     }
 
-    private static let initialHostSubscriptionTopics: [(topic: String, paramsJSON: String?)] = [
-        (
-            "subscribe_cards",
-            LiveGoatCoreClientProjections.encodeJSON([
-                "includeRemote": true,
-                "projectPage": [
-                    "kind": "initial",
-                    "sort": "settled",
-                    "launchChildren": true,
-                ],
-            ])
-        ),
-        ("subscribe_projects", nil),
-        ("subscribe_providers", nil),
-        ("subscribe_inbox", nil),
-        ("subscribe_fleet", nil),
-        ("subscribe_fleet_summary", nil),
-        ("subscribe_host_status", nil),
-        ("subscribe_settings", nil),
-    ]
+    /// Default host push/1 coalescing window in milliseconds (matches RN `PHONE_PUSH_COALESCE_MS = 300`).
+    static let pushCoalesceWindowMs: Int = 300
+
+    /// Builds initial host subscription topics:
+    /// - Home Hub (Socket #1): `includeRemote: true` to relay all 20–100 fleet machines over 1 socket.
+    /// - Direct Peer (Socket #2): `includeRemote: false` to prevent O(M²) duplicate remote card floods.
+    /// - Drops redundant `subscribe_fleet` (`+Catalog.swift` already uses `fleet_summary` exclusively).
+    static func initialHostSubscriptionTopics(includeRemote: Bool) -> [(topic: String, paramsJSON: String?)] {
+        [
+            (
+                "subscribe_cards",
+                LiveGoatCoreClientProjections.encodeJSON([
+                    "includeRemote": includeRemote,
+                    "projectPage": [
+                        "kind": "initial",
+                        "sort": "settled",
+                        "launchChildren": true,
+                    ],
+                ])
+            ),
+            ("subscribe_projects", nil),
+            ("subscribe_providers", nil),
+            ("subscribe_inbox", nil),
+            ("subscribe_fleet_summary", nil),
+            ("subscribe_host_status", nil),
+            ("subscribe_settings", nil),
+        ]
+    }
+
+    /// Sends `{"type":"set_push","coalesceMs":300}` once per live socket when the host advertises
+    /// `push/1` (via `phone_hello.capabilities` or `host_status.push == true`).
+    func sendPushCoalesceIfSupported(environmentID: String, socketID: String) {
+        let resolvedSocketID: String = socketID.isEmpty
+            ? (lock.withLock { socketIDByEnv[environmentID] } ?? "")
+            : socketID
+        guard !resolvedSocketID.isEmpty, frames.supportsPushCoalescing(for: environmentID) else {
+            return
+        }
+        let shouldSend = lock.withLock { pushCoalesceSentSocketIDs.insert(resolvedSocketID).inserted }
+        guard shouldSend else { return }
+        let frameJSON = LiveGoatCoreClientProjections.encodeJSON([
+            "type": "set_push",
+            "coalesceMs": Self.pushCoalesceWindowMs,
+        ])
+        do {
+            try bridge.sendRawText(socketID: resolvedSocketID, text: frameJSON)
+        } catch {
+            lock.withLock { _ = pushCoalesceSentSocketIDs.remove(resolvedSocketID) }
+            GoatCoreLog.warning("set_push send failed env=\(environmentID) socketId=\(resolvedSocketID): \(error)")
+        }
+    }
 
     /// Registers initial host topics (first connect) or replays all retained host + thread
     /// subscriptions via Rust `HostRpcClientHandle.replaySubscriptionsForEnvironment` (reconnect).
     func emitInitialHostSubscriptions(environmentID: String, socketID: String) {
+        let homeEnvID = socketGovernor.currentHomeEnvironmentID
+            ?? lock.withLock { activeMachineID ?? machineOrder.first }
+        let includeRemote = (homeEnvID == nil || homeEnvID == environmentID)
         let toDispatch: [(topic: String, paramsJSON: String?, cursor: String?)]
         if frames.rpcSession.hasRetainedSubscriptions(for: environmentID),
            let replayed = try? frames.rpcSession.replaySubscriptionsForEnvironment(
@@ -90,11 +72,24 @@ extension LiveGoatCoreClient {
                socketID: socketID
            ),
            !replayed.isEmpty {
-            toDispatch = replayed.map { ($0.topic, $0.paramsJSON, $0.cursor) }
+            toDispatch = replayed.filter { $0.topic != "subscribe_fleet" }.map { entry in
+                if entry.topic == "subscribe_cards" {
+                    let params = LiveGoatCoreClientProjections.encodeJSON([
+                        "includeRemote": includeRemote,
+                        "projectPage": [
+                            "kind": "initial",
+                            "sort": "settled",
+                            "launchChildren": true,
+                        ],
+                    ])
+                    return (entry.topic, params, entry.cursor)
+                }
+                return (entry.topic, entry.paramsJSON, entry.cursor)
+            }
         } else {
             let scopeID = "\(LiveHostRpcSessionCoordinator.initialHostScopePrefix)\(environmentID)"
             let coldStartCardsCursor = resolvedColdStartCardsCursor(for: environmentID)
-            toDispatch = Self.initialHostSubscriptionTopics.map { entry in
+            toDispatch = Self.initialHostSubscriptionTopics(includeRemote: includeRemote).map { entry in
                 let initialCursor = (entry.topic == "subscribe_cards") ? coldStartCardsCursor : nil
                 _ = try? frames.rpcSession.registerSubscription(
                     scopeID: scopeID,
@@ -108,6 +103,7 @@ extension LiveGoatCoreClient {
             }
         }
         sendCurrentClientPresence(socketID: socketID)
+        sendPushCoalesceIfSupported(environmentID: environmentID, socketID: socketID)
         let failed = dispatchSubscriptionBatch(toDispatch, environmentID: environmentID, socketID: socketID)
         if !failed.isEmpty {
             let delays = lock.withLock { subscriptionRetryDelaysNs }
@@ -168,30 +164,51 @@ extension LiveGoatCoreClient {
     }
 
     func notifyWorkspaceChanged() {
-        notifyWorkspaceChangedCoalesced()
+        notifyWorkspaceChangedCoalesced(urgent: false)
     }
 
-    /// Coalesces workspace change notifications within a short burst window (default 60ms) so
-    /// 20-host connect bursts across all 13+ frame types trigger a bounded handful of UI refreshes
-    /// instead of hundreds of synchronous `NotificationCenter.post` storms.
-    func notifyWorkspaceChangedCoalesced() {
+    /// Coalesces and throttles workspace change notifications:
+    /// - Steady bursts (`card_changed`, `fleet_delta`, drain wake): at most 1 notification per
+    ///   `workspaceBurstCoalesceNanoseconds` (default 250ms, matching RN `CARD_UPDATE_BATCH_MS`)
+    ///   so 9,622-card catch-up & 21-host chatter never peg CPU at 80–127% with continuous O(N) rebuilds.
+    /// - Urgent milestones (`bot_changed`, `cards_caught_up`, `inbox`, connect/disconnect): coalesced
+    ///   within `workspaceUrgentCoalesceNanoseconds` (40ms) so Bots 5/5 & catch-up render promptly
+    ///   without synchronous NotificationCenter storms.
+    func notifyWorkspaceChangedCoalesced(urgent: Bool = false) {
+        let nowNs = DispatchTime.now().uptimeNanoseconds
         let (postImmediateNow, cancelledBurst, workToSchedule): (Bool, DispatchWorkItem?, (item: DispatchWorkItem, delayNs: UInt64)?) = lock.withLock {
             if drainBatchActive {
                 drainPendingWorkspaceNotification = true
                 return (false, nil, nil)
             }
-            let delay = workspaceBurstCoalesceNanoseconds
-            if delay == 0 {
+            let burstWindow = workspaceBurstCoalesceNanoseconds
+            if burstWindow == 0 {
                 let pendingBurst = workspaceBurstWorkItem
                 workspaceBurstWorkItem = nil
+                workspaceBurstWorkIsUrgent = false
                 workspaceBurstGeneration &+= 1
+                lastWorkspaceBurstPostedUptimeNs = nowNs
                 perfWorkspaceNotificationCount &+= 1
                 return (true, pendingBurst, nil)
             }
+            let effectiveWindow = urgent ? min(workspaceUrgentCoalesceNanoseconds, burstWindow) : burstWindow
             if workspaceBurstWorkItem != nil {
-                return (false, nil, nil)
+                // Upgrade an already-scheduled slow burst timer to the shorter urgent window when
+                // `bot_changed` / `cards_caught_up` arrives; otherwise keep the existing timer.
+                guard urgent && !workspaceBurstWorkIsUrgent else {
+                    return (false, nil, nil)
+                }
+            }
+            let previousPending = workspaceBurstWorkItem
+            let delayNs: UInt64
+            if urgent {
+                delayNs = effectiveWindow
+            } else {
+                let elapsed = nowNs >= lastWorkspaceBurstPostedUptimeNs ? (nowNs - lastWorkspaceBurstPostedUptimeNs) : effectiveWindow
+                delayNs = elapsed >= effectiveWindow ? effectiveWindow : (effectiveWindow - elapsed)
             }
             workspaceBurstGeneration &+= 1
+            workspaceBurstWorkIsUrgent = urgent
             let token = workspaceBurstGeneration
             let item = DispatchWorkItem { [weak self] in
                 guard let self else { return }
@@ -200,10 +217,12 @@ extension LiveGoatCoreClient {
                         return false
                     }
                     self.workspaceBurstWorkItem = nil
+                    self.workspaceBurstWorkIsUrgent = false
                     if self.drainBatchActive {
                         self.drainPendingWorkspaceNotification = true
                         return false
                     }
+                    self.lastWorkspaceBurstPostedUptimeNs = DispatchTime.now().uptimeNanoseconds
                     self.perfWorkspaceNotificationCount &+= 1
                     return true
                 }
@@ -212,7 +231,7 @@ extension LiveGoatCoreClient {
                 }
             }
             workspaceBurstWorkItem = item
-            return (false, nil, (item, delay))
+            return (false, previousPending, (item, delayNs))
         }
         cancelledBurst?.cancel()
         if postImmediateNow {
@@ -383,6 +402,7 @@ extension LiveGoatCoreClient {
             socketIDByEnv[environmentID] = candidate
             connectionStatusByEnv[environmentID] = .online
             invalidateOfflineShellSummaryLocked()
+            workspaceStateGeneration &+= 1
             reconnectWorkItemByEnv.removeValue(forKey: environmentID)?.cancel()
             reconnectTokenByEnv.removeValue(forKey: environmentID)
             reconnectAttemptByEnv.removeValue(forKey: environmentID)
@@ -392,6 +412,7 @@ extension LiveGoatCoreClient {
             return candidate
         }
         guard let sock = resolvedSocket else { return false }
+        socketGovernor.confirmConnected(environmentID: environmentID, socketID: sock)
         _ = try? frames.rpcSession.attachSocket(environmentID: environmentID, socketID: sock)
         emitInitialHostSubscriptions(environmentID: environmentID, socketID: sock)
         resubscribeFocusedThreadIfNeeded(environmentID: environmentID)
@@ -406,6 +427,7 @@ extension LiveGoatCoreClient {
 
     func handlePhoneHelloConnected(environmentID: String, socketID: String) {
         _ = promoteConnectedSocket(environmentID: environmentID, socketID: socketID)
+        sendPushCoalesceIfSupported(environmentID: environmentID, socketID: socketID)
     }
 
     func resubscribeFocusedThreadIfNeeded(environmentID: String) {
@@ -519,47 +541,44 @@ extension LiveGoatCoreClient {
 
     private func runDrainLoop() {
         while true {
-            lock.withLock {
-                drainPending = false
-                drainBatchActive = true
-                drainPendingWorkspaceNotification = false
-                drainPendingTerminalsNotification = false
-            }
-            var remainingMore = false
-            for _ in 0..<Self.maxDrainBatchesPerPass {
-                let batch = bridge.drainChanges(maxItems: 64)
-                for change in batch.changes {
-                    handleChange(change)
+            let keepGoing: Bool = autoreleasepool {
+                lock.withLock {
+                    drainPending = false
+                    drainBatchActive = true
+                    drainPendingWorkspaceNotification = false
+                    drainPendingTerminalsNotification = false
                 }
-                remainingMore = batch.hasMore
-                if !remainingMore { break }
-            }
-            let (shouldPostWorkspace, shouldPostTerminals, keepGoing, cancelledBurst) = lock.withLock { () -> (Bool, Bool, Bool, DispatchWorkItem?) in
-                drainBatchActive = false
-                let postWorkspace = drainPendingWorkspaceNotification
-                let postTerminals = drainPendingTerminalsNotification
-                drainPendingWorkspaceNotification = false
-                drainPendingTerminalsNotification = false
-                var pendingBurst: DispatchWorkItem?
-                if postWorkspace {
-                    pendingBurst = workspaceBurstWorkItem
-                    workspaceBurstWorkItem = nil
-                    workspaceBurstGeneration &+= 1
-                    perfWorkspaceNotificationCount &+= 1
+                var remainingMore = false
+                for _ in 0..<Self.maxDrainBatchesPerPass {
+                    let batch = bridge.drainChanges(maxItems: 64)
+                    for change in batch.changes {
+                        handleChange(change)
+                    }
+                    remainingMore = batch.hasMore
+                    if !remainingMore { break }
                 }
-                if remainingMore {
-                    drainPending = true
+                let (shouldNotifyWorkspace, shouldPostTerminals, more) = lock.withLock { () -> (Bool, Bool, Bool) in
+                    drainBatchActive = false
+                    let postWorkspace = drainPendingWorkspaceNotification
+                    let postTerminals = drainPendingTerminalsNotification
+                    drainPendingWorkspaceNotification = false
+                    drainPendingTerminalsNotification = false
+                    if remainingMore {
+                        drainPending = true
+                    }
+                    if drainPending { return (postWorkspace, postTerminals, true) }
+                    isDraining = false
+                    return (postWorkspace, postTerminals, false)
                 }
-                if drainPending { return (postWorkspace, postTerminals, true, pendingBurst) }
-                isDraining = false
-                return (postWorkspace, postTerminals, false, pendingBurst)
-            }
-            cancelledBurst?.cancel()
-            if shouldPostWorkspace {
-                NotificationCenter.default.post(name: .goatLiveWorkspaceDidChange, object: nil)
-            }
-            if shouldPostTerminals {
-                NotificationCenter.default.post(name: .goatLiveTerminalsDidChange, object: nil)
+                // Route through the burst coalescer instead of posting synchronously so Rust
+                // `ingestRawFrame` wake events never bypass the 250ms throttle during 9,622-card sync.
+                if shouldNotifyWorkspace {
+                    notifyWorkspaceChangedCoalesced(urgent: false)
+                }
+                if shouldPostTerminals {
+                    NotificationCenter.default.post(name: .goatLiveTerminalsDidChange, object: nil)
+                }
+                return more
             }
             if !keepGoing { return }
         }
@@ -586,8 +605,10 @@ extension LiveGoatCoreClient {
             let lower = state.lowercased()
             if lower == "connected" || lower == "open" {
                 promoteConnectedSocket(environmentID: envID, socketID: socketID)
-                notifyWorkspaceChanged()
+                notifyWorkspaceChangedCoalesced(urgent: true)
             } else {
+                let wasGovernedBeforeRelease = socketGovernor.shouldAutoReconnect(environmentID: envID)
+                socketGovernor.releaseSocket(environmentID: envID, socketID: socketID)
                 let closeCode = UniFFINativeClientBridge.parseSocketCloseCode(from: detail)
                 let isRevoked = closeCode == 4401
                 let (wasActive, wasPending, shouldRetry) = lock.withLock { () -> (Bool, Bool, Bool) in
@@ -606,6 +627,7 @@ extension LiveGoatCoreClient {
                     }
                     connectionStatusByEnv[envID] = isRevoked ? .authExpired : .offline
                     invalidateOfflineShellSummaryLocked()
+                    workspaceStateGeneration &+= 1
                     if isRevoked {
                         revokedEnvIDs.insert(envID)
                         reconnectWorkItemByEnv.removeValue(forKey: envID)?.cancel()
@@ -613,28 +635,17 @@ extension LiveGoatCoreClient {
                         reconnectAttemptByEnv.removeValue(forKey: envID)
                         return (activeMatch, pendingMatch, false)
                     }
-                    return (activeMatch, pendingMatch, pairedMachines[envID] != nil)
+                    return (activeMatch, pendingMatch, wasGovernedBeforeRelease && pairedMachines[envID] != nil)
                 }
                 if wasActive || wasPending {
-                    frames.rpcSession.onSocketClosed(environmentID: envID, socketID: socketID, closeCode: closeCode)
-                    if isRevoked {
-                        frames.cardCursorStore.clear(environmentID: envID)
-                    }
-                }
-                if wasActive {
-                    lock.withLock {
-                        _ = cachedUsageLedgerByEnv.removeValue(forKey: envID)
-                    }
-                    presenceAndPush.clearSocket(socketID)
-                    frames.memory.clear(envID, socketID: socketID)
-                    frames.livePreview.handleDisconnected(environmentID: envID)
-                    frames.botSettings.cancelHostStatusWaiters(for: envID)
-                    frames.catalog.clearPoolOwner(for: envID)
-                    pruneStaleRemotePoolBots()
-                    failPendingRPCs(for: envID, error: GoatCoreError.environmentOffline(environmentID: envID))
-                }
-                if wasActive || wasPending {
-                    notifyWorkspaceChanged()
+                    performSocketClosedTeardown(
+                        environmentID: envID,
+                        socketID: socketID,
+                        wasActive: wasActive,
+                        closeCode: closeCode,
+                        isRevoked: isRevoked
+                    )
+                    notifyWorkspaceChangedCoalesced(urgent: true)
                     if shouldRetry {
                         scheduleReconnectBackoff(for: envID)
                     }
@@ -656,10 +667,40 @@ extension LiveGoatCoreClient {
                 try? bridge.ackOutboxDelivered(clientRequestID: clientRequestID)
             }
         case .workspaceSnapshotChanged, .inboxSummaryUpdated:
+            lock.withLock { workspaceStateGeneration &+= 1 }
             notifyWorkspaceChanged()
         case .hostFrameText, .unknown:
             break
         }
+    }
+
+    /// Shared teardown for both transport disconnects and governor evictions so in-flight RPCs,
+    /// RPC sessions, host-status waiters, push dedup keys, and remote pool bots never leak.
+    func performSocketClosedTeardown(
+        environmentID: String,
+        socketID: String,
+        wasActive: Bool,
+        closeCode: UInt16?,
+        isRevoked: Bool
+    ) {
+        frames.rpcSession.onSocketClosed(environmentID: environmentID, socketID: socketID, closeCode: closeCode)
+        if isRevoked {
+            frames.cardCursorStore.clear(environmentID: environmentID)
+        }
+        lock.withLock {
+            _ = pushCoalesceSentSocketIDs.remove(socketID)
+            if wasActive {
+                _ = cachedUsageLedgerByEnv.removeValue(forKey: environmentID)
+            }
+        }
+        guard wasActive else { return }
+        presenceAndPush.clearSocket(socketID)
+        frames.memory.clear(environmentID, socketID: socketID)
+        frames.livePreview.handleDisconnected(environmentID: environmentID)
+        frames.botSettings.cancelHostStatusWaiters(for: environmentID)
+        frames.catalog.clearPoolOwner(for: environmentID)
+        pruneStaleRemotePoolBots()
+        failPendingRPCs(for: environmentID, error: GoatCoreError.environmentOffline(environmentID: environmentID))
     }
 
     /// Delivers a real Rust drain response, caching into bounded `earlyRPCResponses` if it arrived pre-registration.

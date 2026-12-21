@@ -24,7 +24,18 @@ public enum ThreadListPartition {
         case .approval, .input: return 0
         default: break
         }
-        if lifecycle.needsInput || lifecycle.hasChildAttention { return 0 }
+        if lifecycle.needsInput || lifecycle.hasChildAttention || thread.childCounts.needsYou > 0 { return 0 }
+        // RN `threadListPriority.ts:170-173`: a remote `task.create` (`delegate_task`) child belongs
+        // to its parent's work and never takes a Priority slot on its own unless asking the user.
+        if thread.organizedParent == .unspecified,
+           isRemoteDelegatedChild(
+               launchedByKind: thread.launchOrigin?.kind,
+               via: thread.launchOrigin?.via,
+               launcherEnvironmentID: thread.launchOrigin?.environmentID,
+               isSubagentLineage: thread.parentThreadID != nil
+           ) {
+            return nil
+        }
         // A waiting runtime lifts only a thread the host calls ready; RN resolves Request before Waiting
         // (`threadListPriority.ts:36-59`).
         if thread.status == .working || thread.status == .waiting || (lifecycle.isWaiting && thread.status == .ready) {
@@ -50,8 +61,10 @@ public enum ThreadListPartition {
         let query = input.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         let lifecycle = input.lifecycle
         // RN drops hidden GOAT Bot threads & `> Bots · N running` coding threads while not searching
-        // (`threadListV2.ts:490-495`, `goatBotThreadVisibility.ts:17-57`) and always excludes archived
-        // threads and side chats.
+        // (`threadListV2.ts:490-495`, `goatBotThreadVisibility.ts:17-57`), always excludes archived
+        // threads and side chats, and hides non-coding subagents in browse mode while keeping foldable
+        // launched children so `foldChildren` collapses them under their launcher (and leaves
+        // orphaned/cross-machine launched children visible when their launcher isn't in scope).
         let runningBotThreads = query.isEmpty
             ? ThreadGoatBotVisibility.runningBotCodingThreads(
                 in: input.threads,
@@ -70,6 +83,7 @@ public enum ThreadListPartition {
         let live = input.threads.filter {
             !$0.isArchived
                 && $0.sideChatOfThreadID == nil
+                && !(query.isEmpty && $0.isHiddenLineageChild)
                 && !hiddenBotIDs.contains($0.id)
         }
         let scoped = live.filter { thread in

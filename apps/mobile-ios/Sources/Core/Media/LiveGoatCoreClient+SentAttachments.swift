@@ -259,7 +259,17 @@ extension LiveGoatCoreClient: SentAttachmentLoading {
     func cachedUploadedAttachmentPreview(environmentID: String, attachmentID: String) -> Data? {
         guard !environmentID.isEmpty, !attachmentID.isEmpty else { return nil }
         let key = Self.uploadedAttachmentKey(environmentID: environmentID, attachmentID: attachmentID)
-        return lock.withLock { uploadedAttachmentPreviewsByKey[key] }
+        return lock.withLock {
+            guard let data = uploadedAttachmentPreviewsByKey[key] else { return nil }
+            // Promote to MRU so LRU eviction preserves actively viewed attachment previews.
+            uploadedAttachmentPreviewOrder.removeAll { $0 == key }
+            uploadedAttachmentPreviewOrder.append(key)
+            return data
+        }
+    }
+
+    var cachedUploadedAttachmentPreviewTotalBytesForTesting: Int {
+        lock.withLock { uploadedAttachmentPreviewTotalBytes }
     }
 
     func hydrateCachedAttachmentPreviews(

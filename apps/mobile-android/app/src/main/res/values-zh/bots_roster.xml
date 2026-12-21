@@ -67,4 +67,11 @@
     <plurals name="bot_roster_asks">
         <item quantity="other">%1$d 项待你处理</item>
     </plurals>
+    <string name="bot_chat_receipt_queued">等待发送</string>
+    <string name="bot_chat_receipt_sending">正在发送…</string>
+    <string name="bot_chat_receipt_sent">已发送</string>
+    <string name="bot_chat_receipt_delivered">已送达</string>
+    <string name="bot_chat_receipt_read">已读</string>
+    <string name="bot_chat_receipt_read_time">已读 · %1$s</string>
+    <string name="bot_chat_loading_earlier">正在加载更早的消息…</string>
 </resources>

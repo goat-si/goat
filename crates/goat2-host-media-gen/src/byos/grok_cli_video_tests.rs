@@ -29,7 +29,9 @@ fn sample_png_bytes() -> Vec<u8> {
 #[derive(Default)]
 struct MockGrokVideoState {
     logged_in: bool,
+    models_stdout: Option<String>,
     write_rel_file: Option<(String, Vec<u8>)>,
+    write_abs_file: Option<(PathBuf, Vec<u8>)>,
     exec_output: Option<CliCommandOutput>,
     recorded_specs: Vec<CliCommandSpec>,
     observed_inputs: Vec<String>,
@@ -61,20 +63,29 @@ impl ByosCliRunner for MockGrokVideoRunner {
             "Media Studio must never run `grok whoami` (#6207)"
         );
         if spec.args.first().map(String::as_str) == Some("models") {
-            let logged_in = self.state.lock().await.logged_in;
+            let st = self.state.lock().await;
+            let stdout = if let Some(custom) = st.models_stdout.clone() {
+                custom
+            } else if st.logged_in {
+                "You are logged in as user@example.com\n".into()
+            } else {
+                "You are not logged in.\n".into()
+            };
             return Ok(CliCommandOutput {
                 exit_code: Some(0),
-                stdout: if logged_in {
-                    "You are logged in as user@example.com\n".into()
-                } else {
-                    "You are not logged in.\n".into()
-                },
+                stdout,
                 stderr: String::new(),
             });
         }
         self.exec_calls.fetch_add(1, Ordering::SeqCst);
         let mut st = self.state.lock().await;
         st.recorded_specs.push(spec.clone());
+        if let Some((abs_dest, bytes)) = st.write_abs_file.clone() {
+            if let Some(parent) = abs_dest.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            std::fs::write(&abs_dest, bytes).unwrap();
+        }
         if let Some(cwd) = spec.cwd.as_deref() {
             if let Ok(entries) = std::fs::read_dir(cwd.join("inputs")) {
                 let mut names: Vec<String> = entries
@@ -103,6 +114,14 @@ impl ByosCliRunner for MockGrokVideoRunner {
 fn make_service(
     runner: Arc<MockGrokVideoRunner>,
     download_policy: DownloadPolicy,
+) -> (tempfile::TempDir, MediaGenService, PathBuf, PathBuf) {
+    make_service_with_grok_home(runner, download_policy, None)
+}
+
+fn make_service_with_grok_home(
+    runner: Arc<MockGrokVideoRunner>,
+    download_policy: DownloadPolicy,
+    grok_home: Option<PathBuf>,
 ) -> (tempfile::TempDir, MediaGenService, PathBuf, PathBuf) {
     let tmp = tempfile::tempdir().unwrap();
     let data_dir = tmp.path().join("data");
@@ -158,7 +177,7 @@ fn make_service(
             cli_runner: runner,
             codex_home: None,
             agy_brain_dir: None,
-            grok_home: None,
+            grok_home,
             enable_live_probes: true,
         },
     );
@@ -369,9 +388,9 @@ async fn grok_cli_video_end_to_end_t2v_i2v_r2v_guards_and_auto_routing() {
     assert_eq!(t2v.mime_type, "video/mp4");
     assert_eq!(t2v.duration_ms, Some(6000));
 
-    // Verify sandbox & env hygiene on recorded CLI spec.
+    // Verify sandbox & env hygiene on recorded CLI spec (no hardcoded `-m auto` when `grok models` omits it).
     let spec0 = runner.state.lock().await.recorded_specs[0].clone();
-    assert!(spec0.args.windows(2).any(|w| w == ["-m", "auto"]));
+    assert!(!spec0.args.iter().any(|a| a == "-m"));
     assert!(spec0.args.windows(2).any(|w| w == ["--sandbox", "enabled"]));
     assert!(spec0.args.windows(2).any(|w| w == ["--deny", "Shell(*)"]));
     assert!(
@@ -628,4 +647,329 @@ async fn grok_cli_video_downloads_signed_remote_url_fallback_and_verifies_mp4_ma
     assert_eq!(res.model, GROK_CLI_VIDEO_MODEL_ID);
     assert_eq!(res.mime_type, "video/mp4");
     assert_eq!(res.duration_ms, Some(4000));
+}
+
+#[tokio::test]
+async fn grok_cli_video_picks_model_from_grok_models_and_omits_m_when_absent() {
+    // 1. grok 1.0.116 lists grok-4.7 (default) without an 'auto' model: GOAT must pass -m grok-4.7.
+    let runner = MockGrokVideoRunner::new(MockGrokVideoState {
+        logged_in: true,
+        models_stdout: Some(
+            "You are logged in as user@example.com\nAvailable models:\n  - grok-4.7 (default)\n  - grok-4.5\n"
+                .into(),
+        ),
+        write_rel_file: Some(("output.mp4".into(), SAMPLE_MP4.to_vec())),
+        exec_output: Some(CliCommandOutput {
+            exit_code: Some(0),
+            stdout: json!({
+                "type": "tool_call",
+                "subtype": "completed",
+                "tool_call": {
+                    "function": {
+                        "name": "GenerateVideo",
+                        "result": {"success": {"path": "output.mp4", "duration": 6}}
+                    }
+                }
+            })
+            .to_string(),
+            stderr: String::new(),
+        }),
+        ..Default::default()
+    });
+    let (_tmp, svc, _data_dir, workspace) = make_service(runner.clone(), DownloadPolicy::strict());
+    svc.generate_video(
+        &thread_ctx(&workspace),
+        &MediaGenerateVideoArgs {
+            prompt: "Sunset wave".into(),
+            provider: Some(MediaProviderChoice::GrokCli),
+            model: Some(GROK_CLI_VIDEO_MODEL_ID.into()),
+            image_path: None,
+            last_frame_path: None,
+            keyframes: Vec::new(),
+            reference_images: Vec::new(),
+            duration_seconds: Some(6),
+            aspect_ratio: Some("1:1".into()),
+            resolution: Some("720p".into()),
+            audio: None,
+            source_video_path: None,
+            output_path: None,
+            client_request_id: Some("grok-vid-model-select-1".into()),
+        },
+    )
+    .await
+    .expect("grok 1.0.116 video succeeds with discovered default model");
+    let spec = runner.state.lock().await.recorded_specs[0].clone();
+    assert!(
+        spec.args.windows(2).any(|w| w == ["-m", "grok-4.7"]),
+        "expected -m grok-4.7 from `grok models`, got args={:?}",
+        spec.args
+    );
+    assert!(
+        !spec.args.windows(2).any(|w| w == ["-m", "auto"]),
+        "must not hardcode -m auto when absent from `grok models`"
+    );
+
+    // 2. When `grok models` returns no model slugs, omit `-m` entirely instead of passing `-m auto`.
+    {
+        let mut st = runner.state.lock().await;
+        st.models_stdout = Some("You are logged in as user@example.com\n".into());
+    }
+    svc.generate_video(
+        &thread_ctx(&workspace),
+        &MediaGenerateVideoArgs {
+            prompt: "Morning fog".into(),
+            provider: Some(MediaProviderChoice::GrokCli),
+            model: Some(GROK_CLI_VIDEO_MODEL_ID.into()),
+            image_path: None,
+            last_frame_path: None,
+            keyframes: Vec::new(),
+            reference_images: Vec::new(),
+            duration_seconds: Some(6),
+            aspect_ratio: Some("1:1".into()),
+            resolution: Some("720p".into()),
+            audio: None,
+            source_video_path: None,
+            output_path: None,
+            client_request_id: Some("grok-vid-model-select-2".into()),
+        },
+    )
+    .await
+    .expect("video succeeds when `grok models` lists no models");
+    let spec2 = runner.state.lock().await.recorded_specs[1].clone();
+    assert!(
+        !spec2.args.iter().any(|a| a == "-m"),
+        "expected `-m` omitted when `grok models` lists no models, got args={:?}",
+        spec2.args
+    );
+}
+
+#[test]
+fn grok_cli_video_error_surfaces_last_error_line_past_leading_warnings() {
+    let stderr = [
+        "warning: deprecated config key 'foo' in ~/.grok/config.toml will be ignored in a future release",
+        "warning: experimental sandbox profile fallback enabled for macOS helper subprocess runtime",
+        "warning: telemetry endpoint unreachable; continuing offline without diagnostic uploads today",
+        "warning: another long warning line to push the real error well past three hundred characters",
+        "Error: Couldn't set model 'auto': Invalid params: \"unknown model id\". Run 'grok models' to see available models.",
+    ]
+    .join("\n");
+    let parsed = ParsedGrokVideoStream::default();
+    let err = classify_grok_video_error(&stderr, "", &parsed);
+    let msg = err.to_string();
+    assert!(
+        msg.contains("Couldn't set model 'auto'"),
+        "expected last Error: line to be surfaced instead of leading warnings, got: {msg}"
+    );
+    assert!(
+        !msg.contains("deprecated config key"),
+        "leading warning lines must not crowd out the Error: line, got: {msg}"
+    );
+}
+
+#[tokio::test]
+async fn grok_cli_video_collects_output_from_grok_session_folder_and_refuses_escape() {
+    let grok_home_tmp = tempfile::tempdir().unwrap();
+    let grok_home = grok_home_tmp.path().to_path_buf();
+    let session_dir = grok_home.join("sessions").join("sess_10116");
+    let session_video = session_dir.join("output.mp4");
+
+    // 1. Reported path inside <grok_home>/sessions/<sid>/output.mp4 is collected even when workdir is empty.
+    let runner = MockGrokVideoRunner::new(MockGrokVideoState {
+        logged_in: true,
+        models_stdout: Some("You are logged in as u@e.com\n- grok-4.7 (default)\n".into()),
+        write_rel_file: None,
+        write_abs_file: Some((session_video.clone(), SAMPLE_MP4.to_vec())),
+        exec_output: Some(CliCommandOutput {
+            exit_code: Some(0),
+            stdout: json!({
+                "type": "tool_call",
+                "subtype": "completed",
+                "session_id": "sess_10116",
+                "tool_call": {
+                    "function": {
+                        "name": "GenerateVideo",
+                        "result": {
+                            "success": {
+                                "path": session_video.display().to_string(),
+                                "duration": 13
+                            }
+                        }
+                    }
+                }
+            })
+            .to_string(),
+            stderr: String::new(),
+        }),
+        ..Default::default()
+    });
+    let (_tmp, svc, _data_dir, workspace) = make_service_with_grok_home(
+        runner.clone(),
+        DownloadPolicy::strict(),
+        Some(grok_home.clone()),
+    );
+
+    let res = svc
+        .generate_video(
+            &thread_ctx(&workspace),
+            &MediaGenerateVideoArgs {
+                prompt: "Session folder output test".into(),
+                provider: Some(MediaProviderChoice::GrokCli),
+                model: Some(GROK_CLI_VIDEO_MODEL_ID.into()),
+                image_path: None,
+                last_frame_path: None,
+                keyframes: Vec::new(),
+                reference_images: Vec::new(),
+                duration_seconds: Some(13),
+                aspect_ratio: Some("1:1".into()),
+                resolution: Some("720p".into()),
+                audio: None,
+                source_video_path: None,
+                output_path: None,
+                client_request_id: Some("grok-vid-session-reported".into()),
+            },
+        )
+        .await
+        .expect("video reported in grok session folder succeeds");
+    assert_eq!(res.mime_type, "video/mp4");
+    assert_eq!(res.duration_ms, Some(13000));
+
+    // 2. Fallback scan finds newly generated video in <grok_home>/sessions/<session_id>/ even when saved_path is absent.
+    let session_video_2 = grok_home
+        .join("sessions")
+        .join("sess_scan")
+        .join("generated.mp4");
+    {
+        let mut st = runner.state.lock().await;
+        st.write_abs_file = Some((session_video_2, SAMPLE_MP4.to_vec()));
+        st.exec_output = Some(CliCommandOutput {
+            exit_code: Some(0),
+            stdout: json!({
+                "type": "system",
+                "session_id": "sess_scan"
+            })
+            .to_string(),
+            stderr: String::new(),
+        });
+    }
+    let res2 = svc
+        .generate_video(
+            &thread_ctx(&workspace),
+            &MediaGenerateVideoArgs {
+                prompt: "Session folder scan test".into(),
+                provider: Some(MediaProviderChoice::GrokCli),
+                model: Some(GROK_CLI_VIDEO_MODEL_ID.into()),
+                image_path: None,
+                last_frame_path: None,
+                keyframes: Vec::new(),
+                reference_images: Vec::new(),
+                duration_seconds: Some(6),
+                aspect_ratio: Some("1:1".into()),
+                resolution: Some("720p".into()),
+                audio: None,
+                source_video_path: None,
+                output_path: None,
+                client_request_id: Some("grok-vid-session-scan".into()),
+            },
+        )
+        .await
+        .expect("video discovered via session_id folder scan succeeds");
+    assert_eq!(res2.mime_type, "video/mp4");
+
+    // 3. Negative security check: file outside <grok_home>/sessions (e.g. directly in <grok_home>/escape.mp4) is REFUSED.
+    let outside_video = grok_home.join("escape.mp4");
+    std::fs::remove_dir_all(grok_home.join("sessions")).unwrap();
+    {
+        let mut st = runner.state.lock().await;
+        st.write_abs_file = Some((outside_video.clone(), SAMPLE_MP4.to_vec()));
+        st.exec_output = Some(CliCommandOutput {
+            exit_code: Some(0),
+            stdout: json!({
+                "type": "tool_call",
+                "subtype": "completed",
+                "tool_call": {
+                    "function": {
+                        "name": "GenerateVideo",
+                        "result": {"success": {"path": outside_video.display().to_string()}}
+                    }
+                }
+            })
+            .to_string(),
+            stderr: String::new(),
+        });
+    }
+    let err = svc
+        .generate_video(
+            &thread_ctx(&workspace),
+            &MediaGenerateVideoArgs {
+                prompt: "Escape test".into(),
+                provider: Some(MediaProviderChoice::GrokCli),
+                model: Some(GROK_CLI_VIDEO_MODEL_ID.into()),
+                image_path: None,
+                last_frame_path: None,
+                keyframes: Vec::new(),
+                reference_images: Vec::new(),
+                duration_seconds: Some(6),
+                aspect_ratio: Some("1:1".into()),
+                resolution: Some("720p".into()),
+                audio: None,
+                source_video_path: None,
+                output_path: None,
+                client_request_id: Some("grok-vid-session-escape".into()),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "provider_error");
+
+    // 4. Symlinked `<grok_home>/sessions` root is refused even for reported paths.
+    #[cfg(unix)]
+    {
+        let external = tempfile::tempdir().unwrap();
+        let external_vid = external.path().join("secret.mp4");
+        std::fs::write(&external_vid, SAMPLE_MP4).unwrap();
+        let sessions_link = grok_home.join("sessions");
+        std::os::unix::fs::symlink(external.path(), &sessions_link).unwrap();
+        {
+            let mut st = runner.state.lock().await;
+            st.write_abs_file = None;
+            st.exec_output = Some(CliCommandOutput {
+                exit_code: Some(0),
+                stdout: json!({
+                    "type": "tool_call",
+                    "subtype": "completed",
+                    "tool_call": {
+                        "function": {
+                            "name": "GenerateVideo",
+                            "result": {"success": {"path": sessions_link.join("secret.mp4").display().to_string()}}
+                        }
+                    }
+                })
+                .to_string(),
+                stderr: String::new(),
+            });
+        }
+        let symlink_err = svc
+            .generate_video(
+                &thread_ctx(&workspace),
+                &MediaGenerateVideoArgs {
+                    prompt: "Symlinked sessions root test".into(),
+                    provider: Some(MediaProviderChoice::GrokCli),
+                    model: Some(GROK_CLI_VIDEO_MODEL_ID.into()),
+                    image_path: None,
+                    last_frame_path: None,
+                    keyframes: Vec::new(),
+                    reference_images: Vec::new(),
+                    duration_seconds: Some(6),
+                    aspect_ratio: Some("1:1".into()),
+                    resolution: Some("720p".into()),
+                    audio: None,
+                    source_video_path: None,
+                    output_path: None,
+                    client_request_id: Some("grok-vid-symlink-sessions-root".into()),
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(symlink_err.code(), "provider_error");
+    }
 }

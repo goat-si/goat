@@ -1120,6 +1120,22 @@ macro_rules! client_frame_providers_bots {
                 thread_id: Option<ThreadId>,
                 attachment: crate::AttachmentUploadRequest,
             },
+            /// Removes an unused pending draft upload (`attachments.delete`, #6592). Only unowned,
+            /// unsent, unbound draft uploads can be removed; already-deleted uploads succeed
+            /// idempotently and missing/bound/foreign ids return `not_found`.
+            #[serde(deserialize_with = "closed_delete_attachment_upload")]
+            #[schemars(extend("additionalProperties" = false))]
+            DeleteAttachmentUpload {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                attachment_id: String,
+            },
             /// One request from the McpApp of a finished tool call (`itemId`). Answer: `command_result`
             /// with `mcpCallTool`, `mcpToolInfo` or `mcpReadResource` (ok for `update_model_context`); a
             /// refusal's `error.reason` is a [crate::McpAppRequestErrorReason] value.
