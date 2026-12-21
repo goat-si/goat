@@ -55,6 +55,8 @@ public enum ThreadListPartition {
         let liftByID: [String: LaunchLift]
         let stateByID: [String: LaunchChildState]
         let unseenChildIDs: Set<String>
+        let unfoldedByParentID: [String: ThreadLauncherUnfoldedSummary]
+        let unfoldedEscapedByParentID: [String: ThreadLauncherUnfoldedSummary]
     }
 
     public static func build(_ input: ThreadListPartitionInput) -> ThreadListLayout {
@@ -89,9 +91,10 @@ public enum ThreadListPartition {
         let scoped = live.filter { thread in
             if let machineID = input.machineID, thread.machineID != machineID { return false }
             if let project = input.projectName {
-                let matchesProject = project == ThreadProjectOption.noProjectKey
-                    ? thread.isScratchProject
-                    : thread.projectKey == project
+                let matchesProject = input.projectRepositoryCatalog.matches(
+                    thread: thread,
+                    selectedProjectKey: project
+                )
                 if !matchesProject {
                     // RN keeps active work and queued sends from other projects listed while not searching
                     // (`threadListV2.ts:488-495`, `isActiveThreadWork` in `threadInbox.ts:70-75`).
@@ -151,6 +154,19 @@ public enum ThreadListPartition {
             ? fold.roots
             : fold.roots.filter { !launchedJoins.contains($0.id) }
 
+        func effectiveLift(for parentID: String) -> LaunchLift? {
+            let loadedLift = fold.liftByID[parentID]
+            guard let rollup = input.launcherRollups[parentID] else { return loadedLift }
+            let unfoldedForRollup = rollup.includesPinnedOrDetached
+                ? fold.unfoldedByParentID[parentID]
+                : fold.unfoldedEscapedByParentID[parentID]
+            let rollupLift = ThreadLaunchPageResolver.rollupLift(
+                rollup: rollup,
+                unfoldedForRollup: unfoldedForRollup
+            )
+            return moreUrgentLaunchLift(loadedLift, rollupLift)
+        }
+
         var priority: [(Int, ThreadSummary)] = []
         var pinned: [ThreadSummary] = []
         var active: [ThreadSummary] = []
@@ -158,7 +174,7 @@ public enum ThreadListPartition {
         var snoozed: [ThreadSummary] = []
         var settled: [ThreadSummary] = []
         for thread in roots {
-            switch section(thread, lift: fold.liftByID[thread.id]) {
+            switch section(thread, lift: effectiveLift(for: thread.id)) {
             case .snoozed: snoozed.append(thread)
             case .priority(let rank): priority.append((rank, thread))
             case .settled: settled.append(thread)
@@ -213,7 +229,7 @@ public enum ThreadListPartition {
             expanded: prefs.settledShelfExpanded, limit: input.pageLimit, order: roots,
             isSelected: isSelectedRoot, isOrdinary: { thread in
                 let life = lifecycle.lifecycle(for: thread.id)
-                let lift = fold.liftByID[thread.id]
+                let lift = effectiveLift(for: thread.id)
                 let activeWork = [.approval, .input, .working, .waiting].contains(thread.status)
                     || life.needsInput || life.hasChildAttention
                     || lift == .approval || lift == .input || lift == .working
@@ -249,11 +265,23 @@ public enum ThreadListPartition {
         ) {
             let children = fold.childrenByParentID[thread.id] ?? []
             let loadedStates = children.map { fold.stateByID[$0.id] ?? .finished }
-            let summary = summarizeLaunchGroup(loadedStates, hostCounts: thread.childCounts)
-            // C-Gate P1-1: Host `children.total` includes archived subagents (card.rs:290-314).
-            // Never fabricate an empty phantom fold row solely from archived-only counts.
-            let hasActiveHostChildren = thread.childCounts.running > 0 || thread.childCounts.needsYou > 0
-            let hasGroup = !children.isEmpty || hasActiveHostChildren
+            let sameMachineLoadedCount = children.reduce(into: 0) { count, child in
+                if child.machineID == thread.machineID { count += 1 }
+            }
+            let rollup = input.launcherRollups[thread.id]
+            let launchPage = input.launchPages[thread.id]
+            let unfoldedAll = fold.unfoldedByParentID[thread.id]
+            let unfoldedEscaped = fold.unfoldedEscapedByParentID[thread.id]
+            let resolved = ThreadLaunchPageResolver.summarize(
+                loadedStates: loadedStates,
+                sameMachineLoadedCount: sameMachineLoadedCount,
+                rollup: rollup,
+                unfoldedAll: unfoldedAll,
+                unfoldedEscaped: unfoldedEscaped,
+                launchPage: launchPage,
+                hostCounts: thread.childCounts
+            )
+            let hasGroup = resolved.hasGroup
             items.append(.row(ThreadListRowModel(
                 thread: thread,
                 lifecycle: lifecycle.lifecycle(for: thread.id),
@@ -263,7 +291,7 @@ public enum ThreadListPartition {
                 canMoveUp: depth == 0 ? (moveIndex.map { $0 > 0 } ?? false) : false,
                 canMoveDown: depth == 0 ? (moveIndex.map { $0 < moveCount - 1 } ?? false) : false,
                 depth: depth,
-                lift: fold.liftByID[thread.id],
+                lift: effectiveLift(for: thread.id),
                 hasLaunchGroup: hasGroup
             )))
             guard hasGroup else { return }
@@ -272,23 +300,24 @@ public enum ThreadListPartition {
             items.append(.launchGroup(ThreadListLaunchGroupModel(
                 parentID: thread.id,
                 depth: depth,
-                summary: summary,
+                summary: resolved.summary,
                 expanded: expanded,
                 loadedCount: children.count,
+                unsentCount: resolved.resolvedUnsent,
                 onRoute: routeAncestorSet.contains(thread.id)
             )))
-            guard expanded, !children.isEmpty else { return }
+            guard expanded else { return }
 
             let limit = input.launchGroupLimits[thread.id] ?? LaunchFoldConstants.page
             let routeIndex = routeKeySet.isEmpty ? nil : children.firstIndex(where: { routeKeySet.contains($0.id) })
-            // Pass `unsent: 0` until host `launch_pages` pagination is wired so `+N more` is only
-            // shown when more loaded children can actually be revealed by `showMoreLaunchChildren`.
+            let hasRollupOrPage = rollup != nil || launchPage != nil
             let groupLayout = layoutLaunchGroup(
                 children,
                 expanded: true,
                 limit: limit,
                 routeIndex: routeIndex,
-                unsent: 0
+                unsent: resolved.resolvedUnsent,
+                totalCount: hasRollupOrPage ? resolved.resolvedTotal : nil
             )
             for child in groupLayout.shown {
                 let childState = state(child)
@@ -359,6 +388,8 @@ public enum ThreadListPartition {
                 }
             }
         }
+        let unfoldedCountsByParentID = fold.unfoldedByParentID.mapValues(\.total)
+        let unfoldedEscapedCountsByParentID = fold.unfoldedEscapedByParentID.mapValues(\.total)
         return ThreadListLayout(
             items: items,
             priorityThreadIDs: windowPriority.map(\.id),
@@ -372,7 +403,9 @@ public enum ThreadListPartition {
             launchRouteAncestorIDs: routeAncestors,
             launchRevealParentIDs: revealParentIDs,
             foldedUnseenByParentID: foldedUnseenByParentID,
-            runningBotThreads: runningBotThreads
+            runningBotThreads: runningBotThreads,
+            unfoldedCountsByParentID: unfoldedCountsByParentID,
+            unfoldedEscapedCountsByParentID: unfoldedEscapedCountsByParentID
         )
     }
 }
