@@ -782,11 +782,13 @@ class Beta19FfiWire1RuntimeShellHubTest {
         val afterIdx = delivered.indexOfFirst { it.contains("after-reset") }
         assertTrue("cards_reset ($resetIdx) must precede post-reset card ($afterIdx)", resetIdx in 0 until afterIdx)
 
-        // Close fence drops trailing frames immediately.
+        // Close fence drops trailing frames immediately (deterministic latch on close listener).
+        val closeFenceLatch = CountDownLatch(1)
+        bridge.setSocketCloseDetailListener { _, _, _, _, _ -> closeFenceLatch.countDown() }
         listener.onClose(RustManagedSocketCloseEvent("env-mbp", "sock-m1", 1L, 5L, 1006, "drop", false, null, null))
+        assertTrue("onClose callback must complete", closeFenceLatch.await(3, TimeUnit.SECONDS))
         val countAtClose = delivered.size
         listener.onPassthroughFrame(RustManagedPassthroughFrame("env-mbp", "sock-m1", 1L, 5L, "card_changed", """{"type":"card_changed","subId":"s1","card":{"id":"after-close"}}"""))
-        Thread.sleep(50)
         assertEquals("Closed socket fence must drop trailing passthrough frames", countAtClose, delivered.size)
 
         // P1-1 + P1-2: 4401 close racing before listener.onClose reads refusalReason from managedSocketInfo;
