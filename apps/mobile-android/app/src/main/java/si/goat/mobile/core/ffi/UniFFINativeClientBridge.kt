@@ -195,9 +195,10 @@ class UniFFINativeClientBridge internal constructor(
         if (socketId.isBlank() || reqId.isBlank()) return false
         synchronized(zstdOfferLock) {
             if (socketId in offeredZstdSockets) return true
+            val transport = penTransport ?: return false
             val offered = runCatching {
                 DirectNativeClientListenersUniFfi.offerClientWsZstd(
-                    penTransport = penTransport,
+                    penTransport = transport,
                     socketId = socketId,
                     reqId = reqId,
                     includeSchemaBinary = includeSchemaBinary,

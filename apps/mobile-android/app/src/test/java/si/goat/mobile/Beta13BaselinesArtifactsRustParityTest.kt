@@ -288,7 +288,7 @@ class Beta13BaselinesArtifactsRustParityTest {
         // 4. Also verify LiveGoatCoreClientSurfaces path directly (existing loadThreadBaselinePage / saveThreadBaselineJson)
         val fakeConvo = WaveWireAndroid2Test.FakeRustConversationCache()
         val surfaces = LiveGoatCoreClientSurfaces().apply {
-            attachRustConversationCacheForTest(fakeConvo, { if (it) "REQUIRED" else "SPECULATIVE" }, { if (it) "ESSENTIAL" else "OPTIONAL" })
+            attachRustConversationCacheForTest(fakeConvo)
         }
         client.runtime.outboxSync.attachBaselineSurfaces(surfaces)
         client.runtime.outboxSync.loadThreadPage("env-mac::thr-surfaces")

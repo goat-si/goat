@@ -57,9 +57,9 @@ internal class LiveGoatCoreClientOutboxSync(
         baselineSurfacesOverride?.let { return it }
         cachedBridgeBaselineSurfaces?.let { return it }
         val uniBridge = bridge as? UniFFINativeClientBridge ?: return null
-        val rawCache = runCatching { uniBridge.conversationCache }.getOrNull() ?: return null
+        val backend = runCatching { uniBridge.conversationCacheBackend }.getOrNull() ?: return null
         return LiveGoatCoreClientSurfaces().apply {
-            attachRustConversationCacheForTest(rawCache)
+            attachRustConversationCacheForTest(backend)
         }.also { cachedBridgeBaselineSurfaces = it }
     }
 
