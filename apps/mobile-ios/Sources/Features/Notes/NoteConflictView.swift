@@ -267,7 +267,7 @@ public struct NoteConflictView: View {
             let clientRevoked = (try? client.isNotesEnvironmentRevoked(environmentID: environmentID)) == true
             let outboxRevoked = try outbox.isRevokedEnv(environmentID: environmentID)
             if clientRevoked || outboxRevoked {
-                return .failed(entry: nil, message: "This hub was revoked. Re-pair to resolve note conflicts.")
+                return .failed(entry: nil, message: NotesL10n.revokedConflictResolveError())
             }
             let liveEntry = outbox.entry(environmentID: environmentID, path: path)
             if liveEntry?.isConflict == true {
@@ -279,7 +279,7 @@ public struct NoteConflictView: View {
                 )
                 clearedConflict = true
             } else if liveEntry == nil {
-                return .failed(entry: nil, message: "No unresolved conflict.")
+                return .failed(entry: nil, message: NotesL10n.noUnresolvedConflictError())
             }
             inFlightEntry = try outbox.markInFlight(environmentID: environmentID, path: path)
         } catch {
@@ -319,14 +319,14 @@ public struct NoteConflictView: View {
                         }
                     }
                     if let remaining {
-                        return .failed(entry: remaining, message: "A newer local edit is still pending save.")
+                        return .failed(entry: remaining, message: NotesL10n.newerLocalEditPendingError())
                     }
                     return .resolved
                 } catch {
                     return .failed(entry: outbox.entry(environmentID: environmentID, path: path), message: error.localizedDescription)
                 }
             case .conflict(let newer):
-                let msg = "The hub changed again while saving. Review the latest version."
+                let msg = NotesL10n.hubChangedAgainWhileSavingError()
                 do {
                     let updated = try outbox.markConflict(
                         environmentID: environmentID,
@@ -342,7 +342,7 @@ public struct NoteConflictView: View {
             let isRevoked = (try? client.isNotesEnvironmentRevoked(environmentID: environmentID)) == true
                 || (try? outbox.isRevokedEnv(environmentID: environmentID)) == true
             if isRevoked {
-                return .failed(entry: nil, message: "This hub was revoked. Re-pair to resolve note conflicts.")
+                return .failed(entry: nil, message: NotesL10n.revokedConflictResolveError())
             }
             do {
                 let restored = try outbox.markConflict(

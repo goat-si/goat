@@ -17,6 +17,11 @@ public struct NotesRouteView: View {
         self.onOpenNote = onOpenNote
     }
 
+    private struct SelectedHubLoadKey: Equatable {
+        let id: String?
+        let isConnected: Bool?
+    }
+
     private var effectiveLocale: Locale {
         GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
     }
@@ -340,6 +345,11 @@ public struct NotesRouteScreen: View {
         _viewModel = State(initialValue: NotesRouteViewModel(hubs: Self.makeHubs(from: workspace.snapshot?.machines ?? [], client: workspace.client)))
     }
 
+    private struct SelectedHubLoadKey: Equatable {
+        let id: String?
+        let isConnected: Bool?
+    }
+
     private var effectiveLocale: Locale {
         GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
     }
@@ -381,7 +391,7 @@ public struct NotesRouteScreen: View {
                 .toolbar { Button(GoatL10n.string(.actionDone, locale: effectiveLocale)) { draftDetail = nil } }
             }
         }
-        .task(id: viewModel.selectedHubID) {
+        .task(id: SelectedHubLoadKey(id: viewModel.selectedHubID, isConnected: viewModel.selectedHub?.isConnected)) {
             await loadSelectedHubNotes()
         }
         .onAppear {

@@ -204,7 +204,8 @@ public struct GitBranchesSheetView: View {
 
     private func branchRow(_ branch: ThreadGitBranchEntry) -> some View {
         let disabled = viewModel.isBranchDisabled(branch)
-        let deletable = viewModel.canDeleteBranch(branch)
+        let showDelete = viewModel.showsDeleteAction(for: branch)
+        let canDelete = viewModel.canDeleteBranch(branch)
         let borderColor = branch.current
             ? palette.foreground.color.opacity(0.4)
             : palette.border.color
@@ -229,14 +230,14 @@ public struct GitBranchesSheetView: View {
                         .font(.caption.weight(.medium))
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(GoatPlainChromeButtonStyle())
             .disabled(disabled)
             .accessibilityAddTraits(branch.current ? .isSelected : [])
 
-            if deletable {
+            if showDelete {
                 Button(role: .destructive) {
                     pendingDeleteBranch = branch
                 } label: {
@@ -247,12 +248,14 @@ public struct GitBranchesSheetView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(GoatPlainChromeButtonStyle())
-                .accessibilityLabel(GitL10n.deleteBranch(locale: effectiveLocale))
+                .disabled(!canDelete)
+                .opacity(canDelete ? 1.0 : 0.45)
+                .accessibilityLabel(GitL10n.deleteBranchNamed(branch.name, locale: effectiveLocale))
             }
         }
         .padding(.leading, 16)
-        .padding(.trailing, deletable ? 6 : 16)
-        .padding(.vertical, deletable ? 6 : 12)
+        .padding(.trailing, showDelete ? 6 : 16)
+        .padding(.vertical, showDelete ? 6 : 12)
         .background(palette.card.color)
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(
@@ -261,7 +264,7 @@ public struct GitBranchesSheetView: View {
         )
         .opacity(disabled ? 0.45 : 1.0)
         .contextMenu {
-            if deletable {
+            if canDelete {
                 Button(role: .destructive) {
                     pendingDeleteBranch = branch
                 } label: {

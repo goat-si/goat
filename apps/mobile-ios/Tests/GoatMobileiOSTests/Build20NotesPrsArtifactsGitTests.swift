@@ -1187,4 +1187,41 @@ final class Build20NotesPrsArtifactsGitTests: XCTestCase {
         XCTAssertFalse(model.pinBusy, "C-Gate R1 P1 #3: pinBusy must NEVER remain wedged true after concurrent openGeneration increment")
         liveTask.cancel()
     }
+
+    // MARK: - 10. C-Gate R2 Regressions (KO detached HEAD worktreeBaseBranch, quick actions KO, discardEdits outbox cleanup)
+
+    func testCGateR2WorktreeBaseBranchInKoreanDetachedHeadAndQuickActionKOAndNoteDiscardOutbox() async {
+        let prevLocale = GoatL10n.activeLocale
+        defer { GoatL10n.setActiveLocale(prevLocale) }
+        GoatL10n.setActiveLocale(Locale(identifier: "ko_KR"))
+
+        // 1. Detached HEAD in Korean locale must default `worktreeBaseBranch` to "main", never "분리된 HEAD".
+        let client = GitBranchOpsMockClient()
+        let thread = GoatThreadRef(environmentId: "studio", threadId: "thr-ko-detached")
+        let detachedStatus = ThreadGitStatusSnapshot(
+            isRepo: true, refName: nil, isDefaultRef: false, hasPrimaryRemote: true,
+            hasUpstream: false, hasWorkingTreeChanges: false, workingTreeFiles: [],
+            aheadCount: 0, behindCount: 0, pr: nil, sourceControlProviderKind: .github,
+            worktreePath: "/work/repo",
+            capabilities: ThreadGitCapabilities(canWriteSourceControl: true, canChangeThreadBranch: true, canManageBranchRefs: true, canCreateWorktree: true, gitPullSupported: true, gitTextGenerationAvailable: true)
+        )
+        let branchesVM = GitBranchesViewModel(thread: thread, client: client, initialStatus: detachedStatus)
+        XCTAssertEqual(branchesVM.currentBranchLabel, "분리된 HEAD")
+        XCTAssertEqual(branchesVM.worktreeBaseBranch, "main", "C-Gate R2 P1 #1: worktreeBaseBranch must never inherit localized Detached HEAD label")
+
+        // 2. Quick action & Notes error KO localization.
+        let quickAction = ThreadGitActionsLogic.resolveQuickAction(status: detachedStatus, isBusy: false, locale: Locale(identifier: "ko_KR"))
+        XCTAssertEqual(quickAction.label, "커밋")
+        XCTAssertEqual(quickAction.hint, "푸시하거나 PR을 열기 전에 브랜치를 만들고 체크아웃하세요.")
+        XCTAssertEqual(NotesL10n.thisHubLabel("Studio", locale: Locale(identifier: "ko_KR")), "이 허브 (Studio)")
+        XCTAssertEqual(NotesL10n.noteChangedOnHubError(locale: Locale(identifier: "ko_KR")), "허브에서 이 노트가 변경되었어요. 버전을 비교해 해결하세요.")
+
+        // 3. NoteDetailViewModel.discardEdits removes non-conflict outbox draft.
+        let notesClient = GatedNotesClient()
+        let outbox = GoatNotesOutboxStore(backend: nil)
+        _ = try? outbox.enqueue(environmentID: "studio", path: "discard.md", title: "discard", body: "draft", status: .idea, baseRevision: nil)
+        let noteVM = NoteDetailViewModel(environmentID: "studio", path: "discard.md", client: notesClient, outbox: outbox, startEditing: true)
+        noteVM.discardEdits()
+        XCTAssertNil(outbox.entry(environmentID: "studio", path: "discard.md"), "C-Gate R2 P2 #5: discardEdits must clean up non-conflict outbox draft")
+    }
 }

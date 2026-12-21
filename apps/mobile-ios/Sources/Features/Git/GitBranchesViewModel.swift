@@ -62,8 +62,7 @@ public final class GitBranchesViewModel {
 
     public var worktreeBaseBranch: String {
         get {
-            worktreeBaseBranchOverride
-                ?? (currentBranchLabel == "Detached HEAD" ? "main" : currentBranchLabel)
+            worktreeBaseBranchOverride ?? status?.refName ?? "main"
         }
         set {
             worktreeBaseBranchOverride = newValue
@@ -96,11 +95,10 @@ public final class GitBranchesViewModel {
         !canManageBranchRefs || isBusy || isOccupiedInAnotherWorktree(branch)
     }
 
-    /// True when `branch` can be safely deleted from the branches sheet (`S1-P2-2`):
-    /// non-current, non-default, non-remote, not occupied in another worktree, and backed by a live/ops client.
-    public func canDeleteBranch(_ branch: ThreadGitBranchEntry, cwdOverride: String? = nil) -> Bool {
+    /// True when `branch` should display its trailing delete button (`!isBusy` is checked separately
+    /// by `canDeleteBranch` so the row does not reflow while a mutation is running).
+    public func showsDeleteAction(for branch: ThreadGitBranchEntry, cwdOverride: String? = nil) -> Bool {
         guard canManageBranchRefs,
-              !isBusy,
               !branch.current,
               !branch.isDefault,
               !branch.isRemote,
@@ -111,6 +109,12 @@ public final class GitBranchesViewModel {
             return false
         }
         return true
+    }
+
+    /// True when `branch` can be safely deleted right now (`S1-P2-2`):
+    /// non-current, non-default, non-remote, not occupied in another worktree, not busy, and backed by a live/ops client.
+    public func canDeleteBranch(_ branch: ThreadGitBranchEntry, cwdOverride: String? = nil) -> Bool {
+        !isBusy && showsDeleteAction(for: branch, cwdOverride: cwdOverride)
     }
 
     public func subtitle(for branch: ThreadGitBranchEntry, locale: Locale = GoatL10n.activeLocale) -> String {

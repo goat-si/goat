@@ -297,4 +297,60 @@ public enum NotesL10n {
     public static func defaultModel(locale: Locale = GoatL10n.activeLocale) -> String {
         pick("Default model", ko: "기본 모델", locale: locale)
     }
+
+    public static func thisHubLabel(_ hubLabel: String, locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("This hub (\(hubLabel))", ko: "이 허브 (\(hubLabel))", locale: locale)
+    }
+
+    public static func revokedEditError(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick(
+            "This hub was revoked. Re-pair to edit notes.",
+            ko: "이 허브의 연결이 해제되었어요. 노트를 편집하려면 다시 페어링하세요.",
+            locale: locale
+        )
+    }
+
+    public static func unresolvedConflictSaveError(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick(
+            "This note has an unresolved conflict. Compare versions to resolve.",
+            ko: "이 노트에 미해결 충돌이 있어요. 버전을 비교해 해결하세요.",
+            locale: locale
+        )
+    }
+
+    public static func noteChangedOnHubError(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick(
+            "This note changed on the hub. Compare versions to resolve.",
+            ko: "허브에서 이 노트가 변경되었어요. 버전을 비교해 해결하세요.",
+            locale: locale
+        )
+    }
+
+    public static func revokedConflictResolveError(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick(
+            "This hub was revoked. Re-pair to resolve note conflicts.",
+            ko: "이 허브의 연결이 해제되었어요. 노트 충돌을 해결하려면 다시 페어링하세요.",
+            locale: locale
+        )
+    }
+
+    public static func noUnresolvedConflictError(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("No unresolved conflict.", ko: "미해결 충돌이 없어요.", locale: locale)
+    }
+
+    public static func newerLocalEditPendingError(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick(
+            "A newer local edit is still pending save.",
+            ko: "더 최신 로컬 수정 사항이 아직 저장 대기 중이에요.",
+            locale: locale
+        )
+    }
+
+    public static func hubChangedAgainWhileSavingError(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick(
+            "The hub changed again while saving. Review the latest version.",
+            ko: "저장하는 동안 허브가 다시 변경되었어요. 최신 버전을 확인하세요.",
+            locale: locale
+        )
+    }
 }

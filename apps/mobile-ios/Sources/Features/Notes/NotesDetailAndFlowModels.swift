@@ -176,6 +176,8 @@ public final class NoteDetailViewModel {
         }
         if let draft = outbox.entry(environmentID: environmentID, path: path) {
             guard generation == loadGeneration, mutationGen == mutationGeneration, !isSaving, !isDeleting else { return }
+            canEdit = client.canEditNotes(environmentID: environmentID)
+            if !canEdit { isEditing = false }
             if let draftTitle = draft.title, !draftTitle.isEmpty { title = draftTitle }
             if !(isEditing && isDirty) {
                 body = draft.body
@@ -235,13 +237,13 @@ public final class NoteDetailViewModel {
             let clientRevoked = (try? client.isNotesEnvironmentRevoked(environmentID: environmentID)) == true
             let outboxRevoked = try outbox.isRevokedEnv(environmentID: environmentID)
             if clientRevoked || outboxRevoked {
-                errorMessage = "This hub was revoked. Re-pair to edit notes."
+                errorMessage = NotesL10n.revokedEditError()
                 return false
             }
             if let existing = existingEntry {
                 if existing.isConflict {
                     conflictCurrent = existing.conflictCurrent
-                    errorMessage = "This note has an unresolved conflict. Compare versions to resolve."
+                    errorMessage = NotesL10n.unresolvedConflictSaveError()
                     return false
                 }
                 if existing.inFlight {
@@ -319,6 +321,19 @@ public final class NoteDetailViewModel {
             case .conflict(let current):
                 conflictCurrent = current
                 do {
+                    // C-Gate R2 P2 #5: Preserve any typing performed while `writeNote` was awaiting before marking conflict.
+                    if body != draftBody || status != draftStatus {
+                        _ = try outbox.removeNoteOutbox(environmentID: environmentID, path: path)
+                        _ = try outbox.enqueue(
+                            environmentID: environmentID,
+                            path: path,
+                            title: title,
+                            body: body,
+                            status: status,
+                            tags: draftTags,
+                            baseRevision: draftRevision
+                        )
+                    }
                     _ = try outbox.markConflict(
                         environmentID: environmentID,
                         path: path,
@@ -328,7 +343,7 @@ public final class NoteDetailViewModel {
                     errorMessage = error.localizedDescription
                     return false
                 }
-                errorMessage = "This note changed on the hub. Compare versions to resolve."
+                errorMessage = NotesL10n.noteChangedOnHubError()
                 return false
             }
         } catch {
@@ -367,9 +382,13 @@ public final class NoteDetailViewModel {
     }
 
     public func discardEdits() {
+        mutationGeneration &+= 1
         body = savedBody
         status = savedStatus
         isEditing = false
+        if let entry = outbox.entry(environmentID: environmentID, path: path), !entry.isConflict {
+            _ = try? outbox.removeNoteOutbox(environmentID: environmentID, path: path)
+        }
     }
 
     @discardableResult

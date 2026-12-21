@@ -568,7 +568,7 @@ extension LiveGoatCoreClient {
         }
 
         var hosts: [GoatNoteWorkHost] = [
-            GoatNoteWorkHost(id: envID, label: "This hub (\(hubLabel))", isHub: true),
+            GoatNoteWorkHost(id: envID, label: NotesL10n.thisHubLabel(hubLabel), isHub: true),
         ]
         let connected = lock.withLock { Set(socketIDByEnv.keys) }
         for peer in frames.catalog.liveFleetPeers(connectedTransports: connected)

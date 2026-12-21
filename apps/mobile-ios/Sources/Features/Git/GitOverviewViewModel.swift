@@ -284,8 +284,8 @@ public final class GitOverviewViewModel {
                   let rawURL = status?.pr?.url,
                   !rawURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 return .showAlert(
-                    title: "No open \(terminology.shortLabel)",
-                    message: "This branch does not have an open \(terminology.singular)."
+                    title: GitL10n.noOpenPRTitle(terminology.shortLabel),
+                    message: GitL10n.noOpenPRMessage(terminology.singular)
                 )
             }
             switch openPullRequestDestination(canOpenInApp: canOpenPullRequest) {
@@ -295,8 +295,8 @@ public final class GitOverviewViewModel {
                 return .openExternalURL(url)
             case nil:
                 return .showAlert(
-                    title: "Unable to open \(terminology.shortLabel)",
-                    message: "The \(terminology.singular) could not be opened."
+                    title: GitL10n.unableToOpenPRTitle(terminology.shortLabel),
+                    message: GitL10n.unableToOpenPRMessage(terminology.singular)
                 )
             }
         }
@@ -335,8 +335,8 @@ public final class GitOverviewViewModel {
 
     public func reportOpenPRFailed() {
         presentAlert(
-            title: "Unable to open \(terminology.shortLabel)",
-            message: "The \(terminology.singular) could not be opened."
+            title: GitL10n.unableToOpenPRTitle(terminology.shortLabel),
+            message: GitL10n.unableToOpenPRMessage(terminology.singular)
         )
     }
 
@@ -386,24 +386,27 @@ public final class GitOverviewViewModel {
         let trimmed = reference.trimmingCharacters(in: .whitespacesAndNewlines)
         let singular = terminology.singular
         guard Self.isValidPullRequestReference(trimmed) else {
-            presentAlert(title: "Couldn't link this \(singular)", message: "Use a \(singular) URL, 123, or #123.")
+            presentAlert(
+                title: GitL10n.couldNotLinkPRTitle(singular),
+                message: GitL10n.couldNotLinkPRHint(singular)
+            )
             return false
         }
-        return await runPullRequestLinkMutation(errorTitle: "Couldn't link this \(singular)") {
+        return await runPullRequestLinkMutation(errorTitle: GitL10n.couldNotLinkPRTitle(singular)) {
             try await client.linkThreadPullRequest(thread: thread, reference: trimmed)
         }
     }
 
     @discardableResult
     public func unlinkPullRequest(_ link: ThreadGitLinkedPullRequest) async -> Bool {
-        await runPullRequestLinkMutation(errorTitle: "Couldn't unlink this \(terminology.singular)") {
+        await runPullRequestLinkMutation(errorTitle: GitL10n.couldNotUnlinkPRTitle(terminology.singular)) {
             try await client.unlinkThreadPullRequest(thread: thread, url: link.url)
         }
     }
 
     @discardableResult
     public func toggleWatch(_ link: ThreadGitLinkedPullRequest) async -> Bool {
-        await runPullRequestLinkMutation(errorTitle: "Couldn't update watch") {
+        await runPullRequestLinkMutation(errorTitle: GitL10n.couldNotUpdateWatchTitle()) {
             try await client.setThreadPullRequestWatch(thread: thread, url: link.url, watching: !link.isWatching)
         }
     }
@@ -483,7 +486,7 @@ public final class GitOverviewViewModel {
             await refresh()
             return summary
         } catch {
-            presentAlert(title: "Could not refresh upstream", message: error.localizedDescription)
+            presentAlert(title: GitL10n.couldNotRefreshUpstreamTitle(), message: error.localizedDescription)
             return nil
         }
     }

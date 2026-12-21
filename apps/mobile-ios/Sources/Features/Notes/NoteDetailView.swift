@@ -86,7 +86,7 @@ public struct NoteDetailView: View {
                         Button(GoatL10n.string(.actionEdit, locale: effectiveLocale)) {
                             viewModel.isEditing = true
                         }
-                        .disabled(viewModel.isDeleting)
+                        .disabled(viewModel.isDeleting || viewModel.isSaving)
                     }
                 }
                 if viewModel.isEditing {
@@ -164,7 +164,7 @@ public struct NoteDetailView: View {
                             )
                     }
                     .buttonStyle(GoatPlainChromeButtonStyle())
-                    .disabled(!viewModel.canEdit || viewModel.isSaving)
+                    .disabled(!viewModel.canEdit || viewModel.isSaving || viewModel.isDeleting)
                 }
             }
         }
@@ -287,7 +287,7 @@ public struct NoteDetailView: View {
                         )
                 }
                 .buttonStyle(GoatPlainChromeButtonStyle())
-                .disabled(viewModel.isDeleting)
+                .disabled(viewModel.isDeleting || viewModel.isSaving)
             }
         }
     }

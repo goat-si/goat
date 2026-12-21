@@ -206,7 +206,7 @@ extension LiveGoatCoreClient {
             return nil
         }
         var hosts: [GoatNoteWorkHost] = [
-            GoatNoteWorkHost(id: hubEnvID, label: "This hub (\(hubLabel))", isHub: true),
+            GoatNoteWorkHost(id: hubEnvID, label: NotesL10n.thisHubLabel(hubLabel), isHub: true),
         ]
         var projectsByHost: [String: [GoatNoteWorkProject]] = [:]
         projectsByHost[hubEnvID] = rawHubProjects.compactMap { entry in

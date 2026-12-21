@@ -344,13 +344,24 @@ public enum ThreadGitActionsLogic {
         status: ThreadGitStatusSnapshot?,
         isBusy: Bool,
         isDefaultBranch: Bool = false,
-        hasOriginRemote: Bool = true
+        hasOriginRemote: Bool = true,
+        locale: Locale = GoatL10n.activeLocale
     ) -> GitSheetQuickAction {
         if isBusy {
-            return GitSheetQuickAction(label: "Commit", disabled: true, kind: .showHint, hint: "Git action in progress.")
+            return GitSheetQuickAction(
+                label: GitL10n.actionCommit(locale: locale),
+                disabled: true,
+                kind: .showHint,
+                hint: GitL10n.actionInProgress(locale: locale)
+            )
         }
         guard let status else {
-            return GitSheetQuickAction(label: "Commit", disabled: true, kind: .showHint, hint: "Git status is unavailable.")
+            return GitSheetQuickAction(
+                label: GitL10n.actionCommit(locale: locale),
+                disabled: true,
+                kind: .showHint,
+                hint: GitL10n.statusUnavailable(locale: locale)
+            )
         }
 
         let hasBranch = status.refName != nil
@@ -364,22 +375,22 @@ public enum ThreadGitActionsLogic {
 
         if !hasBranch {
             return GitSheetQuickAction(
-                label: "Commit",
+                label: GitL10n.actionCommit(locale: locale),
                 disabled: true,
                 kind: .showHint,
-                hint: "Create and checkout a branch before pushing or opening \(terminology.shortLabelWithArticle)."
+                hint: GitL10n.createAndCheckoutBeforePushOrPR(terminology.shortLabelWithArticle, locale: locale)
             )
         }
 
         if hasChanges {
             if isBehind || (!status.hasUpstream && !hasOriginRemote) {
-                return GitSheetQuickAction(label: "Commit", disabled: false, kind: .runAction, action: .commit)
+                return GitSheetQuickAction(label: GitL10n.actionCommit(locale: locale), disabled: false, kind: .runAction, action: .commit)
             }
             if hasOpenPR || isDefaultBranch || !canCreateChangeRequest(status) {
-                return GitSheetQuickAction(label: "Commit & push", disabled: false, kind: .runAction, action: .commitPush)
+                return GitSheetQuickAction(label: GitL10n.commitAndPush(locale: locale), disabled: false, kind: .runAction, action: .commitPush)
             }
             return GitSheetQuickAction(
-                label: "Commit, push & \(terminology.shortLabel)",
+                label: GitL10n.commitPushAndPR(terminology.shortLabel, locale: locale),
                 disabled: false,
                 kind: .runAction,
                 action: .commitPushPR
@@ -389,56 +400,56 @@ public enum ThreadGitActionsLogic {
         if !status.hasUpstream {
             if !hasOriginRemote {
                 if hasOpenPR && !isAhead {
-                    return GitSheetQuickAction(label: "View \(terminology.shortLabel)", disabled: false, kind: .openPR)
+                    return GitSheetQuickAction(label: GitL10n.viewShortLabel(terminology.shortLabel, locale: locale), disabled: false, kind: .openPR)
                 }
                 return GitSheetQuickAction(
-                    label: "Push",
+                    label: GitL10n.actionPush(locale: locale),
                     disabled: true,
                     kind: .showHint,
-                    hint: #"Add an "origin" remote before pushing or creating \#(terminology.shortLabelWithArticle)."#
+                    hint: GitL10n.addOriginBeforePushOrPR(terminology.shortLabelWithArticle, locale: locale)
                 )
             }
             if !isAhead {
                 if hasOpenPR {
-                    return GitSheetQuickAction(label: "View \(terminology.shortLabel)", disabled: false, kind: .openPR)
+                    return GitSheetQuickAction(label: GitL10n.viewShortLabel(terminology.shortLabel, locale: locale), disabled: false, kind: .openPR)
                 }
-                return GitSheetQuickAction(label: "Push", disabled: true, kind: .showHint, hint: "No local commits to push.")
+                return GitSheetQuickAction(label: GitL10n.actionPush(locale: locale), disabled: true, kind: .showHint, hint: GitL10n.noLocalCommitsToPush(locale: locale))
             }
             if hasOpenPR || isDefaultBranch || !canCreateChangeRequest(status) {
-                return GitSheetQuickAction(label: "Push", disabled: false, kind: .runAction, action: .push)
+                return GitSheetQuickAction(label: GitL10n.actionPush(locale: locale), disabled: false, kind: .runAction, action: .push)
             }
-            return GitSheetQuickAction(label: "Push & create \(terminology.shortLabel)", disabled: false, kind: .runAction, action: .createPR)
+            return GitSheetQuickAction(label: GitL10n.pushAndCreatePR(terminology.shortLabel, locale: locale), disabled: false, kind: .runAction, action: .createPR)
         }
 
         if isDiverged {
             return GitSheetQuickAction(
-                label: "Sync branch",
+                label: GitL10n.syncBranch(locale: locale),
                 disabled: true,
                 kind: .showHint,
-                hint: "Branch has diverged from upstream. Rebase/merge first."
+                hint: GitL10n.divergedFromUpstream(locale: locale)
             )
         }
 
         if isBehind {
-            return GitSheetQuickAction(label: "Pull", disabled: false, kind: .runPull)
+            return GitSheetQuickAction(label: GitL10n.actionPull(locale: locale), disabled: false, kind: .runPull)
         }
 
         if isAhead {
             if hasOpenPR || isDefaultBranch || !canCreateChangeRequest(status) {
-                return GitSheetQuickAction(label: "Push", disabled: false, kind: .runAction, action: .push)
+                return GitSheetQuickAction(label: GitL10n.actionPush(locale: locale), disabled: false, kind: .runAction, action: .push)
             }
-            return GitSheetQuickAction(label: "Push & create \(terminology.shortLabel)", disabled: false, kind: .runAction, action: .createPR)
+            return GitSheetQuickAction(label: GitL10n.pushAndCreatePR(terminology.shortLabel, locale: locale), disabled: false, kind: .runAction, action: .createPR)
         }
 
         if hasOpenPR && status.hasUpstream {
-            return GitSheetQuickAction(label: "View \(terminology.shortLabel)", disabled: false, kind: .openPR)
+            return GitSheetQuickAction(label: GitL10n.viewShortLabel(terminology.shortLabel, locale: locale), disabled: false, kind: .openPR)
         }
 
         if hasDefaultBranchDelta && !isDefaultBranch && canCreateChangeRequest(status) {
-            return GitSheetQuickAction(label: "Create \(terminology.shortLabel)", disabled: false, kind: .runAction, action: .createPR)
+            return GitSheetQuickAction(label: GitL10n.createShortLabel(terminology.shortLabel, locale: locale), disabled: false, kind: .runAction, action: .createPR)
         }
 
-        return GitSheetQuickAction(label: "Commit", disabled: true, kind: .showHint, hint: "Branch is up to date. No action needed.")
+        return GitSheetQuickAction(label: GitL10n.actionCommit(locale: locale), disabled: true, kind: .showHint, hint: GitL10n.branchUpToDate(locale: locale))
     }
 
     public static func pullLatestRow(

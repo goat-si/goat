@@ -115,6 +115,10 @@ public enum GitL10n {
         pick("Delete branch", ko: "브랜치 삭제", locale: locale)
     }
 
+    public static func deleteBranchNamed(_ branch: String, locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Delete branch \(branch)", ko: "\(branch) 브랜치 삭제", locale: locale)
+    }
+
     public static func deleteBranchConfirmTitle(branch: String, locale: Locale = GoatL10n.activeLocale) -> String {
         pick("Delete \(branch)?", ko: "\(branch) 브랜치를 삭제할까요?", locale: locale)
     }
@@ -543,6 +547,100 @@ public enum GitL10n {
 
     public static func runningForSeconds(_ elapsed: Int, locale: Locale = GoatL10n.activeLocale) -> String {
         pick("Running for \(elapsed)s", ko: "\(elapsed)초 동안 실행 중", locale: locale)
+    }
+
+    // MARK: - Quick Actions, Alerts & Chrome Toasts
+
+    public static func commitAndPush(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Commit & push", ko: "커밋 및 푸시", locale: locale)
+    }
+
+    public static func commitPushAndPR(_ shortLabel: String, locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Commit, push & \(shortLabel)", ko: "커밋, 푸시 및 \(shortLabel)", locale: locale)
+    }
+
+    public static func pushAndCreatePR(_ shortLabel: String, locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Push & create \(shortLabel)", ko: "푸시 및 \(shortLabel) 만들기", locale: locale)
+    }
+
+    public static func syncBranch(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Sync branch", ko: "브랜치 동기화", locale: locale)
+    }
+
+    public static func createAndCheckoutBeforePushOrPR(_ shortLabelWithArticle: String, locale: Locale = GoatL10n.activeLocale) -> String {
+        pick(
+            "Create and checkout a branch before pushing or opening \(shortLabelWithArticle).",
+            ko: "푸시하거나 PR을 열기 전에 브랜치를 만들고 체크아웃하세요.",
+            locale: locale
+        )
+    }
+
+    public static func addOriginBeforePushOrPR(_ shortLabelWithArticle: String, locale: Locale = GoatL10n.activeLocale) -> String {
+        pick(
+            #"Add an "origin" remote before pushing or creating \#(shortLabelWithArticle)."#,
+            ko: #"푸시하거나 PR을 만들기 전에 "origin" 원격 저장소를 추가하세요."#,
+            locale: locale
+        )
+    }
+
+    public static func divergedFromUpstream(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick(
+            "Branch has diverged from upstream. Rebase/merge first.",
+            ko: "브랜치가 업스트림과 분기되었어요. 먼저 rebase 또는 merge하세요.",
+            locale: locale
+        )
+    }
+
+    public static func branchUpToDate(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Branch is up to date. No action needed.", ko: "브랜치가 최신 상태예요. 필요한 작업이 없어요.", locale: locale)
+    }
+
+    public static func noOpenPRTitle(_ shortLabel: String, locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("No open \(shortLabel)", ko: "열린 \(shortLabel) 없음", locale: locale)
+    }
+
+    public static func noOpenPRMessage(_ singular: String, locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("This branch does not have an open \(singular).", ko: "이 브랜치에는 열린 PR이 없어요.", locale: locale)
+    }
+
+    public static func unableToOpenPRTitle(_ shortLabel: String, locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Unable to open \(shortLabel)", ko: "\(shortLabel)을(를) 열 수 없어요", locale: locale)
+    }
+
+    public static func unableToOpenPRMessage(_ singular: String, locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("The \(singular) could not be opened.", ko: "PR을 열 수 없었어요.", locale: locale)
+    }
+
+    public static func couldNotLinkPRTitle(_ singular: String, locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Couldn't link this \(singular)", ko: "PR을 연결할 수 없었어요", locale: locale)
+    }
+
+    public static func couldNotLinkPRHint(_ singular: String, locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Use a \(singular) URL, 123, or #123.", ko: "PR URL이나 123, #123 형식으로 입력하세요.", locale: locale)
+    }
+
+    public static func couldNotUnlinkPRTitle(_ singular: String, locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Couldn't unlink this \(singular)", ko: "PR 연결을 해제할 수 없었어요", locale: locale)
+    }
+
+    public static func couldNotUpdateWatchTitle(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Couldn't update watch", ko: "감시 상태를 변경할 수 없었어요", locale: locale)
+    }
+
+    public static func couldNotRefreshUpstreamTitle(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Could not refresh upstream", ko: "업스트림을 새로고침할 수 없어요", locale: locale)
+    }
+
+    public static func mergingBackChanges(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Merging back changes", ko: "변경 사항 병합 중", locale: locale)
+    }
+
+    public static func mergedBackToOriginThread(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Merged back to origin thread", ko: "원본 스레드로 병합되었어요", locale: locale)
+    }
+
+    public static func mergeBackQueued(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Merge back queued", ko: "병합이 대기열에 추가되었어요", locale: locale)
     }
 
     public static func defaultBranchConfirmCopy(

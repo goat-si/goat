@@ -226,7 +226,10 @@ public final class ArtifactViewerModel {
         let cachedDetail = await client.cachedArtifactDetail(machineID: route.machineID, artifactID: record.artifactId)
         guard generation == openGeneration else { return }
         var loaded: ArtifactDetail? = keepExisting ? detail : nil
-        if let cachedDetail {
+        // C-Gate R2 P2 #6: When refreshing in place (`keepExisting`), never downgrade a newer live detail
+        // to an older cached snapshot while `getArtifact` is still in flight.
+        if let cachedDetail,
+           !keepExisting || cachedDetail.detail.artifact.latestVersion > (detail?.artifact.latestVersion ?? 0) {
             loaded = cachedDetail.detail
             detail = cachedDetail.detail
             detailSource = .cached(savedAt: cachedDetail.savedAt)
@@ -363,7 +366,7 @@ public final class ArtifactViewerModel {
 
     /// RN `performRename` (`ArtifactsBrowser.tsx:495-507`).
     public func performRename() async {
-        guard let artifact, !actionBusy else { return }
+        guard let artifact, !actionBusy, !pinBusy else { return }
         guard ArtifactsModel.isValidTitle(renameValue) else {
             renameError = true
             return
@@ -379,7 +382,7 @@ public final class ArtifactViewerModel {
 
     /// RN `performStar` (`ArtifactsBrowser.tsx:509-516`).
     public func performStar() async {
-        guard let artifact, !actionBusy else { return }
+        guard let artifact, !actionBusy, !pinBusy else { return }
         await mutate(fallback: "Could not change the star.") {
             try await self.client.setArtifactStarred(
                 machineID: self.route.machineID, artifactID: artifact.artifactId, starred: !artifact.starred
@@ -392,7 +395,7 @@ public final class ArtifactViewerModel {
         call: () async throws -> ArtifactDetail,
         onSuccess: (ArtifactDetail) -> Void
     ) async {
-        guard !actionBusy else { return }
+        guard !actionBusy, !pinBusy else { return }
         actionBusy = true
         actionError = nil
         defer { actionBusy = false }
@@ -410,7 +413,7 @@ public final class ArtifactViewerModel {
     /// RN `performDelete` (`ArtifactsBrowser.tsx:518-534`). Returns true when the artifact is gone and the
     /// screen should pop with the "Artifact deleted" notice.
     public func performDelete() async -> Bool {
-        guard let artifact, !actionBusy else { return false }
+        guard let artifact, !actionBusy, !pinBusy else { return false }
         actionBusy = true
         actionError = nil
         let generation = openGeneration
@@ -436,7 +439,7 @@ public final class ArtifactViewerModel {
 
     /// RN `performRestore` (`ArtifactsBrowser.tsx:536-552`).
     public func performRestore(version number: Int) async {
-        guard let artifact, !actionBusy else { return }
+        guard let artifact, !actionBusy, !pinBusy else { return }
         actionBusy = true
         isWritingVersion = true
         actionError = nil
@@ -515,7 +518,7 @@ public final class ArtifactViewerModel {
     /// Updates the viewed artifact text with optimistic concurrency (`expectedVersion`).
     @discardableResult
     public func performUpdate(text newText: String) async -> Bool {
-        guard let artifact, !actionBusy else { return false }
+        guard let artifact, !actionBusy, !pinBusy else { return false }
         actionBusy = true
         isWritingVersion = true
         actionError = nil
