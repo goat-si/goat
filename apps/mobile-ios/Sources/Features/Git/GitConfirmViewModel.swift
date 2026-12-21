@@ -152,7 +152,7 @@ public final class GitConfirmViewModel {
             status = outcome.updatedStatus
             let title = outcome.summary.trimmingCharacters(in: .whitespacesAndNewlines)
             feedbackStore.recordSuccess(
-                title: title.isEmpty ? "Source control updated" : title,
+                title: title.isEmpty ? GitL10n.sourceControlUpdated() : title,
                 description: outcome.description,
                 prUrl: outcome.prURL,
                 for: thread,

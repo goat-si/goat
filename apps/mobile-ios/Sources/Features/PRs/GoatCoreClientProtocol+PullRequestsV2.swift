@@ -1,5 +1,11 @@
 import Foundation
 
+/// Optional capability hook letting a PR client declare whether `.mergeStack` is supported on its transport
+/// (`S1-P1-9`: prevents `PullRequestDetailViewModel` from confirming a stack merge that always throws).
+public protocol PullRequestStackMergeCapabilityProviding: Sendable {
+    var supportsPullRequestStackMerge: Bool { get }
+}
+
 /// Throwing default implementations for Pull Requests V2 operations so shipping clients without
 /// a live host binding fail closed with `GoatCoreError.coreBindingNotAttached` (`M3-INT` attaches them).
 public extension GoatCoreClientProtocol {

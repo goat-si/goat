@@ -82,13 +82,13 @@ public enum ThreadGitChromeBridge {
         }
 
         let pullBranch: () -> Void = {
-            let token = feedbackStore.beginRunning(label: "Pulling latest changes", for: thread)
+            let token = feedbackStore.beginRunning(label: GitL10n.pullingLatestChanges(), for: thread)
             Task { @MainActor in
                 do {
                     let outcome = try await client.pullThreadGitBranch(thread: thread)
                     let title = outcome.summary.trimmingCharacters(in: .whitespacesAndNewlines)
                     feedbackStore.recordSuccess(
-                        title: title.isEmpty ? "Pulled latest" : title,
+                        title: title.isEmpty ? GitL10n.pulledLatest() : title,
                         description: outcome.description,
                         prUrl: outcome.prURL,
                         for: thread,
@@ -124,7 +124,7 @@ public enum ThreadGitChromeBridge {
                     )
                     let title = outcome.summary.trimmingCharacters(in: .whitespacesAndNewlines)
                     feedbackStore.recordSuccess(
-                        title: title.isEmpty ? "Source control updated" : title,
+                        title: title.isEmpty ? GitL10n.sourceControlUpdated() : title,
                         description: outcome.description,
                         prUrl: outcome.prURL,
                         for: thread,
@@ -147,7 +147,7 @@ public enum ThreadGitChromeBridge {
         let mergeBack: ((ThreadMergeBackTarget) -> Void)?
         if let opsClient = client as? any GoatThreadOpsControlClientProtocol {
             mergeBack = { target in
-                let token = feedbackStore.beginRunning(label: "Merging back changes", for: thread)
+                let token = feedbackStore.beginRunning(label: GitL10n.mergingBackChanges(), for: thread)
                 Task { @MainActor in
                     do {
                         let result = try await opsClient.mergeBackThread(
@@ -159,7 +159,7 @@ public enum ThreadGitChromeBridge {
                             runID: target.runID
                         )
                         feedbackStore.recordSuccess(
-                            title: result.accepted ? "Merged back to origin thread" : "Merge back queued",
+                            title: result.accepted ? GitL10n.mergedBackToOriginThread() : GitL10n.mergeBackQueued(),
                             description: nil,
                             prUrl: nil,
                             for: thread,

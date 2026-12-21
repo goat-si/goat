@@ -5,6 +5,7 @@ import SwiftUI
 /// `Start work` entry point, and destructive delete confirmation.
 public struct NoteDetailView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable var viewModel: NoteDetailViewModel
     private let onOpenConflict: (() -> Void)?
     private let onStartWork: (() -> Void)?
@@ -22,6 +23,10 @@ public struct NoteDetailView: View {
         self.onOpenConflict = onOpenConflict
         self.onStartWork = onStartWork
         self.onDeleted = onDeleted
+    }
+
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
     }
 
     private var isDark: Bool {
@@ -46,7 +51,7 @@ public struct NoteDetailView: View {
                 }
 
                 if viewModel.isLoading && !viewModel.hasLoaded {
-                    LibraryLoadingCard(label: "Loading note…")
+                    LibraryLoadingCard(label: NotesL10n.loadingNote(locale: effectiveLocale))
                 } else if viewModel.isEditing {
                     editorCard
                 } else {
@@ -71,20 +76,22 @@ public struct NoteDetailView: View {
             if viewModel.canEdit {
                 ToolbarItem(placement: .primaryAction) {
                     if viewModel.isEditing {
-                        Button(viewModel.isSaving ? "Saving…" : "Save") {
+                        Button(viewModel.isSaving
+                            ? NotesL10n.saving(locale: effectiveLocale)
+                            : GoatL10n.string(.actionSave, locale: effectiveLocale)) {
                             Task { _ = await viewModel.save() }
                         }
                         .disabled(viewModel.isSaving)
                     } else {
-                        Button("Edit") {
+                        Button(GoatL10n.string(.actionEdit, locale: effectiveLocale)) {
                             viewModel.isEditing = true
                         }
-                        .disabled(viewModel.isDeleting)
+                        .disabled(viewModel.isDeleting || viewModel.isSaving)
                     }
                 }
                 if viewModel.isEditing {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button("Cancel") {
+                        Button(GoatL10n.string(.actionCancel, locale: effectiveLocale)) {
                             if viewModel.isDirty {
                                 showDiscardConfirm = true
                             } else {
@@ -96,17 +103,17 @@ public struct NoteDetailView: View {
                 }
             }
         }
-        .alert("Unsaved note", isPresented: $showDiscardConfirm) {
-            Button("Keep editing", role: .cancel) {}
-            Button("Discard edits", role: .destructive) {
+        .alert(NotesL10n.unsavedNoteTitle(locale: effectiveLocale), isPresented: $showDiscardConfirm) {
+            Button(NotesL10n.keepEditing(locale: effectiveLocale), role: .cancel) {}
+            Button(NotesL10n.discardEdits(locale: effectiveLocale), role: .destructive) {
                 viewModel.discardEdits()
             }
         } message: {
-            Text("Save your edits on this phone before leaving, or discard them.")
+            Text(NotesL10n.unsavedNoteMessage(locale: effectiveLocale))
         }
-        .alert("Delete note?", isPresented: $showDeleteConfirm) {
-            Button("Cancel", role: .cancel) {}
-            Button("Delete", role: .destructive) {
+        .alert(NotesL10n.deleteNoteConfirmTitle(locale: effectiveLocale), isPresented: $showDeleteConfirm) {
+            Button(GoatL10n.string(.actionCancel, locale: effectiveLocale), role: .cancel) {}
+            Button(GoatL10n.string(.actionDelete, locale: effectiveLocale), role: .destructive) {
                 Task {
                     if await viewModel.delete() {
                         onDeleted?()
@@ -114,13 +121,13 @@ public struct NoteDetailView: View {
                 }
             }
         } message: {
-            Text("This removes \(viewModel.path) from the hub.")
+            Text(NotesL10n.deleteNoteConfirmMessage(path: viewModel.path, locale: effectiveLocale))
         }
         .task {
             await viewModel.load()
         }
         .onAppear {
-            if viewModel.hasLoaded && !viewModel.isEditing {
+            if viewModel.hasLoaded && !viewModel.isEditing && !viewModel.isSaving && !viewModel.isDeleting {
                 Task { await viewModel.load() }
             }
         }
@@ -142,7 +149,7 @@ public struct NoteDetailView: View {
                             Task { _ = await viewModel.save() }
                         }
                     } label: {
-                        Text(option.label)
+                        Text(option.localizedLabel(locale: effectiveLocale))
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(selected ? palette.primaryForeground.color : palette.foreground.color)
                             .padding(.horizontal, 14)
@@ -157,7 +164,7 @@ public struct NoteDetailView: View {
                             )
                     }
                     .buttonStyle(GoatPlainChromeButtonStyle())
-                    .disabled(!viewModel.canEdit || viewModel.isSaving)
+                    .disabled(!viewModel.canEdit || viewModel.isSaving || viewModel.isDeleting)
                 }
             }
         }
@@ -166,17 +173,17 @@ public struct NoteDetailView: View {
     private var conflictBanner: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("Conflict needs review")
+                Text(NotesL10n.syncConflict(locale: effectiveLocale))
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(palette.foreground.color)
-                Text("Another change landed on the hub while this draft was edited.")
+                Text(NotesL10n.conflictBannerDetail(locale: effectiveLocale))
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
             if let onOpenConflict {
-                Button("Compare versions", action: onOpenConflict)
+                Button(NotesL10n.compareVersions(locale: effectiveLocale), action: onOpenConflict)
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(palette.primaryForeground.color)
                     .padding(.horizontal, 12)
@@ -202,7 +209,7 @@ public struct NoteDetailView: View {
     private var readerCard: some View {
         VStack(alignment: .leading, spacing: 8) {
             if viewModel.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Text("Empty note")
+                Text(NotesL10n.emptyNote(locale: effectiveLocale))
                     .goatFont(.body)
                     .foregroundStyle(palette.foregroundMuted.color)
             } else {
@@ -241,14 +248,14 @@ public struct NoteDetailView: View {
                 RoundedRectangle(cornerRadius: GoatTokens.Radius.card, style: .continuous)
                     .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
             )
-            .accessibilityLabel("Note markdown editor")
+            .accessibilityLabel(NotesL10n.markdownEditorLabel(locale: effectiveLocale))
     }
 
     private var actionsBar: some View {
         VStack(spacing: 10) {
             if let onStartWork {
                 Button(action: onStartWork) {
-                    Text("Start work")
+                    Text(NotesL10n.startWork(locale: effectiveLocale))
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(palette.primaryForeground.color)
                         .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget)
@@ -264,7 +271,9 @@ public struct NoteDetailView: View {
                 Button {
                     showDeleteConfirm = true
                 } label: {
-                    Text(viewModel.isDeleting ? "Deleting…" : "Delete note")
+                    Text(viewModel.isDeleting
+                        ? NotesL10n.deleting(locale: effectiveLocale)
+                        : NotesL10n.deleteNote(locale: effectiveLocale))
                         .font(.system(size: 15, weight: .medium))
                         .foregroundStyle(palette.danger.color)
                         .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget)
@@ -278,7 +287,7 @@ public struct NoteDetailView: View {
                         )
                 }
                 .buttonStyle(GoatPlainChromeButtonStyle())
-                .disabled(viewModel.isDeleting)
+                .disabled(viewModel.isDeleting || viewModel.isSaving)
             }
         }
     }

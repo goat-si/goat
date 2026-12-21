@@ -155,7 +155,8 @@ public enum ThreadGitActionsLogic {
     public static func buildMenuItems(
         status: ThreadGitStatusSnapshot?,
         isBusy: Bool,
-        hasOriginRemote: Bool = true
+        hasOriginRemote: Bool = true,
+        locale: Locale = GoatL10n.activeLocale
     ) -> [ThreadGitActionMenuItem] {
         guard let status else { return [] }
         let terminology = changeRequestTerminology(for: status)
@@ -184,14 +185,14 @@ public enum ThreadGitActionsLogic {
         let prItem: ThreadGitActionMenuItem = hasOpenPR
             ? ThreadGitActionMenuItem(
                 id: .pr,
-                label: "View \(terminology.shortLabel)",
+                label: GitL10n.viewShortLabel(terminology.shortLabel, locale: locale),
                 disabled: !canOpenPR,
                 icon: .pr,
                 kind: .openPR
             )
             : ThreadGitActionMenuItem(
                 id: .pr,
-                label: "Create \(terminology.shortLabel)",
+                label: GitL10n.createShortLabel(terminology.shortLabel, locale: locale),
                 disabled: !canCreatePR,
                 icon: .pr,
                 kind: .openDialog,
@@ -201,7 +202,7 @@ public enum ThreadGitActionsLogic {
         return [
             ThreadGitActionMenuItem(
                 id: .commit,
-                label: "Commit",
+                label: GitL10n.actionCommit(locale: locale),
                 disabled: !canCommit,
                 icon: .commit,
                 kind: .openDialog,
@@ -209,7 +210,7 @@ public enum ThreadGitActionsLogic {
             ),
             ThreadGitActionMenuItem(
                 id: .push,
-                label: "Push",
+                label: GitL10n.actionPush(locale: locale),
                 disabled: !canPush,
                 icon: .push,
                 kind: .openDialog,
@@ -221,12 +222,13 @@ public enum ThreadGitActionsLogic {
 
     public static func buildSheetMenuRows(
         status: ThreadGitStatusSnapshot?,
-        isBusy: Bool
+        isBusy: Bool,
+        locale: Locale = GoatL10n.activeLocale
     ) -> [ThreadGitSheetMenuRow] {
         guard let status, status.isRepo else { return [] }
         let hasOriginRemote = status.hasPrimaryRemote
         let canWrite = status.capabilities.canWriteSourceControl
-        let items = buildMenuItems(status: status, isBusy: isBusy, hasOriginRemote: hasOriginRemote)
+        let items = buildMenuItems(status: status, isBusy: isBusy, hasOriginRemote: hasOriginRemote, locale: locale)
         let terminology = changeRequestTerminology(for: status)
 
         return items.map { raw in
@@ -240,14 +242,15 @@ public enum ThreadGitActionsLogic {
                 dialogAction: raw.dialogAction
             )
             let reason: String? = isWriteGated
-                ? readOnlySourceControlReason
+                ? GitL10n.readOnlySourceControlReason(locale: locale)
                 : disabledReason(
                     item: raw,
                     status: status,
                     isBusy: isBusy,
-                    hasOriginRemote: hasOriginRemote
+                    hasOriginRemote: hasOriginRemote,
+                    locale: locale
                 )
-            let detail = rowStatusDetail(item: raw, status: status, terminology: terminology)
+            let detail = rowStatusDetail(item: raw, status: status, terminology: terminology, locale: locale)
             return ThreadGitSheetMenuRow(item: item, disabledReason: reason, detail: detail)
         }
     }
@@ -255,19 +258,21 @@ public enum ThreadGitActionsLogic {
     public static func rowStatusDetail(
         item: ThreadGitActionMenuItem,
         status: ThreadGitStatusSnapshot?,
-        terminology: ChangeRequestTerminology
+        terminology: ChangeRequestTerminology,
+        locale: Locale = GoatL10n.activeLocale
     ) -> String? {
         guard let status else { return nil }
         if item.dialogAction == .commit, status.hasWorkingTreeChanges {
-            let count = status.workingTreeFiles.count
-            return "\(count) file\(count == 1 ? "" : "s") changed"
+            return GitL10n.filesChanged(status.workingTreeFiles.count, locale: locale)
         }
         if item.dialogAction == .push, status.aheadCount > 0 {
-            let ahead = status.aheadCount
-            return "\(ahead) commit\(ahead == 1 ? "" : "s") ahead"
+            return GitL10n.commitsAhead(status.aheadCount, locale: locale)
         }
         if item.kind == .openPR, let number = status.pr?.number {
-            return "\(terminology.shortLabel) #\(number) \(status.pr?.state ?? "open")"
+            let stateText = (status.pr?.state == nil || status.pr?.state == "open")
+                ? GitL10n.statusOpen(locale: locale)
+                : (status.pr?.state ?? GitL10n.statusOpen(locale: locale))
+            return "\(terminology.shortLabel) #\(number) \(stateText)"
         }
         return nil
     }
@@ -276,11 +281,12 @@ public enum ThreadGitActionsLogic {
         item: ThreadGitActionMenuItem,
         status: ThreadGitStatusSnapshot?,
         isBusy: Bool,
-        hasOriginRemote: Bool
+        hasOriginRemote: Bool,
+        locale: Locale = GoatL10n.activeLocale
     ) -> String? {
         guard item.disabled else { return nil }
-        if isBusy { return "Git action in progress." }
-        guard let status else { return "Git status is unavailable." }
+        if isBusy { return GitL10n.actionInProgress(locale: locale) }
+        guard let status else { return GitL10n.statusUnavailable(locale: locale) }
 
         let hasBranch = status.refName != nil
         let hasChanges = status.hasWorkingTreeChanges
@@ -292,45 +298,45 @@ public enum ThreadGitActionsLogic {
         switch item.id {
         case .commit:
             if !hasChanges {
-                return "Worktree is clean. Make changes before committing."
+                return GitL10n.worktreeCleanBeforeCommit(locale: locale)
             }
-            return "Commit is currently unavailable."
+            return GitL10n.commitUnavailable(locale: locale)
 
         case .push:
             if !hasBranch {
-                return "Detached HEAD: checkout a branch before pushing."
+                return GitL10n.detachedHeadBeforePush(locale: locale)
             }
             if hasChanges {
-                return "Commit or stash local changes before pushing."
+                return GitL10n.commitOrStashBeforePush(locale: locale)
             }
             if isBehind {
-                return "Branch is behind upstream. Pull/rebase before pushing."
+                return GitL10n.behindBeforePush(locale: locale)
             }
             if !status.hasUpstream && !hasOriginRemote {
-                return #"Add an "origin" remote before pushing."#
+                return GitL10n.addOriginBeforePush(locale: locale)
             }
             if !isAhead {
-                return "No local commits to push."
+                return GitL10n.noLocalCommitsToPush(locale: locale)
             }
-            return "Push is currently unavailable."
+            return GitL10n.pushUnavailable(locale: locale)
 
         case .pr:
             if hasOpenPR {
-                return "View \(terminology.shortLabel) is currently unavailable."
+                return GitL10n.viewPRUnavailable(terminology.shortLabel, locale: locale)
             }
             if !hasBranch {
-                return "Detached HEAD: checkout a branch before creating \(terminology.shortLabelWithArticle)."
+                return GitL10n.detachedHeadBeforePR(terminology.shortLabelWithArticle, locale: locale)
             }
             if !status.hasUpstream && !hasOriginRemote {
-                return #"Add an "origin" remote before creating \#(terminology.shortLabelWithArticle)."#
+                return GitL10n.addOriginBeforePR(terminology.shortLabelWithArticle, locale: locale)
             }
             if (status.aheadOfDefaultCount ?? status.aheadCount) <= 0 {
-                return "No local commits to include in \(terminology.shortLabelWithArticle)."
+                return GitL10n.noLocalCommitsForPR(terminology.shortLabelWithArticle, locale: locale)
             }
             if isBehind {
-                return "Branch is behind upstream. Pull/rebase before creating \(terminology.shortLabelWithArticle)."
+                return GitL10n.behindBeforePR(terminology.shortLabelWithArticle, locale: locale)
             }
-            return "Create \(terminology.shortLabel) is currently unavailable."
+            return GitL10n.createPRUnavailable(terminology.shortLabel, locale: locale)
         }
     }
 
@@ -338,13 +344,24 @@ public enum ThreadGitActionsLogic {
         status: ThreadGitStatusSnapshot?,
         isBusy: Bool,
         isDefaultBranch: Bool = false,
-        hasOriginRemote: Bool = true
+        hasOriginRemote: Bool = true,
+        locale: Locale = GoatL10n.activeLocale
     ) -> GitSheetQuickAction {
         if isBusy {
-            return GitSheetQuickAction(label: "Commit", disabled: true, kind: .showHint, hint: "Git action in progress.")
+            return GitSheetQuickAction(
+                label: GitL10n.actionCommit(locale: locale),
+                disabled: true,
+                kind: .showHint,
+                hint: GitL10n.actionInProgress(locale: locale)
+            )
         }
         guard let status else {
-            return GitSheetQuickAction(label: "Commit", disabled: true, kind: .showHint, hint: "Git status is unavailable.")
+            return GitSheetQuickAction(
+                label: GitL10n.actionCommit(locale: locale),
+                disabled: true,
+                kind: .showHint,
+                hint: GitL10n.statusUnavailable(locale: locale)
+            )
         }
 
         let hasBranch = status.refName != nil
@@ -358,22 +375,22 @@ public enum ThreadGitActionsLogic {
 
         if !hasBranch {
             return GitSheetQuickAction(
-                label: "Commit",
+                label: GitL10n.actionCommit(locale: locale),
                 disabled: true,
                 kind: .showHint,
-                hint: "Create and checkout a branch before pushing or opening \(terminology.shortLabelWithArticle)."
+                hint: GitL10n.createAndCheckoutBeforePushOrPR(terminology.shortLabelWithArticle, locale: locale)
             )
         }
 
         if hasChanges {
             if isBehind || (!status.hasUpstream && !hasOriginRemote) {
-                return GitSheetQuickAction(label: "Commit", disabled: false, kind: .runAction, action: .commit)
+                return GitSheetQuickAction(label: GitL10n.actionCommit(locale: locale), disabled: false, kind: .runAction, action: .commit)
             }
             if hasOpenPR || isDefaultBranch || !canCreateChangeRequest(status) {
-                return GitSheetQuickAction(label: "Commit & push", disabled: false, kind: .runAction, action: .commitPush)
+                return GitSheetQuickAction(label: GitL10n.commitAndPush(locale: locale), disabled: false, kind: .runAction, action: .commitPush)
             }
             return GitSheetQuickAction(
-                label: "Commit, push & \(terminology.shortLabel)",
+                label: GitL10n.commitPushAndPR(terminology.shortLabel, locale: locale),
                 disabled: false,
                 kind: .runAction,
                 action: .commitPushPR
@@ -383,56 +400,56 @@ public enum ThreadGitActionsLogic {
         if !status.hasUpstream {
             if !hasOriginRemote {
                 if hasOpenPR && !isAhead {
-                    return GitSheetQuickAction(label: "View \(terminology.shortLabel)", disabled: false, kind: .openPR)
+                    return GitSheetQuickAction(label: GitL10n.viewShortLabel(terminology.shortLabel, locale: locale), disabled: false, kind: .openPR)
                 }
                 return GitSheetQuickAction(
-                    label: "Push",
+                    label: GitL10n.actionPush(locale: locale),
                     disabled: true,
                     kind: .showHint,
-                    hint: #"Add an "origin" remote before pushing or creating \#(terminology.shortLabelWithArticle)."#
+                    hint: GitL10n.addOriginBeforePushOrPR(terminology.shortLabelWithArticle, locale: locale)
                 )
             }
             if !isAhead {
                 if hasOpenPR {
-                    return GitSheetQuickAction(label: "View \(terminology.shortLabel)", disabled: false, kind: .openPR)
+                    return GitSheetQuickAction(label: GitL10n.viewShortLabel(terminology.shortLabel, locale: locale), disabled: false, kind: .openPR)
                 }
-                return GitSheetQuickAction(label: "Push", disabled: true, kind: .showHint, hint: "No local commits to push.")
+                return GitSheetQuickAction(label: GitL10n.actionPush(locale: locale), disabled: true, kind: .showHint, hint: GitL10n.noLocalCommitsToPush(locale: locale))
             }
             if hasOpenPR || isDefaultBranch || !canCreateChangeRequest(status) {
-                return GitSheetQuickAction(label: "Push", disabled: false, kind: .runAction, action: .push)
+                return GitSheetQuickAction(label: GitL10n.actionPush(locale: locale), disabled: false, kind: .runAction, action: .push)
             }
-            return GitSheetQuickAction(label: "Push & create \(terminology.shortLabel)", disabled: false, kind: .runAction, action: .createPR)
+            return GitSheetQuickAction(label: GitL10n.pushAndCreatePR(terminology.shortLabel, locale: locale), disabled: false, kind: .runAction, action: .createPR)
         }
 
         if isDiverged {
             return GitSheetQuickAction(
-                label: "Sync branch",
+                label: GitL10n.syncBranch(locale: locale),
                 disabled: true,
                 kind: .showHint,
-                hint: "Branch has diverged from upstream. Rebase/merge first."
+                hint: GitL10n.divergedFromUpstream(locale: locale)
             )
         }
 
         if isBehind {
-            return GitSheetQuickAction(label: "Pull", disabled: false, kind: .runPull)
+            return GitSheetQuickAction(label: GitL10n.actionPull(locale: locale), disabled: false, kind: .runPull)
         }
 
         if isAhead {
             if hasOpenPR || isDefaultBranch || !canCreateChangeRequest(status) {
-                return GitSheetQuickAction(label: "Push", disabled: false, kind: .runAction, action: .push)
+                return GitSheetQuickAction(label: GitL10n.actionPush(locale: locale), disabled: false, kind: .runAction, action: .push)
             }
-            return GitSheetQuickAction(label: "Push & create \(terminology.shortLabel)", disabled: false, kind: .runAction, action: .createPR)
+            return GitSheetQuickAction(label: GitL10n.pushAndCreatePR(terminology.shortLabel, locale: locale), disabled: false, kind: .runAction, action: .createPR)
         }
 
         if hasOpenPR && status.hasUpstream {
-            return GitSheetQuickAction(label: "View \(terminology.shortLabel)", disabled: false, kind: .openPR)
+            return GitSheetQuickAction(label: GitL10n.viewShortLabel(terminology.shortLabel, locale: locale), disabled: false, kind: .openPR)
         }
 
         if hasDefaultBranchDelta && !isDefaultBranch && canCreateChangeRequest(status) {
-            return GitSheetQuickAction(label: "Create \(terminology.shortLabel)", disabled: false, kind: .runAction, action: .createPR)
+            return GitSheetQuickAction(label: GitL10n.createShortLabel(terminology.shortLabel, locale: locale), disabled: false, kind: .runAction, action: .createPR)
         }
 
-        return GitSheetQuickAction(label: "Commit", disabled: true, kind: .showHint, hint: "Branch is up to date. No action needed.")
+        return GitSheetQuickAction(label: GitL10n.actionCommit(locale: locale), disabled: true, kind: .showHint, hint: GitL10n.branchUpToDate(locale: locale))
     }
 
     public static func pullLatestRow(
@@ -440,16 +457,17 @@ public enum ThreadGitActionsLogic {
         canWriteSourceControl: Bool,
         busy: Bool,
         isRepo: Bool,
-        gitPullSupported: Bool
+        gitPullSupported: Bool,
+        locale: Locale = GoatL10n.activeLocale
     ) -> ThreadGitPullLatestRow {
         if !canWriteSourceControl {
-            return ThreadGitPullLatestRow(description: readOnlySourceControlReason, disabled: true)
+            return ThreadGitPullLatestRow(description: GitL10n.readOnlySourceControlReason(locale: locale), disabled: true)
         }
         if !gitPullSupported {
-            return ThreadGitPullLatestRow(description: pullUnavailableHint, disabled: true)
+            return ThreadGitPullLatestRow(description: GitL10n.pullUnavailableHint(locale: locale), disabled: true)
         }
         return ThreadGitPullLatestRow(
-            description: "\(behindCount) commit\(behindCount == 1 ? "" : "s") behind upstream",
+            description: GitL10n.commitsBehindUpstream(behindCount, locale: locale),
             disabled: busy || !isRepo
         )
     }
@@ -470,60 +488,39 @@ public enum ThreadGitActionsLogic {
     public static func resolveDefaultBranchActionDialogCopy(
         action: GoatGitConfirmAction,
         branchName: String,
-        terminology: ChangeRequestTerminology = .pullRequest
+        terminology: ChangeRequestTerminology = .pullRequest,
+        locale: Locale = GoatL10n.activeLocale
     ) -> ThreadGitDefaultBranchConfirmCopy {
-        let includesCommit = action == .commitPush || action == .commitPushPR
-        let suffix = #" on "\#(branchName)". You can continue on this branch or create a feature branch and run the same action there."#
-
-        if action == .push || action == .commitPush {
-            if includesCommit {
-                return ThreadGitDefaultBranchConfirmCopy(
-                    title: "Commit & push to default branch?",
-                    description: "This action will commit and push changes\(suffix)",
-                    continueLabel: "Commit & push to \(branchName)"
-                )
-            }
-            return ThreadGitDefaultBranchConfirmCopy(
-                title: "Push to default branch?",
-                description: "This action will push local commits\(suffix)",
-                continueLabel: "Push to \(branchName)"
-            )
-        }
-
-        if includesCommit {
-            return ThreadGitDefaultBranchConfirmCopy(
-                title: "Commit, push & create \(terminology.shortLabel) from default branch?",
-                description: "This action will commit, push, and create \(terminology.shortLabelWithArticle)\(suffix)",
-                continueLabel: "Commit, push & create \(terminology.shortLabel)"
-            )
-        }
-        return ThreadGitDefaultBranchConfirmCopy(
-            title: "Push & create \(terminology.shortLabel) from default branch?",
-            description: "This action will push local commits and create \(terminology.shortLabelWithArticle)\(suffix)",
-            continueLabel: "Push & create \(terminology.shortLabel)"
+        GitL10n.defaultBranchConfirmCopy(
+            action: action,
+            branchName: branchName,
+            terminology: terminology,
+            locale: locale
         )
     }
 
-    public static func statusSummary(_ status: ThreadGitStatusSnapshot?) -> String {
-        guard let status else { return "Loading branch status…" }
-        guard status.isRepo else { return "Not a git repository" }
+    public static func statusSummary(
+        _ status: ThreadGitStatusSnapshot?,
+        locale: Locale = GoatL10n.activeLocale
+    ) -> String {
+        guard let status else { return GitL10n.loadingBranchStatus(locale: locale) }
+        guard status.isRepo else { return GitL10n.notAGitRepository(locale: locale) }
 
         var parts: [String] = []
         if status.hasWorkingTreeChanges {
-            let count = status.workingTreeFiles.count
-            parts.append("\(count) file\(count == 1 ? "" : "s") changed")
+            parts.append(GitL10n.filesChanged(status.workingTreeFiles.count, locale: locale))
         } else {
-            parts.append("Clean")
+            parts.append(GitL10n.cleanStatus(locale: locale))
         }
         if status.aheadCount > 0 {
-            parts.append("\(status.aheadCount) ahead")
+            parts.append(GitL10n.aheadCount(status.aheadCount, locale: locale))
         }
         if status.behindCount > 0 {
-            parts.append("\(status.behindCount) behind")
+            parts.append(GitL10n.behindCount(status.behindCount, locale: locale))
         }
         if status.pr?.state == "open", let number = status.pr?.number {
             let terminology = changeRequestTerminology(for: status)
-            parts.append("\(terminology.shortLabel) #\(number) open")
+            parts.append("\(terminology.shortLabel) #\(number) \(GitL10n.statusOpen(locale: locale))")
         }
         return parts.joined(separator: " · ")
     }

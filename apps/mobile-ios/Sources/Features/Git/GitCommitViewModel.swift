@@ -37,7 +37,11 @@ public final class GitCommitViewModel {
     }
 
     public var branchSubtitle: String {
-        status?.refName ?? "(detached HEAD)"
+        localizedBranchSubtitle()
+    }
+
+    public func localizedBranchSubtitle(locale: Locale = GoatL10n.activeLocale) -> String {
+        status?.refName ?? GitL10n.detachedHeadParenthesized(locale: locale)
     }
 
     public var isDefaultRef: Bool {
@@ -85,9 +89,19 @@ public final class GitCommitViewModel {
     }
 
     public var selectionSummaryText: String {
+        localizedSelectionSummaryText()
+    }
+
+    public func localizedSelectionSummaryText(locale: Locale = GoatL10n.activeLocale) -> String {
         let ins = ThreadGitActionsLogic.formatDiffCount(selectedInsertions)
         let del = ThreadGitActionsLogic.formatDiffCount(selectedDeletions)
-        return "\(selectedFiles.count) of \(allFiles.count) selected · +\(ins) −\(del)"
+        return GitL10n.selectionSummary(
+            selectedCount: selectedFiles.count,
+            totalCount: allFiles.count,
+            insertions: ins,
+            deletions: del,
+            locale: locale
+        )
     }
 
     public var canCommit: Bool {
@@ -189,7 +203,7 @@ public final class GitCommitViewModel {
             client: client,
             thread: thread,
             input: request,
-            fallbackSuccessTitle: "Committed changes"
+            fallbackSuccessTitle: GitL10n.committedChanges()
         ) else {
             return false
         }

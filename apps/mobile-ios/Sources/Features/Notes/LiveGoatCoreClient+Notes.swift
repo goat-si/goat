@@ -56,22 +56,57 @@ extension LiveGoatCoreClient {
         return (raw, panel)
     }
 
-    /// True once a connected hub has confirmed live standalone Notes hub RPC writability.
+    /// True once a connected hub has confirmed live standalone Notes hub RPC writability
+    /// AND the current connection has `orchestration:operate` scope.
     public var canEditNotes: Bool {
         guard !hasBotNotesWireCollision(for: NotesHubRPCMethod.write) else { return false }
-        return NotesHubCapabilityRegistry.anyWritable(client: self)
+        return NotesHubCapabilityRegistry.supportedEnvironmentIDs(client: self).contains { envID in
+            notesAccessState(environmentID: envID) == .editable
+        }
     }
 
     /// Strict per-environment writability check (`P0-2`): Hub A confirming writable Notes
     /// never leaks edit/delete controls onto a read-only or legacy Hub B.
     public func canEditNotes(environmentID: String) -> Bool {
-        guard !hasBotNotesWireCollision(for: NotesHubRPCMethod.write) else { return false }
+        notesAccessState(environmentID: environmentID) == .editable
+    }
+
+    /// Dynamically derives Notes access state from `(phoneHelloReceived, canOperate, wireBlocked, hostRPCSupport)`
+    /// so a delayed `phone_hello` never permanently latches `.connectionReadOnly` (C-Gate R1 P1 #1).
+    public func notesAccessState(environmentID: String) -> NotesHubAccessState {
+        guard !hasBotNotesWireCollision(for: NotesHubRPCMethod.write) else { return .hostUnsupported }
         let trimmed = environmentID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return false }
-        let resolved = (try? resolvePanelTransport(for: trimmed).logicalEnvironmentID)
+        guard !trimmed.isEmpty else { return .connectionReadOnly }
+        let panel = try? resolvePanelTransport(for: trimmed)
+        let logicalEnvID = panel?.logicalEnvironmentID
             ?? (try? resolveEnvironmentID(explicit: trimmed))
             ?? trimmed
-        return NotesHubCapabilityRegistry.isWritable(client: self, environmentID: resolved) == true
+        let transportEnvID = panel?.transportEnvironmentID ?? logicalEnvID
+        return resolvedNotesAccessState(transportEnvID: transportEnvID, logicalEnvID: logicalEnvID)
+    }
+
+    private func resolvedNotesAccessState(
+        transportEnvID: String,
+        logicalEnvID: String
+    ) -> NotesHubAccessState {
+        if hasBotNotesWireCollision(for: NotesHubRPCMethod.write) {
+            return .hostUnsupported
+        }
+        let botSnap = frames.botSettings.snapshot(for: transportEnvID)
+        guard botSnap.phoneHelloReceived else {
+            return .checking
+        }
+        guard botSnap.canOperate(connected: true) else {
+            return .connectionReadOnly
+        }
+        switch NotesHubCapabilityRegistry.hostRPCSupport(client: self, environmentID: logicalEnvID) {
+        case .supported:
+            return .editable
+        case .unsupported:
+            return .hostUnsupported
+        case nil:
+            return .checking
+        }
     }
 
     public var notesOutboxBackend: (any GoatNotesOutboxBackend)? {
@@ -116,9 +151,6 @@ extension LiveGoatCoreClient {
     public func loadNotesFeed(environmentID: String) async throws -> GoatNoteFeedSnapshot {
         let panel = try resolvePanelTransport(for: environmentID)
         _ = try requireAttachedSocket(for: panel.transportEnvironmentID)
-        let botSnap = frames.botSettings.snapshot(for: panel.transportEnvironmentID)
-        let canOperate = botSnap.canOperate(connected: true)
-        let canWriteHub = canOperate && !hasBotNotesWireCollision(for: NotesHubRPCMethod.write)
 
         // 1. Canonical standalone Notes Hub RPC (`notes.list`, Hub-relayed via `machine` for fleet peers).
         do {
@@ -135,9 +167,21 @@ extension LiveGoatCoreClient {
                     throw GoatCoreError.rpcFailure(message: errorMsg)
                 }
             }
-            if let hubFeed = Self.parseNotesHubListResponse(rawJSON: raw, canOperate: canWriteHub) {
-                NotesHubCapabilityRegistry.setWritable(canWriteHub, client: self, environmentID: panel.logicalEnvironmentID)
-                return hubFeed
+            let canOperate = frames.botSettings.snapshot(for: panel.transportEnvironmentID).canOperate(connected: true)
+            let wireBlocked = hasBotNotesWireCollision(for: NotesHubRPCMethod.write)
+            if Self.parseNotesHubListResponse(rawJSON: raw, canOperate: canOperate && !wireBlocked) != nil {
+                NotesHubCapabilityRegistry.setHostRPCSupport(.supported, client: self, environmentID: panel.logicalEnvironmentID)
+                let accessState = resolvedNotesAccessState(
+                    transportEnvID: panel.transportEnvironmentID,
+                    logicalEnvID: panel.logicalEnvironmentID
+                )
+                if let hubFeed = Self.parseNotesHubListResponse(
+                    rawJSON: raw,
+                    canOperate: canOperate && !wireBlocked,
+                    accessState: accessState
+                ) {
+                    return hubFeed
+                }
             }
         } catch {
             guard Self.isUnsupportedNotesRPCError(error) else {
@@ -146,13 +190,20 @@ extension LiveGoatCoreClient {
         }
 
         // 2. Legacy host fallback: read-only `~/.goat/notes` 1-level directory listing.
-        NotesHubCapabilityRegistry.setWritable(false, client: self, environmentID: panel.logicalEnvironmentID)
-        return try await loadLegacyWorkspaceNotesFeed(panel: panel, canOperate: canOperate)
+        // Cache ONLY host RPC unsupported status; derive accessState dynamically from live `phone_hello` scopes.
+        NotesHubCapabilityRegistry.setHostRPCSupport(.unsupported, client: self, environmentID: panel.logicalEnvironmentID)
+        let canOperate = frames.botSettings.snapshot(for: panel.transportEnvironmentID).canOperate(connected: true)
+        let fallbackAccess = resolvedNotesAccessState(
+            transportEnvID: panel.transportEnvironmentID,
+            logicalEnvID: panel.logicalEnvironmentID
+        )
+        return try await loadLegacyWorkspaceNotesFeed(panel: panel, canOperate: canOperate, accessState: fallbackAccess)
     }
 
     private func loadLegacyWorkspaceNotesFeed(
         panel: PanelTransportContext,
-        canOperate: Bool
+        canOperate: Bool,
+        accessState: NotesHubAccessState
     ) async throws -> GoatNoteFeedSnapshot {
         let rootListing = try await listNotesDirectory(panel: panel, directoryPath: "")
         var rows: [NotesListRow] = []
@@ -204,7 +255,8 @@ extension LiveGoatCoreClient {
             notes: rows,
             truncated: truncated,
             canEdit: false,
-            canStartWork: canOperate
+            canStartWork: canOperate,
+            accessState: accessState
         )
     }
 
@@ -259,10 +311,8 @@ extension LiveGoatCoreClient {
                 fallbackPath: path,
                 rawJSON: raw
             ) {
-                if NotesHubCapabilityRegistry.isWritable(client: self, environmentID: panel.logicalEnvironmentID) == nil {
-                    let canOperate = frames.botSettings.snapshot(for: panel.transportEnvironmentID).canOperate(connected: true)
-                    let canWrite = canOperate && !hasBotNotesWireCollision(for: NotesHubRPCMethod.write)
-                    NotesHubCapabilityRegistry.setWritable(canWrite, client: self, environmentID: panel.logicalEnvironmentID)
+                if NotesHubCapabilityRegistry.hostRPCSupport(client: self, environmentID: panel.logicalEnvironmentID) == nil {
+                    NotesHubCapabilityRegistry.setHostRPCSupport(.supported, client: self, environmentID: panel.logicalEnvironmentID)
                 }
                 return doc
             }
@@ -273,7 +323,7 @@ extension LiveGoatCoreClient {
         }
 
         // P2-2: Legacy fallback confirms this hub does not expose standalone writable Notes RPCs.
-        NotesHubCapabilityRegistry.setWritable(false, client: self, environmentID: panel.logicalEnvironmentID)
+        NotesHubCapabilityRegistry.setHostRPCSupport(.unsupported, client: self, environmentID: panel.logicalEnvironmentID)
         var payload: [String: Any] = [
             "cwd": Self.notesRootCwd,
             "relativePath": path,
@@ -352,11 +402,11 @@ extension LiveGoatCoreClient {
                 fallbackBody: body,
                 fallbackStatus: status
             ) {
-                NotesHubCapabilityRegistry.setWritable(true, client: self, environmentID: logicalEnvID)
+                NotesHubCapabilityRegistry.setHostRPCSupport(.supported, client: self, environmentID: logicalEnvID)
                 return .saved(savedDoc)
             }
 
-            NotesHubCapabilityRegistry.setWritable(false, client: self, environmentID: logicalEnvID)
+            NotesHubCapabilityRegistry.setHostRPCSupport(.unsupported, client: self, environmentID: logicalEnvID)
             throw GoatCoreError.rpcFailure(message: "Editing standalone notes is not supported by this host yet.")
         } catch {
             if Self.isNoteConflictError(error) {
@@ -365,7 +415,7 @@ extension LiveGoatCoreClient {
                 }
             }
             if Self.isUnsupportedNotesRPCError(error) {
-                NotesHubCapabilityRegistry.setWritable(false, client: self, environmentID: logicalEnvID)
+                NotesHubCapabilityRegistry.setHostRPCSupport(.unsupported, client: self, environmentID: logicalEnvID)
                 throw GoatCoreError.rpcFailure(message: "Editing standalone notes is not supported by this host yet.")
             }
             throw Self.unwrapNotesRPCError(error)
@@ -402,7 +452,7 @@ extension LiveGoatCoreClient {
                 fallbackPath: path,
                 rawJSON: raw
             ) {
-                NotesHubCapabilityRegistry.setWritable(true, client: self, environmentID: logicalEnvID)
+                NotesHubCapabilityRegistry.setHostRPCSupport(.supported, client: self, environmentID: logicalEnvID)
                 return doc
             }
             throw GoatCoreError.rpcFailure(message: "Updating note metadata is not supported by this host yet.")
@@ -518,7 +568,7 @@ extension LiveGoatCoreClient {
         }
 
         var hosts: [GoatNoteWorkHost] = [
-            GoatNoteWorkHost(id: envID, label: "This hub (\(hubLabel))", isHub: true),
+            GoatNoteWorkHost(id: envID, label: NotesL10n.thisHubLabel(hubLabel), isHub: true),
         ]
         let connected = lock.withLock { Set(socketIDByEnv.keys) }
         for peer in frames.catalog.liveFleetPeers(connectedTransports: connected)
