@@ -236,7 +236,9 @@ public struct ComposerSpeedMenuModel: Sendable, Equatable {
 /// RN `thread-settings-traits-model.ts:168-201` and `ThreadSettingsControls.tsx:191-252`.
 public enum ComposerProviderOptions {
     /// Reasoning selects belong to the effort slider, not the options menu (`modelTraits.ts` `role: reasoning`).
-    private static let reasoningIDs: Set<String> = ["effort", "reasoningEffort", "reasoning", "thinking"]
+    private static let reasoningIDs: Set<String> = [
+        "effort", "reasoningEffort", "reasoning", "thinking", "thinkingLevel", "thought_level", "thoughtLevel",
+    ]
 
     public static func showsInteractionMode(
         for model: ComposerModelOption?,
@@ -301,17 +303,27 @@ public enum ComposerProviderOptions {
         validOn model: ComposerModelOption,
         from selections: [ProviderOptionSelection]
     ) -> [ProviderOptionSelection] {
-        selections.filter { selection in
-            guard let descriptor = model.optionDescriptors.first(where: { $0.id == selection.id }) else { return false }
+        var dedupedByID: [String: ProviderOptionSelection] = [:]
+        var orderedIDs: [String] = []
+        for selection in selections {
+            guard let descriptor = model.optionDescriptors.first(where: { $0.id == selection.id }) else { continue }
+            let isValid: Bool
             switch (descriptor.kind, selection.value) {
             case (.boolean, .bool):
-                return true
+                isValid = true
             case (.select(let options, _, let injected), .string(let value)):
-                return options.contains { $0.id == value } && !injected.contains(value)
+                isValid = options.contains { $0.id == value } && !injected.contains(value)
             default:
-                return false
+                isValid = false
             }
+            guard isValid else { continue }
+            if dedupedByID[selection.id] != nil {
+                orderedIDs.removeAll { $0 == selection.id }
+            }
+            dedupedByID[selection.id] = selection
+            orderedIDs.append(selection.id)
         }
+        return orderedIDs.compactMap { dedupedByID[$0] }
     }
 
     public static func stringValue(

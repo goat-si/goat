@@ -13,31 +13,35 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
         let remoteMachineWire: [String: Any]?
     }
 
-    func resolvedCatalogEnvironmentID(transportEnvID: String, remoteMachineNodeID: String?) -> String {
-        if let remoteNode = remoteMachineNodeID?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !remoteNode.isEmpty,
-           let remoteModels = frames.catalog.liveModelsByEnvironment()[remoteNode]?.models,
-           !remoteModels.isEmpty {
-            return remoteNode
-        }
-        return transportEnvID
-    }
-
     func resolvedAvailableModels(transportEnvID: String, remoteMachineNodeID: String?) -> [ComposerModelOption] {
         let catalogByEnv = frames.catalog.liveModelsByEnvironment()
         if let remoteNode = remoteMachineNodeID?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !remoteNode.isEmpty,
-           let remoteModels = catalogByEnv[remoteNode]?.models,
-           !remoteModels.isEmpty {
-            return remoteModels
+           !remoteNode.isEmpty {
+            let canonicalRemote = frames.catalog.transportEnvironmentID(forLocalNodeID: remoteNode) ?? remoteNode
+            if let remoteModels = catalogByEnv[remoteNode]?.models, !remoteModels.isEmpty {
+                return remoteModels
+            }
+            if canonicalRemote != remoteNode,
+               let mappedModels = catalogByEnv[canonicalRemote]?.models, !mappedModels.isEmpty {
+                return mappedModels
+            }
+            // For a genuinely remote peer whose catalog has not arrived yet, never leak Hub's
+            // provider instance IDs or option descriptors onto the remote thread.
+            if canonicalRemote != transportEnvID {
+                return []
+            }
         }
         return catalogByEnv[transportEnvID]?.models ?? []
     }
 
     /// Resolves `read_page` routing for both local threads and fleet-relayed `goat2-remote:<node>:<id>` threads
     /// matching Rust `ClientFrame::ReadPage` (`crates/goat2-host-ws/src/ws/connection/dispatch.rs:145-152`).
+    /// Canonicalizes `cacheScopedID` as `<logicalOwner>::<wireThreadID>` across all callers so
+    /// `loadThreadDetail` and `updateComposerConfiguration` always hit the exact same cache key.
     func resolveReadPageTarget(threadID: String, machineID: String?) throws -> ReadPageTarget {
-        let envID = try resolveEnvironmentID(explicit: machineID ?? HostScopedThreadID.environmentID(from: threadID))
+        let scopedEnvFromThread = HostScopedThreadID.environmentID(from: threadID)
+        let explicitEnv = scopedEnvFromThread ?? machineID
+        let envID = try resolveEnvironmentID(explicit: explicitEnv)
         let rawThreadID = HostScopedThreadID.rawThreadID(from: threadID)
         let scoped = HostScopedThreadID.format(environmentID: envID, threadID: rawThreadID)
         let connectedSet = lock.withLock { Set(socketIDByEnv.keys.filter { !revokedEnvIDs.contains($0) }) }
@@ -70,21 +74,61 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
             ?? frames.threadList.lifecycleRecord(forScopedID: threadID),
            let remoteNode = rec.remoteMachineNodeID
         {
+<<<<<<< HEAD
             let fallbackPeerLabel = frames.catalog.fleetPeer(nodeID: remoteNode, connectedTransports: connectedSet)?.label
             let name = Self.sanitizedReadPageMachineName(rec.remoteMachineName ?? fallbackPeerLabel ?? remoteNode, fallback: remoteNode)
+||||||| parent of bca389bfcfb (fix(mobile-ios): address all 12 C-Gate R1 findings for model switch & resend card)
+            let name = Self.sanitizedReadPageMachineName(rec.remoteMachineName ?? remoteNode, fallback: remoteNode)
+=======
+            let name = Self.sanitizedReadPageMachineName(rec.remoteMachineName ?? remoteNode, fallback: remoteNode)
+            let canonicalOwner = frames.catalog.transportEnvironmentID(forLocalNodeID: remoteNode) ?? remoteNode
+>>>>>>> bca389bfcfb (fix(mobile-ios): address all 12 C-Gate R1 findings for model switch & resend card)
             return ReadPageTarget(
                 transportEnvironmentID: rec.transportEnvironmentID,
                 logicalEnvironmentID: remoteNode,
                 wireThreadID: rec.rawThreadID,
+<<<<<<< HEAD
                 cacheScopedID: HostScopedThreadID.format(environmentID: remoteNode, threadID: rec.rawThreadID),
                 remoteMachineNodeID: remoteNode,
                 remoteMachineName: name,
+||||||| parent of bca389bfcfb (fix(mobile-ios): address all 12 C-Gate R1 findings for model switch & resend card)
+                cacheScopedID: scoped,
+=======
+                cacheScopedID: HostScopedThreadID.format(environmentID: canonicalOwner, threadID: rec.rawThreadID),
+>>>>>>> bca389bfcfb (fix(mobile-ios): address all 12 C-Gate R1 findings for model switch & resend card)
                 remoteMachineWire: ["nodeId": remoteNode, "name": name]
             )
         }
 
+<<<<<<< HEAD
         let (isDirectlyPaired, isDirectlyConnected) = lock.withLock {
             (pairedMachines[envID] != nil, socketIDByEnv[envID] != nil && !revokedEnvIDs.contains(envID))
+||||||| parent of bca389bfcfb (fix(mobile-ios): address all 12 C-Gate R1 findings for model switch & resend card)
+        if let remote = Self.parseRemoteThreadPrefix(rawThreadID) {
+            let knownName = lock.withLock {
+                pairedMachines.values.first(where: { $0.nodeID == remote.nodeID })?.displayName
+            } ?? frames.catalog.fleetPeer(nodeID: remote.nodeID)?.label
+            let name = Self.sanitizedReadPageMachineName(knownName ?? remote.nodeID, fallback: remote.nodeID)
+            return ReadPageTarget(
+                transportEnvironmentID: envID,
+                wireThreadID: remote.rawThreadID,
+                cacheScopedID: scoped,
+                remoteMachineWire: ["nodeId": remote.nodeID, "name": name]
+            )
+=======
+        if let remote = Self.parseRemoteThreadPrefix(rawThreadID) {
+            let knownName = lock.withLock {
+                pairedMachines.values.first(where: { $0.nodeID == remote.nodeID })?.displayName
+            } ?? frames.catalog.fleetPeer(nodeID: remote.nodeID)?.label
+            let name = Self.sanitizedReadPageMachineName(knownName ?? remote.nodeID, fallback: remote.nodeID)
+            let canonicalOwner = frames.catalog.transportEnvironmentID(forLocalNodeID: remote.nodeID) ?? remote.nodeID
+            return ReadPageTarget(
+                transportEnvironmentID: envID,
+                wireThreadID: remote.rawThreadID,
+                cacheScopedID: HostScopedThreadID.format(environmentID: canonicalOwner, threadID: remote.rawThreadID),
+                remoteMachineWire: ["nodeId": remote.nodeID, "name": name]
+            )
+>>>>>>> bca389bfcfb (fix(mobile-ios): address all 12 C-Gate R1 findings for model switch & resend card)
         }
         if let peer = frames.catalog.fleetPeer(nodeID: envID, connectedTransports: connectedSet),
            !isDirectlyPaired || (!isDirectlyConnected && peer.transportEnvironmentID != envID && connectedSet.contains(peer.transportEnvironmentID) && peer.isEnabled && peer.isOnline) {
@@ -94,8 +138,13 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
                 logicalEnvironmentID: peer.nodeID,
                 wireThreadID: rawThreadID,
                 cacheScopedID: HostScopedThreadID.format(environmentID: peer.nodeID, threadID: rawThreadID),
+<<<<<<< HEAD
                 remoteMachineNodeID: peer.nodeID,
                 remoteMachineName: name,
+||||||| parent of bca389bfcfb (fix(mobile-ios): address all 12 C-Gate R1 findings for model switch & resend card)
+                cacheScopedID: scoped,
+=======
+>>>>>>> bca389bfcfb (fix(mobile-ios): address all 12 C-Gate R1 findings for model switch & resend card)
                 remoteMachineWire: ["nodeId": peer.nodeID, "name": name]
             )
         }
@@ -104,9 +153,15 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
             transportEnvironmentID: envID,
             logicalEnvironmentID: envID,
             wireThreadID: rawThreadID,
+<<<<<<< HEAD
             cacheScopedID: scoped,
             remoteMachineNodeID: nil,
             remoteMachineName: nil,
+||||||| parent of bca389bfcfb (fix(mobile-ios): address all 12 C-Gate R1 findings for model switch & resend card)
+            cacheScopedID: scoped,
+=======
+            cacheScopedID: HostScopedThreadID.format(environmentID: envID, threadID: rawThreadID),
+>>>>>>> bca389bfcfb (fix(mobile-ios): address all 12 C-Gate R1 findings for model switch & resend card)
             remoteMachineWire: nil
         )
     }
@@ -459,18 +514,19 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
             environmentID: transportEnvID,
             messages: projected.messages
         )
+        let requestTargetEnvID = remoteMachineNodeID ?? envID
         for message in hydratedMessages {
             if let apprID = message.inlineApproval?.decisionID {
-                frames.recordThreadRequestTarget(requestID: apprID, environmentID: envID, threadID: resolvedWireID)
+                frames.recordThreadRequestTarget(requestID: apprID, environmentID: requestTargetEnvID, threadID: resolvedWireID)
             }
             if let askID = message.askRequest?.decisionID {
-                frames.recordThreadRequestTarget(requestID: askID, environmentID: envID, threadID: resolvedWireID)
+                frames.recordThreadRequestTarget(requestID: askID, environmentID: requestTargetEnvID, threadID: resolvedWireID)
             }
             if let secretID = message.secretRequest?.decisionID {
-                frames.recordThreadRequestTarget(requestID: secretID, environmentID: envID, threadID: resolvedWireID)
+                frames.recordThreadRequestTarget(requestID: secretID, environmentID: requestTargetEnvID, threadID: resolvedWireID)
             }
             if let handoffID = message.humanHandoff?.decisionID {
-                frames.recordThreadRequestTarget(requestID: handoffID, environmentID: envID, threadID: resolvedWireID)
+                frames.recordThreadRequestTarget(requestID: handoffID, environmentID: requestTargetEnvID, threadID: resolvedWireID)
             }
         }
         if projected.maxSeq > 0 {
@@ -514,14 +570,24 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
             remoteMachineNodeID: remoteMachineNodeID
         )
         let availableModels = resolvedAvailableModels(transportEnvID: transportEnvID, remoteMachineNodeID: remoteMachineNodeID)
+        let liveLifecycle = frames.threadList.lifecycleRecord(forScopedID: summary.id)
+            ?? frames.threadList.lifecycleRecord(forScopedID: scoped)
         let storedConfig = lock.withLock { composerConfigByScopedThread[scoped] }
         let storedBaseline = frames.catalog.composerConfigBaseline(forScopedThread: scoped)
         let resolvedEngine = cardMeta?.engine ?? LiveThreadEngineConfig.extractFromLogLines(parsedPage.lines)
         let config: ComposerConfiguration
         if let engine = resolvedEngine {
-            if let storedConfig,
-               let storedBaseline,
-               storedBaseline.matchesPendingWrite(current: engine, pending: storedConfig) {
+            let currentAppliedSeq = liveLifecycle?.appliedSeq ?? projected.maxSeq
+            if let pending = LivePendingComposerConfigStore.shared.resolvePending(
+                client: self,
+                scoped: scoped,
+                engine: engine,
+                currentAppliedSeq: currentAppliedSeq
+            ) {
+                config = LiveThreadEngineConfig.enrichLabel(for: pending, availableModels: availableModels)
+            } else if let storedConfig,
+                      let storedBaseline,
+                      storedBaseline.matchesPendingWrite(current: engine, pending: storedConfig) {
                 config = LiveThreadEngineConfig.enrichLabel(for: storedConfig, availableModels: availableModels)
             } else {
                 if storedConfig != nil || storedBaseline != nil {
@@ -554,11 +620,9 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
         let feedSource = hydrateCachedAttachmentPreviews(environmentID: transportEnvID, feed: rawFeedSource)
         let isSideChat = (cardMeta?.sideChatOfThreadID ?? summary.sideChatOfThreadID) != nil
         let sideChatAllowed = !isOffline && !isSideChat
-        let liveLifecycle = frames.threadList.lifecycleRecord(forScopedID: summary.id)
-            ?? frames.threadList.lifecycleRecord(forScopedID: scoped)
         let queueAndHold = LiveGoatCoreClientProjections.extractQueueAndHoldState(from: parsedPage.lines)
         for resend in queueAndHold.openResendRequests {
-            frames.recordThreadRequestTarget(requestID: resend.requestID, environmentID: envID, threadID: resolvedWireID)
+            frames.recordThreadRequestTarget(requestID: resend.requestID, environmentID: requestTargetEnvID, threadID: resolvedWireID)
         }
         let resolvedQueueRevision = liveLifecycle?.queueRevision ?? queueAndHold.queueRevision
         let resolvedHeldNativeTurnID = liveLifecycle?.heldNativeTurnID ?? queueAndHold.heldNativeTurnID

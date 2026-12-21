@@ -21,14 +21,53 @@ public protocol ThreadDetailParityActionsClient: Sendable {
     func dismissUsageLimitRecovery(threadID: String, requestID: String) async throws
 }
 
-/// Thread-scoped host RPC seam for resolving unconfirmed-message `RequestKind::Resend` holds
-/// (`resolve_request { outcome: "resend" | "dropped" }`) with remote machine routing.
+/// Thread-scoped host RPC seam for resolving in-thread requests (`resend`, `approval`, `signin`,
+/// `question`, `decision`) and updating composer configuration with explicit `machineID` & remote
+/// `machine` routing (without depending on Priority Inbox cache or primary-host fallback).
 public protocol ThreadDetailResendActionsClient: Sendable {
+    func resolveThreadResendRequest(
+        threadID: String,
+        machineID: String?,
+        requestID: String,
+        outcome: ThreadResendOutcome
+    ) async throws
+    func resolveThreadApprovalRequest(
+        threadID: String,
+        machineID: String?,
+        requestID: String,
+        action: InboxDecisionAction
+    ) async throws
+    func answerThreadQuestionRequest(
+        threadID: String,
+        machineID: String?,
+        requestID: String,
+        answers: [String: ThreadUserInputAnswer]
+    ) async throws
+    func dismissThreadQuestionRequest(
+        threadID: String,
+        machineID: String?,
+        requestID: String
+    ) async throws
+    func updateThreadComposerConfiguration(
+        threadID: String,
+        machineID: String?,
+        configuration: ComposerConfiguration
+    ) async throws -> ComposerConfiguration
+}
+
+public extension ThreadDetailResendActionsClient {
     func resolveThreadResendRequest(
         threadID: String,
         requestID: String,
         outcome: ThreadResendOutcome
-    ) async throws
+    ) async throws {
+        try await resolveThreadResendRequest(
+            threadID: threadID,
+            machineID: nil,
+            requestID: requestID,
+            outcome: outcome
+        )
+    }
 }
 
 extension LiveGoatCoreClient: ThreadDetailParityActionsClient, ThreadDetailResendActionsClient {
@@ -117,18 +156,98 @@ extension LiveGoatCoreClient: ThreadDetailParityActionsClient, ThreadDetailResen
 
     public func resolveThreadResendRequest(
         threadID: String,
+        machineID: String?,
         requestID: String,
         outcome: ThreadResendOutcome
     ) async throws {
-        try await sendThreadResolveRequest(threadID: threadID, requestID: requestID, outcome: outcome.rawValue)
+        try await sendThreadResolveRequest(
+            threadID: threadID,
+            machineID: machineID,
+            requestID: requestID,
+            outcome: outcome.rawValue
+        )
     }
 
-    private func sendThreadResolveRequest(threadID: String, requestID: String, outcome: String) async throws {
+    public func resolveThreadApprovalRequest(
+        threadID: String,
+        machineID: String?,
+        requestID: String,
+        action: InboxDecisionAction
+    ) async throws {
+        try await sendThreadResolveRequest(
+            threadID: threadID,
+            machineID: machineID,
+            requestID: requestID,
+            outcome: action.providerDecision.rawValue
+        )
+    }
+
+    public func answerThreadQuestionRequest(
+        threadID: String,
+        machineID: String?,
+        requestID: String,
+        answers: [String: ThreadUserInputAnswer]
+    ) async throws {
         let trimmedRequestID = requestID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedRequestID.isEmpty else {
             throw GoatCoreError.rpcFailure(message: "Request ID cannot be empty.")
         }
-        let target = try resolveReadPageTarget(threadID: threadID, machineID: nil)
+        guard !answers.isEmpty else {
+            throw GoatCoreError.rpcFailure(message: "Enter an answer before submitting.")
+        }
+        let target = try resolveReadPageTarget(threadID: threadID, machineID: machineID)
+        var payload: [String: Any] = [
+            "threadId": target.wireThreadID,
+            "requestId": trimmedRequestID,
+        ]
+        if let machine = target.remoteMachineWire {
+            payload["machine"] = machine
+        }
+        try Self.populateAnswerRequestPayload(&payload, answers: answers, metaOptions: nil)
+        _ = try await performCanonicalRPC(
+            environmentID: target.transportEnvironmentID,
+            method: "resolve_request",
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
+            clientRequestID: UUID().uuidString
+        )
+    }
+
+    public func dismissThreadQuestionRequest(
+        threadID: String,
+        machineID: String?,
+        requestID: String
+    ) async throws {
+        try await sendThreadResolveRequest(
+            threadID: threadID,
+            machineID: machineID,
+            requestID: requestID,
+            outcome: ThreadApprovalDecision.cancel.rawValue
+        )
+    }
+
+    public func updateThreadComposerConfiguration(
+        threadID: String,
+        machineID: String?,
+        configuration: ComposerConfiguration
+    ) async throws -> ComposerConfiguration {
+        try await updateComposerConfiguration(
+            threadID: threadID,
+            machineID: machineID,
+            configuration: configuration
+        )
+    }
+
+    private func sendThreadResolveRequest(
+        threadID: String,
+        machineID: String? = nil,
+        requestID: String,
+        outcome: String
+    ) async throws {
+        let trimmedRequestID = requestID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedRequestID.isEmpty else {
+            throw GoatCoreError.rpcFailure(message: "Request ID cannot be empty.")
+        }
+        let target = try resolveReadPageTarget(threadID: threadID, machineID: machineID)
         var payload: [String: Any] = [
             "threadId": target.wireThreadID,
             "requestId": trimmedRequestID,
@@ -245,6 +364,7 @@ extension CutoverGatedGoatCoreClient: ThreadDetailParityActionsClient, ThreadDet
 
     public func resolveThreadResendRequest(
         threadID: String,
+        machineID: String?,
         requestID: String,
         outcome: ThreadResendOutcome
     ) async throws {
@@ -256,7 +376,70 @@ extension CutoverGatedGoatCoreClient: ThreadDetailParityActionsClient, ThreadDet
             )
             return
         }
-        try await target.resolveThreadResendRequest(threadID: threadID, requestID: requestID, outcome: outcome)
+        try await target.resolveThreadResendRequest(
+            threadID: threadID, machineID: machineID, requestID: requestID, outcome: outcome
+        )
+    }
+
+    public func resolveThreadApprovalRequest(
+        threadID: String,
+        machineID: String?,
+        requestID: String,
+        action: InboxDecisionAction
+    ) async throws {
+        try await ensureCutoverAllowed(operation: "resolving thread approval")
+        guard let target = underlying as? any ThreadDetailResendActionsClient else {
+            try await underlying.resolveDecision(decisionID: requestID, action: action)
+            return
+        }
+        try await target.resolveThreadApprovalRequest(
+            threadID: threadID, machineID: machineID, requestID: requestID, action: action
+        )
+    }
+
+    public func answerThreadQuestionRequest(
+        threadID: String,
+        machineID: String?,
+        requestID: String,
+        answers: [String: ThreadUserInputAnswer]
+    ) async throws {
+        try await ensureCutoverAllowed(operation: "answering thread question")
+        guard let target = underlying as? any ThreadDetailResendActionsClient else {
+            try await underlying.answerDecision(decisionID: requestID, answers: answers)
+            return
+        }
+        try await target.answerThreadQuestionRequest(
+            threadID: threadID, machineID: machineID, requestID: requestID, answers: answers
+        )
+    }
+
+    public func dismissThreadQuestionRequest(
+        threadID: String,
+        machineID: String?,
+        requestID: String
+    ) async throws {
+        try await ensureCutoverAllowed(operation: "dismissing thread question")
+        guard let target = underlying as? any ThreadDetailResendActionsClient else {
+            try await underlying.dismissDecisionQuestion(decisionID: requestID)
+            return
+        }
+        try await target.dismissThreadQuestionRequest(
+            threadID: threadID, machineID: machineID, requestID: requestID
+        )
+    }
+
+    public func updateThreadComposerConfiguration(
+        threadID: String,
+        machineID: String?,
+        configuration: ComposerConfiguration
+    ) async throws -> ComposerConfiguration {
+        try await ensureCutoverAllowed(operation: "updating composer configuration")
+        guard let target = underlying as? any ThreadDetailResendActionsClient else {
+            return try await underlying.updateComposerConfiguration(threadID: threadID, configuration: configuration)
+        }
+        return try await target.updateThreadComposerConfiguration(
+            threadID: threadID, machineID: machineID, configuration: configuration
+        )
     }
 
     public func deleteAttachmentUpload(transportEnvironmentId: String, attachmentId: String) async throws {
@@ -315,6 +498,7 @@ extension DeferredLiveGoatCoreClient: ThreadDetailParityActionsClient, ThreadDet
 
     public func resolveThreadResendRequest(
         threadID: String,
+        machineID: String?,
         requestID: String,
         outcome: ThreadResendOutcome
     ) async throws {
@@ -326,7 +510,70 @@ extension DeferredLiveGoatCoreClient: ThreadDetailParityActionsClient, ThreadDet
             )
             return
         }
-        try await target.resolveThreadResendRequest(threadID: threadID, requestID: requestID, outcome: outcome)
+        try await target.resolveThreadResendRequest(
+            threadID: threadID, machineID: machineID, requestID: requestID, outcome: outcome
+        )
+    }
+
+    public func resolveThreadApprovalRequest(
+        threadID: String,
+        machineID: String?,
+        requestID: String,
+        action: InboxDecisionAction
+    ) async throws {
+        let resolved = resolveForPenPairing()
+        guard let target = resolved as? any ThreadDetailResendActionsClient else {
+            try await resolved.resolveDecision(decisionID: requestID, action: action)
+            return
+        }
+        try await target.resolveThreadApprovalRequest(
+            threadID: threadID, machineID: machineID, requestID: requestID, action: action
+        )
+    }
+
+    public func answerThreadQuestionRequest(
+        threadID: String,
+        machineID: String?,
+        requestID: String,
+        answers: [String: ThreadUserInputAnswer]
+    ) async throws {
+        let resolved = resolveForPenPairing()
+        guard let target = resolved as? any ThreadDetailResendActionsClient else {
+            try await resolved.answerDecision(decisionID: requestID, answers: answers)
+            return
+        }
+        try await target.answerThreadQuestionRequest(
+            threadID: threadID, machineID: machineID, requestID: requestID, answers: answers
+        )
+    }
+
+    public func dismissThreadQuestionRequest(
+        threadID: String,
+        machineID: String?,
+        requestID: String
+    ) async throws {
+        let resolved = resolveForPenPairing()
+        guard let target = resolved as? any ThreadDetailResendActionsClient else {
+            try await resolved.dismissDecisionQuestion(decisionID: requestID)
+            return
+        }
+        try await target.dismissThreadQuestionRequest(
+            threadID: threadID, machineID: machineID, requestID: requestID
+        )
+    }
+
+    public func updateThreadComposerConfiguration(
+        threadID: String,
+        machineID: String?,
+        configuration: ComposerConfiguration
+    ) async throws -> ComposerConfiguration {
+        let resolved = resolveForPenPairing()
+        guard let target = resolved as? any ThreadDetailResendActionsClient else {
+            return try await resolved.updateComposerConfiguration(threadID: threadID, configuration: configuration)
+        }
+        return try await target.updateThreadComposerConfiguration(
+            threadID: threadID, machineID: machineID, configuration: configuration
+        )
     }
 
     public func deleteAttachmentUpload(transportEnvironmentId: String, attachmentId: String) async throws {

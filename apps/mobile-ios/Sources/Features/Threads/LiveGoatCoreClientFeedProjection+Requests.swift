@@ -175,9 +175,13 @@ extension LiveGoatCoreClientFeedProjection {
         guard let reqID = (entry["requestId"] as? String)?.feedTrimmedNonEmpty else { return }
         let opened = requestLookup.openedByID[reqID]
         if let kind = opened?.kind, dedicatedCardRequestKinds.contains(kind) { return }
+        let rawOutcome = ((entry["outcome"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if reqID.hasPrefix("resend:") || reqID.hasPrefix("usage_limit:") || rawOutcome == "resend" || rawOutcome == "dropped" {
+            return
+        }
         let resolved = requestLookup.resolvedByID[reqID] ?? ResolvedRequestMeta(
             requestID: reqID,
-            outcome: ((entry["outcome"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+            outcome: rawOutcome,
             resolvedAt: LiveGoatCoreClientProjections.parseDates(entry).createdAt,
             rawEntry: entry
         )
@@ -219,7 +223,7 @@ extension LiveGoatCoreClientFeedProjection {
         if ((item?["type"] as? String)?.lowercased()) == "user_input_request" { return true }
         if let kind {
             switch kind {
-            case "question", "decision", "resend", "user_input", "user_input_request":
+            case "question", "decision", "user_input", "user_input_request":
                 return true
             default:
                 break
@@ -229,7 +233,7 @@ extension LiveGoatCoreClientFeedProjection {
             if let answers = resolved.rawEntry["answers"] as? [String: Any], !answers.isEmpty {
                 return true
             }
-            if resolved.outcome == "answered" || resolved.outcome == "decided" || resolved.outcome == "resend" {
+            if resolved.outcome == "answered" || resolved.outcome == "decided" {
                 return true
             }
         }

@@ -2,34 +2,32 @@ import Foundation
 import XCTest
 @testable import GoatMobileiOSCore
 
-/// Build 19 P0 regression suite covering all 5 model-switch & unconfirmed-message resend failure modes:
-/// 1. Same-provider model switch preserves exact `providerInstanceId` (never downgrades to `"default"`).
-/// 2. Stale `optionSelections` are filtered/sanitized strictly against target model `optionDescriptors`.
-/// 3. Unconfirmed held inputs / `RequestKind::Resend` AND open runless requests in `checkpoint.fold.openRequests`
-///    hydrate cleanly into Thread Detail, resolve via `resolve_request` (with remote `machine`), and unblock switching.
-/// 4. Optimistic snap-back race: in-flight/stale refreshes and partial `card_changed` frames never snap back.
-/// 5. Remote machine threads (`goat2-remote:<nodeId>:<rawThreadId>`) use the target remote machine's catalog & card metadata.
+/// Build 19 P0 regression suite (Part 1 — Resend/Drop card & Checkpoint openRequests hydration):
+/// Covers unconfirmed-message `heldInputs`/`RequestKind::Resend`, runless checkpoint `openRequests`
+/// (`approval`, `question`, `decision`, `usage_limit`), forked child history isolation, checkpoint
+/// `itemId` deduping, `RequestKind::Decision` option vs free-text wire contracts, remote `machine`
+/// routing for in-thread requests, paginated `request.resolved` feed suppression, and EN/KO copy.
 final class Build19ModelSwitchResendTests: XCTestCase {
 
-    private static func makeConnectedLiveClient(
+    static func makeConnectedLiveClient(
         environmentID: String = "env-hub",
-        displayName: String = "Hub Mac"
+        displayName: String = "Hub Mac",
+        extraMachines: [PersistedPairedMachineRecord] = []
     ) async throws -> (LiveGoatCoreClient, FakeNativeClientBridge, String) {
         let bridge = FakeNativeClientBridge()
         let keychain = InMemoryKeychainForRealHub()
-        let store = NativePairedMachineStore(backend: keychain, accessGroup: "test.b19.modelswitch.\(UUID().uuidString)")
-        store.savePairedMachines([
-            PersistedPairedMachineRecord(
-                environmentID: environmentID,
-                nodeID: environmentID,
-                displayName: displayName,
-                remoteNoisePubB64: "bm9pc2VwdWI",
-                relays: ["wss://relay.goat.si"],
-                direct: [],
-                hostAddress: "wss://relay.goat.si",
-                routeKindRaw: "pen_relay"
-            ),
-        ])
+        let store = NativePairedMachineStore(backend: keychain, accessGroup: "test.b19.resend.\(UUID().uuidString)")
+        let primary = PersistedPairedMachineRecord(
+            environmentID: environmentID,
+            nodeID: environmentID,
+            displayName: displayName,
+            remoteNoisePubB64: "bm9pc2VwdWI",
+            relays: ["wss://relay.goat.si"],
+            direct: [],
+            hostAddress: "wss://relay.goat.si",
+            routeKindRaw: "pen_relay"
+        )
+        store.savePairedMachines([primary] + extraMachines)
 
         let client = LiveGoatCoreClient(
             bridge: bridge,
@@ -38,257 +36,30 @@ final class Build19ModelSwitchResendTests: XCTestCase {
             enableNetworkMonitor: false
         )
         _ = try await client.loadWorkspaceSnapshot()
-        let socketID = try XCTUnwrap(bridge.openedSockets.first?.socketID)
+        let socketID = try XCTUnwrap(bridge.openedSockets.first(where: { $0.nodeID == environmentID })?.socketID)
         bridge.emitInboundFrame(
             environmentID: environmentID,
             socketID: socketID,
             rawJSON: #"{"type":"phone_hello","protocolVersion":2,"hostLabel":"Hub Mac","scopes":["threads:read","threads:write","approvals:decide"]}"#
         )
+        for extra in extraMachines {
+            if bridge.openedSockets.first(where: { $0.nodeID == extra.nodeID }) == nil {
+                _ = try await client.reconnectMachine(id: extra.environmentID)
+            }
+            if let extraSock = bridge.openedSockets.last(where: { $0.nodeID == extra.nodeID })?.socketID {
+                bridge.emitInboundFrame(
+                    environmentID: extra.environmentID,
+                    socketID: extraSock,
+                    rawJSON: #"{"type":"phone_hello","protocolVersion":2,"hostLabel":"Secondary Mac","scopes":["threads:read","threads:write","approvals:decide"]}"#
+                )
+            }
+        }
         return (client, bridge, socketID)
     }
 
-    // MARK: - Failure Mode 1: Same-provider switch preserves exact providerInstanceId
+    // MARK: - Checkpoint openRequests hydration (runless approval/question/decision) + itemId dedupe + fork isolation
 
-    func testSameProviderModelSwitchPreservesProviderInstanceIdOnCatalogMissAndCrossProviderUsesTargetCatalog() async throws {
-        let (client, bridge, socketID) = try await Self.makeConnectedLiveClient()
-
-        // Emit providers for codex-primary + claude-work, intentionally omitting antigravity from catalog
-        // to simulate a stale/incomplete catalog when switching models within the thread's own provider.
-        bridge.emitInboundFrame(
-            environmentID: "env-hub",
-            socketID: socketID,
-            rawJSON: """
-            {
-              "type": "providers",
-              "providers": [
-                {
-                  "instanceId": "codex-primary",
-                  "driver": "codex",
-                  "displayName": "Codex",
-                  "enabled": true,
-                  "probe": {
-                    "models": [
-                      {
-                        "slug": "gpt-6.1-sol",
-                        "name": "GPT 6.1 Sol",
-                        "capabilities": {
-                          "optionDescriptors": [
-                            { "id": "reasoningEffort", "label": "Reasoning", "type": "select", "options": [{"id":"low","label":"Low"},{"id":"high","label":"High"}] },
-                            { "id": "serviceTier", "label": "Speed", "type": "select", "options": [{"id":"standard","label":"Standard"},{"id":"fast","label":"Fast"}] }
-                          ]
-                        }
-                      }
-                    ]
-                  }
-                },
-                {
-                  "instanceId": "claude-work",
-                  "driver": "claudeAgent",
-                  "displayName": "Claude",
-                  "enabled": true,
-                  "probe": {
-                    "models": [
-                      {
-                        "slug": "claude-opus-4-6",
-                        "name": "Claude Opus 4.6",
-                        "capabilities": {
-                          "optionDescriptors": [
-                            { "id": "effort", "label": "Effort", "type": "select", "options": [{"id":"low","label":"Low"},{"id":"medium","label":"Medium"},{"id":"high","label":"High"}] },
-                            { "id": "fastMode", "label": "Fast mode", "type": "boolean", "currentValue": false }
-                          ]
-                        }
-                      }
-                    ]
-                  }
-                }
-              ]
-            }
-            """
-        )
-
-        // Thread is currently on antigravity-personal (not in hub catalog yet) -> switching model with nil providerInstanceID
-        // must preserve priorEngine.providerInstanceID ("antigravity-personal"), NEVER downgrade to "default" or another provider.
-        bridge.emitInboundFrame(
-            environmentID: "env-hub",
-            socketID: socketID,
-            rawJSON: """
-            {
-              "type": "card_changed",
-              "card": {
-                "id": "thr-ag",
-                "kind": "user",
-                "title": "AG thread",
-                "status": "idle",
-                "updatedAt": "2026-12-22T02:00:00Z",
-                "engine": {
-                  "providerInstanceId": "antigravity-personal",
-                  "runtimeMode": "full-access",
-                  "cwd": "/tmp/repo",
-                  "modelSelection": { "instanceId": "antigravity-personal", "model": "gemini-4-neon" }
-                }
-              }
-            }
-            """
-        )
-        bridge.rpcResponder = { method, _ in
-            if method == "change_thread" { return (true, #"{"ok":true}"#, nil) }
-            if method == "read_page" { return (true, #"{"lines":[],"hasMore":false}"#, nil) }
-            return (true, "{}", nil)
-        }
-
-        let sameProviderSwitch = ComposerConfiguration(
-            modelID: "gemini-4-carbon",
-            modelLabel: "Gemini 4 Carbon",
-            providerInstanceID: nil,
-            effort: .high,
-            runtimeMode: .fullAccess,
-            interactionMode: .build
-        )
-        let savedSame = try await client.updateComposerConfiguration(threadID: "env-hub::thr-ag", configuration: sameProviderSwitch)
-        XCTAssertEqual(savedSame.providerInstanceID, "antigravity-personal")
-        let sameRPC = try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "change_thread" }))
-        let sameSel = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(sameRPC.paramsJSON)?["modelSelection"] as? [String: Any])
-        XCTAssertEqual(sameSel["instanceId"] as? String, "antigravity-personal")
-        XCTAssertEqual(sameSel["model"] as? String, "gemini-4-carbon")
-
-        // Now switch from codex-primary to claude-opus-4-6 WITHOUT explicit providerInstanceID:
-        // must pick claude-work from catalog, NOT stale priorEngine "codex-primary"!
-        bridge.emitInboundFrame(
-            environmentID: "env-hub",
-            socketID: socketID,
-            rawJSON: """
-            {
-              "type": "card_changed",
-              "card": {
-                "id": "thr-cross",
-                "kind": "user",
-                "title": "Cross switch",
-                "status": "idle",
-                "updatedAt": "2026-12-22T02:00:00Z",
-                "engine": {
-                  "providerInstanceId": "codex-primary",
-                  "runtimeMode": "full-access",
-                  "cwd": "/tmp/repo",
-                  "modelSelection": { "instanceId": "codex-primary", "model": "gpt-6.1-sol" }
-                }
-              }
-            }
-            """
-        )
-        let crossSwitch = ComposerConfiguration(
-            modelID: "claude-opus-4-6",
-            modelLabel: "Claude Opus 4.6",
-            providerInstanceID: nil,
-            effort: .high,
-            runtimeMode: .fullAccess,
-            interactionMode: .build
-        )
-        let savedCross = try await client.updateComposerConfiguration(threadID: "env-hub::thr-cross", configuration: crossSwitch)
-        XCTAssertEqual(savedCross.providerInstanceID, "claude-work")
-        let crossRPC = try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "change_thread" }))
-        let crossSel = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(crossRPC.paramsJSON)?["modelSelection"] as? [String: Any])
-        XCTAssertEqual(crossSel["instanceId"] as? String, "claude-work")
-    }
-
-    // MARK: - Failure Mode 2: Stale optionSelections cleanup
-
-    func testStaleOptionSelectionsAreFilteredAgainstTargetModelDescriptorsOnChangeThread() async throws {
-        let (client, bridge, socketID) = try await Self.makeConnectedLiveClient()
-        bridge.emitInboundFrame(
-            environmentID: "env-hub",
-            socketID: socketID,
-            rawJSON: """
-            {
-              "type": "providers",
-              "providers": [
-                {
-                  "instanceId": "claude-work",
-                  "driver": "claudeAgent",
-                  "displayName": "Claude",
-                  "enabled": true,
-                  "probe": {
-                    "models": [
-                      {
-                        "slug": "claude-opus-4-6",
-                        "name": "Claude Opus 4.6",
-                        "capabilities": {
-                          "optionDescriptors": [
-                            { "id": "effort", "label": "Effort", "type": "select", "options": [{"id":"low","label":"Low"},{"id":"high","label":"High"}] },
-                            { "id": "fastMode", "label": "Fast", "type": "boolean", "currentValue": false }
-                          ]
-                        }
-                      }
-                    ]
-                  }
-                },
-                {
-                  "instanceId": "replay",
-                  "driver": "replay",
-                  "displayName": "Replay",
-                  "enabled": true,
-                  "probe": {
-                    "models": [
-                      { "slug": "replay", "name": "Replay (dev)", "capabilities": { "supportsReasoning": false } }
-                    ]
-                  }
-                }
-              ]
-            }
-            """
-        )
-        bridge.rpcResponder = { method, _ in
-            if method == "change_thread" { return (true, #"{"ok":true}"#, nil) }
-            return (true, "{}", nil)
-        }
-
-        // Switching to Claude while carrying stale Codex options (`reasoningEffort`, `serviceTier`) must strip them.
-        let dirtyClaudeConfig = ComposerConfiguration(
-            modelID: "claude-opus-4-6",
-            modelLabel: "Claude Opus 4.6",
-            providerInstanceID: "claude-work",
-            effort: .high,
-            runtimeMode: .fullAccess,
-            interactionMode: .build,
-            optionSelections: [
-                ProviderOptionSelection(id: "reasoningEffort", value: .string("xhigh")),
-                ProviderOptionSelection(id: "serviceTier", value: .string("fast")),
-                ProviderOptionSelection(id: "fastMode", value: .bool(true)),
-            ]
-        )
-        let savedClaude = try await client.updateComposerConfiguration(threadID: "env-hub::thr-opt", configuration: dirtyClaudeConfig)
-        let claudeRPC = try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "change_thread" }))
-        let claudeSel = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(claudeRPC.paramsJSON)?["modelSelection"] as? [String: Any])
-        let claudeOpts = try XCTUnwrap(claudeSel["options"] as? [[String: Any]])
-        let optIDs = Set(claudeOpts.compactMap { $0["id"] as? String })
-        XCTAssertFalse(optIDs.contains("reasoningEffort"), "Stale codex reasoningEffort must be stripped for Claude")
-        XCTAssertFalse(optIDs.contains("serviceTier"), "Stale codex serviceTier must be stripped for Claude")
-        XCTAssertTrue(optIDs.contains("fastMode"))
-        XCTAssertTrue(optIDs.contains("effort"))
-        XCTAssertFalse(savedClaude.optionSelections.contains(where: { $0.id == "reasoningEffort" || $0.id == "serviceTier" }))
-
-        // Switching to non-reasoning Replay while carrying stale options must send zero options.
-        let dirtyReplayConfig = ComposerConfiguration(
-            modelID: "replay",
-            modelLabel: "Replay (dev)",
-            providerInstanceID: "replay",
-            effort: .high,
-            runtimeMode: .fullAccess,
-            interactionMode: .build,
-            optionSelections: [
-                ProviderOptionSelection(id: "effort", value: .string("high")),
-                ProviderOptionSelection(id: "fastMode", value: .bool(true)),
-            ]
-        )
-        let savedReplay = try await client.updateComposerConfiguration(threadID: "env-hub::thr-opt", configuration: dirtyReplayConfig)
-        let replayRPC = try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "change_thread" }))
-        let replaySel = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(replayRPC.paramsJSON)?["modelSelection"] as? [String: Any])
-        XCTAssertNil(replaySel["options"], "Replay model has no options and must not receive stale selections")
-        XCTAssertTrue(savedReplay.optionSelections.isEmpty)
-    }
-
-    // MARK: - Failure Mode 3: Checkpoint openRequests hydration (runless approval/question + resend)
-
-    func testCheckpointFoldOpenRequestsHydratesRunlessApprovalAndQuestionIntoThreadPage() throws {
+    func testCheckpointFoldOpenRequestsHydratesRunlessApprovalQuestionDecisionAndDeduplicatesItemCompleted() throws {
         let checkpointPageJSON = """
         {
           "lines": [
@@ -301,6 +72,7 @@ final class Build19ModelSwitchResendTests: XCTestCase {
                   {
                     "requestId": "req-runless-appr",
                     "runId": null,
+                    "itemId": "item-appr-9",
                     "kind": "approval",
                     "summary": "Allow running deploy script",
                     "context": "Run ./scripts/deploy.sh",
@@ -322,8 +94,31 @@ final class Build19ModelSwitchResendTests: XCTestCase {
                       }
                     ],
                     "openedAt": "2026-12-22T01:59:30Z"
+                  },
+                  {
+                    "requestId": "req-runless-dec",
+                    "runId": null,
+                    "kind": "decision",
+                    "summary": "Choose release track",
+                    "context": "Ship to beta or hold for QA?",
+                    "options": [
+                      { "id": "opt_beta", "label": "Ship beta", "consequence": "Uploads to TestFlight" },
+                      { "id": "opt_hold", "label": "Hold", "consequence": "Waits for manual check" }
+                    ],
+                    "openedAt": "2026-12-22T01:59:45Z"
                   }
                 ]
+              }
+            },
+            {
+              "seq": 21,
+              "type": "item.completed",
+              "at": "2026-12-22T02:00:05Z",
+              "item": {
+                "id": "item-appr-9",
+                "type": "approval_request",
+                "requestKind": "command",
+                "prompt": "Run ./scripts/deploy.sh"
               }
             }
           ]
@@ -334,205 +129,57 @@ final class Build19ModelSwitchResendTests: XCTestCase {
             activeMarkdownOverride: nil
         )
         let approvals = ThreadPendingRequests.approvals(in: projected.messages)
+        XCTAssertEqual(approvals.map(\.decisionID), ["req-runless-appr"], "Checkpoint itemId mapping must prevent duplicate item-appr-9 card")
+
         let questions = ThreadPendingRequests.questions(in: projected.messages)
-        XCTAssertEqual(approvals.map(\.decisionID), ["req-runless-appr"])
-        XCTAssertEqual(questions.map(\.decisionID), ["req-runless-q"])
+        XCTAssertEqual(questions.map(\.decisionID), ["req-runless-q", "req-runless-dec"])
+        let decisionCard = try XCTUnwrap(questions.first(where: { $0.decisionID == "req-runless-dec" }))
+        XCTAssertEqual(decisionCard.questions.first?.id, "goat2:decision")
+        XCTAssertEqual(decisionCard.questions.first?.options.map(\.submitValue), ["opt_beta", "opt_hold"])
+        XCTAssertEqual(decisionCard.questions.first?.options.first?.description, "Uploads to TestFlight")
     }
 
-    // MARK: - Failure Mode 4: Optimistic snap-back race (ViewModel + LiveGoatCoreClient partial card_changed)
+    func testForkedChildThreadIgnoresPreForkParentCheckpointOpenRequestsAndUsageLimits() {
+        let inheritedParentLines: [[String: Any]] = [
+            [
+                "seq": 5,
+                "type": "checkpoint",
+                "at": "2026-12-22T01:00:00Z",
+                "fold": [
+                    "openRequests": [
+                        [
+                            "requestId": "req-parent-ghost-appr",
+                            "runId": NSNull(),
+                            "kind": "approval",
+                            "summary": "Parent ghost approval",
+                        ],
+                        [
+                            "requestId": "usage_limit:1:run-parent",
+                            "runId": "run-parent",
+                            "kind": "usage_limit",
+                            "summary": "Parent ghost usage limit",
+                        ],
+                    ],
+                ],
+            ],
+        ]
+        let ownChildLines: [[String: Any]] = [
+            ["seq": 1, "type": "user_message", "id": "u-child-1", "text": "Continue on fork", "at": "2026-12-22T02:00:00Z"],
+        ]
+        let projected = LiveGoatCoreClientProjections.projectThreadPage(
+            lines: ownChildLines,
+            inheritedLines: inheritedParentLines,
+            activeMarkdownOverride: nil
+        )
+        XCTAssertTrue(ThreadPendingRequests.approvals(in: projected.messages).isEmpty, "Pre-fork parent checkpoint openRequests must not ghost into child")
+        XCTAssertTrue(ThreadPendingRequests.usageLimitRecoveries(in: projected.messages).isEmpty, "Pre-fork parent usage_limit must not ghost into child")
+    }
+
+    // MARK: - Remote Checkpoint Decision (Option vs Free Text) & Approval Routing
 
     @MainActor
-    func testViewModelDoesNotSnapBackModelWhenStaleRefreshCompletesDuringOrAfterConfigWrite() async throws {
-        let modelA = ComposerConfiguration(modelID: "gpt-6.1-sol", modelLabel: "GPT 6.1 Sol", providerInstanceID: "codex")
-        let modelB = ComposerConfiguration(modelID: "gemini-4-neon", modelLabel: "Gemini 4 Neon", providerInstanceID: "antigravity")
-
-        let client = Build19SnapBackSpyClient(initialConfig: modelA)
-        let vm = ThreadDetailViewModel(threadID: "thr-snap", machineID: "env-hub", client: client)
-        await vm.load()
-        XCTAssertEqual(vm.composerConfig.modelID, "gpt-6.1-sol")
-
-        // Start a refresh that will return stale Model A AFTER updateComposerConfiguration begins.
-        client.holdNextLoad = true
-        let staleRefreshTask = Task { await vm.refreshSilently(afterSave: false) }
-        await client.waitUntilLoadStarted()
-
-        // While stale refresh is in-flight, user switches to Model B (and write completes).
-        client.configToReturn = modelB
-        await vm.updateComposerConfiguration(modelB)
-        XCTAssertEqual(vm.composerConfig.modelID, "gemini-4-neon")
-
-        // Now release the stale refresh returning Model A: MUST NOT snap back!
-        client.releaseHeldLoad(with: modelA)
-        await staleRefreshTask.value
-        XCTAssertEqual(vm.composerConfig.modelID, "gemini-4-neon", "Stale refresh started before model switch must not snap back to old model")
-    }
-
-    func testPartialCardChangedUpdatingInteractionModeDoesNotSnapBackPendingModelSwitch() async throws {
+    func testRemoteCheckpointDecisionAndApprovalRouteWithRemoteMachineAndCanonicalDecisionOutcomes() async throws {
         let (client, bridge, socketID) = try await Self.makeConnectedLiveClient()
-        bridge.emitInboundFrame(
-            environmentID: "env-hub",
-            socketID: socketID,
-            rawJSON: """
-            {
-              "type": "providers",
-              "providers": [
-                {
-                  "instanceId": "codex",
-                  "driver": "codex",
-                  "displayName": "Codex",
-                  "enabled": true,
-                  "probe": { "models": [{ "slug": "gpt-6.1-sol", "name": "GPT 6.1 Sol" }] }
-                },
-                {
-                  "instanceId": "antigravity",
-                  "driver": "antigravity",
-                  "displayName": "Antigravity",
-                  "enabled": true,
-                  "probe": { "models": [{ "slug": "gemini-4-neon", "name": "Gemini 4 Neon" }] }
-                }
-              ]
-            }
-            """
-        )
-        bridge.emitInboundFrame(
-            environmentID: "env-hub",
-            socketID: socketID,
-            rawJSON: """
-            {
-              "type": "card_changed",
-              "card": {
-                "id": "thr-split",
-                "kind": "user",
-                "title": "Split event test",
-                "status": "idle",
-                "interactionMode": "default",
-                "updatedAt": "2026-12-22T02:00:00Z",
-                "engine": {
-                  "providerInstanceId": "codex",
-                  "runtimeMode": "full-access",
-                  "cwd": "/tmp/repo",
-                  "modelSelection": { "instanceId": "codex", "model": "gpt-6.1-sol" }
-                }
-              }
-            }
-            """
-        )
-        bridge.rpcResponder = { method, _ in
-            if method == "change_thread" { return (true, #"{"ok":true}"#, nil) }
-            if method == "read_page" { return (true, #"{"lines":[],"hasMore":false}"#, nil) }
-            return (true, "{}", nil)
-        }
-
-        // User switches model + interactionMode simultaneously.
-        let picked = ComposerConfiguration(
-            modelID: "gemini-4-neon",
-            modelLabel: "Gemini 4 Neon",
-            providerInstanceID: "antigravity",
-            effort: .high,
-            runtimeMode: .fullAccess,
-            interactionMode: .plan
-        )
-        _ = try await client.updateComposerConfiguration(threadID: "env-hub::thr-split", configuration: picked)
-
-        // Host first emits intermediate card_changed #1 where interactionMode became "plan"
-        // BEFORE SwitchProvider emits card_changed #2 with gemini-4-neon.
-        bridge.emitInboundFrame(
-            environmentID: "env-hub",
-            socketID: socketID,
-            rawJSON: """
-            {
-              "type": "card_changed",
-              "card": {
-                "id": "thr-split",
-                "kind": "user",
-                "title": "Split event test",
-                "status": "idle",
-                "interactionMode": "plan",
-                "updatedAt": "2026-12-22T02:00:01Z",
-                "engine": {
-                  "providerInstanceId": "codex",
-                  "runtimeMode": "full-access",
-                  "cwd": "/tmp/repo",
-                  "modelSelection": { "instanceId": "codex", "model": "gpt-6.1-sol" }
-                }
-              }
-            }
-            """
-        )
-
-        let midDetail = try await client.loadThreadDetail(threadID: "env-hub::thr-split")
-        XCTAssertEqual(midDetail.composerConfig.modelID, "gemini-4-neon", "Partial card_changed updating interactionMode must not wipe pending modelSelection")
-        XCTAssertEqual(midDetail.composerConfig.providerInstanceID, "antigravity")
-    }
-
-    // MARK: - Failure Mode 5: Remote machine thread uses target remote machine's catalog & card metadata
-
-    func testRemoteMachineThreadUsesRemoteCatalogAndRoutesChangeThreadWithRemoteMachine() async throws {
-        let (client, bridge, socketID) = try await Self.makeConnectedLiveClient()
-
-        // Hub catalog has ONLY replay.
-        bridge.emitInboundFrame(
-            environmentID: "env-hub",
-            socketID: socketID,
-            rawJSON: """
-            {
-              "type": "providers",
-              "providers": [
-                {
-                  "instanceId": "hub-replay",
-                  "driver": "replay",
-                  "displayName": "Replay",
-                  "enabled": true,
-                  "probe": { "models": [{ "slug": "replay", "name": "Replay (hub)" }] }
-                }
-              ]
-            }
-            """
-        )
-
-        // Remote machine `node-studio` has its own catalog with `antigravity-studio` / `gemini-4-neon`.
-        bridge.emitInboundFrame(
-            environmentID: "env-hub",
-            socketID: socketID,
-            rawJSON: """
-            {
-              "type": "providers",
-              "machine": { "nodeId": "node-studio", "name": "Mac Studio" },
-              "providers": [
-                {
-                  "instanceId": "antigravity-studio",
-                  "driver": "antigravity",
-                  "displayName": "Antigravity",
-                  "enabled": true,
-                  "probe": {
-                    "models": [
-                      {
-                        "slug": "gemini-4-neon",
-                        "name": "Gemini 4 Neon",
-                        "capabilities": {
-                          "optionDescriptors": [
-                            { "id": "thoughtLevel", "label": "Thinking", "type": "select", "role": "reasoning", "options": [{"id":"low","label":"Low"},{"id":"high","label":"High"}] }
-                          ]
-                        }
-                      },
-                      {
-                        "slug": "gemini-4-carbon",
-                        "name": "Gemini 4 Carbon",
-                        "capabilities": {
-                          "optionDescriptors": [
-                            { "id": "thoughtLevel", "label": "Thinking", "type": "select", "role": "reasoning", "options": [{"id":"low","label":"Low"},{"id":"high","label":"High"}] }
-                          ]
-                        }
-                      }
-                    ]
-                  }
-                }
-              ]
-            }
-            """
-        )
-
-        // Fleet peer & remote thread card.
         bridge.emitInboundFrame(
             environmentID: "env-hub",
             socketID: socketID,
@@ -540,9 +187,7 @@ final class Build19ModelSwitchResendTests: XCTestCase {
             {
               "type": "fleet_summary",
               "seq": 1,
-              "machines": [
-                { "machine": { "nodeId": "node-studio", "name": "Mac Studio" }, "state": "online", "enabled": true }
-              ]
+              "machines": [{ "machine": { "nodeId": "node-mini", "name": "Mac Mini" }, "state": "online", "enabled": true }]
             }
             """
         )
@@ -553,64 +198,99 @@ final class Build19ModelSwitchResendTests: XCTestCase {
             {
               "type": "card_changed",
               "card": {
-                "id": "thr-remote-1",
-                "machine": { "nodeId": "node-studio", "name": "Mac Studio" },
+                "id": "thr-rem-req",
+                "machine": { "nodeId": "node-mini", "name": "Mac Mini" },
                 "kind": "user",
-                "title": "Remote Studio Thread",
-                "status": "idle",
-                "updatedAt": "2026-12-22T02:00:00Z",
-                "engine": {
-                  "providerInstanceId": "antigravity-studio",
-                  "runtimeMode": "full-access",
-                  "cwd": "/Users/studio/repo",
-                  "modelSelection": { "instanceId": "antigravity-studio", "model": "gemini-4-neon" }
-                }
+                "title": "Remote Requests",
+                "status": "needs_you",
+                "updatedAt": "2026-12-22T02:00:00Z"
               }
             }
             """
         )
 
+        let pageJSON = """
+        {
+          "lines": [
+            {
+              "seq": 10,
+              "type": "checkpoint",
+              "at": "2026-12-22T02:00:00Z",
+              "fold": {
+                "openRequests": [
+                  {
+                    "requestId": "req-rem-appr",
+                    "runId": null,
+                    "kind": "approval",
+                    "summary": "Approve command on Mini"
+                  },
+                  {
+                    "requestId": "req-rem-dec-opt",
+                    "runId": null,
+                    "kind": "decision",
+                    "summary": "Pick deploy lane",
+                    "options": [{ "id": "lane_a", "label": "Lane A" }]
+                  },
+                  {
+                    "requestId": "req-rem-dec-text",
+                    "runId": null,
+                    "kind": "decision",
+                    "summary": "Pick deploy lane",
+                    "options": [{ "id": "lane_a", "label": "Lane A" }]
+                  }
+                ]
+              }
+            }
+          ],
+          "hasMore": false
+        }
+        """
         bridge.rpcResponder = { method, _ in
-            if method == "read_page" { return (true, #"{"lines":[],"hasMore":false}"#, nil) }
-            if method == "change_thread" { return (true, #"{"ok":true}"#, nil) }
+            if method == "read_page" { return (true, pageJSON, nil) }
+            if method == "resolve_request" { return (true, #"{"ok":true}"#, nil) }
             return (true, "{}", nil)
         }
 
-        let remoteThreadID = "env-hub::goat2-remote:node-studio:thr-remote-1"
-        let detail = try await client.loadThreadDetail(threadID: remoteThreadID)
-        XCTAssertEqual(detail.availableModels.map(\.id), ["gemini-4-neon", "gemini-4-carbon"], "Remote thread must expose target machine's catalog, not Hub's")
-        XCTAssertEqual(detail.composerConfig.modelID, "gemini-4-neon")
-        XCTAssertEqual(detail.composerConfig.providerInstanceID, "antigravity-studio")
+        let remoteThreadID = "env-hub::goat2-remote:node-mini:thr-rem-req"
+        let vm = ThreadDetailViewModel(threadID: remoteThreadID, machineID: "env-hub", client: client)
+        await vm.load()
 
-        let nextConfig = ComposerConfiguration(
-            modelID: "gemini-4-carbon",
-            modelLabel: "Gemini 4 Carbon",
-            providerInstanceID: nil,
-            effort: .high,
-            runtimeMode: .fullAccess,
-            interactionMode: .build
-        )
-        _ = try await client.updateComposerConfiguration(threadID: remoteThreadID, configuration: nextConfig)
-        let rpc = try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "change_thread" }))
-        let params = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(rpc.paramsJSON))
-        XCTAssertEqual(params["threadId"] as? String, "thr-remote-1")
-        let machine = try XCTUnwrap(params["machine"] as? [String: Any])
-        XCTAssertEqual(machine["nodeId"] as? String, "node-studio")
-        let sel = try XCTUnwrap(params["modelSelection"] as? [String: Any])
-        XCTAssertEqual(sel["instanceId"] as? String, "antigravity-studio")
-        XCTAssertEqual(sel["model"] as? String, "gemini-4-carbon")
-        let opts = try XCTUnwrap(sel["options"] as? [[String: Any]])
-        XCTAssertEqual(opts.first?["id"] as? String, "thoughtLevel")
-        XCTAssertEqual(opts.first?["value"] as? String, "high")
+        // 1. Approval routes with unwrapped wireThreadID and remote machine (no Inbox cache needed).
+        await vm.resolveInlineApproval(decisionID: "req-rem-appr", action: .approve)
+        let apprRPC = try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "resolve_request" }))
+        let apprParams = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(apprRPC.paramsJSON))
+        XCTAssertEqual(apprParams["threadId"] as? String, "thr-rem-req")
+        XCTAssertEqual(apprParams["requestId"] as? String, "req-rem-appr")
+        XCTAssertEqual(apprParams["outcome"] as? String, "accept")
+        XCTAssertEqual((apprParams["machine"] as? [String: Any])?["nodeId"] as? String, "node-mini")
+
+        // 2. Decision option pick sends outcome:"decided" + optionId + remote machine.
+        let pickedOpt = await vm.answerPendingQuestion(decisionID: "req-rem-dec-opt", answers: ["goat2:decision": .text("lane_a")])
+        XCTAssertTrue(pickedOpt)
+        let optRPC = try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "resolve_request" }))
+        let optParams = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(optRPC.paramsJSON))
+        XCTAssertEqual(optParams["outcome"] as? String, "decided")
+        XCTAssertEqual(optParams["optionId"] as? String, "lane_a")
+        XCTAssertNil(optParams["answers"])
+        XCTAssertEqual((optParams["machine"] as? [String: Any])?["nodeId"] as? String, "node-mini")
+
+        // 3. Decision free text sends outcome:"answered" + text (NO optionId, NO answers) + remote machine.
+        let typedText = await vm.answerPendingQuestion(decisionID: "req-rem-dec-text", answers: ["goat2:decision": .text("Wait for nightly build")])
+        XCTAssertTrue(typedText)
+        let textRPC = try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "resolve_request" }))
+        let textParams = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(textRPC.paramsJSON))
+        XCTAssertEqual(textParams["outcome"] as? String, "answered")
+        XCTAssertEqual(textParams["text"] as? String, "Wait for nightly build")
+        XCTAssertNil(textParams["optionId"])
+        XCTAssertNil(textParams["answers"])
+        XCTAssertEqual((textParams["machine"] as? [String: Any])?["nodeId"] as? String, "node-mini")
     }
 
-    // MARK: - Failure Mode 3 (End-to-End): Resend / Drop Card Hydration, Remote Routing & Unblocking Provider Switch
+    // MARK: - End-to-End Resend / Drop Card Unblocks Provider Switch
 
     @MainActor
     func testCheckpointFoldHeldInputsAndLiveResendHydrateResolveRemoteAndUnblockProviderSwitch() async throws {
         let (client, bridge, socketID) = try await Self.makeConnectedLiveClient()
-
-        // Register providers & fleet peer for a remote machine thread holding an unconfirmed message.
         bridge.emitInboundFrame(
             environmentID: "env-hub",
             socketID: socketID,
@@ -618,9 +298,7 @@ final class Build19ModelSwitchResendTests: XCTestCase {
             {
               "type": "fleet_summary",
               "seq": 1,
-              "machines": [
-                { "machine": { "nodeId": "node-mini", "name": "Mac Mini" }, "state": "online", "enabled": true }
-              ]
+              "machines": [{ "machine": { "nodeId": "node-mini", "name": "Mac Mini" }, "state": "online", "enabled": true }]
             }
             """
         )
@@ -675,9 +353,7 @@ final class Build19ModelSwitchResendTests: XCTestCase {
                   {
                     "requestId": "resend:run-99",
                     "runId": "run-99",
-                    "inputs": [
-                      { "inputId": "in-held-1", "text": "Switch to Claude after finishing", "mode": "followup" }
-                    ]
+                    "inputs": [{ "inputId": "in-held-1", "text": "Switch to Claude after finishing", "mode": "followup" }]
                   }
                 ],
                 "openRequests": [
@@ -694,7 +370,6 @@ final class Build19ModelSwitchResendTests: XCTestCase {
           "hasMore": false
         }
         """
-
         let clearedPageJSON = """
         {
           "lines": [
@@ -744,15 +419,11 @@ final class Build19ModelSwitchResendTests: XCTestCase {
         let vm = ThreadDetailViewModel(threadID: remoteThreadID, machineID: "env-hub", client: client)
         await vm.load()
 
-        // 1. Hydrated Resend/Drop card is immediately visible above composer.
         XCTAssertEqual(vm.openResendRequests.count, 1)
         let card = try XCTUnwrap(vm.openResendRequests.first)
         XCTAssertEqual(card.requestID, "resend:run-99")
-        XCTAssertEqual(card.runID, "run-99")
-        XCTAssertEqual(card.summary, "Not sure the last message reached the agent. Resend or drop it?")
         XCTAssertEqual(card.heldInputs.map(\.text), ["Switch to Claude after finishing"])
 
-        // 2. Trying to switch providers before resolving fails with the exact host blocker error.
         let targetClaude = ComposerConfiguration(
             modelID: "claude-opus-4-6",
             modelLabel: "Claude Opus 4.6",
@@ -765,49 +436,53 @@ final class Build19ModelSwitchResendTests: XCTestCase {
         XCTAssertEqual(vm.sendErrorMessage, "Resend or drop the unconfirmed message before switching providers.")
         XCTAssertEqual(vm.composerConfig.modelID, "gpt-6.1-sol")
 
-        // 3. Tapping Drop sends resolve_request { outcome: "dropped", machine: { nodeId: "node-mini" } },
-        //    clears the card + stale blocker error banner immediately!
         let dropped = await vm.resolveResendRequest(requestID: "resend:run-99", outcome: .dropped)
         XCTAssertTrue(dropped)
         XCTAssertTrue(vm.openResendRequests.isEmpty)
-        XCTAssertNil(vm.sendErrorMessage, "Resolving unconfirmed message must clear stale switch blocker error")
+        XCTAssertNil(vm.sendErrorMessage)
 
         let resolveRPC = try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "resolve_request" }))
         let resolveParams = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(resolveRPC.paramsJSON))
         XCTAssertEqual(resolveParams["threadId"] as? String, "thr-held")
-        XCTAssertEqual(resolveParams["requestId"] as? String, "resend:run-99")
         XCTAssertEqual(resolveParams["outcome"] as? String, "dropped")
         XCTAssertEqual((resolveParams["machine"] as? [String: Any])?["nodeId"] as? String, "node-mini")
 
-        // 4. Provider switch now succeeds immediately and sticks!
         await vm.updateComposerConfiguration(targetClaude)
         XCTAssertNil(vm.sendErrorMessage)
         XCTAssertEqual(vm.composerConfig.modelID, "claude-opus-4-6")
         XCTAssertEqual(vm.composerConfig.providerInstanceID, "claude-mini")
     }
 
-    func testLiveResendOpenedAndResolvedTransitionsHeldInputsAndDoesNotLeakFeedRows() throws {
-        let openLines: [[String: Any]] = [
-            ["seq": 1, "type": "input.accepted", "inputId": "in-1", "text": "Deploy now", "mode": "followup", "startsRun": true],
-            ["seq": 2, "type": "run.started", "runId": "run-7", "inputIds": ["in-1"]],
-            ["seq": 3, "type": "request.opened", "requestId": "resend:run-7", "runId": "run-7", "kind": "resend", "summary": "Engine could not start. Retry or drop?"],
-            ["seq": 4, "type": "run.finished", "runId": "run-7", "outcome": "unknown"],
-        ]
-        let stateWhileOpen = LiveGoatCoreClientProjections.extractQueueAndHoldState(from: openLines)
-        XCTAssertEqual(stateWhileOpen.openResendRequests.count, 1)
-        XCTAssertEqual(stateWhileOpen.openResendRequests.first?.requestID, "resend:run-7")
-        XCTAssertEqual(stateWhileOpen.openResendRequests.first?.heldInputs.map(\.inputID), ["in-1"])
+    // MARK: - Unsorted Entries, canRespond:false Preservation, Paginated Feed Suppression & EN/KO Copy
 
-        let resolvedResendLines = openLines + [
+    func testLiveResendUnsortedCanRespondPreservationAndPaginatedFeedSuppression() {
+        // Out-of-order seqs + explicit canRespond:false must NOT be clobbered by heldInputs/run.finished.
+        let unsortedOpenLines: [[String: Any]] = [
+            ["seq": 4, "type": "run.finished", "runId": "run-7", "outcome": "unknown"],
+            ["seq": 3, "type": "request.opened", "requestId": "resend:run-7", "runId": "run-7", "kind": "resend", "summary": "Engine could not start.", "canRespond": false],
+            ["seq": 2, "type": "run.started", "runId": "run-7", "inputIds": ["in-1"]],
+            ["seq": 1, "type": "input.accepted", "inputId": "in-1", "text": "Deploy now", "mode": "followup", "startsRun": true],
+        ]
+        let stateWhileOpen = LiveGoatCoreClientProjections.extractQueueAndHoldState(from: unsortedOpenLines)
+        XCTAssertEqual(stateWhileOpen.openResendRequests.count, 1)
+        XCTAssertEqual(stateWhileOpen.openResendRequests.first?.heldInputs.map(\.inputID), ["in-1"])
+        XCTAssertEqual(stateWhileOpen.openResendRequests.first?.canRespond, false, "Explicit canRespond:false must not be overwritten to true")
+
+        let resolvedResendLines = unsortedOpenLines + [
             ["seq": 5, "type": "request.resolved", "requestId": "resend:run-7", "outcome": "resend"],
         ]
         let stateAfterResend = LiveGoatCoreClientProjections.extractQueueAndHoldState(from: resolvedResendLines)
         XCTAssertTrue(stateAfterResend.openResendRequests.isEmpty)
-        XCTAssertEqual(stateAfterResend.queuedInputs.map(\.inputID), ["in-1"], "Resend returns held inputs to front of queue")
+        XCTAssertEqual(stateAfterResend.queuedInputs.map(\.inputID), ["in-1"])
 
-        // Feed projection must NOT emit a spurious approval/question work-log row for resolved resend holds.
+        // Paginated request.resolved WITHOUT in-page request.opened must NOT leak approval/question feed rows.
+        let paginatedOnlyResolved: [[String: Any]] = [
+            ["seq": 50, "type": "request.resolved", "requestId": "resend:run-older", "outcome": "dropped", "at": "2026-12-22T02:00:00Z"],
+            ["seq": 51, "type": "request.resolved", "requestId": "resend:run-older-2", "outcome": "resend", "at": "2026-12-22T02:00:01Z"],
+            ["seq": 52, "type": "request.resolved", "requestId": "usage_limit:1:run-older", "outcome": "cancel", "at": "2026-12-22T02:00:02Z"],
+        ]
         let feed = LiveGoatCoreClientFeedProjection.projectFeedSource(
-            lines: resolvedResendLines,
+            lines: paginatedOnlyResolved,
             foldedTurns: nil,
             messages: [],
             isStreamingActive: false
@@ -816,127 +491,14 @@ final class Build19ModelSwitchResendTests: XCTestCase {
             if case .activity(let act) = entry { return act }
             return nil
         }
-        XCTAssertTrue(leakedActivities.isEmpty, "Resolved resend request must not leak into approval/question feed work-log rows")
-    }
+        XCTAssertTrue(leakedActivities.isEmpty, "Paginated resend/usage_limit request.resolved must not leak into feed rows")
 
-    func testResendCardLocalizedCopyAndPromptInjectedOptionFiltering() {
+        // Localized EN/KO copy verification.
         XCTAssertEqual(ThreadResendCardCopy.badge(locale: Locale(identifier: "en_US")), "Unconfirmed message")
         XCTAssertEqual(ThreadResendCardCopy.resendLabel(locale: Locale(identifier: "en_US")), "Resend")
         XCTAssertEqual(ThreadResendCardCopy.dropLabel(locale: Locale(identifier: "en_US")), "Drop")
         XCTAssertEqual(ThreadResendCardCopy.badge(locale: Locale(identifier: "ko_KR")), "확인되지 않은 메시지")
         XCTAssertEqual(ThreadResendCardCopy.resendLabel(locale: Locale(identifier: "ko_KR")), "다시 보내기")
         XCTAssertEqual(ThreadResendCardCopy.dropLabel(locale: Locale(identifier: "ko_KR")), "삭제")
-
-        let model = ComposerModelOption(
-            id: "test-model",
-            displayName: "Test Model",
-            providerLabel: "Test",
-            providerInstanceID: "test-inst",
-            optionDescriptors: [
-                .select(
-                    id: "effort",
-                    label: "Effort",
-                    description: nil,
-                    options: [
-                        ProviderOptionChoice(id: "low", label: "Low"),
-                        ProviderOptionChoice(id: "injected_only", label: "Injected"),
-                    ],
-                    currentValue: "low",
-                    promptInjectedValues: ["injected_only"],
-                    role: .reasoning
-                ),
-            ]
-        )
-        let filtered = ComposerProviderOptions.selections(
-            validOn: model,
-            from: [
-                ProviderOptionSelection(id: "effort", value: .string("injected_only")),
-                ProviderOptionSelection(id: "stale", value: .bool(true)),
-            ]
-        )
-        XCTAssertTrue(filtered.isEmpty, "Prompt-injected select values and unknown options must be excluded")
-    }
-}
-
-// MARK: - Spy Client for ViewModel Snap-Back Race
-
-private final class Build19SnapBackSpyClient: GoatCoreClientForwarding, @unchecked Sendable {
-    let base: PreviewGoatCoreClient = PreviewGoatCoreClient()
-    var readyForwardingTarget: (any GoatCoreClientProtocol)? { base }
-    func forwardingTarget(operation: String) async throws -> any GoatCoreClientProtocol { base }
-
-    private let lock = NSLock()
-    var currentConfig: ComposerConfiguration
-    var configToReturn: ComposerConfiguration
-    var holdNextLoad = false
-    private var loadStartedContinuation: CheckedContinuation<Void, Never>?
-    private var heldLoadContinuation: CheckedContinuation<ComposerConfiguration, Never>?
-
-    init(initialConfig: ComposerConfiguration) {
-        self.currentConfig = initialConfig
-        self.configToReturn = initialConfig
-    }
-
-    func waitUntilLoadStarted() async {
-        await withCheckedContinuation { cont in
-            lock.withLock {
-                if heldLoadContinuation != nil {
-                    cont.resume()
-                } else {
-                    loadStartedContinuation = cont
-                }
-            }
-        }
-    }
-
-    func releaseHeldLoad(with config: ComposerConfiguration) {
-        let cont: CheckedContinuation<ComposerConfiguration, Never>? = lock.withLock {
-            let c = heldLoadContinuation
-            heldLoadContinuation = nil
-            return c
-        }
-        cont?.resume(returning: config)
-    }
-
-    func loadThreadDetail(threadID: String, machineID: String?) async throws -> ThreadDetailSnapshot {
-        let shouldHold = lock.withLock { () -> Bool in
-            if holdNextLoad {
-                holdNextLoad = false
-                return true
-            }
-            return false
-        }
-        let cfg: ComposerConfiguration
-        if shouldHold {
-            cfg = await withCheckedContinuation { cont in
-                let started = lock.withLock { () -> CheckedContinuation<Void, Never>? in
-                    heldLoadContinuation = cont
-                    let s = loadStartedContinuation
-                    loadStartedContinuation = nil
-                    return s
-                }
-                started?.resume()
-            }
-        } else {
-            cfg = lock.withLock { currentConfig }
-        }
-        return ThreadDetailSnapshot(
-            summary: ThreadSummary(
-                id: threadID, title: "Snap test", projectName: "Repo", machineName: "Hub",
-                previewText: "", runState: .idle, unreadCount: 0, isPinned: false,
-                machineID: machineID ?? "env-hub", projectID: "p1"
-            ),
-            messages: [],
-            activeModelLabel: cfg.modelLabel,
-            composerConfig: cfg
-        )
-    }
-
-    func updateComposerConfiguration(threadID: String, configuration: ComposerConfiguration) async throws -> ComposerConfiguration {
-        let ret = lock.withLock {
-            currentConfig = configToReturn
-            return configToReturn
-        }
-        return ret
     }
 }

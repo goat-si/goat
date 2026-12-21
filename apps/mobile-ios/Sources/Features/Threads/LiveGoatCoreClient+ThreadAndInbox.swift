@@ -123,6 +123,21 @@ extension LiveGoatCoreClient {
             "requestId": target.requestID,
         ]
         if let machine = target.remoteMachineWire { payload["machine"] = machine }
+        try Self.populateAnswerRequestPayload(&payload, answers: answers, metaOptions: target.meta?.options)
+        let paramsJSON = LiveGoatCoreClientProjections.encodeJSON(payload)
+        _ = try await performCanonicalRPC(
+            environmentID: target.environmentID,
+            method: "resolve_request",
+            paramsJSON: paramsJSON,
+            clientRequestID: UUID().uuidString
+        )
+    }
+
+    static func populateAnswerRequestPayload(
+        _ payload: inout [String: Any],
+        answers: [String: ThreadUserInputAnswer],
+        metaOptions: [(id: String, label: String)]?
+    ) throws {
         if answers.count == 1, let (questionID, value) = answers.first, questionID == "goat2:resend" {
             let single = singleAnswerValue(value).lowercased()
             let outcome: String
@@ -133,13 +148,33 @@ extension LiveGoatCoreClient {
                 throw GoatCoreError.rpcFailure(message: "Resend answer requires 'resend' or 'dropped'.")
             }
             payload["outcome"] = outcome
+        } else if answers.count == 1, let (questionID, value) = answers.first, questionID == "goat2:decision:text" {
+            let text = singleAnswerValue(value)
+            guard !text.isEmpty else {
+                throw GoatCoreError.rpcFailure(message: "Decision answer cannot be empty.")
+            }
+            payload["outcome"] = "answered"
+            payload["text"] = text
         } else if answers.count == 1, let (questionID, value) = answers.first, questionID == "goat2:decision" {
-            let optionID = singleAnswerValue(value)
-            guard !optionID.isEmpty else {
+            let raw = singleAnswerValue(value)
+            guard !raw.isEmpty else {
                 throw GoatCoreError.rpcFailure(message: "Decision answer requires a non-empty optionId.")
             }
-            payload["outcome"] = "decided"
-            payload["optionId"] = optionID
+            if let metaOptions, !metaOptions.isEmpty {
+                if let matched = metaOptions.first(where: {
+                    $0.id == raw || $0.id.caseInsensitiveCompare(raw) == .orderedSame
+                        || $0.label.caseInsensitiveCompare(raw) == .orderedSame
+                }) {
+                    payload["outcome"] = "decided"
+                    payload["optionId"] = matched.id
+                } else {
+                    payload["outcome"] = "answered"
+                    payload["text"] = raw
+                }
+            } else {
+                payload["outcome"] = "decided"
+                payload["optionId"] = raw
+            }
         } else {
             var wireAnswers: [String: Any] = [:]
             for (questionID, answer) in answers {
@@ -153,13 +188,6 @@ extension LiveGoatCoreClient {
             payload["outcome"] = "answered"
             payload["answers"] = wireAnswers
         }
-        let paramsJSON = LiveGoatCoreClientProjections.encodeJSON(payload)
-        _ = try await performCanonicalRPC(
-            environmentID: target.environmentID,
-            method: "resolve_request",
-            paramsJSON: paramsJSON,
-            clientRequestID: UUID().uuidString
-        )
     }
 
     public func dismissDecisionQuestion(decisionID: String) async throws {
@@ -198,7 +226,7 @@ extension LiveGoatCoreClient {
         )
     }
 
-    private func singleAnswerValue(_ answer: ThreadUserInputAnswer) -> String {
+    private static func singleAnswerValue(_ answer: ThreadUserInputAnswer) -> String {
         switch answer {
         case .text(let value):
             return value.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -636,7 +664,7 @@ extension LiveGoatCoreClient {
             paramsJSON: params,
             clientRequestID: UUID().uuidString
         )
-        return try await loadThreadDetail(threadID: threadID, machineID: envID)
+        return try await loadThreadDetail(threadID: threadID, machineID: nil)
     }
 
     public func stopThreadRun(threadID: String) async throws -> ThreadDetailSnapshot {
@@ -653,14 +681,22 @@ extension LiveGoatCoreClient {
             paramsJSON: params,
             clientRequestID: UUID().uuidString
         )
-        return try await loadThreadDetail(threadID: threadID, machineID: envID)
+        return try await loadThreadDetail(threadID: threadID, machineID: nil)
     }
 
     public func updateComposerConfiguration(
         threadID: String,
         configuration: ComposerConfiguration
     ) async throws -> ComposerConfiguration {
-        let target = try resolveReadPageTarget(threadID: threadID, machineID: nil)
+        try await updateComposerConfiguration(threadID: threadID, machineID: nil, configuration: configuration)
+    }
+
+    public func updateComposerConfiguration(
+        threadID: String,
+        machineID: String?,
+        configuration: ComposerConfiguration
+    ) async throws -> ComposerConfiguration {
+        let target = try resolveReadPageTarget(threadID: threadID, machineID: machineID)
         let envID = target.transportEnvironmentID
         let remoteNodeID = target.remoteMachineNodeID
         let rawThreadID = target.wireThreadID
@@ -669,13 +705,13 @@ extension LiveGoatCoreClient {
             throw GoatCoreError.environmentOffline(environmentID: envID)
         }
         let availableModels = resolvedAvailableModels(transportEnvID: envID, remoteMachineNodeID: remoteNodeID)
-        let catalogEnvID = resolvedCatalogEnvironmentID(transportEnvID: envID, remoteMachineNodeID: remoteNodeID)
         let priorEngine = frames.threadCardMetadata(
             environmentID: envID,
             rawThreadID: rawThreadID,
             remoteMachineNodeID: remoteNodeID
         )?.engine
-        var enriched = LiveThreadEngineConfig.enrichLabel(for: configuration, availableModels: availableModels)
+        var enriched = configuration
+        var expectedOptions = configuration.optionSelections
         var params: [String: Any] = [
             "threadId": target.wireThreadID,
             "runtimeMode": enriched.runtimeMode.rawValue,
@@ -685,18 +721,14 @@ extension LiveGoatCoreClient {
             params["machine"] = machine
         }
         if !enriched.modelID.isEmpty, enriched.modelID != "default" {
-            let catalogFallback = frames.catalog.providerInstanceID(
-                forModelID: enriched.modelID,
-                preferredInstanceID: nil,
-                environmentID: catalogEnvID
-            )
             let resolved = LiveThreadEngineConfig.resolveModelSelection(
                 for: enriched,
                 priorEngine: priorEngine,
                 availableModels: availableModels,
-                catalogFallbackInstanceID: catalogFallback
+                catalogFallbackInstanceID: nil
             )
             enriched = resolved.sanitizedConfig
+            expectedOptions = resolved.resolvedOptions
             var selection: [String: Any] = [
                 "instanceId": resolved.instanceID,
                 "model": enriched.modelID,
@@ -706,6 +738,15 @@ extension LiveGoatCoreClient {
             }
             params["modelSelection"] = selection
         }
+        let preWriteMaxSeq = lock.withLock { maxSeqByScopedThread[scoped] ?? 0 }
+        let (writeID, previousPending) = LivePendingComposerConfigStore.shared.beginWrite(
+            client: self,
+            scoped: scoped,
+            target: enriched,
+            expectedOptions: expectedOptions,
+            priorEngine: priorEngine,
+            preWriteMaxSeq: preWriteMaxSeq
+        )
         let previousStoredConfig = lock.withLock { composerConfigByScopedThread[scoped] }
         let previousStoredBaseline = frames.catalog.composerConfigBaseline(forScopedThread: scoped)
         lock.withLock {
@@ -720,14 +761,22 @@ extension LiveGoatCoreClient {
                 clientRequestID: UUID().uuidString
             )
         } catch {
-            lock.withLock {
-                if let previousStoredConfig {
-                    composerConfigByScopedThread[scoped] = previousStoredConfig
-                } else {
-                    composerConfigByScopedThread.removeValue(forKey: scoped)
+            let rolledBackLatest = LivePendingComposerConfigStore.shared.rollbackWrite(
+                client: self,
+                scoped: scoped,
+                writeID: writeID,
+                previous: previousPending
+            )
+            if rolledBackLatest {
+                lock.withLock {
+                    if let previousStoredConfig {
+                        composerConfigByScopedThread[scoped] = previousStoredConfig
+                    } else {
+                        composerConfigByScopedThread.removeValue(forKey: scoped)
+                    }
                 }
+                frames.catalog.setComposerConfigBaseline(previousStoredBaseline, forScopedThread: scoped)
             }
-            frames.catalog.setComposerConfigBaseline(previousStoredBaseline, forScopedThread: scoped)
             throw error
         }
         let postWriteEngine = frames.threadCardMetadata(
@@ -735,9 +784,17 @@ extension LiveGoatCoreClient {
             rawThreadID: rawThreadID,
             remoteMachineNodeID: remoteNodeID
         )?.engine
-        if let postWriteEngine, postWriteEngine.matchesConfiguration(enriched) {
-            lock.withLock { _ = composerConfigByScopedThread.removeValue(forKey: scoped) }
-            frames.catalog.setComposerConfigBaseline(nil, forScopedThread: scoped)
+        let stillPending = LivePendingComposerConfigStore.shared.completeWrite(
+            client: self,
+            scoped: scoped,
+            writeID: writeID,
+            postWriteEngine: postWriteEngine
+        )
+        if !stillPending {
+            if postWriteEngine?.matchesConfiguration(enriched, expectedOptions: expectedOptions) == true {
+                lock.withLock { _ = composerConfigByScopedThread.removeValue(forKey: scoped) }
+                frames.catalog.setComposerConfigBaseline(nil, forScopedThread: scoped)
+            }
         } else {
             lock.withLock {
                 composerConfigByScopedThread[scoped] = enriched

@@ -212,6 +212,7 @@ extension ThreadDetailViewModel {
             if let resendClient = client as? any ThreadDetailResendActionsClient {
                 try await resendClient.resolveThreadResendRequest(
                     threadID: threadID,
+                    machineID: machineID,
                     requestID: trimmed,
                     outcome: outcome
                 )

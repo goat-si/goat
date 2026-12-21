@@ -24,7 +24,16 @@ extension ThreadDetailViewModel {
         // No biometric prompt here: RN's pending approval card sends the decision directly
         // (use-selected-thread-requests.ts:335-362); RN uses biometrics only in the QR approval sheet.
         do {
-            try await client.resolveDecision(decisionID: decisionID, action: action)
+            if let scopedClient = client as? any ThreadDetailResendActionsClient {
+                try await scopedClient.resolveThreadApprovalRequest(
+                    threadID: threadID,
+                    machineID: machineID,
+                    requestID: decisionID,
+                    action: action
+                )
+            } else {
+                try await client.resolveDecision(decisionID: decisionID, action: action)
+            }
             ThreadDecisionInFlightBridge.shared.markAwaitingResolution(decisionID, scopeKey: scopeKey)
             patchInlineApprovalResolution(
                 decisionID: decisionID,
@@ -74,7 +83,18 @@ extension ThreadDetailViewModel {
         }
 
         do {
-            try await client.answerDecision(decisionID: decisionID, answer: trimmed)
+            if let scopedClient = client as? any ThreadDetailResendActionsClient {
+                let qID = matchingAsk.questions.first?.id ?? decisionID
+                let wireAnswers = Self.normalizedQuestionAnswers([qID: .text(trimmed)], for: matchingAsk)
+                try await scopedClient.answerThreadQuestionRequest(
+                    threadID: threadID,
+                    machineID: machineID,
+                    requestID: decisionID,
+                    answers: wireAnswers
+                )
+            } else {
+                try await client.answerDecision(decisionID: decisionID, answer: trimmed)
+            }
             inlineAskDrafts.removeValue(forKey: decisionID)
             patchInlineAskAnswer(decisionID: decisionID, answer: trimmed)
             await refreshSilently()
