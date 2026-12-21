@@ -138,6 +138,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     static let maxAlertDedupEntries = 256
     let rpcSession = LiveHostRpcSessionCoordinator()
     let cardCursorStore: LiveCardCursorStore
+    let fleetPages = LiveFleetCardPagesStore()
     let catalog = LiveHostCatalogStore()
     let botSettings = LiveGoatCoreClientBotSettingsStore()
     let memory = LiveMemoryStore()
@@ -199,12 +200,17 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         lock.withLock { _workspaceDataRevision }
     }
 
+    var cardsRevisionSnapshot: UInt64 {
+        lock.withLock { cardsRevision }
+    }
+
     func bumpWorkspaceDataRevision() {
         lock.withLock { _workspaceDataRevision &+= 1 }
     }
 
     var onPhoneHello: (@Sendable (_ environmentID: String, _ socketID: String) -> Void)?
     var onPushCapabilityAdvertised: (@Sendable (_ environmentID: String, _ socketID: String) -> Void)?
+    var onFleetPageOneShotCompleted: (@Sendable (_ environmentID: String, _ socketID: String, _ subID: String) -> Void)?
     var onInboundActivity: (@Sendable (_ environmentID: String) -> Void)?
     var onWorkspaceChanged: (@Sendable () -> Void)?
     /// Coalesced burst workspace change callback for high-frequency `card_changed`/`cards_changed`/`card_removed`
@@ -758,6 +764,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         }
         rpcSession.clearEnvironment(environmentID)
         cardCursorStore.clear(environmentID: environmentID)
+        fleetPages.clearEnvironment(environmentID)
         catalog.clearEnvironment(environmentID)
         botSettings.clearEnvironment(environmentID)
         memory.clear(environmentID)
