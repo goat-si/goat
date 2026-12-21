@@ -30,8 +30,8 @@ import { useWebT } from "../../i18n/index.ts";
 import { BotLibrary } from "./BotLibrary.tsx";
 import { BotOverviewBody } from "./BotOverviewBody.tsx";
 import { HostBotOverviewComputers } from "../../bot-home/BotOverviewComputers.tsx";
-import { HostPoolPrimaryCard } from "./PoolPrimaryCard.tsx";
-import { ProactiveInspectorSection } from "./ProactiveInspectorSection.tsx";
+const LazyHostPoolPrimaryCard = lazy(() => import("./PoolPrimaryCard.tsx"));
+const LazyProactiveInspectorSection = lazy(() => import("./ProactiveInspectorSection.tsx"));
 const LazyHostActiveWaitsPanel = lazy(() => import("./ActiveWaitsPanel.tsx"));
 import { HostBotOverviewRoutines } from "./BotOverviewRoutines.tsx";
 import { BotOverviewTasks } from "./BotOverviewTasks.tsx";
@@ -441,12 +441,20 @@ export function BotInspector({
                   <LazyHostActiveWaitsPanel botId={bot.botId} onOpenThread={onOpenTask} />
                 </Suspense>
               ) : null}
-              {bot.role === "main" && !remoteMachine ? <ProactiveInspectorSection /> : null}
+              {bot.role === "main" && !remoteMachine ? (
+                <Suspense fallback={null}>
+                  <LazyProactiveInspectorSection />
+                </Suspense>
+              ) : null}
               <div data-inspector-section="computers" style={{ display: "flex", flexDirection: "column" }}>
                 <HostBotOverviewComputers onManageMachines={onOpenMachines} />
               </div>
               {/* W2-Pool Step 3: the primary computer (only with host_status.poolBrain). */}
-              {bot.role === "main" ? <HostPoolPrimaryCard onOpenMachines={onOpenMachines} /> : null}
+              {bot.role === "main" ? (
+                <Suspense fallback={null}>
+                  <LazyHostPoolPrimaryCard onOpenMachines={onOpenMachines} />
+                </Suspense>
+              ) : null}
               {suggested.length > 0 ? (
                 <section aria-labelledby={ids + "suggested-title"} data-inspector-section="suggested" className="bh-inspector-section">
                   <div className="bh-section-header">

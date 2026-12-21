@@ -98,8 +98,9 @@ extension WorkspaceViewModel {
               navigator.path.last?.name != .settingsEnvironmentNew,
               let page = GoatRoute.settingsPageRoute(.settingsEnvironmentNew, GoatRouteParams(route.settingsParams))
         else { return }
-        // From a tab RN calls openSettings (the Settings tab with this page); inside Settings it pushes.
-        if navigator.isSettingsOpen {
+        // From a tab RN calls openSettings (the Settings tab with this page); inside Settings or
+        // on top of a pushed Settings page (e.g. Library -> G -> Devices -> + Pair), push onto the stack.
+        if navigator.isSettingsOpen || navigator.path.last?.name.isSettingsPage == true {
             navigator.navigate(page)
         } else {
             navigator.openSettings(page)

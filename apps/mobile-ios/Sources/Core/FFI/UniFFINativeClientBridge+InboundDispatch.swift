@@ -7,6 +7,7 @@ extension UniFFINativeClientBridge {
     /// `card_changed` bursts on the 2-thread `"goat-pen-rs"` Tokio runtime.
     enum InboundFrameLane: Equatable, Sendable {
         case ping
+        case transportControl
         case urgent
         case bulk
     }
@@ -80,49 +81,65 @@ extension UniFFINativeClientBridge {
             "fleet_delta",
         ]
 
+        struct ClassifiedEnvelope: Equatable, Sendable {
+            let lane: InboundFrameLane
+            let frameType: String?
+            let reqID: String?
+        }
+
         static func classify(rawJSON: String) -> InboundFrameLane {
+            classifyEnvelope(rawJSON: rawJSON).lane
+        }
+
+        static func classifyEnvelope(rawJSON: String) -> ClassifiedEnvelope {
             let envelope = scanTopLevelEnvelope(from: rawJSON)
+            if UniFFINativeClientBridge.isTransportNegotiationFrame(
+                frameType: envelope.type,
+                reqID: envelope.reqID
+            ) {
+                return ClassifiedEnvelope(lane: .transportControl, frameType: envelope.type, reqID: envelope.reqID)
+            }
             if let frameType = envelope.type {
                 if frameType == "ping" {
-                    return .ping
+                    return ClassifiedEnvelope(lane: .ping, frameType: frameType, reqID: envelope.reqID)
                 }
                 if urgentFrameTypes.contains(frameType) {
-                    return .urgent
+                    return ClassifiedEnvelope(lane: .urgent, frameType: frameType, reqID: envelope.reqID)
                 }
                 if bulkFrameTypes.contains(frameType) {
-                    return .bulk
+                    return ClassifiedEnvelope(lane: .bulk, frameType: frameType, reqID: envelope.reqID)
                 }
             }
             if envelope.hasReqID {
-                return .urgent
+                return ClassifiedEnvelope(lane: .urgent, frameType: envelope.type, reqID: envelope.reqID)
             }
-            return .bulk
+            return ClassifiedEnvelope(lane: .bulk, frameType: envelope.type, reqID: envelope.reqID)
         }
 
         /// Depth-aware JSON top-level key scanner: tracks `{`/`}`/`[`/`]` nesting and string escapes
         /// across the entire frame so nested `"type"` or `"reqId"` inside card titles, excerpts, or
         /// inbox decision bodies can NEVER misclassify a frame.
-        static func scanTopLevelEnvelope(from rawJSON: String) -> (type: String?, hasReqID: Bool) {
+        static func scanTopLevelEnvelope(from rawJSON: String) -> (type: String?, hasReqID: Bool, reqID: String?) {
             var copy = rawJSON
-            return copy.withUTF8 { bytes -> (type: String?, hasReqID: Bool) in
+            return copy.withUTF8 { bytes -> (type: String?, hasReqID: Bool, reqID: String?) in
                 let count = bytes.count
                 var i = 0
                 while i < count && isWhitespace(bytes[i]) { i += 1 }
-                guard i < count, bytes[i] == 0x7B else { return (nil, false) } // '{'
+                guard i < count, bytes[i] == 0x7B else { return (nil, false, nil) } // '{'
                 i += 1
                 var topLevelType: String?
-                var hasReqID = false
+                var topLevelReqID: String?
 
                 while i < count {
                     while i < count && (isWhitespace(bytes[i]) || bytes[i] == 0x2C) { i += 1 } // whitespace / ','
                     if i >= count || bytes[i] == 0x7D { break } // '}'
-                    guard bytes[i] == 0x22 else { return (topLevelType, hasReqID) } // '"'
+                    guard bytes[i] == 0x22 else { return (topLevelType, topLevelReqID != nil, topLevelReqID) } // '"'
                     guard let (key, afterKey) = readSimpleString(bytes, from: i) else {
-                        return (topLevelType, hasReqID)
+                        return (topLevelType, topLevelReqID != nil, topLevelReqID)
                     }
                     i = afterKey
                     while i < count && isWhitespace(bytes[i]) { i += 1 }
-                    guard i < count, bytes[i] == 0x3A else { return (topLevelType, hasReqID) } // ':'
+                    guard i < count, bytes[i] == 0x3A else { return (topLevelType, topLevelReqID != nil, topLevelReqID) } // ':'
                     i += 1
                     while i < count && isWhitespace(bytes[i]) { i += 1 }
                     guard i < count else { break }
@@ -131,31 +148,36 @@ extension UniFFINativeClientBridge {
                         if bytes[i] == 0x22, let (val, afterVal) = readSimpleString(bytes, from: i) {
                             topLevelType = val
                             i = afterVal
-                            if val == "ping" || urgentFrameTypes.contains(val) || bulkFrameTypes.contains(val) {
-                                return (topLevelType, hasReqID)
+                            // For `"error"`, keep scanning so we also capture `"reqId"` (e.g. `transport-zstd-*`).
+                            if val == "ping" || val == "transport_negotiated"
+                                || (val != "error" && (urgentFrameTypes.contains(val) || bulkFrameTypes.contains(val))) {
+                                return (topLevelType, topLevelReqID != nil, topLevelReqID)
+                            }
+                            if val == "error", topLevelReqID != nil {
+                                return (topLevelType, true, topLevelReqID)
                             }
                             continue
                         }
-                    } else if key == "reqId" && !hasReqID {
+                    } else if key == "reqId" && topLevelReqID == nil {
                         if bytes[i] == 0x22, let (val, afterVal) = readSimpleString(bytes, from: i) {
-                            if !val.isEmpty { hasReqID = true }
+                            if !val.isEmpty { topLevelReqID = val }
                             i = afterVal
-                            if topLevelType != nil && hasReqID {
-                                return (topLevelType, hasReqID)
+                            if topLevelType != nil && topLevelReqID != nil {
+                                return (topLevelType, true, topLevelReqID)
                             }
                             continue
                         }
                     }
                     guard let afterValue = skipJSONValue(bytes, from: i) else {
-                        return (topLevelType, hasReqID)
+                        return (topLevelType, topLevelReqID != nil, topLevelReqID)
                     }
                     i = afterValue
                 }
-                return (topLevelType, hasReqID)
+                return (topLevelType, topLevelReqID != nil, topLevelReqID)
             }
         }
 
-        private static func readSimpleString(
+        static func readSimpleString(
             _ bytes: UnsafeBufferPointer<UInt8>,
             from quoteIndex: Int
         ) -> (String, Int)? {
@@ -177,15 +199,17 @@ extension UniFFINativeClientBridge {
                     }
                     // Escaped string (rare for keys/type/reqId): decode via JSONSerialization fragment fallback.
                     let slice = Data(bytes[quoteIndex...i])
-                    let decoded = (try? JSONSerialization.jsonObject(with: slice, options: .fragmentsAllowed)) as? String
-                    return (decoded ?? "", i + 1)
+                    guard let decoded = (try? JSONSerialization.jsonObject(with: slice, options: .fragmentsAllowed)) as? String else {
+                        return nil
+                    }
+                    return (decoded, i + 1)
                 }
                 i += 1
             }
             return nil
         }
 
-        private static func skipJSONValue(_ bytes: UnsafeBufferPointer<UInt8>, from start: Int) -> Int? {
+        static func skipJSONValue(_ bytes: UnsafeBufferPointer<UInt8>, from start: Int) -> Int? {
             let count = bytes.count
             guard start < count else { return nil }
             let first = bytes[start]
@@ -309,19 +333,49 @@ extension UniFFINativeClientBridge {
     final class InboundFrameDispatcher: @unchecked Sendable {
         let urgentQueue: DispatchQueue
         let bulkQueue: DispatchQueue
+        let bulkCoalescer: BulkPriorityCoalescingQueue
 
-        init(labelPrefix: String = "si.goat.native.bridge.inbound") {
+        init(
+            labelPrefix: String = "si.goat.native.bridge.inbound",
+            maxCoalescedCardBatchSize: Int = UniFFINativeClientBridge.maxCoalescedCardBatchSize,
+            maxCoalescedCardBatchBytes: Int = UniFFINativeClientBridge.maxCoalescedCardBatchBytes
+        ) {
             self.urgentQueue = DispatchQueue(label: "\(labelPrefix).urgent", qos: .userInitiated)
             self.bulkQueue = DispatchQueue(label: "\(labelPrefix).bulk", qos: .utility)
+            self.bulkCoalescer = BulkPriorityCoalescingQueue(
+                queue: self.bulkQueue,
+                maxBatchSize: maxCoalescedCardBatchSize,
+                maxBatchBytes: maxCoalescedCardBatchBytes
+            )
         }
 
         func enqueue(lane: InboundFrameLane, work: @escaping @Sendable () -> Void) {
             switch lane {
-            case .ping, .urgent:
+            case .ping, .transportControl, .urgent:
                 urgentQueue.async(execute: work)
             case .bulk:
                 bulkQueue.async(execute: work)
             }
+        }
+
+        func enqueueBulk(
+            environmentID: String,
+            socketID: String,
+            attachmentEpoch: UInt64,
+            frameType: String,
+            rawJSON: String,
+            isStale: @escaping BulkPriorityCoalescingQueue.StalePredicate,
+            deliver: @escaping BulkPriorityCoalescingQueue.DeliveryHandler
+        ) {
+            bulkCoalescer.enqueue(
+                environmentID: environmentID,
+                socketID: socketID,
+                attachmentEpoch: attachmentEpoch,
+                frameType: frameType,
+                rawJSON: rawJSON,
+                isStale: isStale,
+                deliver: deliver
+            )
         }
 
         func waitUntilIdle() async {

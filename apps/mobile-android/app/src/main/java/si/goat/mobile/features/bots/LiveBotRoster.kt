@@ -441,6 +441,13 @@ internal class LiveBotRoster(
             fetchRemoteHubBots(id, host.name, readyHub.first, force = true)
             return CoreActionResult.Accepted
         }
+        if (runtime.isDirectlyConnected(id)) {
+            return if (runtime.refreshCardsAndBotsInPlace(id)) {
+                CoreActionResult.Accepted
+            } else {
+                reconnect(id)
+            }
+        }
         return reconnect(id)
     }
 

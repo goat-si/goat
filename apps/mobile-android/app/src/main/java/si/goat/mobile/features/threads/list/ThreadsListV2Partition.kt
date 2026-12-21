@@ -43,6 +43,8 @@ data class ThreadListV2Input(
     val searchHiddenCount: Int = 0,
     val isDisjointScope: Boolean = false,
     val pageOneLimit: Int? = null,
+    val bots: List<si.goat.mobile.core.models.BotSummary> = emptyList(),
+    val botsFoldExpanded: Boolean = false,
 )
 
 /**
@@ -53,12 +55,38 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
     val query = input.searchQuery.trim()
     val searching = query.isNotEmpty()
     val metaMap = input.metadataByThreadId
+    val knownBotSessions = ThreadsBotVisibility.knownBotSessionKeys(input.bots)
+    val hiddenBotIds = if (searching) {
+        emptySet()
+    } else {
+        ThreadsBotVisibility.computeHiddenBotThreadIds(input.threads, metaMap, knownBotSessions)
+    }
+    val runningBotCoding = if (searching || input.isDisjointScope) {
+        emptyList()
+    } else {
+        ThreadsBotVisibility.collectRunningBotCodingThreads(
+            threads = input.threads,
+            metaMap = metaMap,
+            selectedMachineId = input.selectedMachineId,
+            selectedProjectKey = input.selectedProjectKey,
+            hostLabelsById = input.hostLabelsById,
+        )
+    }
+    val excludedIds = if (runningBotCoding.isEmpty()) {
+        hiddenBotIds
+    } else {
+        HashSet<String>(hiddenBotIds.size + runningBotCoding.size).apply {
+            addAll(hiddenBotIds)
+            runningBotCoding.forEach { add(it.id) }
+        }
+    }
 
     val scopedAll = if (input.isDisjointScope) {
         emptyList()
     } else {
         input.threads.filter { thread ->
-            isListable(thread, metaMap[thread.id], searching) &&
+            (searching || thread.id !in excludedIds) &&
+                isListable(thread, metaMap[thread.id], searching) &&
                 threadMatchesMachine(thread, input.selectedMachineId, input.hostLabelsById) &&
                 threadMatchesProject(thread, input.selectedProjectKey)
         }
@@ -360,6 +388,37 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
         val remaining = (children.size + unsent - shown.size).coerceAtLeast(0)
         if (remaining > 0) {
             entries += ThreadListV2Entry.LaunchMoreRow(parentKey = parentKey, depth = depth, hidden = remaining)
+        }
+    }
+
+    if (runningBotCoding.isNotEmpty()) {
+        entries += ThreadListV2Entry.BotsFoldHeader(
+            count = runningBotCoding.size,
+            runningThreadKeys = runningBotCoding.take(8).map(::threadScopeKey),
+            expanded = input.botsFoldExpanded,
+        )
+        if (input.botsFoldExpanded) {
+            val allThreadsById = input.threads.associateBy { it.id }
+            for (botThread in runningBotCoding) {
+                val botName = ThreadsBotVisibility.resolveDispatchingBotName(
+                    thread = botThread,
+                    allThreadsById = allThreadsById,
+                    metaMap = metaMap,
+                    bots = input.bots,
+                )
+                val botMeta = metaMap[botThread.id]
+                val machineLabel = botMeta?.remoteMachineName?.takeIf { it.isNotBlank() }
+                    ?: if (input.hostCount > 1) {
+                        input.hostLabelsById[botThread.environmentId] ?: botThread.environmentName.takeIf { it.isNotBlank() }
+                    } else {
+                        null
+                    }
+                entries += ThreadListV2Entry.BotsFoldRow(
+                    thread = botThread,
+                    botName = botName,
+                    machineLabel = machineLabel,
+                )
+            }
         }
     }
 

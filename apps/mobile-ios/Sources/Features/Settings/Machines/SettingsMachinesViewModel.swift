@@ -63,6 +63,17 @@ public final class SettingsMachinesViewModel {
 
     public var pairingEnabled: Bool { catalogReady }
     public var pairingLabel: String { records.isEmpty ? SettingsMachineCopy.pair : SettingsMachineCopy.change }
+
+    public func localizedPairingLabel(locale: Locale = GoatL10n.activeLocale) -> String {
+        if records.isEmpty {
+            return GoatL10n.string(.actionPairMachine, locale: locale)
+        }
+        return MobileFeatureL10n.string(.machinesChangeMachine, locale: locale)
+    }
+
+    public func localizedRetryTitle(locale: Locale = GoatL10n.activeLocale) -> String {
+        MobileFeatureL10n.string(.actionTryAgain, locale: locale)
+    }
     public var pairingHubLabel: String? { records.first?.label }
     public var showsEmptyHeader: Bool { catalogReady && records.isEmpty }
     public var emptyTitle: String { SettingsMachineCopy.emptyTitle }

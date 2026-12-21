@@ -239,3 +239,5 @@ export function HostPoolPrimaryCard({ onOpenMachines }: HostPoolPrimaryCardProps
   const { brain, automaticHub } = usePoolBrainSnapshot(useClient());
   return brain ? <HostPoolPrimaryCardBody brain={brain} automaticHub={automaticHub} onOpenMachines={onOpenMachines} /> : null;
 }
+
+export default HostPoolPrimaryCard;

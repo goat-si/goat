@@ -42,7 +42,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
+import si.goat.mobile.R
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.features.prs.data.ChangeRequestTerminology
@@ -173,7 +175,7 @@ internal fun ThreadPullRequestsSheetContent(
                 PullRequestEmptyState(
                     title = if (state.isUnavailable) "Environment offline" else "Couldn't load ${state.terminology.plural}",
                     detail = state.error,
-                    actionLabel = if (state.isUnavailable) null else "Try again",
+                    actionLabel = if (state.isUnavailable) null else stringResource(R.string.action_try_again),
                     onAction = if (state.isUnavailable) null else onRetry,
                 )
             }

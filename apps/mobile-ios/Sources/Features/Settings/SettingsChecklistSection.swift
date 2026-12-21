@@ -5,7 +5,12 @@ import SwiftUI
 /// (RN measures the same case, checklistModel.ts:30-43).
 struct SettingsChecklistSection: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable var model: SettingsHubViewModel
+
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+    }
 
     var body: some View {
         let checklist = model.checklist
@@ -49,7 +54,7 @@ struct SettingsChecklistSection: View {
                         }
                     }
                         .listRowBackground(palette.card.color)
-                        .accessibilityLabel("\(item.title), \(item.statusLabel)")
+                        .accessibilityLabel("\(item.localizedTitle(locale: effectiveLocale)), \(item.localizedStatusLabel(locale: effectiveLocale))")
                         .accessibilityHint(item.description)
                 }
                 if let errored = model.erroredMachine, let errorText = errored.connectionError, !errorText.isEmpty {
@@ -72,7 +77,7 @@ struct SettingsChecklistSection: View {
                             Button {
                                 Task { await model.reconnectErroredMachine() }
                             } label: {
-                                Text("Try again")
+                                Text(MobileFeatureL10n.string(.actionTryAgain, locale: effectiveLocale))
                                     .font(.caption.weight(.medium))
                                     .foregroundStyle(palette.foreground.color)
                                     .padding(.horizontal, 12)
@@ -110,10 +115,10 @@ struct SettingsChecklistSection: View {
 
     private func titleBlock(_ checklist: SettingsChecklist) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text("Setup checklist")
+            Text(MobileFeatureL10n.string(.settingsSetupChecklist, locale: effectiveLocale))
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(palette.foregroundMuted.color)
-            Text(checklist.progressText)
+            Text(checklist.localizedProgressText(locale: effectiveLocale))
                 .font(.caption)
                 .monospacedDigit()
                 .foregroundStyle(palette.foregroundMuted.color)
@@ -122,10 +127,16 @@ struct SettingsChecklistSection: View {
     }
 
     private var toggleButton: some View {
-        Button {
+        let label = model.isChecklistCollapsed
+            ? MobileFeatureL10n.string(.settingsChecklistShow, locale: effectiveLocale)
+            : MobileFeatureL10n.string(.settingsChecklistHide, locale: effectiveLocale)
+        let stateValue = model.isChecklistCollapsed
+            ? MobileFeatureL10n.string(.settingsChecklistCollapsed, locale: effectiveLocale)
+            : MobileFeatureL10n.string(.settingsChecklistExpanded, locale: effectiveLocale)
+        return Button {
             model.toggleChecklist()
         } label: {
-            Text(model.isChecklistCollapsed ? "Show checklist" : "Hide checklist")
+            Text(label)
                 .font(.caption.weight(.medium))
                 .foregroundStyle(palette.foreground.color)
                 .padding(.horizontal, 12)
@@ -139,8 +150,8 @@ struct SettingsChecklistSection: View {
                 )
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(model.isChecklistCollapsed ? "Show checklist" : "Hide checklist")
-        .accessibilityValue(model.isChecklistCollapsed ? "Collapsed" : "Expanded")
+        .accessibilityLabel(label)
+        .accessibilityValue(stateValue)
     }
 
     private func stepRow(_ item: SettingsChecklistItem, opens: Bool) -> some View {
@@ -150,7 +161,7 @@ struct SettingsChecklistSection: View {
                 .foregroundStyle(symbolColor(item.status))
                 .frame(width: 22)
             VStack(alignment: .leading, spacing: 2) {
-                Text(item.title)
+                Text(item.localizedTitle(locale: effectiveLocale))
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(palette.foreground.color)
                 Text(item.description)
@@ -159,7 +170,7 @@ struct SettingsChecklistSection: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 8)
-            Text(item.statusLabel)
+            Text(item.localizedStatusLabel(locale: effectiveLocale))
                 .font(item.status == .attention ? .caption.weight(.medium) : .caption)
                 .foregroundStyle(item.status == .attention ? palette.danger.color : palette.foregroundMuted.color)
                 .lineLimit(1)
