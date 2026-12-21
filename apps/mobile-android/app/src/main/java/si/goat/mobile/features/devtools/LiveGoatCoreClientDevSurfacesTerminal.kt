@@ -1,5 +1,6 @@
 package si.goat.mobile.features.devtools
 
+import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.models.WorkspaceSnapshot
@@ -189,6 +190,7 @@ internal class LiveGoatCoreClientDevSurfacesTerminal(
         rows: Int = DEFAULT_TERMINAL_ROWS,
         threadDetailWorktreePath: String? = null,
         activeSessionLocation: TerminalLocationLike? = null,
+        shell: List<String>? = null,
     ): CoreValueResult<TerminalSessionItem> {
         val parsed = threadId?.let { HostScopedThreadId.parse(it) }
         val rawTid = parsed?.threadId?.takeIf { it.isNotEmpty() }
@@ -197,14 +199,11 @@ internal class LiveGoatCoreClientDevSurfacesTerminal(
         val lookupEnv = targetEnv ?: runtime?.activeEnvironmentId?.ifBlank { null }
         val (transportEnv, machineRef) = owner.resolveRoute(targetEnv)
         val requestedTerminalId = terminalId.normalizedTerminalPathOrNull()
-        val threadSessions = terminalState.snapshotForThread(targetEnv, rawTid).sessions
-        val terminalLocation = requestedTerminalId?.let { terminalState.getSession(it)?.toTerminalLocationOrNull() }
+        val threadSessions = terminalState.snapshotForThread(lookupEnv, rawTid).sessions
+        val terminalLocation = requestedTerminalId?.let { id ->
+            threadSessions.firstOrNull { it.sessionId == id }?.toTerminalLocationOrNull()
+        }
         val resolvedActiveSessionLocation = activeSessionLocation.normalizedOrNull()
-            ?: if (requestedTerminalId == null) {
-                threadSessions.firstOrNull { it.status.isInteractive }?.toActiveSessionLocationOrNull()
-            } else {
-                null
-            }
         val meta = runtime?.let { findThreadMetadata(it.frames.threadsListMetadata.value, lookupEnv, rawTid) }
         val thread = runtime?.let { findThreadSummary(it.workspaceFlow.value.threads, lookupEnv, rawTid) }
         val projects = runtime?.frames?.allNewTaskProjects().orEmpty()
@@ -227,6 +226,8 @@ internal class LiveGoatCoreClientDevSurfacesTerminal(
             put("rows", rows.coerceIn(5, 200))
             if (resolvedLocation.cwd.isNotBlank()) put("cwd", resolvedLocation.cwd)
             resolvedLocation.worktreePath?.takeIf { it.isNotBlank() }?.let { put("worktreePath", it) }
+            val cleanShell = shell?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+            if (cleanShell.isNotEmpty()) put("shell", JSONArray(cleanShell))
             machineRef?.let { put("machine", it) }
         }
         return owner.mapRpc(transportEnv, METHOD_TERMINAL_OPEN, params, cid = owner.freshCid()) { raw ->
@@ -237,12 +238,12 @@ internal class LiveGoatCoreClientDevSurfacesTerminal(
                 fallbackWorktreePath = resolvedLocation.worktreePath,
             ).let { item ->
                 item.copy(
-                    environmentId = item.environmentId.ifBlank { targetEnv.orEmpty() },
+                    environmentId = item.environmentId.ifBlank { lookupEnv.orEmpty() },
                     threadId = item.threadId.ifBlank { rawTid },
                 )
             }
-            terminalState.seedSession(targetEnv.orEmpty(), created).also { seeded ->
-                terminalsStore?.recordOpened(targetEnv.orEmpty(), rawTid, seeded)
+            terminalState.seedSession(lookupEnv.orEmpty(), created).also { seeded ->
+                terminalsStore?.recordOpened(lookupEnv.orEmpty(), rawTid, seeded)
             }
         }
     }
@@ -310,7 +311,12 @@ internal class LiveGoatCoreClientDevSurfacesTerminal(
         }
         return owner.mapRpc(ctx.transportEnv, METHOD_TERMINAL_CLEAR, params, cid = owner.freshCid()) { raw ->
             terminalState.clearScrollback(sessionId)
-                ?: parseTerminalSession(raw, ctx.existing?.cwd ?: "~", ctx.existing?.metadata?.title ?: sessionId)
+                ?: parseTerminalSession(
+                    rawJson = raw,
+                    fallbackCwd = ctx.existing?.cwd ?: "~",
+                    fallbackTitle = ctx.existing?.metadata?.title ?: sessionId,
+                    fallbackWorktreePath = ctx.existing?.worktreePath,
+                )
         }
     }
 
@@ -327,7 +333,12 @@ internal class LiveGoatCoreClientDevSurfacesTerminal(
         }
         return owner.mapRpc(ctx.transportEnv, METHOD_TERMINAL_RESTART, params, cid = owner.freshCid()) { raw ->
             unsubscribeTerminalSubscription(sessionId)
-            val restarted = parseTerminalSession(raw, ctx.existing?.cwd ?: "~", ctx.existing?.metadata?.title ?: sessionId)
+            val restarted = parseTerminalSession(
+                rawJson = raw,
+                fallbackCwd = ctx.existing?.cwd ?: "~",
+                fallbackTitle = ctx.existing?.metadata?.title ?: sessionId,
+                fallbackWorktreePath = ctx.existing?.worktreePath,
+            )
             val seeded = restarted.copy(
                 environmentId = restarted.environmentId.ifBlank { ctx.targetEnv.orEmpty() },
                 threadId = restarted.threadId.ifBlank { ctx.existing?.threadId.orEmpty() },

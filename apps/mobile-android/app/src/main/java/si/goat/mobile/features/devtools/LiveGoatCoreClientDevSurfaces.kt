@@ -442,6 +442,7 @@ internal class LiveGoatCoreClientDevSurfaces(
         rows: Int = LiveGoatCoreClientDevSurfacesTerminal.DEFAULT_TERMINAL_ROWS,
         threadDetailWorktreePath: String? = null,
         activeSessionLocation: TerminalLocationLike? = null,
+        shell: List<String>? = null,
     ) = terminal.createTerminalSession(
         threadId = threadId,
         cwd = cwd,
@@ -452,6 +453,7 @@ internal class LiveGoatCoreClientDevSurfaces(
         rows = rows,
         threadDetailWorktreePath = threadDetailWorktreePath,
         activeSessionLocation = activeSessionLocation,
+        shell = shell,
     )
     suspend fun sendTerminalInput(sessionId: String, input: String) = terminal.sendTerminalInput(sessionId, input)
     suspend fun resizeTerminalSession(sessionId: String, cols: Int, rows: Int, threadId: String? = null) =

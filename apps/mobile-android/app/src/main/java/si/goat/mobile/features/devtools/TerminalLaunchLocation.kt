@@ -7,8 +7,10 @@ import si.goat.mobile.core.models.NewTaskProject
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.core.transport.FleetHubClient
 import si.goat.mobile.features.library.GoatRemoteMachinesSource
+import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.ThreadsListClient
+import java.util.UUID
 
 /**
  * Location identity of a terminal session (`cwd` paired with `worktreePath`; `null` identifies the
@@ -49,12 +51,6 @@ internal fun TerminalSessionItem.toTerminalLocationOrNull(): TerminalLocationLik
         cwd = cleanCwd,
         worktreePath = worktreePath.normalizedTerminalPathOrNull(),
     )
-}
-
-internal fun TerminalSessionItem.toActiveSessionLocationOrNull(): TerminalLocationLike? {
-    if (!status.isInteractive) return null
-    val loc = toTerminalLocationOrNull() ?: return null
-    return loc.takeIf { it.cwd != "~" }
 }
 
 /**
@@ -155,7 +151,7 @@ internal fun resolveThreadWorkspaceRoot(
         }?.workspaceRoot.normalizedWorkspaceRootOrNull()?.let { return it }
     }
     thread?.threadCwd.normalizedWorkspaceRootOrNull()?.let { return it }
-    if (env.isNotEmpty()) {
+    if (env.isNotEmpty() && (meta == null || projectId.isNotEmpty())) {
         val envProjects = projects.filter { it.environmentId == env && it.workspaceRoot.normalizedWorkspaceRootOrNull() != null }
         if (envProjects.size == 1) return envProjects.first().workspaceRoot.trim()
     }
@@ -174,7 +170,7 @@ internal fun resolveTerminalOpenLocationForThread(
     threadDetailWorktreePath: String? = null,
     knownSessionsForThread: List<TerminalSessionItem> = emptyList(),
 ): TerminalOpenLocation {
-    val cleanExplicitCwd = explicitCwd.normalizedTerminalPathOrNull()
+    val cleanExplicitCwd = explicitCwd.normalizedWorkspaceRootOrNull()
     val cleanExplicitWorktree = explicitWorktreePath.normalizedTerminalPathOrNull()
     val preferredThreadWorktreePath = resolvePreferredThreadWorktreePath(
         threadShellWorktreePath = meta?.worktreePath,
@@ -184,19 +180,16 @@ internal fun resolveTerminalOpenLocationForThread(
         if (cleanExplicitWorktree != null) {
             return TerminalOpenLocation(cwd = cleanExplicitCwd, worktreePath = cleanExplicitWorktree)
         }
-        val matchingSession = knownSessionsForThread.firstOrNull {
-            it.cwd.normalizedTerminalPathOrNull() == cleanExplicitCwd
-        }
-        if (matchingSession != null) {
-            return TerminalOpenLocation(
-                cwd = cleanExplicitCwd,
-                worktreePath = matchingSession.worktreePath.normalizedTerminalPathOrNull(),
-            )
-        }
+        val matchedWorktree = knownSessionsForThread
+            .firstOrNull { it.cwd.normalizedTerminalPathOrNull() == cleanExplicitCwd && !it.worktreePath.isNullOrBlank() }
+            ?.worktreePath.normalizedTerminalPathOrNull()
         return TerminalOpenLocation(
             cwd = cleanExplicitCwd,
-            worktreePath = preferredThreadWorktreePath?.takeIf { it == cleanExplicitCwd },
+            worktreePath = matchedWorktree ?: preferredThreadWorktreePath?.takeIf { it == cleanExplicitCwd },
         )
+    }
+    if (cleanExplicitWorktree != null) {
+        return TerminalOpenLocation(cwd = cleanExplicitWorktree, worktreePath = cleanExplicitWorktree)
     }
     val workspaceRoot = resolveThreadWorkspaceRoot(meta, thread, projects, targetEnvironmentId)
     return resolveTerminalOpenLocation(
@@ -204,7 +197,7 @@ internal fun resolveTerminalOpenLocationForThread(
         activeSessionLocation = activeSessionLocation,
         workspaceRoot = workspaceRoot,
         threadShellWorktreePath = meta?.worktreePath,
-        threadDetailWorktreePath = threadDetailWorktreePath ?: cleanExplicitWorktree,
+        threadDetailWorktreePath = threadDetailWorktreePath,
     )
 }
 
@@ -227,10 +220,8 @@ internal fun resolveTerminalOpenLocationForClient(
     val terminalLocation = cleanTerminalId?.let { id ->
         sessions.firstOrNull { it.sessionId == id }?.toTerminalLocationOrNull()
     }
-    val activeSessionLocation = if (cleanTerminalId == null) {
-        activeSession?.toActiveSessionLocationOrNull()
-    } else {
-        null
+    val activeSessionLocation = cleanTerminalId?.let { id ->
+        activeSession?.takeIf { it.sessionId == id }?.toTerminalLocationOrNull()
     }
     val orderedKnown = buildList(sessions.size + 1) {
         activeSession?.let(::add)
@@ -250,6 +241,67 @@ internal fun resolveTerminalOpenLocationForClient(
         threadDetailWorktreePath = threadDetailWorktreePath,
         knownSessionsForThread = orderedKnown,
     )
+}
+
+internal suspend fun openTerminalSessionForClient(
+    client: GoatCoreClient,
+    effectiveThreadKey: String,
+    targetEnvironmentId: String?,
+    rawThreadId: String,
+    title: String?,
+    requestedTerminalId: String?,
+    explicitWorktreePath: String?,
+    resolvedLocation: TerminalOpenLocation,
+): CoreValueResult<TerminalSessionItem> {
+    val cleanTerminalId = requestedTerminalId.normalizedTerminalPathOrNull()
+    val meta = findThreadMetadata(
+        (client as? ThreadsListClient)?.threadsListMetadata?.value.orEmpty(),
+        targetEnvironmentId,
+        rawThreadId,
+    )
+    val preferredMetaWorktree = meta?.worktreePath.normalizedTerminalPathOrNull()
+    val needsDirectWireOpen = cleanTerminalId != null ||
+        explicitWorktreePath.normalizedTerminalPathOrNull() != null ||
+        (resolvedLocation.worktreePath != null &&
+            (resolvedLocation.worktreePath != preferredMetaWorktree || resolvedLocation.worktreePath != resolvedLocation.cwd))
+    val liveRpc = client as? LiveViewHostRpc
+    if (needsDirectWireOpen && liveRpc != null) {
+        val (transportEnv, machineRef) = resolveTerminalTransportAndMachine(client, targetEnvironmentId)
+        val params = JSONObject().apply {
+            put("threadId", rawThreadId)
+            cleanTerminalId?.let { put("terminalId", it) }
+            put("cols", LiveGoatCoreClientDevSurfacesTerminal.DEFAULT_TERMINAL_COLS)
+            put("rows", LiveGoatCoreClientDevSurfacesTerminal.DEFAULT_TERMINAL_ROWS)
+            if (resolvedLocation.cwd.isNotBlank()) put("cwd", resolvedLocation.cwd)
+            resolvedLocation.worktreePath?.takeIf { it.isNotBlank() }?.let { put("worktreePath", it) }
+            machineRef?.let { put("machine", it) }
+        }
+        return when (
+            val res = liveRpc.performLiveViewRpc(
+                transportEnv,
+                LiveGoatCoreClientDevSurfaces.METHOD_TERMINAL_OPEN,
+                params,
+                "crq-${UUID.randomUUID()}",
+            )
+        ) {
+            is CoreValueResult.Failure -> res
+            is CoreValueResult.Success -> {
+                val parsed = LiveGoatCoreClientDevParsers.parseTerminalSession(
+                    rawJson = res.value,
+                    fallbackCwd = resolvedLocation.cwd.ifBlank { "~" },
+                    fallbackTitle = title ?: "Shell",
+                    fallbackWorktreePath = resolvedLocation.worktreePath,
+                ).let { item ->
+                    item.copy(
+                        environmentId = item.environmentId.ifBlank { targetEnvironmentId.orEmpty() },
+                        threadId = item.threadId.ifBlank { rawThreadId },
+                    )
+                }
+                CoreValueResult.Success(parsed)
+            }
+        }
+    }
+    return client.createTerminalSession(effectiveThreadKey, resolvedLocation.cwd.ifBlank { null }, title)
 }
 
 internal fun resolveTerminalTransportAndMachine(
@@ -275,6 +327,38 @@ internal fun resolveTerminalTransportAndMachine(
     return target to null
 }
 
+internal suspend fun subscribeLiveTerminalSession(
+    client: GoatCoreClient,
+    sessionId: String,
+    session: TerminalSessionItem?,
+    rawThreadId: String?,
+    targetEnv: String?,
+): Pair<String?, String>? {
+    val liveRpc = client as? LiveViewHostRpc
+    if (liveRpc != null) {
+        val (transportEnv, machineRef) = resolveTerminalTransportAndMachine(client, targetEnv)
+        val params = JSONObject().apply {
+            put("terminalId", sessionId)
+            put("cols", (session?.dimensions?.cols ?: 80).coerceIn(20, 500))
+            put("rows", (session?.dimensions?.rows ?: 24).coerceIn(5, 200))
+            put("resizeNotifications", true)
+            rawThreadId?.let { put("threadId", it) }
+            machineRef?.let { put("machine", it) }
+        }
+        val subId = runCatching {
+            liveRpc.subscribeLiveViewTopicWithId(
+                "terminal:$sessionId",
+                transportEnv,
+                LiveGoatCoreClientDevSurfaces.TOPIC_SUBSCRIBE_TERMINAL,
+                params,
+            )
+        }.getOrNull()
+        if (!subId.isNullOrBlank()) return transportEnv to subId
+    }
+    runCatching { client.selectTerminalSession(sessionId) }
+    return null
+}
+
 internal fun applyResolvedWorktreePath(
     item: TerminalSessionItem,
     resolvedLocation: TerminalOpenLocation,
@@ -292,12 +376,20 @@ internal fun mergeCreatedSessionIntoSnapshot(
 ): TerminalSnapshot = when (fetched) {
     is CoreValueResult.Failure -> {
         val existing = currentSnapshot?.sessions.orEmpty()
-        val merged = if (existing.any { it.sessionId == createdSession.sessionId }) existing else existing + createdSession
+        val merged = if (existing.any { it.sessionId == createdSession.sessionId }) {
+            existing.map { if (it.sessionId == createdSession.sessionId) createdSession else it }
+        } else {
+            existing + createdSession
+        }
         TerminalSnapshot((currentSnapshot?.revision ?: 0L) + 1L, createdSession.sessionId, sessions = merged)
     }
     is CoreValueResult.Success -> {
         val normalized = fetched.value.sessions.map { item ->
-            if (item.sessionId == createdSession.sessionId && item.worktreePath == null && createdSession.worktreePath != null) {
+            if (item.sessionId == createdSession.sessionId &&
+                item.worktreePath == null &&
+                createdSession.worktreePath != null &&
+                item.cwd == createdSession.cwd
+            ) {
                 item.copy(worktreePath = createdSession.worktreePath)
             } else {
                 item

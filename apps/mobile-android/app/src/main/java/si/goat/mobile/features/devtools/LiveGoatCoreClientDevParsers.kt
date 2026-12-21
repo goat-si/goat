@@ -610,28 +610,32 @@ internal object LiveGoatCoreClientDevParsers {
         fallbackCwd: String = "~",
         fallbackTitle: String = "Shell",
         fallbackWorktreePath: String? = null,
-    ): TerminalSessionItem = TerminalSessionItem(
-        sessionId = obj.optNonNullString("terminalId").ifBlank { obj.optNonNullString("id").ifBlank { "term-1" } },
-        environmentId = obj.optNonNullString("environmentId"),
-        threadId = obj.optNonNullString("threadId"),
-        cwd = obj.optNonNullString("cwd").ifBlank { fallbackCwd },
-        status = when (obj.optNonNullString("status").trim().lowercase()) {
-            "exited" -> TerminalStatus.EXITED
-            "closed" -> TerminalStatus.CLOSED
-            "error" -> TerminalStatus.ERROR
-            "starting", "running" -> TerminalStatus.RUNNING
-            else -> if (obj.has("live") && !obj.optBoolean("live", true)) TerminalStatus.EXITED else TerminalStatus.RUNNING
-        },
-        metadata = TerminalMetadata(
-            title = obj.optNonNullString("title").ifBlank { fallbackTitle },
-            scrollbackLines = obj.optInt("scrollbackLines", 0),
-        ),
-        worktreePath = if (obj.has("worktreePath")) {
-            obj.optNonNullString("worktreePath").trim().ifEmpty { null }
-        } else {
-            fallbackWorktreePath.normalizedTerminalPathOrNull()
-        },
-    )
+    ): TerminalSessionItem {
+        val rawCwd = obj.optNonNullString("cwd").trim()
+        val resolvedCwd = rawCwd.ifEmpty { fallbackCwd }
+        return TerminalSessionItem(
+            sessionId = obj.optNonNullString("terminalId").ifBlank { obj.optNonNullString("id").ifBlank { "term-1" } },
+            environmentId = obj.optNonNullString("environmentId"),
+            threadId = obj.optNonNullString("threadId"),
+            cwd = resolvedCwd,
+            status = when (obj.optNonNullString("status").trim().lowercase()) {
+                "exited" -> TerminalStatus.EXITED
+                "closed" -> TerminalStatus.CLOSED
+                "error" -> TerminalStatus.ERROR
+                "starting", "running" -> TerminalStatus.RUNNING
+                else -> if (obj.has("live") && !obj.optBoolean("live", true)) TerminalStatus.EXITED else TerminalStatus.RUNNING
+            },
+            metadata = TerminalMetadata(
+                title = obj.optNonNullString("title").ifBlank { fallbackTitle },
+                scrollbackLines = obj.optInt("scrollbackLines", 0),
+            ),
+            worktreePath = when {
+                obj.has("worktreePath") -> obj.optNonNullString("worktreePath").trim().ifEmpty { null }
+                rawCwd.isEmpty() || resolvedCwd == fallbackCwd -> fallbackWorktreePath.normalizedTerminalPathOrNull()
+                else -> null
+            },
+        )
+    }
 
     fun parsePrSnapshot(rawJson: String, filter: PrFilter): PrSnapshot {
         val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: JSONObject()
