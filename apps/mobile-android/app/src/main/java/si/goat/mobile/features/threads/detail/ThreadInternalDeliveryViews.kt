@@ -29,8 +29,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.StateFlow
+import si.goat.mobile.core.models.WorkspaceSnapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -61,6 +65,8 @@ internal fun ThreadRemoteReportsCard(
     parsed: ThreadRemoteReportsMessage,
     onCopy: (String) -> Unit,
     onOpenThreadLink: ((String) -> Unit)?,
+    workspaceFlow: StateFlow<WorkspaceSnapshot>? = null,
+    currentEnvironmentId: String? = null,
     resolveSource: ((threadId: String?, machine: String?) -> ThreadDeliverySourceResolution?)? = null,
     attachments: List<ComposerAttachment> = emptyList(),
     modifier: Modifier = Modifier,
@@ -77,6 +83,8 @@ internal fun ThreadRemoteReportsCard(
                 report = report,
                 onCopy = onCopy,
                 onOpenThreadLink = onOpenThreadLink,
+                workspaceFlow = workspaceFlow,
+                currentEnvironmentId = currentEnvironmentId,
                 resolveSource = resolveSource,
             )
         }
@@ -99,12 +107,27 @@ private fun ThreadSingleRemoteReportCard(
     report: ThreadRemoteReport,
     onCopy: (String) -> Unit,
     onOpenThreadLink: ((String) -> Unit)?,
+    workspaceFlow: StateFlow<WorkspaceSnapshot>?,
+    currentEnvironmentId: String?,
     resolveSource: ((threadId: String?, machine: String?) -> ThreadDeliverySourceResolution?)?,
 ) {
     val colors = GoatTheme.colors
     var expanded by rememberSaveable(report.id) { mutableStateOf(false) }
 
-    val resolved = resolveSource?.invoke(report.threadId, report.machine)
+    val workspace = workspaceFlow?.collectAsStateWithLifecycle()?.value
+    val resolved = remember(
+        workspace?.threads,
+        workspace?.hosts,
+        currentEnvironmentId,
+        report.threadId,
+        report.machine,
+        resolveSource,
+    ) {
+        resolveSource?.invoke(report.threadId, report.machine)
+            ?: workspace?.let {
+                ThreadDeliverySourceResolver.resolve(report.threadId, report.machine, it, currentEnvironmentId)
+            }
+    }
     val openTarget = resolved?.targetThreadId
         ?: report.threadId?.takeIf { it.isNotBlank() && report.machine.isNullOrBlank() }
     val openAction: (() -> Unit)? = if (openTarget != null && onOpenThreadLink != null) {
@@ -213,7 +236,7 @@ private fun ThreadSingleRemoteReportCard(
                 }
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(GoatTokens.MinTouchTarget)
                         .clip(CircleShape)
                         .testTag("remote-report-toggle-${report.id}")
                         .clickable(role = Role.Button) { expanded = !expanded },
@@ -313,15 +336,39 @@ internal fun ThreadInternalDeliveryCard(
     attachments: List<ComposerAttachment>,
     onCopy: (String) -> Unit,
     onOpenThreadLink: ((String) -> Unit)?,
+    workspaceFlow: StateFlow<WorkspaceSnapshot>? = null,
+    currentEnvironmentId: String? = null,
     resolveSource: ((threadId: String?, machine: String?) -> ThreadDeliverySourceResolution?)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
     var expanded by rememberSaveable(id) { mutableStateOf(false) }
 
-    val resolved = if (presentation.kind == ThreadInternalDeliveryKind.CROSS_THREAD) {
-        resolveSource?.invoke(presentation.senderThreadId, presentation.senderMachine)
-    } else null
+    val isCrossThread = presentation.kind == ThreadInternalDeliveryKind.CROSS_THREAD
+    val workspace = if (isCrossThread) workspaceFlow?.collectAsStateWithLifecycle()?.value else null
+    val resolved = remember(
+        isCrossThread,
+        workspace?.threads,
+        workspace?.hosts,
+        currentEnvironmentId,
+        presentation.senderThreadId,
+        presentation.senderMachine,
+        resolveSource,
+    ) {
+        if (!isCrossThread) {
+            null
+        } else {
+            resolveSource?.invoke(presentation.senderThreadId, presentation.senderMachine)
+                ?: workspace?.let {
+                    ThreadDeliverySourceResolver.resolve(
+                        presentation.senderThreadId,
+                        presentation.senderMachine,
+                        it,
+                        currentEnvironmentId,
+                    )
+                }
+        }
+    }
     val openTarget = resolved?.targetThreadId
         ?: presentation.senderThreadId?.takeIf { it.isNotBlank() && presentation.senderMachine.isNullOrBlank() }
     val openAction: (() -> Unit)? = if (openTarget != null && onOpenThreadLink != null) {
@@ -447,7 +494,7 @@ internal fun ThreadInternalDeliveryCard(
                 }
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(GoatTokens.MinTouchTarget)
                         .clip(CircleShape)
                         .testTag("delivery-toggle-$id")
                         .clickable(role = Role.Button) { expanded = !expanded },

@@ -40,6 +40,10 @@ import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import java.time.DayOfWeek
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 @Composable
 internal fun GoatBotRoutineBlock(
@@ -103,10 +107,14 @@ internal fun GoatBotRoutineBlock(
                 .heightIn(min = GoatTokens.MinTouchTarget),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            val promptToggleLabel = stringResource(
+                if (expanded) R.string.bot_routine_hide_prompt else R.string.bot_routine_show_prompt,
+            )
+            val scheduleLabel = localizedRoutineScheduleText(routine.schedule)
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .clickable(onClickLabel = if (expanded) "Hide prompt" else "Show prompt") { expanded = !expanded }
+                    .clickable(onClickLabel = promptToggleLabel) { expanded = !expanded }
                     .padding(end = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
@@ -126,7 +134,7 @@ internal fun GoatBotRoutineBlock(
                         modifier = Modifier.size(14.dp),
                     )
                     Text(
-                        text = "${GoatBotRoutineFormat.scheduleText(routine.schedule)} · $nextLabel",
+                        text = "$scheduleLabel · $nextLabel",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted,
                     )
@@ -150,10 +158,10 @@ internal fun GoatBotRoutineBlock(
                 }
                 if (webhook) {
                     Text(
-                        text = if (routine.enabled && routine.workTrigger) {
-                            "Signed deliveries to the webhook URL start work in its project."
-                        } else {
-                            GoatBotRoutineFormat.webhookDetail(routine.enabled)
+                        text = when {
+                            routine.enabled && routine.workTrigger -> stringResource(R.string.bot_routine_webhook_work_trigger)
+                            routine.enabled -> stringResource(R.string.bot_routine_webhook_active)
+                            else -> stringResource(R.string.bot_routine_webhook_paused)
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted,
@@ -197,7 +205,7 @@ internal fun GoatBotRoutineBlock(
                 text = if (access?.canManage == true) {
                     stringResource(R.string.goat_bot_routine_rotate_from_edit)
                 } else {
-                    "Manage the URL and signing secret on web or desktop."
+                    stringResource(R.string.bot_routine_webhook_manage_desktop)
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.foregroundMuted,
@@ -278,16 +286,71 @@ internal fun GoatBotRoutineBlock(
 }
 
 @Composable
+internal fun localizedRoutineScheduleText(schedule: GoatBotRoutineSchedule): String = when (schedule) {
+    GoatBotRoutineSchedule.Webhook -> stringResource(R.string.bot_routine_schedule_webhook)
+    is GoatBotRoutineSchedule.Interval -> {
+        val minutes = (schedule.everyMillis / 60_000L).coerceAtLeast(1L)
+        if (minutes < 60L || minutes % 60L != 0L) {
+            stringResource(R.string.bot_routine_schedule_every_minutes, minutes)
+        } else {
+            val hours = minutes / 60L
+            if (hours == 1L) {
+                stringResource(R.string.bot_routine_schedule_every_hour)
+            } else {
+                stringResource(R.string.bot_routine_schedule_every_hours, hours)
+            }
+        }
+    }
+    is GoatBotRoutineSchedule.Calendar -> {
+        val time = LocalTime.of(schedule.hour.coerceIn(0, 23), schedule.minute.coerceIn(0, 59))
+            .format(DateTimeFormatter.ofPattern("h:mm a", Locale.getDefault()))
+        val days = schedule.weekdays
+        when {
+            days.isEmpty() || days.size == 7 -> stringResource(R.string.bot_routine_schedule_daily, time)
+            days == setOf(DayOfWeek.MONDAY, DayOfWeek.TUESDAY, DayOfWeek.WEDNESDAY, DayOfWeek.THURSDAY, DayOfWeek.FRIDAY) ->
+                stringResource(R.string.bot_routine_schedule_weekdays, time)
+            days == setOf(DayOfWeek.SATURDAY, DayOfWeek.SUNDAY) ->
+                stringResource(R.string.bot_routine_schedule_weekends, time)
+            else -> {
+                val ordered = listOf(
+                    DayOfWeek.SUNDAY to stringResource(R.string.bot_routine_weekday_sun),
+                    DayOfWeek.MONDAY to stringResource(R.string.bot_routine_weekday_mon),
+                    DayOfWeek.TUESDAY to stringResource(R.string.bot_routine_weekday_tue),
+                    DayOfWeek.WEDNESDAY to stringResource(R.string.bot_routine_weekday_wed),
+                    DayOfWeek.THURSDAY to stringResource(R.string.bot_routine_weekday_thu),
+                    DayOfWeek.FRIDAY to stringResource(R.string.bot_routine_weekday_fri),
+                    DayOfWeek.SATURDAY to stringResource(R.string.bot_routine_weekday_sat),
+                ).filter { it.first in days }.joinToString(", ") { it.second }
+                stringResource(R.string.bot_routine_schedule_days_at, ordered, time)
+            }
+        }
+    }
+}
+
+@Composable
 private fun localizedRoutineNextText(routine: GoatBotRoutine, nowMillis: Long): String {
     if (!routine.enabled) return stringResource(R.string.bot_routine_next_paused)
     if (routine.schedule is GoatBotRoutineSchedule.Webhook) return stringResource(R.string.bot_routine_next_listening)
     val next = routine.nextRunAtMillis ?: return stringResource(R.string.bot_routine_next_unscheduled)
     val diff = next - nowMillis
-    return if (diff <= 60_000L) {
-        stringResource(R.string.bot_routine_next_due_soon)
-    } else {
-        GoatBotRoutineFormat.nextText(routine, nowMillis)
-    }
+    if (diff <= 60_000L) return stringResource(R.string.bot_routine_next_due_soon)
+    val minutes = (diff + 59_999L) / 60_000L
+    if (minutes < 60L) return stringResource(R.string.bot_routine_next_in_minutes, minutes)
+    val hours = (minutes + 30L) / 60L
+    if (hours < 24L) return stringResource(R.string.bot_routine_next_in_hours, hours)
+    val days = (hours + 12L) / 24L
+    return stringResource(R.string.bot_routine_next_in_days, days)
+}
+
+@Composable
+internal fun localizedRoutineAgoText(timestampMillis: Long, nowMillis: Long): String {
+    val diff = (nowMillis - timestampMillis).coerceAtLeast(0L)
+    val minutes = diff / 60_000L
+    if (minutes < 1L) return stringResource(R.string.bot_routine_ago_just_now)
+    if (minutes < 60L) return stringResource(R.string.bot_routine_ago_minutes, minutes)
+    val hours = minutes / 60L
+    if (hours < 24L) return stringResource(R.string.bot_routine_ago_hours, hours)
+    return stringResource(R.string.bot_routine_ago_days, hours / 24L)
 }
 
 @Composable
@@ -298,7 +361,7 @@ private fun localizedRoutineLastText(
 ): String {
     if (outcome == GoatBotRoutineRunOutcome.NEVER) return stringResource(R.string.bot_routine_status_never)
     val prefix = stringResource(R.string.bot_routine_last_run_prefix)
-    val ago = routine.lastRunAtMillis?.let { " ${GoatBotRoutineFormat.agoTextPublic(it, nowMillis)}" }.orEmpty()
+    val ago = routine.lastRunAtMillis?.let { " ${localizedRoutineAgoText(it, nowMillis)}" }.orEmpty()
     val statusWord = localizedRoutineOutcomeLabel(outcome)
     val error = routine.lastError?.lineSequence()?.firstOrNull()?.trim().orEmpty()
     return "$prefix$ago · $statusWord" + if (error.isEmpty()) "" else ": $error"

@@ -507,12 +507,12 @@ private fun GoatBotLibraryTabBody(
             ) {
                 when {
                     !connected -> Text(
-                        text = "Files are unavailable while $botName is offline.",
+                        text = stringResource(R.string.bot_library_files_offline, botName),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.foregroundMuted,
                     )
                     snapshot.librarySupported.not() -> Text(
-                        text = "Files need a newer GOAT server.",
+                        text = stringResource(R.string.bot_library_files_server_required),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.foregroundMuted,
                     )
@@ -523,7 +523,7 @@ private fun GoatBotLibraryTabBody(
                             color = colors.foreground,
                         )
                         Text(
-                            text = "Files $botName saves will appear here.",
+                            text = stringResource(R.string.bot_library_files_empty_detail, botName),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.foregroundMuted,
                         )
@@ -597,7 +597,7 @@ private fun GoatBotLibraryTabBody(
             ) {
                 when {
                     !connected -> Text(
-                        text = "Notes are unavailable while $botName is offline.",
+                        text = stringResource(R.string.bot_library_notes_offline, botName),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.foregroundMuted,
                     )
@@ -613,7 +613,7 @@ private fun GoatBotLibraryTabBody(
                             color = colors.foreground,
                         )
                         Text(
-                            text = "Ask $botName to remember a standing rule.",
+                            text = stringResource(R.string.bot_library_notes_empty_detail, botName),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.foregroundMuted,
                         )

@@ -16,10 +16,14 @@ import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.json.JSONArray
 import org.json.JSONObject
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -34,11 +38,15 @@ import org.robolectric.shadows.ShadowDialog
 import org.robolectric.shadows.ShadowLooper
 import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.auth.HostConnectionSummary
+import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.models.ThreadSummary
+import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.features.bots.FfiBotSessionEnvelope
+import si.goat.mobile.features.bots.LiveGoatBotFullSupport
 import si.goat.mobile.features.bots.RustWave2BotSessionAdapter
 import si.goat.mobile.features.bots.chat.GoatBotActiveWorkItem
 import si.goat.mobile.features.bots.chat.GoatBotChatScreen
@@ -47,6 +55,7 @@ import si.goat.mobile.features.bots.chat.GoatBotEntry
 import si.goat.mobile.features.bots.chat.GoatBotFullSnapshot
 import si.goat.mobile.features.bots.chat.GoatBotFullViewModel
 import si.goat.mobile.features.bots.chat.GoatBotHomeActionTarget
+import si.goat.mobile.features.bots.chat.GoatBotHomeSettingsAndComputers
 import si.goat.mobile.features.bots.chat.GoatBotLiveStatus
 import si.goat.mobile.features.bots.chat.GoatBotLiveStatusResolver
 import si.goat.mobile.features.bots.chat.GoatBotMemoryNote
@@ -55,12 +64,25 @@ import si.goat.mobile.features.bots.chat.GoatBotRoutineFormat
 import si.goat.mobile.features.bots.chat.GoatBotRoutineRecentRun
 import si.goat.mobile.features.bots.chat.GoatBotRoutineRunOutcome
 import si.goat.mobile.features.bots.chat.GoatBotRoutineSchedule
+import si.goat.mobile.features.bots.chat.GoatBotRoutinesBodyContent
 import si.goat.mobile.features.bots.chat.GoatBotWorkSection
 import si.goat.mobile.features.bots.chat.GoatBotWorkTask
 import si.goat.mobile.features.bots.chat.GoatBotWorkThreadRef
 import si.goat.mobile.features.bots.chat.PreviewGoatBotFullService
 import si.goat.mobile.features.bots.chat.openGoatBotHomeTarget
+import si.goat.mobile.features.bots.chat.toBotRoutine
+import si.goat.mobile.features.liveview.overlay.Wave11FBoardBinding
+import si.goat.mobile.features.liveview.overlay.Wave11FBoardSummary
 import si.goat.mobile.features.settings.M4CResult
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskRecord
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskSchedule
+import si.goat.mobile.features.threads.board.BoardPlanInput
+import si.goat.mobile.features.threads.board.BoardPostInput
+import si.goat.mobile.features.threads.board.BoardReceiptState
+import si.goat.mobile.features.threads.board.BoardRescueClient
+import si.goat.mobile.features.threads.board.BoardWriteResult
+import si.goat.mobile.features.threads.board.ThreadBoardClient
+import si.goat.mobile.features.threads.board.ThreadBoardViewModel
 import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.detail.PrWatchEventKind
@@ -98,6 +120,14 @@ import java.util.concurrent.TimeUnit
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class Beta15PrBoardBotParityTest {
+
+    @After
+    fun drainMainLooperBeforeRobolectricReset() {
+        // Any test that mutates Compose Snapshot state (e.g. GoatNavigationState) posts
+        // GlobalSnapshotManager's continuation onto AndroidUiDispatcher.Main. Drain it before
+        // Robolectric resets the main looper so GlobalSnapshotManager is never stranded mid-flight.
+        ShadowLooper.idleMainLooper()
+    }
 
     private fun idleFrames(count: Int = 4) {
         repeat(count) { ShadowLooper.idleMainLooper(16, TimeUnit.MILLISECONDS) }
@@ -385,6 +415,8 @@ class Beta15PrBoardBotParityTest {
             idleFrames(4)
             assertTrue("Tapping 2+ active work pill must open Bot Work / Home sheet", vmTwo.uiState.value.homeSheetOpen)
         } finally {
+            vmTwo.closeHomeSheet()
+            idleFrames(2)
             controllerTwo.pause().stop().destroy()
             ShadowLooper.idleMainLooper()
         }
@@ -672,6 +704,8 @@ class Beta15PrBoardBotParityTest {
             assertFalse("Routine UI must clarify 'Next run due' instead of bare vague copy", texts.any { it == "Next run due" })
             assertTrue("Clarified due copy must appear", texts.any { it.contains("Next run due soon") })
         } finally {
+            vm.closeHomeSheet()
+            idleFrames(2)
             controller.pause().stop().destroy()
             ShadowLooper.idleMainLooper()
         }
@@ -892,6 +926,447 @@ class Beta15PrBoardBotParityTest {
             assertEquals("https://github.com/goat-si/goat/pull/6999", openedUrl)
             assertTrue("Tapping board wake open control must open the board", openedBoard)
         } finally {
+            controller.pause().stop().destroy()
+            ShadowLooper.idleMainLooper()
+        }
+    }
+
+    // ---- C-Gate R1 Regressions (P0-1, P1-1..P1-7, P2-1..P2-4) ----
+
+    @Test
+    fun r1_p0_rustProjectedRoutineReplyTextAndRawOverlayNeverShowCompletedWhenUnconfirmed() {
+        // 1. Simulated Rust UniFFI projection: no top-level lastRunError, error copied into lastRun.replyText / recentRuns[].replyText.
+        val rustProjectedPayload = JSONObject().put(
+            "routines",
+            JSONArray()
+                .put(
+                    JSONObject()
+                        .put("scheduledTaskId", "rt-rust-unconfirmed")
+                        .put("title", "Hub Health")
+                        .put("prompt", "Check hub")
+                        .put("enabled", true)
+                        .put("lastRunStatus", "completed")
+                        .put(
+                            "lastRun",
+                            JSONObject()
+                                .put("firingId", "f-10")
+                                .put("status", "completed")
+                                .put("statusLabel", "Completed")
+                                .put("replyText", "The Hub could not confirm this run before reconnect."),
+                        )
+                        .put(
+                            "recentRuns",
+                            JSONArray().put(
+                                JSONObject()
+                                    .put("firingId", "f-10")
+                                    .put("status", "completed")
+                                    .put("replyText", "The Hub could not confirm this run before reconnect."),
+                            ),
+                        ),
+                )
+                .put(
+                    JSONObject()
+                        .put("scheduledTaskId", "rt-rust-clean")
+                        .put("title", "Clean Check")
+                        .put("prompt", "Ping")
+                        .put("enabled", true)
+                        .put("lastRunStatus", "completed")
+                        .put(
+                            "lastRun",
+                            JSONObject()
+                                .put("firingId", "f-11")
+                                .put("status", "completed")
+                                .put("statusLabel", "Completed")
+                                .put("replyText", "All servers healthy."),
+                        ),
+                ),
+        ).toString()
+
+        val decoded = RustWave2BotSessionAdapter.decodeRoutinesEnvelope(
+            FfiBotSessionEnvelope(RustWave2BotSessionAdapter.SCHEMA_VERSION, rustProjectedPayload),
+        )
+        val unconfirmed = decoded.first { it.id == "rt-rust-unconfirmed" }
+        assertEquals(GoatBotRoutineRunOutcome.UNCONFIRMED, GoatBotRoutineFormat.resolveOutcome(unconfirmed))
+        assertEquals("Unconfirmed", unconfirmed.lastRunLabel)
+        assertEquals(
+            GoatBotRoutineRunOutcome.UNCONFIRMED,
+            GoatBotRoutineFormat.resolveRecentRunOutcome(unconfirmed.recentRuns.single()),
+        )
+        // Normal succeeded replyText must stay COMPLETED (never falsely flagged unconfirmed).
+        val clean = decoded.first { it.id == "rt-rust-clean" }
+        assertEquals(GoatBotRoutineRunOutcome.COMPLETED, GoatBotRoutineFormat.resolveOutcome(clean))
+
+        // 2. Stub Rust adapter that drops top-level lastRunError (exact UniFFI behavior): LiveGoatBotFullSupport overlays rawJson!
+        val rawHostJson = JSONObject().put(
+            "scheduledTasks",
+            JSONArray().put(
+                JSONObject()
+                    .put("id", "rt-stripped")
+                    .put("title", "Nightly Audit")
+                    .put("prompt", "Audit")
+                    .put("enabled", true)
+                    .put("lastRunStatus", "succeeded")
+                    .put("lastRunAt", "2026-12-21T08:00:00Z")
+                    .put("lastRunError", "The Hub could not confirm this run before reconnect."),
+            ),
+        ).toString()
+        val strippingAdapter = object : RustWave2BotSessionAdapter by RustWave2BotSessionAdapter.create() {
+            override fun ingestRoutinesJson(environmentId: String, rawJson: String): FfiBotSessionEnvelope {
+                val stripped = JSONObject().put(
+                    "routines",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("scheduledTaskId", "rt-stripped")
+                            .put("title", "Nightly Audit")
+                            .put("prompt", "Audit")
+                            .put("enabled", true)
+                            .put("lastRunStatus", "succeeded")
+                            .put("lastRunAt", "2026-12-21T08:00:00Z"),
+                    ),
+                ).toString()
+                return FfiBotSessionEnvelope(RustWave2BotSessionAdapter.SCHEMA_VERSION, stripped)
+            }
+        }
+        val overlaid = LiveGoatBotFullSupport.parseRoutines(rawHostJson, strippingAdapter, "env-1").single()
+        assertEquals(GoatBotRoutineRunOutcome.UNCONFIRMED, GoatBotRoutineFormat.resolveOutcome(overlaid))
+        assertEquals("Unconfirmed", overlaid.lastRunLabel)
+        assertTrue(overlaid.lastError?.contains("could not confirm") == true)
+    }
+
+    @Test
+    fun r1_p1_1_2_realHostBoardWakesStripBoilerplateAndGateOpenBoardOnMatchingBoard() {
+        val deliveryWake = ThreadBoardWakeParser.parse(
+            "[board wake] Board brd_live_1 has event bev_abc123 for you. Read it with board.read.",
+        )!!
+        assertEquals("brd_live_1", deliveryWake.boardId)
+        assertEquals("", deliveryWake.body)
+        assertEquals("", deliveryWake.summary)
+
+        val waiterWake = ThreadBoardWakeParser.parse(
+            "[board wake] Your board.wait on board brd_live_2 has a matching event after seq 3. Read it with board.read.",
+        )!!
+        assertEquals("brd_live_2", waiterWake.boardId)
+        assertEquals("", waiterWake.body)
+
+        val timeoutWake = ThreadBoardWakeParser.parse(
+            "[board wake] Your board.wait on board brd_live_3 timed out after seq 3. Read it with board.read.",
+        )!!
+        assertEquals("brd_live_3", timeoutWake.boardId)
+        assertEquals("", timeoutWake.body)
+
+        fun fakeBinding(id: String): Wave11FBoardBinding = object : Wave11FBoardBinding {
+            override val boardId: String = id
+            override val canWrite: Boolean = true
+            override val client: ThreadBoardClient = object : ThreadBoardClient {
+                override suspend fun ack(boardId: String, eventId: String, state: BoardReceiptState) = BoardWriteResult.Ok
+                override suspend fun post(boardId: String, input: BoardPostInput, clientRequestId: String) = BoardWriteResult.Ok
+                override suspend fun updatePlan(boardId: String, input: BoardPlanInput) = BoardWriteResult.Ok
+                override fun reload(boardId: String) {}
+            }
+            override val rescueClient: BoardRescueClient? = null
+            override val summary = MutableStateFlow(Wave11FBoardSummary())
+            override fun connect(viewModel: ThreadBoardViewModel): AutoCloseable = AutoCloseable {}
+        }
+
+        val boardFlow = MutableStateFlow<Wave11FBoardBinding?>(null)
+        var openCount = 0
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        try {
+            controller.get().setContent {
+                GoatNativeTheme {
+                    ThreadBoardWakeEventRow(
+                        id = "bw-gate",
+                        wake = deliveryWake,
+                        timestampLabel = "21:30",
+                        onCopy = {},
+                        onOpenThreadLink = null,
+                        onOpenBoard = { openCount++ },
+                        boardFlow = boardFlow,
+                    )
+                }
+            }
+            idleFrames(4)
+            // No board on thread -> open button hidden, no boilerplate leaked!
+            var nodes = collectAllSemanticsNodes(controller.get())
+            assertFalse("No open-board button when thread has no board", extractTestTags(nodes).contains("thread-board-wake-open-bw-gate"))
+            assertFalse("Must never leak Read it with board.read.", extractTexts(nodes).any { it.contains("board.read") })
+
+            // Mismatched board on thread -> open button STILL hidden!
+            boardFlow.value = fakeBinding("brd_other")
+            idleFrames(4)
+            nodes = collectAllSemanticsNodes(controller.get())
+            assertFalse("No open-board button when wake boardId != thread boardId", extractTestTags(nodes).contains("thread-board-wake-open-bw-gate"))
+
+            // Matching board -> open button shown and tappable!
+            boardFlow.value = fakeBinding("brd_live_1")
+            idleFrames(4)
+            nodes = collectAllSemanticsNodes(controller.get())
+            val openBtn = nodes.firstOrNull { it.config.getOrNull(SemanticsProperties.TestTag) == "thread-board-wake-open-bw-gate" }
+            assertNotNull("Open-board button must appear when boardId matches", openBtn)
+            openBtn!!.config.getOrNull(SemanticsActions.OnClick)?.action?.invoke()
+            idleFrames(2)
+            assertEquals(1, openCount)
+        } finally {
+            controller.pause().stop().destroy()
+            ShadowLooper.idleMainLooper()
+        }
+    }
+
+    @Test
+    fun r1_p1_3_4_remoteWorkerIdPreservedAndObserveUpdatesFiresOnWorkspaceThreadChange() = runTest(UnconfinedTestDispatcher()) {
+        // P1-4: buildActiveWork preserves remote-machine scoped worker thread ID and leaves blank title for localized fallback.
+        val remoteChild = ThreadSummary(
+            id = "env-hub::goat2-remote:macbookpro2:thr_child_99",
+            title = "   ",
+            projectName = "goat",
+            updatedRelativeLabel = "now",
+            environmentId = "env-hub",
+            environmentName = "macbookpro2",
+            botId = "goat",
+            parentThreadId = "thr-bot-main",
+            isRunning = true,
+        )
+        val active = LiveGoatBotFullSupport.buildActiveWork(
+            workTasks = emptyList(),
+            workspaceThreads = listOf(remoteChild),
+            botKey = "goat",
+            activeRawThreadId = "thr-bot-main",
+            effectiveEnvId = "env-hub",
+        )
+        assertEquals(1, active.size)
+        assertEquals("goat2-remote:macbookpro2:thr_child_99", active.single().worker?.threadId)
+        assertEquals("", active.single().title)
+
+        // P1-3: LiveGoatBotFullService.observeUpdates() emits when a child worker thread starts on workspaceFlow!
+        val bridge = FakeNativeClientBridge()
+        bridge.rpcResponder = { req ->
+            when (req.method) {
+                "read_page" -> true to JSONObject().put("lines", JSONArray()).toString()
+                "list_bot_work" -> true to JSONObject().put("rows", JSONArray()).toString()
+                else -> true to "{}"
+            }
+        }
+        val client = LiveGoatCoreClient(PenChannel.DEV, bridge, ioDispatcher = UnconfinedTestDispatcher(testScheduler))
+        bridge.emitInboundFrame("env-1", "sock-1", """{"type":"phone_hello","environmentId":"env-1"}""")
+        bridge.emitInboundFrame(
+            "env-1",
+            "sock-1",
+            JSONObject()
+                .put("type", "bot_changed")
+                .put("subId", "cards-1")
+                .put(
+                    "bot",
+                    JSONObject()
+                        .put("botId", "goat")
+                        .put("role", "main")
+                        .put("name", "GOAT Bot")
+                        .put("sessionThreadId", "thr-bot-main"),
+                )
+                .toString(),
+        )
+        bridge.emitInboundFrame("env-1", "sock-1", """{"type":"cards_caught_up","subId":"cards-1"}""")
+
+        val svc = client.goatBotFull(botId = "goat", rosterEnvironmentId = "env-1")
+        svc.loadSnapshot()
+
+        var updateEmitted = false
+        val job = launch {
+            svc.observeUpdates().first()
+            updateEmitted = true
+        }
+        bridge.emitInboundFrame(
+            "env-1",
+            "sock-1",
+            JSONObject()
+                .put("type", "card_changed")
+                .put("subId", "cards-1")
+                .put(
+                    "card",
+                    JSONObject()
+                        .put("id", "thr-live-worker")
+                        .put("title", "Live Background Worker")
+                        .put("botId", "goat")
+                        .put("parentThreadId", "thr-bot-main")
+                        .put("status", "running"),
+                )
+                .toString(),
+        )
+        assertTrue("observeUpdates() must emit when a running child worker thread starts", updateEmitted)
+        job.cancel()
+    }
+
+    @Test
+    fun r1_p1_5_6_remoteEncodedHubIsolationAndReactiveWorkspaceTitleUpdate() {
+        // P1-5: remote-encoded thread on macbookpro2 hosted via env-hub must NOT pollute candidateMachines with env-hub!
+        val hosts = listOf(
+            HostConnectionSummary(
+                id = "env-hub",
+                name = "Mac Studio",
+                endpointSummary = "10.0.0.1",
+                isActive = true,
+                isOnline = true,
+                routeKind = ConnectionRouteKind.DIRECT_LAN,
+            ),
+        )
+        val remoteOnlyThread = ThreadSummary(
+            id = "env-hub::goat2-remote:macbookpro2:thr_shared_1",
+            title = "Remote MBP Thread",
+            projectName = "goat",
+            updatedRelativeLabel = "1m",
+            environmentId = "env-hub",
+            environmentName = "Mac Studio",
+        )
+        val wrongHubMatch = ThreadDeliverySourceResolver.resolve(
+            threadId = "thr_shared_1",
+            machine = "env-hub",
+            threads = listOf(remoteOnlyThread),
+            hosts = hosts,
+            currentEnvironmentId = "env-hub",
+        )
+        assertNull("Report for hub env-hub must NOT resolve title from remote macbookpro2 thread", wrongHubMatch?.title)
+
+        // P1-6: ThreadRemoteReportsCard updates reactively when workspaceFlow delivers cards_caught_up!
+        val parsed = ThreadRemoteReportsParser.parse(
+            """
+            <remote_reports>
+            Report 1 from thread "thr_80aa11223344bf3c" on "macbookpro2" ["progress"]: progress
+            > Building preview APK.
+            </remote_reports>
+            """.trimIndent(),
+        )!!
+        fun snapshotOf(threads: List<ThreadSummary>) = WorkspaceSnapshot(
+            connectionState = CoreConnectionState.Disconnected,
+            activeEnvironmentName = "Mac Studio",
+            accountInitial = "J",
+            needsYouCount = 0,
+            bots = emptyList(),
+            threads = threads,
+            inboxItems = emptyList(),
+            librarySections = emptyList(),
+            hosts = hosts,
+        )
+        val workspaceFlow = MutableStateFlow(snapshotOf(emptyList()))
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        try {
+            controller.get().setContent {
+                GoatNativeTheme {
+                    ThreadRemoteReportsCard(
+                        parsed = parsed,
+                        onCopy = {},
+                        onOpenThreadLink = {},
+                        workspaceFlow = workspaceFlow,
+                        currentEnvironmentId = "env-hub",
+                    )
+                }
+            }
+            idleFrames(4)
+            val beforeTexts = extractTexts(collectAllSemanticsNodes(controller.get()))
+            assertTrue("Before sync, card shows short ID fallback", beforeTexts.any { it.contains("thr_80aa") })
+
+            workspaceFlow.value = snapshotOf(
+                listOf(
+                    ThreadSummary(
+                        id = "env-hub::goat2-remote:macbookpro2:thr_80aa11223344bf3c",
+                        title = "Live Synced Title",
+                        projectName = "goat",
+                        updatedRelativeLabel = "now",
+                        environmentId = "env-hub",
+                        environmentName = "macbookpro2",
+                    ),
+                ),
+            )
+            idleFrames(4)
+            val afterTexts = extractTexts(collectAllSemanticsNodes(controller.get()))
+            assertTrue("After workspaceFlow emits, card reactively updates to real title; got=$afterTexts", afterTexts.any { it.contains("Live Synced Title") })
+        } finally {
+            controller.pause().stop().destroy()
+            ShadowLooper.idleMainLooper()
+        }
+    }
+
+    @Test
+    fun r1_p1_7_p2_2_p2_3_koreanRoutineStringsMemoryCardVisibilityAndRecentRunsPreserved() {
+        // P2-3: toBotRoutine preserves recentRuns across local edits.
+        val existingRun = GoatBotRoutineRecentRun(firingId = "f-keep", status = "completed", requestedAtMillis = 1_000L)
+        val prev = GoatBotRoutine(
+            id = "rt-1", title = "Old", prompt = "P", enabled = true,
+            schedule = GoatBotRoutineSchedule.Calendar(emptySet(), 9, 0),
+            nextRunAtMillis = 5_000L, lastRunAtMillis = 1_000L, lastRunLabel = "Completed",
+            lastFailed = false, lastError = null, recentRuns = listOf(existingRun),
+        )
+        val edited = ScheduledTaskRecord(
+            id = "rt-1", environmentId = "env-1", title = "Updated", prompt = "P2",
+            enabled = true, schedule = ScheduledTaskSchedule.FixedTime("09:00", null), projectId = "proj-1",
+        ).toBotRoutine(prev)
+        assertEquals(listOf(existingRun), edited.recentRuns)
+
+        // P1-7 & P2-2: Korean routine formatting has zero English schedule/next/ago leaks AND Memory card shows when only notesCount > 0.
+        val baseContext = ApplicationProvider.getApplicationContext<Context>()
+        val koConfig = Configuration(baseContext.resources.configuration).apply { setLocale(Locale.KOREAN) }
+        val koContext = baseContext.createConfigurationContext(koConfig)
+        val now = System.currentTimeMillis()
+        val koRoutine = GoatBotRoutine(
+            id = "rt-ko",
+            title = "아침 브리핑",
+            prompt = "요약",
+            enabled = true,
+            schedule = GoatBotRoutineSchedule.Calendar(emptySet(), 9, 0),
+            nextRunAtMillis = now + 2 * 3_600_000L,
+            lastRunAtMillis = now - 15 * 60_000L,
+            lastRunLabel = "Completed",
+            lastFailed = false,
+            lastError = null,
+            recentRuns = listOf(GoatBotRoutineRecentRun("f-ko", "completed", requestedAtMillis = now - 15 * 60_000L)),
+        )
+        val notesOnlySnapshot = GoatBotFullSnapshot(
+            botName = "GOAT Bot",
+            machineName = "Mac Studio",
+            isOnline = true,
+            entries = emptyList(),
+            routines = listOf(koRoutine),
+            memoryNotes = listOf(GoatBotMemoryNote("n1", "2026-12-21", "항상 한국어로 답변")),
+        )
+        val vm = GoatBotFullViewModel(service = PreviewGoatBotFullService(notesOnlySnapshot))
+        vm.load()
+
+        val prevLocale = Locale.getDefault()
+        Locale.setDefault(Locale.KOREAN)
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        try {
+            controller.get().setContent {
+                androidx.compose.runtime.CompositionLocalProvider(
+                    androidx.compose.ui.platform.LocalContext provides koContext,
+                ) {
+                    GoatNativeTheme {
+                        Column {
+                            GoatBotHomeSettingsAndComputers(
+                                snapshot = notesOnlySnapshot,
+                                botName = "GOAT Bot",
+                                onOpenSettings = null,
+                                onOpenLibrary = {},
+                                onPairComputer = null,
+                                onManageComputers = null,
+                            )
+                            GoatBotRoutinesBodyContent(
+                                state = vm.uiState.value,
+                                viewModel = vm,
+                                embedded = true,
+                            )
+                        }
+                    }
+                }
+            }
+            idleFrames(4)
+            val texts = extractTexts(collectAllSemanticsNodes(controller.get()))
+            assertTrue("P2-2: Memory & notes card must show when notesCount > 0 even without model/purpose; got=$texts", texts.any { it.contains("메모리 및 노트") })
+            assertTrue("P1-7: Korean schedule must use 매일; got=$texts", texts.any { it.contains("매일") })
+            assertTrue("P1-7: Korean next run must use 다음 실행; got=$texts", texts.any { it.contains("다음 실행") })
+            assertTrue("P1-7: Korean ago text must use 분 전; got=$texts", texts.any { it.contains("분 전") })
+            assertFalse("P1-7: Must not leak English 'Daily at' in Korean locale", texts.any { it.contains("Daily at") })
+            assertFalse("P1-7: Must not leak English 'Next run in' in Korean locale", texts.any { it.contains("Next run in") })
+            assertFalse("P1-7: Must not leak English 'm ago' in Korean locale", texts.any { it.contains("m ago") })
+        } finally {
+            Locale.setDefault(prevLocale)
             controller.pause().stop().destroy()
             ShadowLooper.idleMainLooper()
         }

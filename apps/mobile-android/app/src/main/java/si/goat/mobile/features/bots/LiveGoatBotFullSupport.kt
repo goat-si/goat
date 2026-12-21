@@ -490,42 +490,18 @@ internal object LiveGoatBotFullSupport {
         botKey: String,
         activeRawThreadId: String?,
         effectiveEnvId: String?,
-    ): List<GoatBotActiveWorkItem> {
-        val byKey = LinkedHashMap<String, GoatBotActiveWorkItem>()
-        for (task in workTasks) {
-            if (task.section != GoatBotWorkSection.RUNNING) continue
-            val worker = task.ownThread ?: task.threads.firstOrNull()
-            val key = worker?.threadId?.takeIf { it.isNotBlank() } ?: task.taskId
-            byKey[key] = GoatBotActiveWorkItem(
-                taskId = task.taskId,
-                title = task.title,
-                worker = worker,
-            )
-        }
-        for (thread in workspaceThreads) {
-            if (!thread.isRunning || thread.isArchived) continue
-            val rawId = stripRawThreadId(thread.id)
-            if (rawId.isBlank() || rawId == activeRawThreadId) continue
-            val rawParent = thread.parentThreadId?.let(::stripRawThreadId)
-            val envMatches = effectiveEnvId == null || thread.environmentId.isBlank() || thread.environmentId == effectiveEnvId
-            val belongsToBot = (activeRawThreadId != null && rawParent == activeRawThreadId) ||
-                (thread.botId == botKey && envMatches)
-            if (!belongsToBot) continue
-            if (rawId !in byKey) {
-                val env = thread.environmentId.ifBlank { effectiveEnvId.orEmpty() }
-                byKey[rawId] = GoatBotActiveWorkItem(
-                    taskId = rawId,
-                    title = thread.title.ifBlank { "Background task" },
-                    worker = GoatBotWorkThreadRef(
-                        environmentId = env,
-                        threadId = rawId,
-                        title = thread.title.takeIf { it.isNotBlank() },
-                    ),
-                )
-            }
-        }
-        return byKey.values.toList()
-    }
+    ): List<GoatBotActiveWorkItem> = LiveGoatBotActiveWorkAndRoutines.buildActiveWork(
+        workTasks, workspaceThreads, botKey, activeRawThreadId, effectiveEnvId,
+    )
+
+    fun activeWorkSignature(
+        workspaceThreads: List<si.goat.mobile.core.models.ThreadSummary>,
+        botKey: String,
+        activeRawThreadId: String?,
+        effectiveEnvId: String?,
+    ): List<String> = LiveGoatBotActiveWorkAndRoutines.activeWorkSignature(
+        workspaceThreads, botKey, activeRawThreadId, effectiveEnvId,
+    )
 
     fun parseWorkTasks(rawJson: String, environmentId: String? = null): List<GoatBotWorkTask> {
         val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return emptyList()
@@ -659,10 +635,10 @@ internal object LiveGoatBotFullSupport {
         rawJson: String,
         sessionAdapter: RustWave2BotSessionAdapter = RustWave2BotSessionAdapter.create(),
         environmentId: String = "default",
-    ): List<GoatBotRoutine> =
-        RustWave2BotSessionAdapter.decodeRoutinesEnvelope(
-            sessionAdapter.ingestRoutinesJson(environmentId, rawJson),
-        )
+    ): List<GoatBotRoutine> = LiveGoatBotActiveWorkAndRoutines.overlayRawRoutineErrors(
+        rawJson,
+        RustWave2BotSessionAdapter.decodeRoutinesEnvelope(sessionAdapter.ingestRoutinesJson(environmentId, rawJson)),
+    )
 
     internal fun parseRoutineSchedule(obj: JSONObject?): GoatBotRoutineSchedule =
         RustWave2BotSessionAdapter.decodeRoutineSchedule(obj)

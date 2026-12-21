@@ -247,14 +247,9 @@ fun ThreadDetailScreen(
             onFork = onOpenThread?.let { open -> { messageId -> feedController.fork(messageId, open) } },
             onOpenThread = onOpenThread,
             onOpenBoard = { wave11f.openBoard() },
-            resolveDeliverySource = { srcThreadId, srcMachine ->
-                ThreadDeliverySourceResolver.resolve(
-                    threadId = srcThreadId,
-                    machine = srcMachine,
-                    workspace = coreClient.workspace.value,
-                    currentEnvironmentId = environmentId,
-                )
-            },
+            boardFlow = wave11f.board,
+            workspaceFlow = coreClient.workspace,
+            currentEnvironmentId = environmentId,
         )
     }
 
