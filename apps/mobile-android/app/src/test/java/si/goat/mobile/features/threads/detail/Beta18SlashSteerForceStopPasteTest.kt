@@ -33,6 +33,11 @@ import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.auth.PairingState
 import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.models.NewTaskCatalog
+import si.goat.mobile.core.models.NewTaskConnectionPhase
+import si.goat.mobile.core.models.NewTaskEnvironment
+import si.goat.mobile.core.models.NewTaskFleetMachine
+import si.goat.mobile.core.models.NewTaskFleetStatus
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.rpc.LiveGoatCoreClientActions
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
@@ -586,5 +591,217 @@ class Beta18SlashSteerForceStopPasteTest {
         assertTrue(failed is CoreValueResult.Failure)
         assertEquals("PTY disconnected", (failed as CoreValueResult.Failure).message)
         assertEquals(1, sentChunks.size)
+    }
+
+    // -------------------------------------------------------------------------
+    // C-Gate R1 Regressions (P1-1, P1-2, P1-3, P2)
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun stopRunThirdTapStaysUnresponsiveAndPreservesBannerAndResetsOnNewRunId() = runTest(StandardTestDispatcher()) {
+        val base = PreviewGoatCoreClient()
+        val snapshotFlow = MutableStateFlow<ThreadDetailSnapshot?>(
+            ThreadDetailSnapshot(
+                threadId = "env-1::thr-p1-1",
+                title = "Stop Regression",
+                environmentName = "Studio",
+                modelLabel = "gpt-5.4",
+                isStreaming = true,
+                items = emptyList(),
+                runBoundaries = listOf(ThreadRunBoundary(runId = "run_100", startedAtEpochMs = 1_000L)),
+            ),
+        )
+        val client = object : GoatCoreClient by base {
+            override fun observeThread(threadId: String): StateFlow<ThreadDetailSnapshot?> = snapshotFlow
+            override suspend fun stopThreadRun(threadId: String): CoreActionResult = CoreActionResult.Accepted
+        }
+        val vm = ThreadViewModel("env-1::thr-p1-1", client, backgroundScope, stopUnresponsiveDelayMs = 1_000L)
+        runCurrent()
+
+        vm.stopRun()
+        runCurrent()
+        assertEquals(ThreadRunStopPhase.STOPPING, vm.uiState.value.runStopPhase)
+
+        // 2nd Stop tap escalates to UNRESPONSIVE and banner survives CoreActionResult.Accepted
+        vm.stopRun()
+        runCurrent()
+        assertEquals(ThreadRunStopPhase.UNRESPONSIVE, vm.uiState.value.runStopPhase)
+        assertTrue(vm.uiState.value.canForceStop)
+        assertEquals("Run is not responding to Stop. Tap Force stop to terminate.", vm.uiState.value.feedbackMessage)
+
+        // 3rd Stop tap must NOT demote UNRESPONSIVE back to STOPPING or wipe the banner
+        vm.stopRun()
+        runCurrent()
+        assertEquals(ThreadRunStopPhase.UNRESPONSIVE, vm.uiState.value.runStopPhase)
+        assertTrue(vm.uiState.value.canForceStop)
+        assertEquals("Run is not responding to Stop. Tap Force stop to terminate.", vm.uiState.value.feedbackMessage)
+
+        // Back-to-back streaming run with a new runId (without intermediate isStreaming=false) resets to NONE
+        snapshotFlow.value = snapshotFlow.value!!.copy(
+            runBoundaries = listOf(
+                ThreadRunBoundary(runId = "run_100", startedAtEpochMs = 1_000L),
+                ThreadRunBoundary(runId = "run_101", startedAtEpochMs = 2_000L),
+            ),
+        )
+        runCurrent()
+        assertEquals(ThreadRunStopPhase.NONE, vm.uiState.value.runStopPhase)
+    }
+
+    @Test
+    fun nonCodexAndOfflineFeedbackPreserveDraftAndMatchRnGating() = runTest(UnconfinedTestDispatcher()) {
+        val base = PreviewGoatCoreClient()
+        val sentTexts = mutableListOf<String>()
+        var feedbackCallbackCount = 0
+        val claudeSnapshot = MutableStateFlow<ThreadDetailSnapshot?>(
+            ThreadDetailSnapshot(
+                threadId = "env-1::thr-claude",
+                title = "Claude Thread",
+                environmentName = "Studio",
+                modelLabel = "claude-sonnet-4",
+                isStreaming = false,
+                items = emptyList(),
+                composerSelection = ComposerSelection(
+                    modelId = "claude-sonnet-4",
+                    modelLabel = "Claude Sonnet 4",
+                    providerInstanceId = "claude",
+                ),
+            ),
+        )
+        val claudeClient = object : GoatCoreClient by base {
+            override fun observeThread(threadId: String): StateFlow<ThreadDetailSnapshot?> = claudeSnapshot
+            override suspend fun sendMessageWithOptions(
+                threadId: String,
+                text: String,
+                selection: ComposerSelection,
+                attachments: List<ComposerAttachment>,
+            ): CoreActionResult {
+                sentTexts.add(text)
+                return CoreActionResult.Accepted
+            }
+        }
+        val claudeVm = ThreadViewModel("env-1::thr-claude", claudeClient, backgroundScope)
+        claudeVm.updateDraftText("/feedback claude native")
+        claudeVm.sendMessage(onSubmitFeedback = { feedbackCallbackCount += 1 })
+        assertEquals(0, feedbackCallbackCount)
+        assertEquals(listOf("/feedback claude native"), sentTexts)
+
+        // Offline Codex thread preserves draft and does not call callback or send to LLM
+        val offlineCodexSnapshot = MutableStateFlow<ThreadDetailSnapshot?>(
+            ThreadDetailSnapshot(
+                threadId = "env-1::thr-codex-off",
+                title = "Codex Offline",
+                environmentName = "Studio",
+                modelLabel = "gpt-5.4",
+                isStreaming = false,
+                isOffline = true,
+                items = emptyList(),
+                composerSelection = ComposerSelection(), // tests modelLabel fallback in isCodexSelection
+            ),
+        )
+        val offlineSent = AtomicInteger(0)
+        val offlineClient = object : GoatCoreClient by base {
+            override fun observeThread(threadId: String): StateFlow<ThreadDetailSnapshot?> = offlineCodexSnapshot
+            override suspend fun sendMessageWithOptions(
+                threadId: String,
+                text: String,
+                selection: ComposerSelection,
+                attachments: List<ComposerAttachment>,
+            ): CoreActionResult {
+                offlineSent.incrementAndGet()
+                return CoreActionResult.Accepted
+            }
+        }
+        val offlineVm = ThreadViewModel("env-1::thr-codex-off", offlineClient, backgroundScope)
+        assertTrue(isCodexSelection(offlineVm.uiState.value))
+        offlineVm.updateDraftText("/feedback offline note")
+        offlineVm.sendMessage(onSubmitFeedback = { feedbackCallbackCount += 1 })
+        assertEquals(0, feedbackCallbackCount)
+        assertEquals(0, offlineSent.get())
+        assertEquals("/feedback offline note", offlineVm.uiState.value.draftText)
+        assertEquals("Connect to a host before submitting feedback.", offlineVm.uiState.value.feedbackMessage)
+    }
+
+    @Test
+    fun dispatchThreadForceStopRoutesRemoteFleetViaHubWithInputHost() = runBlocking {
+        val base = PreviewGoatCoreClient()
+        val catalogFlow = MutableStateFlow(
+            NewTaskCatalog(
+                attached = true,
+                environments = listOf(
+                    NewTaskEnvironment(
+                        environmentId = "node-remote-lidge",
+                        label = "lidge",
+                        phase = NewTaskConnectionPhase.CONNECTED,
+                        fleet = NewTaskFleetMachine(
+                            transportEnvironmentId = "env-hub-mac",
+                            status = NewTaskFleetStatus.ONLINE,
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val capturedRpc = mutableListOf<Triple<String?, String, JSONObject>>()
+        val fleetClient = object : GoatCoreClient by base, LiveViewHostRpc {
+            override val newTaskCatalog: StateFlow<NewTaskCatalog> = catalogFlow
+            override val liveViewDispatcher: CoroutineDispatcher get() = Dispatchers.Unconfined
+            override suspend fun performLiveViewRpc(
+                environmentId: String?,
+                method: String,
+                params: JSONObject,
+                clientRequestId: String?,
+            ): CoreValueResult<String> {
+                capturedRpc.add(Triple(environmentId, method, params))
+                return CoreValueResult.Success("{}")
+            }
+            override fun subscribeLiveViewTopic(scopeId: String, environmentId: String?, topic: String, params: JSONObject?) = false
+            override fun unsubscribeLiveViewTopic(environmentId: String?, subId: String) = Unit
+            override fun registerPreviewFrameListener(subId: String, listener: (JSONObject) -> Unit) = AutoCloseable { }
+            override fun registerLiveViewControlListener(threadId: String, listener: (JSONObject) -> Unit) = AutoCloseable { }
+            override fun registerBoardUpdateListener(listener: (JSONObject) -> Unit) = AutoCloseable { }
+            override fun registerBrowserTabOwnerListener(listener: (String, JSONObject) -> Unit) = AutoCloseable { }
+            override fun registerComputerUseStateListener(listener: (String, JSONObject) -> Unit) = AutoCloseable { }
+            override suspend fun performDeviceHttpGet(environmentId: String?, path: String) = CoreValueResult.Failure("unused")
+            override suspend fun performDeviceHttpPost(environmentId: String?, path: String, bodyJson: String) = CoreValueResult.Failure("unused")
+            override suspend fun fetchDeviceHttpBytes(environmentId: String?, path: String) = CoreValueResult.Failure("unused")
+        }
+
+        val result = dispatchThreadForceStop(fleetClient, "node-remote-lidge::thr-rem-9", "run_99", "stalled")
+        assertEquals(CoreActionResult.Accepted, result)
+        assertEquals(1, capturedRpc.size)
+        val (transportEnv, method, params) = capturedRpc.single()
+        assertEquals("env-hub-mac", transportEnv)
+        assertEquals("orchestration_change", method)
+        val input = params.getJSONObject("request").getJSONObject("input")
+        assertEquals("thr-rem-9", input.getString("threadId"))
+        assertEquals("node-remote-lidge", input.getString("host"))
+        assertEquals("run_99", input.getString("runId"))
+        assertEquals("stalled", input.getString("reason"))
+    }
+
+    @Test
+    fun durableDraftStoreNullSizeBytesAndRecencyHydrationOrder() {
+        val rawJson = """
+            {
+              "version": 1,
+              "drafts": {
+                "thr-old": { "text": "older", "attachments": [], "updatedAtMs": 100 },
+                "thr-new": {
+                  "text": "newer",
+                  "attachments": [{ "id": "att-1", "name": "a.txt", "kind": "FILE", "sizeLabel": "", "sizeBytes": null }],
+                  "updatedAtMs": 500
+                }
+              }
+            }
+        """.trimIndent()
+        val decoded = SharedPreferencesThreadDraftPersistence.decodeDraftsJson(rawJson)
+        assertNull(decoded["thr-new"]?.attachments?.single()?.sizeBytes)
+
+        val persistence = object : ThreadDraftPersistence {
+            override fun loadAll(): Map<String, PersistedThreadDraft> = decoded
+            override fun saveAll(drafts: Map<String, PersistedThreadDraft>) = Unit
+        }
+        val capped = ThreadDraftStore(maxEntries = 1, persistence = persistence)
+        assertEquals("newer", capped.get("thr-new").draftText)
+        assertEquals("", capped.get("thr-old").draftText)
     }
 }

@@ -113,6 +113,7 @@ class ThreadViewModel(
     private var mentionSearchJob: Job? = null
     private var stopEscalationJob: Job? = null
     @Volatile private var wasStreaming: Boolean = false
+    @Volatile private var lastStreamingRunId: String? = null
     @Volatile private var streamingTurnEpoch: Long = 0L
     @Volatile private var stopPhaseTurnEpoch: Long = 0L
 
@@ -178,12 +179,15 @@ class ThreadViewModel(
         val items = effectiveSnapshot?.items.orEmpty()
         val runBoundaries = effectiveSnapshot?.runBoundaries.orEmpty()
         val isStreaming = liveSnapshot?.isStreaming ?: false
-        if (isStreaming && !wasStreaming) {
+        val activeRunId = runBoundaries.lastOrNull()?.runId ?: items.firstOrNull { !it.runId.isNullOrBlank() }?.runId
+        if (isStreaming && (!wasStreaming || (activeRunId != null && lastStreamingRunId != null && activeRunId != lastStreamingRunId))) {
             streamingTurnEpoch += 1L
+            stopEscalationJob?.cancel()
         } else if (!isStreaming && wasStreaming) {
             stopEscalationJob?.cancel()
         }
         wasStreaming = isStreaming
+        lastStreamingRunId = if (isStreaming) activeRunId else null
         val activeStopPhase = if (isStreaming && stopPhaseTurnEpoch == streamingTurnEpoch) {
             chromeState.runStopPhase
         } else {
@@ -298,60 +302,35 @@ class ThreadViewModel(
     }
 
     private fun refreshLiveMentionSuggestions(trigger: ActiveTriggerQuery?) {
-        mentionSearchJob?.cancel()
-        mentionSearchJob = null
-        val query = trigger?.takeIf { it.trigger == SuggestionTrigger.MENTION }
-            ?.query?.removePrefix("file:")?.trim().orEmpty()
+        mentionSearchJob?.cancel(); mentionSearchJob = null
+        val query = trigger?.takeIf { it.trigger == SuggestionTrigger.MENTION }?.query?.removePrefix("file:")?.trim().orEmpty()
         if (query.isEmpty()) {
-            if (chrome.value.liveMentionSuggestions.isNotEmpty()) {
-                chrome.update { it.copy(liveMentionSuggestions = emptyList()) }
-            }
+            if (chrome.value.liveMentionSuggestions.isNotEmpty()) chrome.update { it.copy(liveMentionSuggestions = emptyList()) }
             return
         }
         mentionSearchJob = scope.launch {
             val res = runCatching { coreClient.searchFiles(threadId, query, limit = 15) }.getOrNull()
             if (res is CoreValueResult.Success) {
                 val mapped = res.value.map { match ->
-                    ComposerSuggestion(
-                        id = "file:${match.path}",
-                        trigger = SuggestionTrigger.MENTION,
-                        insertText = "@file:${match.path} ",
-                        title = match.path.substringAfterLast('/').ifBlank { match.path },
-                        subtitle = match.path,
-                    )
+                    ComposerSuggestion("file:${match.path}", SuggestionTrigger.MENTION, "@file:${match.path} ", match.path.substringAfterLast('/').ifBlank { match.path }, match.path)
                 }
                 chrome.update { it.copy(liveMentionSuggestions = mapped) }
             }
         }
     }
 
-    fun dismissPopover() {
-        val currentTrigger = uiState.value.activeTrigger ?: return
-        chrome.update { it.copy(dismissedPopoverTrigger = currentTrigger) }
-    }
+    fun dismissPopover() { uiState.value.activeTrigger?.let { t -> chrome.update { it.copy(dismissedPopoverTrigger = t) } } }
 
-    fun selectPopoverRow(
-        row: ComposerPopoverRow,
-        onOpenBoard: (() -> Unit)? = null,
-        onOpenThread: ((String) -> Unit)? = null,
-    ) {
+    fun selectPopoverRow(row: ComposerPopoverRow, onOpenBoard: (() -> Unit)? = null, onOpenThread: ((String) -> Unit)? = null) {
         chrome.update { it.copy(feedbackMessage = null, dismissedPopoverTrigger = null) }
-        if (row.action != null) {
-            replaceActiveTrigger("")
-            handlePopoverAction(row.action, onOpenBoard, onOpenThread)
-            return
-        }
+        if (row.action != null) { replaceActiveTrigger(""); handlePopoverAction(row.action, onOpenBoard, onOpenThread); return }
         replaceActiveTrigger(row.insertText)
     }
 
     private fun replaceActiveTrigger(replacement: String) {
         store.mutate(threadId) { current ->
             val trigger = detectActiveComposerTrigger(current.draftText)
-            val nextDraft = if (trigger != null) {
-                current.draftText.substring(0, trigger.startIndex) + replacement
-            } else {
-                current.draftText + replacement
-            }
+            val nextDraft = if (trigger != null) current.draftText.substring(0, trigger.startIndex) + replacement else current.draftText + replacement
             current.copy(draftText = nextDraft, draftRevision = current.draftRevision + 1L)
         }
     }
@@ -532,15 +511,20 @@ class ThreadViewModel(
         if (!scope.isActive) return
         val currentState = uiState.value
         val draftNow = store.get(threadId)
+        val isCodex = isCodexSelection(currentState)
         val intercept = resolveComposerSendIntercept(
             text = draftNow.draftText,
             attachmentCount = draftNow.attachments.size,
             usageLimitsOffered = true,
             inThread = true,
             boardOffered = chrome.value.hasBoard,
-            feedbackOffered = true,
+            feedbackOffered = isCodex,
         )
         if (intercept != null) {
+            if (intercept is ComposerSendIntercept.Feedback && currentState.isOffline) {
+                showFeedback("Connect to a host before submitting feedback.")
+                return
+            }
             clearDraftTextPreservingAttachments()
             when (intercept) {
                 ComposerSendIntercept.Status -> openStatusSheet()
@@ -560,7 +544,6 @@ class ThreadViewModel(
                 is ComposerSendIntercept.Feedback -> if (onSubmitFeedback != null) {
                     onSubmitFeedback(intercept.reason)
                 } else {
-                    val isCodex = isCodexSelection(currentState)
                     launchGuarded("Could not send feedback.") {
                         showFeedback(dispatchCodexFeedbackCommand(coreClient, threadId, intercept.reason, isCodex))
                     }
@@ -623,15 +606,20 @@ class ThreadViewModel(
         val state = uiState.value
         if (state.isStreaming) {
             val epoch = streamingTurnEpoch
-            val alreadyStopping = state.runStopPhase == ThreadRunStopPhase.STOPPING
+            val priorPhase = state.runStopPhase
             stopPhaseTurnEpoch = epoch
+            val nextPhase = if (priorPhase == ThreadRunStopPhase.NONE) ThreadRunStopPhase.STOPPING else ThreadRunStopPhase.UNRESPONSIVE
             chrome.update {
                 it.copy(
-                    runStopPhase = if (alreadyStopping) ThreadRunStopPhase.UNRESPONSIVE else ThreadRunStopPhase.STOPPING,
-                    feedbackMessage = if (alreadyStopping) "Run is not responding to Stop. Tap Force stop to terminate." else it.feedbackMessage,
+                    runStopPhase = nextPhase,
+                    feedbackMessage = if (nextPhase == ThreadRunStopPhase.UNRESPONSIVE) {
+                        "Run is not responding to Stop. Tap Force stop to terminate."
+                    } else {
+                        it.feedbackMessage
+                    },
                 )
             }
-            if (!alreadyStopping) {
+            if (priorPhase == ThreadRunStopPhase.NONE) {
                 stopEscalationJob?.cancel()
                 stopEscalationJob = scope.launch {
                     if (stopUnresponsiveDelayMs > 0L) delay(stopUnresponsiveDelayMs)
@@ -644,9 +632,13 @@ class ThreadViewModel(
                         }
                     }
                 }
+            } else {
+                stopEscalationJob?.cancel()
             }
         }
-        launchGuarded("Could not stop active run.") { handleActionResult(coreClient.stopThreadRun(threadId)) }
+        launchGuarded("Could not stop active run.") {
+            actionResultFeedback(coreClient.stopThreadRun(threadId))?.let(::showFeedback)
+        }
     }
 
     /** Hard-stops an unresponsive run via `orchestration_change` `force_stop` (`P1-D2`). */

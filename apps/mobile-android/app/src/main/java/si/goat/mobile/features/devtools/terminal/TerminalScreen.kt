@@ -85,6 +85,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.features.devtools.CoreValueResult
@@ -136,6 +137,7 @@ fun TerminalScreen(
     val inputFocusRequester = remember { FocusRequester() }
     var pendingFocusAfterBrowse by remember { mutableStateOf(false) }
     var showComposeSheet by remember { mutableStateOf(false) }
+    var isPasting by remember { mutableStateOf(false) }
     var pasteNotice by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
     val storeHolder: TerminalDestinationStoreHolder = viewModel()
     val targetKey = when (terminalTarget) {
@@ -179,22 +181,9 @@ fun TerminalScreen(
             onDismissRequest = viewModel::cancelKillSession,
             containerColor = colors.card,
             title = { Text("Kill terminal session?", color = colors.foreground) },
-            text = {
-                Text(
-                    "Closes the remote PTY session and discards its active scrollback.",
-                    color = colors.foregroundMuted,
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = viewModel::confirmKillSession) {
-                    Text(stringResource(R.string.terminal_kill_session), color = colors.danger)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = viewModel::cancelKillSession) {
-                    Text(stringResource(R.string.bot_roster_cancel), color = colors.foreground)
-                }
-            },
+            text = { Text("Closes the remote PTY session and discards its active scrollback.", color = colors.foregroundMuted) },
+            confirmButton = { TextButton(onClick = viewModel::confirmKillSession) { Text(stringResource(R.string.terminal_kill_session), color = colors.danger) } },
+            dismissButton = { TextButton(onClick = viewModel::cancelKillSession) { Text(stringResource(R.string.bot_roster_cancel), color = colors.foreground) } },
         )
     }
 
@@ -207,16 +196,27 @@ fun TerminalScreen(
     val pasteFromClipboard: () -> Unit = {
         val session = activeSession
         val raw = clipboard.getText()?.text.orEmpty()
-        if (session == null || !session.status.isInteractive || state.browseMode) {
+        if (isPasting) {
+            Unit
+        } else if (session == null || !session.status.isInteractive || state.browseMode) {
             pasteNotice = "Terminal session is not ready for paste." to true
         } else if (raw.isEmpty()) {
             pasteNotice = "Clipboard is empty." to false
         } else {
             val encoded = encodeTerminalPlainPaste(raw)
+            isPasting = true
             uiScope.launch {
-                when (val res = sendTerminalChunkedPayload(coreClient, session.sessionId, encoded)) {
-                    is CoreValueResult.Success -> pasteNotice = null
-                    is CoreValueResult.Failure -> pasteNotice = res.message to true
+                try {
+                    when (val res = sendTerminalChunkedPayload(coreClient, session.sessionId, encoded)) {
+                        is CoreValueResult.Success -> pasteNotice = null
+                        is CoreValueResult.Failure -> pasteNotice = res.message to true
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Throwable) {
+                    pasteNotice = (error.message ?: "Could not send paste.") to true
+                } finally {
+                    isPasting = false
                 }
             }
         }
@@ -362,32 +362,15 @@ fun TerminalScreen(
 
         when (val load = state.loadState) {
             is TerminalLoadState.Idle, is TerminalLoadState.Loading -> Column(modifier = Modifier.padding(16.dp)) {
-                GoatStateCard(
-                    icon = Icons.Rounded.Terminal,
-                    headline = "Connecting terminal sessions",
-                    detail = "Loading remote PTY sessions from active host.",
-                    isLoading = true,
-                )
+                GoatStateCard(Icons.Rounded.Terminal, "Connecting terminal sessions", "Loading remote PTY sessions from active host.", isLoading = true)
             }
             is TerminalLoadState.Failed -> Column(modifier = Modifier.padding(16.dp)) {
-                GoatStateCard(
-                    icon = Icons.Rounded.Warning,
-                    headline = "Terminal unavailable",
-                    detail = load.message,
-                    primaryLabel = stringResource(R.string.library_rn_1c79d42e902ff431),
-                    onPrimaryClick = viewModel::load,
-                )
+                GoatStateCard(Icons.Rounded.Warning, "Terminal unavailable", load.message, primaryLabel = stringResource(R.string.library_rn_1c79d42e902ff431), onPrimaryClick = viewModel::load)
             }
             is TerminalLoadState.Loaded -> {
                 if (state.sessions.isEmpty()) {
                     Column(modifier = Modifier.padding(16.dp)) {
-                        GoatStateCard(
-                            icon = Icons.Rounded.Terminal,
-                            headline = "No active terminal sessions",
-                            detail = "Start a remote shell session on the active GOAT host.",
-                            primaryLabel = "New session",
-                            onPrimaryClick = { viewModel.createSession() },
-                        )
+                        GoatStateCard(Icons.Rounded.Terminal, "No active terminal sessions", "Start a remote shell session on the active GOAT host.", primaryLabel = "New session", onPrimaryClick = { viewModel.createSession() })
                     }
                 } else {
                     val active = state.activeSession
@@ -677,11 +660,17 @@ fun TerminalComposeSheet(
         sending = true
         errorMessage = null
         scope.launch {
-            val result = onSendPayload(payload)
-            sending = false
-            when (result) {
-                is CoreValueResult.Success -> onDismiss()
-                is CoreValueResult.Failure -> errorMessage = result.message
+            try {
+                when (val result = onSendPayload(payload)) {
+                    is CoreValueResult.Success -> onDismiss()
+                    is CoreValueResult.Failure -> errorMessage = result.message
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                errorMessage = error.message ?: "Could not send paste."
+            } finally {
+                sending = false
             }
         }
     }
@@ -774,7 +763,7 @@ fun TerminalComposeSheet(
                     modifier = Modifier.weight(1f).heightIn(min = GoatTokens.MinTouchTarget),
                 ) {
                     if (sending) {
-                        CircularProgressIndicator(strokeWidth = 2.dp, color = colors.onPrimary, modifier = Modifier.size(16.dp).padding(end = 6.dp))
+                        CircularProgressIndicator(strokeWidth = 2.dp, color = colors.onPrimary, modifier = Modifier.padding(end = 6.dp).size(16.dp))
                     }
                     Text("Send & Enter", fontWeight = FontWeight.SemiBold)
                 }
