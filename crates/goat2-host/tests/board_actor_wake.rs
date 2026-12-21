@@ -1185,8 +1185,10 @@ async fn goat_call(t: &T, thread: &ThreadId, path: &str, args: serde_json::Value
     }
 }
 
-/// Hotfix 2026-12-16: a board a thread creates by using it (here `board.plan.update`) is
-/// `board_only`, so a routine result of a child on it goes to the board and wakes nobody.
+/// Hotfix 2026-12-16 (+ #6822 settled-work quiescence): a board a thread creates by using it
+/// (here `board.plan.update`) is `board_only`, so a routine result of a child on it goes to the
+/// board without waking the parent while a sibling worker is still active, and wakes the idle
+/// parent once via a board wake when the last active worker settles.
 #[tokio::test]
 async fn a_board_created_over_mcp_is_board_only_so_a_routine_child_result_stays_on_it() {
     let t = setup().await;
@@ -1201,20 +1203,40 @@ async fn a_board_created_over_mcp_is_board_only_so_a_routine_child_result_stays_
         Some(Wake::BoardOnly)
     );
     let me = caller(&t, &parent).await;
-    let child = start_child(&t, &me, None).await;
-    eventually("child running", || running(&t, &child)).await;
-    // The child uses the board, which enrols it as a member.
+    let child1 = start_child(&t, &me, None).await;
+    let child2 = start_child(&t, &me, None).await;
+    eventually("children running", || {
+        running(&t, &child1) && running(&t, &child2)
+    })
+    .await;
+    // Both children use the board, which enrols them as active members.
     let read = serde_json::json!({"boardId": board.as_str()});
-    goat_call(&t, &child, "board.read", read).await;
-    t.fake.finish_turn(&parent, "started the child");
+    goat_call(&t, &child1, "board.read", read.clone()).await;
+    goat_call(&t, &child2, "board.read", read).await;
+    t.fake.finish_turn(&parent, "started the children");
     eventually("parent idle", || !running(&t, &parent)).await;
-    t.fake.finish_turn(&child, "the child result");
-    eventually("child reported", || reported(&t, &parent) == 1).await;
+    // First child finishes while sibling child2 is still active -> stays silent on board_only.
+    t.fake.finish_turn(&child1, "the first child result");
+    eventually("first child reported", || reported(&t, &parent) == 1).await;
     let done = done_events(&t, &parent);
-    assert_eq!(done.len(), 1, "the result is on the board");
-    assert!(done[0].text.contains("the child result"));
+    assert_eq!(done.len(), 1, "the first result is on the board");
+    assert!(done[0].text.contains("the first child result"));
     assert_eq!(child_wakes(&t, &parent), 0, "no child-finished wake");
-    assert_eq!(turns(&t, &parent), 1, "the parent ran no second turn");
+    assert_eq!(
+        accepted(&t, &parent, "board-wake:").len(),
+        0,
+        "no board wake while sibling worker is still active"
+    );
+    assert_eq!(turns(&t, &parent), 1, "the parent ran no second turn yet");
+
+    // Second (last) child finishes -> settled-work quiescence wakes idle parent once via board wake.
+    t.fake.finish_turn(&child2, "the second child result");
+    eventually("quiescence board wake starts parent", || {
+        turns(&t, &parent) == 2 && accepted(&t, &parent, "board-wake:").len() == 1
+    })
+    .await;
+    assert_eq!(child_wakes(&t, &parent), 0, "no child-finished wake");
+    assert_eq!(done_events(&t, &parent).len(), 2);
 }
 
 /// Hotfix 2026-12-16: a post that is both addressed to a thread and satisfies its parked

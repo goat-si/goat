@@ -77,13 +77,23 @@ fun LibraryScreen(
     var pickerOpen by remember { mutableStateOf(false) }
     var selectionVersion by remember { mutableIntStateOf(0) }
     val activity = workspace.threads.groupBy { it.environmentId }.mapValues { (_, threads) -> threads.maxOf { it.updatedEpochMs } }
+    val activeHostId = hosts.firstOrNull { it.isActive }?.id
+    val onlineHostIds = remember(hosts) { hosts.filter { it.isOnline }.mapTo(HashSet()) { it.id } }
     val machines = orderedLibraryMachines(
         workspace.fleetMachines() + remoteMachines.map { (id, name) -> FleetMachine(id, name, FleetStatus.OFFLINE) },
         activity,
+        activeHostId = activeHostId,
     )
-    val activeId = remember(hosts, machines, sharedId, revision, selectionVersion, remoteMachines) {
+    val activeId = remember(hosts, machines, sharedId, revision, selectionVersion, remoteMachines, onlineHostIds, activeHostId) {
         val orderedHostIds = machines.map { it.id }.filter { id -> hosts.any { it.id == id } }
-        selection.resolve(sharedId, revision, orderedHostIds, remoteMachines.keys)
+        selection.resolve(
+            sharedId = sharedId,
+            sharedRevision = revision,
+            browsableIds = orderedHostIds,
+            remoteIds = remoteMachines.keys,
+            onlineIds = onlineHostIds,
+            preferredActiveId = activeHostId,
+        )
     }
     val host = hosts.firstOrNull { it.id == activeId }
     val remoteName = activeId?.let { remoteMachines[it] }

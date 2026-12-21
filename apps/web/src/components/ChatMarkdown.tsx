@@ -230,6 +230,7 @@ import {
   nodeToPlainText,
 } from "./chat/MarkdownCodeBlock.logic";
 import { reportMarkdownActionFailure } from "./chat/markdownActionFailure";
+import { isSelectionClick } from "./chat/selectionClick";
 import { streamedThisSession, useShouldFadeStreaming } from "./chat/useStreamingReveal";
 import { getSyntaxHighlighterPromise } from "../lib/syntaxHighlighting";
 import {
@@ -1177,11 +1178,17 @@ const CHAT_MARKDOWN_COMPONENTS = {
           className={cn(props.className, pullRequestAutolink === "commit" && "font-mono")}
           data-markdown-copy={pullRequestCopy}
           data-markdown-image-link={!hasText || undefined}
+          draggable={false}
           href={href}
           target={isSameDocumentLink ? undefined : "_blank"}
           rel={isSameDocumentLink ? undefined : "noopener noreferrer"}
           onClick={(event) => {
             onClick?.(event);
+            if (isSelectionClick(event)) {
+              event.preventDefault();
+              event.stopPropagation();
+              return;
+            }
             if (isSameDocumentLink && href) {
               handleMarkdownFragmentClick(event, href);
               return;
@@ -1252,10 +1259,10 @@ const CHAT_MARKDOWN_COMPONENTS = {
           }}
           onContextMenu={(event) => {
             if (!href || !faviconHost) return;
-            event.preventDefault();
-            event.stopPropagation();
             const showContextMenu = contextMenuForEvent(event);
             if (!showContextMenu) return;
+            event.preventDefault();
+            event.stopPropagation();
             const threadLinkAction = !canOperateHost
               ? undefined
               : linkedThreadPullRequestFor(href) !== null

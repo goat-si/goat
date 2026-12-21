@@ -4,7 +4,9 @@ import type { PoolFailoverNotice } from "./PoolFailoverNotice.ts";
 /**
  * `host_status.poolBrain`: the Pool's brain as this machine's replica of the control record shows it. Sent only
  * while the Pool switch (`GOAT2_POOL`) is on and this machine is in a Pool with a running control record;
- * omitted otherwise, as a host before this field sends. Present means the host answers `pool_primary_set`.
+ * omitted otherwise, as a host before this field sends. In manual Pool mode (`host_status.poolOwner` absent)
+ * the host answers `pool_primary_set`; in Automatic Hub mode (`host_status.poolOwner` present) Hub transfers
+ * replace `pool_primary_set`.
  */
 export type PoolBrainStatus = {
 /**

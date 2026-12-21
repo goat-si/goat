@@ -24,6 +24,7 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "thread_start_mcp_result",
         "thread_launch_mcp_input",
         "thread_launch_mcp_result",
+        "thread_list_mcp_input",
         "thread_reply_wait",
         "thread_reply_outcome",
         "thread_replies_snapshot",

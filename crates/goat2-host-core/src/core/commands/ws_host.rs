@@ -782,6 +782,10 @@ impl WsHost for Host {
         crate::mcp::remote_dispatch::handle_peer_rpc_with_access(self, peer, request, Some(access))
             .await
     }
+
+    fn audit_data_dir(&self) -> Option<std::path::PathBuf> {
+        Some(self.inner.opts.data_dir.clone())
+    }
     fn opencodex_child_link(&self) -> Option<goat2_host_ports::opencodex_child_link::Handle> {
         Some(self.fleet_updater().child_link().clone())
     }

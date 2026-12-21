@@ -803,7 +803,10 @@ async fn start_inner(
             crate::search::catch_up_at_start(index, recovering.store().clone()).await;
         }
         match recovering.start(&settled).await {
-            Ok(()) => recovering.start_scheduler_webhook_consumer(gateway_store),
+            Ok(()) => goat2_host_bot::bot::auto_hub::webhook_transfer::start_webhook_ingress(
+                &recovering,
+                gateway_store,
+            ),
             Err(err) => tracing::error!(%err, "recovery failed: writes and new runs stay closed"),
         }
     });

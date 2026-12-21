@@ -14,7 +14,7 @@ struct SettingsPreferencesTests {
     @Test func emptyStorageResolvesToRNDefaults() {
         let preferences = SettingsPreferences(storage: MemoryPreferenceStorage())
         let document = preferences.document
-        #expect(document.resolvedLanguage == "en")
+        #expect(document.resolvedLanguage == "system")
         #expect(document.resolvedComposerEnterBehavior == .send)
         #expect(document.resolvedFollowUpBehavior == .steer)
         #expect(document.resolvedProjectGroupingMode == .repository)

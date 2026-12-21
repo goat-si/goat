@@ -19,9 +19,8 @@ import org.json.JSONObject
 import si.goat.mobile.BuildConfig
 import si.goat.mobile.app.MainActivity
 import si.goat.mobile.R
-import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.auth.NotificationPrivacyMode
-import si.goat.mobile.features.bots.string
+import si.goat.mobile.navigation.RustWave2WireAndFindAdapter
 
 /** Deterministic, non-zero per-notification requestCode preventing Android PendingIntent collisions. */
 internal fun notificationPendingIntentRequestCode(
@@ -48,13 +47,39 @@ internal class PhoneAlertPoster(
     private val pushRegistered: () -> Boolean = { false },
     private val threadName: (String, String) -> String? = { _, _ -> null },
 ) {
+    private val coordinator = RustDiagnosticsAndNotificationBridge.createNotificationCoordinator(coalesceWindowMs = 0L)
     private val seen = LinkedHashSet<String>()
+    private var lastDismissFallbackSeq = 0L
+    private fun safeCoordinatorId(raw: String): String =
+        raw.replace('/', '_').replace('\\', '_').let { if (it == "." || it == "..") "id_$it" else it }.take(256)
+
     // Android retains delivered alerts across process death. Reconcile against the OS, independently
     // of the bounded event deduplication window. The private extras carry only opaque routing IDs.
     @Synchronized private fun dismiss(host: String, frame: JSONObject) {
         val thread = frame.id("threadId") ?: return
-        val manager = context.getSystemService(NotificationManager::class.java) ?: return
         val request = frame.id("requestId")
+        val explicitSeq = if (frame.has("sequence") && !frame.isNull("sequence")) frame.optLong("sequence", 0L) else 0L
+        val seq = if (explicitSeq > 0L) {
+            lastDismissFallbackSeq = maxOf(lastDismissFallbackSeq, explicitSeq)
+            explicitSeq
+        } else {
+            maxOf(System.currentTimeMillis(), lastDismissFallbackSeq + 1L).also { lastDismissFallbackSeq = it }
+        }
+        val reason = frame.optString("reason", "")
+        val dismissAction = runCatching {
+            coordinator.evaluateDismiss(
+                RustDismissDirective(
+                    eventId = safeCoordinatorId(frame.id("eventId") ?: "dismiss-$host-$thread-$reason-${request.orEmpty()}-$seq"),
+                    environmentId = safeCoordinatorId(host),
+                    threadId = safeCoordinatorId(thread),
+                    requestId = request?.let(::safeCoordinatorId),
+                    sequence = seq,
+                    badgeCount = null,
+                ),
+            )
+        }.getOrNull()
+        if (dismissAction == RustNotificationActionKind.IGNORE) return
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
         val last = frame.optInt("threadOpenAsks", -1) == 0
         for (active in manager.activeNotifications) {
             val data = active.notification.extras
@@ -109,11 +134,11 @@ internal class PhoneAlertPoster(
         val event = frame.id("eventId") ?: return
         val key = Uri.encode(env) + "/" + Uri.encode(event)
         if (key in seen) return
-        val (channel, resource) = when (kind) {
-            "bot_reply" -> "bot_replies" to R.string.notifications_generic_bot_reply
-            "needs_you" -> "needs_you" to R.string.notifications_generic_needs_attention
-            "turn_completed" -> "turn_updates" to R.string.notifications_generic_turn_finished
-            "turn_failed" -> "turn_updates" to R.string.notifications_generic_turn_failed
+        val (channel, resource, category) = when (kind) {
+            "bot_reply" -> Triple("bot_replies", R.string.notifications_generic_bot_reply, RustNotificationCategory.BOT_REPLY)
+            "needs_you" -> Triple("needs_you", R.string.notifications_generic_needs_attention, RustNotificationCategory.NEEDS_APPROVAL)
+            "turn_completed" -> Triple("turn_updates", R.string.notifications_generic_turn_finished, RustNotificationCategory.TURN_COMPLETED)
+            "turn_failed" -> Triple("turn_updates", R.string.notifications_generic_turn_failed, RustNotificationCategory.TURN_FAILED)
             else -> return
         }
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
@@ -127,15 +152,9 @@ internal class PhoneAlertPoster(
             if (configuredChannel.importance == NotificationManager.IMPORTANCE_NONE) return
         }
         val bot = frame.id("botId")
+        val request = frame.id("requestId") ?: if (legacy) frame.optJSONObject("request")?.id("requestId") else null
         val scheme = BuildConfig.APP_SCHEME
-        val normalizedThreadId = thread?.let { rawThread ->
-            when {
-                rawThread.startsWith("::$") -> HostScopedThreadId.parse(rawThread, env)
-                    .takeIf { it.environmentId == env }?.threadId ?: rawThread
-                rawThread.startsWith("$env::") -> rawThread.removePrefix("$env::").ifEmpty { rawThread }
-                else -> rawThread
-            }
-        }
+        val normalizedThreadId = thread?.let { RustWave2WireAndFindAdapter.unwrapThreadId(it, env) }
         val uri = if ((legacy || normalizedThreadId == null) && bot != null) {
             Uri.parse("$scheme://bot").buildUpon()
                 .appendQueryParameter("botId", bot)
@@ -146,12 +165,32 @@ internal class PhoneAlertPoster(
                 .appendPath(env)
                 .appendPath(rawThreadId)
         }.appendQueryParameter("eventId", event).build()
+        val rustPrivacy = if (privacy == NotificationPrivacyMode.FULL) RustNotificationPrivacyMode.FULL_PREVIEW else RustNotificationPrivacyMode.SAFE_GENERIC
+        val decision = runCatching {
+            coordinator.evaluateIncoming(
+                RustIncomingNotification(
+                    eventId = safeCoordinatorId(event),
+                    source = RustNotificationSource.LOCAL_SOCKET,
+                    category = category,
+                    environmentId = safeCoordinatorId(env),
+                    threadId = normalizedThreadId?.let(::safeCoordinatorId),
+                    botId = bot?.let(::safeCoordinatorId),
+                    requestId = request?.let(::safeCoordinatorId),
+                    rawTitle = null,
+                    rawSubtitle = null,
+                    rawBody = frame.opt("preview") as? String,
+                    badgeCount = null,
+                ),
+                rustPrivacy,
+                System.currentTimeMillis(),
+            )
+        }.getOrNull()
+        if (decision != null && decision.action != RustNotificationActionKind.DISPLAY) return
         val intent = Intent(Intent.ACTION_VIEW, uri, context, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         intent.putExtra("environmentId", env).putExtra("kind", if (legacy) "goat-bot-attention" else kind)
         thread?.let { intent.putExtra("threadId", it) }
         bot?.let { intent.putExtra("botId", it) }
-        val request = frame.id("requestId") ?: if (legacy) frame.optJSONObject("request")?.id("requestId") else null
         request?.let { intent.putExtra("requestId", it) }
         if (legacy) {
             (frame.id("taskId") ?: frame.id("threadId"))?.let { intent.putExtra("taskId", it) }

@@ -4,6 +4,7 @@ import SwiftUI
 /// loading, error, the read-only reader and the folder / file list. It owns its scroll view, like RN.
 public struct HostMemoryBrowserView<Footer: View>: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable var model: HostMemoryBrowserModel
     let connected: Bool
     let supported: Bool
@@ -30,6 +31,10 @@ public struct HostMemoryBrowserView<Footer: View>: View {
     private struct ConnectionKey: Equatable {
         let connected: Bool
         let supported: Bool
+    }
+
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
     }
 
     public var body: some View {
@@ -90,7 +95,10 @@ public struct HostMemoryBrowserView<Footer: View>: View {
             HStack(spacing: 8) {
                 LibraryCapsuleButton("Browse files", action: onBrowseFiles)
                 if supported {
-                    LibraryCapsuleButton("Retry", accessibilityLabel: "Retry loading memory") {
+                    LibraryCapsuleButton(
+                        GoatL10n.string(.actionRetry, locale: effectiveLocale),
+                        accessibilityLabel: "Retry loading memory"
+                    ) {
                         Task { await model.load() }
                     }
                 }
@@ -102,7 +110,11 @@ public struct HostMemoryBrowserView<Footer: View>: View {
     private func errorCard(_ message: String) -> some View {
         LibraryMessageCard(title: "Could not load memory", message: message) {
             HStack(spacing: 8) {
-                LibraryCapsuleButton("Retry", accessibilityLabel: "Retry loading memory", isPrimary: true) {
+                LibraryCapsuleButton(
+                    GoatL10n.string(.actionRetry, locale: effectiveLocale),
+                    accessibilityLabel: "Retry loading memory",
+                    isPrimary: true
+                ) {
                     Task { await model.load() }
                 }
                 LibraryCapsuleButton("Browse files", action: onBrowseFiles)
@@ -184,7 +196,7 @@ public struct HostMemoryBrowserView<Footer: View>: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Refresh memory")
+            .accessibilityLabel(GoatL10n.string(.memoryRefresh, locale: effectiveLocale))
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 6)
@@ -233,7 +245,10 @@ public struct HostMemoryBrowserView<Footer: View>: View {
             message: "Memories saved on \(model.machineLabel) in ~/.goat2/memory will appear here."
         ) {
             HStack(spacing: 8) {
-                LibraryCapsuleButton("Refresh", accessibilityLabel: "Refresh memory") {
+                LibraryCapsuleButton(
+                    GoatL10n.string(.actionRefresh, locale: effectiveLocale),
+                    accessibilityLabel: GoatL10n.string(.memoryRefresh, locale: effectiveLocale)
+                ) {
                     Task { await model.load() }
                 }
                 LibraryCapsuleButton("Browse files", action: onBrowseFiles)

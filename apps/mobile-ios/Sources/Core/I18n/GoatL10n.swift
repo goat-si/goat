@@ -284,13 +284,27 @@ public enum GoatL10n {
     // MARK: - Locale-Aware Korean Typography (DESIGN.md: >= 600 bold/emphasis, tracking 0, >= 12pt floor)
 
     /// Returns `true` when `locale` uses Korean (`ko`, `ko-KR`, `ko_KR`, etc.).
-    public static func isKoreanLocale(_ locale: Locale = .current) -> Bool {
+    public static func isKoreanLocale(_ locale: Locale = GoatL10n.activeLocale) -> Bool {
         GoatSupportedLocale.resolve(from: locale).isKorean
+    }
+
+    /// Resolves the effective typography locale: honors explicit `@Environment(\.locale)` overrides,
+    /// and otherwise falls back to `activeLocale` so sheets/popovers never bypass in-app language selection.
+    public static func effectiveTypographyLocale(
+        environmentLocale: Locale,
+        activeLocale: Locale = GoatL10n.activeLocale,
+        systemLocale: Locale = .autoupdatingCurrent
+    ) -> Locale {
+        if environmentLocale.identifier != systemLocale.identifier {
+            return environmentLocale
+        }
+        return activeLocale
     }
 
     /// Clamps any reading font size to the `DESIGN.md` `12pt` hard floor (`FE-TYPO-FLOOR-01`, `INV-07`).
     public static func clampedFontSize(_ size: CGFloat) -> CGFloat {
-        max(size, minimumReadableFontSize)
+        guard size.isFinite else { return minimumReadableFontSize }
+        return max(size, minimumReadableFontSize)
     }
 
     /// Resolves font weight per `DESIGN.md`:
@@ -298,7 +312,7 @@ public enum GoatL10n {
     /// - Promotes Korean emphasis/medium/bold weights to `.semibold` (`>= 600`) so Hangul strokes never wash out.
     public static func fontWeight(
         for baseWeight: Font.Weight,
-        locale: Locale = .current
+        locale: Locale = GoatL10n.activeLocale
     ) -> Font.Weight {
         let isKorean = isKoreanLocale(locale)
         switch baseWeight {
@@ -317,7 +331,7 @@ public enum GoatL10n {
     /// Guaranteed `>= 600` for Korean bold/emphasis weights per `DESIGN.md`.
     public static func numericFontWeight(
         for baseWeight: Font.Weight,
-        locale: Locale = .current
+        locale: Locale = GoatL10n.activeLocale
     ) -> Int {
         switch fontWeight(for: baseWeight, locale: locale) {
         case .regular:
@@ -331,21 +345,22 @@ public enum GoatL10n {
 
     /// Preferred emphasis weight for interactive titles, chrome breadcrumbs, and active rows:
     /// `.semibold` (`600`) in Korean, `.medium` (`500`) in non-Korean locales (`DESIGN.md` §399).
-    public static func emphasisWeight(for locale: Locale = .current) -> Font.Weight {
+    public static func emphasisWeight(for locale: Locale = GoatL10n.activeLocale) -> Font.Weight {
         fontWeight(for: .medium, locale: locale)
     }
 
     /// Preferred bold/heading weight (`600` / `.semibold`, guaranteed `>= 600` for Korean).
-    public static func boldWeight(for locale: Locale = .current) -> Font.Weight {
+    public static func boldWeight(for locale: Locale = GoatL10n.activeLocale) -> Font.Weight {
         fontWeight(for: .semibold, locale: locale)
     }
 
     /// Returns `0` tracking for Korean body copy (`DESIGN.md` §394 `letter-spacing: 0`) and `baseTracking` otherwise.
     public static func tracking(
         for baseTracking: CGFloat = 0,
-        locale: Locale = .current
+        locale: Locale = GoatL10n.activeLocale
     ) -> CGFloat {
-        isKoreanLocale(locale) ? 0 : baseTracking
+        guard baseTracking.isFinite else { return 0 }
+        return isKoreanLocale(locale) ? 0 : baseTracking
     }
 
     /// Builds a locale-aware system font obeying both the `12pt` hard floor and Korean `>= 600` weight rule.
@@ -353,7 +368,7 @@ public enum GoatL10n {
         size: CGFloat,
         weight: Font.Weight = .regular,
         design: Font.Design = .default,
-        locale: Locale = .current
+        locale: Locale = GoatL10n.activeLocale
     ) -> Font {
         Font.system(
             size: clampedFontSize(size),
@@ -372,9 +387,10 @@ private struct GoatLocalizedFontModifier: ViewModifier {
     let baseTracking: CGFloat
 
     func body(content: Content) -> some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         content
-            .font(GoatL10n.font(size: size, weight: weight, design: design, locale: locale))
-            .tracking(GoatL10n.tracking(for: baseTracking, locale: locale))
+            .font(GoatL10n.font(size: size, weight: weight, design: design, locale: effectiveLocale))
+            .tracking(GoatL10n.tracking(for: baseTracking, locale: effectiveLocale))
     }
 }
 

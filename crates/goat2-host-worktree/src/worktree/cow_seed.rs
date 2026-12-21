@@ -137,6 +137,10 @@ fn is_unsupported_cow_errno(raw: Option<i32>) -> bool {
     )
 }
 
+/// macOS `<sys/clonefile.h>` flag: do not follow a symlink at `src` or `dst`.
+#[cfg(target_os = "macos")]
+const CLONE_NOFOLLOW: u32 = 0x0001;
+
 #[cfg(target_os = "macos")]
 fn os_macos_clonefile(src: &Path, dst: &Path) -> Result<(), CowCloneError> {
     use std::ffi::CString;
@@ -146,7 +150,7 @@ fn os_macos_clonefile(src: &Path, dst: &Path) -> Result<(), CowCloneError> {
     let dst_c = CString::new(dst.as_os_str().as_bytes())
         .map_err(|e| CowCloneError::Io(std::io::Error::new(std::io::ErrorKind::InvalidInput, e)))?;
     // SAFETY: both paths are valid NUL-terminated C strings; CLONE_NOFOLLOW prevents symlink follow.
-    let rc = unsafe { libc::clonefile(src_c.as_ptr(), dst_c.as_ptr(), libc::CLONE_NOFOLLOW) };
+    let rc = unsafe { libc::clonefile(src_c.as_ptr(), dst_c.as_ptr(), CLONE_NOFOLLOW) };
     if rc == 0 {
         return Ok(());
     }

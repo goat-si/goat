@@ -280,6 +280,26 @@ extension LiveGoatCoreClient {
         )
     }
 
+    /// Returns true only when the transport environment (and any remote fleet peer) backing `sessionID`
+    /// currently has an active connected socket (and online fleet state, if remote).
+    func isTerminalEnvironmentOnline(sessionID: String) -> Bool {
+        guard let target = try? resolveStoredTerminalTarget(sessionID: sessionID) else {
+            return false
+        }
+        let envID = target.transportEnvironmentID
+        let transportOnline = lock.withLock {
+            pairedMachines[envID] != nil && socketIDByEnv[envID] != nil && !revokedEnvIDs.contains(envID)
+        }
+        guard transportOnline else { return false }
+        if let remoteNodeID = target.remoteMachine?.nodeID {
+            let connectedTransports = Set(connectedEnvironmentIDs())
+            if let peer = frames.catalog.fleetPeer(nodeID: remoteNodeID, connectedTransports: connectedTransports) {
+                return peer.isOnline
+            }
+        }
+        return true
+    }
+
     static func resolveLiveClient(
         from client: any GoatCoreClientProtocol
     ) async -> LiveGoatCoreClient? {

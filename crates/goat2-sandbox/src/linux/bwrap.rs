@@ -1,37 +1,55 @@
-//! Linux Bubblewrap (`bwrap`) mount-namespace credential masking and `/proc/self/fd` fd-passing.
+//! Linux Bubblewrap (`bwrap`) mount-namespace credential masking, FD-pinned mounts
+//! (`--bind-fd` / `--ro-bind-fd`), and `/proc/self/fd` fd-passing.
 //!
 //! Landlock LSM is strictly additive (allow-only) and cannot carve out denied subpaths inside an
 //! allowed read root. Bubblewrap complements Landlock+Seccomp by constructing a default-deny mount
 //! namespace that:
-//! - Binds only explicitly permitted `read_paths` (`--ro-bind`) and `write_paths` (`--bind`) —
-//!   never mounting `--ro-bind / /`.
+//! - Binds only explicitly permitted `read_paths` (`--ro-bind-fd` or `--ro-bind`) and
+//!   `write_paths` (`--bind-fd` or `--bind`) — never mounting `--ro-bind / /`.
+//! - Passes raw [`std::ffi::OsString`] mount paths (zero `to_string_lossy()`) through NUL-delimited
+//!   `--args <fd>` memfds so non-UTF-8 Unix mount paths are preserved verbatim without mangling.
+//! - Uses FD-pinned mounts (`--bind-fd` / `--ro-bind-fd`) with component-walked `O_NOFOLLOW`
+//!   descriptors and pre/post ancestor `(dev, ino)` swap verification when `bwrap` supports them,
+//!   falling back safely to `--bind` / `--ro-bind` when `bwrap` lacks `--bind-fd`.
 //! - Masks credential directories with empty `--tmpfs <dir>` mounts and masks individual
 //!   credential files with `--ro-bind-data <empty_fd> <file>` (never `--tmpfs` on regular files,
 //!   which fails with `ENOTDIR`), ordered after parent binds and before nested worktree binds.
 //! - Isolates the network namespace with `--unshare-net` (for `Deny` and `ProxyOnly`), binding
 //!   only the proxy Unix domain socket when `ProxyOnly { proxy_socket: Some(sock) }` is requested.
-//! - Passes argument lists (`--args <fd>`), seccomp BPF programs (`--seccomp <fd>`), and masked
-//!   empty file contents (`--ro-bind-data <fd> <dest>`) through unlinked inherited descriptors
-//!   (`fd >= 3`, referenced via `/proc/self/fd/<fd>`) so no sensitive configuration or policy data
-//!   touches `/proc/<pid>/cmdline` or world-readable temp files.
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
 
 use crate::credentials::{CredentialMaskKind, unix_credential_targets_for_home};
 use crate::error::SandboxError;
-use crate::linux::{SeccompArch, build_linux_plan_for_pid};
+use crate::linux::{SeccompArch, compile_seccomp_plan_for_bwrap};
 use crate::policy::{NetworkPolicy, SandboxPolicy, is_unix_absolute};
-use crate::unix_paths::{canonicalize_unix_path, normalize_lexical_unix, validate_unix_write_path};
+use crate::safety_gate::ImmutableSafetyGate;
+#[cfg(unix)]
+use crate::unix_paths::{canonicalize_unix_os_path, validate_unix_write_os_path};
+#[cfg(not(unix))]
+use crate::unix_paths::{canonicalize_unix_path, validate_unix_write_path};
+use crate::unix_paths::{
+    is_same_or_ancestor_bytes, normalize_lexical_unix, normalize_lexical_unix_bytes,
+};
 
 #[cfg(target_os = "linux")]
 #[path = "bwrap_exec.rs"]
 mod exec;
+#[path = "bwrap_fd_bind.rs"]
+mod fd_bind;
 #[path = "bwrap_file_mask.rs"]
 mod file_mask;
 
 #[cfg(target_os = "linux")]
 pub use exec::exec_bwrap_sandbox;
+#[cfg(unix)]
+pub use fd_bind::open_pinned_mount_fd;
+pub use fd_bind::{
+    AncestorIdentity, BwrapBindMode, bwrap_binary_supports_bind_fd, bwrap_help_supports_bind_fd,
+    capture_ancestor_chain, probe_bwrap_bind_fd_support, verify_ancestor_chain,
+};
 pub use file_mask::{
     BwrapFileMaskCache, FileMaskCacheEntry, ParentDirIdentity, encode_bwrap_args_fd,
     encode_seccomp_bpf_bytes, proc_self_fd_path, resolve_trusted_bwrap_binary,
@@ -50,6 +68,12 @@ pub enum BwrapFdKind {
     SeccompBpf,
     /// Empty read-only file overlay delivered via `--ro-bind-data <fd> <target>`.
     MaskedFileData { target: PathBuf },
+    /// FD-pinned bind mount (`--bind-fd <fd> <dest>` or `--ro-bind-fd <fd> <dest>`).
+    BindMount {
+        source: PathBuf,
+        dest: PathBuf,
+        read_only: bool,
+    },
 }
 
 /// One inherited file descriptor binding prepared for `bwrap`.
@@ -61,42 +85,242 @@ pub struct BwrapFdBinding {
     pub proc_fd_path: String,
     /// Purpose of this descriptor.
     pub kind: BwrapFdKind,
-    /// Exact byte payload written to the sealed, rewound memfd.
+    /// Exact byte payload written to the sealed, rewound memfd (empty for [`BwrapFdKind::BindMount`]).
     pub payload: Vec<u8>,
 }
 
 /// Compiled Bubblewrap execution plan (cross-platform inspectable).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BubblewrapPlan {
-    /// Ordered `bwrap` arguments (delivered via `--args <fd>`, never on argv).
-    pub args: Vec<String>,
-    /// Inherited descriptors (`fd >= 3`) to materialize as sealed rewound memfds.
+    /// Ordered raw `OsString` `bwrap` arguments (delivered via `--args <fd>`, never on argv).
+    pub args: Vec<OsString>,
+    /// Inherited descriptors (`fd >= 3`) to materialize (sealed memfds and/or pinned mount fds).
     pub fd_bindings: Vec<BwrapFdBinding>,
+    /// Whether mounts were compiled in FD-pinned (`--bind-fd`/`--ro-bind-fd`) or fallback mode.
+    pub bind_mode: BwrapBindMode,
     /// Credential directories masked via `--tmpfs`.
     pub masked_dirs: Vec<PathBuf>,
     /// Credential files masked via `--ro-bind-data <empty_fd> <dest>`.
     pub masked_files: Vec<PathBuf>,
     /// Verified parent `(dev, ino)` cache entries captured for `masked_files` when `existing_only` is true.
     pub file_mask_entries: Vec<FileMaskCacheEntry>,
+    /// Verified ancestor `(dev, ino)` chains captured for mount sources when `existing_only` is true.
+    pub mount_ancestor_chains: Vec<Vec<AncestorIdentity>>,
     /// Whether `--unshare-net` is active.
     pub unshare_net: bool,
     /// Optional proxy Unix domain socket bind-mounted into the isolated netns.
     pub proxy_socket_bind: Option<PathBuf>,
 }
 
-fn is_goat_worktree_path(path: &str) -> bool {
-    let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
-    segments
-        .windows(3)
-        .any(|w| matches!(w[0], ".goat2" | ".goat2-dev" | ".goat2-release") && w[1] == "worktrees")
+#[derive(Debug, Clone)]
+struct MountSpec {
+    lexical: PathBuf,
+    canonical: PathBuf,
 }
 
-fn path_is_same_or_under(ancestor: &str, candidate: &str) -> bool {
-    candidate == ancestor
-        || ancestor == "/"
-        || candidate
-            .strip_prefix(ancestor)
-            .is_some_and(|rest| rest.starts_with('/'))
+fn os_bytes(path: &Path) -> Result<&[u8], SandboxError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        Ok(path.as_os_str().as_bytes())
+    }
+    #[cfg(not(unix))]
+    {
+        path.to_str()
+            .map(str::as_bytes)
+            .ok_or_else(|| SandboxError::InvalidPath {
+                field: "path",
+                path: "<non-utf8-path>".to_string(),
+                reason: "path must be valid UTF-8 on non-Unix platforms",
+            })
+    }
+}
+
+fn path_from_unix_bytes(bytes: Vec<u8>) -> Result<PathBuf, SandboxError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        Ok(PathBuf::from(OsString::from_vec(bytes)))
+    }
+    #[cfg(not(unix))]
+    {
+        String::from_utf8(bytes)
+            .map(PathBuf::from)
+            .map_err(|_| SandboxError::InvalidPath {
+                field: "path",
+                path: "<non-utf8-path>".to_string(),
+                reason: "path must be valid UTF-8 on non-Unix platforms",
+            })
+    }
+}
+
+fn diag_path(path: &Path) -> String {
+    path.to_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("<non-utf8-unix-path len={}>", path.as_os_str().len()))
+}
+
+fn normalize_unix_path_os(field: &'static str, path: &Path) -> Result<PathBuf, SandboxError> {
+    let bytes = os_bytes(path).map_err(|_| SandboxError::InvalidPath {
+        field,
+        path: diag_path(path),
+        reason: "path must be valid UTF-8 on non-Unix platforms",
+    })?;
+    if bytes.is_empty() || bytes[0] != b'/' {
+        return Err(SandboxError::InvalidPath {
+            field,
+            path: diag_path(path),
+            reason: "Linux Bubblewrap paths must be Unix absolute paths starting with '/'",
+        });
+    }
+    if bytes.contains(&0) {
+        return Err(SandboxError::InvalidPath {
+            field,
+            path: diag_path(path),
+            reason: "path must not contain NUL bytes",
+        });
+    }
+    path_from_unix_bytes(normalize_lexical_unix_bytes(bytes))
+}
+
+fn canonicalize_mount_os(field: &'static str, norm: &Path) -> Result<PathBuf, SandboxError> {
+    #[cfg(unix)]
+    {
+        canonicalize_unix_os_path(field, norm)
+    }
+    #[cfg(not(unix))]
+    {
+        let raw = norm.to_str().ok_or_else(|| SandboxError::InvalidPath {
+            field,
+            path: diag_path(norm),
+            reason: "path must be valid UTF-8",
+        })?;
+        canonicalize_unix_path(field, raw, raw).map(PathBuf::from)
+    }
+}
+
+fn canonical_unix_or_lexical_os(norm: &Path) -> PathBuf {
+    match std::fs::canonicalize(norm) {
+        Ok(canon) => {
+            if let Ok(bytes) = os_bytes(&canon)
+                && bytes.first() == Some(&b'/')
+                && let Ok(p) = path_from_unix_bytes(normalize_lexical_unix_bytes(bytes))
+            {
+                return p;
+            }
+            norm.to_path_buf()
+        }
+        Err(_) => norm.to_path_buf(),
+    }
+}
+
+fn is_goat_worktree_path_os(path: &Path) -> bool {
+    let Ok(bytes) = os_bytes(path) else {
+        return false;
+    };
+    let segments: Vec<&[u8]> = bytes
+        .split(|&b| b == b'/')
+        .filter(|s| !s.is_empty())
+        .collect();
+    segments.windows(3).any(|w| {
+        matches!(w[0], b".goat2" | b".goat2-dev" | b".goat2-release") && w[1] == b"worktrees"
+    })
+}
+
+fn path_is_same_or_under_os(ancestor: &Path, candidate: &Path) -> bool {
+    let (Ok(a), Ok(c)) = (os_bytes(ancestor), os_bytes(candidate)) else {
+        return false;
+    };
+    is_same_or_ancestor_bytes(a, c)
+}
+
+fn remap_under_bind_os(
+    bind_lexical: &Path,
+    bind_canon: &Path,
+    target_canon: &Path,
+) -> Option<PathBuf> {
+    let bind_lex_b = os_bytes(bind_lexical).ok()?;
+    let bind_can_b = os_bytes(bind_canon).ok()?;
+    let target_can_b = os_bytes(target_canon).ok()?;
+    if !is_same_or_ancestor_bytes(bind_can_b, target_can_b) {
+        return None;
+    }
+    let mut suffix = target_can_b.strip_prefix(bind_can_b).unwrap_or(b"");
+    while let Some(rest) = suffix.strip_prefix(b"/") {
+        suffix = rest;
+    }
+    if suffix.is_empty() {
+        return Some(bind_lexical.to_path_buf());
+    }
+    let mut out = Vec::with_capacity(bind_lex_b.len() + 1 + suffix.len());
+    if bind_lex_b == b"/" {
+        out.push(b'/');
+        out.extend_from_slice(suffix);
+    } else {
+        let mut trimmed = bind_lex_b;
+        while let Some(rest) = trimmed.strip_suffix(b"/") {
+            trimmed = rest;
+        }
+        out.extend_from_slice(trimmed);
+        out.push(b'/');
+        out.extend_from_slice(suffix);
+    }
+    path_from_unix_bytes(out).ok()
+}
+
+fn push_os(args: &mut Vec<OsString>, val: impl AsRef<OsStr>) {
+    args.push(val.as_ref().to_os_string());
+}
+
+fn alloc_bwrap_fd(next_fd: &mut i32, avoid_fd: Option<i32>) -> i32 {
+    if Some(*next_fd) == avoid_fd {
+        *next_fd += 1;
+    }
+    let fd = *next_fd;
+    *next_fd += 1;
+    fd
+}
+
+fn emit_bwrap_mount(
+    args: &mut Vec<OsString>,
+    fd_bindings: &mut Vec<BwrapFdBinding>,
+    next_fd: &mut i32,
+    avoid_fd: Option<i32>,
+    bind_mode: BwrapBindMode,
+    spec: &MountSpec,
+    read_only: bool,
+) -> Result<(), SandboxError> {
+    match bind_mode {
+        BwrapBindMode::FdPinned => {
+            let fd = alloc_bwrap_fd(next_fd, avoid_fd);
+            push_os(
+                args,
+                if read_only {
+                    "--ro-bind-fd"
+                } else {
+                    "--bind-fd"
+                },
+            );
+            push_os(args, fd.to_string());
+            push_os(args, &spec.lexical);
+            fd_bindings.push(BwrapFdBinding {
+                fd,
+                proc_fd_path: proc_self_fd_path(fd)?,
+                kind: BwrapFdKind::BindMount {
+                    source: spec.canonical.clone(),
+                    dest: spec.lexical.clone(),
+                    read_only,
+                },
+                payload: Vec::new(),
+            });
+        }
+        BwrapBindMode::PathFallback => {
+            push_os(args, if read_only { "--ro-bind" } else { "--bind" });
+            push_os(args, &spec.lexical);
+            push_os(args, &spec.lexical);
+        }
+    }
+    Ok(())
 }
 
 /// Build a fail-closed [`BubblewrapPlan`] for `policy` using the current process's candidate homes.
@@ -109,11 +333,6 @@ pub fn build_bwrap_plan(
 }
 
 /// Build a fail-closed [`BubblewrapPlan`] for explicit `homes` (cross-platform deterministic).
-///
-/// When `existing_only` is `true` (used at runtime on Linux), credential masks are emitted for
-/// targets whose parent or target path exists on disk so `bwrap` mount operations do not fail on
-/// missing home dotfiles; when `false` (planning/audit), all targets nested under a granted bind
-/// root (or explicitly requested in `policy.masked_paths`) are included deterministically.
 pub fn build_bwrap_plan_for_homes(
     policy: &SandboxPolicy,
     arch: SeccompArch,
@@ -121,46 +340,6 @@ pub fn build_bwrap_plan_for_homes(
     existing_only: bool,
 ) -> Result<BubblewrapPlan, SandboxError> {
     build_bwrap_plan_for_homes_with_avoid(policy, arch, homes, existing_only, None)
-}
-
-fn alloc_bwrap_fd(next_fd: &mut i32, avoid_fd: Option<i32>) -> i32 {
-    if Some(*next_fd) == avoid_fd {
-        *next_fd += 1;
-    }
-    let fd = *next_fd;
-    *next_fd += 1;
-    fd
-}
-
-fn canonical_unix_or_lexical(norm: &str) -> String {
-    match std::fs::canonicalize(norm) {
-        Ok(canon) => {
-            let s = canon.to_string_lossy();
-            if is_unix_absolute(&s) {
-                normalize_lexical_unix(&s)
-            } else {
-                norm.to_string()
-            }
-        }
-        Err(_) => norm.to_string(),
-    }
-}
-
-fn remap_under_bind(bind_lexical: &str, bind_canon: &str, target_canon: &str) -> Option<String> {
-    if !path_is_same_or_under(bind_canon, target_canon) {
-        return None;
-    }
-    let suffix = target_canon
-        .strip_prefix(bind_canon)
-        .unwrap_or("")
-        .trim_start_matches('/');
-    if suffix.is_empty() {
-        Some(bind_lexical.to_string())
-    } else if bind_lexical == "/" {
-        Some(format!("/{suffix}"))
-    } else {
-        Some(format!("{}/{suffix}", bind_lexical.trim_end_matches('/')))
-    }
 }
 
 /// Build a fail-closed [`BubblewrapPlan`] while skipping `avoid_fd` (e.g. launcher `--status-fd`).
@@ -171,33 +350,50 @@ pub fn build_bwrap_plan_for_homes_with_avoid(
     existing_only: bool,
     avoid_fd: Option<i32>,
 ) -> Result<BubblewrapPlan, SandboxError> {
+    build_bwrap_plan_for_homes_with_options(
+        policy,
+        arch,
+        homes,
+        existing_only,
+        avoid_fd,
+        BwrapBindMode::PathFallback,
+    )
+}
+
+/// Build a fail-closed [`BubblewrapPlan`] with explicit `avoid_fd` and [`BwrapBindMode`].
+///
+/// When `bind_mode` is [`BwrapBindMode::FdPinned`], mount entries emit `--ro-bind-fd <fd> <dest>`
+/// and `--bind-fd <fd> <dest>` backed by [`BwrapFdKind::BindMount`] entries targeting the
+/// canonicalized source paths; when [`BwrapBindMode::PathFallback`], mounts emit raw `OsString`
+/// `--ro-bind` / `--bind` pairs.
+pub fn build_bwrap_plan_for_homes_with_options(
+    policy: &SandboxPolicy,
+    arch: SeccompArch,
+    homes: &[String],
+    existing_only: bool,
+    avoid_fd: Option<i32>,
+    bind_mode: BwrapBindMode,
+) -> Result<BubblewrapPlan, SandboxError> {
     policy.validate()?;
+    // Enforce the immutable safety gate directly on Bubblewrap plans (never rely on Landlock).
+    ImmutableSafetyGate::global().enforce_sandbox_policy(policy)?;
 
     // Validate network policy fail-closed for Bubblewrap:
-    // - Deny: `--unshare-net`
-    // - ProxyOnly { proxy_port: None, proxy_socket: Some(sock) }: `--unshare-net` + bind ONLY sock
-    // - ProxyOnly with proxy_port / LoopbackOnly / Allowlist: fail closed (no loopback/host-level
-    //   enforcement inside unshared netns without a Unix proxy socket).
     let (unshare_net, proxy_socket_bind) = match &policy.network {
         NetworkPolicy::Deny => (true, None),
         NetworkPolicy::ProxyOnly {
             proxy_port: None,
             proxy_socket: Some(sock),
         } => {
-            let raw = sock.to_str().ok_or_else(|| SandboxError::InvalidPath {
-                field: "network.proxy_socket",
-                path: sock.to_string_lossy().into_owned(),
-                reason: "proxy_socket must be valid UTF-8",
-            })?;
-            if !is_unix_absolute(raw) {
-                return Err(SandboxError::InvalidPath {
-                    field: "network.proxy_socket",
-                    path: raw.to_string(),
-                    reason: "Linux proxy_socket must be a Unix absolute path starting with '/'",
-                });
-            }
-            let norm = normalize_lexical_unix(raw);
-            (true, Some(PathBuf::from(norm)))
+            let norm = normalize_unix_path_os("network.proxy_socket", sock)?;
+            let canon = canonicalize_mount_os("network.proxy_socket", &norm)?;
+            (
+                true,
+                Some(MountSpec {
+                    lexical: norm,
+                    canonical: canon,
+                }),
+            )
         }
         NetworkPolicy::ProxyOnly {
             proxy_port: Some(_),
@@ -234,103 +430,97 @@ pub fn build_bwrap_plan_for_homes_with_avoid(
         }
     };
 
-    // Compile the seccomp-BPF program using the same hardened filter rules.
-    let linux_plan = build_linux_plan_for_pid(policy, arch, None)?;
+    let restrict_socket_to_unix_stream = proxy_socket_bind.is_some();
+    let seccomp_plan =
+        compile_seccomp_plan_for_bwrap(policy, arch, None, restrict_socket_to_unix_stream);
 
-    // Normalize read/write paths; split nested GOAT worktree write binds so they are mounted
-    // AFTER credential masks, preventing masks from shadowing an active worktree workspace.
-    let mut write_set = BTreeSet::new();
-    let mut regular_writes = Vec::new();
-    let mut worktree_writes = Vec::new();
+    // Normalize read/write paths using raw OS bytes (zero `to_string_lossy`); split nested GOAT
+    // worktree write binds so they are mounted AFTER credential masks.
+    let mut write_set: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut regular_writes: Vec<MountSpec> = Vec::new();
+    let mut worktree_writes: Vec<MountSpec> = Vec::new();
     for path in &policy.write_paths {
-        let raw = path.to_str().ok_or_else(|| SandboxError::InvalidPath {
-            field: "write_paths",
-            path: path.to_string_lossy().into_owned(),
-            reason: "path must be valid UTF-8",
-        })?;
-        if !is_unix_absolute(raw) {
-            return Err(SandboxError::InvalidPath {
+        let norm = normalize_unix_path_os("write_paths", path)?;
+        let canon = canonicalize_mount_os("write_paths", &norm)?;
+        #[cfg(unix)]
+        validate_unix_write_os_path("write_paths", &norm, &canon, homes)?;
+        #[cfg(not(unix))]
+        {
+            let raw = path.to_str().ok_or_else(|| SandboxError::InvalidPath {
                 field: "write_paths",
-                path: raw.to_string(),
-                reason: "Linux Bubblewrap paths must be Unix absolute paths starting with '/'",
-            });
+                path: diag_path(path),
+                reason: "path must be valid UTF-8",
+            })?;
+            let norm_s = norm.to_str().unwrap_or(raw);
+            let canon_s = canon.to_str().unwrap_or(norm_s);
+            validate_unix_write_path("write_paths", raw, norm_s, canon_s)?;
         }
-        let norm = normalize_lexical_unix(raw);
-        let canon = canonicalize_unix_path("write_paths", raw, &norm)?;
-        validate_unix_write_path("write_paths", raw, &norm, &canon)?;
         if write_set.insert(norm.clone()) {
-            if is_goat_worktree_path(&norm) {
-                worktree_writes.push(norm);
+            let spec = MountSpec {
+                lexical: norm,
+                canonical: canon,
+            };
+            if is_goat_worktree_path_os(&spec.lexical) {
+                worktree_writes.push(spec);
             } else {
-                regular_writes.push(norm);
+                regular_writes.push(spec);
             }
         }
     }
 
-    let mut read_binds = Vec::new();
-    let mut seen_reads = BTreeSet::new();
+    let mut read_binds: Vec<MountSpec> = Vec::new();
+    let mut seen_reads: BTreeSet<PathBuf> = BTreeSet::new();
     for path in &policy.read_paths {
-        let raw = path.to_str().ok_or_else(|| SandboxError::InvalidPath {
-            field: "read_paths",
-            path: path.to_string_lossy().into_owned(),
-            reason: "path must be valid UTF-8",
-        })?;
-        if !is_unix_absolute(raw) {
-            return Err(SandboxError::InvalidPath {
-                field: "read_paths",
-                path: raw.to_string(),
-                reason: "Linux Bubblewrap paths must be Unix absolute paths starting with '/'",
-            });
-        }
-        let norm = normalize_lexical_unix(raw);
+        let norm = normalize_unix_path_os("read_paths", path)?;
         if !write_set.contains(&norm) && seen_reads.insert(norm.clone()) {
-            read_binds.push(norm);
+            let canon = canonicalize_mount_os("read_paths", &norm)?;
+            read_binds.push(MountSpec {
+                lexical: norm,
+                canonical: canon,
+            });
         }
     }
 
     // Collect credential masks (directories -> `--tmpfs`, files -> `--ro-bind-data <empty_fd>`).
-    // Home credential masks run before nested worktree binds; explicit `policy.masked_paths` run
-    // AFTER worktree binds so explicit masks inside `.goat2*/worktrees/**` are never unmasked.
-    let mut masked_dirs = Vec::new();
-    let mut masked_files = Vec::new();
-    let mut explicit_masked_dirs = Vec::new();
-    let mut explicit_masked_files = Vec::new();
-    let mut seen_dir_masks = BTreeSet::new();
-    let mut seen_file_masks = BTreeSet::new();
+    let mut masked_dirs: Vec<PathBuf> = Vec::new();
+    let mut masked_files: Vec<PathBuf> = Vec::new();
+    let mut explicit_masked_dirs: Vec<PathBuf> = Vec::new();
+    let mut explicit_masked_files: Vec<PathBuf> = Vec::new();
+    let mut seen_dir_masks: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut seen_file_masks: BTreeSet<PathBuf> = BTreeSet::new();
     let mut file_mask_cache = BwrapFileMaskCache::new();
 
     if policy.mask_credentials {
-        let all_parent_binds: Vec<(String, String)> = read_binds
+        let all_parent_binds: Vec<(PathBuf, PathBuf)> = read_binds
             .iter()
             .chain(regular_writes.iter())
             .chain(worktree_writes.iter())
-            .map(|lex| (lex.clone(), canonical_unix_or_lexical(lex)))
+            .map(|m| (m.lexical.clone(), m.canonical.clone()))
             .collect();
 
         for home in homes {
             if !is_unix_absolute(home) {
                 continue;
             }
-            let norm_home = normalize_lexical_unix(home);
-            let canon_home = canonical_unix_or_lexical(&norm_home);
-            let home_variants: Vec<String> = if canon_home != norm_home {
-                vec![norm_home.clone(), canon_home]
-            } else {
-                vec![norm_home.clone()]
-            };
+            let norm_home = PathBuf::from(normalize_lexical_unix(home));
+            let canon_home = canonical_unix_or_lexical_os(&norm_home);
+            let mut home_variants: Vec<String> = vec![normalize_lexical_unix(home)];
+            if canon_home != norm_home
+                && let Some(canon_str) = canon_home.to_str()
+            {
+                home_variants.push(canon_str.to_owned());
+            }
 
             for home_variant in &home_variants {
                 for target in unix_credential_targets_for_home(home_variant, false) {
-                    let target_str = target.path.to_string_lossy().into_owned();
-                    let target_canon = canonical_unix_or_lexical(&target_str);
-                    // Collect every bound mount destination covering this target (both lexical and
-                    // canonicalized through symlinks like `/home -> /var/home`).
-                    let mut bound_destinations = Vec::new();
+                    let target_path = target.path;
+                    let target_canon = canonical_unix_or_lexical_os(&target_path);
+                    let mut bound_destinations: Vec<PathBuf> = Vec::new();
                     for (bind_lex, bind_canon) in &all_parent_binds {
-                        if path_is_same_or_under(bind_lex, &target_str) {
-                            bound_destinations.push(target_str.clone());
+                        if path_is_same_or_under_os(bind_lex, &target_path) {
+                            bound_destinations.push(target_path.clone());
                         } else if let Some(remapped) =
-                            remap_under_bind(bind_lex, bind_canon, &target_canon)
+                            remap_under_bind_os(bind_lex, bind_canon, &target_canon)
                         {
                             bound_destinations.push(remapped);
                         }
@@ -338,19 +528,19 @@ pub fn build_bwrap_plan_for_homes_with_avoid(
                     if bound_destinations.is_empty() {
                         continue;
                     }
-                    if existing_only && !target.path.exists() {
+                    if existing_only && !target_path.exists() {
                         continue;
                     }
                     for dest in bound_destinations {
                         match target.kind {
                             CredentialMaskKind::Directory => {
                                 if seen_dir_masks.insert(dest.clone()) {
-                                    masked_dirs.push(PathBuf::from(dest));
+                                    masked_dirs.push(dest);
                                 }
                             }
                             CredentialMaskKind::File => {
                                 if seen_file_masks.insert(dest.clone()) {
-                                    masked_files.push(PathBuf::from(dest));
+                                    masked_files.push(dest);
                                 }
                             }
                         }
@@ -359,18 +549,8 @@ pub fn build_bwrap_plan_for_homes_with_avoid(
             }
         }
 
-        // Skip file masks strictly inside an already-`--tmpfs`'d directory so we do not materialize
-        // empty placeholder files revealing host file existence inside an empty tmpfs.
-        let dir_mask_strings: Vec<String> = masked_dirs
-            .iter()
-            .map(|d| d.to_string_lossy().into_owned())
-            .collect();
-        masked_files.retain(|f| {
-            let fs = f.to_string_lossy();
-            !dir_mask_strings
-                .iter()
-                .any(|d| path_is_same_or_under(d, &fs))
-        });
+        // Skip file masks strictly inside an already-`--tmpfs`'d directory.
+        masked_files.retain(|f| !masked_dirs.iter().any(|d| path_is_same_or_under_os(d, f)));
 
         if existing_only {
             for file in &masked_files {
@@ -378,32 +558,42 @@ pub fn build_bwrap_plan_for_homes_with_avoid(
             }
         }
 
+        // Explicit `policy.masked_paths` (never silently skip non-UTF-8 Unix paths!).
         for extra in &policy.masked_paths {
-            let Some(raw) = extra.to_str() else {
-                continue;
-            };
-            if !is_unix_absolute(raw) {
+            let bytes = os_bytes(extra)?;
+            if bytes.first() != Some(&b'/') {
                 continue;
             }
-            let norm = normalize_lexical_unix(raw);
-            let p = PathBuf::from(&norm);
-            if existing_only && !p.exists() {
+            let norm = normalize_unix_path_os("masked_paths", extra)?;
+            if existing_only && !norm.exists() {
                 continue;
             }
-            // Treat paths with trailing slash or existing directories as dirs; else files.
-            let is_dir = raw.ends_with('/') || p.is_dir();
+            let is_dir = bytes.ends_with(b"/") || norm.is_dir();
             if is_dir {
-                if seen_dir_masks.insert(norm) {
-                    explicit_masked_dirs.push(p);
+                if seen_dir_masks.insert(norm.clone()) {
+                    explicit_masked_dirs.push(norm);
                 }
             } else {
                 if existing_only {
-                    let _ = file_mask_cache.insert_or_verify(p.clone())?;
+                    let _ = file_mask_cache.insert_or_verify(norm.clone())?;
                 }
-                if seen_file_masks.insert(norm) {
-                    explicit_masked_files.push(p);
+                if seen_file_masks.insert(norm.clone()) {
+                    explicit_masked_files.push(norm);
                 }
             }
+        }
+    }
+
+    // Capture ancestor `(dev, ino)` chains for every existing mount source when `existing_only` is true.
+    let mut mount_ancestor_chains: Vec<Vec<AncestorIdentity>> = Vec::new();
+    if existing_only {
+        for spec in read_binds
+            .iter()
+            .chain(regular_writes.iter())
+            .chain(worktree_writes.iter())
+            .chain(proxy_socket_bind.iter())
+        {
+            mount_ancestor_chains.push(capture_ancestor_chain(&spec.canonical)?);
         }
     }
 
@@ -412,51 +602,67 @@ pub fn build_bwrap_plan_for_homes_with_avoid(
     let args_fd: i32 = alloc_bwrap_fd(&mut next_fd, avoid_fd);
     let seccomp_fd: i32 = alloc_bwrap_fd(&mut next_fd, avoid_fd);
 
-    let mut args = vec![
-        "--clearenv".to_string(),
-        "--unshare-pid".to_string(),
-        "--unshare-ipc".to_string(),
-        "--unshare-uts".to_string(),
-        "--new-session".to_string(),
-        "--die-with-parent".to_string(),
-        "--proc".to_string(),
-        "/proc".to_string(),
-        "--dev".to_string(),
-        "/dev".to_string(),
-    ];
-
-    if unshare_net {
-        args.push("--unshare-net".to_string());
+    let mut args: Vec<OsString> = Vec::new();
+    for flag in [
+        "--clearenv",
+        "--unshare-pid",
+        "--unshare-ipc",
+        "--unshare-uts",
+        "--new-session",
+        "--die-with-parent",
+        "--proc",
+        "/proc",
+        "--dev",
+        "/dev",
+    ] {
+        push_os(&mut args, flag);
     }
 
+    if unshare_net {
+        push_os(&mut args, "--unshare-net");
+    }
+
+    let mut fd_bindings: Vec<BwrapFdBinding> = Vec::new();
+
     // Read-only binds first (default-deny: never `--ro-bind / /`).
-    for path in &read_binds {
-        args.push("--ro-bind".to_string());
-        args.push(path.clone());
-        args.push(path.clone());
+    for spec in &read_binds {
+        emit_bwrap_mount(
+            &mut args,
+            &mut fd_bindings,
+            &mut next_fd,
+            avoid_fd,
+            bind_mode,
+            spec,
+            true,
+        )?;
     }
 
     // Writable non-worktree binds.
-    for path in &regular_writes {
-        args.push("--bind".to_string());
-        args.push(path.clone());
-        args.push(path.clone());
+    for spec in &regular_writes {
+        emit_bwrap_mount(
+            &mut args,
+            &mut fd_bindings,
+            &mut next_fd,
+            avoid_fd,
+            bind_mode,
+            spec,
+            false,
+        )?;
     }
 
     // Home credential directory masks (`--tmpfs`) and file masks (`--ro-bind-data <fd> <dest>`).
     for dir in &masked_dirs {
-        args.push("--tmpfs".to_string());
-        args.push(dir.to_string_lossy().into_owned());
+        push_os(&mut args, "--tmpfs");
+        push_os(&mut args, dir);
     }
 
-    let mut fd_bindings = Vec::new();
-    let seccomp_bytes = encode_seccomp_bpf_bytes(&linux_plan.seccomp.instructions);
+    let seccomp_bytes = encode_seccomp_bpf_bytes(&seccomp_plan.instructions);
 
     for file in &masked_files {
         let fd = alloc_bwrap_fd(&mut next_fd, avoid_fd);
-        args.push("--ro-bind-data".to_string());
-        args.push(fd.to_string());
-        args.push(file.to_string_lossy().into_owned());
+        push_os(&mut args, "--ro-bind-data");
+        push_os(&mut args, fd.to_string());
+        push_os(&mut args, file);
         fd_bindings.push(BwrapFdBinding {
             fd,
             proc_fd_path: proc_self_fd_path(fd)?,
@@ -468,23 +674,29 @@ pub fn build_bwrap_plan_for_homes_with_avoid(
     }
 
     // Nested GOAT worktree binds come AFTER home credential masks so worktrees remain writable.
-    for path in &worktree_writes {
-        args.push("--bind".to_string());
-        args.push(path.clone());
-        args.push(path.clone());
+    for spec in &worktree_writes {
+        emit_bwrap_mount(
+            &mut args,
+            &mut fd_bindings,
+            &mut next_fd,
+            avoid_fd,
+            bind_mode,
+            spec,
+            false,
+        )?;
     }
 
     // Explicit `policy.masked_paths` come AFTER worktree binds so explicit masks inside a worktree
-    // cannot be unmasked by the worktree `--bind`.
+    // cannot be unmasked by the worktree bind.
     for dir in &explicit_masked_dirs {
-        args.push("--tmpfs".to_string());
-        args.push(dir.to_string_lossy().into_owned());
+        push_os(&mut args, "--tmpfs");
+        push_os(&mut args, dir);
     }
     for file in &explicit_masked_files {
         let fd = alloc_bwrap_fd(&mut next_fd, avoid_fd);
-        args.push("--ro-bind-data".to_string());
-        args.push(fd.to_string());
-        args.push(file.to_string_lossy().into_owned());
+        push_os(&mut args, "--ro-bind-data");
+        push_os(&mut args, fd.to_string());
+        push_os(&mut args, file);
         fd_bindings.push(BwrapFdBinding {
             fd,
             proc_fd_path: proc_self_fd_path(fd)?,
@@ -498,26 +710,28 @@ pub fn build_bwrap_plan_for_homes_with_avoid(
     masked_files.extend(explicit_masked_files);
 
     // Proxy Unix domain socket bind (when `ProxyOnly { proxy_socket: Some(sock) }`).
-    if let Some(ref sock) = proxy_socket_bind {
-        let s = sock.to_string_lossy().into_owned();
-        args.push("--bind".to_string());
-        args.push(s.clone());
-        args.push(s);
+    let proxy_socket_path = proxy_socket_bind.as_ref().map(|s| s.lexical.clone());
+    if let Some(ref sock_spec) = proxy_socket_bind {
+        emit_bwrap_mount(
+            &mut args,
+            &mut fd_bindings,
+            &mut next_fd,
+            avoid_fd,
+            bind_mode,
+            sock_spec,
+            false,
+        )?;
     }
 
     if let Some(ref wd) = policy.working_dir {
-        let raw = wd.to_str().ok_or_else(|| SandboxError::InvalidPath {
-            field: "working_dir",
-            path: wd.to_string_lossy().into_owned(),
-            reason: "working_dir must be valid UTF-8",
-        })?;
-        args.push("--chdir".to_string());
-        args.push(normalize_lexical_unix(raw));
+        let norm_wd = normalize_unix_path_os("working_dir", wd)?;
+        push_os(&mut args, "--chdir");
+        push_os(&mut args, &norm_wd);
     }
 
     // Attach seccomp BPF filter via inherited fd.
-    args.push("--seccomp".to_string());
-    args.push(seccomp_fd.to_string());
+    push_os(&mut args, "--seccomp");
+    push_os(&mut args, seccomp_fd.to_string());
 
     let args_payload = encode_bwrap_args_fd(&args)?;
 
@@ -545,11 +759,13 @@ pub fn build_bwrap_plan_for_homes_with_avoid(
     Ok(BubblewrapPlan {
         args,
         fd_bindings: all_bindings,
+        bind_mode,
         masked_dirs,
         masked_files,
         file_mask_entries,
+        mount_ancestor_chains,
         unshare_net,
-        proxy_socket_bind,
+        proxy_socket_bind: proxy_socket_path,
     })
 }
 

@@ -23,6 +23,25 @@ use crate::core::actor::{Msg, Refusal};
 use crate::worktree::git::{Git, GitOptions};
 pub use goat2_host_ports::thread_actions::*;
 
+/// Blocks child reservations until the parent's deletion has committed or failed.
+struct DeleteChildGuard<'a> {
+    host: &'a Host,
+    id: &'a ThreadId,
+}
+
+impl Drop for DeleteChildGuard<'_> {
+    fn drop(&mut self) {
+        let mut reservations = self
+            .host
+            .child_reservations()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if reservations.get(self.id) == Some(&usize::MAX) {
+            reservations.remove(self.id);
+        }
+    }
+}
+
 /// Persisted soft-delete recovery receipts and thread promotion on [`Host`].
 impl Host {
     /// Run a thread action in the thread's actor and return the card after it.
@@ -579,17 +598,70 @@ impl Host {
         id: &ThreadId,
     ) -> Result<Option<ThreadDeleteReceipt>, Refusal> {
         if self.soft_delete_receipts_enabled() {
-            Box::pin(self.delete_thread_with_receipt(id))
+            Box::pin(self.delete_thread_with_receipt_inner(id, false))
                 .await
                 .map(Some)
         } else {
-            Box::pin(self.delete_thread_hard(id)).await.map(|()| None)
+            Box::pin(self.delete_thread_hard_inner(id, false))
+                .await
+                .map(|()| None)
+        }
+    }
+
+    /// Delete only an idle thread with no linked children. Children must be detached or deleted
+    /// even when idle, since they can otherwise be resumed concurrently with this deletion.
+    pub async fn delete_idle_thread_maybe_receipt(
+        &self,
+        id: &ThreadId,
+    ) -> Result<Option<ThreadDeleteReceipt>, Refusal> {
+        // A disconnected caller must not release the reservation while its mailbox deletion
+        // continues. The owned task keeps the guard through the store operation.
+        let host = self.clone();
+        let id = id.clone();
+        tokio::spawn(async move { host.delete_idle_thread_inner(&id).await })
+            .await
+            .map_err(|_| Refusal::new(Reason::Internal, "the deletion task stopped"))?
+    }
+
+    async fn delete_idle_thread_inner(
+        &self,
+        id: &ThreadId,
+    ) -> Result<Option<ThreadDeleteReceipt>, Refusal> {
+        {
+            let mut reservations = self.child_reservations().lock().map_err(|_| {
+                Refusal::new(Reason::Internal, "child reservations lock is poisoned")
+            })?;
+            if reservations.get(id).copied().unwrap_or(0) != 0 {
+                return Err(Refusal::passing(
+                    Reason::NotAllowed,
+                    "Stop the thread and wait for its child start before deleting it",
+                ));
+            }
+            reservations.insert(id.clone(), usize::MAX);
+        }
+        let _guard = DeleteChildGuard { host: self, id };
+        if self.soft_delete_receipts_enabled() {
+            Box::pin(self.delete_thread_with_receipt_inner(id, true))
+                .await
+                .map(Some)
+        } else {
+            Box::pin(self.delete_thread_hard_inner(id, true))
+                .await
+                .map(|()| None)
         }
     }
 
     /// Hard-deletes a thread immediately without creating a 7-day soft-delete recovery receipt.
     /// Used when soft-delete receipts are disabled and when rolling back a failed internal create.
     pub async fn delete_thread_hard(&self, id: &ThreadId) -> Result<(), Refusal> {
+        Box::pin(self.delete_thread_hard_inner(id, false)).await
+    }
+
+    async fn delete_thread_hard_inner(
+        &self,
+        id: &ThreadId,
+        idle_only: bool,
+    ) -> Result<(), Refusal> {
         if self.inner.store.card(id).is_none() {
             return Err(Refusal::new(
                 crate::api::Reason::ThreadNotFound,
@@ -599,7 +671,13 @@ impl Host {
         let not_found = || Refusal::new(crate::api::Reason::ThreadNotFound, "thread not found");
         let actor = self.actor(id).ok_or_else(not_found)?;
         let (reply, answer) = tokio::sync::oneshot::channel();
-        actor.send(Msg::Delete(reply)).map_err(|_| not_found())?;
+        actor
+            .send(if idle_only {
+                Msg::DeleteIdle(reply)
+            } else {
+                Msg::Delete(reply)
+            })
+            .map_err(|_| not_found())?;
         answer.await.unwrap_or_else(|_| {
             Err(Refusal::new(
                 crate::api::Reason::Internal,
@@ -698,12 +776,13 @@ impl Host {
         &self,
         id: &ThreadId,
     ) -> Result<ThreadDeleteReceipt, Refusal> {
-        Box::pin(self.delete_thread_with_receipt_inner(id)).await
+        Box::pin(self.delete_thread_with_receipt_inner(id, false)).await
     }
 
     async fn delete_thread_with_receipt_inner(
         &self,
         id: &ThreadId,
+        idle_only: bool,
     ) -> Result<ThreadDeleteReceipt, Refusal> {
         if self.inner.store.card(id).is_none() {
             return Err(Refusal::new(
@@ -715,7 +794,13 @@ impl Host {
         // The actor that takes the delete is the one retired below (never a newer one).
         let actor = self.actor(id).ok_or_else(not_found)?;
         let (reply, answer) = tokio::sync::oneshot::channel();
-        actor.send(Msg::Delete(reply)).map_err(|_| not_found())?;
+        actor
+            .send(if idle_only {
+                Msg::DeleteIdle(reply)
+            } else {
+                Msg::Delete(reply)
+            })
+            .map_err(|_| not_found())?;
         answer.await.unwrap_or_else(|_| {
             Err(Refusal::new(
                 crate::api::Reason::Internal,
@@ -803,61 +888,17 @@ impl Host {
             let card_clone = card.clone();
             let receipt_clone = receipt.clone();
             tokio::task::spawn_blocking(move || -> Result<(), String> {
-                let snapshot_write = (|| -> std::io::Result<()> {
-                    std::fs::create_dir_all(&snapshot_dir)?;
-                    copy_thread_dir_held(&*store, &thread_id, &data_dir, &snapshot_dir)?;
-                    let bundle = ThreadRestoreBundle {
-                        version: RESTORE_BUNDLE_VERSION,
-                        card: card_clone,
-                        events,
-                        was_bot_chat_tab,
-                    };
-                    let mut bytes = serde_json::to_vec_pretty(&bundle)
-                        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
-                    bytes.push(b'\n');
-                    std::fs::write(snapshot_dir.join(RESTORE_BUNDLE_FILE), bytes)?;
-                    Ok(())
-                })();
-                if let Err(err) = snapshot_write {
-                    let _ = std::fs::remove_dir_all(&snapshot_dir);
-                    return Err(format!(
-                        "could not create soft-delete recovery snapshot: {err}"
-                    ));
-                }
-
-                let _guard = RECEIPTS_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-                let existing = match read_delete_receipts(&data_dir) {
-                    Ok(receipts) => receipts,
-                    Err(err) => {
-                        let _ = std::fs::remove_dir_all(&snapshot_dir);
-                        return Err(format!("could not read soft-delete receipts: {err}"));
-                    }
-                };
-                let mut kept = Vec::with_capacity(existing.len() + 1);
-                for mut item in existing {
-                    if is_receipt_expired(&item, deleted_ms) {
-                        if remove_snapshot_checked(&data_dir, &item.snapshot_dir, &item.receipt_id)
-                            .is_err()
-                        {
-                            kept.push(item);
-                        }
-                    } else if item.restored_at.is_some() && !item.snapshot_purged {
-                        if remove_snapshot_checked(&data_dir, &item.snapshot_dir, &item.receipt_id)
-                            .is_ok()
-                        {
-                            item.snapshot_purged = true;
-                        }
-                        kept.push(item);
-                    } else {
-                        kept.push(item);
-                    }
-                }
-                kept.push(receipt_clone);
-                if let Err(err) = write_delete_receipts(&data_dir, &kept) {
-                    let _ = std::fs::remove_dir_all(&snapshot_dir);
-                    return Err(format!("could not persist soft-delete receipt: {err}"));
-                }
-                Ok(())
+                persist_delete_snapshot(
+                    &*store,
+                    &thread_id,
+                    data_dir,
+                    snapshot_dir,
+                    card_clone,
+                    events,
+                    was_bot_chat_tab,
+                    receipt_clone,
+                    deleted_ms,
+                )
             })
             .await
             .map_err(|err| format!("soft-delete persistence task failed: {err}"))
@@ -888,20 +929,7 @@ impl Host {
             self.retire_actor(id, &actor);
             let rollback_snapshot = receipt.snapshot_dir.clone();
             let _ = tokio::task::spawn_blocking(move || {
-                let _guard = RECEIPTS_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-                if let Ok(mut receipts) = read_delete_receipts(&data_dir) {
-                    receipts.retain(|r| r.receipt_id != receipt_id);
-                    if write_delete_receipts(&data_dir, &receipts).is_ok()
-                        && let Err(rm_err) =
-                            remove_snapshot_checked(&data_dir, &rollback_snapshot, &receipt_id)
-                    {
-                        tracing::warn!(
-                            receipt_id = %receipt_id,
-                            reason = %rm_err.message,
-                            "could not remove rollback snapshot directory"
-                        );
-                    }
-                }
+                rollback_delete_receipt(&data_dir, &receipt_id, &rollback_snapshot, false);
             })
             .await;
             return Err(Refusal::new(
@@ -930,19 +958,7 @@ impl Host {
             let finalize_data_dir = data_dir.clone();
             let finalize_receipt_id = receipt_id.clone();
             let _ = tokio::task::spawn_blocking(move || {
-                let _guard = RECEIPTS_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-                if let Ok(mut receipts) = read_delete_receipts(&finalize_data_dir) {
-                    let mut updated = false;
-                    for item in &mut receipts {
-                        if item.receipt_id == finalize_receipt_id && item.delete_in_progress {
-                            item.delete_in_progress = false;
-                            updated = true;
-                        }
-                    }
-                    if updated {
-                        let _ = write_delete_receipts(&finalize_data_dir, &receipts);
-                    }
-                }
+                finalize_delete_receipt(&finalize_data_dir, &finalize_receipt_id);
             })
             .await;
             self.inner
@@ -992,28 +1008,7 @@ impl Host {
             (None, Err(err)) => {
                 let rollback_snapshot = receipt.snapshot_dir.clone();
                 let _ = tokio::task::spawn_blocking(move || {
-                    let _guard = RECEIPTS_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-                    match read_delete_receipts(&data_dir) {
-                        Ok(mut receipts) => {
-                            receipts.retain(|r| r.receipt_id != receipt_id);
-                            let _ = write_delete_receipts(&data_dir, &receipts);
-                        }
-                        Err(read_err) => {
-                            tracing::warn!(
-                                %read_err,
-                                "could not read delete receipts during delete rollback"
-                            );
-                        }
-                    }
-                    if let Err(rm_err) =
-                        remove_snapshot_checked(&data_dir, &rollback_snapshot, &receipt_id)
-                    {
-                        tracing::warn!(
-                            receipt_id = %receipt_id,
-                            reason = %rm_err.message,
-                            "could not remove rollback snapshot directory"
-                        );
-                    }
+                    rollback_delete_receipt(&data_dir, &receipt_id, &rollback_snapshot, true);
                 })
                 .await;
                 Err(Refusal::new(
@@ -1065,26 +1060,7 @@ impl Host {
                     format!("could not reconcile delete receipts: {err}"),
                 )
             })?;
-        let now = now_ms();
-        prune_expired_delete_receipts(data_dir, now).map_err(|err| {
-            Refusal::new(
-                Reason::Internal,
-                format!("could not prune delete receipts: {err}"),
-            )
-        })?;
-        read_delete_receipts(data_dir)
-            .map(|receipts| {
-                receipts
-                    .into_iter()
-                    .filter(|r| !is_receipt_expired(r, now) && !r.delete_in_progress)
-                    .collect()
-            })
-            .map_err(|err| {
-                Refusal::new(
-                    Reason::Internal,
-                    format!("could not read delete receipts: {err}"),
-                )
-            })
+        prune_and_read_delete_receipts_locked(data_dir)
     }
 
     /// Lists non-expired, unrestored soft-delete recovery receipts sorted newest first,
@@ -1431,56 +1407,7 @@ impl Host {
                 )
             })?;
 
-        // Enforce strict path containment inside <data_dir>/deleted-threads/ before reading any file.
-        let snapshot_dir = validate_snapshot_dir(data_dir, &receipt.snapshot_dir).map_err(|err| {
-            Refusal::new(
-                Reason::NotAllowed,
-                format!("Recovery snapshot path for delete receipt \"{receipt_id}\" is invalid: {err}"),
-            )
-        })?;
-        let bundle_path = snapshot_dir.join(RESTORE_BUNDLE_FILE);
-        if !snapshot_dir.is_dir() || !bundle_path.is_file() {
-            return Err(Refusal::new(
-                Reason::Internal,
-                format!("Recovery snapshot for delete receipt \"{receipt_id}\" is missing."),
-            ));
-        }
-        let real_bundle = std::fs::canonicalize(&bundle_path).map_err(|err| {
-            Refusal::new(
-                Reason::Internal,
-                format!("Could not resolve recovery snapshot bundle for \"{receipt_id}\": {err}"),
-            )
-        })?;
-        if !real_bundle.starts_with(&snapshot_dir) {
-            return Err(Refusal::new(
-                Reason::NotAllowed,
-                format!(
-                    "Recovery snapshot bundle for delete receipt \"{receipt_id}\" escapes its snapshot directory."
-                ),
-            ));
-        }
-
-        let bundle_bytes = std::fs::read(&real_bundle).map_err(|err| {
-            Refusal::new(
-                Reason::Internal,
-                format!("Could not read recovery snapshot for \"{receipt_id}\": {err}"),
-            )
-        })?;
-        let bundle: ThreadRestoreBundle = serde_json::from_slice(&bundle_bytes).map_err(|err| {
-            Refusal::new(
-                Reason::Internal,
-                format!("Recovery snapshot for \"{receipt_id}\" is corrupted: {err}"),
-            )
-        })?;
-        if bundle.version != RESTORE_BUNDLE_VERSION {
-            return Err(Refusal::new(
-                Reason::Internal,
-                format!(
-                    "Unsupported recovery snapshot version {} for \"{receipt_id}\".",
-                    bundle.version
-                ),
-            ));
-        }
+        let (snapshot_dir, bundle) = read_recovery_bundle(data_dir, &receipt, receipt_id)?;
 
         // V (goat2_win_store_write_gate #39/#40): on a read-only store or an unsupported volume
         // nothing is staged (no folder, no copy, no intent); the refusal names the move hint.

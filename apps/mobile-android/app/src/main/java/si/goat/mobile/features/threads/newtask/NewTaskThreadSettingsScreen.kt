@@ -41,7 +41,19 @@ import si.goat.mobile.features.threads.detail.ModelPickerFavoritesStore
 import si.goat.mobile.features.threads.detail.ModelPickerState
 import si.goat.mobile.features.threads.detail.PickerEffortStage
 import si.goat.mobile.features.threads.detail.PickerModelStage
+import si.goat.mobile.features.threads.detail.matchesSelection
 import si.goat.mobile.designsystem.theme.GoatTheme
+
+/** Maps Option A picker runtime labels onto [NewTaskRuntimeMode] so Stage 1 & 2 footers stay in sync. */
+internal fun pickerRuntimeModeToNewTaskRuntimeMode(label: String): NewTaskRuntimeMode = when (label.trim().lowercase()) {
+    "full access", "full-access" -> NewTaskRuntimeMode.FULL_ACCESS
+    "supervised", "approval-required", "read only", "read-only" -> NewTaskRuntimeMode.APPROVAL_REQUIRED
+    "auto-accept edits", "auto-accept-edits" -> NewTaskRuntimeMode.AUTO_ACCEPT_EDITS
+    "auto" -> NewTaskRuntimeMode.AUTO
+    else -> NewTaskRuntimeMode.entries.firstOrNull {
+        it.label.equals(label, ignoreCase = true) || it.wire.equals(label, ignoreCase = true)
+    } ?: NewTaskRuntimeMode.DEFAULT
+}
 
 /** The draft below the settings routes and its state, or null when it is gone (RN goes back then). */
 @Composable
@@ -65,8 +77,10 @@ fun NewTaskThreadSettingsScreen(flow: NewTaskFlow) {
     val navigator = LocalGoatNavigator.current
     val colors = GoatTheme.colors
     val state = settingsDraft(flow) ?: return
-    val selection = state.resolveEffectiveSelection(state.project) ?: return
-    val model = state.availableModels.firstOrNull { it.id == selection.modelId }
+    val baseSelection = state.resolveEffectiveSelection(state.project) ?: return
+    val selection = baseSelection.copy(runtimeMode = state.runtimeMode.label)
+    val model = state.availableModels.firstOrNull { it.matchesSelection(selection) }
+        ?: state.availableModels.firstOrNull { it.id == selection.modelId }
     val picker = ModelPickerState.open(selection)
     fun apply(next: ModelPickerState) = flow.controller.setSelection(state.requestId, next.draft)
     Column(Modifier.fillMaxWidth().background(colors.card).navigationBarsPadding()) {
@@ -76,9 +90,16 @@ fun NewTaskThreadSettingsScreen(flow: NewTaskFlow) {
             onOpenModels = { navigator.navigate(GoatRoute.NewTaskModelPicker) },
             onEffort = { apply(picker.chooseEffort(it, model)) },
             onMode = { apply(picker.chooseMode(it)) },
+            onRuntimeMode = { modeLabel ->
+                apply(picker.chooseRuntimeMode(modeLabel))
+                flow.controller.setRuntimeMode(state.requestId, pickerRuntimeModeToNewTaskRuntimeMode(modeLabel))
+            },
             onTogglePersistent = { apply(picker.togglePersistent(model)) },
         )
-        RuntimeChoice(state.runtimeMode, enabled = !state.submitting) { flow.controller.setRuntimeMode(state.requestId, it) }
+        RuntimeChoice(state.runtimeMode, enabled = !state.submitting) { mode ->
+            flow.controller.setRuntimeMode(state.requestId, mode)
+            apply(picker.chooseRuntimeMode(mode.label))
+        }
     }
 }
 
@@ -89,9 +110,23 @@ fun NewTaskModelPickerScreen(flow: NewTaskFlow) {
     val colors = GoatTheme.colors
     val context = LocalContext.current
     val state = settingsDraft(flow) ?: return
-    val selection = state.resolveEffectiveSelection(state.project) ?: return
+    val baseSelection = state.resolveEffectiveSelection(state.project) ?: return
+    val selection = baseSelection.copy(runtimeMode = state.runtimeMode.label)
     var picker by remember(state.requestId) {
-        mutableStateOf(ModelPickerState.open(selection, ModelPickerFavoritesStore.load(context)).openModelList())
+        mutableStateOf(
+            ModelPickerState.open(
+                selection = selection,
+                favoriteModelIds = ModelPickerFavoritesStore.load(context),
+                hiddenModelIds = ModelPickerFavoritesStore.loadHidden(context),
+            ).openModelList(),
+        )
+    }
+    val activeModel = state.availableModels.firstOrNull { it.matchesSelection(picker.draft) }
+        ?: state.availableModels.firstOrNull { it.id == picker.draft.modelId }
+        ?: state.availableModels.firstOrNull()
+    fun commitDraft(next: ModelPickerState) {
+        picker = next
+        flow.controller.setSelection(state.requestId, next.draft)
     }
     Column(Modifier.fillMaxSize().background(colors.card).statusBarsPadding().navigationBarsPadding()) {
         PickerModelStage(
@@ -101,12 +136,27 @@ fun NewTaskModelPickerScreen(flow: NewTaskFlow) {
             onQueryChange = { picker = picker.updateQuery(it) },
             onBack = { navigator.goBack() },
             onChoose = { option ->
-                flow.controller.setSelection(state.requestId, picker.chooseModel(option).draft)
+                commitDraft(picker.chooseModel(option))
                 navigator.goBack()
             },
+            onEffort = { effort -> commitDraft(picker.chooseEffort(effort, activeModel)) },
+            onMode = { mode -> commitDraft(picker.chooseMode(mode)) },
+            onRuntimeMode = { modeLabel ->
+                commitDraft(picker.chooseRuntimeMode(modeLabel))
+                flow.controller.setRuntimeMode(state.requestId, pickerRuntimeModeToNewTaskRuntimeMode(modeLabel))
+            },
+            onTogglePersistent = { commitDraft(picker.togglePersistent(activeModel)) },
+            onToggleShowLegacy = { picker = picker.toggleShowLegacy() },
+            onToggleManageHidden = { picker = picker.toggleManageHidden() },
+            onToggleHidden = { option ->
+                val next = picker.toggleHidden(option)
+                picker = next
+                ModelPickerFavoritesStore.saveHidden(context, next.hiddenModelIds)
+            },
             onToggleFavorite = { modelId ->
-                picker = picker.toggleFavorite(modelId)
-                ModelPickerFavoritesStore.save(context, picker.favoriteModelIds)
+                val next = picker.toggleFavorite(modelId)
+                picker = next
+                ModelPickerFavoritesStore.save(context, next.favoriteModelIds)
             },
             modifier = Modifier.weight(1f),
             listModifier = Modifier.weight(1f),

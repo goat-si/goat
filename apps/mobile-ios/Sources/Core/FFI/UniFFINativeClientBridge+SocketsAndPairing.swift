@@ -18,13 +18,22 @@ extension UniFFINativeClientBridge {
             guard let bridge else { return }
             let now = UniFFINativeClientBridge.nowMs()
             do {
-                let outcome = try bridge.handle.attachSocket(
-                    environmentId: environmentID,
-                    socketId: socketId,
-                    nowMs: now
-                )
-                lock.withLock { attachmentEpoch = outcome.attachmentEpoch }
-                bridge.recordAttachmentEpoch(environmentID: environmentID, socketID: socketId, epoch: outcome.attachmentEpoch)
+                // Serialize `attachSocket` + `recordAttachmentEpoch` under `ffiLifecycleLock` so
+                // `drainQueue` / `subscribeTopic` can never observe the open event with stale epoch 1 (`P0-5`).
+                let outcome = try bridge.ffiLifecycleLock.withLock { () -> FfiRpcAttachOutcome in
+                    let attached = try bridge.handle.attachSocket(
+                        environmentId: environmentID,
+                        socketId: socketId,
+                        nowMs: now
+                    )
+                    lock.withLock { attachmentEpoch = attached.attachmentEpoch }
+                    bridge.recordAttachmentEpoch(
+                        environmentID: environmentID,
+                        socketID: socketId,
+                        epoch: attached.attachmentEpoch
+                    )
+                    return attached
+                }
                 GoatCoreLog.info("Pen socket opened env=\(environmentID) socketId=\(socketId) epoch=\(outcome.attachmentEpoch) path=\(path)")
             } catch {
                 GoatCoreLog.error("Pen socket onOpen attach failed env=\(environmentID) socketId=\(socketId): \(error)")
@@ -134,8 +143,10 @@ extension UniFFINativeClientBridge {
     }
 
     public func closeManagedSocket(socketID: String, reason: String) {
-        lock.withLock {
-            socketFence.markClosed(environmentID: nil, socketID: socketID)
+        ffiLifecycleLock.withLock {
+            lock.withLock {
+                socketFence.markClosed(environmentID: nil, socketID: socketID)
+            }
         }
         _ = try? handle.penTransport().closeSocket(socketId: socketID, code: 1000, reason: reason)
     }
@@ -158,6 +169,18 @@ extension UniFFINativeClientBridge {
         }
     }
 
+    func resolvedAttachmentEpoch(environmentID: String, socketID: String) -> UInt64 {
+        if let direct = lock.withLock({ socketFence.attachmentEpochsBySocket[socketID] }), direct > 0 {
+            return direct
+        }
+        // Synchronize with any in-flight `onOpen` (`attachSocket` + `recordAttachmentEpoch`) under `ffiLifecycleLock`.
+        return ffiLifecycleLock.withLock {
+            lock.withLock {
+                Self.resolvedSocketAttachmentEpoch(environmentID: environmentID, socketID: socketID, fence: socketFence)
+            }
+        }
+    }
+
     public func sendRpcRequest(
         socketID: String,
         environmentID: String,
@@ -166,7 +189,7 @@ extension UniFFINativeClientBridge {
         clientRequestID: String?,
         timeoutMs: UInt64?
     ) throws -> String {
-        let epoch = lock.withLock { socketFence.attachmentEpochsBySocket[socketID] ?? 1 }
+        let epoch = resolvedAttachmentEpoch(environmentID: environmentID, socketID: socketID)
         let spec = FfiRpcRequestSpec(
             environmentId: environmentID,
             method: canonicalHostWsMethod(method: method),
@@ -201,11 +224,15 @@ extension UniFFINativeClientBridge {
         paramsJSON: String?,
         cursor: String?
     ) throws {
-        let epoch = lock.withLock { socketFence.attachmentEpochsBySocket[socketID] ?? 1 }
-        let scopeSuffix = paramsJSON ?? topic
+        let epoch = resolvedAttachmentEpoch(environmentID: environmentID, socketID: socketID)
+        let scopeID = Self.boundedSubscriptionScopeID(
+            environmentID: environmentID,
+            topic: topic,
+            paramsJSON: paramsJSON
+        )
         do {
             let outbound = try handle.rpc().subscribe(
-                scopeId: "\(environmentID):\(topic):\(scopeSuffix)",
+                scopeId: scopeID,
                 socketId: socketID,
                 attachmentEpoch: epoch,
                 topic: FfiStreamTopic(environmentId: environmentID, topic: topic, cursor: cursor),

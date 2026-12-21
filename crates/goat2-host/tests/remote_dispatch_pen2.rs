@@ -3875,10 +3875,66 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
     )
     .await;
 
+    // The receiving peer rejects a non-repository before it creates a worker.
+    let plain = tempfile::tempdir().unwrap();
+    let count_before = peer_b.host.store().cards().len();
+    let refused = peer_a
+        .host
+        .mcp()
+        .task_create(
+            &coord_caller,
+            serde_json::from_value(serde_json::json!({
+                "task": "non-repository", "cwd": plain.path(),
+                "target": {"host": "peer-b"}, "isolation": "worktree"
+            }))
+            .unwrap(),
+        )
+        .await;
+    let SurfaceResult::Error { error } = refused else {
+        panic!("expected refusal")
+    };
+    assert_eq!(error.reason, "target_required");
+    assert!(error.message.contains("is not a Git repository"));
+    assert_eq!(peer_b.host.store().cards().len(), count_before);
+
+    // thread.launch validates on the owner for both local and peer targets.
+    for target in [None, Some("peer-b")] {
+        let before = if target.is_some() {
+            peer_b.host.store().cards().len()
+        } else {
+            peer_a.host.store().cards().len()
+        };
+        let args: ThreadLaunchArgs = serde_json::from_value(serde_json::json!({
+            "title": "invalid workspace", "host": target, "cwd": plain.path(),
+            "workspaceStrategy": {"type": "worktree", "baseRef": "HEAD"}
+        }))
+        .unwrap();
+        let result = peer_a.host.mcp().thread_launch(&coord_caller, args).await;
+        let SurfaceResult::Error { error } = result else {
+            panic!("expected refusal")
+        };
+        assert_eq!(error.reason, "target_required");
+        assert!(error.message.contains("is not a Git repository"));
+        let after = if target.is_some() {
+            peer_b.host.store().cards().len()
+        } else {
+            peer_a.host.store().cards().len()
+        };
+        assert_eq!(after, before);
+    }
+
+    let repo = tempfile::tempdir().unwrap();
+    assert!(
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .arg(repo.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    let repo_cwd = repo.path().display().to_string();
+
     // 1. Local task.create with role: Review + isolation: Worktree binds Worktree workspace.
-    // Its folder is inside a Git repository: task.create refuses a worktree from any other (#5893).
-    let repo_dir = tempfile::tempdir().unwrap();
-    std::fs::create_dir(repo_dir.path().join(".git")).unwrap();
     let local_wt = unwrap_ok(
         peer_a
             .host
@@ -3890,7 +3946,7 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
                     interaction_mode: None,
                     task: "Review changes in isolated worktree".into(),
                     title: Some("Worktree Reviewer".into()),
-                    cwd: Some(repo_dir.path().display().to_string()),
+                    cwd: Some(repo_cwd.clone()),
                     host: None,
                     model: None,
                     target: None,
@@ -3954,7 +4010,7 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
                     interaction_mode: None,
                     task: "Run remote worktree check".into(),
                     title: Some("Remote Worktree Worker".into()),
-                    cwd: Some("/tmp".into()),
+                    cwd: Some(repo_cwd.clone()),
                     host: None,
                     model: None,
                     target: Some(TaskCreateTarget {
@@ -6596,7 +6652,7 @@ async fn person_archives_and_deletes_a_remote_thread_on_its_machine() {
     let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
     dialer.register("peer-b", "peer-b", b.streams.clone());
     a.host.set_peer_dialer(dialer.clone());
-    let (id, _) =
+    let (id, caller) =
         create_active_thread(&b.host, &b.fake, "ui-del-boot", "Remote", RuntimeMode::Auto).await;
     let machine = serde_json::json!({"nodeId": "peer-b", "name": "peer-b"});
     let frame = |v: serde_json::Value| -> ClientFrame { serde_json::from_value(v).unwrap() };
@@ -6615,6 +6671,23 @@ async fn person_archives_and_deletes_a_remote_thread_on_its_machine() {
     );
     a.host.command(unarchive).await.unwrap();
     assert!(b.host.store().card(&id).unwrap().archived_at.is_none());
+
+    let busy_delete = frame(
+        serde_json::json!({"type":"delete_thread", "reqId":"busy", "clientRequestId":"ui-del-busy",
+        "threadId": id, "machine": machine}),
+    );
+    let refusal = a.host.command(busy_delete).await.unwrap_err();
+    assert_eq!(refusal.reason, "not_allowed");
+    assert!(b.host.store().card(&id).is_some());
+    b.fake.finish_turn(&id, "finished");
+    wait_run_finished(&b.host, &id, &caller.run_id).await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while b.host.runtime_of(&id).is_some_and(|r| r.busy) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("remote thread did not become idle");
 
     // Delete: gone on peer-b, recoverable there, and the answer carries no receipt peer-a cannot restore.
     let delete = frame(

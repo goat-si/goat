@@ -1,5 +1,8 @@
 package si.goat.mobile.features.inbox.snooze
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
 import android.text.format.DateFormat
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -225,12 +228,13 @@ fun CustomSnoozeCard(
                         .semantics { heading() },
                 )
 
+                val snoozeLabel = stringResource(R.string.inbox_snooze)
                 Box(
                     modifier = Modifier
                         .size(GoatTokens.MinTouchTarget)
                         .testTag("snooze-confirm")
                         .clip(CircleShape)
-                        .semantics { contentDescription = "Snooze" }
+                        .semantics { contentDescription = snoozeLabel }
                         .clickable(role = Role.Button, onClick = submit),
                     contentAlignment = Alignment.Center,
                 ) {

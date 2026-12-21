@@ -267,22 +267,37 @@ class ThreadFeedController(
 
     private fun respond(requestId: String, onAccepted: () -> Unit = {}, call: suspend () -> CoreActionResult) {
         bump { it.copy(respondingRequestId = requestId, errorMessage = null) }
-        scope.launch {
-            val result = try {
-                call()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Throwable) {
-                CoreActionResult.Rejected("Could not send the response (${error::class.simpleName}).")
+        val job = scope.launch {
+            try {
+                val result = try {
+                    call()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Throwable) {
+                    CoreActionResult.Rejected("Could not send the response (${error::class.simpleName}).")
+                }
+                if (result == CoreActionResult.Accepted) onAccepted()
+                bump { state ->
+                    val closed = result is CoreActionResult.Rejected && result.reason == REQUEST_NOT_FOUND_REASON
+                    state.copy(
+                        respondingRequestId = if (state.respondingRequestId == requestId) null else state.respondingRequestId,
+                        closedRequestIds = if (closed) state.closedRequestIds + requestId else state.closedRequestIds,
+                        errorMessage = errorText(result).takeUnless { closed },
+                    )
+                }
+            } finally {
+                if (local.value.respondingRequestId == requestId) {
+                    bump { state ->
+                        if (state.respondingRequestId == requestId) state.copy(respondingRequestId = null) else state
+                    }
+                }
             }
-            if (result == CoreActionResult.Accepted) onAccepted()
-            bump { state ->
-                val closed = result is CoreActionResult.Rejected && result.reason == REQUEST_NOT_FOUND_REASON
-                state.copy(
-                    respondingRequestId = null,
-                    closedRequestIds = if (closed) state.closedRequestIds + requestId else state.closedRequestIds,
-                    errorMessage = errorText(result).takeUnless { closed },
-                )
+        }
+        job.invokeOnCompletion { cause ->
+            if (cause != null && local.value.respondingRequestId == requestId) {
+                bump { state ->
+                    if (state.respondingRequestId == requestId) state.copy(respondingRequestId = null) else state
+                }
             }
         }
     }

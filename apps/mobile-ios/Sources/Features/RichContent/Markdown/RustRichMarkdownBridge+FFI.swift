@@ -156,6 +156,39 @@ public final class RustStreamingMarkdownBridge: @unchecked Sendable {
 
     public init() {}
 
+    /// Resets the underlying incremental Rust session without materializing a full `richSnapshot`.
+    public func resetBuffered(fullText: String) {
+        lock.withLock {
+            buffer = fullText
+            #if canImport(GoatClientCore)
+            if let snapshot = try? session.reset(fullText: fullText) {
+                revision = snapshot.revision
+            } else {
+                let fresh = GoatClientCore.StreamingMarkdownSession()
+                session = fresh
+                revision = (try? fresh.reset(fullText: fullText))?.revision ?? 0
+            }
+            #endif
+        }
+    }
+
+    /// Appends a streaming delta to the incremental Rust session without triggering an O(N) `richSnapshot`.
+    public func appendDeltaBuffered(chunk: String) {
+        guard !chunk.isEmpty else { return }
+        lock.withLock {
+            buffer += chunk
+            #if canImport(GoatClientCore)
+            if let delta = try? session.appendDelta(base: revision, chunk: chunk) {
+                revision = delta.revision
+            } else {
+                let fresh = GoatClientCore.StreamingMarkdownSession()
+                session = fresh
+                revision = (try? fresh.reset(fullText: buffer))?.revision ?? 0
+            }
+            #endif
+        }
+    }
+
     public func reset(
         fullText: String,
         preserveSoftBreaks: Bool = true
@@ -208,21 +241,24 @@ public final class RustStreamingMarkdownBridge: @unchecked Sendable {
         preserveSoftBreaks: Bool = true
     ) -> RustRichMarkdownParsedDocument {
         lock.withLock {
+            let parsed: RustRichMarkdownParsedDocument
             #if canImport(GoatClientCore)
             do {
                 let delta = try session.finish(base: revision)
                 revision = delta.revision
                 let rich = try session.richSnapshot(options: GoatClientCore.defaultRichMarkdownOptions())
-                return RustRichMarkdownBridge.project(
+                parsed = RustRichMarkdownBridge.project(
                     document: RustRichMarkdownBridge.mapFFIDocument(rich, sourceMarkdown: buffer),
                     preserveSoftBreaks: preserveSoftBreaks
                 )
             } catch {
-                return rebuildSessionAndProject(finishAfterReset: true, preserveSoftBreaks: preserveSoftBreaks)
+                parsed = rebuildSessionAndProject(finishAfterReset: true, preserveSoftBreaks: preserveSoftBreaks)
             }
             #else
-            return RustRichMarkdownBridge.parseDocumentCached(buffer, preserveSoftBreaks: preserveSoftBreaks)
+            parsed = RustRichMarkdownBridge.parseDocumentCached(buffer, preserveSoftBreaks: preserveSoftBreaks)
             #endif
+            RustRichMarkdownBridge.storeCachedDocument(parsed, for: buffer, preserveSoftBreaks: preserveSoftBreaks)
+            return parsed
         }
     }
 

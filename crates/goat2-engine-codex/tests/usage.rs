@@ -147,6 +147,84 @@ fn a_spent_credit_limit_beside_plan_windows_does_not_exhaust_the_account() {
 }
 
 #[test]
+fn unlimited_spend_control_limit_is_ignored_and_clears_prior_finite_limit() {
+    // Codex 0.179.0: limit="unlimited" carries remainingPercent=100 for compatibility and must be
+    // ignored for display and warnings.
+    let unlimited = snap(json!({
+        "primary": {"usedPercent": 25, "resetsAt": 1_795_953_600},
+        "individualLimit": {
+            "limit": "unlimited",
+            "used": "12.50",
+            "remainingPercent": 100,
+            "resetsAt": 1_795_953_600,
+            "unit": "usd"
+        }
+    }));
+    let w = windows(&unlimited);
+    assert_eq!(w.len(), 1);
+    assert_eq!(w[0].id, "primary");
+
+    // Case-insensitive and whitespace-tolerant matching on "unlimited".
+    let only_unlimited = snap(json!({
+        "individualLimit": {
+            "limit": " Unlimited ",
+            "used": "0",
+            "remainingPercent": 100,
+            "resetsAt": 1_795_953_600,
+            "unit": "credit"
+        }
+    }));
+    assert!(windows(&only_unlimited).is_empty());
+
+    // Finite cap with 0.179.0 "unit": "usd" still emits the individual window.
+    let finite_usd = snap(json!({
+        "individualLimit": {
+            "limit": "50.00",
+            "used": "30.00",
+            "remainingPercent": 40,
+            "resetsAt": 1_795_953_600,
+            "unit": "usd"
+        }
+    }));
+    let finite_w = windows(&finite_usd);
+    assert_eq!(finite_w.len(), 1);
+    assert_eq!(finite_w[0].id, "individual");
+    assert_eq!(finite_w[0].used_percent, 60.0);
+
+    // AccountUsage transition: finite exhausted individual limit -> unlimited clears the window
+    // and clears usage_limit_reset_at.
+    let instance = ProviderInstanceId::new("codex");
+    let mut usage = AccountUsage::default();
+    usage.on_update(snap(json!({
+        "individualLimit": {
+            "limit": "100",
+            "used": "100",
+            "remainingPercent": 0,
+            "resetsAt": 1_900_003_600,
+            "unit": "credit"
+        }
+    })));
+    let first = usage.changed(&instance, 1_900_000_000_000).unwrap();
+    assert_eq!(first.windows.len(), 1);
+    assert_eq!(
+        usage.usage_limit_reset_at(1_900_000_000_000),
+        Some(goat2_engine_codex::items::rfc3339_ms(1_900_003_600_000))
+    );
+    usage.on_update(snap(json!({
+        "individualLimit": {
+            "limit": "unlimited",
+            "used": "100",
+            "remainingPercent": 100,
+            "resetsAt": 1_900_003_600,
+            "unit": "usd"
+        }
+    })));
+    let cleared = usage.changed(&instance, 1_900_000_001_000).unwrap();
+    assert!(cleared.windows.is_empty());
+    assert_eq!(usage.usage_limit_reset_at(1_900_000_001_000), None);
+}
+
+#[test]
 fn the_host_gets_a_snapshot_only_when_windows_change() {
     let instance = ProviderInstanceId::new("codex");
     let mut usage = AccountUsage::default();

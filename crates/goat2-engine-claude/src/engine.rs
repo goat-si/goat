@@ -80,6 +80,9 @@ mod io;
 mod requests;
 mod results;
 mod subagent_trace;
+mod ui_request;
+#[cfg(test)]
+mod ui_request_tests;
 
 use factory::*;
 pub use factory::{
@@ -92,6 +95,7 @@ use requests::*;
 pub use results::signed_out_message;
 use results::*;
 use subagent_trace::*;
+use ui_request::*;
 
 /// v1 `ProviderDriverKind` slug for Claude.
 pub const DRIVER: &str = "claudeAgent";
@@ -107,8 +111,8 @@ const CUA_MCP_TOOL_PREFIX: &str = "mcp__cua-driver__";
 /// The quiet system line for a turn Claude began on its own after background work finished.
 const WAKE_TEXT: &str = "Claude continued after background work finished.";
 
-/// One live question, approval, or MCP elicitation from the CLI, keyed by request id.
-#[derive(Debug, Clone)]
+/// One live question, approval, MCP elicitation, or interactive CLI UI request, keyed by request id.
+#[derive(Debug)]
 enum Pending {
     Approval {
         tool_name: String,
@@ -126,6 +130,10 @@ enum Pending {
     },
     ElicitationForm {
         schema: Value,
+    },
+    UiRequest {
+        kind: UiRequestKind,
+        _timeout: Option<AbortOnDrop>,
     },
 }
 

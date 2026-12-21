@@ -27,6 +27,16 @@ pub use crate::windows_token::{
     WINDOWS_TOKEN_FLAG_WRITE_RESTRICTED, WindowsRestrictedTokenPlan, WindowsTokenMode,
     build_windows_restricted_token_plan, validate_windows_token_flags_for_deny_reads,
 };
+#[cfg(windows)]
+pub use crate::windows_wfp::is_windows_process_elevated;
+pub use crate::windows_wfp::{
+    DEFAULT_PLANNING_APP_CONTAINER_SID, WFP_BLOCK_RULE_WEIGHT, WFP_ERROR_ACCESS_DENIED,
+    WFP_ERROR_BFE_NOT_RUNNING, WFP_PERMIT_RULE_WEIGHT, WFP_SANDBOX_SUBLAYER_NAME,
+    WIN32_ERROR_ACCESS_DENIED, WfpApplyOutcome, WfpEnforcementMode, WfpFilterRule, WfpIpProtocol,
+    WfpLayer, WfpRemoteAddr, WfpRuleAction, WfpSessionGuard, WindowsWfpEgressPlan,
+    apply_windows_wfp_egress_plan, build_windows_wfp_egress_plan, classify_wfp_open_error,
+    validate_app_container_sid,
+};
 
 /// Windows-specific code-injection and profiler environment keys (matched ASCII case-insensitively).
 const WINDOWS_FORBIDDEN_ENV_KEYS: &[&str] = &[
@@ -198,13 +208,41 @@ pub struct JobObjectLimitsPlan {
     pub per_job_user_time_limit_100ns: Option<i64>,
 }
 
-/// Complete Windows sandbox plan combining AppContainer, JobObject, and credential masks.
+/// Complete Windows sandbox plan combining AppContainer, JobObject, WFP egress, and credential masks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WindowsSandboxPlan {
     pub app_container: AppContainerPlan,
     pub job_limits: JobObjectLimitsPlan,
+    /// Loopback-safe, AppContainer-scoped WFP egress filter plan.
+    pub wfp_egress: WindowsWfpEgressPlan,
     /// Windows credential paths that must never be granted ACL access.
     pub credential_masks: Vec<PathBuf>,
+}
+
+fn ensure_windows_utf8_paths(policy: &SandboxPolicy) -> Result<(), SandboxError> {
+    let check = |field: &'static str, path: &Path| -> Result<(), SandboxError> {
+        if path.to_str().is_none() {
+            return Err(SandboxError::InvalidPath {
+                field,
+                path: path.to_string_lossy().into_owned(),
+                reason: "path must be valid UTF-8",
+            });
+        }
+        Ok(())
+    };
+    for p in &policy.read_paths {
+        check("read_paths", p)?;
+    }
+    for p in &policy.write_paths {
+        check("write_paths", p)?;
+    }
+    if let Some(wd) = &policy.working_dir {
+        check("working_dir", wd)?;
+    }
+    for p in &policy.masked_paths {
+        check("masked_paths", p)?;
+    }
+    Ok(())
 }
 
 /// Compile a validated [`SandboxPolicy`] into a [`WindowsSandboxPlan`].
@@ -221,6 +259,7 @@ pub fn build_windows_plan_for_profile(
     user_profile: Option<&Path>,
 ) -> Result<WindowsSandboxPlan, SandboxError> {
     policy.validate()?;
+    ensure_windows_utf8_paths(policy)?;
     ImmutableSafetyGate::global().enforce_sandbox_policy(policy)?;
 
     let capabilities = match &policy.network {
@@ -251,6 +290,58 @@ pub fn build_windows_plan_for_profile(
         }
     };
 
+    let wfp_egress = build_windows_wfp_egress_plan(
+        policy,
+        DEFAULT_PLANNING_APP_CONTAINER_SID,
+        &[],
+        WfpEnforcementMode::CleanDegradeWhenUnprivileged,
+    )?;
+
+    assemble_windows_plan(policy, user_profile, capabilities, wfp_egress)
+}
+
+/// Compile a [`WindowsSandboxPlan`] paired with an explicit AppContainer-scoped WFP egress filter
+/// plan (supporting `Deny`, `LoopbackOnly`, and `ProxyOnly { proxy_port: Some(p) }` when enforced
+/// with [`WfpEnforcementMode::StrictFailClosed`] installed before `ResumeThread`).
+pub fn build_windows_plan_with_wfp(
+    policy: &SandboxPolicy,
+    user_profile: Option<&Path>,
+    app_container_sid: &str,
+    loopback_ipc_ports: &[u16],
+    wfp_mode: WfpEnforcementMode,
+) -> Result<WindowsSandboxPlan, SandboxError> {
+    policy.validate()?;
+    ensure_windows_utf8_paths(policy)?;
+    ImmutableSafetyGate::global().enforce_sandbox_policy(policy)?;
+
+    let wfp_egress =
+        build_windows_wfp_egress_plan(policy, app_container_sid, loopback_ipc_ports, wfp_mode)?;
+
+    let capabilities = match &policy.network {
+        NetworkPolicy::Deny => {
+            if loopback_ipc_ports.is_empty() {
+                Vec::new()
+            } else {
+                vec![CAPABILITY_PRIVATE_NETWORK_CLIENT_SERVER]
+            }
+        }
+        NetworkPolicy::LoopbackOnly | NetworkPolicy::ProxyOnly { .. } => {
+            // WFP StrictFailClosed (validated above) fences LAN egress before ResumeThread so
+            // `privateNetworkClientServer` can only reach approved loopback endpoints.
+            vec![CAPABILITY_PRIVATE_NETWORK_CLIENT_SERVER]
+        }
+        NetworkPolicy::Allowlist { .. } => unreachable!("rejected fail-closed by WFP planner"),
+    };
+
+    assemble_windows_plan(policy, user_profile, capabilities, wfp_egress)
+}
+
+fn assemble_windows_plan(
+    policy: &SandboxPolicy,
+    user_profile: Option<&Path>,
+    capabilities: Vec<CapabilitySid>,
+    wfp_egress: WindowsWfpEgressPlan,
+) -> Result<WindowsSandboxPlan, SandboxError> {
     let credential_masks: Vec<PathBuf> = if policy.mask_credentials {
         let mut masks = Vec::new();
         if let Some(profile) = user_profile {
@@ -347,6 +438,7 @@ pub fn build_windows_plan_for_profile(
     Ok(WindowsSandboxPlan {
         app_container,
         job_limits,
+        wfp_egress,
         credential_masks,
     })
 }

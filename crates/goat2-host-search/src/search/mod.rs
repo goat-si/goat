@@ -144,12 +144,19 @@ WHEN old.indexed = 1 AND old.cjk_bigrams IS NOT NULL BEGIN
 END;
 CREATE TRIGGER IF NOT EXISTS messages_pair_au_del AFTER UPDATE OF indexed, cjk_bigrams ON messages
 WHEN old.indexed = 1 AND old.cjk_bigrams IS NOT NULL
-  AND (new.indexed != 1 OR new.cjk_bigrams IS NOT old.cjk_bigrams) BEGIN
+  AND (new.indexed != 1 OR new.cjk_bigrams IS NULL) BEGIN
   DELETE FROM pair_search WHERE rowid = old.rowid;
 END;
 CREATE TRIGGER IF NOT EXISTS messages_pair_au_ins AFTER UPDATE OF indexed, cjk_bigrams ON messages
-WHEN new.indexed = 1 AND new.cjk_bigrams IS NOT NULL
-  AND (old.indexed != 1 OR new.cjk_bigrams IS NOT old.cjk_bigrams) BEGIN
+WHEN (old.indexed != 1 OR old.cjk_bigrams IS NULL)
+  AND new.indexed = 1 AND new.cjk_bigrams IS NOT NULL BEGIN
+  INSERT INTO pair_search(rowid, terms) VALUES (new.rowid, new.cjk_bigrams);
+END;
+CREATE TRIGGER IF NOT EXISTS messages_pair_au_rep AFTER UPDATE OF indexed, cjk_bigrams ON messages
+WHEN old.indexed = 1 AND old.cjk_bigrams IS NOT NULL
+  AND new.indexed = 1 AND new.cjk_bigrams IS NOT NULL
+  AND new.cjk_bigrams != old.cjk_bigrams BEGIN
+  DELETE FROM pair_search WHERE rowid = old.rowid;
   INSERT INTO pair_search(rowid, terms) VALUES (new.rowid, new.cjk_bigrams);
 END;
 ";
@@ -159,6 +166,7 @@ DROP TRIGGER IF EXISTS messages_pair_ai;
 DROP TRIGGER IF EXISTS messages_pair_ad;
 DROP TRIGGER IF EXISTS messages_pair_au_del;
 DROP TRIGGER IF EXISTS messages_pair_au_ins;
+DROP TRIGGER IF EXISTS messages_pair_au_rep;
 ";
 
 fn ensure_cjk_bigrams_column(conn: &Connection) -> rusqlite::Result<()> {
@@ -701,8 +709,8 @@ impl SearchIndex {
         match version.as_deref() {
             Some(SCHEMA_VERSION) => {
                 ensure_cjk_bigrams_column(&write)?;
+                write.execute_batch(DROP_PAIR_TRIGGER_SQL)?;
                 if existing && !pair_table_exists {
-                    write.execute_batch(DROP_PAIR_TRIGGER_SQL)?;
                     write.execute(
                         "UPDATE messages SET cjk_bigrams = NULL WHERE cjk_bigrams IS NOT NULL",
                         [],

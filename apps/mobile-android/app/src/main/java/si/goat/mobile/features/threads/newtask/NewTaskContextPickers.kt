@@ -1,5 +1,8 @@
 package si.goat.mobile.features.threads.newtask
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -130,7 +133,7 @@ fun NewTaskBranchScreen(coreClient: GoatCoreClient, flow: NewTaskFlow) {
 
     Column(Modifier.fillMaxSize().background(colors.screen)) {
         NewTaskScreenHeader(
-            title = if (worktree) "Base branch" else "Branch",
+            title = if (worktree) stringResource(R.string.a8_git_base_branch) else stringResource(R.string.gitwrite_branch),
             onBack = { if (!checkingOut) navigator.goBack() },
         )
         LazyColumn(
@@ -237,7 +240,7 @@ private fun BranchEmptyState(load: NewTaskLoad<*>?, searching: Boolean, onRetry:
         val loading = load == null || load is NewTaskLoad.Loading || load is NewTaskLoad.Idle
         if (loading) CircularProgressIndicator(color = colors.foregroundMuted, modifier = Modifier.size(24.dp))
         val message = when {
-            loading -> "Loading branches…"
+            loading -> stringResource(R.string.a8_git_loading_branches)
             load is NewTaskLoad.Failed -> load.message
             searching -> "No matching branches"
             else -> "No branches available"
@@ -245,7 +248,7 @@ private fun BranchEmptyState(load: NewTaskLoad<*>?, searching: Boolean, onRetry:
         Text(message, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted, textAlign = TextAlign.Center)
         if (load is NewTaskLoad.Failed) {
             Button(onClick = onRetry, colors = ButtonDefaults.buttonColors(containerColor = colors.groupedCard, contentColor = colors.foreground)) {
-                Text("Try again")
+                Text(stringResource(R.string.bot_roster_retry))
             }
         }
     }

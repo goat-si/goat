@@ -87,6 +87,7 @@
   "settings.search.pageVoice.description": "État du moteur vocal local, modèles vocaux installés, langue de dictée et préférences du push-to-talk.",
   "settings.search.panelAnimationSpeed.description": "Durée de la transition à l’ouverture et à la fermeture des panneaux de droite et des tiroirs de terminal.",
   "settings.search.prWatchStatus.description": "État en direct de la prise en charge de Forge par l’hôte pour les pastilles de PR et le suivi du panneau Pull requests.",
+  "settings.search.privacyMask.description": "Masque visuellement les e-mails, chemins personnels, jetons et hôtes internes lors du partage d'écran.",
   "settings.search.promptFont.description": "Police et taille pour la zone de rédaction des messages.",
   "settings.search.promptFont.title": "Police des prompts",
   "settings.search.providerHealthChecks.description": "Intervalle d’actualisation en arrière-plan de la disponibilité des fournisseurs, de l’authentification et des modèles.",

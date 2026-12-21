@@ -1,5 +1,8 @@
 package si.goat.mobile.features.prs.detail
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
 import androidx.compose.foundation.background
 import si.goat.mobile.features.prs.ui.rememberRetained
 import si.goat.mobile.features.prs.ui.retainedKey
@@ -345,8 +348,8 @@ internal fun PullRequestDetailScreen(
                             item {
                                 PullRequestEmptyState(
                                     title = "Couldn't load this ${state.terminology.singular}",
-                                    detail = state.errorMessage ?: "Try again in a moment.",
-                                    actionLabel = if (!state.isUnavailable) "Retry" else null,
+                                    detail = state.errorMessage ?: stringResource(R.string.artifacts_try_again_moment),
+                                    actionLabel = if (!state.isUnavailable) stringResource(R.string.action_retry) else null,
                                     onAction = if (!state.isUnavailable) onRefresh else null,
                                 )
                             }
@@ -435,7 +438,7 @@ internal fun PullRequestDetailScreen(
             text = { Text(confirm.message, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted) },
             dismissButton = {
                 TextButton(onClick = onDismissConfirmDialog) {
-                    Text("Cancel", style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted)
+                    Text(stringResource(R.string.action_cancel), style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted)
                 }
             },
             confirmButton = {
@@ -458,7 +461,7 @@ internal fun PullRequestDetailScreen(
             text = { Text(alert.message, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted) },
             confirmButton = {
                 TextButton(onClick = onDismissAlert) {
-                    Text("OK", style = MaterialTheme.typography.labelLarge, color = colors.foreground)
+                    Text(stringResource(R.string.action_ok), style = MaterialTheme.typography.labelLarge, color = colors.foreground)
                 }
             },
         )

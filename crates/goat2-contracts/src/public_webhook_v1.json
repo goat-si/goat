@@ -1,0 +1,25 @@
+{
+  "registration": {
+    "accountId": "acct-1",
+    "verifiedCustomDomainHost": "hooks.example.com",
+    "normalizedHost": "hooks.example.com",
+    "opaqueToken": "whpub_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "webhookId": "scheduled-task:hook",
+    "hubNodeId": "node-a",
+    "hubEpoch": 7,
+    "maxBodyBytes": 262144,
+    "portable": false,
+    "hostedRelayBearerOptIn": false
+  },
+  "delivery": {
+    "webhookId": "scheduled-task:hook",
+    "hubEpoch": 7,
+    "headers": { "content-type": "application/json", "x-hub-signature-256": "sha256=00" },
+    "path": "/v1/hooks/whpub_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "query": "",
+    "bodyB64": "e30",
+    "peerIp": "203.0.113.9",
+    "receivedAtMs": 1766000000000
+  },
+  "acks": ["stored", "duplicate", { "rejected": 401 }, "hub_offline", "hub_store_timeout"]
+}

@@ -6,6 +6,7 @@ import SwiftUI
 /// Without room for columns the primary column shows alone and pages push over it.
 struct WorkspacePadShell: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let viewModel: WorkspaceViewModel
     let collapsed: Bool
     @State private var columnVisibility: NavigationSplitViewVisibility = WorkspaceSidebarChoice.visible
@@ -18,44 +19,102 @@ struct WorkspacePadShell: View {
         // outside `body`, where Observation does not track it.
         let suppressed = viewModel.inspectorSuppressesSidebar
         let _ = visibilityReasserts
-        if collapsed {
-            NavigationStack(path: $navigator.path) {
-                primaryColumn
-                    .goatRouteDestinations()
-            }
-        } else {
-            NavigationSplitView(columnVisibility: splitVisibility(suppressed: suppressed)) {
-                primaryColumn
-                    .toolbar(removing: .sidebarToggle)
-                    .navigationSplitViewColumnWidth(
-                        min: WorkspaceInspectorLayout.listPaneMinWidth,
-                        ideal: listPaneWidth,
-                        max: max(WorkspaceInspectorLayout.listPaneMaxWidth, listPaneWidth)
-                    )
-            } detail: {
-                // The first workspace page is the detail column's root, with no Back to the empty detail: RN
-                // detaches the empty screen while a page is open (`createWorkspaceStackNavigator.ios.tsx:401-403`).
-                NavigationStack(path: detailTail) {
-                    detailRoot
-                        .toolbar {
-                            ToolbarItem(placement: .navigation) {
-                                Button {
-                                    withAnimation {
-                                        columnVisibility = viewModel.toggledPadSidebar(from: columnVisibility)
-                                    }
-                                } label: {
-                                    Image(systemName: "sidebar.left")
-                                }
-                                .accessibilityLabel("Toggle sidebar")
-                            }
-                        }
+        Group {
+            if collapsed {
+                NavigationStack(path: $navigator.path) {
+                    primaryColumn
                         .goatRouteDestinations()
                 }
+            } else {
+                NavigationSplitView(columnVisibility: splitVisibility(suppressed: suppressed)) {
+                    primaryColumn
+                        .toolbar(removing: .sidebarToggle)
+                        .navigationSplitViewColumnWidth(
+                            min: WorkspaceInspectorLayout.listPaneMinWidth,
+                            ideal: listPaneWidth,
+                            max: max(WorkspaceInspectorLayout.listPaneMaxWidth, listPaneWidth)
+                        )
+                } detail: {
+                    // The first workspace page is the detail column's root, with no Back to the empty detail: RN
+                    // detaches the empty screen while a page is open (`createWorkspaceStackNavigator.ios.tsx:401-403`).
+                    NavigationStack(path: detailTail) {
+                        detailRoot
+                            .toolbar {
+                                ToolbarItem(placement: .navigation) {
+                                    Button {
+                                        withAnimation {
+                                            columnVisibility = viewModel.toggledPadSidebar(from: columnVisibility)
+                                        }
+                                    } label: {
+                                        Image(systemName: "sidebar.left")
+                                    }
+                                    .accessibilityLabel("Toggle sidebar")
+                                }
+                            }
+                            .goatRouteDestinations()
+                    }
+                }
+                .navigationSplitViewStyle(.balanced)
+                // The split view's own trailing column, as RN's UIKit inspector column is the split controller's
+                // (`createWorkspaceStackNavigator.ios.tsx:364-382`): pages pushed in the detail column do not hide it.
+                .workspaceFilesInspector(viewModel)
             }
-            .navigationSplitViewStyle(.balanced)
-            // The split view's own trailing column, as RN's UIKit inspector column is the split controller's
-            // (`createWorkspaceStackNavigator.ios.tsx:364-382`): pages pushed in the detail column do not hide it.
-            .workspaceFilesInspector(viewModel)
+        }
+        .background {
+            GoatHardwareKeyboardCommandsHost(
+                enabledCommands: enabledPadKeyboardCommands,
+                onCommand: handlePadKeyboardCommand
+            )
+            .allowsHitTesting(false)
+        }
+    }
+
+    private var isWorkspaceUnobstructed: Bool {
+        viewModel.navigator.presentations.isEmpty
+            && !viewModel.isMachinePickerPresented
+            && !viewModel.isAccountMenuPresented
+    }
+
+    private var enabledPadKeyboardCommands: Set<GoatKeyboardCommand> {
+        var commands: Set<GoatKeyboardCommand> = []
+        if isWorkspaceUnobstructed {
+            if !collapsed {
+                commands.insert(.toggleSidebar)
+            }
+            if viewModel.canStartNewTask {
+                commands.insert(.newTask)
+            }
+            if viewModel.machines.count > 1 {
+                commands.insert(.cycleHost)
+            }
+        }
+        if canNavigateBack {
+            commands.insert(.back)
+        }
+        return commands
+    }
+
+    private var canNavigateBack: Bool {
+        if !viewModel.navigator.presentations.isEmpty {
+            return true
+        }
+        return collapsed ? !viewModel.navigator.path.isEmpty : viewModel.navigator.path.count > 1
+    }
+
+    private func handlePadKeyboardCommand(_ command: GoatKeyboardCommand) {
+        switch command {
+        case .toggleSidebar where !collapsed && isWorkspaceUnobstructed:
+            withAnimation {
+                columnVisibility = viewModel.toggledPadSidebar(from: columnVisibility)
+            }
+        case .newTask where viewModel.canStartNewTask && isWorkspaceUnobstructed:
+            viewModel.startNewTask()
+        case .back where canNavigateBack:
+            viewModel.navigator.goBack()
+        case .cycleHost where viewModel.machines.count > 1 && isWorkspaceUnobstructed:
+            viewModel.isMachinePickerPresented = true
+        default:
+            break
         }
     }
 
@@ -134,7 +193,12 @@ struct WorkspacePadShell: View {
                                     .workspaceFloatingGlass(palette, in: Circle(), interactive: true)
                             }
                             .buttonStyle(.plain)
-                            .accessibilityLabel("New thread")
+                            .accessibilityLabel(
+                                GoatL10n.string(
+                                    .actionNewThread,
+                                    locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+                                )
+                            )
                         }
                     }
                 }
@@ -154,20 +218,29 @@ struct WorkspacePadShell: View {
 /// blank detail; Settings asks for a page; the other tabs ask for a thread and offer New thread.
 struct WorkspaceEmptyDetail: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let slot: WorkspaceSlot
     /// `nil` while New thread has no screen to open; the button then stays hidden.
     let onStartNewTask: (() -> Void)?
+
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+    }
 
     var body: some View {
         switch slot {
         case .tab(.inbox), .tab(.library):
             palette.screen.color.ignoresSafeArea()
         case .settings:
-            prompt(title: "Select a setting", detail: "Choose a page from the sidebar.", showsNewThread: false)
+            prompt(
+                title: GoatL10n.string(.adaptiveEmptySettingTitle, locale: effectiveLocale),
+                detail: GoatL10n.string(.adaptiveEmptySettingDetail, locale: effectiveLocale),
+                showsNewThread: false
+            )
         case .tab:
             prompt(
-                title: "Select a thread",
-                detail: "Choose a thread from the sidebar or start a new thread.",
+                title: GoatL10n.string(.adaptiveEmptyThreadTitle, locale: effectiveLocale),
+                detail: GoatL10n.string(.adaptiveEmptyThreadDetail, locale: effectiveLocale),
                 showsNewThread: true
             )
         }
@@ -190,7 +263,7 @@ struct WorkspaceEmptyDetail: View {
                 .multilineTextAlignment(.center)
             if showsNewThread, let onStartNewTask {
                 Button(action: onStartNewTask) {
-                    Text("New thread")
+                    Text(GoatL10n.string(.actionNewThread, locale: effectiveLocale))
                         .font(.body.weight(.semibold))
                         .foregroundStyle(palette.primaryForeground.color)
                         .padding(.horizontal, 20)

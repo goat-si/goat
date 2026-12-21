@@ -201,17 +201,54 @@ public struct PullRequestReviewSheetContentView: View {
     }
 }
 
+/// Explicit load/error state holder for PR review & inline-comment route sheets so detail-fetch
+/// failures surface actionable error UI instead of silently disabling controls (`P1-6`).
+@Observable
+@MainActor
+internal final class PullRequestRouteDetailLoader {
+    private(set) var detail: PullRequestDetailRecord?
+    private(set) var isLoading = false
+    private(set) var loadError: String?
+    private var generation: UInt64 = 0
+
+    func load(target: GoatPullRequestTarget, client: PullRequestRoutingClient) async {
+        generation &+= 1
+        let gen = generation
+        isLoading = true
+        loadError = nil
+        defer {
+            if gen == generation { isLoading = false }
+        }
+        do {
+            let loaded = try await client.loadPullRequestDetailV2(target: target)
+            guard !Task.isCancelled, gen == generation else { return }
+            detail = loaded
+            loadError = nil
+        } catch is CancellationError {
+            return
+        } catch {
+            guard gen == generation else { return }
+            loadError = ReviewAndDecisionsFormatting.actionErrorMessage(
+                error,
+                fallback: "Could not load pull request details."
+            )
+        }
+    }
+}
+
 public struct PullRequestReviewRouteScreenView: View {
     @Environment(\.goatPalette) private var palette; @Environment(\.dismiss) private var dismiss
     @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
     public let params: GoatPullRequestReviewParams; public let coordinator: PullRequestCoordinatorStore
 
-    @State private var detail: PullRequestDetailRecord?; @State private var requestedVerdict: ReviewVerdict = .comment
+    @State private var detailLoader = PullRequestRouteDetailLoader()
+    @State private var requestedVerdict: ReviewVerdict = .comment
     @State private var isSubmitting = false; @State private var errorMessage: String?
     @State private var completions = PullRequestCompletionState()
 
     public init(params: GoatPullRequestReviewParams, coordinator: PullRequestCoordinatorStore) { self.params = params; self.coordinator = coordinator }
 
+    private var detail: PullRequestDetailRecord? { detailLoader.detail }
     private var isReviewing: Bool { params.mode == .review }
     private var draftState: PullRequestReviewDraftState { coordinator.draft(for: params.target) }
     private var permissions: PRReviewPermissions { detail?.capabilities.reviewPermissions ?? PRReviewPermissions(verdicts: [], canInlineComment: false, canReply: false, canResolve: false) }
@@ -262,6 +299,23 @@ public struct PullRequestReviewRouteScreenView: View {
                     if isReviewing && !permissions.canInlineComment && !draftState.comments.isEmpty {
                         Text(PRReviewRules.lineCommentsBlockedMessage(changeRequestSingular: permissions.changeRequestSingular)).font(GoatTokens.Typography.caption).foregroundStyle(palette.danger.color)
                     }
+                    if detail == nil && detailLoader.isLoading {
+                        HStack(spacing: 8) {
+                            ProgressView().tint(palette.primary.color)
+                            Text("Loading pull request details\u{2026}")
+                                .font(GoatTokens.Typography.caption)
+                                .foregroundStyle(palette.foregroundMuted.color)
+                        }
+                    } else if let detailLoadError = detailLoader.loadError, detail == nil {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(detailLoadError)
+                                .font(GoatTokens.Typography.caption)
+                                .foregroundStyle(palette.danger.color)
+                            GoatSecondaryButton("Try again") {
+                                Task { await detailLoader.load(target: params.target, client: coordinator.client) }
+                            }
+                        }
+                    }
                     if let errorMessage, !errorMessage.isEmpty { Text(errorMessage).font(GoatTokens.Typography.caption).foregroundStyle(palette.danger.color) }
                 }
                 .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding).padding(.bottom, 16)
@@ -272,7 +326,7 @@ public struct PullRequestReviewRouteScreenView: View {
                 .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding).padding(.vertical, GoatTokens.Layout.sectionSpacing).background(palette.sheet.color)
         }
         .modifier(PRReviewSheetModifier(isDisabled: isSubmitting))
-        .task { detail = try? await coordinator.client.loadPullRequestDetailV2(target: params.target) }
+        .task { await detailLoader.load(target: params.target, client: coordinator.client) }
     }
 
     private func openPending(_ comment: PendingReviewComment, isOutdated: Bool) {
@@ -310,7 +364,8 @@ public struct PullRequestInlineCommentRouteScreenView: View {
     @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
     public let params: GoatPullRequestInlineCommentParams; public let coordinator: PullRequestCoordinatorStore
 
-    @State private var detail: PullRequestDetailRecord?; @State private var bodyText: String
+    @State private var detailLoader = PullRequestRouteDetailLoader()
+    @State private var bodyText: String
     @State private var confirmDelete = false; @State private var completions = PullRequestCompletionState()
 
     public init(params: GoatPullRequestInlineCommentParams, coordinator: PullRequestCoordinatorStore) {
@@ -318,6 +373,8 @@ public struct PullRequestInlineCommentRouteScreenView: View {
         let existing = params.draftId.flatMap { id in coordinator.draft(for: params.target).comments.first(where: { $0.id == id }) }
         _bodyText = State(initialValue: existing?.body ?? "")
     }
+
+    private var detail: PullRequestDetailRecord? { detailLoader.detail }
 
     private var position: ReviewPosition { reviewPosition(from: params) }
     private var isEditing: Bool { params.draftId.map { id in coordinator.draft(for: params.target).comments.contains(where: { $0.id == id }) } ?? false }
@@ -343,6 +400,16 @@ public struct PullRequestInlineCommentRouteScreenView: View {
                     PRMultilineEditorBox(text: $bodyText, placeholder: PRReviewRules.inlineCommentPlaceholder, isDisabled: false)
                         .onChange(of: bodyText) { _, next in completions.update(text: next, target: params.target, capabilities: detail?.capabilities, client: coordinator.client) }
                     Text(PRReviewRules.inlineCommentPrivacyNote).font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color)
+                    if let detailLoadError = detailLoader.loadError, detail == nil {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(detailLoadError)
+                                .font(GoatTokens.Typography.caption)
+                                .foregroundStyle(palette.danger.color)
+                            GoatSecondaryButton("Try again") {
+                                Task { await detailLoader.load(target: params.target, client: coordinator.client) }
+                            }
+                        }
+                    }
                     if isStale { Text(PRReviewRules.inlineCommentStaleMessage).font(GoatTokens.Typography.caption).foregroundStyle(palette.danger.color) }
                     if isEditing { GoatSecondaryButton(PRReviewRules.deleteDraftTitle, isDestructive: true) { confirmDelete = true } }
                 }
@@ -358,7 +425,7 @@ public struct PullRequestInlineCommentRouteScreenView: View {
             Button(PRReviewRules.deleteDraftConfirmAction, role: .destructive) { deleteDraft() }
             Button(PRReviewRules.cancelTitle, role: .cancel) {}
         } message: { Text(PRReviewRules.deleteDraftConfirmMessage) }
-        .task { detail = try? await coordinator.client.loadPullRequestDetailV2(target: params.target) }
+        .task { await detailLoader.load(target: params.target, client: coordinator.client) }
     }
 
     private func saveDraft() {
@@ -540,11 +607,23 @@ public struct PullRequestDiscussionRouteScreenView: View {
         isLoading = true; errorMessage = nil; defer { isLoading = false }
         async let detailTask = coordinator.client.loadPullRequestDetailV2(target: params.target)
         async let activityTask = coordinator.client.loadPullRequestActivity(target: params.target)
-        detail = try? await detailTask
+        var detailError: (any Error)?
+        do {
+            detail = try await detailTask
+        } catch is CancellationError {
+            return
+        } catch {
+            detailError = error
+        }
         do {
             let activity = try await activityTask
             threadRecord = activity.discussions.first { $0.id == params.discussionId }
             nextCursor = threadRecord?.nextCommentsCursor; extraComments = []; extraMeta = [:]
+            if let detailError {
+                errorMessage = ReviewAndDecisionsFormatting.actionErrorMessage(detailError, fallback: ReviewDiscussionRules.actionFailureFallback)
+            }
+        } catch is CancellationError {
+            return
         } catch { errorMessage = ReviewAndDecisionsFormatting.actionErrorMessage(error, fallback: ReviewDiscussionRules.actionFailureFallback) }
     }
 

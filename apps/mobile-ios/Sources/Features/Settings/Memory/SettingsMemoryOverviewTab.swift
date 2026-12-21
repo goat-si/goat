@@ -3,7 +3,12 @@ import SwiftUI
 /// Overview tab of MemoryV2Screen (apps/mobile/src/features/settings/MemoryV2Screen.tsx:1000-1186).
 struct SettingsMemoryOverviewTab: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable var model: SettingsMemoryV2ViewModel
+
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+    }
 
     var body: some View {
         scopeChipsSection
@@ -20,8 +25,8 @@ struct SettingsMemoryOverviewTab: View {
         Section {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    filterChip(title: "All", selected: model.scope == .all) { model.scope = .all }
-                    filterChip(title: "Shared", selected: model.scope == .shared) { model.scope = .shared }
+                    filterChip(title: GoatL10n.string(.commonAll, locale: effectiveLocale), selected: model.scope == .all) { model.scope = .all }
+                    filterChip(title: GoatL10n.string(.botsShared, locale: effectiveLocale), selected: model.scope == .shared) { model.scope = .shared }
                     ForEach(model.effectiveBots) { bot in
                         let value = SettingsMemoryV2Scope.bot(bot.botID)
                         filterChip(title: "Bot: \(bot.name)", selected: model.scope == value) { model.scope = value }
@@ -34,15 +39,16 @@ struct SettingsMemoryOverviewTab: View {
     }
 
     private var searchSection: some View {
-        Section("Search memory") {
+        let searchLabel = GoatL10n.string(.memorySearchPlaceholder, locale: effectiveLocale)
+        return Section(searchLabel) {
             VStack(alignment: .leading, spacing: 8) {
-                TextField("Search memory...", text: $model.searchDraft)
+                TextField("\(searchLabel)...", text: $model.searchDraft)
                     .textFieldStyle(.roundedBorder)
                     .submitLabel(.search)
                     .onSubmit { Task { await model.submitSearch() } }
-                    .accessibilityLabel("Search memory")
+                    .accessibilityLabel(searchLabel)
                 HStack(spacing: 8) {
-                    filterChip(title: "Search", selected: false) { Task { await model.submitSearch() } }
+                    filterChip(title: GoatL10n.string(.actionSearch, locale: effectiveLocale), selected: false) { Task { await model.submitSearch() } }
                     if !model.submittedQuery.isEmpty {
                         filterChip(title: "Clear", selected: false) { model.clearSearch() }
                     }

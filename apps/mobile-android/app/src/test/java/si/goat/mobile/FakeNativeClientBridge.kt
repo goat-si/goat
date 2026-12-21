@@ -34,6 +34,7 @@ internal class FakeNativeClientBridge : NativeClientBridge {
         val paramsJson: String,
         val clientRequestId: String?,
         val requestId: String,
+        val timeoutMs: Long? = null,
     )
 
     data class SentSubscription(
@@ -42,6 +43,8 @@ internal class FakeNativeClientBridge : NativeClientBridge {
         val topic: String,
         val paramsJson: String?,
         val cursor: String? = null,
+        val socketId: String = "",
+        val attachmentEpoch: Long = 0L,
     )
 
     val sentRpcs = CopyOnWriteArrayList<SentRpc>()
@@ -50,6 +53,8 @@ internal class FakeNativeClientBridge : NativeClientBridge {
     val sentRawTextFrames = CopyOnWriteArrayList<Pair<String, String>>()
     val openedManagedSockets = CopyOnWriteArrayList<Pair<String, PenOpenSocketRequest>>()
     val closedSocketIds = CopyOnWriteArrayList<Triple<String, Int, String>>()
+    val offeredZstdSockets = CopyOnWriteArrayList<Triple<String, String, Boolean>>()
+    val wireEventLog = CopyOnWriteArrayList<String>()
     val closedPairingIds = CopyOnWriteArrayList<String>()
     val outboxReconnectGenerations = CopyOnWriteArrayList<Pair<String, Long>>()
     val outboxTakeReadyGenerations = CopyOnWriteArrayList<Pair<String, Long>>()
@@ -62,6 +67,7 @@ internal class FakeNativeClientBridge : NativeClientBridge {
     var wakeCallback: ((Long, Long) -> Unit)? = null
     private var registeredInboundFrameListener: ((String, String, String) -> Unit)? = null
     private var registeredSocketCloseDetailListener: ((String, String, Int, String, String?) -> Unit)? = null
+    private var registeredSocketOpenPathListener: ((String, String, String) -> Unit)? = null
     var pairPollResponses = ArrayDeque<PenPairingHttpResponse>()
     var pairRequestInterceptor: ((pairingId: String, method: String, path: String) -> PenPairingHttpResponse)? = null
     var rpcResponder: ((SentRpc) -> Pair<Boolean, String>)? = null
@@ -73,6 +79,8 @@ internal class FakeNativeClientBridge : NativeClientBridge {
     var pairOpenError: Throwable? = null
     var openManagedSocketError: Throwable? = null
     var identityFromNoiseKeyError: Throwable? = null
+    var subscribeError: Throwable? = null
+    val recordedEpochs = java.util.concurrent.ConcurrentHashMap<Pair<String, String>, Long>()
     var deviceLoginStartHandler: ((noiseKeyB64: String, loginUrl: String, provider: String, deviceName: String) -> String)? = null
     var deviceTokenPollHandler: ((noiseKeyB64: String, loginUrl: String, deviceCode: String) -> String)? = null
     var accountPhoneAdmitHandler: ((dial: PenPairingDialRequest, assertionJson: String, deviceName: String, platform: String) -> String)? = null
@@ -92,6 +100,10 @@ internal class FakeNativeClientBridge : NativeClientBridge {
     fun emitChange(change: NativeClientChange) {
         queuedChanges.add(change)
         wakeCallback?.invoke(change.revision, queuedChanges.size.toLong())
+    }
+
+    fun emitSocketOpenPath(environmentId: String, socketId: String, path: String) {
+        registeredSocketOpenPathListener?.invoke(environmentId, socketId, path)
     }
 
     fun emitInboundFrame(environmentId: String, socketId: String, rawJson: String) {
@@ -138,7 +150,11 @@ internal class FakeNativeClientBridge : NativeClientBridge {
         openManagedSocketError?.let { throw it }
     }
 
-    override fun attachSocket(environmentId: String, socketId: String, nowMs: Long): Long = 1L
+    override fun attachSocket(environmentId: String, socketId: String, nowMs: Long): Long =
+        recordedEpochs[environmentId to socketId] ?: 1L
+
+    override fun recordedAttachmentEpoch(environmentId: String, socketId: String): Long? =
+        recordedEpochs[environmentId to socketId]
 
     override fun onSocketClosed(
         environmentId: String,
@@ -153,6 +169,12 @@ internal class FakeNativeClientBridge : NativeClientBridge {
         closedSocketIds.add(Triple(socketId, code, reason))
     }
 
+    override fun offerClientWsZstd(socketId: String, reqId: String, includeSchemaBinary: Boolean): Boolean {
+        offeredZstdSockets.add(Triple(socketId, reqId, includeSchemaBinary))
+        wireEventLog.add("offer_zstd:$socketId:$includeSchemaBinary")
+        return true
+    }
+
     override fun sendRpcRequest(
         environmentId: String,
         method: String,
@@ -165,7 +187,7 @@ internal class FakeNativeClientBridge : NativeClientBridge {
         nowMs: Long,
     ): NativeRpcOutboundFrame {
         val reqId = "req-${reqSeq.getAndIncrement()}"
-        val sent = SentRpc(environmentId, method, paramsJson, clientRequestId, reqId)
+        val sent = SentRpc(environmentId, method, paramsJson, clientRequestId, reqId, timeoutMs)
         sentRpcs.add(sent)
         val responder = rpcResponder
         if (responder != null) {
@@ -210,7 +232,9 @@ internal class FakeNativeClientBridge : NativeClientBridge {
                 require(!obj.has(reserved)) { "subscribe params must not override reserved wire field '$reserved'" }
             }
         }
-        sentSubscriptions.add(SentSubscription(scopeId, environmentId, topic, paramsJson, cursor))
+        subscribeError?.let { throw it }
+        wireEventLog.add("subscribe:$topic")
+        sentSubscriptions.add(SentSubscription(scopeId, environmentId, topic, paramsJson, cursor, socketId, attachmentEpoch))
         return NativeRpcOutboundFrame(
             environmentId = environmentId,
             socketId = socketId,
@@ -469,5 +493,11 @@ internal class FakeNativeClientBridge : NativeClientBridge {
         listener: ((environmentId: String, socketId: String, code: Int, reason: String, refusalReason: String?) -> Unit)?,
     ) {
         registeredSocketCloseDetailListener = listener
+    }
+
+    override fun setSocketOpenPathListener(
+        listener: ((environmentId: String, socketId: String, path: String) -> Unit)?,
+    ) {
+        registeredSocketOpenPathListener = listener
     }
 }

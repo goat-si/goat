@@ -577,4 +577,47 @@ describe("ProviderDetail browser sign-in with a terminal fallback (Claude)", () 
     expect(extraDom.querySelector('button[role="switch"][aria-label="Sync with system agy CLI login"]')).toBeNull();
     expect(extraDom.textContent).not.toContain("Shared with your system agy CLI login.");
   });
+
+  it("does not suggest reinstalling when probe fails with a shadow-home materialization or private-home error (#6803)", () => {
+    const call = vi.fn().mockResolvedValue({});
+    const brokenCodex: ServerProviderEntry = {
+      ...baseEntry("codex"),
+      instanceId: "codex-2",
+      enabled: true,
+      setup: { canAuthenticate: true, canInstall: true },
+      probe: {
+        ...baseEntry("codex").probe,
+        installed: true,
+        status: "error",
+        auth: { status: "unknown" },
+        message: "Failed to materialize the Codex shadow home: 'config.toml' already exists in the instance home and is not a symlink.",
+      },
+    };
+    const dom = mountDetail(brokenCodex, makePort(call));
+    const repair = dom.querySelector('[role="group"][aria-label="Needs repair"]');
+    expect(repair).not.toBeNull();
+    expect(repair!.textContent).toContain("failed to materialize the Codex shadow home");
+    expect(repair!.textContent).not.toContain("Reinstalling keeps your settings and account");
+    const repairButtons = Array.from(repair!.querySelectorAll("button")).map((b) => b.textContent?.trim());
+    expect(repairButtons).not.toContain("Reinstall");
+
+    // Genuine CLI launch errors still offer the Reinstall action in RepairCard.
+    act(() => activeRoot!.unmount());
+    activeRoot = null;
+    activeHost!.remove();
+    activeHost = null;
+    const cliBroken: ServerProviderEntry = {
+      ...brokenCodex,
+      probe: {
+        ...brokenCodex.probe,
+        message: "Codex app-server provider probe failed: unexpected EOF.",
+      },
+    };
+    const cliDom = mountDetail(cliBroken, makePort(call));
+    const cliRepair = cliDom.querySelector('[role="group"][aria-label="Needs repair"]');
+    expect(cliRepair).not.toBeNull();
+    expect(cliRepair!.textContent).toContain("Reinstalling keeps your settings and account");
+    const cliButtons = Array.from(cliRepair!.querySelectorAll("button")).map((b) => b.textContent?.trim());
+    expect(cliButtons).toContain("Reinstall");
+  });
 });

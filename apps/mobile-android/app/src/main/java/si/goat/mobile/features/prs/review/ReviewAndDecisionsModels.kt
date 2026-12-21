@@ -2,11 +2,10 @@ package si.goat.mobile.features.prs.review
 
 import si.goat.mobile.features.devtools.DiffHunkItem
 import si.goat.mobile.features.devtools.DiffLineKind
+import si.goat.mobile.features.devtools.diff.FfiDiffScope
+import si.goat.mobile.features.devtools.diff.RustWave2DiffReadStoreAdapter
 
-/**
- * Review rows, hunk parsing, and preview suppression.
- * Anchors: reviewModel.ts:190-309 and :315-412.
- */
+/** Review rows, hunk parsing (backed by [RustWave2DiffReadStoreAdapter]), and preview suppression. */
 enum class ReviewChange { CONTEXT, ADD, DELETE }
 
 data class ReviewLine(
@@ -26,8 +25,7 @@ sealed interface ReviewRow {
 }
 
 data class ReviewFile(val id: String, val path: String, val rows: List<ReviewRow>) {
-    val lines: List<ReviewLine>
-        get() = rows.mapNotNull { (it as? ReviewRow.Line)?.line }
+    val lines: List<ReviewLine> get() = rows.mapNotNull { (it as? ReviewRow.Line)?.line }
 }
 
 enum class ReviewSuppressReason { NON_TEXT, LARGE }
@@ -43,69 +41,53 @@ sealed interface ReviewFilePreview {
 }
 
 object ReviewDiffParser {
-    private val hunkHeader = Regex("^@@ -(\\d+)(?:,(\\d+))? \\+(\\d+)(?:,(\\d+))? @@[ ]?(.*)$")
-
     fun parseFilePatch(fileId: String, path: String, patch: String): ReviewFile {
-        val rows = mutableListOf<ReviewRow>()
-        var rowIndex = 0
-        var hunkIndex = 0
-        var lineBase = 0
-        var inHunk = false
-        var oldNumber = 0
-        var newNumber = 0
-        val hunkLines = mutableListOf<ReviewLine>()
-        fun flushHunkLines() {
-            if (hunkLines.isEmpty()) return
-            assignComparisonIndices(hunkLines, lineBase).forEach { line ->
-                rows += ReviewRow.Line(line.rowId, line)
-            }
-            lineBase += hunkLines.size
-            hunkLines.clear()
+        val normalized = if (hasLeadingDiffHeader(patch)) {
+            patch
+        } else {
+            val aPath = quoteGitPathIfNeeded("a/$path")
+            val bPath = quoteGitPathIfNeeded("b/$path")
+            "diff --git $aPath $bPath\n--- $aPath\n+++ $bPath\n$patch"
         }
-        for (raw in patch.split('\n')) {
-            val text = raw.trimEnd('\r')
-            if (isGitMetadata(text)) continue
-            if (!inHunk && (text.startsWith("--- ") || text.startsWith("+++ "))) continue
-            val header = hunkHeader.matchEntire(text)
-            if (header != null) {
-                flushHunkLines()
-                inHunk = true
-                oldNumber = header.groupValues[1].toInt()
-                newNumber = header.groupValues[3].toInt()
-                val oldCount = header.groupValues[2].toIntOrNull() ?: 1
-                val newCount = header.groupValues[4].toIntOrNull() ?: 1
-                val context = stripOneTrailingNewline(header.groupValues[5]).ifBlank { null }
-                rows += ReviewRow.Hunk(
-                    id = "$fileId:hunk:$hunkIndex",
-                    header = "@@ -$oldNumber,$oldCount +$newNumber,$newCount @@",
-                    context = context,
-                )
-                hunkIndex += 1
-                continue
-            }
-            if (!inHunk || text.isEmpty() || text.startsWith("\\")) continue
-            val marker = text[0]
-            val content = stripOneTrailingNewline(text.drop(1))
-            val change = when (marker) {
-                '+' -> ReviewChange.ADD
-                '-' -> ReviewChange.DELETE
-                ' ' -> ReviewChange.CONTEXT
-                else -> continue
-            }
-            val id = "$fileId:row:$rowIndex"
-            rowIndex += 1
-            val line = when (change) {
-                ReviewChange.CONTEXT -> ReviewLine(id, change, oldNumber, newNumber, content).also {
-                    oldNumber += 1
-                    newNumber += 1
+        val store = RustWave2DiffReadStoreAdapter.create()
+        val summaries = store.loadUnifiedDiff(FfiDiffScope.BRANCH_BASE, normalized).getOrNull().orEmpty()
+        val first = summaries.firstOrNull()?.let { store.fileDiff(FfiDiffScope.BRANCH_BASE, it.path).getOrNull() }
+            ?: return ReviewFile(fileId, path, emptyList())
+        return fromHunks(fileId, path, RustWave2DiffReadStoreAdapter.toUiDetail(first).hunks)
+    }
+
+    private fun hasLeadingDiffHeader(patch: String): Boolean {
+        var sawMinus = false
+        var sawPlus = false
+        for (raw in patch.lineSequence()) {
+            val line = raw.trimEnd('\r')
+            if (line.startsWith("@@ ")) break
+            if (line.startsWith("diff --git ")) return true
+            if (line.startsWith("--- ")) sawMinus = true
+            if (line.startsWith("+++ ")) sawPlus = true
+        }
+        return sawMinus && sawPlus
+    }
+
+    private fun quoteGitPathIfNeeded(raw: String): String {
+        val needsQuote = raw.any { it == ' ' || it == '"' || it == '\\' || it.code < 0x20 || it.code >= 0x7f }
+        if (!needsQuote) return raw
+        return buildString(raw.length + 4) {
+            append('"')
+            for (b in raw.toByteArray(Charsets.UTF_8)) {
+                val u = b.toInt() and 0xff
+                when (u) {
+                    '"'.code -> append("\\\"")
+                    '\\'.code -> append("\\\\")
+                    '\n'.code -> append("\\n")
+                    '\r'.code -> append("\\r")
+                    '\t'.code -> append("\\t")
+                    in 0x20..0x7e -> append(u.toChar())
+                    else -> append('\\').append(u.toString(8).padStart(3, '0'))
                 }
-                ReviewChange.DELETE -> ReviewLine(id, change, oldNumber, null, content).also { oldNumber += 1 }
-                ReviewChange.ADD -> ReviewLine(id, change, null, newNumber, content).also { newNumber += 1 }
             }
-            hunkLines += line
+            append('"')
         }
-        flushHunkLines()
-        return ReviewFile(fileId, path, rows)
     }
 
     fun fromHunks(fileId: String, path: String, hunks: List<DiffHunkItem>): ReviewFile {
@@ -120,15 +102,13 @@ object ReviewDiffParser {
             )
             val hunkLines = mutableListOf<ReviewLine>()
             hunk.lines.forEach { line ->
-                if (line.kind == DiffLineKind.NO_NEWLINE) return@forEach
                 val change = when (line.kind) {
                     DiffLineKind.ADDITION -> ReviewChange.ADD
                     DiffLineKind.DELETION -> ReviewChange.DELETE
                     DiffLineKind.CONTEXT -> ReviewChange.CONTEXT
                     DiffLineKind.NO_NEWLINE -> return@forEach
                 }
-                val id = "$fileId:row:$rowIndex"
-                rowIndex += 1
+                val id = "$fileId:row:${rowIndex++}"
                 hunkLines += ReviewLine(
                     rowId = id,
                     change = change,
@@ -137,36 +117,19 @@ object ReviewDiffParser {
                     content = stripOneTrailingNewline(line.content),
                 )
             }
-            assignComparisonIndices(hunkLines, lineBase).forEach { line ->
-                rows += ReviewRow.Line(line.rowId, line)
-            }
+            assignComparisonIndices(hunkLines, lineBase).forEach { rows += ReviewRow.Line(it.rowId, it) }
             lineBase += hunkLines.size
         }
         return ReviewFile(fileId, path, rows)
     }
 
-    private fun isGitMetadata(text: String): Boolean =
-        text.startsWith("diff --git ") ||
-            text.startsWith("index ") ||
-            text.startsWith("new file ") ||
-            text.startsWith("deleted file ") ||
-            text.startsWith("old mode ") ||
-            text.startsWith("new mode ") ||
-            text.startsWith("similarity ") ||
-            text.startsWith("rename from ") ||
-            text.startsWith("rename to ") ||
-            text.startsWith("Binary files ")
-
     private fun assignComparisonIndices(lines: List<ReviewLine>, base: Int): List<ReviewLine> {
         val comparison = arrayOfNulls<Int>(lines.size)
         var index = 0
         while (index < lines.size) {
-            if (lines[index].change == ReviewChange.CONTEXT) {
-                index += 1
-                continue
-            }
+            if (lines[index].change == ReviewChange.CONTEXT) { index++; continue }
             val start = index
-            while (index < lines.size && lines[index].change != ReviewChange.CONTEXT) index += 1
+            while (index < lines.size && lines[index].change != ReviewChange.CONTEXT) index++
             val deletes = (start until index).filter { lines[it].change == ReviewChange.DELETE }
             val adds = (start until index).filter { lines[it].change == ReviewChange.ADD }
             repeat(minOf(deletes.size, adds.size)) { pair ->
@@ -174,7 +137,7 @@ object ReviewDiffParser {
                 comparison[adds[pair]] = base + deletes[pair]
             }
         }
-        return lines.mapIndexed { lineIndex, line -> line.copy(comparisonIndex = comparison[lineIndex]) }
+        return lines.mapIndexed { idx, line -> line.copy(comparisonIndex = comparison[idx]) }
     }
 }
 
@@ -183,41 +146,23 @@ object ReviewPreviewPolicy {
     const val MAX_CHARS = 24_000
     private val nonTextExtensions = setOf(
         "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "icns", "avif", "heic", "tif", "tiff",
-        "mp3", "wav", "flac", "ogg", "m4a", "aac",
-        "mp4", "mov", "avi", "mkv", "webm",
-        "pdf",
-        "zip", "gz", "tgz", "bz2", "7z", "rar",
-        "woff", "woff2", "ttf", "otf", "eot",
-        "wasm", "exe", "dll", "so", "dylib",
+        "mp3", "wav", "flac", "ogg", "m4a", "aac", "mp4", "mov", "avi", "mkv", "webm", "pdf",
+        "zip", "gz", "tgz", "bz2", "7z", "rar", "woff", "woff2", "ttf", "otf", "eot", "wasm", "exe", "dll", "so", "dylib",
     )
     private val extensionPattern = Regex("\\.([A-Za-z0-9]+)$")
 
     fun previewState(file: ReviewFile, revealed: Boolean = false): ReviewFilePreview {
-        val extension = extensionPattern.find(file.path)?.groupValues?.get(1)?.lowercase()
-        if (extension != null && extension in nonTextExtensions) {
-            return ReviewFilePreview.Suppressed(
-                reason = ReviewSuppressReason.NON_TEXT,
-                title = "Non-text file",
-                message = "Diff preview is not available for this file format.",
-                actionLabel = null,
-            )
+        val ext = extensionPattern.find(file.path)?.groupValues?.get(1)?.lowercase()
+        if (ext != null && ext in nonTextExtensions) {
+            return ReviewFilePreview.Suppressed(ReviewSuppressReason.NON_TEXT, "Non-text file", "Diff preview is not available for this file format.", null)
         }
         val lineCount = file.rows.count { it is ReviewRow.Line }
-        val characterCount = file.rows.sumOf { row ->
-            when (row) {
-                is ReviewRow.Hunk -> row.header.length
-                is ReviewRow.Line -> row.line.content.length
-            }
+        val characterCount = file.rows.sumOf { when (it) { is ReviewRow.Hunk -> it.header.length; is ReviewRow.Line -> it.line.content.length } }
+        return if (!revealed && (lineCount > MAX_ROWS || characterCount > MAX_CHARS)) {
+            ReviewFilePreview.Suppressed(ReviewSuppressReason.LARGE, "Large diff", "Large diffs are not rendered by default.", "Load diff")
+        } else {
+            ReviewFilePreview.Render
         }
-        if (!revealed && (lineCount > MAX_ROWS || characterCount > MAX_CHARS)) {
-            return ReviewFilePreview.Suppressed(
-                reason = ReviewSuppressReason.LARGE,
-                title = "Large diff",
-                message = "Large diffs are not rendered by default.",
-                actionLabel = "Load diff",
-            )
-        }
-        return ReviewFilePreview.Render
     }
 }
 

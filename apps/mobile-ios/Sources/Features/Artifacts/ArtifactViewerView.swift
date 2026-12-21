@@ -5,6 +5,7 @@ import SwiftUI
 /// Preview | Source, Versions, Share, More. The sheets live in `ArtifactViewerSheets.swift`.
 public struct ArtifactViewerView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable var model: ArtifactViewerModel
     let connected: Bool
     let connecting: Bool
@@ -32,6 +33,10 @@ public struct ArtifactViewerView: View {
         let connected: Bool
         let machineID: String
         let artifactID: String
+    }
+
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
     }
 
     public var body: some View {
@@ -86,7 +91,7 @@ public struct ArtifactViewerView: View {
                 .foregroundStyle(palette.foreground.color)
         }
         if model.gateStatus == .failed, model.offersRetry(connected: connected) {
-            LibraryCapsuleButton("Retry") {
+            LibraryCapsuleButton(GoatL10n.string(.actionRetry, locale: effectiveLocale)) {
                 Task { await model.start(connected: connected, connecting: connecting) }
             }
         }
@@ -99,7 +104,11 @@ public struct ArtifactViewerView: View {
             message: connected ? "Try again in a moment." : "Artifacts you open while connected stay readable here offline."
         ) {
             if model.offersRetry(connected: connected) {
-                LibraryCapsuleButton("Retry", accessibilityLabel: "Retry loading artifacts", isPrimary: true) {
+                LibraryCapsuleButton(
+                    GoatL10n.string(.actionRetry, locale: effectiveLocale),
+                    accessibilityLabel: "Retry loading artifacts",
+                    isPrimary: true
+                ) {
                     Task { await model.start(connected: connected, connecting: connecting) }
                 }
             }
@@ -190,7 +199,9 @@ public struct ArtifactViewerView: View {
                         HStack(spacing: 6) {
                             Image(systemName: toggle.action == .pin ? "pin" : "pin.slash")
                                 .font(.system(size: 13))
-                            Text(toggle.action == .pin ? "Pin" : "Unpin")
+                            Text(toggle.action == .pin
+                                ? GoatL10n.string(.threadsPin, locale: effectiveLocale)
+                                : GoatL10n.string(.threadsUnpin, locale: effectiveLocale))
                                 .font(.footnote.weight(.medium))
                         }
                         .foregroundStyle(palette.foreground.color)
@@ -232,12 +243,14 @@ public struct ArtifactViewerView: View {
     /// RN bottom bar (`ArtifactsBrowser.tsx:740-754`).
     private var bottomBar: some View {
         let textReady: Bool = { if case .ready = model.text { return true }; return false }()
+        let previewLabel = GoatL10n.string(.notesPreview, locale: effectiveLocale)
+        let shareLabel = GoatL10n.string(.actionShare, locale: effectiveLocale)
         return HStack {
             Button {
                 model.showSource.toggle()
             } label: {
                 HStack(spacing: 0) {
-                    segment("Preview", active: !model.showSource)
+                    segment(previewLabel, active: !model.showSource)
                     segment("Source", active: model.showSource)
                 }
                 .padding(4)
@@ -245,11 +258,11 @@ public struct ArtifactViewerView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(model.showSource ? "Preview" : "Source")
+            .accessibilityLabel(model.showSource ? previewLabel : "Source")
             Spacer()
             barButton("Versions", symbol: "list.bullet") { model.actionError = nil; model.sheet = .versions }
             Spacer()
-            barButton("Share", symbol: "square.and.arrow.up") { model.actionError = nil; model.sheet = .share }
+            barButton(shareLabel, symbol: "square.and.arrow.up") { model.actionError = nil; model.sheet = .share }
                 .disabled(!textReady)
                 .opacity(textReady ? 1 : 0.45)
             Spacer()

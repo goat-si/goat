@@ -2,6 +2,7 @@ import SwiftUI
 
 /// Language (RN SettingsLanguageRouteScreen.tsx:20-47). One section, no footer.
 public struct SettingsLanguagePage: View {
+    @Environment(\.locale) private var locale
     @Bindable private var model: SettingsLanguagePageModel
     private let onOpen: (SettingsRouteRequest) -> Void
 
@@ -13,10 +14,11 @@ public struct SettingsLanguagePage: View {
     public func open(_ request: SettingsRouteRequest) { onOpen(request) }
 
     public var body: some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         SettingsChoicePage(
-            title: SettingsRouteName.settingsLanguage.title,
+            title: SettingsRouteName.settingsLanguage.localizedTitle(locale: effectiveLocale),
             footer: model.footer,
-            choices: model.choices,
+            choices: model.choices(locale: effectiveLocale),
             select: model.select
         )
     }
@@ -26,6 +28,7 @@ public struct SettingsLanguagePage: View {
 /// Prompt suggestions stay hidden until a host answers (HostPromptSuggestionsSetting.tsx:67).
 public struct SettingsKeyboardPage: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable private var model: SettingsKeyboardPageModel
     private let onOpen: (SettingsRouteRequest) -> Void
 
@@ -37,7 +40,8 @@ public struct SettingsKeyboardPage: View {
     public func open(_ request: SettingsRouteRequest) { onOpen(request) }
 
     public var body: some View {
-        SettingsInsetList(title: SettingsRouteName.settingsKeyboard.title) {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        SettingsInsetList(title: SettingsRouteName.settingsKeyboard.localizedTitle(locale: effectiveLocale)) {
             Section {
                 ForEach(model.choices) { choice in
                     SettingsMarkedChoiceRow(choice: choice) { model.select(choice.id) }
@@ -84,6 +88,7 @@ public struct SettingsKeyboardPage: View {
 
 /// Project grouping (RN SettingsProjectGroupingRouteScreen.tsx:17-80).
 public struct SettingsProjectGroupingPage: View {
+    @Environment(\.locale) private var locale
     @Bindable private var model: SettingsProjectGroupingPageModel
     private let onOpen: (SettingsRouteRequest) -> Void
 
@@ -95,8 +100,9 @@ public struct SettingsProjectGroupingPage: View {
     public func open(_ request: SettingsRouteRequest) { onOpen(request) }
 
     public var body: some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         SettingsChoicePage(
-            title: SettingsRouteName.settingsProjectGrouping.title,
+            title: SettingsRouteName.settingsProjectGrouping.localizedTitle(locale: effectiveLocale),
             footer: model.footer,
             choices: model.choices,
             select: model.select
@@ -106,6 +112,7 @@ public struct SettingsProjectGroupingPage: View {
 
 /// Follow-ups (RN SettingsFollowUpRouteScreen.tsx:34-79). The footer is the iOS copy.
 public struct SettingsFollowUpsPage: View {
+    @Environment(\.locale) private var locale
     @Bindable private var model: SettingsFollowUpsPageModel
     private let onOpen: (SettingsRouteRequest) -> Void
 
@@ -117,8 +124,9 @@ public struct SettingsFollowUpsPage: View {
     public func open(_ request: SettingsRouteRequest) { onOpen(request) }
 
     public var body: some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         SettingsChoicePage(
-            title: SettingsRouteName.settingsFollowUp.title,
+            title: SettingsRouteName.settingsFollowUp.localizedTitle(locale: effectiveLocale),
             sectionTitle: model.sectionTitle,
             footer: model.footer,
             choices: model.choices,

@@ -3,11 +3,13 @@ import SwiftUI
 /// Diagnostics. RN features/diagnostics/SettingsDiagnosticsRouteScreen.tsx:95-178.
 public struct SettingsDiagnosticsPage: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable private var model: SettingsDiagnosticsViewModel
 
     public init(model: SettingsDiagnosticsViewModel) { self.model = model }
 
     public var body: some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         List {
             Section {
                 crashBody
@@ -27,14 +29,14 @@ public struct SettingsDiagnosticsPage: View {
                     action(id: "copy-stream", title: model.streamCopyTitle, symbol: model.streamCopySymbol, enabled: true)
                 }
             } header: {
-                sectionHeader("Actions")
+                sectionHeader(GoatL10n.string(.prActions, locale: effectiveLocale))
             } footer: {
                 Text(model.footer)
                     .font(.footnote)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
         }
-        .settingsDeviceChrome(title: SettingsRouteName.settingsDiagnostics.title)
+        .settingsDeviceChrome(title: SettingsRouteName.settingsDiagnostics.localizedTitle(locale: effectiveLocale))
         .task { await model.load() }
     }
 

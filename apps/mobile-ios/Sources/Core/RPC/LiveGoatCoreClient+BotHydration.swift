@@ -75,145 +75,365 @@ extension LiveGoatCoreClient {
         }
     }
 
-    /// Shared cap-3 / 10s-cooldown bot hydration scheduler used by connect-triggered
-    /// `refreshBotsAsync` so 21-host connects never fire 21 concurrent `list_bots` RPCs.
+    /// Pen-safe bot hydration entrypoint.
+    ///
+    /// Local `list_bots {}` (without `machine`) is always `PhoneFramePolicy::LocalUiOnly` on paired
+    /// phone Pen sockets (`crates/goat2-host-ws/src/ws/phone_policy.rs:178`); local host bots arrive
+    /// over `subscribe_cards` (`bot_changed` / `bot_removed` / `cards_caught_up`). This scheduler
+    /// therefore never dispatches local `list_bots {}` RPCs and only hydrates valid remote Pool Hub
+    /// bots (`list_bots { "machine": ... }`, exempted in `phone.rs:964-969`).
     func enqueueBotHydration(
         envIDs: [String],
         fromConnect: Bool,
         completionSignal: SingleShotSignal? = nil
     ) -> Bool {
+        _ = fromConnect
         guard !envIDs.isEmpty else { return false }
-        let now = Date()
-        // Check live/cached bot presence OUTSIDE `self.lock` (never parse JSON under lock).
-        let cachedRawByEnv: [String: String] = lock.withLock {
-            var map: [String: String] = [:]
-            for envID in envIDs {
-                if let raw = cachedBotsRawJSONByEnv[envID] { map[envID] = raw }
-            }
-            return map
-        }
-        var filtered: [String] = []
-        for envID in envIDs {
-            let botSnap = frames.botSettings.snapshot(for: envID)
-            let hasLiveCardBots = botSnap.botsSnapshotReady || !botSnap.botsByID.isEmpty
-            if hasLiveCardBots { continue }
-            if !fromConnect, let raw = cachedRawByEnv[envID],
-               !frames.parsedBotBundle(bundleKey: "env:\(envID)", rawJSON: raw).isEmpty {
-                continue
-            }
-            filtered.append(envID)
-        }
-        guard !filtered.isEmpty else { return false }
-
-        let (startedItems, didEnqueue): ([BotRefreshQueueItem], Bool) = lock.withLock {
-            let activeID = activeMachineID
-            var enqueuedOrAttached = false
-            for envID in filtered {
-                guard socketIDByEnv[envID] != nil else { continue }
-                let isActiveHost = (envID == activeID)
-                if fromConnect {
-                    guard !connectBotsRefreshInFlightByEnv.contains(envID),
-                          !botsRefreshInFlightByEnv.contains(envID) else { continue }
-                    if let lastAttempt = connectBotsRefreshLastAttemptByEnv[envID] ?? botsRefreshLastAttemptByEnv[envID],
-                       now.timeIntervalSince(lastAttempt) < Self.botRefreshCooldownSeconds {
-                        continue
-                    }
-                    connectBotsRefreshInFlightByEnv.insert(envID)
-                    connectBotsRefreshLastAttemptByEnv[envID] = now
-                } else {
-                    if let queuedIdx = botRefreshPendingQueue.firstIndex(where: { $0.envID == envID }) {
-                        if let completionSignal {
-                            botRefreshPendingQueue[queuedIdx].completions.append(completionSignal)
-                        }
-                        if isActiveHost && queuedIdx > 0 {
-                            let prioritized = botRefreshPendingQueue.remove(at: queuedIdx)
-                            botRefreshPendingQueue.insert(prioritized, at: 0)
-                        }
-                        enqueuedOrAttached = true
-                        continue
-                    }
-                    guard !botsRefreshInFlightByEnv.contains(envID) else { continue }
-                    if let lastAttempt = botsRefreshLastAttemptByEnv[envID],
-                       now.timeIntervalSince(lastAttempt) < Self.botRefreshCooldownSeconds {
-                        continue
-                    }
-                    botsRefreshInFlightByEnv.insert(envID)
-                    botsRefreshLastAttemptByEnv[envID] = now
-                }
-                let nextGen = (botsCacheGenerationByEnv[envID] ?? 0) &+ 1
-                botsCacheGenerationByEnv[envID] = nextGen
-                let item = BotRefreshQueueItem(
-                    envID: envID,
-                    gen: nextGen,
-                    fromConnect: fromConnect,
-                    completions: completionSignal.map { [$0] } ?? []
-                )
-                if isActiveHost {
-                    botRefreshPendingQueue.insert(item, at: 0)
-                } else {
-                    botRefreshPendingQueue.append(item)
-                }
-                enqueuedOrAttached = true
-            }
-            guard enqueuedOrAttached else { return ([], false) }
-            return (dequeueBotRefreshItemsLocked(), true)
-        }
-        for item in startedItems {
-            launchBotRefreshWorker(item)
-        }
-        return didEnqueue
+        pruneStaleRemotePoolBots()
+        guard hasRemotePoolHubBotsToFetch() else { return false }
+        return scheduleRemotePoolHubBotHydrationInBackground(completionSignal: completionSignal)
     }
 
-    private func dequeueBotRefreshItemsLocked() -> [BotRefreshQueueItem] {
-        var ready: [BotRefreshQueueItem] = []
-        while botRefreshActiveCount < Self.maxConcurrentBotRefreshes, !botRefreshPendingQueue.isEmpty {
-            let next = botRefreshPendingQueue.removeFirst()
-            botRefreshActiveCount += 1
-            ready.append(next)
-        }
-        return ready
+    func scheduleRemotePoolHubBotHydrationInBackground() {
+        _ = scheduleRemotePoolHubBotHydrationInBackground(completionSignal: nil)
     }
 
-    private func launchBotRefreshWorker(_ item: BotRefreshQueueItem) {
-        Task.detached(priority: .utility) { [weak self] in
-            guard let self else {
-                for sig in item.completions { sig.signal() }
-                return
+    func isRemotePoolSecondary(
+        environmentID: String,
+        localNodeID: String?,
+        botSnap: LiveGoatCoreClientBotSettingsStore.EnvironmentSnapshot? = nil
+    ) -> Bool {
+        let snap = botSnap ?? frames.botSettings.snapshot(for: environmentID)
+        let catalogLocalNode = frames.catalog.localNodeID(forTransport: environmentID)
+        func isSelfNode(_ nodeID: String) -> Bool {
+            nodeID == environmentID
+                || (localNodeID?.isEmpty == false && nodeID == localNodeID)
+                || (catalogLocalNode?.isEmpty == false && nodeID == catalogLocalNode)
+        }
+        if let owner = snap.poolOwner {
+            if owner.isRemoteHub { return true }
+            if !isSelfNode(owner.nodeID) { return true }
+        }
+        if let catOwner = frames.catalog.poolOwner(for: environmentID) {
+            if !isSelfNode(catOwner.nodeID) { return true }
+        }
+        return false
+    }
+
+    func handleHostStatusPoolOwnerUpdated(environmentID: String, owner: LivePoolOwnerRecord?) {
+        pruneStaleRemotePoolBots()
+        guard let owner else { return }
+        let localNode = lock.withLock { pairedMachines[environmentID]?.nodeID }
+        guard owner.nodeID != environmentID, owner.nodeID != localNode else { return }
+        lock.withLock {
+            if remotePoolHubRetryExhaustedKeyByHub[owner.nodeID] != owner.cacheRevisionKey {
+                remotePoolHubRetryExhaustedKeyByHub.removeValue(forKey: owner.nodeID)
+                remotePoolHubRetryAttemptByHub.removeValue(forKey: owner.nodeID)
             }
-            let raw = try? await self.performCanonicalRPC(
-                environmentID: item.envID,
-                method: "list_bots",
-                paramsJSON: "{}",
-                clientRequestID: UUID().uuidString,
-                timeoutMs: 3_000
+        }
+        if hasRemotePoolHubBotsToFetch() {
+            scheduleRemotePoolHubBotHydrationInBackground()
+        }
+    }
+
+    func pruneStaleRemotePoolBots() {
+        let cancelledTasks: [Task<Void, Never>] = lock.withLock {
+            let activeHubs: Set<String> = Set(
+                machineOrder.compactMap { envID -> String? in
+                    guard socketIDByEnv[envID] != nil,
+                          let owner = frames.catalog.poolOwner(for: envID) else { return nil }
+                    let localNode = pairedMachines[envID]?.nodeID
+                    guard owner.nodeID != envID, owner.nodeID != localNode else { return nil }
+                    return owner.nodeID
+                }
             )
-            let (updated, nextItems) = self.lock.withLock { () -> (Bool, [BotRefreshQueueItem]) in
-                if item.fromConnect {
-                    self.connectBotsRefreshInFlightByEnv.remove(item.envID)
-                    if let raw, raw.contains("\"bots\"") {
-                        self.botsRefreshLastAttemptByEnv[item.envID] = Date()
-                    } else if raw == nil {
-                        self.botsRefreshLastAttemptByEnv[item.envID] = Date()
+            cachedRemotePoolBotsByHub = cachedRemotePoolBotsByHub.filter { activeHubs.contains($0.key) }
+            remotePoolHubRetryAttemptByHub = remotePoolHubRetryAttemptByHub.filter { activeHubs.contains($0.key) }
+            remotePoolHubRetryPendingHubs = remotePoolHubRetryPendingHubs.intersection(activeHubs)
+            remotePoolHubRetryExhaustedKeyByHub = remotePoolHubRetryExhaustedKeyByHub.filter { activeHubs.contains($0.key) }
+            var cancelled: [Task<Void, Never>] = []
+            for (hubID, task) in remotePoolHubRetryTaskByHub where !activeHubs.contains(hubID) {
+                cancelled.append(task)
+                remotePoolHubRetryTaskByHub.removeValue(forKey: hubID)
+                remotePoolHubRetryTokenByHub.removeValue(forKey: hubID)
+            }
+            return cancelled
+        }
+        for task in cancelledTasks { task.cancel() }
+    }
+
+    func hasRemotePoolHubBotsToFetch() -> Bool {
+        lock.withLock {
+            let connected = Set(socketIDByEnv.keys)
+            var directOnlineNodes = Set<String>()
+            for envID in machineOrder where connected.contains(envID) {
+                directOnlineNodes.insert(envID)
+                if let node = pairedMachines[envID]?.nodeID { directOnlineNodes.insert(node) }
+            }
+            for envID in machineOrder where connected.contains(envID) {
+                guard let owner = frames.catalog.poolOwner(for: envID) else { continue }
+                let localNode = pairedMachines[envID]?.nodeID
+                let revKey = owner.cacheRevisionKey
+                if owner.nodeID != envID, owner.nodeID != localNode,
+                   !directOnlineNodes.contains(owner.nodeID),
+                   cachedRemotePoolBotsByHub[owner.nodeID]?.revisionKey != revKey {
+                    return true
+                }
+            }
+            return false
+        }
+    }
+
+    func isRemotePoolHubSyncPending(connectedEnvs: Set<String>, primaryEnv: String?) -> Bool {
+        lock.withLock {
+            var directOnlineNodes = Set<String>()
+            for envID in machineOrder where connectedEnvs.contains(envID) {
+                directOnlineNodes.insert(envID)
+                if let node = pairedMachines[envID]?.nodeID { directOnlineNodes.insert(node) }
+            }
+            let envsToCheck: [String]
+            if let primaryEnv, connectedEnvs.contains(primaryEnv) {
+                envsToCheck = [primaryEnv] + machineOrder.filter { $0 != primaryEnv && connectedEnvs.contains($0) }
+            } else {
+                envsToCheck = machineOrder.filter { connectedEnvs.contains($0) }
+            }
+            for envID in envsToCheck {
+                guard let owner = frames.catalog.poolOwner(for: envID) else { continue }
+                let localNode = pairedMachines[envID]?.nodeID
+                guard owner.nodeID != envID, owner.nodeID != localNode,
+                      !directOnlineNodes.contains(owner.nodeID) else { continue }
+                let revKey = owner.cacheRevisionKey
+                if cachedRemotePoolBotsByHub[owner.nodeID]?.revisionKey == revKey { continue }
+                if remotePoolBotsRefreshInFlight || remotePoolHubRetryPendingHubs.contains(owner.nodeID) {
+                    return true
+                }
+                if remotePoolHubRetryExhaustedKeyByHub[owner.nodeID] != revKey {
+                    return true
+                }
+            }
+            return false
+        }
+    }
+
+    @discardableResult
+    func fetchRemotePoolHubBotsIfNeeded() async -> (changed: Bool, exhausted: Bool) {
+        pruneStaleRemotePoolBots()
+        let candidates: [(transportEnvID: String, hubNodeID: String, hubLabel: String, revisionKey: String)] = lock.withLock {
+            let connected = Set(socketIDByEnv.keys)
+            var directOnlineNodes = Set<String>()
+            for envID in machineOrder where connected.contains(envID) {
+                directOnlineNodes.insert(envID)
+                if let node = pairedMachines[envID]?.nodeID { directOnlineNodes.insert(node) }
+                if let local = frames.catalog.localNodeID(forTransport: envID) { directOnlineNodes.insert(local) }
+            }
+            var out: [(String, String, String, String)] = []
+            var seenHubs = Set<String>()
+            for envID in machineOrder where connected.contains(envID) {
+                guard let owner = frames.catalog.poolOwner(for: envID) else { continue }
+                let localNode = pairedMachines[envID]?.nodeID
+                let revKey = owner.cacheRevisionKey
+                guard owner.nodeID != envID, owner.nodeID != localNode,
+                      !directOnlineNodes.contains(owner.nodeID),
+                      cachedRemotePoolBotsByHub[owner.nodeID]?.revisionKey != revKey,
+                      seenHubs.insert(owner.nodeID).inserted else { continue }
+                let label = frames.catalog.fleetPeer(nodeID: owner.nodeID, connectedTransports: connected)?.label ?? owner.nodeID
+                out.append((envID, owner.nodeID, label, revKey))
+            }
+            return out
+        }
+        var anyUpdated = false
+        var anyExhausted = false
+        for candidate in candidates {
+            let machineRef = (try? resolveWireMachineRef(targetEnvID: candidate.hubNodeID))
+                ?? RemoteMachineWireTarget(nodeID: candidate.hubNodeID, name: candidate.hubLabel)
+            let params = LiveGoatCoreClientProjections.encodeJSON(["machine": machineRef.wireObject])
+            do {
+                if let raw = try await performCanonicalRPC(
+                    environmentID: candidate.transportEnvID,
+                    method: "list_bots",
+                    paramsJSON: params,
+                    clientRequestID: UUID().uuidString,
+                    timeoutMs: 10_000
+                ) {
+                    let (updated, oldTask) = lock.withLock { () -> (Bool, Task<Void, Never>?) in
+                        guard socketIDByEnv[candidate.transportEnvID] != nil,
+                              let currentOwner = frames.catalog.poolOwner(for: candidate.transportEnvID),
+                              currentOwner.nodeID == candidate.hubNodeID,
+                              currentOwner.cacheRevisionKey == candidate.revisionKey else { return (false, nil) }
+                        cachedRemotePoolBotsByHub[candidate.hubNodeID] = (revisionKey: candidate.revisionKey, rawJSON: raw)
+                        remotePoolHubRetryAttemptByHub.removeValue(forKey: candidate.hubNodeID)
+                        remotePoolHubRetryPendingHubs.remove(candidate.hubNodeID)
+                        remotePoolHubRetryExhaustedKeyByHub.removeValue(forKey: candidate.hubNodeID)
+                        remotePoolHubRetryTokenByHub.removeValue(forKey: candidate.hubNodeID)
+                        let old = remotePoolHubRetryTaskByHub.removeValue(forKey: candidate.hubNodeID)
+                        return (true, old)
                     }
+                    oldTask?.cancel()
+                    if updated { anyUpdated = true }
                 } else {
-                    self.botsRefreshInFlightByEnv.remove(item.envID)
+                    GoatCoreLog.warning("Remote Pool Hub list_bots returned empty payload env=\(candidate.transportEnvID) hub=\(candidate.hubNodeID)")
+                    if scheduleRemotePoolHubRetry(
+                        transportEnvID: candidate.transportEnvID,
+                        hubNodeID: candidate.hubNodeID,
+                        revisionKey: candidate.revisionKey
+                    ) {
+                        anyExhausted = true
+                    }
                 }
-                var didUpdate = false
-                if let raw, self.botsCacheGenerationByEnv[item.envID] == item.gen {
-                    self.cachedBotsRawJSONByEnv[item.envID] = raw
-                    didUpdate = true
+            } catch {
+                GoatCoreLog.warning(
+                    "Remote Pool Hub list_bots failed env=\(candidate.transportEnvID) hub=\(candidate.hubNodeID) rev=\(candidate.revisionKey): \(error)"
+                )
+                if scheduleRemotePoolHubRetry(
+                    transportEnvID: candidate.transportEnvID,
+                    hubNodeID: candidate.hubNodeID,
+                    revisionKey: candidate.revisionKey
+                ) {
+                    anyExhausted = true
                 }
-                self.botRefreshActiveCount = max(0, self.botRefreshActiveCount - 1)
-                let more = self.dequeueBotRefreshItemsLocked()
-                return (didUpdate, more)
             }
-            if updated {
-                self.notifyWorkspaceChanged()
+        }
+        return (anyUpdated, anyExhausted)
+    }
+
+    /// Returns `true` when retry attempts are exhausted (caller notifies workspace *after* clearing
+    /// `remotePoolBotsRefreshInFlight` so observers see `isBotsSyncing == false`).
+    private func scheduleRemotePoolHubRetry(transportEnvID: String, hubNodeID: String, revisionKey: String) -> Bool {
+        enum RetryAction {
+            case scheduled(previousTask: Task<Void, Never>?)
+            case exhausted(previousTask: Task<Void, Never>?)
+            case ignore
+        }
+        let action: RetryAction = lock.withLock {
+            guard socketIDByEnv[transportEnvID] != nil,
+                  let currentOwner = frames.catalog.poolOwner(for: transportEnvID),
+                  currentOwner.nodeID == hubNodeID,
+                  currentOwner.cacheRevisionKey == revisionKey else {
+                return .ignore
             }
-            for sig in item.completions { sig.signal() }
-            for nextItem in nextItems {
-                self.launchBotRefreshWorker(nextItem)
+            let attempt = remotePoolHubRetryAttemptByHub[hubNodeID] ?? 0
+            guard attempt < remotePoolHubRetryDelaysNs.count else {
+                remotePoolHubRetryPendingHubs.remove(hubNodeID)
+                remotePoolHubRetryExhaustedKeyByHub[hubNodeID] = revisionKey
+                remotePoolHubRetryTokenByHub.removeValue(forKey: hubNodeID)
+                let old = remotePoolHubRetryTaskByHub.removeValue(forKey: hubNodeID)
+                return .exhausted(previousTask: old)
             }
+            let delayNs = remotePoolHubRetryDelaysNs[attempt]
+            remotePoolHubRetryAttemptByHub[hubNodeID] = attempt + 1
+            remotePoolHubRetryPendingHubs.insert(hubNodeID)
+            let token = UUID()
+            remotePoolHubRetryTokenByHub[hubNodeID] = token
+            let old = remotePoolHubRetryTaskByHub.removeValue(forKey: hubNodeID)
+            let task = Task.detached(priority: .utility) { [weak self] in
+                if delayNs > 0 {
+                    try? await Task.sleep(nanoseconds: delayNs)
+                }
+                guard let self, !Task.isCancelled else { return }
+                let stillNeeded = self.lock.withLock { () -> Bool in
+                    guard self.remotePoolHubRetryTokenByHub[hubNodeID] == token else { return false }
+                    self.remotePoolHubRetryTokenByHub.removeValue(forKey: hubNodeID)
+                    self.remotePoolHubRetryTaskByHub.removeValue(forKey: hubNodeID)
+                    guard self.socketIDByEnv[transportEnvID] != nil,
+                          let owner = self.frames.catalog.poolOwner(for: transportEnvID),
+                          owner.nodeID == hubNodeID,
+                          owner.cacheRevisionKey == revisionKey,
+                          self.cachedRemotePoolBotsByHub[hubNodeID]?.revisionKey != revisionKey else {
+                        self.remotePoolHubRetryPendingHubs.remove(hubNodeID)
+                        return false
+                    }
+                    return true
+                }
+                if stillNeeded {
+                    self.scheduleRemotePoolHubBotHydrationInBackground()
+                }
+            }
+            remotePoolHubRetryTaskByHub[hubNodeID] = task
+            return .scheduled(previousTask: old)
+        }
+        switch action {
+        case .ignore:
+            return false
+        case .exhausted(let previousTask):
+            previousTask?.cancel()
+            return true
+        case .scheduled(let previousTask):
+            previousTask?.cancel()
+            return false
+        }
+    }
+
+    public func goatBotIsSyncing(machineID: String?) -> Bool {
+        let state = botSettingsMachineSnapshot()
+        guard !state.order.isEmpty else { return false }
+        if !resolveBotSettingsHomeState().resolutionKnown { return true }
+        let connectedEnvs = Set(state.order.filter { state.statuses[$0] == .online })
+        if let targetID = machineID?.trimmingCharacters(in: .whitespacesAndNewlines), !targetID.isEmpty {
+            if state.records[targetID] != nil {
+                if state.statuses[targetID] == .connecting { return true }
+                if connectedEnvs.contains(targetID) {
+                    let snap = frames.botSettings.snapshot(for: targetID)
+                    if !snap.botsSnapshotReady && lock.withLock({ cachedBotsRawJSONByEnv[targetID] == nil }) {
+                        return true
+                    }
+                }
+            } else {
+                // Remote Pool Hub bot (not directly paired): still syncing while any paired host is
+                // connecting or awaiting `host_status` that identifies its remote `poolOwner`.
+                if state.order.contains(where: { state.statuses[$0] == .connecting }) { return true }
+                if connectedEnvs.contains(where: { !frames.botSettings.snapshot(for: $0).hostStatusReceived }) {
+                    return true
+                }
+            }
+            if isRemotePoolHubSyncPending(connectedEnvs: connectedEnvs, primaryEnv: nil) {
+                return true
+            }
+            return false
+        }
+        if state.order.contains(where: { state.statuses[$0] == .connecting }) { return true }
+        if isRemotePoolHubSyncPending(connectedEnvs: connectedEnvs, primaryEnv: state.activeID) { return true }
+        return connectedEnvs.contains { envID in
+            let snap = frames.botSettings.snapshot(for: envID)
+            return !snap.hostStatusReceived
+                || (!snap.botsSnapshotReady && lock.withLock({ cachedBotsRawJSONByEnv[envID] == nil }))
+        }
+    }
+
+    private func scheduleRemotePoolHubBotHydrationInBackground(
+        completionSignal: SingleShotSignal?
+    ) -> Bool {
+        let startedTask = ensureRemotePoolHubHydrationTask(completionSignal: completionSignal)
+        return startedTask.didStart
+    }
+
+    private func ensureRemotePoolHubHydrationTask(
+        completionSignal: SingleShotSignal? = nil
+    ) -> (task: Task<Void, Never>, didStart: Bool) {
+        lock.withLock {
+            if remotePoolBotsRefreshInFlight, let existing = remotePoolBotsRefreshTask {
+                if let completionSignal {
+                    Task.detached(priority: .utility) {
+                        await existing.value
+                        completionSignal.signal()
+                    }
+                }
+                return (existing, false)
+            }
+            remotePoolBotsRefreshInFlight = true
+            let task = Task.detached(priority: .utility) { [weak self] in
+                defer { completionSignal?.signal() }
+                guard let self else { return }
+                let outcome = await self.fetchRemotePoolHubBotsIfNeeded()
+                self.lock.withLock {
+                    self.remotePoolBotsRefreshInFlight = false
+                    self.remotePoolBotsRefreshTask = nil
+                }
+                if outcome.changed || outcome.exhausted {
+                    self.notifyWorkspaceChanged()
+                }
+            }
+            remotePoolBotsRefreshTask = task
+            return (task, true)
         }
     }
 
@@ -223,27 +443,14 @@ extension LiveGoatCoreClient {
         // Pool Hub bots (`list_bots { machine }`, exempted in `phone.rs:841-846`).
         var hydrationTasks: [Task<Void, Never>] = []
         // Always prune stale remote Pool Hub bots synchronously before snapshotting so clearing
-        // `poolOwner` immediately drops phantom bots, then hydrate any new remote Pool Hub revision
-        // with a short non-blocking grace window (instant on fast/local hubs, backgrounded if slow).
+        // `poolOwner` immediately drops phantom bots, then hydrate (or join an already-in-flight
+        // `host_status`-triggered fetch) with a short non-blocking grace window.
         pruneStaleRemotePoolBots()
-        let hasPendingRemotePoolHub = hasRemotePoolHubBotsToFetch()
-        if hasPendingRemotePoolHub {
-            let shouldFetchPoolHub: Bool = lock.withLock {
-                guard !remotePoolBotsRefreshInFlight else { return false }
-                remotePoolBotsRefreshInFlight = true
-                return true
-            }
-            if shouldFetchPoolHub {
-                let poolTask = Task.detached(priority: .utility) { [weak self] in
-                    guard let self else { return }
-                    defer { self.lock.withLock { self.remotePoolBotsRefreshInFlight = false } }
-                    let changed = await self.fetchRemotePoolHubBotsIfNeeded()
-                    if changed {
-                        self.notifyWorkspaceChanged()
-                    }
-                }
-                hydrationTasks.append(poolTask)
-            }
+        let inFlightTask = lock.withLock { remotePoolBotsRefreshInFlight ? remotePoolBotsRefreshTask : nil }
+        if let inFlightTask {
+            hydrationTasks.append(inFlightTask)
+        } else if hasRemotePoolHubBotsToFetch() {
+            hydrationTasks.append(ensureRemotePoolHubHydrationTask().task)
         }
         if !hydrationTasks.isEmpty {
             let pendingTasks = hydrationTasks

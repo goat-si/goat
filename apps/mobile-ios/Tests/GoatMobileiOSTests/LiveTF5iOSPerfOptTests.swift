@@ -658,13 +658,34 @@ final class LiveTF5iOSPerfOptTests: XCTestCase {
             client.connectionStatusByEnv[envID] = .online
             client.botHydrationGraceNanoseconds = 10_000_000
         }
+        // Advertise a remote Pool Hub so `loadWorkspaceSnapshot()` dispatches a valid Pen-safe
+        // `list_bots { "machine": ... }` RPC (local `list_bots {}` is LocalUiOnly per Build 11 P1-1).
+        client.frames.handleInboundFrame(
+            environmentID: envID,
+            socketID: "sock-slow-wan",
+            rawJSON: LiveGoatCoreClientProjections.encodeJSON([
+                "type": "host_status",
+                "poolOwner": [
+                    "v": 1,
+                    "phase": "ready",
+                    "nodeId": "node-remote-pool-hub",
+                    "generation": 1,
+                    "rosterRevision": 1,
+                ],
+                "poolMain": [
+                    "nodeId": "node-remote-pool-hub",
+                    "botId": "bot-wan",
+                ],
+            ]),
+            machineNameLookup: { _ in "Slow WAN Mac" }
+        )
 
         // `CountingPerfBridge` does NOT auto-reply to `list_bots`, simulating a stalled 3s WAN RPC.
         // With the SingleShotSignal race, `loadWorkspaceSnapshot()` MUST return while `list_bots` is still pending.
         let snapBeforeReply = try await client.loadWorkspaceSnapshot()
         XCTAssertTrue(snapBeforeReply.bots.isEmpty, "Initial snapshot returns promptly while slow list_bots is still in flight")
         let listBotsReqs = bridge.capturedRPCRequests.filter { $0.method == "list_bots" }
-        XCTAssertEqual(listBotsReqs.count, 1, "Background list_bots RPC must have been dispatched")
+        XCTAssertEqual(listBotsReqs.count, 1, "Background remote Pool Hub list_bots RPC must have been dispatched")
         let pendingStillInFlight = client.lock.withLock { client.pendingRPCs[listBotsReqs[0].requestID] != nil }
         XCTAssertTrue(
             pendingStillInFlight,
