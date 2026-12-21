@@ -658,7 +658,7 @@ public struct ThreadScreenCellData: Sendable, Equatable, Hashable {
         var parts: [String] = []
         if let count = actionCount, count > 0 { parts.append(count == 1 ? "1 action" : "\(count) actions") }
         let hideSubsecondRunning = status == .running && (durationMs ?? 0) < 1000
-        if !hideSubsecondRunning, let durationLabel { parts.append(durationLabel.replacingOccurrences(of: " ", with: "")) }
+        if !hideSubsecondRunning, let durationLabel { parts.append(Self.compactDuration(durationLabel)) }
         switch status {
         case .failed: parts.append("Failed")
         case .blocked: parts.append("Blocked")
@@ -666,6 +666,14 @@ public struct ThreadScreenCellData: Sendable, Equatable, Hashable {
         case .running, .completed: break
         }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// RN `compactDurationLabel` (`screenCellText.ts:264-270`): removes space before trailing `ms`/`s` only when single-unit (`"420 ms"` -> `"420ms"`, `"2.4 s"` -> `"2.4s"`, keeping `"2m 5s"` intact).
+    private static func compactDuration(_ text: String) -> String {
+        guard !text.contains("m ") else { return text }
+        if text.hasSuffix(" ms") { return String(text.dropLast(3)) + "ms" }
+        if text.hasSuffix(" s") { return String(text.dropLast(2)) + "s" }
+        return text
     }
 }
 
@@ -684,7 +692,7 @@ public enum ThreadScreenCellSanitizer {
         #"(?i)\bakia[A-Za-z0-9]{12,}\b"#,
         #"(?i)\beyj[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{8,}\b"#,
     ]
-    private static let stackFramePattern = #"\s+at\s+(?:[A-Za-z0-9_$.<>]+\s+\(|/|\[A-Za-z]:\\).*$"#
+    private static let stackFramePattern = #"\s+at\s+(?:[A-Za-z0-9_$.<>]+\s+\(|/|[A-Za-z]:\\).*$"#
     private static let truncatedJSONPattern = #"^\{\s*"[^"]+"\s*:"#
 
     public static func hasSecretValue(_ text: String) -> Bool {
@@ -733,7 +741,7 @@ public enum ThreadScreenCellSanitizer {
 public struct ThreadWorkItemOutputLink: Identifiable, Sendable, Equatable, Hashable {
     public let uri: String
     public let name: String
-    public var id: String { uri }
+    public var id: String { "\(uri)\u{0}\(name)" }
     public init(uri: String, name: String) { self.uri = uri; self.name = name }
 }
 
