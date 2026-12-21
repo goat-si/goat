@@ -58,25 +58,56 @@ public struct MermaidPositionedEdge: Identifiable, Sendable, Equatable {
     }
 }
 
+public struct MermaidPositionedSubgraph: Identifiable, Sendable, Equatable {
+    public let id: String
+    public let title: String
+    public let titleLines: [String]
+    public let parentSubgraphID: String?
+    public let depth: Int
+    public let rect: CGRect
+    public let headerHeight: CGFloat
+
+    public init(
+        id: String,
+        title: String,
+        titleLines: [String],
+        parentSubgraphID: String?,
+        depth: Int,
+        rect: CGRect,
+        headerHeight: CGFloat
+    ) {
+        self.id = id
+        self.title = title
+        self.titleLines = titleLines
+        self.parentSubgraphID = parentSubgraphID
+        self.depth = depth
+        self.rect = rect
+        self.headerHeight = headerHeight
+    }
+}
+
 public struct MermaidGraphLayout: Sendable, Equatable {
     public let width: CGFloat
     public let height: CGFloat
     public let direction: MermaidFlowDirection
     public let nodes: [MermaidPositionedNode]
     public let edges: [MermaidPositionedEdge]
+    public let subgraphs: [MermaidPositionedSubgraph]
 
     public init(
         width: CGFloat,
         height: CGFloat,
         direction: MermaidFlowDirection,
         nodes: [MermaidPositionedNode],
-        edges: [MermaidPositionedEdge]
+        edges: [MermaidPositionedEdge],
+        subgraphs: [MermaidPositionedSubgraph] = []
     ) {
         self.width = width
         self.height = height
         self.direction = direction
         self.nodes = nodes
         self.edges = edges
+        self.subgraphs = subgraphs
     }
 }
 
@@ -95,6 +126,74 @@ public struct MermaidPositionedSequenceMessage: Identifiable, Sendable, Equatabl
     public let toX: CGFloat
     public let y: CGFloat
     public let isSelf: Bool
+    public let labelLines: [String]
+
+    public init(
+        message: MermaidSequenceMessage,
+        fromX: CGFloat,
+        toX: CGFloat,
+        y: CGFloat,
+        isSelf: Bool,
+        labelLines: [String]? = nil
+    ) {
+        self.message = message
+        self.fromX = fromX
+        self.toX = toX
+        self.y = y
+        self.isSelf = isSelf
+        self.labelLines = labelLines ?? message.label.components(separatedBy: "\n")
+    }
+}
+
+public struct MermaidPositionedSequenceDivider: Sendable, Equatable {
+    public let kind: String
+    public let label: String
+    public let y: CGFloat
+
+    public init(kind: String, label: String, y: CGFloat) {
+        self.kind = kind
+        self.label = label
+        self.y = y
+    }
+}
+
+public struct MermaidPositionedSequenceBlock: Identifiable, Sendable, Equatable {
+    public let id: String
+    public let kind: String
+    public let label: String
+    public let depth: Int
+    public let rect: CGRect
+    public let dividers: [MermaidPositionedSequenceDivider]
+
+    public init(
+        id: String,
+        kind: String,
+        label: String,
+        depth: Int,
+        rect: CGRect,
+        dividers: [MermaidPositionedSequenceDivider]
+    ) {
+        self.id = id
+        self.kind = kind
+        self.label = label
+        self.depth = depth
+        self.rect = rect
+        self.dividers = dividers
+    }
+}
+
+public struct MermaidPositionedSequenceNote: Identifiable, Sendable, Equatable {
+    public let id: String
+    public let text: String
+    public let lines: [String]
+    public let rect: CGRect
+
+    public init(id: String, text: String, lines: [String], rect: CGRect) {
+        self.id = id
+        self.text = text
+        self.lines = lines
+        self.rect = rect
+    }
 }
 
 public struct MermaidSequenceLayout: Sendable, Equatable {
@@ -102,6 +201,24 @@ public struct MermaidSequenceLayout: Sendable, Equatable {
     public let height: CGFloat
     public let participants: [MermaidPositionedParticipant]
     public let messages: [MermaidPositionedSequenceMessage]
+    public let blocks: [MermaidPositionedSequenceBlock]
+    public let notes: [MermaidPositionedSequenceNote]
+
+    public init(
+        width: CGFloat,
+        height: CGFloat,
+        participants: [MermaidPositionedParticipant],
+        messages: [MermaidPositionedSequenceMessage],
+        blocks: [MermaidPositionedSequenceBlock] = [],
+        notes: [MermaidPositionedSequenceNote] = []
+    ) {
+        self.width = width
+        self.height = height
+        self.participants = participants
+        self.messages = messages
+        self.blocks = blocks
+        self.notes = notes
+    }
 }
 
 // MARK: - Deterministic 2D Layered DAG Layout Engine
@@ -125,6 +242,9 @@ public enum MermaidGraphLayoutEngine {
     // MARK: - Graph Layout
 
     public static func layoutGraph(_ diagram: ParsedMermaidDiagram) -> MermaidGraphLayout {
+        if !diagram.subgraphs.isEmpty {
+            return layoutGraphWithSubgraphs(diagram)
+        }
         let nodes = Array(diagram.nodes.prefix(MermaidGraphParser.maxFlowNodes))
         let edges = Array(diagram.edges.prefix(MermaidGraphParser.maxFlowEdges))
         guard !nodes.isEmpty else {
@@ -233,85 +353,6 @@ public enum MermaidGraphLayoutEngine {
         )
     }
 
-    // MARK: - Sequence Layout
-
-    public static func layoutSequence(_ diagram: ParsedMermaidDiagram) -> MermaidSequenceLayout {
-        let boundedParticipants = Array(diagram.participants.prefix(MermaidParser.maxSequenceParticipants))
-        let participants = boundedParticipants.isEmpty ? ["Actor"] : boundedParticipants
-        let messages = Array(diagram.sequenceMessages.prefix(MermaidParser.maxSequenceMessages))
-
-        let boxHeight: CGFloat = 38
-        let boxWidth = participants.map { name in
-            min(max(estimatedTextWidth(name, fontSize: 12.5) + 28, 92), 172)
-        }.max() ?? 100
-
-        // Expand column gap when message labels between adjacent participants are wide.
-        let participantIndex = Dictionary(uniqueKeysWithValues: participants.enumerated().map { ($0.element, $0.offset) })
-        var maxLabelPerSpan: CGFloat = 0
-        for msg in messages where msg.sender != msg.receiver {
-            let fromIdx = participantIndex[msg.sender] ?? 0
-            let toIdx = participantIndex[msg.receiver] ?? 0
-            let span = CGFloat(max(1, abs(toIdx - fromIdx)))
-            let needed = (estimatedTextWidth(msg.label, fontSize: 12) + 32) / span
-            maxLabelPerSpan = max(maxLabelPerSpan, needed)
-        }
-
-        let columnGap = max(40, maxLabelPerSpan - boxWidth + 24)
-        let rowStep: CGFloat = 46
-        let topY = canvasPadding
-        let messagesStartY = topY + boxHeight + 32
-        let bottomBoxY = messagesStartY + CGFloat(max(1, messages.count)) * rowStep + 14
-
-        var positionedParticipants: [MermaidPositionedParticipant] = []
-        var lifelineByName: [String: CGFloat] = [:]
-
-        for (idx, name) in participants.enumerated() {
-            let left = canvasPadding + CGFloat(idx) * (boxWidth + columnGap)
-            let topRect = CGRect(x: left, y: topY, width: boxWidth, height: boxHeight)
-            let bottomRect = CGRect(x: left, y: bottomBoxY, width: boxWidth, height: boxHeight)
-            lifelineByName[name] = topRect.midX
-            positionedParticipants.append(
-                MermaidPositionedParticipant(
-                    name: name,
-                    topRect: topRect,
-                    bottomRect: bottomRect,
-                    lifelineX: topRect.midX
-                )
-            )
-        }
-
-        var extraRight: CGFloat = 0
-        let positionedMessages = messages.enumerated().map { idx, msg -> MermaidPositionedSequenceMessage in
-            let fromX = lifelineByName[msg.sender] ?? positionedParticipants.first?.lifelineX ?? canvasPadding
-            let toX = lifelineByName[msg.receiver] ?? positionedParticipants.last?.lifelineX ?? canvasPadding
-            let isSelf = msg.sender == msg.receiver
-            if isSelf {
-                let labelRight = fromX + 44 + estimatedTextWidth(msg.label, fontSize: 12)
-                extraRight = max(extraRight, labelRight)
-            }
-            return MermaidPositionedSequenceMessage(
-                message: msg,
-                fromX: fromX,
-                toX: toX,
-                y: messagesStartY + CGFloat(idx) * rowStep,
-                isSelf: isSelf
-            )
-        }
-
-        let baseWidth = canvasPadding * 2
-            + CGFloat(participants.count) * boxWidth
-            + CGFloat(max(0, participants.count - 1)) * columnGap
-        let width = max(baseWidth, extraRight + canvasPadding, 240)
-        let height = max(bottomBoxY + boxHeight + canvasPadding, 148)
-
-        return MermaidSequenceLayout(
-            width: ceil(width),
-            height: ceil(height),
-            participants: positionedParticipants,
-            messages: positionedMessages
-        )
-    }
-
     // MARK: - CJK / Korean-Aware Text Sizing & Wrapping
 
     /// Deterministic glyph width estimate handling Hangul/CJK wide characters (~1em) vs Latin (~0.6em)
@@ -324,6 +365,8 @@ public enum MermaidGraphLayoutEngine {
                 width += fontSize * 0.34
             } else if isWideScalar(v) {
                 width += fontSize * 0.98
+            } else if (0x2190...0x21FF).contains(v) {
+                width += fontSize * 0.88
             } else if v == 0x69 || v == 0x6C || v == 0x49 || v == 0x74 || v == 0x66 || v == 0x72 || v == 0x6A
                 || v == 0x2E || v == 0x2C || v == 0x3A || v == 0x3B || v == 0x21 || v == 0x7C || v == 0x27 {
                 width += fontSize * 0.38
@@ -350,6 +393,26 @@ public enum MermaidGraphLayoutEngine {
     static func wrapLabel(_ label: String, fontSize: CGFloat, maxLineWidth: CGFloat) -> [String] {
         let explicitLines = label.components(separatedBy: "\n")
         var result: [String] = []
+        func appendWordBroken(_ word: String) {
+            if estimatedTextWidth(word, fontSize: fontSize) <= maxLineWidth {
+                result.append(word)
+                return
+            }
+            var chunk = ""
+            for ch in word {
+                let candidate = chunk + String(ch)
+                if !chunk.isEmpty && estimatedTextWidth(candidate, fontSize: fontSize) > maxLineWidth {
+                    result.append(chunk)
+                    chunk = String(ch)
+                } else {
+                    chunk = candidate
+                }
+            }
+            if !chunk.isEmpty {
+                result.append(chunk)
+            }
+        }
+
         for rawLine in explicitLines {
             let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
             guard !trimmed.isEmpty else { continue }
@@ -364,7 +427,14 @@ public enum MermaidGraphLayoutEngine {
                     let candidate = current.isEmpty ? word : "\(current) \(word)"
                     if !current.isEmpty && estimatedTextWidth(candidate, fontSize: fontSize) > maxLineWidth {
                         result.append(current)
-                        current = word
+                        if estimatedTextWidth(word, fontSize: fontSize) > maxLineWidth {
+                            appendWordBroken(word)
+                            current = ""
+                        } else {
+                            current = word
+                        }
+                    } else if current.isEmpty && estimatedTextWidth(word, fontSize: fontSize) > maxLineWidth {
+                        appendWordBroken(word)
                     } else {
                         current = candidate
                     }
@@ -373,19 +443,7 @@ public enum MermaidGraphLayoutEngine {
                     result.append(current)
                 }
             } else {
-                var current = ""
-                for ch in trimmed {
-                    let candidate = current + String(ch)
-                    if !current.isEmpty && estimatedTextWidth(candidate, fontSize: fontSize) > maxLineWidth {
-                        result.append(current)
-                        current = String(ch)
-                    } else {
-                        current = candidate
-                    }
-                }
-                if !current.isEmpty {
-                    result.append(current)
-                }
+                appendWordBroken(trimmed)
             }
         }
         return result.isEmpty ? [label] : result
@@ -394,10 +452,10 @@ public enum MermaidGraphLayoutEngine {
     static func measureNode(_ node: MermaidNode) -> (size: CGSize, lines: [String]) {
         let maxSingleLine: CGFloat
         switch node.shape {
-        case .diamond: maxSingleLine = 94
+        case .diamond: maxSingleLine = 98
         case .circle: maxSingleLine = 78
-        case .hexagon: maxSingleLine = 148
-        case .rectangle, .rounded, .stadium, .cylinder: maxSingleLine = 164
+        case .hexagon: maxSingleLine = 156
+        case .rectangle, .rounded, .stadium, .cylinder: maxSingleLine = 188
         }
 
         let lines = wrapLabel(node.label, fontSize: nodeFontSize, maxLineWidth: maxSingleLine)
@@ -408,25 +466,25 @@ public enum MermaidGraphLayoutEngine {
         case .diamond:
             let h = max(72, textH + 46)
             let chordFraction = max(0.45, 1.0 - (textH + 10) / h)
-            let w = min(max((textW + 24) / chordFraction, 118), 248)
+            let w = min(max((textW + 24) / chordFraction, 118), 260)
             return (CGSize(width: ceil(w), height: ceil(h)), lines)
         case .circle:
             let diameter = min(max(hypot(textW, textH) + 24, 58), 116)
             return (CGSize(width: ceil(diameter), height: ceil(diameter)), lines)
         case .cylinder:
-            let w = min(max(textW + 34, 96), 220)
+            let w = min(max(textW + 34, 96), 252)
             let h = max(52, textH + 34)
             return (CGSize(width: ceil(w), height: ceil(h)), lines)
         case .hexagon:
-            let w = min(max(textW + 52, 108), 232)
+            let w = min(max(textW + 52, 108), 264)
             let h = max(46, textH + 24)
             return (CGSize(width: ceil(w), height: ceil(h)), lines)
         case .stadium:
-            let w = min(max(textW + 38, 96), 224)
+            let w = min(max(textW + 38, 96), 260)
             let h = max(44, textH + 22)
             return (CGSize(width: ceil(w), height: ceil(h)), lines)
         case .rectangle, .rounded:
-            let w = min(max(textW + 32, 92), 220)
+            let w = min(max(textW + 32, 92), 268)
             let h = max(44, textH + 22)
             return (CGSize(width: ceil(w), height: ceil(h)), lines)
         }
@@ -434,7 +492,10 @@ public enum MermaidGraphLayoutEngine {
 
     static func measureEdgeLabel(_ label: String?) -> CGSize? {
         guard let label, !label.isEmpty else { return nil }
-        let textW = estimatedTextWidth(label, fontSize: edgeLabelFontSize)
-        return CGSize(width: ceil(textW + 16), height: 22)
+        let lines = label.components(separatedBy: "\n").filter { !$0.isEmpty }
+        let effectiveLines = lines.isEmpty ? [label] : lines
+        let textW = effectiveLines.map { estimatedTextWidth($0, fontSize: edgeLabelFontSize) }.max() ?? 0
+        let height = CGFloat(effectiveLines.count) * 15.5 + 6.5
+        return CGSize(width: ceil(textW + 16), height: ceil(height))
     }
 }

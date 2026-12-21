@@ -13,24 +13,50 @@ struct MermaidVectorTheme: Sendable {
     let edgeLabelBackground: Color
     let edgeLabelBorder: Color
     let edgeLabelText: Color
+    let subgraphFill: Color
+    let subgraphNestedFill: Color
+    let subgraphBorder: Color
+    let subgraphHeaderDivider: Color
+    let subgraphTitleText: Color
+    let sequenceBlockFill: Color
+    let sequenceBlockBorder: Color
+    let sequenceBlockBadgeFill: Color
+    let sequenceNoteFill: Color
 
     static func make(palette: GoatColorPalette, colorScheme: ColorScheme) -> MermaidVectorTheme {
         let isDark = (colorScheme == .dark)
         return MermaidVectorTheme(
             canvasBackground: palette.card.color,
             nodeFill: isDark
-                ? Color(.sRGB, red: 0.180, green: 0.192, blue: 0.224, opacity: 1)
-                : Color(.sRGB, red: 0.955, green: 0.961, blue: 0.973, opacity: 1),
+                ? Color(.sRGB, red: 0.192, green: 0.205, blue: 0.238, opacity: 1)
+                : Color(.sRGB, red: 0.985, green: 0.988, blue: 0.994, opacity: 1),
             decisionFill: isDark
-                ? Color(.sRGB, red: 0.212, green: 0.228, blue: 0.268, opacity: 1)
-                : Color(.sRGB, red: 0.922, green: 0.935, blue: 0.960, opacity: 1),
+                ? Color(.sRGB, red: 0.220, green: 0.236, blue: 0.278, opacity: 1)
+                : Color(.sRGB, red: 0.935, green: 0.946, blue: 0.972, opacity: 1),
             nodeBorder: palette.foreground.color.opacity(isDark ? 0.28 : 0.22),
             decisionBorder: palette.focus.color.opacity(isDark ? 0.54 : 0.44),
             nodeText: palette.foreground.color,
             edgeStroke: palette.foreground.color.opacity(isDark ? 0.58 : 0.48),
             edgeLabelBackground: palette.card.color,
             edgeLabelBorder: palette.foreground.color.opacity(isDark ? 0.24 : 0.18),
-            edgeLabelText: palette.foregroundMuted.color
+            edgeLabelText: palette.foregroundMuted.color,
+            subgraphFill: isDark
+                ? Color.black.opacity(0.24)
+                : palette.recessedTray.color.opacity(0.56),
+            subgraphNestedFill: isDark
+                ? Color.black.opacity(0.38)
+                : palette.recessedTray.color.opacity(0.78),
+            subgraphBorder: palette.foreground.color.opacity(isDark ? 0.22 : 0.16),
+            subgraphHeaderDivider: palette.foreground.color.opacity(isDark ? 0.10 : 0.08),
+            subgraphTitleText: palette.foreground.color,
+            sequenceBlockFill: isDark
+                ? Color.black.opacity(0.20)
+                : palette.recessedTray.color.opacity(0.42),
+            sequenceBlockBorder: palette.foreground.color.opacity(isDark ? 0.28 : 0.22),
+            sequenceBlockBadgeFill: palette.groupedCard.color,
+            sequenceNoteFill: isDark
+                ? Color(.sRGB, red: 0.224, green: 0.214, blue: 0.172, opacity: 0.94)
+                : Color(.sRGB, red: 0.992, green: 0.976, blue: 0.918, opacity: 1)
         )
     }
 }
@@ -72,6 +98,7 @@ struct MermaidGraphCanvasView: View {
             ctx.translateBy(x: offsetX, y: offsetY)
             ctx.scaleBy(x: scale, y: scale)
 
+            drawSubgraphs(in: &ctx, theme: theme)
             drawEdges(in: &ctx, theme: theme)
             drawNodes(in: &ctx, theme: theme)
             drawEdgeLabels(in: &ctx, theme: theme)
@@ -83,6 +110,39 @@ struct MermaidGraphCanvasView: View {
         } else {
             canvas
                 .frame(width: layout.width, height: layout.height)
+        }
+    }
+
+    private func drawSubgraphs(in context: inout GraphicsContext, theme: MermaidVectorTheme) {
+        for sg in layout.subgraphs {
+            let containerPath = Path(roundedRect: sg.rect, cornerRadius: 12, style: .continuous)
+            let fillColor = sg.depth == 0 ? theme.subgraphFill : theme.subgraphNestedFill
+            context.fill(containerPath, with: .color(fillColor))
+            context.stroke(containerPath, with: .color(theme.subgraphBorder), lineWidth: 1.0)
+
+            guard !sg.titleLines.isEmpty else { continue }
+            let dividerY = sg.rect.minY + sg.headerHeight
+            var divider = Path()
+            divider.move(to: CGPoint(x: sg.rect.minX + 1, y: dividerY))
+            divider.addLine(to: CGPoint(x: sg.rect.maxX - 1, y: dividerY))
+            context.stroke(divider, with: .color(theme.subgraphHeaderDivider), lineWidth: 0.75)
+
+            let startY = sg.rect.minY + 9
+            for (idx, line) in sg.titleLines.enumerated() {
+                let resolved = context.resolve(
+                    Text(verbatim: line)
+                        .font(.system(size: MermaidGraphLayoutEngine.subgraphTitleFontSize, weight: .semibold))
+                        .foregroundStyle(theme.subgraphTitleText)
+                )
+                context.draw(
+                    resolved,
+                    at: CGPoint(
+                        x: sg.rect.minX + 12,
+                        y: startY + CGFloat(idx) * MermaidGraphLayoutEngine.subgraphTitleLineHeight
+                    ),
+                    anchor: .topLeading
+                )
+            }
         }
     }
 
@@ -206,12 +266,15 @@ struct MermaidGraphCanvasView: View {
             context.fill(pillPath, with: .color(theme.edgeLabelBackground))
             context.stroke(pillPath, with: .color(theme.edgeLabelBorder), lineWidth: 0.85)
 
-            let resolved = context.resolve(
-                Text(verbatim: label)
-                    .font(.system(size: MermaidGraphLayoutEngine.edgeLabelFontSize, weight: .medium))
-                    .foregroundStyle(theme.edgeLabelText)
+            let lines = label.components(separatedBy: "\n").filter { !$0.isEmpty }
+            drawCenteredLines(
+                lines.isEmpty ? [label] : lines,
+                in: &context,
+                center: center,
+                font: .system(size: MermaidGraphLayoutEngine.edgeLabelFontSize, weight: .medium),
+                lineHeight: 15.5,
+                color: theme.edgeLabelText
             )
-            context.draw(resolved, at: center, anchor: .center)
         }
     }
 
@@ -373,7 +436,10 @@ struct MermaidSequenceCanvasView: View {
             ctx.translateBy(x: offsetX, y: offsetY)
             ctx.scaleBy(x: scale, y: scale)
 
+            drawSequenceBlockBackgrounds(in: &ctx, theme: theme)
             drawParticipants(in: &ctx, theme: theme)
+            drawSequenceBlockFrames(in: &ctx, theme: theme)
+            drawSequenceNotes(in: &ctx, theme: theme)
             drawMessages(in: &ctx, theme: theme)
         }
 
@@ -383,6 +449,88 @@ struct MermaidSequenceCanvasView: View {
         } else {
             canvas
                 .frame(width: layout.width, height: layout.height)
+        }
+    }
+
+    private func drawSequenceBlockBackgrounds(in context: inout GraphicsContext, theme: MermaidVectorTheme) {
+        for block in layout.blocks {
+            let path = Path(roundedRect: block.rect, cornerRadius: 8, style: .continuous)
+            context.fill(path, with: .color(theme.sequenceBlockFill))
+        }
+    }
+
+    private func drawSequenceBlockFrames(in context: inout GraphicsContext, theme: MermaidVectorTheme) {
+        let dividerStyle = StrokeStyle(lineWidth: 1.0, lineCap: .round, dash: [5, 4])
+        for block in layout.blocks {
+            let path = Path(roundedRect: block.rect, cornerRadius: 8, style: .continuous)
+            context.stroke(path, with: .color(theme.sequenceBlockBorder), lineWidth: 1.0)
+
+            let kindText = block.kind.lowercased()
+            let badgeW = max(36, MermaidGraphLayoutEngine.estimatedTextWidth(kindText, fontSize: 11.5) + 14)
+            let badgeRect = CGRect(x: block.rect.minX + 6, y: block.rect.minY + 5, width: badgeW, height: 20)
+            let badgePath = Path(roundedRect: badgeRect, cornerRadius: 5, style: .continuous)
+            context.fill(badgePath, with: .color(theme.sequenceBlockBadgeFill))
+            context.stroke(badgePath, with: .color(theme.sequenceBlockBorder), lineWidth: 0.75)
+
+            let resolvedKind = context.resolve(
+                Text(verbatim: kindText)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(theme.nodeText)
+            )
+            context.draw(resolvedKind, at: CGPoint(x: badgeRect.midX, y: badgeRect.midY), anchor: .center)
+
+            if !block.label.isEmpty {
+                let firstLine = block.label.components(separatedBy: "\n").first ?? block.label
+                let resolvedLabel = context.resolve(
+                    Text(verbatim: firstLine)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(theme.edgeLabelText)
+                )
+                context.draw(
+                    resolvedLabel,
+                    at: CGPoint(x: badgeRect.maxX + 8, y: badgeRect.midY),
+                    anchor: .leading
+                )
+            }
+
+            for divider in block.dividers {
+                var rule = Path()
+                rule.move(to: CGPoint(x: block.rect.minX + 1, y: divider.y))
+                rule.addLine(to: CGPoint(x: block.rect.maxX - 1, y: divider.y))
+                context.stroke(rule, with: .color(theme.sequenceBlockBorder), style: dividerStyle)
+
+                let divTitle = divider.label.isEmpty ? "[\(divider.kind)]" : "[\(divider.kind) \(divider.label)]"
+                let pillW = MermaidGraphLayoutEngine.estimatedTextWidth(divTitle, fontSize: 11) + 14
+                let pillRect = CGRect(x: block.rect.minX + 8, y: divider.y + 4, width: pillW, height: 18)
+                let pillPath = Path(roundedRect: pillRect, cornerRadius: 4, style: .continuous)
+                context.fill(pillPath, with: .color(theme.edgeLabelBackground))
+                let resolvedDiv = context.resolve(
+                    Text(verbatim: divTitle)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(theme.edgeLabelText)
+                )
+                context.draw(resolvedDiv, at: CGPoint(x: pillRect.midX, y: pillRect.midY), anchor: .center)
+            }
+        }
+    }
+
+    private func drawSequenceNotes(in context: inout GraphicsContext, theme: MermaidVectorTheme) {
+        for note in layout.notes {
+            let notePath = Path(roundedRect: note.rect, cornerRadius: 6, style: .continuous)
+            context.fill(notePath, with: .color(theme.sequenceNoteFill))
+            context.stroke(notePath, with: .color(theme.nodeBorder), lineWidth: 0.9)
+
+            let lineHeight: CGFloat = 15.5
+            let totalH = CGFloat(note.lines.count) * lineHeight
+            let startY = note.rect.midY - totalH / 2 + lineHeight / 2
+            for (idx, line) in note.lines.enumerated() {
+                let resolved = context.resolve(
+                    Text(verbatim: line)
+                        .font(.system(size: 11.5, weight: .regular))
+                        .foregroundStyle(theme.nodeText)
+                )
+                context.draw(resolved, at: CGPoint(x: note.rect.midX, y: startY + CGFloat(idx) * lineHeight), anchor: .center)
+            }
         }
     }
 
@@ -429,12 +577,21 @@ struct MermaidSequenceCanvasView: View {
                     pointingRight: false,
                     color: theme.edgeStroke
                 )
-                let label = context.resolve(
-                    Text(verbatim: item.message.label)
-                        .font(.system(size: 12, weight: .regular))
-                        .foregroundStyle(theme.nodeText)
-                )
-                context.draw(label, at: CGPoint(x: item.fromX + loopW + 8, y: item.y + loopH / 2), anchor: .leading)
+                let lineHeight: CGFloat = 15
+                let totalH = CGFloat(item.labelLines.count) * lineHeight
+                let startY = item.y + loopH / 2 - totalH / 2 + lineHeight / 2
+                for (idx, line) in item.labelLines.enumerated() {
+                    let label = context.resolve(
+                        Text(verbatim: line)
+                            .font(.system(size: 12, weight: .regular))
+                            .foregroundStyle(theme.nodeText)
+                    )
+                    context.draw(
+                        label,
+                        at: CGPoint(x: item.fromX + loopW + 8, y: startY + CGFloat(idx) * lineHeight),
+                        anchor: .leading
+                    )
+                }
             } else {
                 let pointingRight = item.toX >= item.fromX
                 let trim: CGFloat = pointingRight ? -5.5 : 5.5
@@ -448,16 +605,22 @@ struct MermaidSequenceCanvasView: View {
                     pointingRight: pointingRight,
                     color: theme.edgeStroke
                 )
-                let label = context.resolve(
-                    Text(verbatim: item.message.label)
-                        .font(.system(size: 12, weight: .regular))
-                        .foregroundStyle(theme.nodeText)
-                )
-                context.draw(
-                    label,
-                    at: CGPoint(x: (item.fromX + item.toX) / 2, y: item.y - 10),
-                    anchor: .center
-                )
+                let lineHeight: CGFloat = 15
+                let midX = (item.fromX + item.toX) / 2
+                let bottomLineY = item.y - 10
+                let topLineY = bottomLineY - CGFloat(max(0, item.labelLines.count - 1)) * lineHeight
+                for (idx, textLine) in item.labelLines.enumerated() {
+                    let label = context.resolve(
+                        Text(verbatim: textLine)
+                            .font(.system(size: 12, weight: .regular))
+                            .foregroundStyle(theme.nodeText)
+                    )
+                    context.draw(
+                        label,
+                        at: CGPoint(x: midX, y: topLineY + CGFloat(idx) * lineHeight),
+                        anchor: .center
+                    )
+                }
             }
         }
     }

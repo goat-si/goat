@@ -400,7 +400,10 @@ public struct MermaidDiagramView: View {
         case .unknown:
             return "Mermaid diagram source"
         default:
-            return "Mermaid \(parsed.diagramType.displayName.lowercased()) diagram with \(parsed.nodes.count) nodes and \(parsed.edges.count) connections"
+            if parsed.subgraphs.isEmpty {
+                return "Mermaid \(parsed.diagramType.displayName.lowercased()) diagram with \(parsed.nodes.count) nodes and \(parsed.edges.count) connections"
+            }
+            return "Mermaid \(parsed.diagramType.displayName.lowercased()) diagram with \(parsed.subgraphs.count) groups, \(parsed.nodes.count) nodes, and \(parsed.edges.count) connections"
         }
     }
 

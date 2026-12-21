@@ -7,8 +7,9 @@ import Foundation
 /// - Inline-labeled arrows (`-- "예" -->`, `-- 예 -->`, `-- "label" ---`, `-. "label" .->`,
 ///   `== "label" ==>`) plus chained edges (`A --> B --> C`) and `&` Cartesian node groups.
 /// - Preserves explicit node shape/label declarations across later bare ID references.
-/// - Cleanly ignores `style`, `classDef`, `linkStyle`, `class`, `click`, `direction`, comments,
-///   and `subgraph ... end` directives without fabricating bogus nodes.
+/// - Full `subgraph ... end` parsing (including nested subgraphs & per-subgraph `direction`),
+///   and cleanly ignores `style`, `classDef`, `linkStyle`, `class`, `click`, comments without
+///   fabricating bogus nodes.
 enum MermaidGraphParser {
     static let maxStatements = 1_024
     static let maxFlowNodes = 128
@@ -17,7 +18,15 @@ enum MermaidGraphParser {
     struct FlowchartParseResult: Sendable, Equatable {
         let nodes: [MermaidNode]
         let edges: [MermaidEdge]
+        let subgraphs: [MermaidSubgraph]
         let hasUnsupportedBlock: Bool
+    }
+
+    private struct MutableSubgraph {
+        let id: String
+        let title: String
+        let parentSubgraphID: String?
+        var direction: MermaidFlowDirection?
     }
 
     private struct ScannedArrowOp: Sendable {
@@ -27,7 +36,7 @@ enum MermaidGraphParser {
         let label: String?
     }
 
-    private struct ParsedNodeToken: Sendable {
+    struct ParsedNodeToken: Sendable {
         let node: MermaidNode
         let isExplicitDeclaration: Bool
     }
@@ -37,11 +46,35 @@ enum MermaidGraphParser {
         var declaredIDs: Set<String> = []
         var nodeOrder: [String] = []
         var edges: [MermaidEdge] = []
-        var hasUnsupportedBlock = false
+        var subgraphList: [MutableSubgraph] = []
+        var subgraphStack: [Int] = []
+        var subgraphIDSet: Set<String> = []
+        var nodeSubgraphOwner: [String: String] = [:]
+        var explicitSubgraphOwner: Set<String> = []
+
+        func fallbackResult() -> FlowchartParseResult {
+            FlowchartParseResult(nodes: [], edges: [], subgraphs: [], hasUnsupportedBlock: true)
+        }
 
         func register(_ parsed: ParsedNodeToken) -> Bool {
             let node = parsed.node
             guard !node.id.isEmpty else { return true }
+            // Avoid fabricating a phantom node when an edge references a declared subgraph ID outside any node declaration.
+            if !parsed.isExplicitDeclaration && subgraphIDSet.contains(node.id) && nodesByID[node.id] == nil {
+                return true
+            }
+            if parsed.isExplicitDeclaration {
+                if !explicitSubgraphOwner.contains(node.id) {
+                    if let activeIdx = subgraphStack.last {
+                        nodeSubgraphOwner[node.id] = subgraphList[activeIdx].id
+                    }
+                    explicitSubgraphOwner.insert(node.id)
+                }
+            } else if let activeIdx = subgraphStack.last {
+                if !explicitSubgraphOwner.contains(node.id), nodeSubgraphOwner[node.id] == nil {
+                    nodeSubgraphOwner[node.id] = subgraphList[activeIdx].id
+                }
+            }
             if let existing = nodesByID[node.id] {
                 if parsed.isExplicitDeclaration && !declaredIDs.contains(node.id) {
                     nodesByID[node.id] = node
@@ -70,7 +103,7 @@ enum MermaidGraphParser {
                 separator: ";",
                 limit: maxStatements - statements.count
             ) else {
-                return FlowchartParseResult(nodes: [], edges: [], hasUnsupportedBlock: true)
+                return fallbackResult()
             }
             statements.append(contentsOf: parts)
         }
@@ -80,8 +113,33 @@ enum MermaidGraphParser {
             guard !trimmed.isEmpty else { continue }
             let lower = trimmed.lowercased()
 
-            if lower == "subgraph" || lower.hasPrefix("subgraph ") || lower.hasPrefix("subgraph\t") {
-                hasUnsupportedBlock = true
+            if isSubgraphHeader(lower) {
+                guard subgraphList.count < maxSubgraphs else { return fallbackResult() }
+                let parsedHeader = parseSubgraphHeader(trimmed, existingIDs: subgraphIDSet, nextIndex: subgraphList.count)
+                let parentID = subgraphStack.last.map { subgraphList[$0].id }
+                let idx = subgraphList.count
+                subgraphList.append(
+                    MutableSubgraph(
+                        id: parsedHeader.id,
+                        title: parsedHeader.title,
+                        parentSubgraphID: parentID,
+                        direction: nil
+                    )
+                )
+                subgraphStack.append(idx)
+                subgraphIDSet.insert(parsedHeader.id)
+                continue
+            }
+            if lower == "end" {
+                if !subgraphStack.isEmpty {
+                    subgraphStack.removeLast()
+                }
+                continue
+            }
+            if lower.hasPrefix("direction ") || lower.hasPrefix("direction\t") {
+                if let dir = parseSubgraphDirection(trimmed), let activeIdx = subgraphStack.last {
+                    subgraphList[activeIdx].direction = dir
+                }
                 continue
             }
             if isIgnoredDirective(lower) {
@@ -89,7 +147,7 @@ enum MermaidGraphParser {
             }
 
             guard let tokenized = scanTopLevelArrows(in: trimmed, remaining: maxFlowEdges - edges.count) else {
-                return FlowchartParseResult(nodes: [], edges: [], hasUnsupportedBlock: true)
+                return fallbackResult()
             }
 
             if !tokenized.ops.isEmpty {
@@ -106,7 +164,7 @@ enum MermaidGraphParser {
                           ),
                           !rhsGroup.isEmpty
                     else {
-                        return FlowchartParseResult(nodes: [], edges: [], hasUnsupportedBlock: true)
+                        return fallbackResult()
                     }
 
                     let leftNodes = lhsGroup.map(parseNodeToken)
@@ -116,7 +174,7 @@ enum MermaidGraphParser {
                           rightNodes.allSatisfy(register),
                           leftNodes.dropFirst().allSatisfy(register)
                     else {
-                        return FlowchartParseResult(nodes: [], edges: [], hasUnsupportedBlock: true)
+                        return fallbackResult()
                     }
 
                     let op = tokenized.ops[step]
@@ -140,13 +198,31 @@ enum MermaidGraphParser {
             } else if isStandaloneNodeStatement(trimmed) {
                 let parsed = parseNodeToken(trimmed)
                 if !parsed.node.id.isEmpty, !register(parsed) {
-                    return FlowchartParseResult(nodes: [], edges: [], hasUnsupportedBlock: true)
+                    return fallbackResult()
                 }
             }
         }
 
-        let orderedNodes = nodeOrder.compactMap { nodesByID[$0] }
-        return FlowchartParseResult(nodes: orderedNodes, edges: edges, hasUnsupportedBlock: hasUnsupportedBlock)
+        // Drop any bare undeclared placeholder node whose ID matches a declared subgraph.
+        let filteredOrder = nodeOrder.filter { id in
+            !(subgraphIDSet.contains(id) && !declaredIDs.contains(id))
+        }
+        let orderedNodes = filteredOrder.compactMap { nodesByID[$0] }
+        let finalSubgraphs = subgraphList.map { sg in
+            MermaidSubgraph(
+                id: sg.id,
+                title: sg.title,
+                parentSubgraphID: sg.parentSubgraphID,
+                memberNodeIDs: filteredOrder.filter { nodeSubgraphOwner[$0] == sg.id },
+                direction: sg.direction
+            )
+        }
+        return FlowchartParseResult(
+            nodes: orderedNodes,
+            edges: edges,
+            subgraphs: finalSubgraphs,
+            hasUnsupportedBlock: false
+        )
     }
 
     /// Splits a line on `separator` only when outside quotes and bracket pairs (`[]`, `()`, `{}`).
@@ -635,149 +711,5 @@ enum MermaidGraphParser {
         }
 
         return nil
-    }
-
-    // MARK: - Node Token Parser
-
-    private static let shapeDelimiters: [(open: String, close: String, shape: MermaidNodeShape)] = [
-        ("([", "])", .stadium),
-        ("(((", ")))", .circle),
-        ("((", "))", .circle),
-        ("[(", ")]", .cylinder),
-        ("{{", "}}", .hexagon),
-        ("[[", "]]", .rectangle),
-        ("[", "]", .rectangle),
-        ("(", ")", .rounded),
-        ("{", "}", .diamond),
-    ]
-
-    private static func parseNodeToken(_ raw: String) -> ParsedNodeToken {
-        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            .trimmingCharacters(in: CharacterSet(charactersIn: ";"))
-        trimmed = stripTrailingClassAnnotation(trimmed)
-
-        if let openIndex = trimmed.firstIndex(where: { $0 == "[" || $0 == "(" || $0 == "{" }) {
-            let id = String(trimmed[..<openIndex]).trimmingCharacters(in: .whitespacesAndNewlines)
-            let suffix = String(trimmed[openIndex...])
-            if !id.isEmpty {
-                for delimiter in shapeDelimiters {
-                    if matchesOuterDelimiter(suffix, open: delimiter.open, close: delimiter.close) {
-                        let innerStart = suffix.index(suffix.startIndex, offsetBy: delimiter.open.count)
-                        let innerEnd = suffix.index(suffix.endIndex, offsetBy: -delimiter.close.count)
-                        let rawLabel = String(suffix[innerStart..<innerEnd])
-                        let label = normalizeLabel(rawLabel)
-                        let node = MermaidNode(
-                            id: id,
-                            label: label.isEmpty ? id : label,
-                            shape: delimiter.shape
-                        )
-                        return ParsedNodeToken(node: node, isExplicitDeclaration: true)
-                    }
-                }
-            }
-        }
-
-        let cleanID = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
-        return ParsedNodeToken(
-            node: MermaidNode(id: cleanID, label: cleanID, shape: .rectangle),
-            isExplicitDeclaration: false
-        )
-    }
-
-    /// Verifies `suffix` starts with `open`, ends with `close`, and the opening bracket wrapper
-    /// stays open until the final `close` (preventing false matches like `A(a) + (b)`).
-    private static func matchesOuterDelimiter(_ suffix: String, open: String, close: String) -> Bool {
-        guard suffix.hasPrefix(open),
-              suffix.hasSuffix(close),
-              suffix.count >= open.count + close.count
-        else { return false }
-
-        let chars = Array(suffix)
-        let closeStart = chars.count - close.count
-        var depth = 0
-        var quote: Character?
-        var idx = 0
-
-        while idx < chars.count {
-            let ch = chars[idx]
-            if let activeQuote = quote {
-                if ch == "\\" && idx + 1 < chars.count {
-                    idx += 2
-                    continue
-                }
-                if ch == activeQuote { quote = nil }
-                idx += 1
-                continue
-            }
-            if ch == "\"" || ch == "'" {
-                quote = ch
-                idx += 1
-                continue
-            }
-            if ch == "[" || ch == "(" || ch == "{" {
-                depth += 1
-            } else if ch == "]" || ch == ")" || ch == "}" {
-                depth -= 1
-                if depth == 0 && idx < chars.count - 1 {
-                    return false
-                }
-                if depth < open.count && idx < closeStart {
-                    return false
-                }
-            }
-            idx += 1
-        }
-        return quote == nil && depth == 0
-    }
-
-    private static func stripTrailingClassAnnotation(_ token: String) -> String {
-        guard let markerRange = token.range(of: ":::", options: .backwards) else {
-            return token
-        }
-        // Only strip when `:::` is outside quotes and brackets.
-        let prefix = token[..<markerRange.lowerBound]
-        var quote: Character?
-        var depth = 0
-        var prevWasEscape = false
-        for ch in prefix {
-            if let activeQuote = quote {
-                if prevWasEscape {
-                    prevWasEscape = false
-                    continue
-                }
-                if ch == "\\" {
-                    prevWasEscape = true
-                    continue
-                }
-                if ch == activeQuote { quote = nil }
-                continue
-            }
-            if ch == "\"" || ch == "'" {
-                quote = ch
-            } else if ch == "[" || ch == "(" || ch == "{" {
-                depth += 1
-            } else if ch == "]" || ch == ")" || ch == "}" {
-                depth = max(0, depth - 1)
-            }
-        }
-        guard quote == nil, depth == 0 else { return token }
-        return String(prefix).trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private static func normalizeLabel(_ raw: String) -> String {
-        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if text.count >= 2 {
-            if (text.hasPrefix("\"") && text.hasSuffix("\"")) || (text.hasPrefix("'") && text.hasSuffix("'")) {
-                text = String(text.dropFirst().dropLast())
-            }
-        }
-        text = text
-            .replacingOccurrences(of: "\\\"", with: "\"")
-            .replacingOccurrences(of: "\\'", with: "'")
-            .replacingOccurrences(of: "<br/>", with: "\n", options: .caseInsensitive)
-            .replacingOccurrences(of: "<br />", with: "\n", options: .caseInsensitive)
-            .replacingOccurrences(of: "<br>", with: "\n", options: .caseInsensitive)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return text
     }
 }
