@@ -65,6 +65,9 @@ public struct ThreadWorkActivityRowView: View {
     @Environment(\.goatHaptics) private var haptics
     @Environment(\.threadMcpAppContext) private var mcpContext
     @Environment(\.threadWorkspaceRoot) private var workspaceRoot
+    @Environment(\.openURL) private var openURL
+    @Environment(\.sentAttachmentLoader) private var sentAttachmentLoader
+    @Environment(\.goatActiveThreadRef) private var activeThreadRef
     public let row: ThreadWorkActivityRow
     public let isExpanded: Bool
     public let isCopied: Bool
@@ -78,6 +81,14 @@ public struct ThreadWorkActivityRowView: View {
     public let onLoadInlineDiff: ((Bool) -> Void)?
     /// Opens the full review diff screen for the enclosing turn checkpoint.
     public let onOpenTurnDiff: ((ThreadFeedCheckpoint) -> Void)?
+    /// Remote-aware lazy `get_turn_item` loader (`itemID`, `runID`) returning raw JSON or text.
+    public let turnItemDetailLoader: (@Sendable (_ itemID: String, _ runID: String?) async throws -> String)?
+    /// Optional thread scope for cache isolation and target-machine child thread routing.
+    public let currentThreadID: String?
+    public let currentEnvironmentID: String?
+
+    @State private var detailCache: ThreadWorkItemDetailCache = .shared
+    @State private var previewedImage: ThreadWorkItemOutputImage?
 
     public init(
         row: ThreadWorkActivityRow,
@@ -88,7 +99,10 @@ public struct ThreadWorkActivityRowView: View {
         onOpenThread: ((String) -> Void)?,
         inlineDiffState: ThreadInlineFileDiffState? = nil,
         onLoadInlineDiff: ((Bool) -> Void)? = nil,
-        onOpenTurnDiff: ((ThreadFeedCheckpoint) -> Void)? = nil
+        onOpenTurnDiff: ((ThreadFeedCheckpoint) -> Void)? = nil,
+        turnItemDetailLoader: (@Sendable (_ itemID: String, _ runID: String?) async throws -> String)? = nil,
+        currentThreadID: String? = nil,
+        currentEnvironmentID: String? = nil
     ) {
         self.row = row
         self.isExpanded = isExpanded
@@ -99,6 +113,9 @@ public struct ThreadWorkActivityRowView: View {
         self.inlineDiffState = inlineDiffState
         self.onLoadInlineDiff = onLoadInlineDiff
         self.onOpenTurnDiff = onOpenTurnDiff
+        self.turnItemDetailLoader = turnItemDetailLoader
+        self.currentThreadID = currentThreadID
+        self.currentEnvironmentID = currentEnvironmentID
     }
 
     private var activity: ThreadFeedActivity { row.activity }
@@ -138,8 +155,59 @@ public struct ThreadWorkActivityRowView: View {
             workspaceRoot: workspaceRoot
         )
     }
-    /// The child thread this row opens, when a thread screen can open it.
-    private var openableChild: String? { onOpenThread == nil ? nil : activity.notifiedChildThreadID }
+    private var detailCacheKey: String {
+        ThreadWorkItemDetailCache.cacheKey(
+            threadID: currentThreadID ?? mcpContext?.viewModel.inlineDiffScopedThreadID,
+            itemID: activity.id,
+            runID: activity.runID
+        )
+    }
+    private var fetchedDetailState: ThreadWorkItemDetailFetchState? {
+        detailCache.state(forKey: detailCacheKey)
+    }
+    private var fetchedDetail: ThreadWorkItemFetchedDetail? {
+        if case .loaded(let detail) = fetchedDetailState { return detail }
+        return nil
+    }
+    private var effectiveScreenCell: ThreadScreenCellData? {
+        fetchedDetail?.screenCell ?? activity.screenCell
+    }
+    private var needsLazyTurnItemFetch: Bool {
+        guard activity.kind != .fileChange else { return false }
+        if activity.needsLazyDetailFetch { return true }
+        if let sc = activity.screenCell, sc.images.isEmpty && sc.receipts.isEmpty {
+            return effectiveTurnItemDetailLoader != nil
+        }
+        return false
+    }
+    private var effectiveTurnItemDetailLoader: (@Sendable (_ itemID: String, _ runID: String?) async throws -> String)? {
+        if let turnItemDetailLoader { return turnItemDetailLoader }
+        guard let vm = mcpContext?.viewModel else { return nil }
+        let client = vm.client
+        let scopedThreadID = vm.inlineDiffScopedThreadID
+        return { itemID, runID in
+            if let detailClient = client as? any GoatCoreTurnItemDetailClient {
+                return try await detailClient.loadTurnItemRawJSON(threadID: scopedThreadID, itemID: itemID, runID: runID)
+            }
+            return try await client.loadKeptItemOutput(threadID: scopedThreadID, itemID: itemID)
+        }
+    }
+    private var effectiveAttachmentLoader: (any SentAttachmentLoading)? {
+        sentAttachmentLoader ?? (mcpContext?.viewModel.client as? any SentAttachmentLoading)
+    }
+    private var effectiveAttachmentThreadRef: GoatThreadRef? {
+        activeThreadRef ?? mcpContext?.viewModel.inlineDiffReviewThreadRef
+    }
+    /// The child thread this row opens (machine-qualified when `targetMachineNodeID` names another machine).
+    private var openableChild: String? {
+        guard onOpenThread != nil, let rawChild = activity.notifiedChildThreadID else { return nil }
+        return TurnThreadCardsProjector.openThreadIdentifier(
+            threadID: rawChild,
+            targetMachineNodeID: activity.targetMachineNodeID,
+            currentThreadID: currentThreadID ?? mcpContext?.viewModel.threadID,
+            currentEnvironmentID: currentEnvironmentID ?? mcpContext?.environmentID
+        )
+    }
     private var iconColor: Color { ThreadRNFeedStyle.footerIconSubtle(for: palette).color }
 
     public var body: some View {
@@ -160,6 +228,9 @@ public struct ThreadWorkActivityRowView: View {
         if isExpanded, activity.kind == .reasoning {
             return activity.lifecycle == .inProgress ? "Thinking" : "Thought"
         }
+        if let sc = effectiveScreenCell, row.standInLabel == nil {
+            return sc.inlinePrimary
+        }
         return row.standInLabel ?? activity.displayLabel
     }
 
@@ -179,8 +250,23 @@ public struct ThreadWorkActivityRowView: View {
                         .foregroundStyle(palette.statusOnline.color)
                         .padding(.trailing, 4)
                 }
+                if let meta = effectiveScreenCell?.inlineMeta, !isCopied {
+                    Text(meta)
+                        .font(.caption2)
+                        .monospacedDigit()
+                        .foregroundStyle(tertiaryInk)
+                        .lineLimit(1)
+                        .padding(.trailing, 4)
+                }
                 if let counts = activity.lineCounts {
                     ThreadLineCountsView(counts: counts).padding(.trailing, 4)
+                }
+                if !isExpanded, let sc = effectiveScreenCell, !sc.images.isEmpty {
+                    Image(systemName: "photo")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(iconColor)
+                        .frame(width: 16, height: 16)
+                        .accessibilityHidden(true)
                 }
                 Group {
                     if canExpandRow {
@@ -254,6 +340,15 @@ public struct ThreadWorkActivityRowView: View {
         withAnimation(ThreadWorkLogMetrics.disclosureAnimation) { onToggle() }
     }
 
+    private func triggerTurnItemDetailLoad(forceRetry: Bool) {
+        guard let loader = effectiveTurnItemDetailLoader else { return }
+        let key = detailCacheKey
+        let captured = activity
+        Task { @MainActor in
+            _ = await detailCache.load(key: key, activity: captured, forceRetry: forceRetry, fetcher: loader)
+        }
+    }
+
     private func triggerInlineDiffLoad(forceRetry: Bool) {
         if let onLoadInlineDiff {
             onLoadInlineDiff(forceRetry)
@@ -285,47 +380,282 @@ public struct ThreadWorkActivityRowView: View {
             }
             if usesInlineDiffSurface {
                 inlineDiffContent
-            }
-            if !usesInlineDiffSurface {
-                ThreadFeedScrollBox(maxHeight: ThreadWorkLogMetrics.detailMaxHeight) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        if let call = activity.callText, !isReasoning {
-                            Text(call)
-                                .font(ThreadWorkLogMetrics.detailFont)
-                                .foregroundStyle(palette.foreground.color)
-                                .textSelection(.enabled)
-                        }
-                        if let detail = activity.detail {
-                            if isReasoning {
-                                // RN useThreadFeedMarkdown.tsx:465-474 uses assistant Markdown for reasoning.
-                                ThreadMarkdownRendererView(
-                                    blocks: MarkdownBlockParser.parseCached(detail),
-                                    isMutedProse: true,
-                                    trailingFenceOpen: (activity.isStreaming || activity.lifecycle == .inProgress)
-                                        && ThreadRichFenceRoute.endsInsideOpenFence(detail)
-                                )
-                                .environment(\.genUiHost, GenUiHostActions(openFile: openFeedFile))
-                            } else {
-                                Text(detail)
-                                    .font(ThreadWorkLogMetrics.detailFont)
-                                    .foregroundStyle(palette.foregroundMuted.color)
-                                    .textSelection(.enabled)
-                            }
-                        }
-                        if let exitCode = activity.exitCode, exitCode != 0 {
-                            Text("exit \(exitCode)")
-                                .font(ThreadWorkLogMetrics.detailFont)
-                                .foregroundStyle(palette.danger.color)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.trailing, 8)
-                }
+            } else if let sc = effectiveScreenCell {
+                screenCellDetails(sc)
+            } else {
+                standardExpandedDetails(isReasoning: isReasoning)
             }
         }
         .padding(.leading, isReasoning ? ThreadWorkLogMetrics.detailIndent : 0)
         .padding(.top, 2)
         .padding(.bottom, 4)
+        .task(id: "\(detailCacheKey)::\(isExpanded)") {
+            guard isExpanded, needsLazyTurnItemFetch, fetchedDetailState == nil else { return }
+            triggerTurnItemDetailLoad(forceRetry: false)
+        }
+    }
+
+    @ViewBuilder
+    private func standardExpandedDetails(isReasoning: Bool) -> some View {
+        let resolvedCall = fetchedDetail?.callText ?? activity.callText
+        let resolvedOutput = fetchedDetail?.outputText ?? (activity.outputOmitted ? nil : activity.detail)
+        let resolvedExit = fetchedDetail?.exitCode ?? activity.exitCode
+        let links = fetchedDetail?.links ?? []
+        let images = fetchedDetail?.images ?? []
+
+        if !images.isEmpty {
+            outputImagesStrip(images)
+        }
+        if !activity.searchResults.isEmpty {
+            searchResultsSection(call: resolvedCall)
+        } else {
+            ThreadFeedScrollBox(maxHeight: ThreadWorkLogMetrics.detailMaxHeight) {
+                VStack(alignment: .leading, spacing: 6) {
+                    if let call = resolvedCall, !isReasoning {
+                        Text(call)
+                            .font(ThreadWorkLogMetrics.detailFont)
+                            .foregroundStyle(palette.foreground.color)
+                            .textSelection(.enabled)
+                    }
+                    if let detail = resolvedOutput {
+                        if isReasoning {
+                            ThreadMarkdownRendererView(
+                                blocks: MarkdownBlockParser.parseCached(detail),
+                                isMutedProse: true,
+                                trailingFenceOpen: (activity.isStreaming || activity.lifecycle == .inProgress)
+                                    && ThreadRichFenceRoute.endsInsideOpenFence(detail)
+                            )
+                            .environment(\.genUiHost, GenUiHostActions(openFile: openFeedFile))
+                        } else {
+                            Text(detail)
+                                .font(ThreadWorkLogMetrics.detailFont)
+                                .foregroundStyle(palette.foregroundMuted.color)
+                                .textSelection(.enabled)
+                        }
+                    } else if needsLazyTurnItemFetch {
+                        lazyDetailStatusView(hasImagesOrLinks: !images.isEmpty || !links.isEmpty)
+                    }
+                    if !links.isEmpty {
+                        outputLinksList(links)
+                    }
+                    if let exitCode = resolvedExit, exitCode != 0 {
+                        Text("exit \(exitCode)")
+                            .font(ThreadWorkLogMetrics.detailFont)
+                            .foregroundStyle(palette.danger.color)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.trailing, 8)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func lazyDetailStatusView(hasImagesOrLinks: Bool) -> some View {
+        switch fetchedDetailState {
+        case .loading, .none:
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.mini)
+                Text("Loading output…")
+                    .font(ThreadWorkLogMetrics.detailFont)
+                    .foregroundStyle(palette.foregroundMuted.color)
+            }
+        case .loaded:
+            if !hasImagesOrLinks {
+                Text("No output.")
+                    .font(ThreadWorkLogMetrics.detailFont)
+                    .foregroundStyle(palette.foregroundMuted.color)
+            }
+        case .empty(let msg):
+            lazyRetryRow(message: msg, isError: false)
+        case .failed(let msg):
+            lazyRetryRow(message: msg, isError: true)
+        }
+    }
+
+    private func lazyRetryRow(message: String, isError: Bool) -> some View {
+        HStack(spacing: 8) {
+            Text(message)
+                .font(ThreadWorkLogMetrics.detailFont)
+                .foregroundStyle(isError ? palette.danger.color : palette.foregroundMuted.color)
+            if effectiveTurnItemDetailLoader != nil {
+                Button("Retry") {
+                    triggerTurnItemDetailLoad(forceRetry: true)
+                }
+                .font(.caption.weight(.medium))
+                .foregroundStyle(palette.foreground.color)
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func outputLinksList(_ links: [ThreadWorkItemOutputLink]) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(links) { link in
+                Button {
+                    if let url = URL(string: link.uri), let scheme = url.scheme?.lowercased() {
+                        if scheme == "http" || scheme == "https" { openURL(url) }
+                        else if scheme == "file" { openFeedFile?(url.path, nil) }
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "link")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(palette.foregroundMuted.color)
+                        Text(link.name)
+                            .font(ThreadWorkLogMetrics.detailFont)
+                            .foregroundStyle(palette.foreground.color)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func searchResultsSection(call: String?) -> some View {
+        ThreadWorkSearchResultsView(
+            kind: activity.kind,
+            callText: call,
+            results: activity.searchResults,
+            fallbackDetail: activity.detail,
+            openFeedFile: openFeedFile,
+            openURL: { openURL($0) }
+        )
+    }
+
+    @ViewBuilder
+    private func screenCellDetails(_ sc: ThreadScreenCellData) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let note = sc.diagnosticNote {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: sc.status == .blocked ? "hand.raised" : "exclamationmark.triangle")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(sc.status == .blocked ? palette.warning.color : palette.danger.color)
+                    Text(note)
+                        .font(.caption)
+                        .foregroundStyle(palette.foreground.color)
+                        .textSelection(.enabled)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(palette.groupedCard.color))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+                )
+            }
+            let scImages: [ThreadWorkItemOutputImage] = {
+                var list = sc.images.map { ThreadWorkItemOutputImage.attachment($0) }
+                if let extra = fetchedDetail?.images {
+                    for img in extra where !list.contains(where: { $0.id == img.id }) { list.append(img) }
+                }
+                return list
+            }()
+            if !scImages.isEmpty {
+                outputImagesStrip(scImages)
+            }
+            if !sc.receipts.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(Array(sc.receipts.enumerated()), id: \.offset) { _, receipt in
+                        HStack(spacing: 6) {
+                            Text(receipt.action)
+                                .font(ThreadWorkLogMetrics.detailFont.weight(.medium))
+                                .foregroundStyle(palette.foreground.color)
+                            if let target = receipt.target {
+                                Text(target)
+                                    .font(ThreadWorkLogMetrics.detailFont)
+                                    .foregroundStyle(palette.foregroundMuted.color)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 0)
+                            if let status = receipt.status {
+                                Text(status)
+                                    .font(.caption2)
+                                    .foregroundStyle(tertiaryInk)
+                            }
+                        }
+                        if let detail = receipt.detail {
+                            Text(detail)
+                                .font(ThreadWorkLogMetrics.detailFont)
+                                .foregroundStyle(palette.foregroundMuted.color)
+                                .lineLimit(2)
+                        }
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(palette.groupedCard.color))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+                )
+            }
+            if let engine = sc.engineLabel, let reason = sc.engineReason {
+                Text("\(engine) · \(reason)")
+                    .font(.caption2)
+                    .foregroundStyle(tertiaryInk)
+            }
+            if scImages.isEmpty && sc.receipts.isEmpty && sc.diagnosticNote == nil && needsLazyTurnItemFetch {
+                lazyDetailStatusView(hasImagesOrLinks: false)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func outputImagesStrip(_ images: [ThreadWorkItemOutputImage]) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(images) { image in
+                    Button {
+                        previewedImage = (previewedImage?.id == image.id) ? nil : image
+                    } label: {
+                        WorkItemImageThumbnail(
+                            image: image,
+                            loader: effectiveAttachmentLoader,
+                            threadRef: effectiveAttachmentThreadRef,
+                            height: 84
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Toggle screenshot preview")
+                }
+            }
+        }
+        if let selected = previewedImage, images.contains(where: { $0.id == selected.id }) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("Screen capture")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(palette.foreground.color)
+                    Spacer(minLength: 0)
+                    Button { previewedImage = nil } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(palette.foregroundMuted.color)
+                            .frame(width: 32, height: 32)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Close preview")
+                }
+                WorkItemImageThumbnail(
+                    image: selected,
+                    loader: effectiveAttachmentLoader,
+                    threadRef: effectiveAttachmentThreadRef,
+                    height: 220
+                )
+            }
+            .padding(8)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(palette.groupedCard.color))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+            )
+        }
     }
 
     @ViewBuilder

@@ -203,6 +203,21 @@ public struct ThreadFeedRowView: View {
             && row.activity.lifecycle != .failed
             && (row.activity.inlineDiff?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
         let vm = viewModel
+        let client = vm.client
+        let scopedThreadID = vm.inlineDiffScopedThreadID
+        let currentEnvID = HostScopedThreadID.environmentID(from: vm.threadID)
+            ?? vm.machineID
+            ?? vm.feedDetail?.summary.machineID
+        let detailLoader: (@Sendable (_ itemID: String, _ runID: String?) async throws -> String) = { itemID, runID in
+            if let detailClient = client as? any GoatCoreTurnItemDetailClient {
+                return try await detailClient.loadTurnItemRawJSON(
+                    threadID: scopedThreadID,
+                    itemID: itemID,
+                    runID: runID
+                )
+            }
+            return try await client.loadKeptItemOutput(threadID: scopedThreadID, itemID: itemID)
+        }
         return ThreadWorkActivityRowView(
             row: row,
             isExpanded: isExpanded,
@@ -216,7 +231,10 @@ public struct ThreadFeedRowView: View {
                     await vm.ensureInlineFileDiffLoaded(for: row, forceRetry: forceRetry)
                 }
             } : nil,
-            onOpenTurnDiff: onOpenTurnDiff
+            onOpenTurnDiff: onOpenTurnDiff,
+            turnItemDetailLoader: detailLoader,
+            currentThreadID: scopedThreadID,
+            currentEnvironmentID: currentEnvID
         )
     }
 
@@ -405,6 +423,34 @@ public struct ThreadFeedRowView: View {
             }
             if model.showsAssistantMeta, let checkpoint = model.checkpoint {
                 ThreadTurnDiffStatView(checkpoint: checkpoint, onOpen: onOpenTurnDiff)
+            }
+            if model.showsAssistantMeta,
+               let runID = model.message.runID,
+               let entries = viewModel.feedDetail?.feed?.entries {
+                let targets = TurnThreadCardsProjector.targets(in: entries, forRunID: runID)
+                if !targets.isEmpty {
+                    let client = viewModel.client
+                    let scopedThreadID = viewModel.inlineDiffScopedThreadID
+                    let currentEnvID = HostScopedThreadID.environmentID(from: viewModel.threadID)
+                        ?? viewModel.machineID
+                        ?? viewModel.feedDetail?.summary.machineID
+                    TurnThreadCardsView(
+                        targets: targets,
+                        currentThreadID: viewModel.threadID,
+                        currentEnvironmentID: currentEnvID,
+                        onOpenThread: onOpenThread,
+                        resolveKeptOutput: { itemID, sourceRunID in
+                            if let detailClient = client as? any GoatCoreTurnItemDetailClient {
+                                return try? await detailClient.loadTurnItemRawJSON(
+                                    threadID: scopedThreadID,
+                                    itemID: itemID,
+                                    runID: sourceRunID ?? runID
+                                )
+                            }
+                            return try? await client.loadKeptItemOutput(threadID: scopedThreadID, itemID: itemID)
+                        }
+                    )
+                }
             }
             if model.showsAssistantMeta, !model.artifacts.isEmpty, let onOpenArtifact {
                 // RN mounts the turn's artifact chips under its last reply (`renderMessageEntry.tsx:691`).
