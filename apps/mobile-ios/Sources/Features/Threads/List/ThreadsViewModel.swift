@@ -118,6 +118,8 @@ public final class ThreadsViewModel {
     public var customSnoozeTarget: ThreadSummary?
     public internal(set) var undoNotice: ThreadsUndoNotice?
 
+    /// Whether RN's collapsible `> Bots · N running` section above Priority is expanded (defaults collapsed).
+    public var isBotsFoldExpanded = false
     /// Bumped when the earliest snooze ends, so the list repartitions then (RN `HomeScreen.tsx:525-540`).
     public internal(set) var clockTick: UInt64 = 0
 
@@ -148,6 +150,7 @@ public final class ThreadsViewModel {
         let selectedThreadID: String?
         let priorityHolds: [String: Bool]
         let hidesGoatBotThreads: Bool
+        let knownBotSessionThreadIDs: Set<String>
         let pageLimit: Int
         let expandedLaunchGroups: [String: Bool]
         let launchGroupLimits: [String: Int]
@@ -293,7 +296,11 @@ public final class ThreadsViewModel {
 
     // MARK: Layout
 
-    public func layout(threads: [ThreadSummary], selectedThreadID: String?) -> ThreadListLayout {
+    public func layout(
+        threads: [ThreadSummary],
+        selectedThreadID: String?,
+        knownBotSessionThreadIDs: Set<String> = []
+    ) -> ThreadListLayout {
         _ = clockTick
         let query = isSearchPresented ? searchQuery : ""
         let resolvedProject = showsTerminals ? nil : scopedProjectKey(in: projectOptions(from: threads))
@@ -311,6 +318,7 @@ public final class ThreadsViewModel {
             selectedThreadID: selectedThreadID,
             priorityHolds: priorityHolds,
             hidesGoatBotThreads: hidesBots,
+            knownBotSessionThreadIDs: knownBotSessionThreadIDs,
             pageLimit: pageLimit,
             expandedLaunchGroups: preferences.expandedLaunchGroups,
             launchGroupLimits: launchGroupLimits,
@@ -336,6 +344,7 @@ public final class ThreadsViewModel {
         input.selectedThreadID = selectedThreadID
         input.priorityHolds = priorityHolds
         input.hidesGoatBotThreads = hidesBots
+        input.knownBotSessionThreadIDs = knownBotSessionThreadIDs
         input.pageLimit = pageLimit
         input.expandedLaunchGroups = preferences.expandedLaunchGroups
         input.launchGroupLimits = launchGroupLimits

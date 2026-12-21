@@ -4,6 +4,7 @@ import SwiftUI
 /// approvals above the composer, and the composer.
 public struct GoatBotChatView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable var viewModel: GoatBotFullViewModel
     /// Non-scrolling, non-interactive composition for headless renders.
     let staticLayout: Bool
@@ -244,12 +245,13 @@ public struct GoatBotChatView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .failed where viewModel.showsRosterRetry:
             // RN GoatBotRouteScreen.tsx:267-286: the syncing line and a Try again pill.
+            let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
             VStack(spacing: 12) {
-                Text(GoatBotChatCopy.rosterSyncing)
+                Text(GoatBotChatCopy.localizedRosterSyncing(locale: effectiveLocale))
                     .font(.callout)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .multilineTextAlignment(.center)
-                Button(GoatBotChatCopy.tryAgain) { viewModel.retry() }
+                Button(GoatBotChatCopy.localizedTryAgain(locale: effectiveLocale)) { viewModel.retry() }
                     .font(.callout.weight(.medium))
                     .foregroundStyle(palette.foreground.color)
                     .buttonStyle(.plain)

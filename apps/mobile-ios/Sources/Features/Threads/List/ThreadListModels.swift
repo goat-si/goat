@@ -186,4 +186,15 @@ public enum ThreadListShelf: String, Sendable, CaseIterable {
     case working = "Working"
     case snoozed = "Snoozed"
     case settled = "Settled"
+
+    public func localizedTitle(locale: Locale = GoatL10n.activeLocale) -> String {
+        switch self {
+        case .working:
+            return MobileFeatureL10n.string(.threadsShelfWorking, locale: locale)
+        case .snoozed:
+            return MobileFeatureL10n.string(.threadsShelfSnoozed, locale: locale)
+        case .settled:
+            return MobileFeatureL10n.string(.threadsShelfSettled, locale: locale)
+        }
+    }
 }

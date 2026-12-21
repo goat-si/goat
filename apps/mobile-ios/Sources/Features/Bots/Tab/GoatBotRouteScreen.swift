@@ -55,6 +55,9 @@ public struct GoatBotRouteScreen: View {
             }
             return try await client.loadSettingsBotAvatar(environmentID: env, path: path)
         }
+        model.onRetryWorkspaceRefresh = { [weak workspace] in
+            await workspace?.refresh()
+        }
         _viewModel = State(initialValue: model)
     }
 

@@ -236,6 +236,19 @@ public enum BotsBodyState: Sendable, Equatable {
     public static let syncingLine = "Syncing your bots and recent activity."
     public static let offlineBody = "Check that GOAT Desktop is awake and reachable, or open Machines to inspect connection status."
 
+    public static func localizedSyncingLine(locale: Locale = GoatL10n.activeLocale) -> String {
+        MobileFeatureL10n.string(.botsSyncingActivity, locale: locale)
+    }
+
+    public static func localizedRecoveryLabel(_ recovery: BotsRecoveryControl, locale: Locale = GoatL10n.activeLocale) -> String {
+        switch recovery.kind {
+        case .retry:
+            return MobileFeatureL10n.string(.actionTryAgain, locale: locale)
+        case .manageMachines:
+            return MobileFeatureL10n.string(.botsManageMachines, locale: locale)
+        }
+    }
+
     public static func resolve(_ input: BotsBodyInput) -> BotsBodyState {
         let waiting = !input.hasSnapshot && (input.phase == .idle || input.phase == .loading)
         if waiting {

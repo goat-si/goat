@@ -1590,3 +1590,18 @@ html:lang(ko) :is([data-settings-page], [data-bot-settings]) {
   overflow-wrap: break-word;
   word-break: keep-all;
 }
+
+/* Non-destructive CSS Custom Highlight screen-share Privacy Mask (0 DOM text mutation, copy/selection intact). */
+:root {
+  --goat2-privacy-mask-bg: rgba(13, 13, 13, 0.88);
+}
+html.dark,
+[data-theme="dark"] {
+  --goat2-privacy-mask-bg: rgba(235, 235, 238, 0.86);
+}
+html[data-privacy-mask="true"] ::highlight(goat-privacy-mask) {
+  color: transparent;
+  background-color: var(--goat2-privacy-mask-bg);
+  text-decoration-color: transparent;
+  text-shadow: none;
+}

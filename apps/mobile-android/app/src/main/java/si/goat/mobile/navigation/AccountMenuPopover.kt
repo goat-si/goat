@@ -357,8 +357,11 @@ internal fun WorkspaceAccountMenu(
     )
 }
 
-private fun openAccountMenuRow(navigator: GoatNavigator, row: AccountMenuRow, mediaTarget: String?) {
-    fun page(name: GoatRouteName) = openSettingsPage(navigator, name)
+internal fun openAccountMenuRow(navigator: GoatNavigator, row: AccountMenuRow, mediaTarget: String?) {
+    fun page(name: GoatRouteName) {
+        val route = GoatRoute.settingsPageRoute(name) ?: return
+        navigator.navigate(route)
+    }
     when (row) {
         AccountMenuRow.ACCOUNT -> page(GoatRouteName.SettingsAccount)
         AccountMenuRow.PAIRED_HOSTS -> page(GoatRouteName.SettingsEnvironments)

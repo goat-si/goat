@@ -343,13 +343,11 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
 
     func setProjectScripts(environmentID: String, projectID: String, scripts: [LiveProjectScriptRecord]) {
         lock.withLock {
-            var envMap = projectScriptsByEnvAndProject[environmentID] ?? [:]
             if scripts.isEmpty {
-                envMap.removeValue(forKey: projectID)
+                projectScriptsByEnvAndProject[environmentID]?.removeValue(forKey: projectID)
             } else {
-                envMap[projectID] = scripts
+                projectScriptsByEnvAndProject[environmentID, default: [:]][projectID] = scripts
             }
-            projectScriptsByEnvAndProject[environmentID] = envMap
         }
     }
 

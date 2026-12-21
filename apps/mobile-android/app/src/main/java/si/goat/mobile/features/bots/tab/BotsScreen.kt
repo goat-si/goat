@@ -39,6 +39,24 @@ import si.goat.mobile.features.bots.string
 import si.goat.mobile.designsystem.components.fleet.FleetSwitcherSheet
 import si.goat.mobile.designsystem.theme.GoatTheme
 
+internal enum class BotsRecoveryKind { RETRY, MANAGE_MACHINES }
+
+/**
+ * Pure recovery action resolver for the Bots tab: while waiting/syncing or on a connected roster
+ * failure, `Try again` ALWAYS refreshes in-place (`state::retry`) and NEVER navigates away to
+ * Manage Machines / Settings.
+ */
+internal fun resolveBotsRecoveryKind(
+    roster: BotRosterSnapshot,
+    waiting: Boolean,
+    resolvedFailure: String?,
+): BotsRecoveryKind {
+    val canInPlaceRetry = roster.canRetry &&
+        roster.phase != BotRosterPhase.REFUSED &&
+        (waiting || (roster.connected && resolvedFailure != null))
+    return if (canInPlaceRetry) BotsRecoveryKind.RETRY else BotsRecoveryKind.MANAGE_MACHINES
+}
+
 /** RN features/workspace/BotsTabScreen.tsx:780-976. */
 @Composable
 internal fun BotsScreen(coreClient: GoatCoreClient, state: BotsTabState, onOpenPairing: (() -> Unit)?,
@@ -80,10 +98,10 @@ internal fun BotsScreen(coreClient: GoatCoreClient, state: BotsTabState, onOpenP
         overallExpired = false
         if (waiting) { delay(45_000); overallExpired = true }
     }
-    val timedOut = waiting && !roster.reading && (stageExpired || overallExpired)
+    val timedOut = waiting && (stageExpired || overallExpired)
     val resolvedFailure = rosterFailure(roster, timedOut)
-    val retry = roster.canRetry && roster.connected && !roster.reading && roster.phase != BotRosterPhase.REFUSED &&
-        (resolvedFailure != null || waiting)
+    val recoveryKind = resolveBotsRecoveryKind(roster, waiting, resolvedFailure)
+    val retry = recoveryKind == BotsRecoveryKind.RETRY
     val recoveryLabel = if (retry) stringResource(R.string.bot_roster_retry) else stringResource(R.string.bot_roster_manage)
     val recover: (() -> Unit)? = if (retry) state::retry else onManageMachines
     val failure = state.refreshError ?: if (timedOut && roster.error == null && roster.refusedBy == null)

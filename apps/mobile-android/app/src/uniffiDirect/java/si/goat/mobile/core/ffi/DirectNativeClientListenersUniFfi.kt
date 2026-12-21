@@ -84,4 +84,15 @@ internal object DirectNativeClientListenersUniFfi {
         nativeTransport.openSocket(ffiOpts, listener)
         return true
     }
+
+    fun offerClientWsZstd(
+        penTransport: Any,
+        socketId: String,
+        reqId: String,
+        includeSchemaBinary: Boolean = false,
+    ): Boolean {
+        val nativeTransport = penTransport as? PenTransportManager ?: return false
+        nativeTransport.offerClientWsZstd(socketId, reqId, includeSchemaBinary)
+        return true
+    }
 }

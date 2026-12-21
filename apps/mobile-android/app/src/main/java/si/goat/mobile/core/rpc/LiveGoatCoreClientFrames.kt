@@ -116,7 +116,7 @@ internal class LiveGoatCoreClientFrames(
     @Volatile var onEnvironmentDisconnectedCallback: ((String) -> Unit)? = null
     @Volatile var onPushTargetAvailable: ((String) -> Unit)? = null
     @Volatile var onAttentionFrame: ((String, String) -> Unit)? = null
-    @Volatile var onCardsCursorUpdated: ((String, String) -> Unit)? = null
+    @Volatile var onCardsCursorUpdated: ((String, String?) -> Unit)? = null
     @Volatile var onThreadCursorUpdated: ((String, String, String) -> Unit)? = null
     @Volatile var onHostStatusUpdated: ((String, HostStatusRecord) -> Unit)? = null
 
@@ -241,6 +241,10 @@ internal class LiveGoatCoreClientFrames(
     fun setPinOrderKey(scopedThreadId: String, orderKey: String) = cardsStore.setPinOrderKey(scopedThreadId, orderKey)
     fun markListPageSubId(subId: String) = cardsStore.markListPageSubId(subId)
     fun cardsCursorFor(environmentId: String): String? = cardsStore.cardsCursorFor(environmentId)
+    fun persistableCardsBaselineJson(environmentId: String): String? =
+        cardsStore.persistableBaselineJson(environmentId)
+    fun restorePersistedCardsBaseline(environmentId: String, baselineJson: String?): String? =
+        cardsStore.restorePersistedBaseline(environmentId, baselineJson)
     fun cardPagesFor(environmentId: String? = null, projectKey: String? = null): List<ProjectCardPageRecord> =
         cardsStore.cardPagesFor(environmentId, projectKey)
     fun markThreadVisitedLocally(scopedId: String, visitedAtEpochMs: Long) =

@@ -87,6 +87,7 @@
   "settings.search.pageVoice.description": "本地语音引擎状态、已安装的语音模型、听写语言和按键说话偏好。",
   "settings.search.panelAnimationSpeed.description": "打开和关闭右侧面板与终端抽屉的过渡时长。",
   "settings.search.prWatchStatus.description": "PR 标签和“拉取请求”面板监视所用的主机 Forge 能力实时状态。",
+  "settings.search.privacyMask.description": "屏幕共享时以视觉方式遮罩邮箱、主目录路径、令牌和内部主机名。",
   "settings.search.promptFont.description": "消息输入框的字体和字号。",
   "settings.search.promptFont.title": "提示词字体",
   "settings.search.providerHealthChecks.description": "后台刷新提供方可用性、认证状态和模型的间隔时间。",
