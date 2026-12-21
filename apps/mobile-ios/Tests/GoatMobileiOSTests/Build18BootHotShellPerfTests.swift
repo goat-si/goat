@@ -768,7 +768,9 @@ final class Build18BootHotShellPerfTests: XCTestCase {
         )
         XCTAssertFalse(client.supportsFleetThreadPages(for: "env-hub"))
 
-        // 7. `socketStateChanged("connected")` before `phone_hello` upgrades `crossMachineLaunchChildren` once `phone_hello` arrives (C-Gate R1 #4).
+        // 7. `socketStateChanged("connected")` before `phone_hello` upgrades `crossMachineLaunchChildren` via raw
+        //    `sendRawText` (no duplicate `bridge.subscribeTopic` / Rust replay entry), and stale frames from the
+        //    superseded earlier `subId` are ignored and lazily unsubscribed (C-Gate R2 #1).
         let spy2 = FleetSubscribeSpyBridge()
         let client2 = LiveGoatCoreClient(
             bridge: spy2,
@@ -795,41 +797,104 @@ final class Build18BootHotShellPerfTests: XCTestCase {
             rawJSON: helloJSON,
             machineNameLookup: { $0 }
         )
-        let upgradedSub = spy2.subscriptions.last(where: { $0.topic == "subscribe_cards" })
-        let upgradedParams = upgradedSub?.paramsJSON.flatMap(LiveGoatCoreClientProjections.parseJSONObject)
-        let upgradedPage = upgradedParams?["projectPage"] as? [String: Any]
-        XCTAssertEqual(
-            upgradedPage?["crossMachineLaunchChildren"] as? Bool,
-            true,
-            "phone_hello arriving after socketStateChanged(connected) must upgrade subscribe_cards with crossMachineLaunchChildren: true"
-        )
+        XCTAssertTrue(spy2.subscriptions.isEmpty, "Post-hello cross-machine upgrade must not add a second bridge.subscribeTopic")
+        let upgradedRaw = try XCTUnwrap(spy2.sentRawTexts.last(where: { $0.text.contains("crossMachineLaunchChildren") }))
+        let upgradedFrame = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(upgradedRaw.text))
+        XCTAssertEqual(upgradedFrame["type"] as? String, "subscribe_cards")
+        let upgradedPage = try XCTUnwrap(upgradedFrame["projectPage"] as? [String: Any])
+        XCTAssertEqual(upgradedPage["crossMachineLaunchChildren"] as? Bool, true)
 
-        // 7. Invalid `card_page` entries (remaining > 0 without cursor, or remaining > totalCount) are ignored safely.
-        let invalidPageJSON = LiveGoatCoreClientProjections.encodeJSON([
-            "type": "card_page",
-            "subId": "sub-invalid",
-            "pages": [
-                [
-                    "projectId": "proj-bad-1",
-                    "before": NSNull(),
-                    "totalCount": 10,
-                    "remaining": 5,
-                ],
-                [
-                    "projectId": "proj-bad-2",
-                    "before": "cur",
-                    "totalCount": 2,
-                    "remaining": 9,
-                ],
-            ],
+        // Stale frame arriving on superseded earlier subId is ignored and lazily unsubscribed once.
+        spy2.clearRecorded()
+        let staleCardJSON = LiveGoatCoreClientProjections.encodeJSON([
+            "type": "card_changed",
+            "subId": "old-sub-0",
+            "card": ["id": "stale-thr", "title": "Stale Duplicate", "status": "idle"],
         ])
-        client.frames.handleInboundFrame(
+        client2.frames.handleInboundFrame(
             environmentID: "env-hub",
-            socketID: "sock-hub",
-            rawJSON: invalidPageJSON,
+            socketID: "sock-early",
+            rawJSON: staleCardJSON,
             machineNameLookup: { $0 }
         )
-        XCTAssertTrue(client.frames.fleetPages.projectPages(for: "env-hub").isEmpty)
+        XCTAssertTrue(client2.frames.liveThreads(environmentID: "env-hub").isEmpty, "Stale subId card must be ignored")
+        let staleUnsub = try XCTUnwrap(spy2.sentRawTexts.last.flatMap { LiveGoatCoreClientProjections.parseJSONObject($0.text) })
+        XCTAssertEqual(staleUnsub["type"] as? String, "unsubscribe")
+        XCTAssertEqual(staleUnsub["subId"] as? String, "old-sub-0")
+
+        // 8. One-shot fleet list page with remaining > 0 does NOT wipe live CardCursor, and malformed/invalid
+        //    `card_page` entries (terminal with cursor, bool/fractional counts, all-invalid frame) never wipe live pages (C-Gate R2 #2 & #3).
+        let cursorSpy = FleetSubscribeSpyBridge()
+        let client3 = LiveGoatCoreClient(
+            bridge: cursorSpy,
+            identity: .preview,
+            machineStore: store,
+            enableNetworkMonitor: false,
+            hotShellStore: .inMemory(),
+            cardCursorStore: .inMemory()
+        )
+        client3.frames.handleInboundFrame(
+            environmentID: "env-hub",
+            socketID: "sock-c3",
+            rawJSON: helloJSON,
+            machineNameLookup: { $0 }
+        )
+        // Live page is complete (remaining == 0, before == null) -> cards_caught_up persists cursor cleanly.
+        let completeLivePage = LiveGoatCoreClientProjections.encodeJSON([
+            "type": "card_page",
+            "subId": "sub-live",
+            "pages": [[
+                "projectId": "proj-complete",
+                "before": NSNull(),
+                "totalCount": 5,
+                "remaining": 0,
+            ]],
+        ])
+        client3.frames.handleInboundFrame(environmentID: "env-hub", socketID: "sock-c3", rawJSON: completeLivePage, machineNameLookup: { $0 })
+        let fullCaughtUp = LiveGoatCoreClientProjections.encodeJSON([
+            "type": "cards_caught_up",
+            "cursor": ["epoch": "e-full", "cardSeq": 42],
+            "delta": false,
+        ])
+        client3.frames.handleInboundFrame(environmentID: "env-hub", socketID: "sock-c3", rawJSON: fullCaughtUp, machineNameLookup: { $0 })
+        XCTAssertNotNil(client3.frames.cardCursorStore.cursor(for: "env-hub"))
+
+        // One-shot fleet list page with remaining > 0 must NOT invalidate the live CardCursor!
+        let oneShotSub = try XCTUnwrap(client3.requestFleetThreadListPage(
+            environmentID: "env-hub",
+            query: LiveFleetThreadListQuery(nodeID: "machine-100", limit: 50)
+        ))
+        let oneShotReply = LiveGoatCoreClientProjections.encodeJSON([
+            "type": "card_page",
+            "subId": oneShotSub,
+            "pages": [[
+                "projectId": NSNull(),
+                "nodeId": "machine-100",
+                "before": "cur-next",
+                "totalCount": 200,
+                "remaining": 150,
+            ]],
+        ])
+        client3.frames.handleInboundFrame(environmentID: "env-hub", socketID: "sock-c3", rawJSON: oneShotReply, machineNameLookup: { $0 })
+        XCTAssertFalse(client3.frames.fleetPages.hasPartialCoverage(for: "env-hub"), "One-shot fleet list must not mark live coverage partial")
+        XCTAssertNotNil(client3.frames.cardCursorStore.cursor(for: "env-hub"), "One-shot fleet list must not clear live CardCursor")
+
+        // All-invalid `card_page` frame (terminal page with non-null cursor, Bool count, fractional count) must be rejected without wiping live pages!
+        let allInvalidFrame = LiveGoatCoreClientProjections.encodeJSON([
+            "type": "card_page",
+            "subId": "sub-live",
+            "pages": [
+                ["projectId": "proj-bad-term", "before": "stale-cursor", "totalCount": 5, "remaining": 0],
+                ["projectId": "proj-bad-bool", "before": NSNull(), "totalCount": true, "remaining": 0],
+                ["projectId": "proj-bad-frac", "before": NSNull(), "totalCount": 5.5, "remaining": 0],
+            ],
+        ])
+        client3.frames.handleInboundFrame(environmentID: "env-hub", socketID: "sock-c3", rawJSON: allInvalidFrame, machineNameLookup: { $0 })
+        XCTAssertEqual(
+            client3.frames.fleetPages.projectPages(for: "env-hub").map(\.projectID),
+            ["proj-complete"],
+            "All-invalid card_page frame must not wipe valid live project pages"
+        )
     }
 
     // MARK: - B18-UX-01: #6373 Status-Bar `scrollsToTop = false` Policy

@@ -119,6 +119,11 @@ final class LiveFleetCardPagesStore: @unchecked Sendable {
         let completedOneShotSubID: String?
     }
 
+    struct StaleSubIDCheck {
+        let shouldIgnore: Bool
+        let subIDToUnsubscribe: String?
+    }
+
     private struct EnvironmentState {
         var capabilities = LiveFleetCardPagesCapabilities()
         var hasNegotiatedHello = false
@@ -127,6 +132,8 @@ final class LiveFleetCardPagesStore: @unchecked Sendable {
         var lastSubID: String?
         var activeOneShotReads: [String: LiveFleetThreadListQuery] = [:]
         var crossMachineUpgradeSocketID: String?
+        var activeLiveCardsSubID: String?
+        var unsubscribedStaleSubIDs: Set<String> = []
     }
 
     private let lock = NSLock()
@@ -213,12 +220,55 @@ final class LiveFleetCardPagesStore: @unchecked Sendable {
         }
     }
 
+    func setActiveLiveCardsSubID(_ subID: String?, for environmentID: String) {
+        lock.withLock {
+            var state = statesByEnv[environmentID] ?? EnvironmentState()
+            state.activeLiveCardsSubID = subID
+            if subID == nil { state.crossMachineUpgradeSocketID = nil }
+            statesByEnv[environmentID] = state
+        }
+    }
+
+    /// When a live `subscribe_cards` stream was upgraded via raw `sendRawText` to `activeLiveCardsSubID`,
+    /// ignores any stale `card_*` frames from the superseded earlier `subId` and returns that `subId` once
+    /// so the client lazily unsubscribes it on the host (zero 2x card stream, zero duplicate reconnect replay).
+    func checkStaleCardsSubID(frameType: String, root: [String: Any], environmentID: String) -> StaleSubIDCheck? {
+        switch frameType {
+        case "cards_reset", "card_changed", "cards_changed", "card_removed", "card_page", "cards_caught_up":
+            break
+        default:
+            return nil
+        }
+        guard let subID = (root["subId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyFleetPageValue else {
+            return nil
+        }
+        return lock.withLock {
+            guard var state = statesByEnv[environmentID],
+                  let activeSubID = state.activeLiveCardsSubID else {
+                return nil
+            }
+            if subID == activeSubID || state.activeOneShotReads[subID] != nil || subID.hasPrefix("fleet-list-") {
+                return nil
+            }
+            let shouldUnsubscribe = state.unsubscribedStaleSubIDs.insert(subID).inserted
+            statesByEnv[environmentID] = state
+            return StaleSubIDCheck(
+                shouldIgnore: true,
+                subIDToUnsubscribe: shouldUnsubscribe ? subID : nil
+            )
+        }
+    }
+
     func isPagingReady(for environmentID: String) -> Bool {
         lock.withLock { statesByEnv[environmentID]?.isReady ?? false }
     }
 
+    /// True only when live subscription pages (`project` / `launch`, excluding one-shot `fleetListPage`)
+    /// have partial coverage (`remaining > 0 || omittedCount > 0`).
     func hasPartialCoverage(for environmentID: String) -> Bool {
-        lock.withLock { statesByEnv[environmentID]?.pages.contains(where: \.isPartial) ?? false }
+        lock.withLock {
+            statesByEnv[environmentID]?.pages.contains(where: { !$0.isFleetListPage && $0.isPartial }) ?? false
+        }
     }
 
     func projectPages(for environmentID: String) -> [LiveProjectCardPage] {
@@ -283,7 +333,7 @@ final class LiveFleetCardPagesStore: @unchecked Sendable {
 
         return lock.withLock {
             var state = statesByEnv[environmentID] ?? EnvironmentState()
-            let wasPartial = state.pages.contains(where: \.isPartial)
+            let wasPartial = state.pages.contains(where: { !$0.isFleetListPage && $0.isPartial })
             let previousPages = state.pages
             let wasReady = state.isReady
 
@@ -303,10 +353,10 @@ final class LiveFleetCardPagesStore: @unchecked Sendable {
                 state.pages = merged
                 state.lastSubID = subID
                 statesByEnv[environmentID] = state
-                let isPartialNow = merged.contains(where: \.isPartial)
+                // One-shot fleet list reads are independent of the live CardCursor (`project_cards.rs:1`).
                 return CardPageReceiveOutcome(
                     changed: (!wasReady || previousPages != merged),
-                    becamePartial: !wasPartial && isPartialNow,
+                    becamePartial: false,
                     completedOneShotSubID: subID
                 )
             }
@@ -316,12 +366,19 @@ final class LiveFleetCardPagesStore: @unchecked Sendable {
                 return CardPageReceiveOutcome(changed: false, becamePartial: false, completedOneShotSubID: nil)
             }
 
+            // Never let a malformed frame whose entries all failed validation wipe existing live pages.
+            if !rawPages.isEmpty && decoded.isEmpty {
+                return CardPageReceiveOutcome(changed: false, becamePartial: false, completedOneShotSubID: nil)
+            }
+
             let nextPages: [LiveProjectCardPage]
             if let scopedNodeID {
                 let kept = state.pages.filter { $0.nodeID != scopedNodeID }
                 nextPages = kept + decoded
             } else {
-                nextPages = decoded
+                let preservedFleetLists = state.pages.filter(\.isFleetListPage)
+                let incomingHasFleetLists = decoded.contains(where: \.isFleetListPage)
+                nextPages = incomingHasFleetLists ? decoded : (decoded + preservedFleetLists)
             }
 
             state.isReady = true
@@ -329,7 +386,7 @@ final class LiveFleetCardPagesStore: @unchecked Sendable {
             state.lastSubID = subID
             statesByEnv[environmentID] = state
 
-            let isPartialNow = nextPages.contains(where: \.isPartial)
+            let isPartialNow = nextPages.contains(where: { !$0.isFleetListPage && $0.isPartial })
             let changed = (!wasReady || previousPages != nextPages)
             return CardPageReceiveOutcome(
                 changed: changed,
@@ -366,6 +423,8 @@ final class LiveFleetCardPagesStore: @unchecked Sendable {
             state.lastSubID = nil
             state.activeOneShotReads.removeAll()
             state.crossMachineUpgradeSocketID = nil
+            state.activeLiveCardsSubID = nil
+            state.unsubscribedStaleSubIDs.removeAll()
             statesByEnv[environmentID] = state
         }
     }
@@ -387,13 +446,14 @@ final class LiveFleetCardPagesStore: @unchecked Sendable {
         let before = (obj["before"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyFleetPageValue
         let parentThreadID = (obj["parentThreadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyFleetPageValue
         let omittedCount = intCount(obj["omittedCount"]) ?? 0
-        // Contract invariant (`project_cards.rs`): a non-terminal page (`remaining > 0`) must carry a cursor,
-        // while a terminal page (`remaining == 0`) carries no cursor.
+        // Contract invariant (`project_cards.rs`, `projectPages.ts:346-348`): a non-terminal page
+        // (`remaining > 0`) MUST carry a cursor, and a terminal page (`remaining == 0`) MUST NOT carry one.
         if remaining > 0 && before == nil { return nil }
+        if remaining == 0 && before != nil { return nil }
         return LiveProjectCardPage(
             projectID: projectID,
             nodeID: nodeID,
-            before: remaining > 0 ? before : nil,
+            before: before,
             totalCount: totalCount,
             remaining: remaining,
             parentThreadID: parentThreadID,
@@ -402,10 +462,21 @@ final class LiveFleetCardPagesStore: @unchecked Sendable {
     }
 
     private static func intCount(_ raw: Any?) -> Int? {
+        guard let raw else { return nil }
+        // Note: on Darwin, `(NSNumber(0) as Any) is Bool` evaluates to `true`, so check exact
+        // `type(of: raw) == Bool.self` and `CFBooleanGetTypeID()` instead of `raw is Bool`.
+        if type(of: raw) == Bool.self { return nil }
+        if let number = raw as? NSNumber {
+            if CFGetTypeID(number) == CFBooleanGetTypeID() { return nil }
+            let doubleVal = number.doubleValue
+            guard doubleVal.isFinite, doubleVal >= 0, doubleVal == floor(doubleVal), doubleVal <= Double(Int.max) else {
+                return nil
+            }
+            return Int(number.int64Value)
+        }
         if let value = raw as? Int, value >= 0 { return value }
         if let value = raw as? UInt64 { return Int(clamping: value) }
         if let value = raw as? Int64, value >= 0 { return Int(clamping: value) }
-        if let value = raw as? NSNumber, value.int64Value >= 0 { return Int(clamping: value.int64Value) }
         return nil
     }
 }
@@ -480,7 +551,9 @@ extension LiveGoatCoreClient {
 
     /// When `socketStateChanged("connected")` promoted a socket before `phone_hello` arrived and
     /// `phone_hello` subsequently advertises `launch_pages/2` (`crossMachineLaunchPages`), upgrades
-    /// the initial uncursored `subscribe_cards` stream once per socket with `crossMachineLaunchChildren: true`.
+    /// the initial uncursored `subscribe_cards` stream once per socket via raw `sendRawText` (avoiding
+    /// a duplicate Rust `desired_subscriptions` entry) and tracks `activeLiveCardsSubID` so stale frames
+    /// from the superseded earlier `subId` are ignored and lazily unsubscribed.
     func upgradeCrossMachineLaunchCardsIfNeeded(environmentID: String, socketID: String) {
         let resolvedSocket = socketID.isEmpty ? (lock.withLock { socketIDByEnv[environmentID] } ?? "") : socketID
         guard !resolvedSocket.isEmpty,
@@ -489,10 +562,19 @@ extension LiveGoatCoreClient {
               frames.fleetPages.markCrossMachineLaunchSubscribed(environmentID: environmentID, socketID: resolvedSocket) else {
             return
         }
+        if frames.onFleetPageOneShotCompleted == nil {
+            frames.onFleetPageOneShotCompleted = { [weak self] envID, sockID, subID in
+                self?.sendFleetPageOneShotUnsubscribe(environmentID: envID, socketID: sockID, subID: subID)
+            }
+        }
         let homeEnvID = socketGovernor.currentHomeEnvironmentID
             ?? lock.withLock { activeMachineID ?? machineOrder.first }
         let includeRemote = (homeEnvID == nil || homeEnvID == environmentID)
-        let paramsJSON = LiveGoatCoreClientProjections.encodeJSON([
+        let subID = "cards-xlaunch-\(UUID().uuidString.lowercased())"
+        let frameJSON = LiveGoatCoreClientProjections.encodeJSON([
+            "type": "subscribe_cards",
+            "subId": subID,
+            "after": NSNull(),
             "includeRemote": includeRemote,
             "projectPage": [
                 "kind": "initial",
@@ -501,22 +583,13 @@ extension LiveGoatCoreClient {
                 "crossMachineLaunchChildren": true,
             ],
         ])
-        let scopeID = "\(LiveHostRpcSessionCoordinator.initialHostScopePrefix)\(environmentID)"
-        _ = try? frames.rpcSession.registerSubscription(
-            scopeID: scopeID,
-            environmentID: environmentID,
-            socketID: resolvedSocket,
-            topic: "subscribe_cards",
-            paramsJSON: paramsJSON,
-            cursor: nil
-        )
-        try? bridge.subscribeTopic(
-            socketID: resolvedSocket,
-            environmentID: environmentID,
-            topic: "subscribe_cards",
-            paramsJSON: paramsJSON,
-            cursor: nil
-        )
+        frames.fleetPages.setActiveLiveCardsSubID(subID, for: environmentID)
+        do {
+            try bridge.sendRawText(socketID: resolvedSocket, text: frameJSON)
+        } catch {
+            frames.fleetPages.setActiveLiveCardsSubID(nil, for: environmentID)
+            GoatCoreLog.warning("upgradeCrossMachineLaunchCardsIfNeeded failed env=\(environmentID): \(error)")
+        }
     }
 
     /// O(1) lock-guarded revision token mirroring `WorkspaceSnapshotCacheKey` so `WorkspaceViewModel`

@@ -20,6 +20,16 @@ extension LiveGoatCoreClientFrames {
             return
         }
         onInboundActivity?(environmentID)
+        if let stale = fleetPages.checkStaleCardsSubID(
+            frameType: frameType,
+            root: root,
+            environmentID: environmentID
+        ), stale.shouldIgnore {
+            if let subToUnsub = stale.subIDToUnsubscribe {
+                onFleetPageOneShotCompleted?(environmentID, socketID, subToUnsub)
+            }
+            return
+        }
         if frameType != "phone_hello" {
             memory.handle(frameType, root: root, environmentID: environmentID, socketID: socketID)
             livePreview.handleFrame(frameType, root: root, environmentID: environmentID)
