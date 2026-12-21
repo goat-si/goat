@@ -408,13 +408,16 @@ pub async fn refresh_windows_task_with(
     } else {
         task.home.as_path()
     };
-    let tmp_xml = xml_dir.join(".pen-task-swap.xml");
+    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp_xml = xml_dir.join(format!(".pen-task-swap-{}-{seq}.xml", std::process::id()));
 
     // End any currently running task instance cleanly (stops `up --supervise` and its job-object child without
-    // writing a `down` marker).
+    // writing a `down` marker), then wait (bounded) for `daemon.lock` / `control.sock` to clear before `/Run`.
     let _ = commands
         .run("schtasks", os(&["/End", "/TN", &task.name], None))
         .await;
+    ready.wait_stopped().await;
 
     if let Some(ref next_xml) = updated_xml {
         apply_task_xml(commands, &task.name, &tmp_xml, next_xml).await?;
@@ -547,6 +550,32 @@ impl NodeReady for ImplProbeReady<'_> {
                     return false;
                 }
                 tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        })
+    }
+
+    fn wait_stopped<'b>(&'b self) -> ProbeFuture<'b, ()> {
+        Box::pin(async move {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                let answer = tokio::time::timeout(
+                    self.timeout.max(Duration::from_millis(5)),
+                    self.probe.identify(),
+                )
+                .await;
+                let old_still_running = match (self.expected, answer) {
+                    (PenImpl::Rust, Ok(NodeAnswer::Go(_))) => true,
+                    (PenImpl::Go, Ok(NodeAnswer::Rust(_))) => true,
+                    (PenImpl::Rust, Ok(NodeAnswer::Rust(s)))
+                    | (PenImpl::Go, Ok(NodeAnswer::Go(s))) => {
+                        self.old_pid.is_some() && s.pid == self.old_pid
+                    }
+                    _ => false,
+                };
+                if !old_still_running || tokio::time::Instant::now() >= deadline {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
             }
         })
     }

@@ -496,6 +496,24 @@ pub async fn switch_step(
                         }
                     };
                 }
+                // Auto-update catch-up (vA -> vB): when an installed Rust Pen service is strictly behind the
+                // bundled `goat2-pen-rust`, repoint and restart it onto the new Rust binary (never reverting to Go).
+                if matches!(
+                    service,
+                    InstalledService::Rust(ServiceKind::File(..) | ServiceKind::WindowsTask(..))
+                ) && staleness(
+                    status.version.as_deref(),
+                    status.features.as_deref(),
+                    cx.bundled,
+                )
+                .is_some()
+                    && crate::pen_links::is_executable_file(cx.binary)
+                    && let ReconcileOutcome::Switched(next) =
+                        reconcile_service(cx, probe, service, status.pid).await
+                {
+                    report(Some(rust_adopt_note(next.version.as_deref(), cx.bundled)));
+                    return SwitchStep::Attach(next);
+                }
                 report(Some(rust_adopt_note(status.version.as_deref(), cx.bundled)));
                 SwitchStep::Attach(status)
             }

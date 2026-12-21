@@ -700,6 +700,7 @@ async fn linux_systemd_reconciles_go_to_rust_and_rust_back_to_go() {
         cmds.calls(),
         [
             "systemctl --user daemon-reload",
+            "systemctl --user reset-failed goat2-pen.service",
             "systemctl --user restart goat2-pen.service",
         ]
     );
@@ -730,6 +731,7 @@ async fn linux_systemd_reconciles_go_to_rust_and_rust_back_to_go() {
         cmds_back.calls(),
         [
             "systemctl --user daemon-reload",
+            "systemctl --user reset-failed goat2-pen.service",
             "systemctl --user restart goat2-pen.service",
         ]
     );
@@ -800,7 +802,13 @@ async fn windows_task_reconciles_go_to_rust_and_rust_back_to_go() {
         Some((rust_bin.clone(), WINDOWS_TASK_ARGS.to_owned()))
     );
     assert!(
-        !pen_home.join(".pen-task-swap.xml").exists(),
+        std::fs::read_dir(&pen_home)
+            .unwrap()
+            .filter_map(Result::ok)
+            .all(|e| !e
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".pen-task-swap-")),
         "temp XML file must be cleaned up"
     );
 
@@ -1116,4 +1124,54 @@ async fn windows_task_restores_original_xml_when_start_fails() {
     assert_eq!(written.len(), 2, "expected forward write + rollback write");
     assert_eq!(parse_task_exec(&written[0]).unwrap().0, rust_bin);
     assert_eq!(parse_task_exec(&written[1]).unwrap().0, go_bin);
+}
+
+/// Auto-update (vA -> vB) while Rust Pen is enabled: an installed Rust Pen service running an older version
+/// automatically repoints and restarts onto the newer bundled `goat2-pen-rust` (staying on Rust Pen, never reverting
+/// to Go).
+#[tokio::test]
+async fn rust_pen_auto_update_upgrades_stale_service_without_reverting_to_go() {
+    let dir = tempfile::tempdir().unwrap();
+    let pen_home = dir.path().join("pen");
+    std::fs::create_dir_all(&pen_home).unwrap();
+    let new_rust_bin = dir.path().join("vB").join("goat2-pen-rust");
+    write_exe(&new_rust_bin, "rust-vB");
+
+    let file = ServiceFile {
+        manager: Manager::Launchd,
+        path: dir.path().join("si.goat.goat2.pen.plist"),
+        name: "si.goat.goat2.pen",
+    };
+    let cmds = Cmds::new("/Applications/GOAT-vA.app/Contents/Resources/bin/goat2-pen-rust");
+    let old_rust = NodeStatus {
+        version: Some("0.1.0-nightly.20261220.4".into()),
+        pid: Some(900),
+        features: Some(vec![SERVICE_DIAL_FEATURE.into()]),
+    };
+    let new_rust = NodeStatus {
+        version: Some("0.1.0-nightly.20261221.1".into()),
+        pid: Some(901),
+        features: Some(vec![SERVICE_DIAL_FEATURE.into()]),
+    };
+    // First identify (wait_stopped) sees old Rust gone; second identify (wait_ready) sees new vB Rust!
+    let probe = ScriptedProbe::with_sequence(
+        [NodeAnswer::Absent("restarting".into())],
+        NodeAnswer::Rust(new_rust.clone()),
+    );
+    let reports = Mutex::new(Vec::new());
+    let report = |r: Option<String>| reports.lock().unwrap().push(r);
+    let mut cx = context(PenImpl::Rust, &pen_home, &new_rust_bin, &report, &cmds);
+    cx.bundled = Some("pen 0.1.0-nightly.20261221.1");
+
+    let step = switch_step(&cx, &probe, NodeAnswer::Rust(old_rust), false, async {
+        InstalledService::Rust(ServiceKind::File(file.clone(), dir.path().into()))
+    })
+    .await;
+
+    assert_eq!(step, SwitchStep::Attach(new_rust));
+    assert_eq!(
+        cmds.program.lock().unwrap().as_str(),
+        new_rust_bin.to_string_lossy(),
+        "auto-update must point service to vB goat2-pen-rust (never Go)"
+    );
 }
