@@ -10,19 +10,24 @@ enum WidgetExtensionConstants {
     static let snapshotFileName = "agent-activity-widget.json"
 
     static var appGroupID: String {
-        if let configured = cleanString(Bundle.main.infoDictionary?["GOATAppGroupIdentifier"]) {
+        let host = hostBundleIdentifier
+        if let configured = cleanString(Bundle.main.infoDictionary?["GOATAppGroupIdentifier"]),
+           host.lowercased() == "si.goat.goat2.native" || configured != "group.si.goat.goat2.native"
+        {
             return configured
         }
-        return "group.\(hostBundleIdentifier)"
+        return "group.\(host)"
     }
 
     static var urlScheme: String {
-        if let configured = cleanString(Bundle.main.infoDictionary?["GOATURLScheme"])
-            ?? cleanString(Bundle.main.infoDictionary?["GOATAppURLScheme"])
+        let host = hostBundleIdentifier
+        if let configured = (cleanString(Bundle.main.infoDictionary?["GOATURLScheme"])
+            ?? cleanString(Bundle.main.infoDictionary?["GOATAppURLScheme"]))?.lowercased(),
+           host.lowercased() == "si.goat.goat2.native" || configured != "goat2-native"
         {
-            return configured.lowercased()
+            return configured
         }
-        switch hostBundleIdentifier.lowercased() {
+        switch host.lowercased() {
         case "si.goat.goat2.mobile": return "goat2"
         case "si.goat.goat2.mobile.dev": return "goat2-dev"
         case "si.goat.goat2.native.dev": return "goat2-native-dev"

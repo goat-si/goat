@@ -194,6 +194,11 @@ public enum ForegroundNotificationPolicy {
                 for (k, v) in nested {
                     if let key = k as? String { out[key] = v }
                 }
+            } else if let rawJSON = userInfo[containerKey] as? String,
+                      rawJSON.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("{"),
+                      let parsed = LiveGoatCoreClientProjections.parseJSONObject(rawJSON)
+            {
+                for (k, v) in parsed { out[k] = v }
             }
         }
         for (k, v) in userInfo {
@@ -501,8 +506,25 @@ public enum InteractiveNotificationActionCoordinator {
         client: any GoatCoreClientProtocol,
         timeoutSeconds: TimeInterval = defaultTimeoutSeconds
     ) async -> InteractiveNotificationActionOutcome {
+        await handleAction(
+            actionIdentifier: actionIdentifier,
+            userText: userText,
+            payload: extractPayload(from: userInfo),
+            client: client,
+            timeoutSeconds: timeoutSeconds
+        )
+    }
+
+    /// Sendable-safe overload executing an interactive notification action from a pre-extracted
+    /// `InteractiveNotificationPayload` (avoids capturing non-Sendable `[AnyHashable: Any]` across `Task`).
+    public static func handleAction(
+        actionIdentifier: String,
+        userText: String?,
+        payload: InteractiveNotificationPayload,
+        client: any GoatCoreClientProtocol,
+        timeoutSeconds: TimeInterval = defaultTimeoutSeconds
+    ) async -> InteractiveNotificationActionOutcome {
         guard isInteractiveAction(actionIdentifier) else { return .ignored }
-        let payload = extractPayload(from: userInfo)
         let clampedTimeout = max(0.05, timeoutSeconds)
 
         if actionIdentifier == approveActionIdentifier || actionIdentifier == denyActionIdentifier {
@@ -514,9 +536,9 @@ public enum InteractiveNotificationActionCoordinator {
                 do {
                     try await client.resolveDecision(decisionID: requestID, action: action)
                     return .accepted
-                } catch GoatCoreError.environmentOffline {
-                    return .queuedOffline
                 } catch {
+                    // LiveGoatCoreClient.resolveDecision returns normally when it enqueues an offline approval;
+                    // a thrown error (including environmentOffline) means nothing was persisted (C-Gate R1 #4).
                     return .failed(error.localizedDescription)
                 }
             }

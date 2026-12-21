@@ -23,11 +23,23 @@ private struct ShareExtensionIdentity: Sendable, Equatable {
             ?? cleanString(infoDictionary?["CFBundleIdentifier"])
             ?? "si.goat.goat2.native.share"
         let hostBundleID = deriveHostBundleIdentifier(from: resolvedExtBundleID)
-        let appGroupID = cleanString(infoDictionary?["GOATAppGroupIdentifier"])
-            ?? "group.\(hostBundleID)"
-        let urlScheme = (cleanString(infoDictionary?["GOATURLScheme"])
-            ?? cleanString(infoDictionary?["GOATAppURLScheme"])
-            ?? defaultURLScheme(forHostBundleID: hostBundleID)).lowercased()
+        let appGroupID: String = {
+            if let configured = cleanString(infoDictionary?["GOATAppGroupIdentifier"]),
+               hostBundleID.lowercased() == "si.goat.goat2.native" || configured != "group.si.goat.goat2.native"
+            {
+                return configured
+            }
+            return "group.\(hostBundleID)"
+        }()
+        let urlScheme: String = {
+            if let configured = (cleanString(infoDictionary?["GOATURLScheme"])
+                ?? cleanString(infoDictionary?["GOATAppURLScheme"]))?.lowercased(),
+               hostBundleID.lowercased() == "si.goat.goat2.native" || configured != "goat2-native"
+            {
+                return configured
+            }
+            return defaultURLScheme(forHostBundleID: hostBundleID).lowercased()
+        }()
         return ShareExtensionIdentity(
             bundleIdentifier: resolvedExtBundleID,
             appGroupID: appGroupID,

@@ -199,7 +199,7 @@ public final class BackgroundAppRefreshCoordinator: @unchecked Sendable {
         guard let permitted = infoDictionary?["BGTaskSchedulerPermittedIdentifiers"] as? [String] else {
             return false
         }
-        return permitted.contains(identifier) || permitted.contains("$(PRODUCT_BUNDLE_IDENTIFIER).refresh")
+        return permitted.contains(identifier)
     }
 
     public static func earliestBeginDate(now: Date = Date(), isLowPowerMode: Bool) -> Date {
@@ -268,6 +268,19 @@ public final class BackgroundAppRefreshCoordinator: @unchecked Sendable {
         #else
         _ = (bundleIdentifier, infoDictionary, isLowPowerMode)
         #endif
+    }
+
+    /// Deterministically quiesces SQLite and sockets when a background wake (BGAppRefreshTask or
+    /// background interactive notification action) completes while the app is in `.background`,
+    /// awaiting `SerialSuspensionCoordinator.afterQueuedCalls` to prevent `0xdead10cc` (C-Gate R1 #2).
+    public static func quiesceBackgroundSQLiteIfNeeded(bootstrap: GoatAppBootstrap) async {
+        guard bootstrap.suspensionCoordinator.currentState == .background else { return }
+        bootstrap.handleBackgroundTimeExpiring()
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            bootstrap.suspensionCoordinator.afterQueuedCalls {
+                continuation.resume()
+            }
+        }
     }
 
     /// Foreground resume trigger so pending attachment uploads interrupted before suspension
@@ -369,36 +382,57 @@ public final class BackgroundAppRefreshCoordinator: @unchecked Sendable {
     }
 
     #if canImport(BackgroundTasks) && os(iOS)
+    private final class BGAppRefreshCompletionBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var task: BGAppRefreshTask?
+
+        init(_ task: BGAppRefreshTask) {
+            self.task = task
+        }
+
+        func complete(success: Bool) {
+            let pending = lock.withLock { () -> BGAppRefreshTask? in
+                defer { task = nil }
+                return task
+            }
+            pending?.setTaskCompleted(success: success)
+        }
+    }
+
     private func handleBGAppRefreshTask(_ task: BGAppRefreshTask, bootstrap: GoatAppBootstrap) {
         scheduleIfAvailable(bundleIdentifier: bootstrap.identity.bundleIdentifier)
-        let completionLock = NSLock()
-        var completed = false
-        let finishOnce: @Sendable (Bool) -> Void = { success in
-            let shouldComplete = completionLock.withLock { () -> Bool in
-                guard !completed else { return false }
-                completed = true
-                return true
-            }
-            if shouldComplete {
-                task.setTaskCompleted(success: success)
-            }
-        }
+        let completionBox = BGAppRefreshCompletionBox(task)
         task.expirationHandler = { [weak self, weak bootstrap] in
             self?.cancelActiveRefresh()
-            bootstrap?.handleBackgroundTimeExpiring()
-            finishOnce(false)
+            if let bootstrap {
+                bootstrap.handleBackgroundTimeExpiring()
+                bootstrap.suspensionCoordinator.afterQueuedCalls {
+                    completionBox.complete(success: false)
+                }
+            } else {
+                completionBox.complete(success: false)
+            }
         }
         Task.detached(priority: .utility) { [weak self, weak bootstrap] in
             guard let self, let bootstrap else {
-                finishOnce(false)
+                completionBox.complete(success: false)
                 return
             }
+            let isProtectedDataReady = bootstrap.protectedDataGate.isAvailableNow
+            let cutoverAllows: Bool
+            if isProtectedDataReady {
+                let cutover = await bootstrap.awaitCutoverMigration(waitForUnlock: false)
+                cutoverAllows = cutover.allowsClientStartup
+            } else {
+                cutoverAllows = false
+            }
             let outcome = await self.performBoundedRefresh(
-                isProtectedDataAvailable: bootstrap.protectedDataGate.isAvailableNow,
-                allowsClientStartup: bootstrap.cutoverGate.allowsClientStartupSync,
-                clientProvider: { bootstrap.resolvedLiveClientIfReady() }
+                isProtectedDataAvailable: isProtectedDataReady,
+                allowsClientStartup: cutoverAllows,
+                clientProvider: { bootstrap.resolveLiveClientPostCutover() }
             )
-            finishOnce(outcome.succeeded)
+            await Self.quiesceBackgroundSQLiteIfNeeded(bootstrap: bootstrap)
+            completionBox.complete(success: outcome.succeeded)
         }
     }
     #endif
@@ -423,6 +457,36 @@ public final class BackgroundAppRefreshCoordinator: @unchecked Sendable {
             _ = try? live.rebaseOutboxAttachments(currentDocumentsURI: docsURI)
         }
 
+        // Sync workspace first so paired sockets dial/connect before draining pending attachment uploads (C-Gate R1 #9).
+        var syncedSnapshot = false
+        do {
+            let snapshot = try await client.loadWorkspaceSnapshot()
+            _ = badgeCoordinator.syncWorkspaceHosts(
+                machines: snapshot.machines,
+                inboxItems: snapshot.inboxItems,
+                isLiveWorkspaceLoaded: true
+            )
+            syncedSnapshot = true
+        } catch is CancellationError {
+            return BackgroundRefreshOutcome(
+                status: .expiredOrCancelled,
+                retriedAttachmentUploads: 0,
+                deliveredAttachmentUploads: 0,
+                syncedWorkspaceSnapshot: false
+            )
+        } catch {
+            syncedSnapshot = false
+        }
+
+        if Task.isCancelled {
+            return BackgroundRefreshOutcome(
+                status: .expiredOrCancelled,
+                retriedAttachmentUploads: 0,
+                deliveredAttachmentUploads: 0,
+                syncedWorkspaceSnapshot: syncedSnapshot
+            )
+        }
+
         let (retried, delivered) = await drainResumableAttachmentUploads(
             client: client,
             store: store,
@@ -433,38 +497,17 @@ public final class BackgroundAppRefreshCoordinator: @unchecked Sendable {
                 status: .expiredOrCancelled,
                 retriedAttachmentUploads: retried,
                 deliveredAttachmentUploads: delivered,
-                syncedWorkspaceSnapshot: false
+                syncedWorkspaceSnapshot: syncedSnapshot
             )
         }
 
-        do {
-            let snapshot = try await client.loadWorkspaceSnapshot()
-            _ = badgeCoordinator.syncWorkspaceHosts(
-                machines: snapshot.machines,
-                inboxItems: snapshot.inboxItems,
-                isLiveWorkspaceLoaded: true
-            )
-            return BackgroundRefreshOutcome(
-                status: .completed,
-                retriedAttachmentUploads: retried,
-                deliveredAttachmentUploads: delivered,
-                syncedWorkspaceSnapshot: true
-            )
-        } catch is CancellationError {
-            return BackgroundRefreshOutcome(
-                status: .expiredOrCancelled,
-                retriedAttachmentUploads: retried,
-                deliveredAttachmentUploads: delivered,
-                syncedWorkspaceSnapshot: false
-            )
-        } catch {
-            return BackgroundRefreshOutcome(
-                status: delivered > 0 ? .completed : .failed,
-                retriedAttachmentUploads: retried,
-                deliveredAttachmentUploads: delivered,
-                syncedWorkspaceSnapshot: false
-            )
-        }
+        let status: BackgroundRefreshOutcome.Status = (syncedSnapshot || delivered > 0) ? .completed : .failed
+        return BackgroundRefreshOutcome(
+            status: status,
+            retriedAttachmentUploads: retried,
+            deliveredAttachmentUploads: delivered,
+            syncedWorkspaceSnapshot: syncedSnapshot
+        )
     }
 
     private static func drainResumableAttachmentUploads(
@@ -472,10 +515,10 @@ public final class BackgroundAppRefreshCoordinator: @unchecked Sendable {
         store: BackgroundAttachmentUploadHandoffStore,
         maxRetries: Int
     ) async -> (retried: Int, delivered: Int) {
+        // Only record `.failed` new-thread creations: `LiveGoatCoreClient.retryOutboxMessage` rejects already-`.queued` rows (C-Gate R1 #9).
         if let pendingCreations = try? await client.pendingNewThreadCreations() {
             for creation in pendingCreations where creation.attachmentCount > 0 {
-                switch creation.status {
-                case .failed, .queued:
+                if case .failed = creation.status {
                     await store.recordPending(
                         BackgroundAttachmentUploadHandoffRecord(
                             entryID: creation.outboxEntryID,
@@ -484,8 +527,6 @@ public final class BackgroundAppRefreshCoordinator: @unchecked Sendable {
                             attachmentCount: creation.attachmentCount
                         )
                     )
-                case .sending:
-                    break
                 }
             }
         }
@@ -498,9 +539,13 @@ public final class BackgroundAppRefreshCoordinator: @unchecked Sendable {
             guard !Task.isCancelled else { break }
             retried += 1
             do {
-                _ = try await client.retryOutboxMessage(entryID: candidate.entryID)
+                let sent = try await client.retryOutboxMessage(entryID: candidate.entryID)
+                // `new-thread-*` retry flips failed -> queued for outbox drain (localTime == .queued),
+                // whereas direct thread outbox retry delivers immediately (localTime == .now).
                 await store.markDelivered(entryID: candidate.entryID)
-                delivered += 1
+                if case .now = sent.localTime {
+                    delivered += 1
+                }
             } catch is CancellationError {
                 break
             } catch GoatCoreError.environmentOffline {

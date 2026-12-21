@@ -664,7 +664,7 @@ public struct GoatAppRootView: View {
                 let pendingShare = PendingIncomingShareHandoffStore.shared.takePending()
                 if pendingShare.hasPending {
                     workspaceViewModel.markColdStartUserInteraction()
-                    refreshIncomingShareInbox()
+                    refreshIncomingShareInbox(preferredHandoffID: pendingShare.handoffID)
                 }
                 reportPresence(for: scenePhase)
                 syncMultiHostBadge()
@@ -682,10 +682,11 @@ public struct GoatAppRootView: View {
             .onReceive(
                 NotificationCenter.default.publisher(for: .goatIncomingShareHandoffDidReceive)
                     .receive(on: DispatchQueue.main)
-            ) { _ in
-                _ = PendingIncomingShareHandoffStore.shared.takePending()
+            ) { notification in
+                let pending = PendingIncomingShareHandoffStore.shared.takePending()
+                let handoffID = pending.handoffID ?? (notification.userInfo?["handoffID"] as? String)
                 workspaceViewModel.markColdStartUserInteraction()
-                refreshIncomingShareInbox()
+                refreshIncomingShareInbox(preferredHandoffID: handoffID)
             }
             .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { userActivity in
                 _ = UniversalLinkActivityRouter.handle(userActivity: userActivity) { link in
@@ -739,9 +740,12 @@ public struct GoatAppRootView: View {
         presentIncomingShareIfPending()
     }
 
-    private func refreshIncomingShareInbox() {
+    private func refreshIncomingShareInbox(preferredHandoffID: String? = nil) {
         let shareVM = incomingShareViewModel
         Task { @MainActor in
+            if let appGroupSource = shareVM.nativeSource as? AppGroupIncomingShareNativeSource {
+                await appGroupSource.setPreferredHandoffID(preferredHandoffID)
+            }
             await shareVM.refresh(ingestNative: true)
             presentIncomingShareIfPending()
         }
@@ -756,6 +760,10 @@ public struct GoatAppRootView: View {
         let route = GoatRoute.thread(.draft(IncomingShareDraftRouter.makeThreadDraft(from: draft)))
         if workspaceViewModel.navigator.selectDetail(route) {
             incomingShareViewModel.setSheetOpen(true)
+            let shareVM = incomingShareViewModel
+            Task { @MainActor in
+                await shareVM.consume(id: shareID)
+            }
         }
     }
 

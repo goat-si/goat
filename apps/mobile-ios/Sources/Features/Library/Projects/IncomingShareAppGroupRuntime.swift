@@ -94,16 +94,29 @@ public enum IncomingShareDraftRouter {
             }
             return extBundleID
         }()
-        let appGroupID = clean(infoDictionary?["GOATAppGroupIdentifier"]) ?? "group.\(hostBundleID)"
+        let appGroupID: String = {
+            if let configured = clean(infoDictionary?["GOATAppGroupIdentifier"]),
+               hostBundleID.lowercased() == "si.goat.goat2.native" || configured != "group.si.goat.goat2.native"
+            {
+                return configured
+            }
+            return "group.\(hostBundleID)"
+        }()
         let fallbackScheme: String = switch hostBundleID.lowercased() {
         case "si.goat.goat2.mobile": "goat2"
         case "si.goat.goat2.mobile.dev": "goat2-dev"
         case "si.goat.goat2.native.dev": "goat2-native-dev"
         default: "goat2-native"
         }
-        let urlScheme = (clean(infoDictionary?["GOATURLScheme"])
-            ?? clean(infoDictionary?["GOATAppURLScheme"])
-            ?? fallbackScheme).lowercased()
+        let urlScheme: String = {
+            if let configured = (clean(infoDictionary?["GOATURLScheme"])
+                ?? clean(infoDictionary?["GOATAppURLScheme"]))?.lowercased(),
+               hostBundleID.lowercased() == "si.goat.goat2.native" || configured != "goat2-native"
+            {
+                return configured
+            }
+            return fallbackScheme
+        }()
         return (extBundleID, appGroupID, urlScheme)
     }
 
@@ -230,6 +243,7 @@ public actor FileIncomingShareStore: IncomingShareStore {
 public actor AppGroupIncomingShareNativeSource: IncomingShareNativeSource {
     private let inboxDirectoryProvider: @Sendable () -> URL?
     private var lastReadManifestURLs: [URL] = []
+    private var preferredHandoffID: String?
 
     public init(appGroupIdentifier: String) {
         let trimmedGroup = appGroupIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -245,6 +259,10 @@ public actor AppGroupIncomingShareNativeSource: IncomingShareNativeSource {
 
     public init(inboxDirectoryURL: URL) {
         self.inboxDirectoryProvider = { inboxDirectoryURL }
+    }
+
+    public func setPreferredHandoffID(_ handoffID: String?) {
+        preferredHandoffID = IncomingShareDraftRouter.validateShareHandoffID(handoffID)
     }
 
     public func pendingPayloads() async throws -> [IncomingSharePayload] {
@@ -293,18 +311,36 @@ public actor AppGroupIncomingShareNativeSource: IncomingShareNativeSource {
             }
             return lhs.envelope.id < rhs.envelope.id
         }
-        guard let newest = decodedEnvelopes.first else { return [] }
-        lastReadManifestURLs = [newest.url]
+        let requestedID = preferredHandoffID
+        preferredHandoffID = nil
+        let selected: (url: URL, envelope: ShareExtensionHandoffPayload)
+        if let requestedID,
+           let matched = decodedEnvelopes.first(where: { $0.envelope.id == requestedID })
+        {
+            selected = matched
+        } else if let newest = decodedEnvelopes.first {
+            selected = newest
+        } else {
+            return []
+        }
+        lastReadManifestURLs = [selected.url]
 
         var payloads: [IncomingSharePayload] = []
-        if let text = newest.envelope.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+        if let text = selected.envelope.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
             payloads.append(IncomingSharePayload(shareType: .text, value: text))
         }
-        if let urlString = newest.envelope.urlString?.trimmingCharacters(in: .whitespacesAndNewlines), !urlString.isEmpty {
+        if let urlString = selected.envelope.urlString?.trimmingCharacters(in: .whitespacesAndNewlines), !urlString.isEmpty {
             payloads.append(IncomingSharePayload(shareType: .url, value: urlString))
         }
-        for att in newest.envelope.attachments {
+        for att in selected.envelope.attachments {
             let fileURL = inboxURL.appendingPathComponent(att.relativeFileName)
+            // Check symlink on the unresolved path BEFORE resolvingSymlinksInPath() (C-Gate R1 #11).
+            guard let rawVals = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+                  rawVals.isSymbolicLink != true,
+                  rawVals.isRegularFile == true
+            else {
+                continue
+            }
             let canonicalFile = fileURL.resolvingSymlinksInPath().standardizedFileURL
             guard canonicalFile.path.hasPrefix(inboxPrefix),
                   let vals = try? canonicalFile.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
@@ -431,13 +467,25 @@ public actor LocalIncomingShareFileReader: IncomingShareFileReader {
 
     public func removeOwnedFile(_ uri: String) async {
         guard let url = Self.fileURL(from: uri) else { return }
-        let canonicalPath = url.resolvingSymlinksInPath().standardizedFileURL.path
-        let isOwned = ownedDirectories.contains { dir in
-            let dirPath = dir.resolvingSymlinksInPath().standardizedFileURL.path
-            let prefix = dirPath.hasSuffix("/") ? dirPath : dirPath + "/"
-            return canonicalPath.hasPrefix(prefix)
+        // Reject symlinks and verify BOTH unresolved and canonicalized paths reside inside ownedDirectories (C-Gate R1 #11).
+        guard let rawVals = try? url.resourceValues(forKeys: [.isSymbolicLinkKey]),
+              rawVals.isSymbolicLink != true
+        else {
+            return
         }
-        guard isOwned else { return }
+        let unresolvedPath = url.standardizedFileURL.path
+        let canonicalPath = url.resolvingSymlinksInPath().standardizedFileURL.path
+        let dirs = ownedDirectories
+        let isWithinOwned: (String) -> Bool = { path in
+            dirs.contains { dir in
+                let rawDir = dir.standardizedFileURL.path
+                let rawPrefix = rawDir.hasSuffix("/") ? rawDir : rawDir + "/"
+                let canonDir = dir.resolvingSymlinksInPath().standardizedFileURL.path
+                let canonPrefix = canonDir.hasSuffix("/") ? canonDir : canonDir + "/"
+                return path.hasPrefix(rawPrefix) || path.hasPrefix(canonPrefix)
+            }
+        }
+        guard isWithinOwned(unresolvedPath), isWithinOwned(canonicalPath) else { return }
         try? FileManager.default.removeItem(at: url)
     }
 

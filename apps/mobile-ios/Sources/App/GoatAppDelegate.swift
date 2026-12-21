@@ -272,6 +272,8 @@ public final class GoatAppDelegate: NSObject, UIApplicationDelegate {
     private var cachedApnsTokenHex: String?
     nonisolated(unsafe) private var dismissObserver: (any NSObjectProtocol)?
     nonisolated(unsafe) private var tempWebAlertObserver: (any NSObjectProtocol)?
+    nonisolated(unsafe) private var didEnterBackgroundObserver: (any NSObjectProtocol)?
+    nonisolated(unsafe) private var didBecomeActiveObserver: (any NSObjectProtocol)?
 
     public override init() {
         self.bootstrap = GoatAppBootstrap(
@@ -290,6 +292,12 @@ public final class GoatAppDelegate: NSObject, UIApplicationDelegate {
         if let tempWebAlertObserver {
             NotificationCenter.default.removeObserver(tempWebAlertObserver)
         }
+        if let didEnterBackgroundObserver {
+            NotificationCenter.default.removeObserver(didEnterBackgroundObserver)
+        }
+        if let didBecomeActiveObserver {
+            NotificationCenter.default.removeObserver(didBecomeActiveObserver)
+        }
     }
 
     public func application(
@@ -306,6 +314,27 @@ public final class GoatAppDelegate: NSObject, UIApplicationDelegate {
         )
         bootstrap.suspensionDriver.handleDidFinishLaunching(inBackground: inBackground)
         BackgroundAppRefreshCoordinator.shared.registerIfAvailable(bootstrap: bootstrap)
+        // Observe UIApplication lifecycle notifications directly because UIApplicationSceneManifest
+        // skips UIApplicationDelegate didEnterBackground/didBecomeActive callbacks (C-Gate R1 #3).
+        let bundleID = bootstrap.identity.bundleIdentifier
+        let bootstrapRef = bootstrap
+        didEnterBackgroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            BackgroundAppRefreshCoordinator.shared.scheduleIfAvailable(bundleIdentifier: bundleID)
+        }
+        didBecomeActiveObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            #if canImport(UserNotifications)
+            InteractiveNotificationActionCoordinator.registerCategoriesIfAvailable()
+            #endif
+            BackgroundAppRefreshCoordinator.shared.resumePendingAttachmentUploadsIfNeeded(bootstrap: bootstrapRef)
+        }
         #if canImport(UserNotifications)
         let center = UNUserNotificationCenter.current()
         center.delegate = self
@@ -593,7 +622,7 @@ extension GoatAppDelegate: UNUserNotificationCenterDelegate {
                 let outcome = await InteractiveNotificationActionCoordinator.handleAction(
                     actionIdentifier: actionID,
                     userText: userText,
-                    userInfo: userInfo,
+                    payload: payload,
                     client: bootstrap.coreClient
                 )
                 switch outcome {
@@ -604,6 +633,7 @@ extension GoatAppDelegate: UNUserNotificationCenterDelegate {
                 case .ignored:
                     break
                 }
+                await BackgroundAppRefreshCoordinator.quiesceBackgroundSQLiteIfNeeded(bootstrap: bootstrap)
             }
             return
         }

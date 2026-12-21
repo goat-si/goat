@@ -88,15 +88,32 @@ public enum GoatDeepLink: Equatable, Sendable {
         let rawPath = components.path
         guard !rawPath.isEmpty,
               !rawPath.contains("//"),
-              !rawPath.contains("\\")
+              !rawPath.contains("\\"),
+              !containsControlChar(rawPath)
         else {
             return nil
         }
         let decodedPath = rawPath.removingPercentEncoding ?? rawPath
-        let hasTraversal = [rawPath, decodedPath].contains { candidate in
+        let doubleDecodedPath = decodedPath.removingPercentEncoding ?? decodedPath
+        guard !containsControlChar(decodedPath), !containsControlChar(doubleDecodedPath) else {
+            return nil
+        }
+        let hasTraversal = [rawPath, decodedPath, doubleDecodedPath].contains { candidate in
             candidate.split(whereSeparator: { $0 == "/" || $0 == "\\" }).contains("..")
         }
         guard !hasTraversal else { return nil }
+        for item in components.queryItems ?? [] {
+            let decodedName = item.name.removingPercentEncoding ?? item.name
+            if containsControlChar(item.name) || containsControlChar(decodedName) {
+                return nil
+            }
+            if let value = item.value {
+                let decodedValue = value.removingPercentEncoding ?? value
+                if containsControlChar(value) || containsControlChar(decodedValue) {
+                    return nil
+                }
+            }
+        }
         let trimmedPath = rawPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard !trimmedPath.isEmpty else { return nil }
         let loweredPath = trimmedPath.lowercased()

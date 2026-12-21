@@ -14,9 +14,12 @@ private final class Build21MockCoreClient: GoatCoreClientProtocol, @unchecked Se
     var loadWorkspaceCount = 0
 
     var sendMessageError: (any Error)?
+    var resolveDecisionError: (any Error)?
     var hangResolveDecisionUntilCancelled = false
     var hangLoadWorkspaceUntilCancelled = false
+    var callOrder: [String] = []
     var retryErrorByEntryID: [String: any Error] = [:]
+    var retryLocalTimeByEntryID: [String: ThreadMessageLocalTime] = [:]
     var pendingCreationsFixture: [NewTaskPendingCreation] = []
     var workspaceSnapshotFixture: WorkspaceSnapshot = {
         let machine = MachineSummary(
@@ -67,6 +70,7 @@ private final class Build21MockCoreClient: GoatCoreClientProtocol, @unchecked Se
     func loadWorkspaceSnapshot() async throws -> WorkspaceSnapshot {
         let shouldHang = lock.withLock { () -> Bool in
             loadWorkspaceCount += 1
+            callOrder.append("loadWorkspaceSnapshot")
             return hangLoadWorkspaceUntilCancelled
         }
         if shouldHang {
@@ -85,6 +89,9 @@ private final class Build21MockCoreClient: GoatCoreClientProtocol, @unchecked Se
     func setThreadArchived(threadID: String, isArchived: Bool) async throws -> ThreadSummary { try unimplemented("setThreadArchived") }
 
     func resolveDecision(decisionID: String, action: InboxDecisionAction) async throws {
+        if let err = lock.withLock({ resolveDecisionError }) {
+            throw err
+        }
         let shouldHang = lock.withLock { hangResolveDecisionUntilCancelled }
         if shouldHang {
             try await Self.waitUntilCancelled()
@@ -120,12 +127,13 @@ private final class Build21MockCoreClient: GoatCoreClientProtocol, @unchecked Se
     }
 
     func retryOutboxMessage(entryID: String) async throws -> ThreadMessageItem {
-        let err = lock.withLock { () -> (any Error)? in
+        let (err, localTime) = lock.withLock { () -> ((any Error)?, ThreadMessageLocalTime) in
             retriedOutboxEntryIDs.append(entryID)
-            return retryErrorByEntryID[entryID]
+            callOrder.append("retryOutboxMessage:\(entryID)")
+            return (retryErrorByEntryID[entryID], retryLocalTimeByEntryID[entryID] ?? .now)
         }
         if let err { throw err }
-        return ThreadMessageItem(id: entryID, role: .user, authorLabel: "You", body: "retried", timestampLabel: "", isStreaming: false)
+        return ThreadMessageItem(id: entryID, role: .user, authorLabel: "You", body: "retried", timestampLabel: "", isStreaming: false, localTime: localTime)
     }
 
     func cancelOutboxMessage(entryID: String) async throws {}
@@ -327,7 +335,10 @@ final class Build21ExtensionsPushLinksBgSyncTests: XCTestCase {
         XCTAssertTrue(widgetSource.contains("GOATAppGroupIdentifier"))
 
         let cutover = IncomingShareDraftRouter.resolveExtensionIdentity(
-            infoDictionary: [:],
+            infoDictionary: [
+                "GOATAppGroupIdentifier": "group.si.goat.goat2.native",
+                "GOATURLScheme": "goat2-native",
+            ],
             bundleIdentifier: "si.goat.goat2.mobile.share"
         )
         XCTAssertEqual(cutover.appGroupID, "group.si.goat.goat2.mobile")
@@ -435,9 +446,31 @@ final class Build21ExtensionsPushLinksBgSyncTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: persistedURL.path))
         XCTAssertTrue(persistedURL.path.contains("OwnedAttachments"))
 
-        // removeOwnedFile never deletes files outside owned directories.
+        // removeOwnedFile never deletes files outside owned directories or symlinks outside pointing inside.
         await reader.removeOwnedFile(outsideFile.absoluteString)
         XCTAssertTrue(FileManager.default.fileExists(atPath: outsideFile.path))
+        let outsideSymlink = tempRoot.appendingPathComponent("sneaky-link.txt")
+        try FileManager.default.createSymbolicLink(at: outsideSymlink, withDestinationURL: persistedURL)
+        await reader.removeOwnedFile(outsideSymlink.absoluteString)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: outsideSymlink.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: persistedURL.path))
+
+        // Symlink inside inbox is rejected by pendingPayloads(), and preferredHandoffID selects exact manifest.
+        let symlinkInsideInbox = inboxDir.appendingPathComponent("h2-0-sym.txt")
+        try FileManager.default.createSymbolicLink(at: symlinkInsideInbox, withDestinationURL: outsideFile)
+        let olderEnv = ShareExtensionHandoffPayload(
+            id: "h-pick-me",
+            createdAtMs: 1_766_300_000_001,
+            text: "Targeted handoff",
+            attachments: [SharedHandoffAttachment(relativeFileName: "h2-0-sym.txt", mimeType: "text/plain", byteCount: 10)]
+        )
+        let newerEnv = ShareExtensionHandoffPayload(id: "h-newer", createdAtMs: 1_766_300_000_999, text: "Newer")
+        try olderEnv.encodeJSONData().write(to: inboxDir.appendingPathComponent("h-pick-me.json"))
+        try newerEnv.encodeJSONData().write(to: inboxDir.appendingPathComponent("h-newer.json"))
+        await source.setPreferredHandoffID("h-pick-me")
+        let picked = try await source.pendingPayloads()
+        XCTAssertEqual(picked.map(\.value), ["Targeted handoff"], "Must select preferredHandoffID and reject symlink attachment")
+        await source.clear()
 
         // Draft router pre-populates prompt and incomingShareId for NewTaskDestinations.
         let threadDraft = IncomingShareDraftRouter.makeThreadDraft(from: draft)
@@ -450,6 +483,7 @@ final class Build21ExtensionsPushLinksBgSyncTests: XCTestCase {
         let rootSource = try readFile(relativePath: "Sources/App/GoatAppRootView.swift")
         XCTAssertTrue(rootSource.contains("IncomingShareInboxViewModel"))
         XCTAssertTrue(rootSource.contains("incomingShareImportAlerts("))
+        XCTAssertTrue(rootSource.contains("shareVM.consume(id: shareID)"))
         XCTAssertTrue(rootSource.contains("NSUserActivityTypeBrowsingWeb"))
     }
 
@@ -460,6 +494,9 @@ final class Build21ExtensionsPushLinksBgSyncTests: XCTestCase {
         XCTAssertTrue(delegateSource.contains("registerCategoriesIfAvailable"))
         XCTAssertTrue(delegateSource.contains("handleUniversalLinkUserActivity"))
         XCTAssertTrue(delegateSource.contains("BackgroundAppRefreshCoordinator"))
+        XCTAssertTrue(delegateSource.contains("didEnterBackgroundNotification"))
+        XCTAssertTrue(delegateSource.contains("didBecomeActiveNotification"))
+        XCTAssertTrue(delegateSource.contains("quiesceBackgroundSQLiteIfNeeded"))
     }
 
     func testInteractiveNotificationCategoriesSupportEnglishAndKoreanLocalization() throws {
@@ -552,6 +589,25 @@ final class Build21ExtensionsPushLinksBgSyncTests: XCTestCase {
         XCTAssertNil(InteractiveNotificationActionCoordinator.validOpaqueID("../etc/passwd"))
         XCTAssertNil(InteractiveNotificationActionCoordinator.validOpaqueID("env%2e%2e/bad"))
 
+        // Stringified JSON data container is parsed cleanly (C-Gate R1 #14).
+        let jsonStringPayload = InteractiveNotificationActionCoordinator.extractPayload(
+            from: ["data": #"{"environmentId":"env-json","threadId":"thr-json","requestId":"req-json","kind":"needs_you"}"#]
+        )
+        XCTAssertEqual(jsonStringPayload.environmentID, "env-json")
+        XCTAssertEqual(jsonStringPayload.threadID, "thr-json")
+        XCTAssertEqual(jsonStringPayload.requestID, "req-json")
+
+        // Thrown environmentOffline on resolveDecision must fail (not silently return queuedOffline, C-Gate R1 #4).
+        client.resolveDecisionError = GoatCoreError.environmentOffline(environmentID: "env-1")
+        let offlineApprove = await InteractiveNotificationActionCoordinator.handleAction(
+            actionIdentifier: InteractiveNotificationActionCoordinator.approveActionIdentifier,
+            userText: nil,
+            userInfo: ["requestId": "req-offline"],
+            client: client
+        )
+        if case .failed = offlineApprove {} else { XCTFail("Expected .failed on thrown environmentOffline, got \(offlineApprove)") }
+        client.resolveDecisionError = nil
+
         // Bounded timeout prevents background hang.
         client.hangResolveDecisionUntilCancelled = true
         let timedOut = await InteractiveNotificationActionCoordinator.handleAction(
@@ -590,6 +646,9 @@ final class Build21ExtensionsPushLinksBgSyncTests: XCTestCase {
             "https://app.trygoat.ai/approve/mesh?c=abc",
             "https://app.trygoat.ai/share-handoff?id=abc",
             "https://app.trygoat.ai/threads/env-1/../secret",
+            "https://app.trygoat.ai/threads/env-1/thr-1%00",
+            "https://app.trygoat.ai/threads/env-1/thr-1%2500",
+            "https://app.trygoat.ai/inbox?q=%0aevil",
             "https://app.trygoat.ai//inbox",
             "https://app.trygoat.ai/",
         ]
@@ -640,6 +699,13 @@ final class Build21ExtensionsPushLinksBgSyncTests: XCTestCase {
                 "si.goat.goat2.native.refresh",
                 infoDictionary: ["BGTaskSchedulerPermittedIdentifiers": ["si.goat.goat2.native.refresh"]]
             )
+        )
+        XCTAssertFalse(
+            BackgroundAppRefreshCoordinator.isTaskIdentifierPermitted(
+                "si.goat.goat2.native.refresh",
+                infoDictionary: ["BGTaskSchedulerPermittedIdentifiers": ["$(PRODUCT_BUNDLE_IDENTIFIER).refresh"]]
+            ),
+            "Unexpanded build-setting placeholder must not pass runtime BGTaskScheduler guard (C-Gate R1 #10)"
         )
         XCTAssertFalse(
             BackgroundAppRefreshCoordinator.isTaskIdentifierPermitted(
@@ -707,7 +773,25 @@ final class Build21ExtensionsPushLinksBgSyncTests: XCTestCase {
                 status: .failed("Attachment upload failed. Retry to send this message."),
                 waitReason: .uploadRetryExhausted
             ),
+            NewTaskPendingCreation(
+                messageId: "m-att-queued",
+                outboxEntryID: "new-thread-m-att-queued",
+                threadRef: GoatThreadRef(environmentId: "env-1", threadId: "draft-3"),
+                environmentId: "env-1",
+                projectId: "proj-1",
+                projectTitle: "goat",
+                cwd: nil,
+                branch: nil,
+                text: "Already queued",
+                attachmentCount: 1,
+                createdAt: Date(),
+                status: .queued,
+                waitReason: nil
+            ),
         ]
+        client.retryLocalTimeByEntryID["new-thread-m-att-2"] = .queued(
+            OutboxMessageEntry(id: "new-thread-m-att-2", threadID: "draft-2", text: "Send screenshots", attachments: [], createdAt: Date())
+        )
 
         let completed = await coordinator.performBoundedRefresh(
             isProtectedDataAvailable: true,
@@ -717,9 +801,10 @@ final class Build21ExtensionsPushLinksBgSyncTests: XCTestCase {
         )
         XCTAssertEqual(completed.status, .completed)
         XCTAssertEqual(completed.retriedAttachmentUploads, 2)
-        XCTAssertEqual(completed.deliveredAttachmentUploads, 2)
+        XCTAssertEqual(completed.deliveredAttachmentUploads, 1, "Re-queued new-thread entry must not count as delivered")
         XCTAssertTrue(completed.syncedWorkspaceSnapshot)
         XCTAssertEqual(Set(client.retriedOutboxEntryIDs), Set(["outbox-att-1", "new-thread-m-att-2"]))
+        XCTAssertEqual(client.callOrder.first, "loadWorkspaceSnapshot", "Must sync workspace/connect sockets before retrying outbox")
         XCTAssertEqual(badgeBox.value, 1)
         let remaining = await handoffStore.loadAll()
         XCTAssertTrue(remaining.isEmpty)
