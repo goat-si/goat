@@ -43,6 +43,7 @@ final class LiveMobileSocketGovernor: @unchecked Sendable {
         case switchGrace = "governor-switch-grace"
         case background = "governor-background"
         case hostRemoved = "governor-host-removed"
+        case hostDisabled = "governor-host-disabled"
     }
 
     struct Slot: Sendable, Equatable {
@@ -63,6 +64,7 @@ final class LiveMobileSocketGovernor: @unchecked Sendable {
     enum DialDecision: Sendable, Equatable {
         case allow(role: Role, evicted: [EvictedSocket])
         case denyOverCap
+        case denyDisabled
     }
 
     private struct DirectTimerState {
@@ -82,6 +84,7 @@ final class LiveMobileSocketGovernor: @unchecked Sendable {
 
     private var homeEnvironmentID: String?
     private var focusedEnvironmentID: String?
+    private var disabledEnvironmentIDs: Set<String> = []
     private var isBackgrounded = false
     private var homeSlot: Slot?
     private var directSlot: Slot?
@@ -147,11 +150,43 @@ final class LiveMobileSocketGovernor: @unchecked Sendable {
         lock.withLock { focusedEnvironmentID == environmentID }
     }
 
+    func isDisabled(_ environmentID: String) -> Bool {
+        lock.withLock { disabledEnvironmentIDs.contains(environmentID) }
+    }
+
+    @discardableResult
+    func syncDisabledEnvironments(_ disabledIDs: Set<String>) -> [EvictedSocket] {
+        let (evicted, cancelledWork) = lock.withLock { () -> ([EvictedSocket], DispatchWorkItem?) in
+            disabledEnvironmentIDs = disabledIDs
+            var out: [EvictedSocket] = []
+            var cancelled: DispatchWorkItem?
+            if let home = homeSlot, disabledIDs.contains(home.environmentID) {
+                homeSlot = nil
+                out.append(EvictedSocket(role: .home, environmentID: home.environmentID, socketID: home.socketID, reason: .hostDisabled))
+            }
+            if let direct = directSlot, disabledIDs.contains(direct.environmentID) {
+                directSlot = nil
+                cancelled = clearDirectTimerLocked()
+                out.append(EvictedSocket(role: .direct, environmentID: direct.environmentID, socketID: direct.socketID, reason: .hostDisabled))
+            }
+            if let homeID = homeEnvironmentID, disabledIDs.contains(homeID) {
+                homeEnvironmentID = nil
+            }
+            if let focusedID = focusedEnvironmentID, disabledIDs.contains(focusedID) {
+                focusedEnvironmentID = nil
+            }
+            return (out, cancelled)
+        }
+        cancelledWork?.cancel()
+        return evicted
+    }
+
     /// True when `environmentID` should auto-reconnect after a transient drop (Home Hub,
     /// currently held slot, or the actively focused Direct peer). Call BEFORE `releaseSocket`.
     func shouldAutoReconnect(environmentID: String) -> Bool {
         lock.withLock {
-            homeEnvironmentID == environmentID
+            guard !disabledEnvironmentIDs.contains(environmentID) else { return false }
+            return homeEnvironmentID == environmentID
                 || homeSlot?.environmentID == environmentID
                 || directSlot?.environmentID == environmentID
                 || focusedEnvironmentID == environmentID
@@ -161,10 +196,20 @@ final class LiveMobileSocketGovernor: @unchecked Sendable {
     @discardableResult
     func setHomeEnvironmentID(_ environmentID: String?) -> [EvictedSocket] {
         let (evicted, cancelledWork) = lock.withLock { () -> ([EvictedSocket], DispatchWorkItem?) in
-            homeEnvironmentID = environmentID
+            let nextHomeID: String?
+            if let environmentID, !disabledEnvironmentIDs.contains(environmentID) {
+                nextHomeID = environmentID
+            } else {
+                nextHomeID = nil
+            }
+            homeEnvironmentID = nextHomeID
             var out: [EvictedSocket] = []
             var cancelled: DispatchWorkItem?
-            if let homeID = environmentID, let direct = directSlot, direct.environmentID == homeID {
+            if let oldHome = homeSlot, oldHome.environmentID != nextHomeID {
+                homeSlot = nil
+                out.append(EvictedSocket(role: .home, environmentID: oldHome.environmentID, socketID: oldHome.socketID, reason: .replaced))
+            }
+            if let homeID = nextHomeID, let direct = directSlot, direct.environmentID == homeID {
                 cancelled = clearDirectTimerLocked()
                 directSlot = nil
                 out.append(EvictedSocket(role: .direct, environmentID: direct.environmentID, socketID: direct.socketID, reason: .replaced))
@@ -183,6 +228,9 @@ final class LiveMobileSocketGovernor: @unchecked Sendable {
         demand: Demand
     ) -> DialDecision {
         let (decision, cancelledWork) = lock.withLock { () -> (DialDecision, DispatchWorkItem?) in
+            if disabledEnvironmentIDs.contains(environmentID) {
+                return (.denyDisabled, nil)
+            }
             let targetRole: Role
             if let homeID = homeEnvironmentID {
                 targetRole = (environmentID == homeID) ? .home : .direct
@@ -467,27 +515,136 @@ final class LiveMobileSocketGovernor: @unchecked Sendable {
 
 extension LiveGoatCoreClient {
     /// Returns at most the single Home Hub machine (Socket #1) for automatic workspace startup
-    /// dialing so 21–100 saved machines never stampede sockets (`MAX_ACTIVE_MOBILE_SOCKETS = 2`).
+    /// dialing so 21–100 saved machines never stampede sockets (`MAX_ACTIVE_MOBILE_SOCKETS = 2`),
+    /// while honoring `SettingsMachineDeviceOverridesStore` (disabled hosts, `storedHubId`, and
+    /// user-added custom direct addresses; `seq 755 P0-2`).
     func governedHomeMachineForAutoConnect() -> [PersistedPairedMachineRecord] {
-        let homeID: String? = lock.withLock {
-            let preferred = socketGovernor.currentHomeEnvironmentID ?? activeMachineID ?? machineOrder.first
-            guard let envID = preferred,
-                  pairedMachines[envID] != nil,
-                  socketIDByEnv[envID] == nil,
-                  pendingSocketIDByEnv[envID] == nil,
-                  reconnectWorkItemByEnv[envID] == nil,
-                  !revokedEnvIDs.contains(envID) else {
+        let overrides = machineStore.currentOverrides()
+        enforceDisabledOverrides(overrides.disabledEnvironmentIDs)
+        let resolvedHomeID: String? = lock.withLock {
+            if let selectedHub = overrides.selectedHubID,
+               pairedMachines[selectedHub] != nil,
+               !overrides.isDisabled(selectedHub) {
+                return selectedHub
+            }
+            if let currentHome = socketGovernor.currentHomeEnvironmentID,
+               pairedMachines[currentHome] != nil,
+               !overrides.isDisabled(currentHome) {
+                return currentHome
+            }
+            return machineStore.resolvePreferredHubID(
+                among: machineOrder,
+                activeMachineID: activeMachineID,
+                overrides: overrides
+            )
+        }
+        if socketGovernor.currentHomeEnvironmentID != resolvedHomeID {
+            let evicted = socketGovernor.setHomeEnvironmentID(resolvedHomeID)
+            applyGovernorEvictions(evicted)
+            if let resolvedHomeID {
+                lock.withLock {
+                    activeMachineID = resolvedHomeID
+                    workspaceStateGeneration &+= 1
+                }
+                bridge.syncSupervisorHomeHost(resolvedHomeID)
+            }
+        }
+        guard let homeID = resolvedHomeID else { return [] }
+        let candidate: PersistedPairedMachineRecord? = lock.withLock {
+            guard let rec = pairedMachines[homeID],
+                  socketIDByEnv[homeID] == nil,
+                  pendingSocketIDByEnv[homeID] == nil,
+                  reconnectWorkItemByEnv[homeID] == nil,
+                  !revokedEnvIDs.contains(homeID) else {
                 return nil
             }
-            return envID
+            return rec
         }
-        guard let homeID else { return [] }
-        if socketGovernor.currentHomeEnvironmentID == nil {
-            let evicted = socketGovernor.setHomeEnvironmentID(homeID)
+        guard let candidate else { return [] }
+        return [machineStore.effectiveRecord(for: candidate, overrides: overrides)]
+    }
+
+    /// Applies live `SettingsMachineDeviceOverridesStore` mutations immediately on transport:
+    /// evicts disabled hosts, switches Home Hub on `storedHubId` updates, and re-dials active
+    /// sockets when custom direct addresses change (`seq 755 P0-2`).
+    func applyMachineDeviceOverrides(
+        _ explicitOverrides: MachineDeviceOverridesSnapshot? = nil,
+        changeKind: MachineDeviceOverridesChangeKind? = nil,
+        affectedEnvironmentID: String? = nil
+    ) {
+        let overrides = explicitOverrides ?? machineStore.currentOverrides()
+        enforceDisabledOverrides(overrides.disabledEnvironmentIDs)
+        let nextHomeID: String? = lock.withLock {
+            machineStore.resolvePreferredHubID(among: machineOrder, activeMachineID: activeMachineID, overrides: overrides)
+        }
+        if socketGovernor.currentHomeEnvironmentID != nextHomeID {
+            let evicted = socketGovernor.setHomeEnvironmentID(nextHomeID)
             applyGovernorEvictions(evicted)
-            bridge.syncSupervisorHomeHost(homeID)
+            lock.withLock { activeMachineID = nextHomeID; workspaceStateGeneration &+= 1 }
+            if let nextHomeID { bridge.syncSupervisorHomeHost(nextHomeID) }
         }
-        return lock.withLock { pairedMachines[homeID].map { [$0] } ?? [] }
+        if changeKind == .directAddresses, let targetEnv = affectedEnvironmentID, !overrides.isDisabled(targetEnv) {
+            let redial: (PersistedPairedMachineRecord, [String], LiveMobileSocketGovernor.Demand)? = lock.withLock {
+                guard let rec = pairedMachines[targetEnv], !revokedEnvIDs.contains(targetEnv) else { return nil }
+                var sockets: [String] = []
+                if let activeSock = socketIDByEnv.removeValue(forKey: targetEnv) { sockets.append(activeSock) }
+                if let pendingSock = pendingSocketIDByEnv.removeValue(forKey: targetEnv) { sockets.append(pendingSock) }
+                guard !sockets.isEmpty else { return nil }
+                subscribedThreadsByEnv.removeValue(forKey: targetEnv)
+                lastDrainedSocketIDByEnv.removeValue(forKey: targetEnv)
+                reconnectWorkItemByEnv.removeValue(forKey: targetEnv)?.cancel()
+                reconnectTokenByEnv.removeValue(forKey: targetEnv)
+                connectionStatusByEnv[targetEnv] = .offline
+                invalidateOfflineShellSummaryLocked()
+                workspaceStateGeneration &+= 1
+                return (rec, sockets, (targetEnv == nextHomeID) ? .homeOrExisting : .explicitDirect)
+            }
+            if let (rec, oldSockets, demand) = redial {
+                for sock in oldSockets {
+                    socketGovernor.releaseSocket(environmentID: targetEnv, socketID: sock)
+                    bridge.closeManagedSocket(socketID: sock, reason: "direct-addresses-changed")
+                }
+                _ = try? connectMachineSocket(rec, demand: demand)
+            }
+        }
+        if let nextHomeID, let homeRecord: PersistedPairedMachineRecord = lock.withLock({
+            guard let rec = pairedMachines[nextHomeID], socketIDByEnv[nextHomeID] == nil,
+                  pendingSocketIDByEnv[nextHomeID] == nil, !revokedEnvIDs.contains(nextHomeID) else { return nil }
+            reconnectWorkItemByEnv.removeValue(forKey: nextHomeID)?.cancel()
+            reconnectTokenByEnv.removeValue(forKey: nextHomeID)
+            return rec
+        }) {
+            _ = try? connectMachineSocket(homeRecord, demand: .homeOrExisting)
+        }
+        notifyWorkspaceChangedCoalesced(urgent: true)
+    }
+
+    private func enforceDisabledOverrides(_ disabledIDs: Set<String>) {
+        applyGovernorEvictions(socketGovernor.syncDisabledEnvironments(disabledIDs))
+        guard !disabledIDs.isEmpty else { return }
+        var extra: [(socketID: String, envID: String, wasActive: Bool)] = []
+        lock.withLock {
+            for envID in disabledIDs {
+                if let activeSock = socketIDByEnv.removeValue(forKey: envID) {
+                    subscribedThreadsByEnv.removeValue(forKey: envID)
+                    lastDrainedSocketIDByEnv.removeValue(forKey: envID)
+                    extra.append((activeSock, envID, true))
+                }
+                if let pendingSock = pendingSocketIDByEnv.removeValue(forKey: envID) {
+                    extra.append((pendingSock, envID, false))
+                }
+                reconnectWorkItemByEnv.removeValue(forKey: envID)?.cancel()
+                reconnectTokenByEnv.removeValue(forKey: envID)
+                reconnectAttemptByEnv.removeValue(forKey: envID)
+                if pairedMachines[envID] != nil { connectionStatusByEnv[envID] = .offline }
+            }
+            if !extra.isEmpty { invalidateOfflineShellSummaryLocked(); workspaceStateGeneration &+= 1 }
+        }
+        for entry in extra {
+            bridge.closeManagedSocket(socketID: entry.socketID, reason: LiveMobileSocketGovernor.EvictionReason.hostDisabled.rawValue)
+            bridge.syncSupervisorDisconnectHost(entry.envID)
+            performSocketClosedTeardown(environmentID: entry.envID, socketID: entry.socketID, wasActive: entry.wasActive, closeCode: nil, isRevoked: false)
+        }
     }
 
     func applyGovernorEvictions(_ evicted: [LiveMobileSocketGovernor.EvictedSocket]) {
@@ -533,47 +690,53 @@ extension LiveGoatCoreClient {
         _ machine: PersistedPairedMachineRecord,
         demand: LiveMobileSocketGovernor.Demand
     ) throws {
-        if MobileWireRoutingBridge.isValidHostEnvironmentID(machine.environmentID) {
-            frames.catalog.recordLocalNodeID(machine.environmentID, forTransport: machine.environmentID)
+        let overrides = machineStore.currentOverrides()
+        enforceDisabledOverrides(overrides.disabledEnvironmentIDs)
+        if overrides.isDisabled(machine.environmentID) {
+            return
         }
-        frames.memory.clear(machine.environmentID)
+        let effectiveMachine = machineStore.effectiveRecord(for: machine, overrides: overrides)
+        if MobileWireRoutingBridge.isValidHostEnvironmentID(effectiveMachine.environmentID) {
+            frames.catalog.recordLocalNodeID(effectiveMachine.environmentID, forTransport: effectiveMachine.environmentID)
+        }
+        frames.memory.clear(effectiveMachine.environmentID)
         let phoneIdentity = try LiveGoatCoreClientPairing.loadPhoneIdentity(
-            for: machine,
+            for: effectiveMachine,
             bridge: bridge,
             store: machineStore
         )
         let (previousGen, gen) = lock.withLock { () -> (UInt64, UInt64) in
-            let prev = socketGenerationByEnv[machine.environmentID] ?? 0
+            let prev = socketGenerationByEnv[effectiveMachine.environmentID] ?? 0
             let next = prev + 1
-            socketGenerationByEnv[machine.environmentID] = next
+            socketGenerationByEnv[effectiveMachine.environmentID] = next
             return (prev, next)
         }
         let resolvedRelays = MobileWireRoutingBridge.resolvePenRelays(
-            relays: machine.relays,
-            directEndpoints: machine.direct,
+            relays: effectiveMachine.relays,
+            directEndpoints: effectiveMachine.direct,
             defaultRelays: bridge.compiledRelays()
         )
         let req = LiveGoatCoreClientPairing.openSocketRequest(
-            for: machine,
+            for: effectiveMachine,
             generation: gen,
             localNoiseKeyB64: phoneIdentity.noiseKeyB64,
             compiledRelays: resolvedRelays
         )
         let routeKind = LiveMobileSocketGovernor.RouteKind.from(
-            ConnectionRouteKind(rawValue: machine.routeKindRaw) ?? .penRelay
+            ConnectionRouteKind(rawValue: effectiveMachine.routeKindRaw) ?? .penRelay
         )
         let decision = socketGovernor.requestDial(
-            environmentID: machine.environmentID,
+            environmentID: effectiveMachine.environmentID,
             socketID: req.socketID,
             routeKind: routeKind,
             demand: demand
         )
         let evictedSockets: [LiveMobileSocketGovernor.EvictedSocket]
         switch decision {
-        case .denyOverCap:
+        case .denyOverCap, .denyDisabled:
             lock.withLock {
-                reconnectWorkItemByEnv.removeValue(forKey: machine.environmentID)?.cancel()
-                reconnectTokenByEnv.removeValue(forKey: machine.environmentID)
+                reconnectWorkItemByEnv.removeValue(forKey: effectiveMachine.environmentID)?.cancel()
+                reconnectTokenByEnv.removeValue(forKey: effectiveMachine.environmentID)
             }
             return
         case .allow(_, let evicted):

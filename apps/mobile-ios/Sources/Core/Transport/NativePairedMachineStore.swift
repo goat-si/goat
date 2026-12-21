@@ -1,5 +1,172 @@
 import Foundation
 
+public extension Notification.Name {
+    /// Posted whenever `SettingsMachineDeviceOverridesStore` changes disabled hosts, custom direct
+    /// addresses, or selected Hub so live transport enforces overrides immediately (`seq 755 P0-2`).
+    static let goatMachineDeviceOverridesDidChange = Notification.Name("si.goat.native.machineDeviceOverridesDidChange")
+}
+
+/// Kind of phone-local machine override mutation broadcast over `.goatMachineDeviceOverridesDidChange`.
+public enum MachineDeviceOverridesChangeKind: String, Sendable, Equatable {
+    case enabled
+    case directAddresses
+    case selectedHub
+    case forget
+}
+
+/// Thread-safe, value-type snapshot of phone-local Paired Hosts overrides consumed by
+/// `NativePairedMachineStore`, `LiveMobileSocketGovernor`, and `LiveGoatCoreClient`.
+public struct MachineDeviceOverridesSnapshot: Sendable, Equatable {
+    public let disabledEnvironmentIDs: Set<String>
+    public let customDirectAddressesByEnv: [String: [String]]
+    public let selectedHubID: String?
+
+    public static let empty = MachineDeviceOverridesSnapshot(
+        disabledEnvironmentIDs: [],
+        customDirectAddressesByEnv: [:],
+        selectedHubID: nil
+    )
+
+    public init(
+        disabledEnvironmentIDs: Set<String>,
+        customDirectAddressesByEnv: [String: [String]],
+        selectedHubID: String?
+    ) {
+        self.disabledEnvironmentIDs = disabledEnvironmentIDs
+        self.customDirectAddressesByEnv = customDirectAddressesByEnv
+        let trimmed = selectedHubID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.selectedHubID = (trimmed?.isEmpty == false) ? trimmed : nil
+    }
+
+    public func isDisabled(_ environmentID: String) -> Bool {
+        disabledEnvironmentIDs.contains(environmentID)
+    }
+
+    public func customDirectAddresses(for environmentID: String) -> [String] {
+        customDirectAddressesByEnv[environmentID] ?? []
+    }
+
+    /// Prepends user-added custom direct addresses ahead of existing direct endpoints with
+    /// case-insensitive deduplication so user LAN/Tailnet overrides are dialed first.
+    public func mergedDirectAddresses(for environmentID: String, existing: [String]) -> [String] {
+        let custom = customDirectAddresses(for: environmentID)
+        var seen = Set<String>()
+        var merged: [String] = []
+        merged.reserveCapacity(custom.count + existing.count)
+        for raw in custom + existing {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            if seen.insert(trimmed.lowercased()).inserted {
+                merged.append(trimmed)
+            }
+        }
+        return merged
+    }
+
+    /// Infers route kind when direct addresses are present, upgrading relay-only records when
+    /// the user adds custom LAN or Tailnet direct hints.
+    public func inferredRouteKindRaw(for direct: [String], fallbackRaw: String) -> String {
+        guard !direct.isEmpty else { return fallbackRaw }
+        if direct.contains(where: Self.isTailnetAddress) {
+            return ConnectionRouteKind.tailscaleDirect.rawValue
+        }
+        if fallbackRaw == ConnectionRouteKind.penRelay.rawValue || fallbackRaw.isEmpty {
+            return ConnectionRouteKind.directLAN.rawValue
+        }
+        return fallbackRaw
+    }
+
+    private static func isTailnetAddress(_ address: String) -> Bool {
+        let lower = address.lowercased()
+        if lower.hasPrefix("[fd7a:115c:a1e0:") || lower.contains(".ts.net") { return true }
+        if lower.hasPrefix("100.") {
+            let parts = lower.split(separator: ".")
+            if parts.count >= 2, let second = Int(parts[1]), (64...127).contains(second) { return true }
+        }
+        return false
+    }
+}
+
+/// Non-isolated, thread-safe reader backing `SettingsMachineDeviceOverridesStore` so transport
+/// components read overrides synchronously without hopping onto `@MainActor`.
+public final class MachineDeviceOverridesSource: @unchecked Sendable {
+    public static let defaultKeyPrefix = "goat.native.ios.machines.v1."
+    public static let shared = MachineDeviceOverridesSource(defaults: .standard, keyPrefix: defaultKeyPrefix)
+
+    private struct StoredAddress: Codable, Equatable {
+        let id: String
+        let address: String
+        let subtitle: String
+    }
+
+    public let keyPrefix: String
+    private let defaults: UserDefaults
+    public let notificationCenter: NotificationCenter
+
+    public init(
+        defaults: UserDefaults = .standard,
+        keyPrefix: String = MachineDeviceOverridesSource.defaultKeyPrefix,
+        notificationCenter: NotificationCenter = .default
+    ) {
+        self.defaults = defaults
+        self.keyPrefix = keyPrefix
+        self.notificationCenter = notificationCenter
+    }
+
+    var disabledKey: String { keyPrefix + "disabled" }
+    var addressesKey: String { keyPrefix + "directAddresses" }
+    var hubKey: String { keyPrefix + "selectedHubId" }
+
+    public func snapshot() -> MachineDeviceOverridesSnapshot {
+        let disabled = Set((defaults.stringArray(forKey: disabledKey) ?? []).compactMap { raw -> String? in
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        })
+        var addressesByEnv: [String: [String]] = [:]
+        if let data = defaults.data(forKey: addressesKey),
+           let decoded = try? JSONDecoder().decode([String: [StoredAddress]].self, from: data) {
+            for (envID, rows) in decoded {
+                let cleaned = rows.compactMap { row -> String? in
+                    let trimmed = row.address.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return trimmed.isEmpty ? nil : trimmed
+                }
+                if !cleaned.isEmpty { addressesByEnv[envID] = cleaned }
+            }
+        }
+        let rawHub = defaults.string(forKey: hubKey)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return MachineDeviceOverridesSnapshot(
+            disabledEnvironmentIDs: disabled,
+            customDirectAddressesByEnv: addressesByEnv,
+            selectedHubID: (rawHub?.isEmpty == false) ? rawHub : nil
+        )
+    }
+
+    /// Registers a notification observer filtered to this source's `keyPrefix` and dispatches
+    /// mutations onto `queue`. Caller owns removing the returned token on `notificationCenter`.
+    public func observeChanges(
+        on queue: DispatchQueue,
+        handler: @escaping @Sendable (_ kind: MachineDeviceOverridesChangeKind?, _ environmentID: String?) -> Void
+    ) -> any NSObjectProtocol {
+        let expectedPrefix = keyPrefix
+        return notificationCenter.addObserver(
+            forName: .goatMachineDeviceOverridesDidChange,
+            object: nil,
+            queue: nil
+        ) { notification in
+            if let postedPrefix = notification.userInfo?["keyPrefix"] as? String,
+               postedPrefix != expectedPrefix {
+                return
+            }
+            let kind = (notification.userInfo?["changeKind"] as? String)
+                .flatMap(MachineDeviceOverridesChangeKind.init(rawValue:))
+            let envID = notification.userInfo?["environmentID"] as? String
+            queue.async {
+                handler(kind, envID)
+            }
+        }
+    }
+}
+
 /// Persisted paired machine descriptor stored in native Keychain (`si.goat.goat2.native.secure-store.v1`)
 /// for zero-loss reconnect across app launches.
 public struct PersistedPairedMachineRecord: Codable, Sendable, Equatable {
@@ -74,6 +241,7 @@ public final class NativePairedMachineStore: @unchecked Sendable {
     private let backend: any KeychainStorageBackend
     private let accessGroup: String?
     private let service: String
+    public let overridesSource: MachineDeviceOverridesSource
     private let cacheLock = NSLock()
     private var memoryCache: [String: String] = [:]
     private var usedDefaultAccessGroupFallback = false
@@ -82,12 +250,82 @@ public final class NativePairedMachineStore: @unchecked Sendable {
     public init(
         backend: any KeychainStorageBackend = SecurityFrameworkKeychainBackend(),
         accessGroup: String? = nil,
-        service: String = LegacyExpoSecureStoreReader.defaultNativeService
+        service: String = LegacyExpoSecureStoreReader.defaultNativeService,
+        overridesSource: MachineDeviceOverridesSource = .shared
     ) {
         let trimmed = accessGroup?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.backend = backend
         self.accessGroup = (trimmed?.isEmpty == false) ? trimmed : nil
         self.service = service
+        self.overridesSource = overridesSource
+    }
+
+    /// Reads the latest phone-local overrides snapshot (disabled hosts, custom direct addresses, stored Hub).
+    public func currentOverrides() -> MachineDeviceOverridesSnapshot {
+        overridesSource.snapshot()
+    }
+
+    /// True when `environmentID` is not disabled in `SettingsMachineDeviceOverridesStore`.
+    public func isMachineEnabled(_ environmentID: String) -> Bool {
+        !overridesSource.snapshot().isDisabled(environmentID)
+    }
+
+    /// Stored Hub environment ID from phone-local overrides (`storedHubId`), if set.
+    public func storedHubID() -> String? {
+        overridesSource.snapshot().selectedHubID
+    }
+
+    /// Applies user-added custom direct addresses onto a persisted paired machine record without
+    /// mutating Keychain storage, keeping user direct hints ahead of host-discovered direct routes.
+    public func effectiveRecord(
+        for record: PersistedPairedMachineRecord,
+        overrides: MachineDeviceOverridesSnapshot? = nil
+    ) -> PersistedPairedMachineRecord {
+        let resolved = overrides ?? overridesSource.snapshot()
+        let mergedDirect = resolved.mergedDirectAddresses(
+            for: record.environmentID,
+            existing: record.direct
+        )
+        guard mergedDirect != record.direct else {
+            return record
+        }
+        let nextRouteKindRaw = resolved.inferredRouteKindRaw(
+            for: mergedDirect,
+            fallbackRaw: record.routeKindRaw
+        )
+        let nextHostAddress = mergedDirect.first ?? record.hostAddress
+        return PersistedPairedMachineRecord(
+            environmentID: record.environmentID,
+            nodeID: record.nodeID,
+            displayName: record.displayName,
+            remoteNoisePubB64: record.remoteNoisePubB64,
+            relays: record.relays,
+            direct: mergedDirect,
+            hostAddress: nextHostAddress,
+            routeKindRaw: nextRouteKindRaw,
+            phoneKeyRef: record.phoneKeyRef
+        )
+    }
+
+    /// Resolves the Home Hub environment ID respecting `storedHubId` precedence and excluding
+    /// disabled hosts (`seq 755 P0-2`). Returns `nil` when every paired machine is disabled.
+    public func resolvePreferredHubID(
+        among machineOrder: [String],
+        activeMachineID: String?,
+        overrides: MachineDeviceOverridesSnapshot? = nil
+    ) -> String? {
+        let resolved = overrides ?? overridesSource.snapshot()
+        if let selectedHub = resolved.selectedHubID,
+           machineOrder.contains(selectedHub),
+           !resolved.isDisabled(selectedHub) {
+            return selectedHub
+        }
+        if let active = activeMachineID,
+           machineOrder.contains(active),
+           !resolved.isDisabled(active) {
+            return active
+        }
+        return machineOrder.first { !resolved.isDisabled($0) }
     }
 
     var keychainBackend: any KeychainStorageBackend { backend }
@@ -315,11 +553,24 @@ public final class NativePairedMachineStore: @unchecked Sendable {
     }
 
     public func loadActiveMachineID() -> String? {
-        guard let raw = readString(forKey: Self.nativeActiveMachineKey) else {
-            return nil
+        let overrides = overridesSource.snapshot()
+        let persisted = loadPairedMachines()
+        let raw = readString(forKey: Self.nativeActiveMachineKey)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let savedActive = (raw?.isEmpty == false) ? raw : nil
+
+        if let hubID = overrides.selectedHubID,
+           !overrides.isDisabled(hubID),
+           (persisted.isEmpty || persisted.contains(where: { $0.environmentID == hubID })) {
+            return hubID
         }
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
+        if let savedActive {
+            if !overrides.isDisabled(savedActive) {
+                return savedActive
+            }
+            return persisted.first(where: { !overrides.isDisabled($0.environmentID) })?.environmentID
+        }
+        return nil
     }
 
     public func saveActiveMachineID(_ environmentID: String?) {

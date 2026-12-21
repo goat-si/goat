@@ -477,10 +477,10 @@ public protocol SettingsHostExecutionMachineServing: AnyObject {
 }
 
 /// Persists phone-local Paired Hosts overrides (enable/disable, user-added direct LAN/Tailnet
-/// addresses, and selected Hub environment) across navigations and app launches (`P1-27`).
+/// addresses, and selected Hub environment) across navigations and app launches (`P1-27`, `seq 755 P0-2`).
 @MainActor
 public final class SettingsMachineDeviceOverridesStore {
-    public static let shared = SettingsMachineDeviceOverridesStore()
+    public static let shared = SettingsMachineDeviceOverridesStore(source: .shared)
 
     private struct StoredAddress: Codable, Equatable {
         let id: String
@@ -488,17 +488,37 @@ public final class SettingsMachineDeviceOverridesStore {
         let subtitle: String
     }
 
+    public nonisolated let source: MachineDeviceOverridesSource
     private let defaults: UserDefaults
     private let keyPrefix: String
 
-    public init(defaults: UserDefaults = .standard, keyPrefix: String = "goat.native.ios.machines.v1.") {
+    public init(
+        defaults: UserDefaults = .standard,
+        keyPrefix: String = MachineDeviceOverridesSource.defaultKeyPrefix,
+        notificationCenter: NotificationCenter = .default
+    ) {
         self.defaults = defaults
         self.keyPrefix = keyPrefix
+        self.source = MachineDeviceOverridesSource(
+            defaults: defaults,
+            keyPrefix: keyPrefix,
+            notificationCenter: notificationCenter
+        )
+    }
+
+    private init(source: MachineDeviceOverridesSource) {
+        self.defaults = .standard
+        self.keyPrefix = source.keyPrefix
+        self.source = source
     }
 
     private var disabledKey: String { keyPrefix + "disabled" }
     private var addressesKey: String { keyPrefix + "directAddresses" }
     private var hubKey: String { keyPrefix + "selectedHubId" }
+
+    public nonisolated func snapshot() -> MachineDeviceOverridesSnapshot {
+        source.snapshot()
+    }
 
     public func isEnabled(environmentID: String) -> Bool {
         let disabled = Set(defaults.stringArray(forKey: disabledKey) ?? [])
@@ -507,20 +527,15 @@ public final class SettingsMachineDeviceOverridesStore {
 
     public func setEnabled(_ enabled: Bool, for environmentID: String) {
         var disabled = Set(defaults.stringArray(forKey: disabledKey) ?? [])
-        if enabled {
-            disabled.remove(environmentID)
-        } else {
-            disabled.insert(environmentID)
-        }
+        if enabled { disabled.remove(environmentID) } else { disabled.insert(environmentID) }
         defaults.set(disabled.sorted(), forKey: disabledKey)
+        postDidChange(kind: .enabled, environmentID: environmentID)
     }
 
     public func directAddresses(for environmentID: String) -> [SettingsDirectAddressEntry] {
         guard let data = defaults.data(forKey: addressesKey),
               let map = try? JSONDecoder().decode([String: [StoredAddress]].self, from: data),
-              let rows = map[environmentID] else {
-            return []
-        }
+              let rows = map[environmentID] else { return [] }
         return rows.map {
             SettingsDirectAddressEntry(id: $0.id, address: $0.address, subtitle: $0.subtitle, isUserAdded: true)
         }
@@ -535,14 +550,9 @@ public final class SettingsMachineDeviceOverridesStore {
         let userOnly = entries.filter(\.isUserAdded).map {
             StoredAddress(id: $0.id, address: $0.address, subtitle: $0.subtitle)
         }
-        if userOnly.isEmpty {
-            map.removeValue(forKey: environmentID)
-        } else {
-            map[environmentID] = userOnly
-        }
-        if let encoded = try? JSONEncoder().encode(map) {
-            defaults.set(encoded, forKey: addressesKey)
-        }
+        if userOnly.isEmpty { map.removeValue(forKey: environmentID) } else { map[environmentID] = userOnly }
+        if let encoded = try? JSONEncoder().encode(map) { defaults.set(encoded, forKey: addressesKey) }
+        postDidChange(kind: .directAddresses, environmentID: environmentID)
     }
 
     public var selectedHubID: String? {
@@ -552,19 +562,28 @@ public final class SettingsMachineDeviceOverridesStore {
 
     public func setSelectedHubID(_ environmentID: String?) {
         let trimmed = environmentID?.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let trimmed, !trimmed.isEmpty {
-            defaults.set(trimmed, forKey: hubKey)
-        } else {
-            defaults.removeObject(forKey: hubKey)
-        }
+        if let trimmed, !trimmed.isEmpty { defaults.set(trimmed, forKey: hubKey) } else { defaults.removeObject(forKey: hubKey) }
+        postDidChange(kind: .selectedHub, environmentID: trimmed)
     }
 
     public func forget(environmentID: String) {
-        setEnabled(true, for: environmentID)
-        saveDirectAddresses([], for: environmentID)
-        if selectedHubID == environmentID {
-            setSelectedHubID(nil)
+        var disabled = Set(defaults.stringArray(forKey: disabledKey) ?? [])
+        disabled.remove(environmentID)
+        defaults.set(disabled.sorted(), forKey: disabledKey)
+        if let data = defaults.data(forKey: addressesKey),
+           var map = try? JSONDecoder().decode([String: [StoredAddress]].self, from: data),
+           map.removeValue(forKey: environmentID) != nil,
+           let encoded = try? JSONEncoder().encode(map) {
+            defaults.set(encoded, forKey: addressesKey)
         }
+        if selectedHubID == environmentID { defaults.removeObject(forKey: hubKey) }
+        postDidChange(kind: .forget, environmentID: environmentID)
+    }
+
+    private func postDidChange(kind: MachineDeviceOverridesChangeKind, environmentID: String?) {
+        var userInfo: [String: Any] = ["keyPrefix": source.keyPrefix, "changeKind": kind.rawValue]
+        if let environmentID, !environmentID.isEmpty { userInfo["environmentID"] = environmentID }
+        source.notificationCenter.post(name: .goatMachineDeviceOverridesDidChange, object: source, userInfo: userInfo)
     }
 }
 
