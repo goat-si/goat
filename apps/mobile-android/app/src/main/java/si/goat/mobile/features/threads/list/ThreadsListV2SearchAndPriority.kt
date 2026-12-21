@@ -349,6 +349,7 @@ internal fun threadScopeKey(thread: ThreadSummary): String = "${thread.environme
 internal fun extractFolderName(workspaceRoot: String?): String? {
     val trimmed = workspaceRoot?.trim()?.trimEnd('/', '\\') ?: return null
     if (trimmed.isEmpty()) return null
+    projectFolderLabel(trimmed)?.takeIf { it.isNotBlank() }?.let { return it }
     val slash = maxOf(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'))
     return if (slash >= 0) trimmed.substring(slash + 1).ifEmpty { null } else trimmed
 }

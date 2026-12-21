@@ -167,8 +167,8 @@ class Wave12F2GoatBotTest {
 
     @Test
     fun n3_09_composerMenuOrderGatingAndAndroidVoiceHidden() {
-        assertFalse(
-            "RN native/voiceTranscription.ts returns null on Android so dictation mic stays hidden",
+        assertTrue(
+            "Beta 16 S1-04 enables Android voice dictation & LiveVoiceV2 trigger in GoatBotComposerBar",
             GoatBotVoiceSupport.TRANSCRIBER_AVAILABLE_ANDROID,
         )
         val fullSnap = GoatBotFullSnapshot(

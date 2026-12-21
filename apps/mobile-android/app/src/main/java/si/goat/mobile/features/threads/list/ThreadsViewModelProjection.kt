@@ -320,6 +320,7 @@ internal fun initialThreadsUiState(
         rowActions = seamInputs.rowActions,
         shellSummaryCounts = seamInputs.seam.shellSummaryCounts,
         feedbackMessage = chrome.feedbackMessage,
+        unsentDraftCount = seamInputs.drafts.size,
     )
 }
 
@@ -495,6 +496,7 @@ internal fun combineHeavyProjectionWithChrome(
         rowActions = rowActions,
         shellSummaryCounts = shellSummaryCounts,
         feedbackMessage = chrome.feedbackMessage,
+        unsentDraftCount = heavy.partition.unsentDraftCount,
     )
 }
 
@@ -615,6 +617,7 @@ internal fun projectThreadsUiState(
         rowActions = seamInputs.rowActions,
         shellSummaryCounts = seamInputs.seam.shellSummaryCounts,
         feedbackMessage = localState.feedbackMessage,
+        unsentDraftCount = partition.unsentDraftCount,
     )
     return ThreadsUiProjection(uiState = uiState, partition = partition)
 }

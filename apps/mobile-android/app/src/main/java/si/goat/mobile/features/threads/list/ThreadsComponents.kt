@@ -83,6 +83,7 @@ internal fun ThreadListV2Row(
     menuExpanded: Boolean = false,
     onMenuExpandedChange: (Boolean) -> Unit = {},
     onRowAction: (ThreadRowAction) -> Unit = {},
+    liveTickNowMs: Long? = null,
 ) {
     var snoozeMenuOpen by remember(entry.key) { mutableStateOf(false) }
 
@@ -191,6 +192,7 @@ internal fun ThreadListV2Row(
                     onLongPress = openContextMenu,
                     onOpenPullRequest = onOpenPullRequest,
                     onDismissWoke = onDismissWoke,
+                    liveTickNowMs = liveTickNowMs,
                 )
                 ThreadListV2RowVariant.SLIM -> ThreadListV2SlimRow(
                     entry = entry,
@@ -223,6 +225,7 @@ private fun ThreadListV2CardRow(
     onLongPress: (() -> Unit)?,
     onOpenPullRequest: (GoatRoute) -> Unit,
     onDismissWoke: (() -> Unit)?,
+    liveTickNowMs: Long? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
@@ -288,6 +291,7 @@ private fun ThreadListV2CardRow(
                     entry = entry,
                     colors = colors,
                     onDismissWoke = onDismissWoke,
+                    liveTickNowMs = liveTickNowMs,
                 )
             }
 
@@ -313,6 +317,7 @@ private fun CardTrailingCluster(
     entry: ThreadListV2Entry.ThreadRow,
     colors: GoatColorTokens,
     onDismissWoke: (() -> Unit)?,
+    liveTickNowMs: Long? = null,
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -369,11 +374,19 @@ private fun CardTrailingCluster(
                 }
             }
 
-            entry.statusWord != null -> StatusWordBadge(
-                word = entry.statusWord,
-                durationLabel = entry.workingDurationLabel,
-                colors = colors,
-            )
+            entry.statusWord != null -> {
+                val startedAt = entry.thread.activeRunStartedAtMs
+                val effectiveDuration = if (liveTickNowMs != null && startedAt != null) {
+                    formatVisibleElapsedDuration(startedAt, liveTickNowMs)
+                } else {
+                    entry.workingDurationLabel
+                }
+                StatusWordBadge(
+                    word = entry.statusWord,
+                    durationLabel = effectiveDuration,
+                    colors = colors,
+                )
+            }
 
             entry.timeLabel.isNotEmpty() -> Text(
                 text = entry.timeLabel,

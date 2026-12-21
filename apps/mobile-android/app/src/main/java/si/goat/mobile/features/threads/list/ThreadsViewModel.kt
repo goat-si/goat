@@ -502,8 +502,30 @@ class ThreadsViewModel(
         filterStore.toggleSettledShelf()
     }
 
-    fun toggleLaunchGroup(parentKey: String, expanded: Boolean) =
+    /**
+     * Toggles a launch group (`PR #6838`, `PR #6404`):
+     * - Collapsing resets its bumped child limit back to the 25-row initial window (`saved-group 25-cap`).
+     * - Expanding triggers a lazy index read if fewer than one 25-row page is loaded locally.
+     */
+    fun toggleLaunchGroup(parentKey: String, expanded: Boolean) {
+        if (expanded) {
+            partitionLocal.update { state ->
+                if (parentKey in state.launchGroupLimits) {
+                    state.copy(launchGroupLimits = state.launchGroupLimits - parentKey)
+                } else {
+                    state
+                }
+            }
+        } else {
+            val groupEntry = lastPartition.entries
+                .filterIsInstance<ThreadListV2Entry.LaunchGroupRow>()
+                .firstOrNull { it.parentKey == parentKey }
+            if (groupEntry != null && opensWithLaunchRead(groupEntry.loaded) && listClient != null) {
+                refreshIndexPageScope()
+            }
+        }
         filterStore.toggleLaunchGroup(parentKey, expanded)
+    }
 
     fun toggleBotsFold() {
         partitionLocal.update { it.copy(botsFoldExpanded = !it.botsFoldExpanded) }
@@ -515,6 +537,9 @@ class ThreadsViewModel(
             state.copy(launchGroupLimits = state.launchGroupLimits + (parentKey to current + THREAD_LIST_V2_LAUNCH_PAGE))
         }
     }
+
+    internal fun launchGroupLimitForTest(parentKey: String): Int =
+        partitionLocal.value.launchGroupLimits[parentKey] ?: THREAD_LIST_V2_LAUNCH_PAGE
 
     fun markAllPriorityRead() = runPriorityReadPlan(lastPartition.priorityMarkAllPlan)
 

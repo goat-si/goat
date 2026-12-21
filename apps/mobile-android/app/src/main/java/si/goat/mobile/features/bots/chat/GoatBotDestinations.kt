@@ -15,6 +15,8 @@ import si.goat.mobile.core.models.BotSummary
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.storage.AndroidBiometricApprovalAuthorizer
 import si.goat.mobile.core.storage.BiometricAuthorizationResult
+import si.goat.mobile.features.liveview.overlay.wave11fDictationTranscriber
+import si.goat.mobile.features.liveview.overlay.wave11fServicesFor
 import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.features.richcontent.genui.card.genUiWorkspaceRelativePathOrNull
 import si.goat.mobile.features.richcontent.markdown.fileRoutePathSegments
@@ -130,6 +132,9 @@ fun GoatDestinationRegistry.registerGoatBot(coreClient: GoatCoreClient) {
             },
             useAmbientNavigator = true,
             richContentScope = richScope,
+            voiceTranscriber = remember(coreClient) {
+                wave11fDictationTranscriber(coreClient, wave11fServicesFor(coreClient))
+            },
         )
     }
 }

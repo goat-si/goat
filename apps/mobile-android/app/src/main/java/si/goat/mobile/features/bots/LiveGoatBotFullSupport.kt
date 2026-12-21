@@ -311,6 +311,7 @@ internal object LiveGoatBotFullSupport {
                     val answerIndex = ask?.selectedAnswer?.let { selected ->
                         options.indexOfFirst { it.equals(selected, ignoreCase = true) }.takeIf { it >= 0 }
                     }
+                    val answeredText = ask?.selectedAnswer?.takeIf { answerIndex == null && it.isNotBlank() }
                     if (text.isNotBlank() || options.isNotEmpty()) {
                         projected.add(
                             GoatBotEntry.Bot(
@@ -322,6 +323,7 @@ internal object LiveGoatBotFullSupport {
                                 answerIndex = answerIndex,
                                 askId = ask?.askId,
                                 questionId = ask?.questionId,
+                                answeredText = answeredText,
                             ),
                         )
                     }
@@ -588,6 +590,8 @@ internal object LiveGoatBotFullSupport {
                         threads = threads,
                         ownThread = threads.firstOrNull(),
                         activityPreview = activityPreview,
+                        summary = t.string("summary"),
+                        snoozed = t.optBoolean("snoozed", false) || stateStr == "snoozed",
                     ),
                 )
             }

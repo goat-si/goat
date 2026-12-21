@@ -269,6 +269,34 @@ class GoatBotFullViewModel(
         }
     }
 
+    fun answerQuestionFreeform(messageId: String, text: String) {
+        val state = _uiState.value
+        val trimmed = text.trim()
+        val question = state.snapshot?.entries?.filterIsInstance<GoatBotEntry.Bot>()?.firstOrNull { it.id == messageId }
+        if (trimmed.isEmpty() || messageId in state.answeringMessageIds || question == null || !question.isQuestionOpen) return
+        edit { it.copy(answeringMessageIds = it.answeringMessageIds + messageId, actionErrorMessage = null) }
+        viewModelScope.launch {
+            try {
+                writeMutex.withLock {
+                    when (val result = service.answerQuestionFreeform(messageId, trimmed)) {
+                        is M4CResult.Failure -> edit { it.copy(actionErrorMessage = result.error.message) }
+                        is M4CResult.Success -> applySnapshot(result.value)
+                    }
+                }
+            } finally {
+                edit { it.copy(answeringMessageIds = it.answeringMessageIds - messageId) }
+            }
+        }
+    }
+
+    fun recordConversationVisit(visitedAtMillis: Long) {
+        val snap = _uiState.value.snapshot ?: return
+        val envId = snap.environmentId ?: return
+        val threadId = snap.activeThreadId ?: return
+        val persisted = GoatBotVisitStore.recordVisit(envId, threadId, visitedAtMillis) ?: return
+        viewModelScope.launch { service.markVisited(threadId, persisted) }
+    }
+
     fun setRoutineEnabled(routineId: String, enabled: Boolean) {
         val state = _uiState.value
         if (routineId in state.togglingRoutineIds || routineEdits.state.value.busy || state.snapshot?.isOnline != true ||
@@ -371,6 +399,13 @@ class GoatBotFullViewModel(
     fun selectHomeTab(tab: GoatBotHomeTab) = edit { it.copy(homeTab = tab) }
 
     fun toggleShowAllFinishedTasks() = edit { it.copy(showAllFinishedTasks = !it.showAllFinishedTasks) }
+
+    fun toggleWorkTaskExpanded(taskId: String) = edit { state ->
+        val next = if (taskId in state.expandedWorkTaskIds) state.expandedWorkTaskIds - taskId else state.expandedWorkTaskIds + taskId
+        state.copy(expandedWorkTaskIds = next)
+    }
+
+    fun toggleShowSnoozedTasks() = edit { it.copy(showSnoozedTasks = !it.showSnoozedTasks) }
 
     fun hideSuggestion(suggestionId: GoatBotSuggestionId) = runMutating(
         markBusy = { it.copy(actionErrorMessage = null) }, clearBusy = { it }, call = { service.hideSuggestion(suggestionId) },
