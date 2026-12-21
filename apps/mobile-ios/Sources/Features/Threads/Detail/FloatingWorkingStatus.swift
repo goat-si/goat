@@ -488,7 +488,10 @@ public final class ThreadRunStopCoordinator {
     }
 
     func clear(for viewModel: ThreadDetailViewModel) {
-        let key = ObjectIdentifier(viewModel)
+        clear(forID: ObjectIdentifier(viewModel))
+    }
+
+    func clear(forID key: ObjectIdentifier) {
         if let existing = records.removeValue(forKey: key) {
             existing.timerTask?.cancel()
             revision &+= 1
@@ -516,6 +519,13 @@ public final class ThreadRunStopCoordinator {
         guard let record = records[key], record.owner === viewModel else { return nil }
         let runStillActive = viewModel.isStoppingRun || viewModel.isStreamingActive || viewModel.runState.canStop || record.isForceStopping
         guard runStillActive else { return nil }
+        if !record.isForceStopping,
+           let tracked = record.runID,
+           let current = viewModel.activeRunIDForStop,
+           !current.isEmpty,
+           current != tracked {
+            return nil
+        }
         return record.state
     }
 
@@ -523,7 +533,10 @@ public final class ThreadRunStopCoordinator {
         let key = ObjectIdentifier(viewModel)
         guard var record = records[key], record.owner === viewModel, record.generation == expectedGeneration else { return }
         let runStillActive = viewModel.isStoppingRun || viewModel.isStreamingActive || viewModel.runState.canStop
-        if runStillActive {
+        let runChanged = record.runID.flatMap { tracked in
+            viewModel.activeRunIDForStop.map { !$0.isEmpty && $0 != tracked }
+        } ?? false
+        if runStillActive && !runChanged {
             record.state = .unresponsive
             record.timerTask = nil
             records[key] = record
@@ -544,9 +557,13 @@ public final class ThreadRunStopCoordinator {
 /// Recessed Precision stop / unresponsive Force-stop status strip mounted in `ThreadDetailView`'s
 /// pending slot above the composer (RN `ThreadDetailScreen.tsx:825-853`).
 struct ThreadRunStopBannerView: View {
+    private struct ForceStopConfirmTarget: Equatable {
+        let runID: String?
+    }
+
     @Environment(\.goatPalette) private var palette
     @Bindable var viewModel: ThreadDetailViewModel
-    @State private var confirmForceStop = false
+    @State private var pendingForceStopTarget: ForceStopConfirmTarget?
 
     var body: some View {
         if let status = FloatingWorkingStatus.runStopStatus(for: viewModel) {
@@ -567,7 +584,10 @@ struct ThreadRunStopBannerView: View {
                 Spacer(minLength: 8)
                 if status.action == .forceStop, let actionLabel = status.actionLabel {
                     Button(actionLabel) {
-                        confirmForceStop = true
+                        // Snapshot the stuck runID at tap time so an open alert can never hit a newer run.
+                        let pinnedRunID = ThreadRunStopCoordinator.shared.trackedRunID(for: viewModel)
+                            ?? viewModel.activeRunIDForStop
+                        pendingForceStopTarget = ForceStopConfirmTarget(runID: pinnedRunID)
                     }
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(palette.danger.color)
@@ -591,12 +611,20 @@ struct ThreadRunStopBannerView: View {
             .padding(.bottom, 8)
             .threadFeedTapExcluded()
             .accessibilityElement(children: .contain)
-            .alert("Force stop the agent?", isPresented: $confirmForceStop) {
+            .alert(
+                "Force stop the agent?",
+                isPresented: Binding(
+                    get: { pendingForceStopTarget != nil },
+                    set: { if !$0 { pendingForceStopTarget = nil } }
+                ),
+                presenting: pendingForceStopTarget
+            ) { target in
                 Button("Force stop", role: .destructive) {
-                    Task { _ = await viewModel.forceStopActiveRun() }
+                    let pinned = target.runID
+                    Task { _ = await viewModel.forceStopActiveRun(runID: pinned) }
                 }
                 Button("Cancel", role: .cancel) {}
-            } message: {
+            } message: { _ in
                 Text("It has not answered Stop. Force stop ends the turn and kills the agent's processes, unless other working threads share them.")
             }
         }
@@ -699,5 +727,59 @@ struct ThreadSessionStatusSheetView: View {
                 .textSelection(.enabled)
         }
         .padding(.vertical, 2)
+    }
+}
+
+/// Lifecycle modifier synchronizing slash-command intercept handlers (without retaining `ThreadDetailView`)
+/// and clearing `ThreadRunStopCoordinator` on run completion, split-view thread swap, or disappear.
+struct ThreadSlashAndStopLifecycleModifier: ViewModifier {
+    let viewModel: ThreadDetailViewModel
+    let chrome: ThreadChromeViewModel
+    let hasBoard: Bool
+    let canOpenUsage: Bool
+    let navigator: GoatNavigator?
+    @Binding var isSessionStatusSheetPresented: Bool
+
+    private var isRunActive: Bool {
+        viewModel.isStreamingActive || viewModel.runState.canStop || viewModel.isStoppingRun
+    }
+
+    private func syncHandlers() {
+        let statusBinding = $isSessionStatusSheetPresented
+        viewModel.configureSlashInterceptHandlers(
+            ComposerSlashInterceptHandlers(
+                boardOffered: hasBoard,
+                usageLimitsOffered: canOpenUsage,
+                onOpenStatus: { statusBinding.wrappedValue = true },
+                onOpenBoard: hasBoard ? { [weak chrome] in
+                    chrome?.perform(.openBoard, destinations: .none, messages: [])
+                } : nil,
+                onOpenUsageLimits: canOpenUsage ? { [weak navigator] in
+                    guard let navigator, let route = GoatRoute.settingsPageRoute(.settingsUsage) else { return false }
+                    navigator.navigate(route)
+                    return true
+                } : nil
+            )
+        )
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { syncHandlers() }
+            .onChange(of: ObjectIdentifier(viewModel)) { oldID, _ in
+                ThreadSlashInterceptRegistry.shared.remove(forID: oldID)
+                ThreadRunStopCoordinator.shared.clear(forID: oldID)
+                syncHandlers()
+            }
+            .onChange(of: hasBoard) { _, _ in syncHandlers() }
+            .onChange(of: canOpenUsage) { _, _ in syncHandlers() }
+            .onChange(of: viewModel.isDetailLoaded) { _, _ in syncHandlers() }
+            .onChange(of: isRunActive) { _, active in
+                if !active { ThreadRunStopCoordinator.shared.clear(for: viewModel) }
+            }
+            .onDisappear {
+                viewModel.clearSlashInterceptHandlers()
+                ThreadRunStopCoordinator.shared.clear(for: viewModel)
+            }
     }
 }
