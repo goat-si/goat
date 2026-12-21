@@ -7,6 +7,7 @@ import SwiftUI
 
 public struct DecisionHistoryScreenView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable var viewModel: DecisionHistoryViewModel
     /// Nil hides Pair machine (its Add Environment destination is not registered yet).
     private let onPairMachine: (() -> Void)?
@@ -21,7 +22,12 @@ public struct DecisionHistoryScreenView: View {
             DecisionHistoryContent(viewModel: viewModel, onPairMachine: onPairMachine)
         }
         .background(palette.sheet.color.ignoresSafeArea())
-        .navigationTitle(DecisionHistoryRules.title)
+        .navigationTitle(
+            MobileFeatureL10n.string(
+                .inboxDecisionHistory,
+                locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+            )
+        )
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
