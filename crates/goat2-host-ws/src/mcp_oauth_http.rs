@@ -454,9 +454,9 @@ async fn get_callback(
             format!("{scheme}://oauth/connector-callback?state={encoded_state}&result={result}");
         if let Ok(loc) = HeaderValue::from_str(&location) {
             let mut resp = StatusCode::FOUND.into_response();
+            attach_no_store_headers(&mut resp);
             let h = resp.headers_mut();
             h.insert(header::LOCATION, loc);
-            h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
             h.insert(
                 header::REFERRER_POLICY,
                 HeaderValue::from_static("no-referrer"),
