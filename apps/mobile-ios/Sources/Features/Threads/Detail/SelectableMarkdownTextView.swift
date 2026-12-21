@@ -213,7 +213,7 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    func makeUIView(context: Context) -> GoatSelectableProseUITextView {
+    private static func makeConfiguredTextView() -> GoatSelectableProseUITextView {
         let view = GoatSelectableProseUITextView()
         view.isEditable = false
         view.isSelectable = true
@@ -230,10 +230,35 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
         view.showsVerticalScrollIndicator = false
         view.showsHorizontalScrollIndicator = false
         view.adjustsFontForContentSizeCategory = false
-        view.delegate = context.coordinator
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         view.setContentHuggingPriority(.required, for: .vertical)
         return view
+    }
+
+    func makeUIView(context: Context) -> GoatSelectableProseUITextView {
+        let view = GoatSelectableProseUITextViewPool.shared.dequeueOrCreate {
+            Self.makeConfiguredTextView()
+        }
+        view.delegate = context.coordinator
+        return view
+    }
+
+    static func dismantleUIView(_ uiView: GoatSelectableProseUITextView, coordinator: Coordinator) {
+        if uiView.isFirstResponder {
+            uiView.resignFirstResponder()
+        }
+        uiView.delegate = nil
+        uiView.selectedTextRange = nil
+        uiView.attributedText = nil
+        uiView.quoteFillColor = .clear
+        uiView.quoteBorderColor = .clear
+        uiView.contentOffset = .zero
+        uiView.textContainer.size = CGSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
+        uiView.invalidateIntrinsicContentSize()
+        coordinator.lastAppliedCacheKey = nil
+        coordinator.menusByKey = [:]
+        coordinator.menuOnlyLinks = []
+        GoatSelectableProseUITextViewPool.shared.recycle(uiView)
     }
 
     func updateUIView(_ view: GoatSelectableProseUITextView, context: Context) {

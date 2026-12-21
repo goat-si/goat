@@ -270,12 +270,18 @@ enum ThreadMarkdownProseGroupBuilder {
     static func resetCacheForTesting() {
         cache.reset()
         SelectableMarkdownSizeCache.shared.reset()
+        #if canImport(UIKit)
+        GoatSelectableProseUITextViewPool.shared.reset()
+        #endif
     }
 
     @MainActor
     static func trimMemory() {
         cache.trimMemory()
         SelectableMarkdownSizeCache.shared.trimMemory()
+        #if canImport(UIKit)
+        GoatSelectableProseUITextViewPool.shared.trimMemory()
+        #endif
     }
 
     /// Collapses consecutive text-selectable blocks into `.proseGroup` segments while keeping

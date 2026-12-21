@@ -428,6 +428,60 @@ final class Build17ThreadScrollPerfTests: XCTestCase {
             "Non-interactive message rows MUST NOT subscribe to inlineAskDrafts, inFlightOutboxIDs, forkingRunID, or feedUpdateGeneration"
         )
     }
+
+    // MARK: - Bonus Addendum: GoatSelectableProseUITextViewPool Dequeue / Recycle / Cap / trimMemory
+
+    func testSelectableProseViewPoolDequeueRecycleCapDuplicateGuardAndTrimMemory() {
+        final class FakeTextView {
+            let id: Int
+            init(id: Int) { self.id = id }
+        }
+
+        let pool = GoatSelectableProseViewPool<FakeTextView>(capacity: 24)
+        XCTAssertEqual(pool.capacity, 24)
+        XCTAssertEqual(pool.count, 0)
+
+        var createdCount = 0
+        func makeView() -> FakeTextView {
+            createdCount += 1
+            return FakeTextView(id: createdCount)
+        }
+
+        // Empty pool allocates via factory (miss).
+        let first = pool.dequeueOrCreate(makeView)
+        XCTAssertEqual(first.id, 1)
+        XCTAssertEqual(createdCount, 1)
+        XCTAssertEqual(pool.stats().misses, 1)
+        XCTAssertEqual(pool.stats().hits, 0)
+
+        // Recycling returns it to pool; duplicate recycle of same instance is rejected.
+        XCTAssertTrue(pool.recycle(first))
+        XCTAssertFalse(pool.recycle(first), "Pool must never enqueue the exact same view instance twice")
+        XCTAssertEqual(pool.count, 1)
+
+        // Next dequeue reuses the warm recycled instance without calling factory (hit).
+        let reused = pool.dequeueOrCreate(makeView)
+        XCTAssertTrue(reused === first, "Dequeue must return the warm recycled view instance")
+        XCTAssertEqual(createdCount, 1)
+        XCTAssertEqual(pool.count, 0)
+        XCTAssertEqual(pool.stats().hits, 1)
+
+        // Cap enforcement at 24 views: 30 recycled views keep only 24.
+        for _ in 0..<30 {
+            _ = pool.recycle(makeView())
+        }
+        XCTAssertEqual(pool.count, 24, "Pool count must be strictly capped at 24")
+
+        // trimMemory() drains all pooled views immediately.
+        pool.trimMemory()
+        XCTAssertEqual(pool.count, 0, "trimMemory() must clear all pooled views")
+
+        // Volatile cache trim notification also drains the pool.
+        XCTAssertTrue(pool.recycle(makeView()))
+        XCTAssertEqual(pool.count, 1)
+        NotificationCenter.default.post(name: .goatVolatileCachesShouldTrim, object: nil)
+        XCTAssertEqual(pool.count, 0, ".goatVolatileCachesShouldTrim notification must clear pooled views")
+    }
 }
 
 // MARK: - Test Doubles
