@@ -87,6 +87,7 @@
   "settings.search.pageVoice.description": "Состояние локального движка речи, установленные модели речи, язык диктовки и настройки «нажать и говорить».",
   "settings.search.panelAnimationSpeed.description": "Длительность анимации при открытии и закрытии правых панелей и выдвижных терминалов.",
   "settings.search.prWatchStatus.description": "Актуальное состояние поддержки Forge на хосте для значков PR и отслеживания в панели «Пул-реквесты».",
+  "settings.search.privacyMask.description": "Визуально скрывает почту, домашние пути, токены и внутренние хосты при демонстрации экрана.",
   "settings.search.promptFont.description": "Шрифт и размер для поля ввода сообщений.",
   "settings.search.promptFont.title": "Шрифт промпта",
   "settings.search.providerHealthChecks.description": "Интервал фоновой проверки доступности провайдеров, статуса авторизации и моделей.",

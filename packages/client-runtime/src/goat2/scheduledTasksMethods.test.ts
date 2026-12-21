@@ -169,6 +169,12 @@ describe("GOAT 2 scheduled task methods", () => {
     expect(webhook.webhook?.hasSecret).toBe(true);
   });
 
+  it("uses the host ingress path when a webhook routine has no public URL", () => {
+    const local = adaptGoat2ScheduledTaskView({ ...WEBHOOK_VIEW, webhookUrl: null });
+    expect(local.webhook?.path).toBe("/v1/hooks/task-hook");
+    expect(local.webhook?.url).toBeNull();
+  });
+
   it("skips mcp_event routines in lists and never adapts one as another kind", async () => {
     const mcpEvent: ScheduledTaskView = {
       ...INTERVAL_VIEW,

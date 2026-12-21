@@ -87,6 +87,7 @@
   "settings.search.pageVoice.description": "ローカル音声エンジンの状態、インストール済みの音声モデル、音声入力の言語、プッシュトゥトークの設定。",
   "settings.search.panelAnimationSpeed.description": "右パネルとターミナルドロワーを開閉するときの遷移の長さです。",
   "settings.search.prWatchStatus.description": "PR チップと「プルリクエスト」パネルの監視のための、ホストの Git サービス対応のライブステータスです。",
+  "settings.search.privacyMask.description": "画面共有時にメールアドレス、ホームパス、トークン、内部ホストを視覚的にマスクします。",
   "settings.search.promptFont.description": "メッセージ入力欄のフォントとサイズです。",
   "settings.search.promptFont.title": "プロンプトのフォント",
   "settings.search.providerHealthChecks.description": "プロバイダーの稼働状況、認証状態、モデルのバックグラウンド更新間隔です。",

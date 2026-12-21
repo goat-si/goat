@@ -20,6 +20,7 @@ function loadInstallThreadPopouts() {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
   const created: FakePopoutWindow[] = [];
+  const contextMenuCalls: Array<{ readonly win: unknown; readonly options: unknown }> = [];
   class FakeBrowserWindow {
     readonly webContents: Record<string, unknown>;
     constructor() {
@@ -57,24 +58,34 @@ function loadInstallThreadPopouts() {
     process: { platform: "linux", env: {} },
     setTimeout,
     clearTimeout,
-    require: (id: string) =>
-      id === "electron"
-        ? {
-            BrowserWindow: FakeBrowserWindow,
-            nativeTheme: { shouldUseDarkColors: true },
-            screen: { getAllDisplays: () => [{ id: 1, bounds: { x: 0, y: 0, width: 1440, height: 900 }, workArea: { x: 0, y: 0, width: 1440, height: 900 } }] },
-          }
-        : require(id),
+    require: (id: string) => {
+      if (id === "electron") {
+        return {
+          BrowserWindow: FakeBrowserWindow,
+          nativeTheme: { shouldUseDarkColors: true },
+          screen: { getAllDisplays: () => [{ id: 1, bounds: { x: 0, y: 0, width: 1440, height: 900 }, workArea: { x: 0, y: 0, width: 1440, height: 900 } }] },
+        };
+      }
+      if (id.includes("guestContextMenu")) {
+        return {
+          installAppWindowContextMenu: (win: unknown, _log: unknown, options: unknown) => {
+            contextMenuCalls.push({ win, options });
+          },
+        };
+      }
+      return require(id);
+    },
   });
   return {
     installThreadPopouts: exports.installThreadPopouts as typeof import("./threadPopouts.ts").installThreadPopouts,
     created,
+    contextMenuCalls,
   };
 }
 
 describe("threadPopouts subframe navigation guard (#6835)", () => {
   it("allows exact trusted sandbox shells and local host render routes in popout subframes while blocking untrusted subframes and redirects", () => {
-    const { installThreadPopouts, created } = loadInstallThreadPopouts();
+    const { installThreadPopouts, created, contextMenuCalls } = loadInstallThreadPopouts();
     const applicationUrl = "goat2://app/";
     const hostHttpOrigin = loopbackHttpOriginFromWsUrl("ws://127.0.0.1:3873/ws");
     const isAppUrl = (url: string | undefined) =>
@@ -166,5 +177,9 @@ describe("threadPopouts subframe navigation guard (#6835)", () => {
     assert.equal(openVerdict?.action, "deny");
     assert.equal(openedExternal.includes("https://evil.example/"), false);
     assert.deepEqual(openedApp, []);
+
+    // 5. Popout window installs app-window context menu (#6817).
+    assert.equal(contextMenuCalls.length, 1);
+    assert.equal((contextMenuCalls[0]?.options as { isAppUrl?: unknown })?.isAppUrl, isAppUrl);
   });
 });

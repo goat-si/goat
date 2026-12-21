@@ -26,6 +26,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -335,7 +337,7 @@ private fun BrowserFlowSection(
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = "Try again",
+                    text = stringResource(R.string.action_try_again),
                     style = PairingText.smMedium,
                     color = colors.foreground,
                 )

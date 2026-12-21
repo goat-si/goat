@@ -189,6 +189,12 @@ CREATE TABLE IF NOT EXISTS webhook_capture_arms (
     task_id TEXT PRIMARY KEY NOT NULL REFERENCES scheduled_tasks(id) ON DELETE CASCADE,
     armed_at_ms INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS webhook_transfer_locks (
+    task_id TEXT PRIMARY KEY NOT NULL,
+    transfer_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS webhook_secret_rotations (
     task_id TEXT PRIMARY KEY NOT NULL REFERENCES scheduled_tasks(id) ON DELETE CASCADE,
     request_id TEXT NOT NULL
@@ -678,7 +684,7 @@ impl ScheduleStore {
                     timing_json = ?24,
                     gate_script = ?25,
                     gate_timeout_ms = ?26
-                 WHERE id = ?1",
+                 WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM webhook_transfer_locks WHERE task_id = ?1)",
                 params![
                     task.id,
                     task.project_id,
@@ -710,6 +716,7 @@ impl ScheduleStore {
             )
             .map_err(db_err)?;
         if changed == 0 {
+            transfer_unlocked(&self.conn, &task.id)?;
             return Err(ScheduleError::NotFound(format!(
                 "scheduled task '{}' not found",
                 task.id
@@ -722,12 +729,18 @@ impl ScheduleStore {
     pub fn delete_task(&mut self, id: &str) -> Result<bool, ScheduleError> {
         let changed = self
             .conn
-            .execute("DELETE FROM scheduled_tasks WHERE id = ?1", params![id])
+            .execute(
+                "DELETE FROM scheduled_tasks WHERE id = ?1 \
+                 AND NOT EXISTS (SELECT 1 FROM webhook_transfer_locks WHERE task_id = ?1)",
+                params![id],
+            )
             .map_err(db_err)?;
-        if changed > 0 {
-            self.record_write();
+        if changed == 0 {
+            transfer_unlocked(&self.conn, id)?;
+            return Ok(false);
         }
-        Ok(changed > 0)
+        self.record_write();
+        Ok(true)
     }
 
     pub fn list_tasks_by_bound_thread(
@@ -754,13 +767,31 @@ impl ScheduleStore {
         &mut self,
         thread_id: &str,
     ) -> Result<usize, ScheduleError> {
-        let changed = self
+        // One write transaction: a routine a webhook transfer owns refuses the whole delete, so nothing is
+        // deleted in part.
+        let tx = self
             .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(db_err)?;
+        let owned: Option<String> = tx
+            .query_row(
+                "SELECT t.id FROM scheduled_tasks t JOIN webhook_transfer_locks l ON l.task_id = t.id \
+                 WHERE t.bound_thread_id = ?1 LIMIT 1",
+                params![thread_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(db_err)?;
+        if let Some(id) = owned {
+            return Err(transfer_conflict(&id));
+        }
+        let changed = tx
             .execute(
                 "DELETE FROM scheduled_tasks WHERE bound_thread_id = ?1",
                 params![thread_id],
             )
             .map_err(db_err)?;
+        tx.commit().map_err(db_err)?;
         Ok(changed)
     }
 
@@ -1696,10 +1727,14 @@ impl ScheduleStore {
             .conn
             .execute(
                 "UPDATE scheduled_tasks SET webhook_token = ?2, updated_at_ms = ?3
-                 WHERE id = ?1 AND webhook_token IS NOT NULL",
+                 WHERE id = ?1 AND webhook_token IS NOT NULL
+                   AND NOT EXISTS (SELECT 1 FROM webhook_transfer_locks WHERE task_id = ?1)",
                 params![id, token, now_ms],
             )
             .map_err(db_err)?;
+        if changed == 0 {
+            transfer_unlocked(&self.conn, id)?;
+        }
         if changed > 0 {
             self.record_write();
         }
@@ -1863,6 +1898,29 @@ fn bool_to_i64(v: bool) -> i64 {
 
 fn db_err(err: rusqlite::Error) -> ScheduleError {
     ScheduleError::Internal(format!("scheduled tasks database error: {err}"))
+}
+
+/// The refusal while an Auto-Hub webhook transfer owns a routine (`webhook_transfer.rs`): retryable once it ends.
+pub(super) fn transfer_conflict(task_id: &str) -> ScheduleError {
+    ScheduleError::Conflict(format!(
+        "webhook routine '{task_id}' is moving to another Hub; try again when the move finishes"
+    ))
+}
+
+/// `Ok` when no webhook transfer owns `task_id`; [`transfer_conflict`] when one does. Owner writes check the lock
+/// in the same statement or transaction that writes, so SQLite orders them against the transfer taking it.
+pub(super) fn transfer_unlocked(conn: &Connection, task_id: &str) -> Result<(), ScheduleError> {
+    let locked: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM webhook_transfer_locks WHERE task_id = ?1)",
+            params![task_id],
+            |row| row.get(0),
+        )
+        .map_err(db_err)?;
+    if locked {
+        return Err(transfer_conflict(task_id));
+    }
+    Ok(())
 }
 
 fn ser_err(err: serde_json::Error) -> ScheduleError {

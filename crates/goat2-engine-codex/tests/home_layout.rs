@@ -1,11 +1,15 @@
 //! Per-instance Codex homes (v1 CodexHomeLayout.ts), on temporary folders only.
-#![cfg(unix)]
 
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::symlink;
 use std::path::Path;
 
-use goat2_engine_codex::home_layout::{HomeLayout, HomeLayoutError, resolve};
+use goat2_engine_api::private_fs;
+use goat2_engine_codex::home_layout::{
+    FallbackMode, HomeLayout, HomeLayoutError, OVERLAY_MANIFEST_NAME,
+    materialize_overlay_simulated, resolve,
+};
 
 /// A fresh folder under the system temp dir, removed on drop (no tempfile dev-dependency).
 struct TempDir(std::path::PathBuf);
@@ -32,10 +36,13 @@ fn tempdir() -> TempDir {
     ));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
-    // Canonical, so symlink targets compare equal on macOS (/var -> /private/var).
-    TempDir(dir.canonicalize().unwrap())
+    // Canonical, so symlink targets compare equal on macOS (/var -> /private/var), and plain on
+    // Windows so junctions see local drive paths.
+    let canonical = dir.canonicalize().unwrap();
+    TempDir(goat2_engine_api::verbatim::plain_path(&canonical).into_owned())
 }
 
+#[cfg(unix)]
 fn link_target(p: &Path) -> Option<std::path::PathBuf> {
     fs::symlink_metadata(p)
         .ok()
@@ -81,6 +88,7 @@ fn the_default_instance_uses_the_shared_home_directly() {
 /// GOAT 1 #3261 (in #3733): a `..` after a symlink in CODEX_HOME names the link target's parent,
 /// as the Codex CLI (which canonicalizes CODEX_HOME) and the shell see it; folding it lexically
 /// made GOAT read and link a different account folder than the person's own `codex`.
+#[cfg(unix)]
 #[test]
 fn a_dot_dot_after_a_symlink_follows_the_link_like_the_codex_cli() {
     let dir = tempdir();
@@ -113,6 +121,7 @@ fn a_dot_dot_after_a_symlink_follows_the_link_like_the_codex_cli() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn an_instance_overlay_shares_everything_but_the_account_files() {
     let dir = tempdir();
@@ -177,6 +186,7 @@ fn an_instance_overlay_shares_everything_but_the_account_files() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn stale_links_and_local_runtime_folders_are_repaired() {
     let dir = tempdir();
@@ -222,6 +232,7 @@ fn stale_links_and_local_runtime_folders_are_repaired() {
     assert!(fs::symlink_metadata(instance.join("auth.json.lock")).is_err());
 }
 
+#[cfg(unix)]
 #[test]
 fn a_live_local_thread_lock_is_kept_until_a_later_setup() {
     let dir = tempdir();
@@ -236,6 +247,7 @@ fn a_live_local_thread_lock_is_kept_until_a_later_setup() {
     assert!(link_target(&instance.join("thread-writer-locks")).is_some());
 }
 
+#[cfg(unix)]
 #[test]
 fn conflicts_fail_instead_of_overwriting() {
     // A real file where a shared entry belongs is never replaced.
@@ -317,4 +329,267 @@ fn layouts_and_their_errors_never_print_paths() {
         assert!(!shown.contains(dir.path().to_str().unwrap()), "{shown}");
         assert!(shown.contains("config.toml"), "{shown}");
     }
+}
+
+#[test]
+fn hard_linked_auth_json_is_refused_to_preserve_account_isolation() {
+    let dir = tempdir();
+    let shared = dir.path().join("shared");
+    let instance = dir.path().join("instance");
+    fs::create_dir_all(&shared).unwrap();
+    fs::create_dir_all(&instance).unwrap();
+    fs::write(shared.join("auth.json"), "{\"primary\": 1}").unwrap();
+    fs::hard_link(shared.join("auth.json"), instance.join("auth.json")).unwrap();
+    assert!(
+        matches!(
+            overlay(dir.path()).materialize(),
+            Err(HomeLayoutError::PrivateEntryShared { entry, .. }) if entry == "auth.json"
+        ),
+        "a hard-linked auth.json would leak credentials across accounts"
+    );
+}
+
+#[test]
+fn no_symlink_hardlink_fallback_shares_config_and_isolates_auth() {
+    let dir = tempdir();
+    let shared = dir.path().join("shared");
+    let instance = dir.path().join("instance");
+    fs::create_dir_all(shared.join("sessions")).unwrap();
+    fs::create_dir_all(shared.join("rules")).unwrap();
+    fs::create_dir_all(shared.join("log")).unwrap();
+    fs::write(shared.join("config.toml"), "model = \"gpt-5\"").unwrap();
+    fs::write(shared.join("auth.json"), "{\"primary\": 1}").unwrap();
+    fs::write(shared.join("models_cache.json"), "{\"primary\": true}").unwrap();
+    fs::write(shared.join("auth.lock"), "lock1").unwrap();
+    fs::write(shared.join("auth.json.lock"), "lock2").unwrap();
+    fs::write(shared.join(".DS_Store"), "").unwrap();
+
+    // Seed a hard-linked models_cache.json in instance: must be detached so accounts stay isolated.
+    fs::create_dir_all(&instance).unwrap();
+    fs::hard_link(
+        shared.join("models_cache.json"),
+        instance.join("models_cache.json"),
+    )
+    .unwrap();
+
+    let result =
+        materialize_overlay_simulated(&shared, &instance, FallbackMode::NoSymlinksHardLink)
+            .unwrap();
+    assert!(!result.kept_local_thread_writer_locks);
+    assert!(private_fs::is_private(&instance).unwrap());
+
+    // config.toml is hard-linked (same underlying file) and directories are linked.
+    assert!(
+        private_fs::same_file_identity(&shared.join("config.toml"), &instance.join("config.toml"))
+            .unwrap()
+    );
+    assert!(instance.join("sessions").is_dir());
+    assert!(instance.join("rules").is_dir());
+    assert!(instance.join("skills").is_dir());
+
+    // Private and shadow-local entries are never shared.
+    for name in [
+        "auth.json",
+        "models_cache.json",
+        "auth.lock",
+        "auth.json.lock",
+        "log",
+        ".DS_Store",
+    ] {
+        assert!(
+            fs::symlink_metadata(instance.join(name)).is_err(),
+            "{name} must not be shared"
+        );
+    }
+
+    // Manifest never leaks filesystem paths.
+    let manifest_text = fs::read_to_string(instance.join(OVERLAY_MANIFEST_NAME)).unwrap();
+    assert!(!manifest_text.contains(dir.path().to_str().unwrap()));
+
+    // Private auth.json stays isolated across repeated materializations.
+    fs::write(instance.join("auth.json"), "{\"secondary\": 2}").unwrap();
+    materialize_overlay_simulated(&shared, &instance, FallbackMode::NoSymlinksHardLink).unwrap();
+    assert_eq!(
+        fs::read_to_string(instance.join("auth.json")).unwrap(),
+        "{\"secondary\": 2}"
+    );
+    assert_eq!(
+        fs::read_to_string(shared.join("auth.json")).unwrap(),
+        "{\"primary\": 1}"
+    );
+
+    // Atomic replacement of shared/config.toml breaks the old hard link; next materialize re-links it.
+    let tmp = shared.join("config.toml.new");
+    fs::write(&tmp, "model = \"gpt-6\"").unwrap();
+    fs::rename(&tmp, shared.join("config.toml")).unwrap();
+    assert!(
+        !private_fs::same_file_identity(&shared.join("config.toml"), &instance.join("config.toml"))
+            .unwrap()
+    );
+    materialize_overlay_simulated(&shared, &instance, FallbackMode::NoSymlinksHardLink).unwrap();
+    assert!(
+        private_fs::same_file_identity(&shared.join("config.toml"), &instance.join("config.toml"))
+            .unwrap()
+    );
+    assert_eq!(
+        fs::read_to_string(instance.join("config.toml")).unwrap(),
+        "model = \"gpt-6\""
+    );
+
+    // Hard-linked auth.json is refused fail-closed.
+    fs::remove_file(instance.join("auth.json")).unwrap();
+    fs::hard_link(shared.join("auth.json"), instance.join("auth.json")).unwrap();
+    assert!(matches!(
+        materialize_overlay_simulated(&shared, &instance, FallbackMode::NoSymlinksHardLink),
+        Err(HomeLayoutError::PrivateEntryShared { entry, .. }) if entry == "auth.json"
+    ));
+}
+
+#[test]
+fn no_symlink_copy_fallback_syncs_updates_preserves_local_edits_and_cleans_stale() {
+    let dir = tempdir();
+    let shared = dir.path().join("shared");
+    let instance = dir.path().join("instance");
+    fs::create_dir_all(&shared).unwrap();
+    fs::write(shared.join("config.toml"), "model = \"v1\"").unwrap();
+    fs::write(shared.join("AGENTS.md"), "shared rules v1").unwrap();
+    fs::write(shared.join("ephemeral.md"), "temp note").unwrap();
+    fs::write(shared.join("auth.json"), "{\"primary\": 1}").unwrap();
+
+    // Live local thread lock is retained until released.
+    fs::create_dir_all(instance.join("thread-writer-locks")).unwrap();
+    fs::write(instance.join("thread-writer-locks/t1.lock"), "").unwrap();
+
+    let first = materialize_overlay_simulated(&shared, &instance, FallbackMode::NoSymlinksCopyOnly)
+        .unwrap();
+    assert!(first.kept_local_thread_writer_locks);
+    assert!(private_fs::is_private(&instance.join("config.toml")).unwrap());
+    assert!(
+        !private_fs::same_file_identity(&shared.join("config.toml"), &instance.join("config.toml"))
+            .unwrap(),
+        "copy fallback creates an independent private file"
+    );
+    assert_eq!(
+        fs::read_to_string(instance.join("config.toml")).unwrap(),
+        "model = \"v1\""
+    );
+    assert!(fs::symlink_metadata(instance.join("auth.json")).is_err());
+
+    // Release local thread lock, update shared/config.toml, locally edit instance/AGENTS.md,
+    // and remove shared/ephemeral.md.
+    fs::remove_file(instance.join("thread-writer-locks/t1.lock")).unwrap();
+    fs::write(shared.join("config.toml"), "model = \"v2\"").unwrap();
+    fs::write(instance.join("AGENTS.md"), "local override").unwrap();
+    fs::remove_file(shared.join("ephemeral.md")).unwrap();
+
+    let second =
+        materialize_overlay_simulated(&shared, &instance, FallbackMode::NoSymlinksCopyOnly)
+            .unwrap();
+    assert!(!second.kept_local_thread_writer_locks);
+    assert_eq!(
+        fs::read_to_string(instance.join("config.toml")).unwrap(),
+        "model = \"v2\""
+    );
+    assert_eq!(
+        fs::read_to_string(instance.join("AGENTS.md")).unwrap(),
+        "local override"
+    );
+    assert!(
+        fs::symlink_metadata(instance.join("ephemeral.md")).is_err(),
+        "untouched stale managed copy is removed when deleted from shared"
+    );
+
+    // Subsequent materializations keep the locally edited file detached without EntryConflict.
+    fs::write(shared.join("AGENTS.md"), "shared rules v2").unwrap();
+    materialize_overlay_simulated(&shared, &instance, FallbackMode::NoSymlinksCopyOnly).unwrap();
+    assert_eq!(
+        fs::read_to_string(instance.join("AGENTS.md")).unwrap(),
+        "local override"
+    );
+
+    // Pre-existing unmanaged file still fails with EntryConflict instead of overwriting.
+    fs::write(shared.join("custom.toml"), "shared").unwrap();
+    fs::write(instance.join("custom.toml"), "mine").unwrap();
+    assert!(matches!(
+        materialize_overlay_simulated(&shared, &instance, FallbackMode::NoSymlinksCopyOnly),
+        Err(HomeLayoutError::EntryConflict { entry, .. }) if entry == "custom.toml"
+    ));
+    assert_eq!(
+        fs::read_to_string(instance.join("custom.toml")).unwrap(),
+        "mine"
+    );
+
+    // No unpublished temp files remain in the shadow home.
+    for entry in fs::read_dir(&instance).unwrap() {
+        let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+        assert!(
+            !name.starts_with(".goat-overlay.tmp-"),
+            "leaked temp file: {name}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn fallback_refuses_symlinked_effective_home_and_symlinked_manifest() {
+    let dir = tempdir();
+    let shared = dir.path().join("shared");
+    fs::create_dir_all(&shared).unwrap();
+    fs::write(shared.join("config.toml"), "x").unwrap();
+
+    // 1. Symlink at effective home is refused.
+    let real_target = dir.path().join("elsewhere");
+    fs::create_dir_all(&real_target).unwrap();
+    let linked_instance = dir.path().join("linked-instance");
+    symlink(&real_target, &linked_instance).unwrap();
+    assert!(matches!(
+        materialize_overlay_simulated(&shared, &linked_instance, FallbackMode::NoSymlinksCopyOnly),
+        Err(HomeLayoutError::FileSystem {
+            operation: "makeDirectory",
+            ..
+        })
+    ));
+
+    // 2. Symlink at manifest path is refused and never written through.
+    let instance = dir.path().join("instance");
+    fs::create_dir_all(&instance).unwrap();
+    let outside = dir.path().join("outside-manifest.json");
+    symlink(&outside, instance.join(OVERLAY_MANIFEST_NAME)).unwrap();
+    assert!(matches!(
+        materialize_overlay_simulated(&shared, &instance, FallbackMode::NoSymlinksCopyOnly),
+        Err(HomeLayoutError::FileSystem {
+            operation: "readManifest",
+            ..
+        })
+    ));
+    assert!(!outside.exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_native_overlay_materializes_without_developer_mode() {
+    let dir = tempdir();
+    let shared = dir.path().join("shared");
+    let instance = dir.path().join("instance");
+    fs::create_dir_all(shared.join("sessions")).unwrap();
+    fs::write(shared.join("config.toml"), "model = \"gpt-5\"").unwrap();
+    fs::write(shared.join("auth.json"), "{\"primary\": 1}").unwrap();
+
+    let layout = overlay(dir.path());
+    layout.materialize().unwrap();
+    assert!(private_fs::is_private(&instance).unwrap());
+    assert!(instance.join("sessions").is_dir());
+    assert_eq!(
+        fs::read_to_string(instance.join("config.toml")).unwrap(),
+        "model = \"gpt-5\""
+    );
+    assert!(fs::symlink_metadata(instance.join("auth.json")).is_err());
+
+    // Case-insensitive PathConflict on Windows.
+    let upper = std::path::PathBuf::from(shared.to_string_lossy().to_uppercase());
+    let conflict = resolve(Some(&shared), Some(&upper), dir.path());
+    assert!(matches!(
+        conflict.materialize(),
+        Err(HomeLayoutError::PathConflict { .. })
+    ));
 }

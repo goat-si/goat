@@ -2247,9 +2247,19 @@ code {
   display: inline-block;
 }
 
-/* Context chips own their decoration, including the link-style hover underline. */
+/* Context chips own their decoration, including the link-style hover underline.
+   External markdown links opt out of Chromium's default link drag so drag-selecting selects text. */
 .chat-markdown a:not([data-context-chip-appearance]) {
   text-decoration: none;
+}
+
+.chat-markdown a:not([data-context-chip-appearance], [draggable="true"]),
+.chat-markdown a:not([data-context-chip-appearance], [draggable="true"]) * {
+  -webkit-user-drag: none;
+}
+
+.chat-markdown a:not([data-context-chip-appearance], [draggable="true"]) {
+  user-select: text;
 }
 
 /* Triple-click selection stops at block-level boxes, flex items included, so file chips in

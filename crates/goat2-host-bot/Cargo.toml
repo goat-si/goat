@@ -35,12 +35,16 @@ goat2-host-kit.workspace = true
 goat2-host-memory.workspace = true
 goat2-host-peer.workspace = true
 goat2-host-ports.workspace = true
+goat2-pen-proto.workspace = true
 goat2-host-projects.workspace = true
 goat2-host-secrets.workspace = true
 goat2-thread-store.workspace = true
 async-trait.workspace = true
+base64.workspace = true
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc", "zeroize"] }
 chrono.workspace = true
 futures-util.workspace = true
+hkdf = "0.13"
 jiff.workspace = true
 rand.workspace = true
 reqwest.workspace = true
@@ -48,6 +52,7 @@ rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+sha2_11 = { package = "sha2", version = "0.11" }
 tokio.workspace = true
 tracing.workspace = true
 url.workspace = true

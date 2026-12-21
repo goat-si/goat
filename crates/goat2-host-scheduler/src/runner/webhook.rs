@@ -32,6 +32,19 @@ impl Runner {
                             if host_clone.is_shutting_down() {
                                 break;
                             }
+                            // Claim before admitting: a batch read before an Auto-Hub transfer fence can not start
+                            // a delivery the transfer is about to export (B-02); a started one keeps retrying here.
+                            match gateway.claim_webhook(&delivery.delivery_id) {
+                                Ok(true) => {}
+                                Ok(false) => continue,
+                                Err(err) => {
+                                    tracing::warn!(
+                                        kind = err.kind(),
+                                        "webhook outbox claim failed"
+                                    );
+                                    continue;
+                                }
+                            }
                             match service.accept_webhook(&host_clone, &delivery).await {
                                 Ok(()) => {
                                     if let Err(err) =

@@ -53,7 +53,21 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
         var fleetReceived = false
         /// Live `BotProfile` JSON objects streamed over `subscribe_cards` (`bot_changed` / `bot_removed`).
         var botsByID: [String: String] = [:]
+        /// Thread IDs owned by each known bot (`sessionThreadId` + open `chatTabs`) for O(1) `sessionStore` card filtering.
+        var knownBotThreadIDsByBotID: [String: Set<String>] = [:]
+        var knownBotThreadIDs: Set<String> = []
+        /// Thread IDs of bot-owned cards (including worker/child threads) forwarded to `sessionStore`,
+        /// ensuring subsequent `card_removed` frames are always forwarded so `owned_asks` never leaks.
+        var forwardedSessionCardThreadIDs: Set<String> = []
         var botsSnapshotReady = false
+
+        mutating func rebuildKnownBotThreadIDs() {
+            var all: Set<String> = []
+            for ids in knownBotThreadIDsByBotID.values {
+                all.formUnion(ids)
+            }
+            knownBotThreadIDs = all
+        }
 
         var supportsBotModelPolicy: Bool {
             botModelPolicy || helloBotModelPolicy
@@ -83,7 +97,15 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
 
     private let lock = NSLock()
     private var _perfFallbackEncodeJSONCount = 0
+    private var _perfSessionStoreIngestCount = 0
     var perfFallbackEncodeJSONCount: Int { lock.withLock { _perfFallbackEncodeJSONCount } }
+    var perfSessionStoreIngestCount: Int { lock.withLock { _perfSessionStoreIngestCount } }
+    func resetPerfCounters() {
+        lock.withLock {
+            _perfFallbackEncodeJSONCount = 0
+            _perfSessionStoreIngestCount = 0
+        }
+    }
     let terminalOutput = LiveTerminalOutputBroker()
     let terminalSessions = LiveTerminalSessionStore()
     var onTerminalStateChanged: (@Sendable (_ environmentID: String, _ terminalID: String, _ status: TerminalStatus, _ exitCode: Int?) -> Void)?
@@ -170,16 +192,14 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
             isStillConnected: isStillConnected,
             isReady: { byEnv[$0]?.settingsReceived == true },
             storeWaiter: { env, id, cont in
-                var waiters = settingsWaitersByEnv[env] ?? [:]
-                waiters[id] = cont
-                settingsWaitersByEnv[env] = waiters
+                settingsWaitersByEnv[env, default: [:]][id] = cont
             },
             removeWaiter: { [weak self] env, id in
-                guard let self, var waiters = self.settingsWaitersByEnv[env], let cont = waiters.removeValue(forKey: id) else {
+                guard let self, var waiters = self.settingsWaitersByEnv.removeValue(forKey: env) else {
                     return nil
                 }
-                if waiters.isEmpty { self.settingsWaitersByEnv.removeValue(forKey: env) }
-                else { self.settingsWaitersByEnv[env] = waiters }
+                let cont = waiters.removeValue(forKey: id)
+                if !waiters.isEmpty { self.settingsWaitersByEnv[env] = waiters }
                 return cont
             }
         )
@@ -197,16 +217,14 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
             isStillConnected: isStillConnected,
             isReady: { byEnv[$0]?.hostStatusReceived == true },
             storeWaiter: { env, id, cont in
-                var waiters = hostStatusWaitersByEnv[env] ?? [:]
-                waiters[id] = cont
-                hostStatusWaitersByEnv[env] = waiters
+                hostStatusWaitersByEnv[env, default: [:]][id] = cont
             },
             removeWaiter: { [weak self] env, id in
-                guard let self, var waiters = self.hostStatusWaitersByEnv[env], let cont = waiters.removeValue(forKey: id) else {
+                guard let self, var waiters = self.hostStatusWaitersByEnv.removeValue(forKey: env) else {
                     return nil
                 }
-                if waiters.isEmpty { self.hostStatusWaitersByEnv.removeValue(forKey: env) }
-                else { self.hostStatusWaitersByEnv[env] = waiters }
+                let cont = waiters.removeValue(forKey: id)
+                if !waiters.isEmpty { self.hostStatusWaitersByEnv[env] = waiters }
                 return cont
             }
         )
@@ -223,16 +241,14 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
             isStillConnected: isStillConnected,
             isReady: { byEnv[$0]?.phones != nil },
             storeWaiter: { env, id, cont in
-                var waiters = phoneWaiters[env] ?? [:]
-                waiters[id] = cont
-                phoneWaiters[env] = waiters
+                phoneWaiters[env, default: [:]][id] = cont
             },
             removeWaiter: { [weak self] env, id in
-                guard let self, var waiters = self.phoneWaiters[env], let cont = waiters.removeValue(forKey: id) else {
+                guard let self, var waiters = self.phoneWaiters.removeValue(forKey: env) else {
                     return nil
                 }
-                if waiters.isEmpty { self.phoneWaiters.removeValue(forKey: env) }
-                else { self.phoneWaiters[env] = waiters }
+                let cont = waiters.removeValue(forKey: id)
+                if !waiters.isEmpty { self.phoneWaiters[env] = waiters }
                 return cont
             }
         )
@@ -253,16 +269,14 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
                 return snap.botsSnapshotReady || !snap.botsByID.isEmpty
             },
             storeWaiter: { env, id, cont in
-                var waiters = botsSnapshotWaitersByEnv[env] ?? [:]
-                waiters[id] = cont
-                botsSnapshotWaitersByEnv[env] = waiters
+                botsSnapshotWaitersByEnv[env, default: [:]][id] = cont
             },
             removeWaiter: { [weak self] env, id in
-                guard let self, var waiters = self.botsSnapshotWaitersByEnv[env], let cont = waiters.removeValue(forKey: id) else {
+                guard let self, var waiters = self.botsSnapshotWaitersByEnv.removeValue(forKey: env) else {
                     return nil
                 }
-                if waiters.isEmpty { self.botsSnapshotWaitersByEnv.removeValue(forKey: env) }
-                else { self.botsSnapshotWaitersByEnv[env] = waiters }
+                let cont = waiters.removeValue(forKey: id)
+                if !waiters.isEmpty { self.botsSnapshotWaitersByEnv[env] = waiters }
                 return cont
             }
         )
@@ -334,13 +348,21 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
         return (Array(removed.values), tasks)
     }
 
+    /// Mutates `byEnv[environmentID]` in place without triggering Swift dictionary CoW copies.
+    private func mutateEnvLocked<T>(_ environmentID: String, _ body: (inout EnvironmentSnapshot) -> T) -> T {
+        body(&byEnv[environmentID, default: EnvironmentSnapshot()])
+    }
+
     func upsertBotProfileObject(environmentID: String, botObject: [String: Any]) {
         guard let botID = Self.nonEmpty(botObject["botId"]) else { return }
         let json = LiveGoatCoreClientProjections.encodeJSON(botObject)
+        let ownedThreads = BotSessionCardFilter.extractOwnedThreadIDs(from: botObject)
         let (waiters, tasks): ([CheckedContinuation<Bool, Never>], [Task<Void, Never>]) = lock.withLock {
-            var entry = byEnv[environmentID] ?? EnvironmentSnapshot()
-            entry.botsByID[botID] = json
-            byEnv[environmentID] = entry
+            mutateEnvLocked(environmentID) { entry in
+                entry.botsByID[botID] = json
+                entry.knownBotThreadIDsByBotID[botID] = ownedThreads
+                entry.rebuildKnownBotThreadIDs()
+            }
             return drainWaitersLocked(from: &botsSnapshotWaitersByEnv, environmentID: environmentID)
         }
         for task in tasks { task.cancel() }
@@ -359,9 +381,7 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
             mapped[botID] = LiveGoatCoreClientProjections.encodeJSON(botObj)
         }
         lock.withLock {
-            var entry = byEnv[transportEnvironmentID] ?? EnvironmentSnapshot()
-            entry.remoteHubBotsByNodeID[hubNodeID] = mapped
-            byEnv[transportEnvironmentID] = entry
+            mutateEnvLocked(transportEnvironmentID) { $0.remoteHubBotsByNodeID[hubNodeID] = mapped }
         }
     }
 
@@ -379,12 +399,12 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
             return
         }
         lock.withLock {
-            var entry = byEnv[environmentID] ?? EnvironmentSnapshot()
-            if entry.uploadedBotAttachmentsByClientKey.count >= 64 {
-                entry.uploadedBotAttachmentsByClientKey.removeAll()
+            mutateEnvLocked(environmentID) { entry in
+                if entry.uploadedBotAttachmentsByClientKey.count >= 64 {
+                    entry.uploadedBotAttachmentsByClientKey.removeAll()
+                }
+                entry.uploadedBotAttachmentsByClientKey[clientKey] = encoded
             }
-            entry.uploadedBotAttachmentsByClientKey[clientKey] = encoded
-            byEnv[environmentID] = entry
         }
     }
 
@@ -402,11 +422,9 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
         guard let botID = Self.nonEmpty(botObject["botId"]) else { return }
         let json = LiveGoatCoreClientProjections.encodeJSON(botObject)
         lock.withLock {
-            var entry = byEnv[transportEnvironmentID] ?? EnvironmentSnapshot()
-            var hubMap = entry.remoteHubBotsByNodeID[hubNodeID] ?? [:]
-            hubMap[botID] = json
-            entry.remoteHubBotsByNodeID[hubNodeID] = hubMap
-            byEnv[transportEnvironmentID] = entry
+            mutateEnvLocked(transportEnvironmentID) { entry in
+                entry.remoteHubBotsByNodeID[hubNodeID, default: [:]][botID] = json
+            }
         }
     }
 
@@ -428,10 +446,10 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
 
     func updateHostReportedGoatBotHomeClaim(environmentID: String, claim: GoatBotHomeClaim?) {
         lock.withLock {
-            var entry = byEnv[environmentID] ?? EnvironmentSnapshot()
-            entry.settingsReceived = true
-            entry.goatBotHomeClaim = claim
-            byEnv[environmentID] = entry
+            mutateEnvLocked(environmentID) { entry in
+                entry.settingsReceived = true
+                entry.goatBotHomeClaim = claim
+            }
             if let claim {
                 if let existing = observedMaxHomeClaim {
                     if GoatBotHomeClaim.compare(claim, existing) > 0 {
@@ -447,62 +465,38 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
     func updateHostReportedPoolPrimary(environmentIDs: [String], primarySet: String?) {
         lock.withLock {
             for envID in environmentIDs {
-                var entry = byEnv[envID] ?? EnvironmentSnapshot()
-                entry.poolBrainPrimarySetNodeID = primarySet
-                if let primarySet {
-                    entry.poolBrainPrimaryNodeID = primarySet
+                mutateEnvLocked(envID) { entry in
+                    entry.poolBrainPrimarySetNodeID = primarySet
+                    if let primarySet {
+                        entry.poolBrainPrimaryNodeID = primarySet
+                    }
                 }
-                byEnv[envID] = entry
             }
         }
     }
 
     func updateLocalAlerts(environmentID: String, choice: SettingsBotAlertChoice) {
-        lock.withLock {
-            var entry = byEnv[environmentID] ?? EnvironmentSnapshot()
-            entry.goatBotAlerts = choice
-            byEnv[environmentID] = entry
-        }
+        lock.withLock { mutateEnvLocked(environmentID) { $0.goatBotAlerts = choice } }
     }
 
     func updateLocalProactiveSettings(environmentID: String, settings: SettingsBotProactiveSettings) {
-        lock.withLock {
-            var entry = byEnv[environmentID] ?? EnvironmentSnapshot()
-            entry.proactiveSettings = settings
-            byEnv[environmentID] = entry
-        }
+        lock.withLock { mutateEnvLocked(environmentID) { $0.proactiveSettings = settings } }
     }
 
     func updateLocalProactiveDiscordToken(environmentID: String, configured: Bool) {
-        lock.withLock {
-            var entry = byEnv[environmentID] ?? EnvironmentSnapshot()
-            entry.proactiveDiscordConfigured = configured
-            byEnv[environmentID] = entry
-        }
+        lock.withLock { mutateEnvLocked(environmentID) { $0.proactiveDiscordConfigured = configured } }
     }
 
     func updateLocalHostNotificationSettings(environmentID: String, settings: HostNotificationSettings) {
-        lock.withLock {
-            var entry = byEnv[environmentID] ?? EnvironmentSnapshot()
-            entry.hostNotificationSettings = settings
-            byEnv[environmentID] = entry
-        }
+        lock.withLock { mutateEnvLocked(environmentID) { $0.hostNotificationSettings = settings } }
     }
 
     func updateLocalThreadServerSettings(environmentID: String, settings: SettingsThreadServerSettings) {
-        lock.withLock {
-            var entry = byEnv[environmentID] ?? EnvironmentSnapshot()
-            entry.threadServerSettings = settings
-            byEnv[environmentID] = entry
-        }
+        lock.withLock { mutateEnvLocked(environmentID) { $0.threadServerSettings = settings } }
     }
 
     func updateModelChoices(for environmentID: String, choices: [SettingsBotModelChoice]) {
-        lock.withLock {
-            var entry = byEnv[environmentID] ?? EnvironmentSnapshot()
-            entry.modelChoices = choices
-            byEnv[environmentID] = entry
-        }
+        lock.withLock { mutateEnvLocked(environmentID) { $0.modelChoices = choices } }
     }
 
     private func resolvedFrameJSON(frameType: String, rawJSON: String?, root: [String: Any]) -> String {
@@ -517,6 +511,15 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
         }
         lock.withLock { _perfFallbackEncodeJSONCount &+= 1 }
         return LiveGoatCoreClientProjections.encodeJSON(root)
+    }
+
+    private func ingestIntoSessionStore(environmentID: String, rawFrameJSON: String, nowMs: Int64) {
+        lock.withLock { _perfSessionStoreIngestCount &+= 1 }
+        _ = sessionStore.ingestHostFrameJSON(
+            environmentID: environmentID,
+            rawFrameJSON: rawFrameJSON,
+            nowMs: nowMs
+        )
     }
 
     @discardableResult
@@ -539,24 +542,24 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
                 canOperate: canOperate,
                 canManageRoutines: canWrite
             )
-            _ = sessionStore.ingestHostFrameJSON(
+            ingestIntoSessionStore(
                 environmentID: environmentID,
                 rawFrameJSON: resolvedFrameJSON(frameType: frameType, rawJSON: rawJSON, root: root),
                 nowMs: nowMs
             )
             lock.withLock {
-                var entry = byEnv[environmentID] ?? EnvironmentSnapshot()
-                entry.phoneHelloReceived = true
-                entry.isOwner = root["trustLevel"] as? String == "owner"
-                entry.scopes = parsedScopes
-                entry.hostMemory = parsedCaps.hostMemory
-                entry.helloBotModelPolicy = parsedCaps.botModelPolicy
-                entry.goatBotHomeCapability = parsedCaps.goatBotHome
-                entry.channelLedgerSupported = parsedCaps.channelLedger
-                if let platform = (root["platform"] as? String)?.lowercased() ?? (helloObj?["platform"] as? String)?.lowercased() {
-                    entry.hostPlatformIsMac = platform.contains("darwin") || platform.contains("mac")
+                mutateEnvLocked(environmentID) { entry in
+                    entry.phoneHelloReceived = true
+                    entry.isOwner = root["trustLevel"] as? String == "owner"
+                    entry.scopes = parsedScopes
+                    entry.hostMemory = parsedCaps.hostMemory
+                    entry.helloBotModelPolicy = parsedCaps.botModelPolicy
+                    entry.goatBotHomeCapability = parsedCaps.goatBotHome
+                    entry.channelLedgerSupported = parsedCaps.channelLedger
+                    if let platform = (root["platform"] as? String)?.lowercased() ?? (helloObj?["platform"] as? String)?.lowercased() {
+                        entry.hostPlatformIsMac = platform.contains("darwin") || platform.contains("mac")
+                    }
                 }
-                byEnv[environmentID] = entry
             }
             return false
 
@@ -589,19 +592,19 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
             let poolBrainAnsweringNodeID = Self.parseNodeID(poolObj?["answering"])
             let parsedPoolOwner = LiveBotPoolOwner.parse(from: root)
             let (waiters, tasks): ([CheckedContinuation<Bool, Never>], [Task<Void, Never>]) = lock.withLock {
-                var entry = byEnv[environmentID] ?? EnvironmentSnapshot()
-                entry.hostStatusReceived = true
-                entry.mobileRoutineCrud = mobileRoutineCrud
-                entry.timeZone = root["timeZone"] as? String
-                entry.botChannels = botChannels
-                entry.slackChannel = slackChannel
-                entry.botModelPolicy = botModelPolicy
-                entry.poolBrainSupported = poolBrainSupported
-                entry.poolBrainPrimarySetNodeID = poolBrainPrimarySetNodeID
-                entry.poolBrainPrimaryNodeID = poolBrainPrimaryNodeID
-                entry.poolBrainAnsweringNodeID = poolBrainAnsweringNodeID
-                entry.poolOwner = parsedPoolOwner
-                byEnv[environmentID] = entry
+                mutateEnvLocked(environmentID) { entry in
+                    entry.hostStatusReceived = true
+                    entry.mobileRoutineCrud = mobileRoutineCrud
+                    entry.timeZone = root["timeZone"] as? String
+                    entry.botChannels = botChannels
+                    entry.slackChannel = slackChannel
+                    entry.botModelPolicy = botModelPolicy
+                    entry.poolBrainSupported = poolBrainSupported
+                    entry.poolBrainPrimarySetNodeID = poolBrainPrimarySetNodeID
+                    entry.poolBrainPrimaryNodeID = poolBrainPrimaryNodeID
+                    entry.poolBrainAnsweringNodeID = poolBrainAnsweringNodeID
+                    entry.poolOwner = parsedPoolOwner
+                }
                 return drainWaitersLocked(from: &hostStatusWaitersByEnv, environmentID: environmentID)
             }
             for task in tasks { task.cancel() }
@@ -611,16 +614,19 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
         case "cards_reset":
             runtimeStore.handleFrame(frameType, root: root, environmentID: environmentID)
             if let machine = root["machine"], !(machine is NSNull) { return false }
-            _ = sessionStore.ingestHostFrameJSON(
+            ingestIntoSessionStore(
                 environmentID: environmentID,
                 rawFrameJSON: resolvedFrameJSON(frameType: frameType, rawJSON: rawJSON, root: root),
                 nowMs: nowMs
             )
             lock.withLock {
-                var entry = byEnv[environmentID] ?? EnvironmentSnapshot()
-                entry.botsByID.removeAll()
-                entry.botsSnapshotReady = false
-                byEnv[environmentID] = entry
+                mutateEnvLocked(environmentID) { entry in
+                    entry.botsByID.removeAll()
+                    entry.knownBotThreadIDsByBotID.removeAll()
+                    entry.knownBotThreadIDs.removeAll()
+                    entry.forwardedSessionCardThreadIDs.removeAll()
+                    entry.botsSnapshotReady = false
+                }
             }
             return false
 
@@ -628,11 +634,38 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
              "thread_reset", "thread_event", "thread_event_batch", "thread_pull_request":
             runtimeStore.handleFrame(frameType, root: root, environmentID: environmentID)
             if frameType == "card_changed" || frameType == "cards_changed" || frameType == "card_removed" {
-                _ = sessionStore.ingestHostFrameJSON(
-                    environmentID: environmentID,
-                    rawFrameJSON: resolvedFrameJSON(frameType: frameType, rawJSON: rawJSON, root: root),
-                    nowMs: nowMs
-                )
+                let (knownThreads, forwardedThreads): (Set<String>, Set<String>) = lock.withLock {
+                    guard let entry = byEnv[environmentID] else { return ([], []) }
+                    return (entry.knownBotThreadIDs, entry.forwardedSessionCardThreadIDs)
+                }
+                if let filtered = BotSessionCardFilter.filterSessionFrame(
+                    frameType: frameType,
+                    root: root,
+                    rawJSON: rawJSON,
+                    knownBotThreadIDs: knownThreads,
+                    forwardedSessionCardThreadIDs: forwardedThreads,
+                    resolveFallbackJSON: {
+                        resolvedFrameJSON(frameType: frameType, rawJSON: rawJSON, root: root)
+                    }
+                ) {
+                    if !filtered.forwardedThreadIDs.isEmpty || filtered.removedThreadID != nil {
+                        lock.withLock {
+                            mutateEnvLocked(environmentID) { entry in
+                                if !filtered.forwardedThreadIDs.isEmpty {
+                                    entry.forwardedSessionCardThreadIDs.formUnion(filtered.forwardedThreadIDs)
+                                }
+                                if let removedID = filtered.removedThreadID {
+                                    entry.forwardedSessionCardThreadIDs.remove(removedID)
+                                }
+                            }
+                        }
+                    }
+                    ingestIntoSessionStore(
+                        environmentID: environmentID,
+                        rawFrameJSON: filtered.rawFrameJSON,
+                        nowMs: nowMs
+                    )
+                }
             }
             return false
 
@@ -640,15 +673,18 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
             guard let botObj = root["bot"] as? [String: Any],
                   let botID = Self.nonEmpty(botObj["botId"]) ?? Self.nonEmpty(botObj["id"]) else { return false }
             let encoded = LiveGoatCoreClientProjections.encodeJSON(botObj)
-            _ = sessionStore.ingestHostFrameJSON(
+            let ownedThreads = BotSessionCardFilter.extractOwnedThreadIDs(from: botObj)
+            ingestIntoSessionStore(
                 environmentID: environmentID,
                 rawFrameJSON: resolvedFrameJSON(frameType: frameType, rawJSON: rawJSON, root: root),
                 nowMs: nowMs
             )
             let (waiters, tasks): ([CheckedContinuation<Bool, Never>], [Task<Void, Never>]) = lock.withLock {
-                var entry = byEnv[environmentID] ?? EnvironmentSnapshot()
-                entry.botsByID[botID] = encoded
-                byEnv[environmentID] = entry
+                mutateEnvLocked(environmentID) { entry in
+                    entry.botsByID[botID] = encoded
+                    entry.knownBotThreadIDsByBotID[botID] = ownedThreads
+                    entry.rebuildKnownBotThreadIDs()
+                }
                 return drainWaitersLocked(from: &botsSnapshotWaitersByEnv, environmentID: environmentID)
             }
             for task in tasks { task.cancel() }
@@ -657,28 +693,28 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
 
         case "bot_removed":
             guard let botID = Self.nonEmpty(root["botId"]) else { return false }
-            _ = sessionStore.ingestHostFrameJSON(
+            ingestIntoSessionStore(
                 environmentID: environmentID,
                 rawFrameJSON: resolvedFrameJSON(frameType: frameType, rawJSON: rawJSON, root: root),
                 nowMs: nowMs
             )
             lock.withLock {
-                var entry = byEnv[environmentID] ?? EnvironmentSnapshot()
-                entry.botsByID.removeValue(forKey: botID)
-                byEnv[environmentID] = entry
+                mutateEnvLocked(environmentID) { entry in
+                    _ = entry.botsByID.removeValue(forKey: botID)
+                    _ = entry.knownBotThreadIDsByBotID.removeValue(forKey: botID)
+                    entry.rebuildKnownBotThreadIDs()
+                }
             }
             return true
 
         case "cards_caught_up":
-            _ = sessionStore.ingestHostFrameJSON(
+            ingestIntoSessionStore(
                 environmentID: environmentID,
                 rawFrameJSON: resolvedFrameJSON(frameType: frameType, rawJSON: rawJSON, root: root),
                 nowMs: nowMs
             )
             let (waiters, tasks): ([CheckedContinuation<Bool, Never>], [Task<Void, Never>]) = lock.withLock {
-                var entry = byEnv[environmentID] ?? EnvironmentSnapshot()
-                entry.botsSnapshotReady = true
-                byEnv[environmentID] = entry
+                mutateEnvLocked(environmentID) { $0.botsSnapshotReady = true }
                 return drainWaitersLocked(from: &botsSnapshotWaitersByEnv, environmentID: environmentID)
             }
             for task in tasks { task.cancel() }
@@ -695,20 +731,21 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
             let parsedNotifications = (settingsObj?["notifications"] as? [String: Any]).map(Self.parseHostNotificationSettings)
             let parsedDefaultExec = Self.nonEmpty(settingsObj?["defaultExecutionMachine"])
             let (waiters, tasks): ([CheckedContinuation<Bool, Never>], [Task<Void, Never>]) = lock.withLock {
-                var entry = byEnv[environmentID] ?? EnvironmentSnapshot()
-                entry.settingsReceived = true
-                entry.settingsReadIssuePresent = hasReadIssue
-                if let parsedAlerts { entry.goatBotAlerts = parsedAlerts }
-                if let parsedProactive { entry.proactiveSettings = parsedProactive }
-                if let parsedNotifications { entry.hostNotificationSettings = parsedNotifications }
-                if let settingsObj {
-                    entry.threadServerSettings = Self.parseThreadServerSettings(
-                        settingsObj,
-                        canWrite: entry.canWriteSettings(connected: true)
-                    )
-                    entry.defaultExecutionMachineSetting = parsedDefaultExec
+                mutateEnvLocked(environmentID) { entry in
+                    entry.settingsReceived = true
+                    entry.settingsReadIssuePresent = hasReadIssue
+                    if let parsedAlerts { entry.goatBotAlerts = parsedAlerts }
+                    if let parsedProactive { entry.proactiveSettings = parsedProactive }
+                    if let parsedNotifications { entry.hostNotificationSettings = parsedNotifications }
+                    if let settingsObj {
+                        entry.threadServerSettings = Self.parseThreadServerSettings(
+                            settingsObj,
+                            canWrite: entry.canWriteSettings(connected: true)
+                        )
+                        entry.defaultExecutionMachineSetting = parsedDefaultExec
+                    }
+                    if settingsObj != nil { entry.goatBotHomeClaim = parsedHomeClaim }
                 }
-                if settingsObj != nil { entry.goatBotHomeClaim = parsedHomeClaim }
                 if let parsedHomeClaim {
                     if let existing = observedMaxHomeClaim {
                         if GoatBotHomeClaim.compare(parsedHomeClaim, existing) > 0 { observedMaxHomeClaim = parsedHomeClaim }
@@ -716,7 +753,6 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
                         observedMaxHomeClaim = parsedHomeClaim
                     }
                 }
-                byEnv[environmentID] = entry
                 return drainWaitersLocked(from: &settingsWaitersByEnv, environmentID: environmentID)
             }
             for task in tasks { task.cancel() }
@@ -727,9 +763,9 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
             let statusObj = root["status"] as? [String: Any]
             let discordConfigured = statusObj?["discordTokenConfigured"] as? Bool
             lock.withLock {
-                var entry = byEnv[environmentID] ?? EnvironmentSnapshot()
-                if let discordConfigured { entry.proactiveDiscordConfigured = discordConfigured }
-                byEnv[environmentID] = entry
+                mutateEnvLocked(environmentID) { entry in
+                    if let discordConfigured { entry.proactiveDiscordConfigured = discordConfigured }
+                }
             }
             return true
 
@@ -739,17 +775,17 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
             let hasExplicitHomeKey = root.keys.contains("homeNodeId")
             let homeNodeID = Self.nonEmpty(root["homeNodeId"]) ?? Self.nonEmpty(homeObj?["nodeId"])
             lock.withLock {
-                var entry = byEnv[environmentID] ?? EnvironmentSnapshot()
-                entry.fleetReceived = true
-                if let homeNodeID {
-                    entry.fleetHomeNodeID = homeNodeID
-                } else if hasExplicitHomeKey {
-                    entry.fleetHomeNodeID = nil
+                mutateEnvLocked(environmentID) { entry in
+                    entry.fleetReceived = true
+                    if let homeNodeID {
+                        entry.fleetHomeNodeID = homeNodeID
+                    } else if hasExplicitHomeKey {
+                        entry.fleetHomeNodeID = nil
+                    }
+                    if let parsedPeers = Self.parseFleetPeers(from: root, existing: entry.fleetPeers) {
+                        entry.fleetPeers = parsedPeers
+                    }
                 }
-                if let parsedPeers = Self.parseFleetPeers(from: root, existing: entry.fleetPeers) {
-                    entry.fleetPeers = parsedPeers
-                }
-                byEnv[environmentID] = entry
             }
             return false
 

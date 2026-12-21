@@ -233,6 +233,17 @@ export const GENERAL_SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry>
     keywords: ["accessibility", "a11y", "aria", "voiceover", "nvda", "announcements", "status", "messages"],
   }),
   defineSettingsSearchEntry({
+    id: "general-privacy-mask",
+    titleKey: "settings.general.reading.privacyMaskTitle",
+    descriptionKey: "settings.search.privacyMask.description",
+    sectionKey: "settings.general.reading.sectionTitle",
+    path: "/settings/general",
+    pageLabelKey: "settings.section.general",
+    targetId: "privacy-mask",
+    scope: "device",
+    keywords: ["privacy", "mask", "screen share", "redact", "hide", "email", "token", "path", "ip"],
+  }),
+  defineSettingsSearchEntry({
     id: "general-panel-animation-speed",
     titleKey: "settings.general.reading.animationTitle",
     descriptionKey: "settings.search.panelAnimationSpeed.description",

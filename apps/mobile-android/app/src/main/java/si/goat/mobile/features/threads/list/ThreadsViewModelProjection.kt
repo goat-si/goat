@@ -35,6 +35,7 @@ internal data class ThreadsLocalState(
     val indexHiddenCount: Int = 0,
     val isRefreshing: Boolean = false,
     val feedbackMessage: String? = null,
+    val botsFoldExpanded: Boolean = false,
 )
 
 /**
@@ -56,6 +57,7 @@ internal data class ThreadsPartitionLocalState(
     val isLoadMoreFailed: Boolean = false,
     val indexHasMore: Boolean? = null,
     val indexHiddenCount: Int = 0,
+    val botsFoldExpanded: Boolean = false,
 )
 
 /** Lightweight UI chrome state overlaid in O(1) without re-running thread partitioning. */
@@ -65,6 +67,7 @@ internal data class ThreadsChromeState(
     val isSearchPending: Boolean = false,
     val isRefreshing: Boolean = false,
     val feedbackMessage: String? = null,
+    val botsFoldExpanded: Boolean = false,
 )
 
 /** Subset of [WorkspaceSnapshot] that affects Threads projection (ignores Inbox/Bots/Library churn). */
@@ -74,6 +77,7 @@ internal data class ThreadsWorkspaceProjectionSlice(
     val isLoading: Boolean,
     val hosts: List<HostConnectionSummary>,
     val threads: List<ThreadSummary>,
+    val bots: List<si.goat.mobile.core.models.BotSummary>,
     val threadPagination: ThreadPageCursor,
 ) {
     companion object {
@@ -84,6 +88,7 @@ internal data class ThreadsWorkspaceProjectionSlice(
                 isLoading = snapshot.isLoading,
                 hosts = snapshot.hosts,
                 threads = snapshot.threads,
+                bots = snapshot.bots,
                 threadPagination = snapshot.threadPagination,
             )
     }
@@ -380,6 +385,8 @@ internal fun computeThreadsHeavyProjection(
             searchHasMore = localState.searchHasMore,
             searchHiddenCount = localState.searchHiddenCount,
             isDisjointScope = isDisjointScope,
+            bots = workspace.bots,
+            botsFoldExpanded = localState.botsFoldExpanded,
         ),
     )
     holdTracker.observeAfterPartition(
@@ -552,6 +559,8 @@ internal fun projectThreadsUiState(
             searchHasMore = localState.searchHasMore,
             searchHiddenCount = localState.searchHiddenCount,
             isDisjointScope = isDisjointScope,
+            bots = workspace.bots,
+            botsFoldExpanded = localState.botsFoldExpanded,
         ),
     )
 
