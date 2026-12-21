@@ -19,12 +19,13 @@ public struct ThreadFeedScrollView: View {
     @State private var disclosureSettling = false
     /// Ambiguous cross-machine `goat-thread://v1/<id>` alert (RN `THREAD_LINK_AMBIGUOUS`, fail-closed).
     @State private var ambiguousThreadLinkAlert = false
-    /// Landing at the newest row and following it (RN `ThreadFeed.tsx:381,407,808-825,855-856`).
-    @State private var endFollow = ThreadFeedEndFollow()
+    /// Mirrors only `scrollTracker.endFollow.isSettling` into `@State` so steady 120Hz scroll-frame
+    /// geometry updates never invalidate `ThreadFeedScrollView.body`.
+    @State private var isLandingSettling = false
     /// Coarse top-edge fade step (0 = at top, 1 = partial 0..<14pt, 2 = full >= 14pt).
     /// Constant past 14pt so steady 120Hz scrolling triggers zero SwiftUI view body re-evaluations.
     @State private var topFadeBucket: UInt8 = 0
-    /// Non-observable mutable scroll/pagination bookkeeping so 120Hz scroll events never invalidate SwiftUI body.
+    /// Non-observable mutable scroll/pagination/end-follow bookkeeping so 120Hz scroll events never invalidate SwiftUI body.
     @State private var scrollTracker = ThreadFeedScrollTracker()
 
     public init(
@@ -112,11 +113,10 @@ public struct ThreadFeedScrollView: View {
                         .id(row.id)
                     }
                 }
-                .scrollTargetLayout()
                 .padding(GoatTokens.Layout.screenHorizontalPadding)
             }
             // RN hides the list until it has landed at the end, so the reader never sees it jump (`ThreadFeed.tsx:407,767`).
-            .opacity(endFollow.isSettling && !staticRendering ? 0 : 1)
+            .opacity(isLandingSettling && !staticRendering ? 0 : 1)
             .defaultScrollAnchor(.bottom, for: .initialOffset)
             .defaultScrollAnchor(.bottom, for: .alignment)
             // Opening or closing a row keeps the toggled row in place (`useThreadFeedDisclosureMotion.ts:96-141`);
@@ -141,18 +141,20 @@ public struct ThreadFeedScrollView: View {
                     )
                 )
             } action: { old, new in
-                scrollTracker.lastState = new
                 if new.topFadeBucket != topFadeBucket {
                     topFadeBucket = new.topFadeBucket
                 }
-                // A feed that fits is at its end.
-                endFollow.geometryChanged(nearBottom: new.nearBottom || new.contentFits, userScrolling: scrollTracker.userScrolling)
+                // A feed that fits is at its end. Updates non-observable `scrollTracker.endFollow` without
+                // invalidating `ThreadFeedScrollView.body` unless `isLandingSettling` actually changed.
+                if scrollTracker.handleGeometryChange(new) {
+                    syncLandingSettling()
+                }
                 syncFeedEnd()
                 // Scroll-up pagination: when the reader scrolls near the top edge, automatically fetch earlier pages
                 // while holding the currently topmost row anchored in place (`IMG_3499`), gated by single-flight + cooldown.
                 if !staticRendering,
-                   !endFollow.isSettling,
-                   !endFollow.isFollowing,
+                   !scrollTracker.endFollow.isSettling,
+                   !scrollTracker.endFollow.isFollowing,
                    new.nearTop,
                    !new.contentFits,
                    viewModel.hasMoreHistory,
@@ -164,23 +166,25 @@ public struct ThreadFeedScrollView: View {
                 }
                 guard new.roundedContentHeight != old.roundedContentHeight || new.roundedViewportHeight != old.roundedViewportHeight else { return }
                 // Rows arrived or grew (a second load step, a streamed reply, measured heights): stay at the end while following.
-                if endFollow.shouldScrollToEnd(nearBottom: new.nearBottom, disclosing: disclosureSettling), let lastRowID {
+                if scrollTracker.endFollow.shouldScrollToEnd(nearBottom: new.nearBottom, disclosing: disclosureSettling), let lastRowID {
                     proxy.scrollTo(lastRowID, anchor: .bottom)
                 }
-                if endFollow.isSettling { scheduleLandingSettle() }
+                if scrollTracker.endFollow.isSettling { scheduleLandingSettle() }
             }
             .onScrollPhaseChange { _, phase in
                 viewModel.updateScrollDragging(phase == .interacting)
                 scrollTracker.userScrolling = phase == .interacting || phase == .decelerating
                 if phase == .interacting {
-                    endFollow.userScrollBegan()
+                    scrollTracker.endFollow.userScrollBegan()
+                    syncLandingSettling()
                     scrollTracker.landingTask?.cancel()
                 }
             }
             // The list opened or first filled: land at its newest row (RN `initialScrollAtEnd`; the list key is the thread plus
             // empty or filled, `ThreadFeed.tsx:381`).
             .onChange(of: ThreadFeedEndFollow.landingKey(threadID: viewModel.threadID, hasRows: !rows.isEmpty), initial: true) { _, key in
-                guard endFollow.begin(key: key) else { return }
+                guard scrollTracker.endFollow.begin(key: key) else { return }
+                syncLandingSettling()
                 scrollTracker.landingStartedAt = Date()
                 viewModel.markJumpedToBottom()
                 if let lastRowID { proxy.scrollTo(lastRowID, anchor: .bottom) }
@@ -197,14 +201,16 @@ public struct ThreadFeedScrollView: View {
                 if jumped { scrollTracker.handledJumps = jumps }
                 if revealed {
                     scrollTracker.handledFindReveals = reveals
-                    endFollow.revealed()
+                    scrollTracker.endFollow.revealed()
+                    syncLandingSettling()
                     syncFeedEnd()
                     proxy.scrollTo(rowID, anchor: .bottom)
                     return
                 }
-                let toEnd = endFollow.screenMoved(
+                let toEnd = scrollTracker.endFollow.screenMoved(
                     to: rowID, jumped: jumped, tailRowIDs: rows.suffix(3).map(\.id), contentFits: scrollTracker.lastState?.contentFits ?? false
                 )
+                syncLandingSettling()
                 syncFeedEnd()
                 let targetID = (toEnd ? lastRowID : nil) ?? rowID
                 proxy.scrollTo(targetID, anchor: .bottom)
@@ -216,7 +222,8 @@ public struct ThreadFeedScrollView: View {
                     let jumps = viewModel.scrollState.latestJumps
                     guard jumps != scrollTracker.handledJumps else { return }
                     scrollTracker.handledJumps = jumps
-                    endFollow.jumpedToEnd()
+                    scrollTracker.endFollow.jumpedToEnd()
+                    syncLandingSettling()
                     syncFeedEnd()
                     if let lastRowID = feedState.rows(for: resolved).last?.id { proxy.scrollTo(lastRowID, anchor: .bottom) }
                 }
@@ -227,7 +234,8 @@ public struct ThreadFeedScrollView: View {
                 Task { @MainActor in
                     let reveals = viewModel.scrollState.findReveals
                     guard scrollTracker.consumeFindReveal(reveals) else { return }
-                    endFollow.revealed()
+                    scrollTracker.endFollow.revealed()
+                    syncLandingSettling()
                     syncFeedEnd()
                     if let targetID = scrolledRowID {
                         proxy.scrollTo(targetID, anchor: .bottom)
@@ -252,8 +260,6 @@ public struct ThreadFeedScrollView: View {
             ThreadMcpAppFeedContext(client: client, viewModel: viewModel,
                                     environmentID: threadMcpEnvironmentID(machineID: viewModel.machineID, summaryMachineID: detail.summary.machineID))
         })
-        .environment(\.threadMcpAppFeed, detail.feed)
-        .environment(\.threadMcpAppFeedGeneration, viewModel.feedUpdateGeneration)
         // Pooled web views (live visuals, MCP apps) follow the app into the background and back (#6703 review P2-3).
         .webViewPoolLifecycle()
         // Use template (RN ThreadDetailScreen.tsx:1372-1381).
@@ -273,7 +279,8 @@ public struct ThreadFeedScrollView: View {
         }
         disclosureSettling = true
         scrollTracker.settleTask?.cancel()
-        endFollow.disclosed()
+        scrollTracker.endFollow.disclosed()
+        syncLandingSettling()
         syncFeedEnd()
         Task { @MainActor in
             defer { scrollTracker.finishOlderHistoryLoad(now: Date()) }
@@ -305,7 +312,8 @@ public struct ThreadFeedScrollView: View {
         guard scrollTracker.beginOlderHistoryLoad(), !viewModel.isLoadingOlderHistory else { return }
         disclosureSettling = true
         scrollTracker.settleTask?.cancel()
-        endFollow.disclosed()
+        scrollTracker.endFollow.disclosed()
+        syncLandingSettling()
         syncFeedEnd()
         Task { @MainActor in
             defer { scrollTracker.finishOlderHistoryLoad(now: Date()) }
@@ -336,7 +344,8 @@ public struct ThreadFeedScrollView: View {
     /// the disclosure, `thread-feed/useThreadFeedDisclosureMotion.ts:96-141`).
     private func disclose(_ change: () -> Void) {
         disclosureSettling = true
-        endFollow.disclosed()
+        scrollTracker.endFollow.disclosed()
+        syncLandingSettling()
         syncFeedEnd()
         change()
         scrollTracker.settleTask?.cancel()
@@ -347,12 +356,19 @@ public struct ThreadFeedScrollView: View {
         }
     }
 
+    private func syncLandingSettling() {
+        let next = scrollTracker.endFollow.isSettling
+        if isLandingSettling != next {
+            isLandingSettling = next
+        }
+    }
+
     /// Latest reads the measured distance from the end, the fit of the content and the follow state together.
     private func syncFeedEnd() {
         viewModel.updateFeedEnd(
             contentFits: scrollTracker.lastState?.contentFits ?? false,
             nearEnd: scrollTracker.lastState?.nearBottom ?? false,
-            following: endFollow.isFollowing
+            following: scrollTracker.endFollow.isFollowing
         )
     }
 
@@ -365,7 +381,8 @@ public struct ThreadFeedScrollView: View {
         scrollTracker.landingTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(wait))
             guard !Task.isCancelled else { return }
-            endFollow.settled()
+            scrollTracker.endFollow.settled()
+            syncLandingSettling()
         }
     }
 }
@@ -415,6 +432,9 @@ struct ThreadFeedCoarseScrollState: Equatable {
 final class ThreadFeedScrollTracker {
     static let olderHistoryCooldownSeconds: TimeInterval = 0.35
 
+    /// Landing & end-follow state lives off SwiftUI `@State` so steady 120Hz `roundedContentHeight`
+    /// geometry updates never invalidate `ThreadFeedScrollView.body`.
+    var endFollow = ThreadFeedEndFollow()
     var lastState: ThreadFeedCoarseScrollState?
     var userScrolling = false
     var handledJumps = 0
@@ -424,6 +444,16 @@ final class ThreadFeedScrollTracker {
     var settleTask: Task<Void, Never>?
     private(set) var olderHistoryRequestInFlight = false
     private(set) var lastOlderHistoryCompletedAt: Date?
+
+    /// Applies a scroll geometry update off SwiftUI `@State` and returns `true` only when
+    /// `endFollow.isSettling` transitioned (the sole property mirrored into view `@State`).
+    @discardableResult
+    func handleGeometryChange(_ new: ThreadFeedCoarseScrollState) -> Bool {
+        let wasSettling = endFollow.isSettling
+        lastState = new
+        endFollow.geometryChanged(nearBottom: new.nearBottom || new.contentFits, userScrolling: userScrolling)
+        return endFollow.isSettling != wasSettling
+    }
 
     func consumeFindReveal(_ currentReveals: Int) -> Bool {
         guard currentReveals != handledFindReveals else { return false }

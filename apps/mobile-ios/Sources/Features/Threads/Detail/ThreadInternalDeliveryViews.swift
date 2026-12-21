@@ -1,143 +1,5 @@
 import SwiftUI
 
-// MARK: - Remote Report & Cross-Thread Target Resolution (RN `RemoteReportCard.tsx` parity)
-
-public struct ThreadDeliveryResolvedTarget: Sendable, Equatable {
-    /// Held thread title when known, else `nil` (callers fall back to `shortThreadIDLabel`).
-    public let title: String?
-    /// Canonical thread reference string passed to `goatOpenThreadReference` (`env::raw`, `goat2-remote:...`, or raw ID).
-    public let openTargetID: String
-    /// Resolved machine display name when available.
-    public let machineName: String?
-
-    public init(title: String?, openTargetID: String, machineName: String? = nil) {
-        self.title = title
-        self.openTargetID = openTargetID
-        self.machineName = machineName
-    }
-}
-
-public struct ThreadDeliveryContext: @unchecked Sendable {
-    public let resolveThread: (@MainActor @Sendable (_ threadID: String, _ machine: String?) -> ThreadDeliveryResolvedTarget?)?
-    public let boardID: String?
-    public let openBoard: (() -> Void)?
-
-    public init(
-        resolveThread: (@MainActor @Sendable (_ threadID: String, _ machine: String?) -> ThreadDeliveryResolvedTarget?)? = nil,
-        boardID: String? = nil,
-        openBoard: (() -> Void)? = nil
-    ) {
-        self.resolveThread = resolveThread
-        self.boardID = boardID
-        self.openBoard = openBoard
-    }
-}
-
-private struct ThreadDeliveryContextKey: EnvironmentKey {
-    static let defaultValue: ThreadDeliveryContext? = nil
-}
-
-extension EnvironmentValues {
-    var threadDeliveryContext: ThreadDeliveryContext? {
-        get { self[ThreadDeliveryContextKey.self] }
-        set { self[ThreadDeliveryContextKey.self] = newValue }
-    }
-}
-
-/// Pure RN `remoteReportTarget` / `findRemoteReportSource` / `decodeRemoteMachineThreadId` parity resolver:
-/// matches held threads across direct and relayed remote-machine IDs (`goat2-remote:<node>:<raw>`),
-/// returning the real thread title and an unambiguous open target.
-@MainActor
-public enum ThreadDeliveryTargetResolver {
-    public static func resolve(
-        threadID rawThreadID: String?,
-        machine rawMachine: String?,
-        threads: [ThreadSummary],
-        machines: [MachineSummary],
-        currentEnvironmentID: String? = nil
-    ) -> ThreadDeliveryResolvedTarget? {
-        guard let rawThreadID else { return nil }
-        let trimmedID = rawThreadID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedID.isEmpty else { return nil }
-        let trimmedMachine = rawMachine?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalizedMachine = (trimmedMachine?.isEmpty == false) ? trimmedMachine : nil
-
-        let matchedMachineID: String? = normalizedMachine.flatMap { hint in
-            machines.first(where: { $0.id == hint || $0.name.caseInsensitiveCompare(hint) == .orderedSame })?.id
-        }
-
-        func matchesThreadID(_ thread: ThreadSummary) -> Bool {
-            if thread.id == trimmedID { return true }
-            let stripped = HostScopedThreadID.rawThreadID(from: thread.id)
-            if stripped == trimmedID { return true }
-            if let remote = WorkspaceViewModel.parseRemoteThreadComponents(stripped),
-               remote.rawThreadID == trimmedID {
-                return true
-            }
-            if let parsedInput = HostScopedThreadID.parse(trimmedID),
-               stripped == parsedInput.threadID {
-                return true
-            }
-            return false
-        }
-
-        func matchesMachine(_ thread: ThreadSummary, hint: String) -> Bool {
-            if let matchedMachineID, thread.machineID == matchedMachineID { return true }
-            if thread.machineID.caseInsensitiveCompare(hint) == .orderedSame { return true }
-            if thread.machineName.caseInsensitiveCompare(hint) == .orderedSame { return true }
-            let stripped = HostScopedThreadID.rawThreadID(from: thread.id)
-            if let remote = WorkspaceViewModel.parseRemoteThreadComponents(stripped),
-               remote.nodeID.caseInsensitiveCompare(hint) == .orderedSame {
-                return true
-            }
-            // Handle formatted `"macbookpro2 (uuid)"` linked environment labels.
-            let machineNameLower = thread.machineName.lowercased()
-            let hintLower = hint.lowercased()
-            if !machineNameLower.isEmpty && (hintLower.hasPrefix("\(machineNameLower) (") || hintLower.contains(thread.machineID.lowercased())) {
-                return true
-            }
-            return false
-        }
-
-        let candidates = threads.filter(matchesThreadID)
-        let chosen: ThreadSummary?
-        if let hint = normalizedMachine {
-            chosen = candidates.first(where: { matchesMachine($0, hint: hint) })
-                ?? (candidates.count == 1 ? candidates.first : nil)
-        } else if let currentEnv = currentEnvironmentID, !currentEnv.isEmpty {
-            chosen = candidates.first(where: { $0.machineID == currentEnv })
-                ?? (candidates.count == 1 ? candidates.first : nil)
-        } else {
-            chosen = candidates.count == 1 ? candidates.first : candidates.first
-        }
-
-        if let chosen {
-            let cleanTitle = chosen.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            let resolvedMachineName = chosen.machineName.trimmingCharacters(in: .whitespacesAndNewlines)
-            let openID: String
-            if HostScopedThreadID.parse(chosen.id) != nil || chosen.machineID.isEmpty {
-                openID = chosen.id
-            } else {
-                openID = HostScopedThreadID.format(environmentID: chosen.machineID, threadID: chosen.id)
-            }
-            return ThreadDeliveryResolvedTarget(
-                title: cleanTitle.isEmpty ? nil : cleanTitle,
-                openTargetID: openID,
-                machineName: resolvedMachineName.isEmpty ? normalizedMachine : resolvedMachineName
-            )
-        }
-
-        // Not currently held in workspace list: still allow direct open via resolved machine scope or raw thread ID.
-        if let matchedMachineID {
-            let scoped = HostScopedThreadID.parse(trimmedID) != nil
-                ? trimmedID
-                : HostScopedThreadID.format(environmentID: matchedMachineID, threadID: trimmedID)
-            return ThreadDeliveryResolvedTarget(title: nil, openTargetID: scoped, machineName: normalizedMachine)
-        }
-        return ThreadDeliveryResolvedTarget(title: nil, openTargetID: trimmedID, machineName: normalizedMachine)
-    }
-}
-
 // MARK: - RN-Parity `<remote_reports>` Card View (`RemoteReportCard.tsx`)
 
 struct ThreadRemoteReportsCardView: View {
@@ -177,7 +39,7 @@ private struct ThreadSingleRemoteReportCard: View {
         GoatSupportedLocale.resolve(from: effectiveLocale) == .ko
     }
 
-    private var resolvedTarget: ThreadDeliveryResolvedTarget? {
+    private func resolveTarget() -> ThreadDeliveryResolvedTarget? {
         guard let threadID = report.threadID, !threadID.isEmpty else { return nil }
         if let resolved = deliveryContext?.resolveThread?(threadID, report.machine) {
             return resolved
@@ -185,8 +47,8 @@ private struct ThreadSingleRemoteReportCard: View {
         return ThreadDeliveryResolvedTarget(title: nil, openTargetID: threadID, machineName: report.machine)
     }
 
-    private var title: String {
-        if let resolvedTitle = resolvedTarget?.title, !resolvedTitle.isEmpty {
+    private func displayTitle(for target: ThreadDeliveryResolvedTarget?) -> String {
+        if let resolvedTitle = target?.title, !resolvedTitle.isEmpty {
             return resolvedTitle
         }
         if let threadID = report.threadID, !threadID.isEmpty {
@@ -224,18 +86,18 @@ private struct ThreadSingleRemoteReportCard: View {
         }
     }
 
-    private var canOpenSourceThread: Bool {
-        openThreadReference != nil && resolvedTarget != nil
-    }
-
-    private func openSourceThread() {
-        guard let target = resolvedTarget, let openThreadReference else { return }
+    private func openSourceThread(_ target: ThreadDeliveryResolvedTarget?) {
+        guard let target, let openThreadReference else { return }
         openThreadReference(target.openTargetID)
     }
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
-        let machineLabel = report.machine ?? resolvedTarget?.machineName
+        let target = resolveTarget()
+        let title = displayTitle(for: target)
+        let canOpenSourceThread = openThreadReference != nil && target != nil
+        let machineLabel = report.machine ?? target?.machineName
+        let previewText = report.preview
 
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
@@ -245,7 +107,7 @@ private struct ThreadSingleRemoteReportCard: View {
                     .accessibilityHidden(true)
 
                 if canOpenSourceThread {
-                    Button(action: openSourceThread) {
+                    Button { openSourceThread(target) } label: {
                         HStack(spacing: 4) {
                             Text(title)
                                 .font(.subheadline.weight(.semibold))
@@ -303,11 +165,11 @@ private struct ThreadSingleRemoteReportCard: View {
             .padding(.trailing, 8)
             .padding(.top, 4)
 
-            if !isExpanded, !report.preview.isEmpty {
+            if !isExpanded, !previewText.isEmpty {
                 Button {
                     withAnimation(.snappy(duration: 0.18)) { isExpanded.toggle() }
                 } label: {
-                    Text(report.preview)
+                    Text(previewText)
                         .font(.subheadline)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .lineLimit(2)
@@ -340,7 +202,7 @@ private struct ThreadSingleRemoteReportCard: View {
                                 .foregroundStyle(palette.foregroundMuted.color)
                         }
                         if canOpenSourceThread {
-                            Button(action: openSourceThread) {
+                            Button { openSourceThread(target) } label: {
                                 HStack(spacing: 4) {
                                     Text(isKo ? "스레드 열기" : "Open thread")
                                         .font(.caption.weight(.medium))
@@ -392,7 +254,7 @@ struct ThreadInternalDeliveryCardView: View {
         GoatSupportedLocale.resolve(from: effectiveLocale) == .ko
     }
 
-    private var resolvedSourceTarget: ThreadDeliveryResolvedTarget? {
+    private func resolveSourceTarget() -> ThreadDeliveryResolvedTarget? {
         guard let threadID = presentation.senderThreadID, !threadID.isEmpty else { return nil }
         if let resolved = deliveryContext?.resolveThread?(threadID, presentation.senderMachine) {
             return resolved
@@ -400,12 +262,8 @@ struct ThreadInternalDeliveryCardView: View {
         return ThreadDeliveryResolvedTarget(title: nil, openTargetID: threadID, machineName: presentation.senderMachine)
     }
 
-    private var canOpenSourceThread: Bool {
-        openThreadReference != nil && resolvedSourceTarget != nil
-    }
-
-    private func openSourceThread() {
-        guard let target = resolvedSourceTarget, let openThreadReference else { return }
+    private func openSourceThread(_ target: ThreadDeliveryResolvedTarget?) {
+        guard let target, let openThreadReference else { return }
         openThreadReference(target.openTargetID)
     }
 
@@ -447,9 +305,11 @@ struct ThreadInternalDeliveryCardView: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        let sourceTarget = resolveSourceTarget()
+        let canOpenSourceThread = openThreadReference != nil && sourceTarget != nil
         let title = Self.localizedTitle(
             for: presentation,
-            resolvedTitle: resolvedSourceTarget?.title,
+            resolvedTitle: sourceTarget?.title,
             locale: effectiveLocale
         )
         let badge = presentation.watchdogCode?.replacingOccurrences(of: "_", with: " ")
@@ -462,7 +322,7 @@ struct ThreadInternalDeliveryCardView: View {
                     .accessibilityHidden(true)
 
                 if canOpenSourceThread {
-                    Button(action: openSourceThread) {
+                    Button { openSourceThread(sourceTarget) } label: {
                         HStack(spacing: 4) {
                             Text(title)
                                 .font(.caption.weight(.semibold))
@@ -552,7 +412,7 @@ struct ThreadInternalDeliveryCardView: View {
                         .environment(\.genUiHost, GenUiHostActions(openFile: openFeedFile))
                     }
                     if canOpenSourceThread {
-                        Button(action: openSourceThread) {
+                        Button { openSourceThread(sourceTarget) } label: {
                             HStack(spacing: 4) {
                                 Text(isKo ? "스레드 열기" : "Open thread")
                                     .font(.caption.weight(.medium))

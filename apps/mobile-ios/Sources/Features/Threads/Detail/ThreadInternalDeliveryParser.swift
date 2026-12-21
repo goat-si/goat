@@ -37,6 +37,7 @@ public struct ThreadRemoteReport: Sendable, Equatable, Identifiable {
     public let statusText: String
     public let observedByGoat: Bool
     public let body: String
+    public let preview: String
 
     public init(
         id: String,
@@ -56,10 +57,7 @@ public struct ThreadRemoteReport: Sendable, Equatable, Identifiable {
         self.statusText = statusText
         self.observedByGoat = observedByGoat
         self.body = body
-    }
-
-    public var preview: String {
-        ThreadRemoteReportsParser.previewText(for: body)
+        self.preview = ThreadRemoteReportsParser.previewText(for: body)
     }
 }
 
@@ -141,12 +139,11 @@ public enum ThreadRemoteReportsParser {
     /// lines, and `<USER_REQUEST>` / `<ADDITIONAL_METADATA>` protocol blocks outside fenced code blocks so raw closing
     /// tags NEVER leak into thread feed prose.
     public static func sanitizeLeakedProtocolTags(_ text: String) -> String {
-        let lower = text.lowercased()
-        guard lower.contains("remote_reports")
-            || lower.contains("<user_request")
-            || lower.contains("</user_request")
-            || lower.contains("<additional_metadata")
-            || lower.contains("</additional_metadata") else {
+        guard text.range(of: "remote_reports", options: .caseInsensitive) != nil
+            || text.range(of: "<user_request", options: .caseInsensitive) != nil
+            || text.range(of: "</user_request", options: .caseInsensitive) != nil
+            || text.range(of: "<additional_metadata", options: .caseInsensitive) != nil
+            || text.range(of: "</additional_metadata", options: .caseInsensitive) != nil else {
             return text
         }
 
@@ -534,12 +531,19 @@ public enum ThreadInternalDeliveryClassifier {
     /// Classifies a `.system` thread message for RN-parity wrapped delivery card rendering.
     /// Genuine `.user` messages (including human-pasted `[GOAT: ...]` text) return nil here;
     /// `<remote_reports>` on any role is handled separately by `ThreadRemoteReportsParser.parse`.
-    public static func classify(message: ThreadMessageItem) -> ThreadInternalDeliveryPresentation? {
+    public static func classify(
+        message: ThreadMessageItem,
+        locale: Locale = GoatL10n.activeLocale
+    ) -> ThreadInternalDeliveryPresentation? {
         guard message.role == .system else { return nil }
-        return classify(rawText: message.body, isSystemRole: true)
+        return classify(rawText: message.body, isSystemRole: true, locale: locale)
     }
 
-    public static func classify(rawText: String, isSystemRole: Bool) -> ThreadInternalDeliveryPresentation? {
+    public static func classify(
+        rawText: String,
+        isSystemRole: Bool,
+        locale: Locale = GoatL10n.activeLocale
+    ) -> ThreadInternalDeliveryPresentation? {
         let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
 
@@ -586,11 +590,11 @@ public enum ThreadInternalDeliveryClassifier {
         if isSystemRole, let prWatch = ThreadPrWatchParser.parse(afterRuntime) {
             return ThreadInternalDeliveryPresentation(
                 kind: .prWatch,
-                summary: ThreadPrWatchParser.summaryLabel(for: prWatch, locale: GoatL10n.activeLocale),
-                body: ThreadPrWatchParser.cleanDetailBody(for: prWatch, locale: GoatL10n.activeLocale)
+                summary: ThreadPrWatchParser.summaryLabel(for: prWatch, locale: locale),
+                body: ThreadPrWatchParser.cleanDetailBody(for: prWatch, locale: locale)
             )
         }
-        if isSystemRole, let boardWake = ThreadBoardWakeParser.parse(afterRuntime) {
+        if isSystemRole, let boardWake = ThreadBoardWakeParser.parse(afterRuntime, locale: locale) {
             return ThreadInternalDeliveryPresentation(
                 kind: .boardWake,
                 summary: boardWake.summary,

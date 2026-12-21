@@ -151,7 +151,7 @@ public struct ThreadFeedRowView: View {
         case .thinking(_, let label):
             ThreadThinkingRowView(label: label)
         case .item(let item):
-            ThreadFeedRetainedItemView(item: item)
+            ThreadFeedMcpItemRowView(item: item, viewModel: viewModel)
         }
     }
 
@@ -207,23 +207,52 @@ public struct ThreadFeedRowView: View {
         )
     }
 
-    private func forkAction(for model: ThreadFeedMessageRow) -> (@MainActor @Sendable () -> Void)? {
+    private static func isForkControlEligible(_ model: ThreadFeedMessageRow) -> Bool {
         let message = model.message.item
-        guard message.role == .assistant,
+        guard model.showsAssistantMeta,
+              message.role == .assistant,
               !message.isStreaming,
-              model.showsAssistantMeta,
               let runID = model.message.runID,
-              !runID.isEmpty,
-              viewModel.canForkThread else { return nil }
+              !runID.isEmpty else { return false }
+        return true
+    }
+
+    static func resolveAskDraftBinding(
+        for message: ThreadMessageItem,
+        viewModel: ThreadDetailViewModel
+    ) -> Binding<String> {
+        guard let askDecisionID = message.askRequest?.decisionID else {
+            return .constant("")
+        }
+        return Binding(
+            get: { viewModel.inlineAskDrafts[askDecisionID] ?? "" },
+            set: { viewModel.inlineAskDrafts[askDecisionID] = $0 }
+        )
+    }
+
+    static func resolveForkState(
+        for model: ThreadFeedMessageRow,
+        viewModel: ThreadDetailViewModel
+    ) -> (action: (@MainActor @Sendable () -> Void)?, isBusy: Bool) {
+        guard isForkControlEligible(model), let runID = model.message.runID else {
+            return (nil, false)
+        }
+        let isBusy = (viewModel.forkingRunID == runID)
+        guard viewModel.canForkThread else {
+            return (nil, isBusy)
+        }
         let vm = viewModel
-        return {
+        return ({
             Task { @MainActor in
                 await vm.forkThread(runID: runID)
             }
-        }
+        }, isBusy)
     }
 
-    private func editQueuedAction(for message: ThreadMessageItem) -> (@MainActor @Sendable () -> Void)? {
+    static func resolveEditQueuedAction(
+        for message: ThreadMessageItem,
+        viewModel: ThreadDetailViewModel
+    ) -> (@MainActor @Sendable () -> Void)? {
         guard case .queued(let entry) = message.localTime,
               entry.status != .sending,
               !viewModel.inFlightOutboxIDs.contains(entry.id) else { return nil }
@@ -292,11 +321,18 @@ public struct ThreadFeedRowView: View {
         }
     }
 
+    private func retryQueuedAction(for message: ThreadMessageItem) -> ((String) -> Void)? {
+        guard case .queued = message.localTime else { return nil }
+        let vm = viewModel
+        return { outboxID in
+            Task { await vm.retryOutboxEntry(id: outboxID) }
+        }
+    }
+
     @ViewBuilder
     private func messageRow(_ model: ThreadFeedMessageRow) -> some View {
         let message = model.message.item
-        let askDecisionID = message.askRequest?.decisionID ?? message.id
-        let isForkBusy = model.message.runID != nil && viewModel.forkingRunID == model.message.runID
+        let forkState = Self.resolveForkState(for: model, viewModel: viewModel)
         VStack(alignment: .leading, spacing: 0) {
             if let proposedPlan = message.proposedPlan {
                 let isActionable = viewModel.actionableProposedPlan?.planID == proposedPlan.planID
@@ -323,10 +359,7 @@ public struct ThreadFeedRowView: View {
                 ThreadMessageCardView(
                     message: message,
                     streamingTail: message.isStreaming ? viewModel.streamingTail : nil,
-                    askDraftText: Binding(
-                        get: { viewModel.inlineAskDrafts[askDecisionID] ?? "" },
-                        set: { viewModel.inlineAskDrafts[askDecisionID] = $0 }
-                    ),
+                    askDraftText: Self.resolveAskDraftBinding(for: message, viewModel: viewModel),
                     showsAssistantMeta: model.showsAssistantMeta,
                     canReadResponse: model.canReadResponse,
                     onResolveApproval: { decisionID, action in
@@ -335,14 +368,12 @@ public struct ThreadFeedRowView: View {
                     onAnswerAsk: { decisionID, answer in
                         Task { await viewModel.answerInlineAsk(decisionID: decisionID, answer: answer) }
                     },
-                    onRetryQueued: { outboxID in
-                        Task { await viewModel.retryOutboxEntry(id: outboxID) }
-                    }
+                    onRetryQueued: retryQueuedAction(for: message)
                 )
                 .equatable()
-                .environment(\.threadMessageForkAction, forkAction(for: model))
-                .environment(\.threadMessageForkBusy, isForkBusy)
-                .environment(\.threadMessageEditQueuedAction, editQueuedAction(for: message))
+                .environment(\.threadMessageForkAction, forkState.action)
+                .environment(\.threadMessageForkBusy, forkState.isBusy)
+                .environment(\.threadMessageEditQueuedAction, Self.resolveEditQueuedAction(for: message, viewModel: viewModel))
                 .environment(\.threadMessageCancelQueuedAction, cancelQueuedAction(for: message))
                 .environment(\.threadMessagePromoteQueuedAction, promoteQueuedAction(for: message))
                 .environment(\.threadMessageMoveQueuedUpAction, moveQueuedUpAction(for: message))
@@ -379,4 +410,27 @@ public struct ThreadFeedRowView: View {
         .padding(.bottom, message.role == .user || model.showsAssistantMeta ? 20 : 4)
     }
 
+}
+
+/// Scopes `threadMcpAppFeed` and `threadMcpAppFeedGeneration` strictly to `.mcpApp` retained items
+/// so background `feedUpdateGeneration` ticks never invalidate prose, `.sentMessage`, or `.htmlRender` rows.
+private struct ThreadFeedMcpItemRowView: View {
+    let item: ThreadFeedRetainedItem
+    let viewModel: ThreadDetailViewModel
+
+    var body: some View {
+        if case .mcpApp = item.content {
+            let feed: ThreadFeedSource? = {
+                if case .loaded(let detail) = viewModel.loadState {
+                    return detail.feed
+                }
+                return nil
+            }()
+            ThreadFeedRetainedItemView(item: item)
+                .environment(\.threadMcpAppFeed, feed)
+                .environment(\.threadMcpAppFeedGeneration, viewModel.feedUpdateGeneration)
+        } else {
+            ThreadFeedRetainedItemView(item: item)
+        }
+    }
 }
