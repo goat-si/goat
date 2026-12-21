@@ -61,6 +61,8 @@ internal fun GoatBotTranscript(
     onRecordVisit: (Long) -> Unit,
     stepsOpenState: GoatBotStepsOpenState,
     conversationKey: String,
+    isReadingOnScreen: Boolean = true,
+    sendGeneration: Int = 0,
 ) {
     val colors = GoatTheme.colors
     val listState = rememberLazyListState()
@@ -73,24 +75,45 @@ internal fun GoatBotTranscript(
         settledEntries.mapNotNull(::goatBotEntrySpokeAtMillis).maxOrNull()
     }
 
-    // S1-02: Capture prior visit boundary once per conversation open BEFORE persisting the new visit cursor.
-    val visitSnapshot = remember(conversationKey) {
-        val prior = GoatBotVisitStore.lastVisitedAtMillis(transcript.environmentId, transcript.activeThreadId)
-        GoatBotVisitSnapshot(
-            key = conversationKey,
-            readUpToMillis = prior,
-            newestAtOpenMillis = newestBotMillis,
-        )
+    // S1-02: Capture prior read boundary once per open and latch newestAtOpenMillis on first load
+    // (never sliding forward on later live replies), plus track away intervals when covered/backgrounded.
+    val readUpToAtOpen = remember(conversationKey) {
+        GoatBotVisitStore.lastVisitedAtMillis(transcript.environmentId, transcript.activeThreadId)
     }
-    var unreadCleared by remember(conversationKey) { mutableStateOf(false) }
+    var hasLatchedOpen by remember(conversationKey) { mutableStateOf(false) }
+    var latchedNewestAtOpen by remember(conversationKey) { mutableStateOf<Long?>(null) }
+    if (!hasLatchedOpen && settledEntries.isNotEmpty()) {
+        hasLatchedOpen = true
+        latchedNewestAtOpen = newestBotMillis
+    }
+    var awayIntervals by remember(conversationKey) { mutableStateOf<List<GoatBotAwayInterval>>(emptyList()) }
+    var wasPaused by remember(conversationKey) { mutableStateOf(false) }
+    var lastSeenMillis by remember(conversationKey) { mutableStateOf(newestBotMillis) }
+    var clearedAwayCount by remember(conversationKey) { mutableStateOf<Int?>(null) }
+    LaunchedEffect(conversationKey, isReadingOnScreen, newestBotMillis) {
+        if (!isReadingOnScreen && !wasPaused) {
+            wasPaused = true
+            awayIntervals = awayIntervals + GoatBotAwayInterval(afterMillis = lastSeenMillis, upToMillis = newestBotMillis)
+        } else if (!isReadingOnScreen && awayIntervals.isNotEmpty() && awayIntervals.last().upToMillis != newestBotMillis) {
+            awayIntervals = awayIntervals.dropLast(1) + awayIntervals.last().copy(upToMillis = newestBotMillis)
+        } else if (isReadingOnScreen && wasPaused) {
+            wasPaused = false
+            if (awayIntervals.isNotEmpty() && awayIntervals.last().upToMillis != newestBotMillis) {
+                awayIntervals = awayIntervals.dropLast(1) + awayIntervals.last().copy(upToMillis = newestBotMillis)
+            }
+            lastSeenMillis = newestBotMillis
+        } else if (isReadingOnScreen) {
+            lastSeenMillis = newestBotMillis
+        }
+    }
     var unreadSettledFirstId by remember(conversationKey) { mutableStateOf<String?>(null) }
-    val unreadMark = remember(settledEntries, visitSnapshot, unreadCleared) {
-        if (unreadCleared) null
-        else computeGoatBotUnreadMark(
-            entries = settledEntries,
-            readUpToMillis = visitSnapshot.readUpToMillis,
-            newestAtOpenMillis = visitSnapshot.newestAtOpenMillis ?: newestBotMillis,
-        )
+    val unreadMark = remember(settledEntries, readUpToAtOpen, latchedNewestAtOpen, awayIntervals, clearedAwayCount) {
+        val activeAway = awayIntervals.drop(clearedAwayCount ?: 0)
+        if (clearedAwayCount != null) {
+            computeGoatBotUnreadMark(entries = settledEntries, readUpToMillis = null, newestAtOpenMillis = null, away = activeAway)
+        } else {
+            computeGoatBotUnreadMark(entries = settledEntries, readUpToMillis = readUpToAtOpen, newestAtOpenMillis = latchedNewestAtOpen, away = activeAway)
+        }
     }
 
     // S1-02: Track bot messages arriving while scrolled up (new-below pill).
@@ -105,6 +128,16 @@ internal fun GoatBotTranscript(
     LaunchedEffect(botIds) {
         newBelow = reduceGoatBotNewBelow(newBelow, GoatBotNewBelowAction.Messages(botIds))
     }
+    // Clear unread markers & new-below pill whenever the user sends a message.
+    var lastObservedSendGen by remember(conversationKey) { mutableStateOf(sendGeneration) }
+    LaunchedEffect(sendGeneration) {
+        if (sendGeneration > lastObservedSendGen) {
+            lastObservedSendGen = sendGeneration
+            clearedAwayCount = awayIntervals.size
+            newBelow = reduceGoatBotNewBelow(newBelow, GoatBotNewBelowAction.CaughtUp)
+            listState.scrollToItem(0)
+        }
+    }
 
     val atEnd by remember(listState) {
         derivedStateOf {
@@ -115,10 +148,10 @@ internal fun GoatBotTranscript(
         newBelow = reduceGoatBotNewBelow(newBelow, GoatBotNewBelowAction.Scroll(atEnd))
     }
 
-    // S1-02: Persist visit cursor monotonically when visible and caught up.
-    LaunchedEffect(conversationKey, newestBotMillis, atEnd) {
+    // S1-02: Persist visit cursor strictly when visible, resumed, uncovered, and caught up.
+    LaunchedEffect(conversationKey, newestBotMillis, atEnd, isReadingOnScreen) {
         val ts = newestBotMillis ?: return@LaunchedEffect
-        if (atEnd) onRecordVisit(ts)
+        if (isReadingOnScreen && atEnd) onRecordVisit(ts)
     }
 
     val keyedChronological = remember(rows, unreadMark) {
@@ -219,11 +252,11 @@ internal fun GoatBotTranscript(
     }
 
     val wrappedAnswer: (String, Int) -> Unit = { id, idx ->
-        unreadCleared = true
+        clearedAwayCount = awayIntervals.size
         onAnswer(id, idx)
     }
     val wrappedAnswerFreeform: (String, String) -> Unit = { id, text ->
-        unreadCleared = true
+        clearedAwayCount = awayIntervals.size
         onAnswerFreeform(id, text)
     }
 
@@ -248,7 +281,8 @@ internal fun GoatBotTranscript(
                 item(key = transcript.streamingId ?: "streaming-tail") {
                     GoatBotStreamingTailRow(
                         streamingFlow = streamingFlow, botName = botName, canAnswer = transcript.canAnswer,
-                        bodyState = bodyState, loadAvatarImage = loadAvatarImage, onOpenArtifact = onOpenArtifact,
+                        bodyState = bodyState, placement = placement, stepsOpenState = stepsOpenState,
+                        conversationKey = conversationKey, loadAvatarImage = loadAvatarImage, onOpenArtifact = onOpenArtifact,
                         onAnswer = wrappedAnswer, onAnswerFreeform = wrappedAnswerFreeform,
                         onRespond = onRespond, onResolve = onResolve,
                         onRetryMessage = onRetryMessage, onEditMessage = onEditMessage, onDiscardMessage = onDiscardMessage,
@@ -356,6 +390,9 @@ private fun GoatBotStreamingTailRow(
     botName: String,
     canAnswer: Boolean,
     bodyState: GoatBotFullUiState,
+    placement: GoatBotActivityPlacement,
+    stepsOpenState: GoatBotStepsOpenState,
+    conversationKey: String,
     loadAvatarImage: (suspend (String) -> ByteArray?)?,
     onOpenArtifact: ((String, Int?) -> Unit)?,
     onAnswer: (String, Int) -> Unit,
@@ -368,7 +405,15 @@ private fun GoatBotStreamingTailRow(
 ) {
     val entry by streamingFlow.collectAsStateWithLifecycle()
     val current = entry ?: return
+    val stepsMark = placement.beforeRow[current.id]
     Column(modifier = Modifier.fillMaxWidth().padding(top = 16.dp)) {
+        if (stepsMark != null) {
+            GoatBotStepsAbove(
+                mark = stepsMark,
+                conversationKey = conversationKey,
+                openState = stepsOpenState,
+            )
+        }
         GoatBotEntryBody(
             entry = current, position = GoatBotGroupPosition.SINGLE, showReceipt = false,
             botName = botName, canAnswer = canAnswer, state = bodyState,

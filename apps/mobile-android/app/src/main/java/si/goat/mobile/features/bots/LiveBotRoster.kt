@@ -39,7 +39,13 @@ internal class LiveBotRoster(
     private val machines = runtime.frames.botRoster.machines
     private val syncVersion = runtime.frames.botRoster.syncVersion
     private val activeCollectors = AtomicInteger(0)
-    private val sharedRoster: StateFlow<BotRosterSnapshot> = combine(selected, workspace, machines, syncVersion) { sel, ws, states, _ ->
+    private val sharedRoster: StateFlow<BotRosterSnapshot> = combine(
+        selected,
+        workspace,
+        machines,
+        syncVersion,
+        GoatBotOnScreenTracker.current,
+    ) { sel, ws, states, _, _ ->
         snapshot(sel, ws, states)
     }.stateIn(runtime.scope, SharingStarted.WhileSubscribed(5_000L), BotRosterSnapshot())
     @OptIn(ExperimentalForInheritanceCoroutinesApi::class)
@@ -193,7 +199,14 @@ internal class LiveBotRoster(
         val entries = profiles.sortedByDescending { it.entry.isMain }.map { profile ->
             val session = sessionByBotId.getValue(profile.entry.id)
             val card = bySessionId[session]
-            val suppressedOnScreen = GoatBotOnScreenTracker.shouldSuppressUnreadBadge(effectiveEnvId, profile.session)
+            val openThreadIds = buildList {
+                add(profile.session)
+                profile.chatTabs.filter { it.closedAt.isNullOrBlank() }.forEach { add(it.threadId) }
+            }
+            val suppressedOnScreen = openThreadIds.any { tid ->
+                GoatBotOnScreenTracker.shouldSuppressUnreadBadge(effectiveEnvId, tid) ||
+                    GoatBotOnScreenTracker.shouldSuppressForegroundNotification(effectiveEnvId, tid)
+            }
             profile.entry.copy(
                 hasSession = true,
                 sessionArchived = card?.isArchived == true,

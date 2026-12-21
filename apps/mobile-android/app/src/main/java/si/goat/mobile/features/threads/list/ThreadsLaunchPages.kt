@@ -127,3 +127,54 @@ fun resolveLauncherChildCounts(
  */
 fun opensWithLaunchRead(loaded: Int?, sqliteTotal: Int? = null): Boolean =
     maxOf(loaded ?: 0, sqliteTotal ?: 0) < THREAD_LIST_V2_LAUNCH_PAGE
+
+/**
+ * Projects a [LaunchPagesIndex] from live workspace thread summaries and metadata via
+ * [launchPagesByRowKey] so `launch_pages/1` and `launch_pages/2` counts flow cleanly into
+ * `buildThreadListV2Partition` (`PR #6838`).
+ */
+internal fun deriveLaunchPagesIndex(
+    threads: List<si.goat.mobile.core.models.ThreadSummary>,
+    metadataByThreadId: Map<String, si.goat.mobile.features.threads.ThreadListItemMetadata>,
+): LaunchPagesIndex {
+    if (threads.isEmpty()) return LaunchPagesIndex()
+    val byEnv = LinkedHashMap<String, MutableList<LaunchPageSnapshot>>()
+    val crossMachineByEnv = HashMap<String, Boolean>()
+    for (thread in threads) {
+        val meta = metadataByThreadId[thread.id]
+        val unsent = meta?.launchUnsentCount ?: 0
+        val total = maxOf(thread.childrenTotal, unsent)
+        if (unsent <= 0 && thread.childrenTotal <= 0) continue
+        val env = thread.environmentId.ifBlank { continue }
+        val remaining = if (unsent > 0) unsent else thread.childrenTotal
+        byEnv.getOrPut(env) { mutableListOf() }.add(
+            LaunchPageSnapshot(
+                parentThreadId = thread.id,
+                remaining = remaining,
+                totalCount = total,
+            ),
+        )
+        if (meta?.remoteThreadCommandsSupported == true || meta?.isRemoteMachine == true) {
+            crossMachineByEnv[env] = true
+        }
+    }
+    if (byEnv.isEmpty()) return LaunchPagesIndex()
+    val sources = byEnv.entries.map { (env, launches) ->
+        LaunchPageSourceSnapshot(
+            environmentId = env,
+            crossMachineLaunchSupported = crossMachineByEnv[env] == true,
+            launches = launches,
+        )
+    }
+    return launchPagesByRowKey(sources)
+}
+
+internal fun hasSavedExpandedLaunchGroupNeedingRead(
+    entries: List<ThreadListV2Entry>,
+    seenKeys: MutableSet<String>,
+): Boolean = entries.any { entry ->
+    entry is ThreadListV2Entry.LaunchGroupRow &&
+        entry.expanded &&
+        opensWithLaunchRead(entry.loaded) &&
+        seenKeys.add(entry.parentKey)
+}

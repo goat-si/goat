@@ -152,23 +152,14 @@ internal fun GoatBotTaskChildWorkDetails(
                     }
                 }
             }
-            task.activityPreview.forEach { item ->
+            val activityLines = task.activityPreview.mapNotNull { item ->
                 when (item) {
-                    is GoatBotPeekActivityItem.WorkFold -> Text(
-                        text = item.headingLabel(),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.foregroundMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    is GoatBotPeekActivityItem.Message -> Text(
-                        text = item.text,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.foregroundMuted,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    is GoatBotPeekActivityItem.WorkFold -> item.headingLabel()
+                    is GoatBotPeekActivityItem.Message -> item.text.takeIf { it.isNotBlank() }
                 }
+            }
+            if (activityLines.isNotEmpty()) {
+                GoatBotTaskActivityDisclosure(entries = activityLines)
             }
         }
     }

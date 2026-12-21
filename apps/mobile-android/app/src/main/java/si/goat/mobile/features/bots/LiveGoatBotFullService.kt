@@ -530,7 +530,8 @@ internal class LiveGoatBotFullService(
         val ask = runtime.threadFlows[scopedKey]?.value?.items?.firstOrNull { it.id == messageId || it.ask?.askId == messageId }?.ask
         val realRequestId = ask?.askId?.takeIf { it.isNotBlank() } ?: messageId
         val questionId = ask?.questionId?.takeIf { it.isNotBlank() } ?: realRequestId
-        val answerText = freeformText?.takeIf { it.isNotEmpty() } ?: optionIndex?.let { ask?.options?.getOrNull(it) ?: it.toString() } ?: ""
+        val answerText = (freeformText?.trim()?.takeIf { it.isNotEmpty() } ?: optionIndex?.let { ask?.options?.getOrNull(it) ?: it.toString() }).orEmpty()
+        if (answerText.isBlank()) return M4CResult.Failure(M4CServiceError.ValidationFailed("Answer text is required."))
         val params = JSONObject().put("threadId", rawTid).put("requestId", realRequestId)
             .put("outcome", "answered").put("text", answerText).put("answers", JSONObject().put(questionId, answerText))
             .withRoute(route, runtime, includeExpectedPoolOwner = false)

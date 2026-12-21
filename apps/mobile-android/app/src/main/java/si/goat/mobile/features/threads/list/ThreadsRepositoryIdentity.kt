@@ -68,6 +68,36 @@ fun projectFolderLabel(path: String?, title: String? = null): String? {
 }
 
 /**
+ * Normalizes a canonical repository remote/key (`host/owner/repo`, SSH `git@host:owner/repo.git`,
+ * or HTTPS URL) while preserving org/owner segments so `github.com/orgA/app` never collides with
+ * `github.com/orgB/app` (`PR #6936`).
+ */
+private fun normalizeRepositoryKeyIdentity(rawKey: String): String? {
+    var s = rawKey.trim().trimEnd('/', '\\')
+    if (s.isEmpty()) return null
+    val schemeIdx = s.indexOf("://")
+    if (schemeIdx >= 0) {
+        s = s.substring(schemeIdx + 3)
+    }
+    val atIdx = s.indexOf('@')
+    if (atIdx >= 0 && (s.indexOf('/') < 0 || atIdx < s.indexOf('/'))) {
+        s = s.substring(atIdx + 1)
+    }
+    // Convert SCP-style `github.com:org/repo` -> `github.com/org/repo`.
+    val slashIdx = s.indexOf('/')
+    val colonIdx = s.indexOf(':')
+    if (colonIdx > 0 && (slashIdx < 0 || colonIdx < slashIdx)) {
+        s = s.substring(0, colonIdx) + "/" + s.substring(colonIdx + 1)
+    }
+    val parts = s.split('/', '\\').filter { it.isNotEmpty() }
+    if (parts.isEmpty()) return null
+    val cleanedLast = stripManagedBareRepoSuffix(parts.last())
+    if (cleanedLast.isEmpty()) return null
+    val normalizedParts = parts.dropLast(1) + cleanedLast
+    return normalizedParts.joinToString("/").lowercase(Locale.ROOT)
+}
+
+/**
  * Resolves the canonical repository identity key (`lowercase`) unifying bare repositories,
  * managed worktrees, and standard checkouts across machines (`PR #6936`).
  */
@@ -78,18 +108,24 @@ fun canonicalRepositoryIdentity(
 ): String? {
     val cleanRepoKey = repositoryKey?.trim()?.takeIf { it.isNotEmpty() }
     if (cleanRepoKey != null) {
-        val repoLeaf = cleanRepoKey.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\')
-        val normalized = stripManagedBareRepoSuffix(repoLeaf).trim().lowercase(Locale.ROOT)
-        if (normalized.isNotEmpty()) return normalized
+        normalizeRepositoryKeyIdentity(cleanRepoKey)?.let { return it }
     }
     val trimmedRoot = workspaceRoot?.trim()?.trimEnd('/', '\\').orEmpty()
-    if (trimmedRoot.isNotEmpty() && !HOME_DIR_REGEX.matches(trimmedRoot)) {
-        val fromPath = projectFolderLabel(trimmedRoot, projectName)
-        if (!fromPath.isNullOrBlank()) {
-            return fromPath.trim().lowercase(Locale.ROOT)
+    val rawName = projectName?.trim()?.takeIf { it.isNotEmpty() }
+    if (trimmedRoot.isNotEmpty()) {
+        if (HOME_DIR_REGEX.matches(trimmedRoot)) {
+            val homeLeaf = trimmedRoot.substringAfterLast('/').substringAfterLast('\\')
+            if (rawName == null || rawName == "~" || rawName.equals(homeLeaf, ignoreCase = true) || rawName.equals("No project", ignoreCase = true)) {
+                return SCRATCH_PROJECT_KEY
+            }
+        } else {
+            val fromPath = projectFolderLabel(trimmedRoot, rawName)
+            if (!fromPath.isNullOrBlank()) {
+                return fromPath.trim().lowercase(Locale.ROOT)
+            }
         }
     }
-    val rawName = projectName?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    if (rawName == null) return null
     if (rawName == SCRATCH_PROJECT_KEY) return SCRATCH_PROJECT_KEY
     val stripped = stripManagedBareRepoSuffix(rawName).trim()
     return stripped.takeIf { it.isNotEmpty() }?.lowercase(Locale.ROOT)

@@ -364,7 +364,7 @@ internal fun GoatBotComposerBar(
                     )
                 } else {
                     GoatComposerSendButton(
-                        canSend = state.canSubmit && !state.isSending,
+                        canSend = state.canSubmit && !state.isSending && !dictationActive,
                         isRunning = state.showsStopAction,
                         onSend = viewModel::send,
                         onStop = viewModel::stopActiveRun,

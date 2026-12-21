@@ -340,6 +340,15 @@ internal fun GoatBotTaskPeekOverlay(
                     }
                 }
             }
+            val activityLines = activity.mapNotNull { item ->
+                when (item) {
+                    is GoatBotPeekActivityItem.WorkFold -> item.headingLabel()
+                    is GoatBotPeekActivityItem.Message -> item.text.takeIf { it.isNotBlank() }
+                }
+            }
+            if (activityLines.isNotEmpty()) {
+                GoatBotTaskActivityDisclosure(entries = activityLines)
+            }
         }
 
         if (threads.isNotEmpty()) {

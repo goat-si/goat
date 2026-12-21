@@ -477,6 +477,7 @@ data class GoatBotFullUiState(
     val modelPickerOpen: Boolean = false,
     val showsStopAction: Boolean = false,
     val composerMenuActions: List<GoatBotComposerMenuAction> = emptyList(),
+    val sendGeneration: Int = 0,
 ) {
     val snapshot: GoatBotFullSnapshot?
         get() = (loadState as? GoatBotLoadState.Loaded)?.snapshot
