@@ -487,13 +487,16 @@ internal suspend fun LiveLibraryAndMemoryClients.execCheckpointRestore(
     dryRun: Boolean,
     expectedPlanHash: String?,
 ): CoreValueResult<CheckpointRestoreResult> {
-    val isRemote = runtime.resolveRouteTarget(environmentId)?.remoteMachine != null
+    val scoped = HostScopedThreadId.parse(threadId.trim())
+    val effectiveEnv = scoped.environmentId.trim().ifEmpty { environmentId.trim() }
+    val isRemote = runtime.resolveRouteTarget(effectiveEnv)?.remoteMachine != null ||
+        (environmentId.isNotBlank() && runtime.resolveRouteTarget(environmentId)?.remoteMachine != null)
     if (isRemote) {
         return CoreValueResult.Failure("checkpoint_restore is only supported on a direct local host.", isUnavailable = true, errorCode = "local_ui_only")
     }
-    val params = ThreadControlExtendedOpsCodec.checkpointRestoreParams(threadId, checkpointId, dryRun, expectedPlanHash)
+    val params = ThreadControlExtendedOpsCodec.checkpointRestoreParams(scoped.threadId, checkpointId, dryRun, expectedPlanHash)
         ?: return CoreValueResult.Failure("Invalid checkpoint_restore parameters.", errorCode = "invalid_request")
-    return performDirectOneHopRpc(environmentId, "checkpoint_restore", params, includeClientRequestId = false) {
+    return performDirectOneHopRpc(effectiveEnv, "checkpoint_restore", params, includeClientRequestId = false) {
         ThreadControlExtendedOpsCodec.parseCheckpointRestoreResult(it)
     }
 }
@@ -503,13 +506,16 @@ internal suspend fun LiveLibraryAndMemoryClients.execCheckpointRedo(
     threadId: String,
     redoId: String,
 ): CoreValueResult<CheckpointRestoreResult> {
-    val isRemote = runtime.resolveRouteTarget(environmentId)?.remoteMachine != null
+    val scoped = HostScopedThreadId.parse(threadId.trim())
+    val effectiveEnv = scoped.environmentId.trim().ifEmpty { environmentId.trim() }
+    val isRemote = runtime.resolveRouteTarget(effectiveEnv)?.remoteMachine != null ||
+        (environmentId.isNotBlank() && runtime.resolveRouteTarget(environmentId)?.remoteMachine != null)
     if (isRemote) {
         return CoreValueResult.Failure("checkpoint_redo is only supported on a direct local host.", isUnavailable = true, errorCode = "local_ui_only")
     }
-    val params = ThreadControlExtendedOpsCodec.checkpointRedoParams(threadId, redoId)
+    val params = ThreadControlExtendedOpsCodec.checkpointRedoParams(scoped.threadId, redoId)
         ?: return CoreValueResult.Failure("Invalid checkpoint_redo parameters.", errorCode = "invalid_request")
-    return performDirectOneHopRpc(environmentId, "checkpoint_redo", params, includeClientRequestId = false) {
+    return performDirectOneHopRpc(effectiveEnv, "checkpoint_redo", params, includeClientRequestId = false) {
         ThreadControlExtendedOpsCodec.parseCheckpointRestoreResult(it)
     }
 }
@@ -518,10 +524,13 @@ internal suspend fun LiveLibraryAndMemoryClients.execCodexHooks(
     environmentId: String,
     request: CodexHooksRequestSpec,
 ): CoreValueResult<JSONObject> {
-    val isRemote = runtime.resolveRouteTarget(environmentId)?.remoteMachine != null
+    val scopedThreadEnv = request.threadId?.trim()?.takeIf { it.isNotEmpty() }
+        ?.let { HostScopedThreadId.parse(it).environmentId.trim().takeIf(String::isNotEmpty) }
+    val effectiveEnv = scopedThreadEnv ?: environmentId
+    val isRemote = runtime.resolveRouteTarget(effectiveEnv)?.remoteMachine != null
     val params = ThreadControlExtendedOpsCodec.codexHooksParams(request, isRemotePeer = isRemote)
         ?: return CoreValueResult.Failure("Invalid codex_hooks parameters.", errorCode = "invalid_request")
-    return performRoutedJsonRpc(environmentId, "codex_hooks", params) { it }
+    return performRoutedJsonRpc(effectiveEnv, "codex_hooks", params) { it }
 }
 
 internal suspend fun LiveLibraryAndMemoryClients.execCancelProjectClone(
@@ -544,15 +553,19 @@ internal suspend fun LiveLibraryAndMemoryClients.execRemoveWorktree(
     deleteBranch: Boolean?,
     deleteUnsavedBranch: Boolean?,
 ): CoreValueResult<JSONObject> {
-    val isRemote = runtime.resolveRouteTarget(environmentId)?.remoteMachine != null
+    val effectiveEnv = when (target) {
+        is WorktreeRemoveTarget.Thread -> HostScopedThreadId.parse(target.threadId.trim()).environmentId.trim().ifEmpty { environmentId }
+        is WorktreeRemoveTarget.Path -> environmentId
+    }
+    val isRemote = runtime.resolveRouteTarget(effectiveEnv)?.remoteMachine != null
     if (target is WorktreeRemoveTarget.Path && isRemote) {
         return CoreValueResult.Failure("remove_worktree by path is only valid on a direct local host.", isUnavailable = true, errorCode = "invalid_request")
     }
     val params = ThreadControlExtendedOpsCodec.removeWorktreeParams(target, force, deleteBranch, deleteUnsavedBranch)
         ?: return CoreValueResult.Failure("Invalid remove_worktree parameters.", errorCode = "invalid_request")
     return when (target) {
-        is WorktreeRemoveTarget.Path -> performDirectOneHopRpc(environmentId, "remove_worktree", params) { it }
-        is WorktreeRemoveTarget.Thread -> performRoutedJsonRpc(environmentId, "remove_worktree", params) { it }
+        is WorktreeRemoveTarget.Path -> performDirectOneHopRpc(effectiveEnv, "remove_worktree", params) { it }
+        is WorktreeRemoveTarget.Thread -> performRoutedJsonRpc(effectiveEnv, "remove_worktree", params) { it }
     }
 }
 

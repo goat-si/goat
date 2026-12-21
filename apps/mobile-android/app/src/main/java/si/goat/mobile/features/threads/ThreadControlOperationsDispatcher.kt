@@ -599,7 +599,9 @@ private class LiveViewRpcThreadControlAdapter(
         environmentId: String?,
         request: CodexHooksRequestSpec,
     ): CoreValueResult<JSONObject> {
-        val (transportEnv, machineRef) = resolveTransportAndMachine(environmentId)
+        val scopedThreadEnv = request.threadId?.trim()?.takeIf { it.isNotEmpty() }
+            ?.let { HostScopedThreadId.parse(it).environmentId.trim().takeIf(String::isNotEmpty) }
+        val (transportEnv, machineRef) = resolveTransportAndMachine(scopedThreadEnv ?: environmentId)
         val params = ThreadControlExtendedOpsCodec.codexHooksParams(request, isRemotePeer = machineRef != null)
             ?: return CoreValueResult.Failure("Invalid codex_hooks parameters.", errorCode = "invalid_request")
         val wireParams = if (machineRef != null) JSONObject(params.toString()).put("machine", machineRef) else params
@@ -654,10 +656,12 @@ private class LiveViewRpcThreadControlAdapter(
     ): CoreActionResult {
         val params = ThreadControlExtendedOpsCodec.openMachineParams(machineNodeId, machineName)
             ?: return CoreActionResult.Rejected("Invalid open_machine parameters.")
-        val resolvedHub = resolveTransportAndMachine(machineNodeId).first
-            ?.takeUnless { it == machineNodeId }
-            ?: environmentId?.trim()?.takeIf { it.isNotEmpty() }
-            ?: resolveTransportAndMachine(environmentId).first
+        val (nodeTransport, nodeMachine) = resolveTransportAndMachine(machineNodeId)
+        val resolvedHub = if (nodeMachine != null && !nodeTransport.isNullOrBlank()) {
+            nodeTransport
+        } else {
+            resolveTransportAndMachine(environmentId).first ?: nodeTransport
+        }
         return rpc.performLiveViewRpc(resolvedHub, "open_machine", params, "crq-${UUID.randomUUID()}").toActionResult()
     }
 

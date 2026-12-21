@@ -541,11 +541,21 @@ internal class LiveBotRoster(
 
     private fun resolveRemoteBotCreationContext(targetEnvId: String): RemoteBotCreationContext? {
         if (targetEnvId.isBlank() || paired(targetEnvId) || isActiveReadyPoolHub(targetEnvId) != null) return null
+        val targetHost = workspace.value.hosts.firstOrNull { it.id == targetEnvId }
+        val fleetPeer = runtime.frames.fleetState.relayHubForMachine(targetEnvId)
+        val peerOnline = when {
+            targetHost != null -> targetHost.isOnline && !targetHost.authExpired
+            fleetPeer != null -> fleetPeer.isOnline
+            else -> false
+        }
+        if (!peerOnline) return null
         val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(targetEnvId)
         if (transportEnv.isNullOrBlank() || machineRef == null) return null
+        val hubHost = workspace.value.hosts.firstOrNull { it.id == transportEnv }
+        if (hubHost != null && (!hubHost.isOnline || hubHost.authExpired)) return null
         val attached = runtime.resolveAttachedSocket(transportEnv) ?: return null
         val hubState = machines.value[transportEnv]
-        val operateAllowed = hubState?.operate != false
+        val operateAllowed = hubState != null && hubState.socket == attached.socketId && hubState.operate
         val remoteState = machines.value[targetEnvId]
         val models = LinkedHashMap<String, BotCreationModel>()
         remoteState?.models?.let { models.putAll(it) }

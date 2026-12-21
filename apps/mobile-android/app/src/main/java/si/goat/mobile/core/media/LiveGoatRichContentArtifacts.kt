@@ -22,7 +22,7 @@ internal class LiveGoatRichContentArtifacts(
     private val host: LiveGoatRichContentHost,
 ) {
     private val cachesByEnv = ConcurrentHashMap<String, ArtifactKeyValueStore>()
-    private val artifactSubTransportById = ConcurrentHashMap<String, String>()
+    private val artifactSubRoutesById = ConcurrentHashMap<String, Pair<String, String>>()
 
     suspend fun openArtifactCache(environmentId: String): HostCallResult<ArtifactKeyValueStore> {
         val trimmed = environmentId.trim()
@@ -132,21 +132,24 @@ internal class LiveGoatRichContentArtifacts(
         val params = machineRef?.let { JSONObject().put("machine", it) }
         val subId = host.runtime.subscribeOnHostWithId("artifacts:$envId", transportEnv, "subscribe_artifacts", params)
             ?: return null
-        artifactSubTransportById[subId] = transportEnv
+        artifactSubRoutesById[subId] = transportEnv to envId
         return subId
     }
 
     fun unsubscribeArtifacts(environmentId: String, subId: String) {
         val trimmedSub = subId.trim()
         if (trimmedSub.isEmpty()) return
-        val transportEnv = artifactSubTransportById.remove(trimmedSub)
+        val transportEnv = artifactSubRoutesById.remove(trimmedSub)?.first
             ?: host.runtime.resolveTransportAndMachine(environmentId.trim()).first
             ?: environmentId.trim()
         host.runtime.unsubscribeOnHost(transportEnv, trimmedSub)
     }
 
-    fun handleArtifactUpdatedFrame(environmentId: String, frame: JSONObject): ArtifactInvalidationEvent? =
-        ArtifactInvalidationEpochStore.handleArtifactUpdatedFrame(environmentId, frame)
+    fun handleArtifactUpdatedFrame(environmentId: String, frame: JSONObject): ArtifactInvalidationEvent? {
+        val subId = frame.optNonNullString("subId").trim()
+        val logicalEnv = if (subId.isNotEmpty()) artifactSubRoutesById[subId]?.second ?: environmentId else environmentId
+        return ArtifactInvalidationEpochStore.handleArtifactUpdatedFrame(logicalEnv, frame)
+    }
 
     suspend fun createArtifact(
         environmentId: String,

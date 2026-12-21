@@ -1,6 +1,7 @@
 package si.goat.mobile
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runCurrent
@@ -18,8 +19,9 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.auth.ConnectionRouteKind
+import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.auth.LiveNewTaskAndHistoryCalls
 import si.goat.mobile.core.ffi.LivePenHttp
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
@@ -27,6 +29,7 @@ import si.goat.mobile.core.ffi.PenPhoneIdentityRecord
 import si.goat.mobile.core.media.LiveGoatRichContentHost
 import si.goat.mobile.core.media.LiveRichContentHost
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
+import si.goat.mobile.core.rpc.LiveGoatCoreClientActions
 import si.goat.mobile.core.storage.CutoverPairedMachineRecord
 import si.goat.mobile.core.storage.CutoverPairedMachineStore
 import si.goat.mobile.core.storage.SecureSecretStore
@@ -325,14 +328,41 @@ class Beta18RemoteDropsOpsTest {
         }
 
         // subscribe_memory via memoryStatus on remote peer must send subscribe_memory { machine } over HUB_ENV
-        val statusNullTimeout = h.library.memoryStatus(REMOTE_NODE)
-        assertNull(statusNullTimeout)
+        // and demux inbound memory_status frames by subId to REMOTE_NODE without overwriting HUB_ENV.
+        val hubStatusFrame = JSONObject()
+            .put("type", "memory_status")
+            .put("subId", "sub-hub-local")
+            .put("status", JSONObject().put("fileCount", 3).put("conflictCount", 0).put("syncEnabled", true))
+        h.library.handleMemoryStatusFrame(HUB_ENV, hubStatusFrame)
+
+        val remoteStatusDeferred = async { h.library.memoryStatus(REMOTE_NODE) }
+        runCurrent()
         val memSub = h.bridge.sentSubscriptions.lastOrNull { it.topic == "subscribe_memory" }
         assertNotNull("Remote memoryStatus must send subscribe_memory", memSub)
         assertEquals(HUB_ENV, memSub!!.environmentId)
         assertEquals(REMOTE_NODE, JSONObject(memSub.paramsJson!!).getJSONObject("machine").getString("nodeId"))
+        val assignedMemSubId = "sub-${memSub.scopeId}"
+        val remoteStatusFrame = JSONObject()
+            .put("type", "memory_status")
+            .put("subId", assignedMemSubId)
+            .put("status", JSONObject().put("fileCount", 9).put("conflictCount", 1).put("syncEnabled", false))
+        val demuxed = h.library.handleMemoryStatusFrame(HUB_ENV, remoteStatusFrame)
+        assertEquals(REMOTE_NODE, demuxed?.first)
+        runCurrent()
+        val remoteStatus = remoteStatusDeferred.await()
+        assertNotNull("Demuxed remote memoryStatus must resolve without 1.5s timeout", remoteStatus)
+        assertEquals(9, remoteStatus!!.fileCount)
+        assertEquals(1, remoteStatus.conflictCount)
+        assertEquals(3, h.library.memoryStatus(HUB_ENV)?.fileCount)
+        h.library.unsubscribeMemoryStatus(REMOTE_NODE)
+        assertTrue(
+            "unsubscribeMemoryStatus must unsubscribe on HUB_ENV socket",
+            h.bridge.sentRawTextFrames.any { (sock, raw) ->
+                sock == h.hubSocketId && JSONObject(raw).optString("subId") == assignedMemSubId
+            },
+        )
 
-        // memory_list_files & memory_read_file on remote peer must route via HUB_ENV with machine
+        // memory_list_files, memory_read_file & memory_search (stripping host-scoped threadId) route via HUB_ENV with machine
         val files = h.library.memoryListFiles(REMOTE_NODE)
         assertEquals(1, files.size)
         assertEquals("MEMORY.md", files.single().path)
@@ -345,6 +375,13 @@ class Beta18RemoteDropsOpsTest {
         val readRpc = h.bridge.sentRpcs.last { it.method == "memory_read_file" }
         assertEquals(HUB_ENV, readRpc.environmentId)
         assertEquals(REMOTE_NODE, JSONObject(readRpc.paramsJson).getJSONObject("machine").getString("nodeId"))
+
+        h.library.memorySearch(REMOTE_NODE, "deploy", threadId = "$REMOTE_NODE::thr-mem-1")
+        val searchRpc = h.bridge.sentRpcs.last { it.method == "memory_search" }
+        assertEquals(HUB_ENV, searchRpc.environmentId)
+        val searchParams = JSONObject(searchRpc.paramsJson)
+        assertEquals("thr-mem-1", searchParams.getString("threadId"))
+        assertEquals(REMOTE_NODE, searchParams.getJSONObject("machine").getString("nodeId"))
     }
 
     @Test
@@ -358,6 +395,22 @@ class Beta18RemoteDropsOpsTest {
         val machine = JSONObject(sub.paramsJson!!).getJSONObject("machine")
         assertEquals(REMOTE_NODE, machine.getString("nodeId"))
         assertEquals(REMOTE_NAME, machine.getString("name"))
+
+        // Remote artifact_updated (carries subId, NO machine) must demux back to REMOTE_NODE, not HUB_ENV
+        val updatedFrame = JSONObject()
+            .put("type", "artifact_updated")
+            .put("subId", subId)
+            .put(
+                "artifact",
+                JSONObject()
+                    .put("artifactId", "art_0123456789abcdef0123456789abcdef")
+                    .put("title", "Remote Spec")
+                    .put("kind", "markdown")
+                    .put("latestVersion", 2),
+            )
+        val invalidation = h.richHost.handleArtifactUpdatedFrame(HUB_ENV, updatedFrame)
+        assertNotNull("Remote artifact_updated must produce invalidation event", invalidation)
+        assertEquals("Remote artifact_updated must attribute to REMOTE_NODE, never HUB_ENV", REMOTE_NODE, invalidation!!.environmentId)
 
         // Unsubscribe must target HUB_ENV socket where the subscription lives
         h.richHost.unsubscribeArtifacts(REMOTE_NODE, subId!!)
@@ -671,6 +724,94 @@ class Beta18RemoteDropsOpsTest {
         assertEquals(CoreActionResult.Accepted, extended!!.openMachine(HUB_ENV, REMOTE_NODE, REMOTE_NAME))
         assertEquals(CoreActionResult.Accepted, extended.cancelProjectClone(HUB_ENV, "clone-2"))
         assertTrue(extended.locateThread(HUB_ENV, "thr-77") is CoreValueResult.Success)
+    }
+
+    // -------------------------------------------------------------------------
+    // C-Gate R1 Hardening Regressions (P1-3, P1-4, P1-5, P2-7)
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun cgateR1_hardeningOfflineBotPeerSearchScopesAndHostScopedThreadRouting() = runTest {
+        val h = createHarness(seedRemoteProviders = true)
+        h.bridge.rpcResponder = { true to "{}" }
+
+        // P1-3: Offline remote fleet peer must fail closed for bot creation
+        h.bridge.emitInboundFrame(
+            HUB_ENV,
+            h.hubSocketId,
+            JSONObject()
+                .put("type", "fleet_summary")
+                .put("subId", "sub-fleet-summary")
+                .put("seq", 2)
+                .put(
+                    "machines",
+                    JSONArray()
+                        .put(JSONObject().put("machine", JSONObject().put("nodeId", REMOTE_NODE).put("name", REMOTE_NAME)).put("state", "online").put("running", 1))
+                        .put(JSONObject().put("machine", JSONObject().put("nodeId", "node-offline").put("name", "Offline Box")).put("state", "offline").put("running", 0)),
+                )
+                .toString(),
+        )
+        runCurrent()
+        assertFalse("Offline remote peer must report canCreate=false", h.client.botCreationAvailability("node-offline").canCreate)
+        val offlineCreate = h.client.createBotWithProfile(
+            "node-offline",
+            BotCreationProfile("Offline Bot", "Test", "bean", modelId = "gpt-6.1-terra"),
+            "req-offline-1",
+        )
+        assertTrue("Offline remote peer createBotWithProfile must fail closed", offlineCreate is CoreValueResult.Failure)
+
+        // P1-4: search_threads scope=thread/subtree without threadId or targeting remote peer must fail closed (zero RPCs)
+        val searchCalls = LiveNewTaskAndHistoryCalls(
+            runtime = h.client.runtime,
+            actions = LiveGoatCoreClientActions(
+                runtime = h.client.runtime,
+                bridge = h.bridge,
+                workspaceFlow = h.client.runtime.workspaceFlow,
+                threadFlows = h.client.runtime.threadFlows,
+                allHostsProvider = { emptyList() },
+                clockMs = h.client.runtime.clockMs,
+            ),
+        )
+        val searchCountBefore = h.bridge.sentRpcs.size
+        val missingTid = searchCalls.searchThreadMessagesScoped(listOf(REMOTE_NODE), "deploy", scope = "thread", threadId = null)
+        assertTrue("scope=thread without threadId must fail closed", missingTid is CoreValueResult.Failure)
+        assertEquals("invalid_request", (missingTid as CoreValueResult.Failure).errorCode)
+
+        val remoteThreadScope = searchCalls.searchThreadMessagesScoped(emptyList(), "deploy", scope = "thread", threadId = "$REMOTE_NODE::thr-r1")
+        assertTrue("scope=thread on remote peer must fail closed instead of querying Hub local cards", remoteThreadScope is CoreValueResult.Failure)
+        assertEquals("not_available", (remoteThreadScope as CoreValueResult.Failure).errorCode)
+        assertEquals("Invalid/remote thread-scoped search must send zero RPCs", searchCountBefore, h.bridge.sentRpcs.size)
+
+        // P1-5: Host-scoped threadId prefix respected across checkpointRestore, checkpointRedo, codexHooks, removeWorktree
+        assertTrue(
+            "checkpointRestore with HUB_ENV + remote host-scoped threadId must fail closed",
+            h.library.checkpointRestore(HUB_ENV, "$REMOTE_NODE::thr-r1", "turn:1", dryRun = true) is CoreValueResult.Failure,
+        )
+        assertTrue(
+            "checkpointRedo with HUB_ENV + remote host-scoped threadId must fail closed",
+            h.library.checkpointRedo(HUB_ENV, "$REMOTE_NODE::thr-r1", "4".repeat(40)) is CoreValueResult.Failure,
+        )
+        val extended = resolveExtendedThreadOperationsClient(h.client)!!
+        assertTrue(
+            extended.codexHooks(null, CodexHooksRequestSpec.List(threadId = "$REMOTE_NODE::thr-r1")) is CoreValueResult.Success,
+        )
+        val hooksSent = h.bridge.sentRpcs.last { it.method == "codex_hooks" }
+        assertEquals(HUB_ENV, hooksSent.environmentId)
+        assertEquals(REMOTE_NODE, JSONObject(hooksSent.paramsJson).getJSONObject("machine").getString("nodeId"))
+        assertEquals("thr-r1", JSONObject(hooksSent.paramsJson).getJSONObject("request").getString("threadId"))
+
+        assertTrue(
+            h.library.removeWorktree(HUB_ENV, WorktreeRemoveTarget.Thread("$REMOTE_NODE::thr-r9")) is CoreValueResult.Success,
+        )
+        val rmSent = h.bridge.sentRpcs.last { it.method == "remove_worktree" }
+        assertEquals(HUB_ENV, rmSent.environmentId)
+        assertEquals(REMOTE_NODE, JSONObject(rmSent.paramsJson).getJSONObject("machine").getString("nodeId"))
+
+        // P2-7: openMachine resolves environmentId's Hub transport when machineNodeId is unlisted
+        assertEquals(CoreActionResult.Accepted, extended.openMachine(REMOTE_NODE, "node-unlisted", "Unlisted Box"))
+        val openUnlisted = h.bridge.sentRpcs.last { it.method == "open_machine" }
+        assertEquals("Unlisted machineNodeId with remote envId must resolve HUB_ENV", HUB_ENV, openUnlisted.environmentId)
+        assertEquals("node-unlisted", JSONObject(openUnlisted.paramsJson).getJSONObject("machine").getString("nodeId"))
     }
 
     companion object {

@@ -529,10 +529,16 @@ internal class LiveNewTaskAndHistoryCalls(
         val cleanScope = scope?.trim()?.lowercase()?.takeIf { it in setOf("thread", "subtree", "project", "all") }
         val parsedThread = threadId?.takeIf { it.isNotBlank() }?.let { HostScopedThreadId.parse(it) }
         val rawThreadId = parsedThread?.threadId?.takeIf { it.isNotBlank() }
+        val isThreadOrSubtree = cleanScope == "thread" || cleanScope == "subtree"
+        if (isThreadOrSubtree && rawThreadId.isNullOrBlank()) {
+            return CoreValueResult.Failure("Search scope '$cleanScope' requires a threadId.", errorCode = "invalid_request")
+        }
+        if (cleanScope == "project" && projectIds.isNullOrEmpty()) {
+            return CoreValueResult.Failure("Search scope 'project' requires projectIds.", errorCode = "invalid_request")
+        }
         val explicitFilter = environmentIds.mapNotNull { it.trim().takeIf(String::isNotEmpty) }.toSet()
         val requested = when {
-            (cleanScope == "thread" || cleanScope == "subtree") && !parsedThread?.environmentId.isNullOrBlank() ->
-                listOf(parsedThread!!.environmentId)
+            isThreadOrSubtree && !parsedThread?.environmentId.isNullOrBlank() -> listOf(parsedThread!!.environmentId)
             explicitFilter.isNotEmpty() -> explicitFilter.toList()
             else -> runtime.workspaceFlow.value.hosts.map { it.id }
         }
@@ -549,13 +555,27 @@ internal class LiveNewTaskAndHistoryCalls(
                 targetsByTransport[key] = true to entry.second
             }
         }
+        // ws.rs:193-199: thread/subtree scopes search only the receiving host's local cards and forbid `hosts`.
+        val dispatchTargets = if (isThreadOrSubtree) {
+            val directOnly = targetsByTransport.filterValues { (includeLocal, _) -> includeLocal }
+            if (directOnly.isEmpty()) {
+                return CoreValueResult.Failure(
+                    "Thread-scoped search requires a direct connection to this computer.",
+                    isUnavailable = true,
+                    errorCode = "not_available",
+                )
+            }
+            directOnly
+        } else {
+            targetsByTransport
+        }
         val matches = coroutineScope {
-            targetsByTransport.entries.map { (transportEnv, routing) ->
+            dispatchTargets.entries.map { (transportEnv, routing) ->
                 val (includeLocal, remoteHosts) = routing
                 async {
                     val params = JSONObject().put("query", trimmedQuery).put("limit", 30).apply {
                         if (cleanScope != null) put("scope", cleanScope)
-                        if ((cleanScope == "thread" || cleanScope == "subtree") && !rawThreadId.isNullOrBlank()) {
+                        if (isThreadOrSubtree) {
                             put("threadId", rawThreadId)
                         } else if (!includeLocal && remoteHosts.isNotEmpty()) {
                             put("hosts", JSONArray(remoteHosts.take(32)))

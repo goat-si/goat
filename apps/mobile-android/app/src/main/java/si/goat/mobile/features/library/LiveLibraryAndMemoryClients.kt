@@ -50,9 +50,11 @@ import si.goat.mobile.features.threads.WorktreeRemoveTarget
  * Live implementation of [GoatLibraryClient], [GoatMemoryClient], and [GoatBotLibraryClient]
  * backed by Rust `MemoryStoreHandle` ([RustMemoryStoreBridge]) over canonical GOAT 2 RPCs.
  *
- * Wire discipline (`P1-17`, `S5-06`, `S5-07`):
- * - All `memory_*` RPCs are strictly 1-hop (`machine` is NEVER sent; remote fleet peers fail cleanly).
- * - `memoryStatus()` awaits the initial `memory_status` frame after subscribing (bounded wait).
+ * Wire discipline (`P0-A2`, `P1-17`, `S5-06`, `S5-07`):
+ * - `memory_*` RPCs and `subscribe_memory` route directly on attached hosts (no `machine`) and via
+ *   the relaying Hub with `machine` for remote fleet peers per `remoteCommandGates.ts` (`remoteMemory`).
+ * - `memoryStatus()` tracks `subId -> (transportEnv, logicalEnv)` for demuxing `memory_status` frames
+ *   without overwriting the Hub's cached status, and awaits the initial frame (bounded wait).
  * - `memoryWriteFile()` passes `baseRevision` for optimistic conflict detection.
  * - `readBotLibraryFile()` never falls back to relative `cwd = "."`.
  */
@@ -65,6 +67,9 @@ internal class LiveLibraryAndMemoryClients(
 
     private val botArtifactsByKey = ConcurrentHashMap<Pair<String, String>, ArtifactLookupEntry>()
     private val subscribedMemorySocketByEnv = ConcurrentHashMap<String, String>()
+    private val memorySubRoutesById = ConcurrentHashMap<String, Pair<String, String>>()
+    private val memorySubIdByEnv = ConcurrentHashMap<String, String>()
+    private val memoryStatusBySubEnv = ConcurrentHashMap<String, MemoryStatus>()
     private val lastMemoryRevisionByKey = ConcurrentHashMap<Pair<String, String>, String>()
     private val memoryStoresByEnv = ConcurrentHashMap<String, RustMemoryStoreHandle>()
     private val localUiOnlyRefusedSocketByEnv = ConcurrentHashMap<String, Pair<String, Long>>()
@@ -134,19 +139,61 @@ internal class LiveLibraryAndMemoryClients(
         return MemoryRoute(envId, transportEnv, machineRef)
     }
 
+    /**
+     * Demuxes an inbound `memory_status` frame by `subId` back to its logical environment ID so
+     * remote peer subscriptions never overwrite the Hub's own `MemoryStatus`.
+     */
+    internal fun handleMemoryStatusFrame(transportEnvironmentId: String, frame: JSONObject): Pair<String, MemoryStatus>? {
+        val subId = frame.optText("subId").trim()
+        val logicalEnv = if (subId.isNotEmpty()) {
+            memorySubRoutesById[subId]?.second ?: transportEnvironmentId.trim()
+        } else {
+            transportEnvironmentId.trim()
+        }
+        if (logicalEnv.isEmpty()) return null
+        val statusObj = frame.optJSONObject("status") ?: frame
+        val parsed = MemoryStatus(
+            fileCount = statusObj.optInt("fileCount", 0).coerceAtLeast(0),
+            conflictCount = statusObj.optInt("conflictCount", 0).coerceAtLeast(0),
+            syncEnabled = statusObj.optBoolean("syncEnabled", false),
+        )
+        memoryStatusBySubEnv[logicalEnv] = parsed
+        return logicalEnv to parsed
+    }
+
+    internal fun unsubscribeMemoryStatus(environmentId: String) {
+        val envId = environmentId.trim().ifEmpty { return }
+        subscribedMemorySocketByEnv.remove(envId)
+        memoryStatusBySubEnv.remove(envId)
+        val subId = memorySubIdByEnv.remove(envId) ?: return
+        val transportEnv = memorySubRoutesById.remove(subId)?.first
+            ?: runtime.resolveTransportAndMachine(envId).first
+            ?: envId
+        runtime.unsubscribeOnHost(transportEnv, subId)
+    }
+
+    private fun currentMemoryStatus(envId: String, isRemote: Boolean): MemoryStatus? =
+        memoryStatusBySubEnv[envId] ?: if (!isRemote) runtime.frames.memoryStatusFor(envId) else null
+
     override suspend fun memoryStatus(environmentId: String): MemoryStatus? {
         val envId = environmentId.trim()
         if (envId.isEmpty()) return null
         val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(envId)
+        val isRemote = machineRef != null
         val currentSocket = transportEnv?.let { runtime.resolveAttachedSocket(it)?.socketId } ?: return null
         if (subscribedMemorySocketByEnv.put(envId, currentSocket) != currentSocket) {
+            memorySubIdByEnv.remove(envId)?.let { prevSub -> memorySubRoutesById.remove(prevSub) }
             val subParams = machineRef?.let { JSONObject().put("machine", it) }
-            runtime.subscribeOnHost("ws:memory:$envId", transportEnv, "subscribe_memory", subParams)
+            val subId = runtime.subscribeOnHostWithId("ws:memory:$envId", transportEnv, "subscribe_memory", subParams)
+            if (!subId.isNullOrBlank()) {
+                memorySubIdByEnv[envId] = subId
+                memorySubRoutesById[subId] = transportEnv to envId
+            }
         }
-        runtime.frames.memoryStatusFor(envId)?.let { return it }
+        currentMemoryStatus(envId, isRemote)?.let { return it }
         return withTimeoutOrNull(MEMORY_STATUS_AWAIT_MS) {
             while (runtime.resolveAttachedSocket(transportEnv)?.socketId == currentSocket) {
-                runtime.frames.memoryStatusFor(envId)?.let { return@withTimeoutOrNull it }
+                currentMemoryStatus(envId, isRemote)?.let { return@withTimeoutOrNull it }
                 delay(MEMORY_STATUS_POLL_MS)
             }
             null
@@ -288,9 +335,12 @@ internal class LiveLibraryAndMemoryClients(
         if (cleanScope != null && cleanScope !in VALID_MEMORY_SCOPES) {
             throw MemoryClientException("Unsupported memory scope '$cleanScope'.", code = "invalid_request")
         }
+        val cleanThreadId = threadId?.trim()?.takeIf { it.isNotEmpty() }
+            ?.let { HostScopedThreadId.parse(it).threadId.trim() }
+            ?.takeIf { it.isNotEmpty() }
         val params = JSONObject().put("query", cleanQuery).put("limit", limit.coerceIn(1, 100)).apply {
             cleanScope?.let { put("scope", it) }
-            putTrimmed("projectKey", projectKey); putTrimmed("threadId", threadId)
+            putTrimmed("projectKey", projectKey); putTrimmed("threadId", cleanThreadId)
         }
         return runRoutedMemoryRpc(route, "memory_search", params)
     }
