@@ -67,6 +67,9 @@ use errors::{
 mod service;
 use service::{AdmitRequestGuard, Inner, RoomEvents, Tables, guard, take_dial_key};
 
+mod link_parser;
+pub use link_parser::parse_pairing_link_json;
+
 /// The longest bound a caller may give one call (the Go bridge's `checkTimeout`: 1..=120000 ms).
 pub const MAX_PEN_SERVICE_TIMEOUT_MS: u64 = 120_000;
 /// At most this many direct addresses per dial (the Go bridge's `checkNode`).
