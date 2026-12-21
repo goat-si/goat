@@ -275,3 +275,42 @@ fn still_inside_refuses_links_on_the_way() {
     assert!(!still_inside(&wt, "packages/linked/app/.next"));
     assert!(!still_inside(&wt, "packages/missing"));
 }
+
+/// P0-1: an inventory measures each build-output folder once and the next one reuses the size.
+#[tokio::test]
+async fn repeated_scans_measure_build_output_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, _wts, wt) = project(dir.path());
+    let items = vec![(wt.clone(), repo.clone())];
+    let first = scan_many(&Git::default(), items.clone(), Duration::from_secs(10)).await;
+    let second = scan_many(&Git::default(), items, Duration::from_secs(10)).await;
+    let bytes = first.get(&wt).expect("scanned").bytes;
+    assert!(bytes.is_some(), "{first:?}");
+    assert_eq!(second.get(&wt).expect("scanned").bytes, bytes);
+    for folder in ["target", "node_modules", "out"] {
+        assert_eq!(
+            disk_usage::test_hooks::walks(&wt.join(folder)),
+            1,
+            "{folder} was walked again"
+        );
+    }
+}
+
+/// P0-1: a build-output folder too large for one inventory's budget is not walked again by the
+/// next inventory, even with a larger budget.
+#[tokio::test]
+async fn a_build_folder_over_budget_is_not_rewalked_by_the_next_scan() {
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, _wts, wt) = project(dir.path());
+    let modules = wt.join("node_modules");
+    for index in 0..600 {
+        std::fs::write(modules.join(format!("m{index}.js")), "x").unwrap();
+    }
+    disk_usage::test_hooks::force_out_of_time(&modules);
+    let items = vec![(wt.clone(), repo.clone())];
+    let first = scan_many(&Git::default(), items.clone(), Duration::from_secs(5)).await;
+    let second = scan_many(&Git::default(), items, Duration::from_secs(30)).await;
+    assert_eq!(first.get(&wt).expect("scanned").bytes, None);
+    assert_eq!(second.get(&wt).expect("scanned").bytes, None);
+    assert_eq!(disk_usage::test_hooks::walks(&modules), 1);
+}
