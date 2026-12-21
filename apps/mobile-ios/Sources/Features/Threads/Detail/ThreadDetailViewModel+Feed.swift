@@ -528,7 +528,9 @@ extension ThreadDetailViewModel {
             inlineApproval: message.inlineApproval,
             askRequest: message.askRequest,
             attachments: nextAttachments,
-            inlineAttachmentIDs: message.inlineAttachmentIDs
+            inlineAttachmentIDs: message.inlineAttachmentIDs,
+            inputAttribution: message.inputAttribution,
+            scheduledTaskId: message.scheduledTaskId
         )
     }
 

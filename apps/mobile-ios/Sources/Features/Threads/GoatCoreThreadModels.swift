@@ -66,6 +66,14 @@ public enum ThreadMessageRole: String, Sendable, Equatable, Codable {
     case system
 }
 
+/// Sender attribution for user-originated / scheduled / agent-relayed thread inputs
+/// (RN `resolveUserMessagePresentation`, `packages/client-runtime/src/userMessage.ts`).
+public enum ThreadInputAttribution: String, Sendable, Equatable, Hashable, Codable {
+    case human
+    case automation
+    case agent
+}
+
 public enum ToolCallStatus: String, Sendable, Equatable, Codable {
     case running
     case succeeded
@@ -289,6 +297,10 @@ public struct ThreadMessageItem: Identifiable, Sendable, Equatable, Hashable {
     public let updatedAt: Date?
     /// A message the phone made itself shows its state in place of a time ("Sending…", "Now"); never a host value.
     public let localTime: ThreadMessageLocalTime?
+    /// Origin attribution for input messages (`.human`, `.automation`, `.agent`); nil when unset/non-input.
+    public let inputAttribution: ThreadInputAttribution?
+    /// Owning scheduled task ID when triggered by an automation routine (RN `scheduledTaskId`).
+    public let scheduledTaskId: String?
 
     public init(
         id: String,
@@ -305,7 +317,9 @@ public struct ThreadMessageItem: Identifiable, Sendable, Equatable, Hashable {
         inlineApproval: ThreadInlineApprovalCard? = nil,
         askRequest: ThreadAskRequestCard? = nil,
         attachments: [ThreadMessageAttachment] = [],
-        inlineAttachmentIDs: Set<String> = []
+        inlineAttachmentIDs: Set<String> = [],
+        inputAttribution: ThreadInputAttribution? = nil,
+        scheduledTaskId: String? = nil
     ) {
         self.id = id
         self.role = role
@@ -322,6 +336,8 @@ public struct ThreadMessageItem: Identifiable, Sendable, Equatable, Hashable {
         self.createdAt = createdAt
         self.updatedAt = updatedAt
         self.localTime = localTime
+        self.inputAttribution = inputAttribution
+        self.scheduledTaskId = scheduledTaskId
     }
 
     /// A copy with some fields changed; every other field, the times included, carries over.
@@ -336,7 +352,8 @@ public struct ThreadMessageItem: Identifiable, Sendable, Equatable, Hashable {
             isStreaming: isStreaming ?? self.isStreaming, createdAt: createdAt, updatedAt: updatedAt, localTime: localTime,
             toolCalls: toolCalls, diffPreview: diffPreview,
             inlineApproval: inlineApproval ?? self.inlineApproval, askRequest: askRequest ?? self.askRequest,
-            attachments: attachments, inlineAttachmentIDs: inlineAttachmentIDs
+            attachments: attachments, inlineAttachmentIDs: inlineAttachmentIDs,
+            inputAttribution: inputAttribution, scheduledTaskId: scheduledTaskId
         )
     }
 }

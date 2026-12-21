@@ -173,6 +173,13 @@ public struct ThreadMessageCardView: View, Equatable {
                 wake: boardWake,
                 timestampLabel: ThreadMessageTimestamp.label(for: message)
             )
+        } else if let automation = ThreadAutomationMessageClassifier.classifyAutomation(message: message) {
+            ThreadAutomationMessageRowView(
+                presentation: automation,
+                timestampLabel: ThreadMessageTimestamp.label(for: message),
+                attachments: message.attachments,
+                inlineAttachmentIDs: message.inlineAttachmentIDs
+            )
         } else if message.role == .system,
                   let delivery = ThreadInternalDeliveryClassifier.classify(message: message) {
             ThreadInternalDeliveryCardView(
@@ -181,6 +188,13 @@ public struct ThreadMessageCardView: View, Equatable {
                 attachments: message.attachments,
                 inlineAttachmentIDs: message.inlineAttachmentIDs,
                 threadRef: activeThreadRef
+            )
+        } else if let agentFold = ThreadAutomationMessageClassifier.classifyAgentFold(message: message) {
+            ThreadAutomationMessageRowView(
+                presentation: agentFold,
+                timestampLabel: ThreadMessageTimestamp.label(for: message),
+                attachments: message.attachments,
+                inlineAttachmentIDs: message.inlineAttachmentIDs
             )
         } else {
             switch ThreadMessageSurfaceTier.tier(for: message.role) {
