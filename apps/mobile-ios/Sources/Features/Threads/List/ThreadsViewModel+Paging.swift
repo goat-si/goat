@@ -7,6 +7,7 @@ extension ThreadsViewModel {
     struct ActiveRenderSnapshot {
         let threads: [ThreadSummary]
         let machines: [MachineSummary]
+        let bots: [BotRosterItem]
         let botSessionIDs: Set<String>
         let projectOptions: [ThreadProjectOption]
         let layout: ThreadListLayout
@@ -19,10 +20,10 @@ extension ThreadsViewModel {
     }
 
     /// Cached O(1) lookup & parent-child folding index built once per `workspaceThreads` snapshot,
-    /// avoiding O(9,622) dictionary & `ThreadLookupIndex` rebuilds on every SwiftUI body evaluation.
+    /// avoiding O(9,622) dictionary & `ThreadLookupIndex` rebuilds on every SwiftUI body evaluation
+    /// without duplicating `ThreadSummary` structs in a secondary dictionary.
     struct LiveThreadsLookupIndex {
         let sourceThreads: [ThreadSummary]
-        let byID: [String: ThreadSummary]
         let indexByID: [String: Int]
         let activeNonArchived: [ThreadSummary]
         let liveCandidateIDs: Set<String>
@@ -30,8 +31,6 @@ extension ThreadsViewModel {
 
         init(threads: [ThreadSummary]) {
             self.sourceThreads = threads
-            var idMap: [String: ThreadSummary] = [:]
-            idMap.reserveCapacity(threads.count)
             var idxMap: [String: Int] = [:]
             idxMap.reserveCapacity(threads.count)
             var active: [ThreadSummary] = []
@@ -41,8 +40,7 @@ extension ThreadsViewModel {
             candidateIDs.reserveCapacity(threads.count)
 
             for (offset, thread) in threads.enumerated() {
-                if idMap[thread.id] == nil {
-                    idMap[thread.id] = thread
+                if idxMap[thread.id] == nil {
                     idxMap[thread.id] = offset
                 }
                 if !thread.isArchived {
@@ -55,7 +53,6 @@ extension ThreadsViewModel {
                     }
                 }
             }
-            self.byID = idMap
             self.indexByID = idxMap
             self.activeNonArchived = active
             self.liveCandidateIDs = candidateIDs
@@ -69,6 +66,10 @@ extension ThreadsViewModel {
                 }
             }
             self.childrenByParentID = childrenMap
+        }
+
+        func thread(for id: String) -> ThreadSummary? {
+            indexByID[id].map { sourceThreads[$0] }
         }
 
         func foldableDescendants(of roots: [ThreadSummary]) -> [ThreadSummary] {
@@ -290,14 +291,13 @@ extension ThreadsViewModel {
             return listed
         }
         let liveIndex = liveLookupIndex(for: liveThreads)
-        let liveByID = liveIndex.byID
         // Overlay fresher live ThreadSummary values in-place (O(P)) so Working/NeedsYou/Unread/ChildCounts
         // update on the very same frame `workspace.threads` changes. While searching (`!browsing`),
         // preserve the server FTS match snippet in `row.previewText` instead of clobbering it with `latestAnswerExcerpt`.
-        if !listed.isEmpty && !liveByID.isEmpty {
+        if !listed.isEmpty && !liveIndex.indexByID.isEmpty {
             let preserveSearchSnippet = !isBrowsing
             listed = listed.compactMap { row -> ThreadSummary? in
-                guard let fresher = liveByID[row.id] else { return row }
+                guard let fresher = liveIndex.thread(for: row.id) else { return row }
                 if fresher.isArchived { return nil }
                 if preserveSearchSnippet && !row.previewText.isEmpty && fresher.previewText != row.previewText {
                     return ThreadSummary(
@@ -346,8 +346,8 @@ extension ThreadsViewModel {
             }
             func orderedLookup(_ ids: some Sequence<String>) -> [ThreadSummary] {
                 ids.compactMap { id -> (Int, ThreadSummary)? in
-                    guard let thread = liveByID[id], let pos = liveIndex.indexByID[id] else { return nil }
-                    return (pos, thread)
+                    guard let pos = liveIndex.indexByID[id] else { return nil }
+                    return (pos, liveIndex.sourceThreads[pos])
                 }
                 .sorted { $0.0 < $1.0 }
                 .map(\.1)
@@ -355,7 +355,7 @@ extension ThreadsViewModel {
             for thread in orderedLookup(priorityHolds.keys) {
                 appendCandidate(thread)
             }
-            if let selectedThreadID, let selected = liveByID[selectedThreadID] {
+            if let selectedThreadID, let selected = liveIndex.thread(for: selectedThreadID) {
                 appendCandidate(selected)
             }
             for thread in orderedLookup(queuedSendIDs) {

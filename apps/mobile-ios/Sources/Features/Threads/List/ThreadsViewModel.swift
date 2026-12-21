@@ -436,11 +436,18 @@ public final class ThreadsViewModel {
         }
     }
 
-    /// Updates whether the Threads tab is currently visible; flushes coalesced background updates on return.
+    /// Updates whether the Threads tab is currently visible; releases pinned full-list caches while
+    /// hidden and flushes coalesced background updates on return.
     public func setTabActive(_ active: Bool) {
         let wasActive = isTabActive
         isTabActive = active
-        guard active, !wasActive else { return }
+        if !active {
+            cachedLiveLookupIndex = nil
+            cachedListedThreads = nil
+            cachedBotSessionIDs = nil
+            return
+        }
+        guard !wasActive else { return }
         if pendingWorkspaceRefreshOnActivate {
             pendingWorkspaceRefreshOnActivate = false
             hostRevision &+= 1

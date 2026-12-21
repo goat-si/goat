@@ -114,6 +114,7 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
         byStatus: [ShellCardStatusBucket],
         byEnvironment: [ShellCardStatusBucket]
     ) -> NativeShellSummaryRecord {
+        let globalCounts = aggregateStatusCounts(byStatus)
         let envBuckets: [ShellCardEnvironmentBuckets]
         if byEnvironment.count == 1, let only = byEnvironment.first {
             envBuckets = [
@@ -123,7 +124,8 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
                     byStatus: byStatus
                 ),
             ]
-        } else {
+        } else if globalCounts.running == 0 && globalCounts.needsYou == 0 && globalCounts.archived == 0 {
+            // Every environment has exact zero status counts when global status buckets are all zero.
             envBuckets = byEnvironment.map { env in
                 ShellCardEnvironmentBuckets(
                     environmentID: env.key,
@@ -131,6 +133,11 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
                     byStatus: []
                 )
             }
+        } else {
+            // Per-environment running/needsYou breakdown is unavailable from one global query; leave
+            // `machines` empty so `LiveGoatCoreClient+WorkspaceSnapshot` preserves `hotMachine?.waiting`
+            // / `hotMachine?.running` fallback counts instead of clobbering them with fabricated zeros.
+            envBuckets = []
         }
         return buildShellSummary(
             total: total,

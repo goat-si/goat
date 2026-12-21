@@ -13,7 +13,7 @@ public struct SettingsHubView: View {
     @FocusState private var searchFocused: Bool
 
     static func shouldObserveHostChanges(isTabActive: Bool, scenePhase: ScenePhase) -> Bool {
-        isTabActive && scenePhase == .active
+        isTabActive && scenePhase != .background
     }
 
     public init(model: SettingsHubViewModel) {

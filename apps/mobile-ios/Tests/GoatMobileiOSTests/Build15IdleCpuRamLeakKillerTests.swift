@@ -266,6 +266,12 @@ final class Build15IdleCpuRamLeakKillerTests: XCTestCase {
         XCTAssertEqual(botIDs1, ["env-b15::thr-20"])
         XCTAssertEqual(botIDs2, botIDs1)
         XCTAssertEqual(vm.perfBotSessionIDsComputeCount, 1, "knownBotSessionThreadIDs must memoize for unchanged bots+threads")
+
+        // 5. Hiding the Threads tab releases pinned full-list CoW caches so stale workspaceThreads are not retained.
+        vm.setTabActive(false)
+        XCTAssertNil(vm.cachedLiveLookupIndex)
+        XCTAssertNil(vm.cachedListedThreads)
+        XCTAssertNil(vm.cachedBotSessionIDs)
     }
 
     // MARK: - Fix 3: Gate Hidden `WorkspaceRetainedSlots` Tabs & Fix Leaked `SettingsHubView` Observer
@@ -273,16 +279,20 @@ final class Build15IdleCpuRamLeakKillerTests: XCTestCase {
     @MainActor
     func testFix3_HiddenTabGatingStopsSettingsHubObserverAndPausesThreadRowAndTabWork() throws {
         // Pure gating predicates for SettingsHubView, ThreadRowView, and ThreadsTabView.
+        // SettingsHubView and ThreadsTabView pause when hidden in WorkspaceRetainedSlots or backgrounded,
+        // while staying alive across transient `.inactive` overlays (Control Center, permission prompts, Frame 0).
         XCTAssertTrue(SettingsHubView.shouldObserveHostChanges(isTabActive: true, scenePhase: .active))
+        XCTAssertTrue(SettingsHubView.shouldObserveHostChanges(isTabActive: true, scenePhase: .inactive))
         XCTAssertFalse(SettingsHubView.shouldObserveHostChanges(isTabActive: false, scenePhase: .active))
-        XCTAssertFalse(SettingsHubView.shouldObserveHostChanges(isTabActive: true, scenePhase: .inactive))
         XCTAssertFalse(SettingsHubView.shouldObserveHostChanges(isTabActive: true, scenePhase: .background))
 
         XCTAssertTrue(ThreadRowView.shouldAnimateRelativeTime(isTabActive: true, scenePhase: .active))
+        XCTAssertFalse(ThreadRowView.shouldAnimateRelativeTime(isTabActive: true, scenePhase: .inactive))
         XCTAssertFalse(ThreadRowView.shouldAnimateRelativeTime(isTabActive: false, scenePhase: .active))
         XCTAssertFalse(ThreadRowView.shouldAnimateRelativeTime(isTabActive: true, scenePhase: .background))
 
         XCTAssertTrue(ThreadsTabView.isEffectivelyActive(isTabActive: true, scenePhase: .active))
+        XCTAssertTrue(ThreadsTabView.isEffectivelyActive(isTabActive: true, scenePhase: .inactive))
         XCTAssertFalse(ThreadsTabView.isEffectivelyActive(isTabActive: false, scenePhase: .active))
         XCTAssertFalse(ThreadsTabView.isEffectivelyActive(isTabActive: true, scenePhase: .background))
 
@@ -301,6 +311,10 @@ final class Build15IdleCpuRamLeakKillerTests: XCTestCase {
         let tabSource = try readSource("Features/Threads/List/ThreadsTabView.swift")
         XCTAssertTrue(tabSource.contains("@Environment(\\.scenePhase)"), "ThreadsTabView must read scenePhase")
         XCTAssertTrue(tabSource.contains("isEffectivelyActive("), "ThreadsTabView must gate hidden/background tab work")
+        XCTAssertFalse(
+            tabSource.contains("bots: workspace.bots"),
+            "Hidden ThreadsTabView must pass frozen resolvedBots to ThreadListBotsFoldView instead of observing workspace.bots"
+        )
     }
 
     // MARK: - Fix 4: Single-Query `shellSummary()` & Releasing `ffiLifecycleLock` Around `ingestRawFrame`
@@ -324,6 +338,8 @@ final class Build15IdleCpuRamLeakKillerTests: XCTestCase {
         XCTAssertEqual(single.machines[0].needsYouCards, 2)
 
         let hundredEnvs = (1...100).map { UniFFINativeClientBridge.ShellCardStatusBucket(key: "env-\($0)", count: 96) }
+        // Multi-machine fleet with non-zero global status counts: keeps exact global totals while leaving
+        // `machines` empty so offline machines preserve hot-shell `waiting`/`running` fallback instead of 0.
         let multi = UniFFINativeClientBridge.buildShellSummaryFromSingleQuery(
             total: 9_600,
             byStatus: [
@@ -337,8 +353,21 @@ final class Build15IdleCpuRamLeakKillerTests: XCTestCase {
         XCTAssertEqual(multi.totalRunning, 14)
         XCTAssertEqual(multi.totalNeedsYou, 5)
         XCTAssertEqual(multi.archivedCards, 200)
-        XCTAssertEqual(multi.machines.count, 100)
-        XCTAssertEqual(multi.machines.first?.totalCards, 96)
+        XCTAssertTrue(
+            multi.machines.isEmpty,
+            "Multi-env single query with non-zero status counts must not fabricate per-machine zeros"
+        )
+
+        // Multi-machine fleet when all global status counts are zero: exact zeros per machine are populated.
+        let multiAllIdle = UniFFINativeClientBridge.buildShellSummaryFromSingleQuery(
+            total: 9_600,
+            byStatus: [.init(key: "idle", count: 9_600)],
+            byEnvironment: hundredEnvs
+        )
+        XCTAssertEqual(multiAllIdle.machines.count, 100)
+        XCTAssertEqual(multiAllIdle.machines.first?.totalCards, 96)
+        XCTAssertEqual(multiAllIdle.machines.first?.runningCards, 0)
+        XCTAssertEqual(multiAllIdle.machines.first?.needsYouCards, 0)
 
         // 2. Source guards: NO `shell.cardsCounts(` loop in `UniFFINativeClientBridge.swift`!
         let bridgeSource = try readSource("Core/FFI/UniFFINativeClientBridge.swift")

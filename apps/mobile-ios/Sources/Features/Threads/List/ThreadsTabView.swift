@@ -91,18 +91,15 @@ public struct ThreadsTabView: View {
     }
 
     static func isEffectivelyActive(isTabActive: Bool, scenePhase: ScenePhase) -> Bool {
-        isTabActive && scenePhase == .active
-    }
-
-    private var knownBotSessionThreadIDs: Set<String> {
-        viewModel.knownBotSessionThreadIDs(bots: workspace.bots, threads: workspace.threads)
+        isTabActive && scenePhase != .background
     }
 
     private func resolveRenderSnapshot(active: Bool) -> ThreadsViewModel.ActiveRenderSnapshot {
         if active {
             let resolvedThreads = threads
             let resolvedMachines = machines
-            let botSessionIDs = knownBotSessionThreadIDs
+            let resolvedBots = workspace.bots
+            let botSessionIDs = viewModel.knownBotSessionThreadIDs(bots: resolvedBots, threads: workspace.threads)
             let projectOptions = viewModel.projectOptions(from: resolvedThreads)
             let layout = viewModel.layout(
                 threads: resolvedThreads,
@@ -112,6 +109,7 @@ public struct ThreadsTabView: View {
             let snap = ThreadsViewModel.ActiveRenderSnapshot(
                 threads: resolvedThreads,
                 machines: resolvedMachines,
+                bots: resolvedBots,
                 botSessionIDs: botSessionIDs,
                 projectOptions: projectOptions,
                 layout: layout
@@ -125,6 +123,7 @@ public struct ThreadsTabView: View {
         return ThreadsViewModel.ActiveRenderSnapshot(
             threads: [],
             machines: [],
+            bots: [],
             botSessionIDs: [],
             projectOptions: [],
             layout: viewModel.layout(threads: [], selectedThreadID: nil, knownBotSessionThreadIDs: [])
@@ -136,6 +135,7 @@ public struct ThreadsTabView: View {
         let snapshot = resolveRenderSnapshot(active: active)
         let resolvedThreads = snapshot.threads
         let resolvedMachines = snapshot.machines
+        let resolvedBots = snapshot.bots
         let botSessionIDs = snapshot.botSessionIDs
         let projectOptions = snapshot.projectOptions
         let layout = snapshot.layout
@@ -161,12 +161,13 @@ public struct ThreadsTabView: View {
             }
             filterRow(machines: resolvedMachines, projectOptions: projectOptions)
             if viewModel.showsTerminalsRoster(terminalRouteAvailable: destinations.openTerminal != nil) {
-                terminals(resolvedThreads: resolvedThreads, resolvedMachines: resolvedMachines)
+                terminals(resolvedThreads: resolvedThreads, resolvedMachines: resolvedMachines, isTabActive: active)
             } else {
                 list(
                     layout,
                     resolvedThreads: resolvedThreads,
                     resolvedMachines: resolvedMachines,
+                    resolvedBots: resolvedBots,
                     projectOptions: projectOptions,
                     botSessionIDs: botSessionIDs,
                     isTabActive: active
@@ -244,12 +245,16 @@ public struct ThreadsTabView: View {
         )
     }
 
-    private func terminals(resolvedThreads: [ThreadSummary], resolvedMachines: [MachineSummary]) -> some View {
+    private func terminals(
+        resolvedThreads: [ThreadSummary],
+        resolvedMachines: [MachineSummary],
+        isTabActive: Bool
+    ) -> some View {
         let connected = resolvedMachines.filter { machine in
             machine.status.countsAsOnline && (viewModel.selectedMachineID == nil || viewModel.selectedMachineID == machine.id)
         }
         let onlineIDs = Set(resolvedMachines.filter { $0.status.countsAsOnline }.map(\.id))
-        let allThreads = workspace.threads + resolvedThreads
+        let allThreads = isTabActive ? (workspace.threads + resolvedThreads) : resolvedThreads
         var titles: [String: String] = [:]
         titles.reserveCapacity(allThreads.count * 2)
         for thread in allThreads {
@@ -278,6 +283,7 @@ public struct ThreadsTabView: View {
         _ layout: ThreadListLayout,
         resolvedThreads: [ThreadSummary],
         resolvedMachines: [MachineSummary],
+        resolvedBots: [BotRosterItem],
         projectOptions: [ThreadProjectOption],
         botSessionIDs: Set<String>,
         isTabActive: Bool
@@ -310,8 +316,10 @@ public struct ThreadsTabView: View {
                     if !layout.runningBotThreads.isEmpty {
                         ThreadListBotsFoldView(
                             running: layout.runningBotThreads,
-                            allThreads: workspace.threads.isEmpty ? resolvedThreads : workspace.threads,
-                            bots: workspace.bots,
+                            allThreads: isTabActive
+                                ? (workspace.threads.isEmpty ? resolvedThreads : workspace.threads)
+                                : resolvedThreads,
+                            bots: resolvedBots,
                             showsMachineLabel: resolvedMachines.count > 1,
                             isExpanded: $viewModel.isBotsFoldExpanded,
                             onSelectThread: { open($0) }
