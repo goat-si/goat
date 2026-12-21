@@ -5,11 +5,15 @@ private struct ThreadFeedAttachmentURLKey: EnvironmentKey {
 }
 
 private struct ThreadFeedAttachmentURLLoaderKey: EnvironmentKey {
-    static let defaultValue: (@Sendable (String) async throws -> URL)? = nil
+    static let defaultValue: (@Sendable (String) async throws -> GoatMcpAppAssetURL)? = nil
 }
 
 private struct ThreadFeedAttachmentURLInvalidatorKey: EnvironmentKey {
     static let defaultValue: (@Sendable (String) -> Void)? = nil
+}
+
+private struct ThreadFeedAttachmentScopeKey: EnvironmentKey {
+    static let defaultValue: ThreadFeedAttachmentCacheScope? = nil
 }
 
 public extension EnvironmentValues {
@@ -22,7 +26,7 @@ public extension EnvironmentValues {
 
     /// Asynchronously mints and fetches an authenticated capability URL (`create_asset_url` -> Pen HTTP loopback)
     /// for an `html.render` attachment when not yet cached synchronously in `threadFeedAttachmentURL`.
-    var threadFeedAttachmentURLLoader: (@Sendable (String) async throws -> URL)? {
+    var threadFeedAttachmentURLLoader: (@Sendable (String) async throws -> GoatMcpAppAssetURL)? {
         get { self[ThreadFeedAttachmentURLLoaderKey.self] }
         set { self[ThreadFeedAttachmentURLLoaderKey.self] = newValue }
     }
@@ -32,6 +36,92 @@ public extension EnvironmentValues {
         get { self[ThreadFeedAttachmentURLInvalidatorKey.self] }
         set { self[ThreadFeedAttachmentURLInvalidatorKey.self] = newValue }
     }
+
+    /// Thread & machine scope for `html.render` attachment loading so view recycling never leaks prior thread URLs.
+    var threadFeedAttachmentScope: ThreadFeedAttachmentCacheScope? {
+        get { self[ThreadFeedAttachmentScopeKey.self] }
+        set { self[ThreadFeedAttachmentScopeKey.self] = newValue }
+    }
+}
+
+/// Pure, identity-fenced, expiry-aware state machine for `ThreadHtmlRenderRetainedCardView`.
+struct ThreadHtmlRenderCardState: Equatable {
+    struct Identity: Hashable, Equatable {
+        let scope: ThreadFeedAttachmentCacheScope?
+        let slotID: String
+        let attachmentID: String
+    }
+
+    struct LoadedAsset: Equatable {
+        let identity: Identity
+        let url: URL
+        let expiresAt: Date
+    }
+
+    struct Failure: Equatable {
+        let identity: Identity
+        let message: String
+    }
+
+    private(set) var loaded: LoadedAsset?
+    private(set) var failure: Failure?
+
+    func effectiveURL(identity: Identity, syncURL: URL?, now: Date = Date()) -> URL? {
+        if let syncURL, LiveHtmlSecurityPolicy.isValidAssetSourceURL(syncURL) {
+            return syncURL
+        }
+        if let loaded,
+           loaded.identity == identity,
+           loaded.expiresAt > now.addingTimeInterval(ThreadFeedAttachmentURLCache.expirySafetyMargin),
+           LiveHtmlSecurityPolicy.isValidAssetSourceURL(loaded.url) {
+            return loaded.url
+        }
+        return nil
+    }
+
+    func errorMessage(for identity: Identity) -> String? {
+        guard let failure, failure.identity == identity else { return nil }
+        return failure.message
+    }
+
+    mutating func syncIdentity(_ identity: Identity, now: Date = Date()) {
+        if let loaded,
+           loaded.identity != identity || loaded.expiresAt <= now.addingTimeInterval(ThreadFeedAttachmentURLCache.expirySafetyMargin) {
+            self.loaded = nil
+        }
+        if let failure, failure.identity != identity {
+            self.failure = nil
+        }
+    }
+
+    mutating func beginLoad(identity: Identity) {
+        if loaded?.identity != identity {
+            loaded = nil
+        }
+        failure = nil
+    }
+
+    mutating func recordSuccess(identity: Identity, asset: GoatMcpAppAssetURL) {
+        guard LiveHtmlSecurityPolicy.isValidAssetSourceURL(asset.url) else {
+            loaded = nil
+            failure = Failure(identity: identity, message: "Host returned an unsafe HTML render asset URL.")
+            return
+        }
+        loaded = LoadedAsset(identity: identity, url: asset.url, expiresAt: asset.expiresAt)
+        failure = nil
+    }
+
+    mutating func recordFailure(identity: Identity, message: String) {
+        if loaded?.identity == identity {
+            loaded = nil
+        }
+        failure = Failure(identity: identity, message: message)
+    }
+
+    mutating func prepareRetry(identity: Identity) {
+        loaded = nil
+        failure = nil
+    }
 }
 
 /// An HTML render, a sent message or an MCP app in the feed (RN `renderFeedEntry.tsx:115-224`).
@@ -40,6 +130,7 @@ struct ThreadFeedRetainedItemView: View {
     @Environment(\.threadFeedAttachmentURL) private var attachmentURL
     @Environment(\.threadFeedAttachmentURLLoader) private var attachmentURLLoader
     @Environment(\.threadFeedAttachmentURLInvalidator) private var attachmentURLInvalidator
+    @Environment(\.threadFeedAttachmentScope) private var attachmentScope
     @Environment(\.threadMcpAppContext) private var mcpContext
     @Environment(\.openURL) private var openURL
     @Environment(\.goatOpenFeedFile) private var openFeedFile
@@ -56,6 +147,7 @@ struct ThreadFeedRetainedItemView: View {
                 .environment(\.genUiHost, GenUiHostActions(openFile: openFeedFile))
         case .htmlRender(let attachmentID, let title, let height):
             ThreadHtmlRenderRetainedCardView(
+                scope: attachmentScope,
                 slotID: item.id,
                 attachmentID: attachmentID,
                 title: title,
@@ -85,28 +177,36 @@ struct ThreadFeedRetainedItemView: View {
 
 private struct ThreadHtmlRenderRetainedCardView: View {
     @Environment(\.goatPalette) private var palette
+    let scope: ThreadFeedAttachmentCacheScope?
     let slotID: String
     let attachmentID: String
     let title: String
     let minHeight: CGFloat
     let syncResolver: (@Sendable (String) -> URL?)?
-    let asyncLoader: (@Sendable (String) async throws -> URL)?
+    let asyncLoader: (@Sendable (String) async throws -> GoatMcpAppAssetURL)?
     let invalidator: (@Sendable (String) -> Void)?
     let onOpenExternalURL: (URL) -> Void
 
-    @State private var resolvedURL: URL?
-    @State private var loadError: String?
-    @State private var isLoading = false
+    @State private var cardState = ThreadHtmlRenderCardState()
     @State private var reloadGeneration = 0
 
-    private var effectiveURL: URL? {
-        if let direct = syncResolver?(attachmentID) {
-            return direct
-        }
-        return resolvedURL
+    private var identity: ThreadHtmlRenderCardState.Identity {
+        ThreadHtmlRenderCardState.Identity(scope: scope, slotID: slotID, attachmentID: attachmentID)
+    }
+
+    private var taskKey: TaskKey {
+        TaskKey(identity: identity, reloadGeneration: reloadGeneration)
+    }
+
+    private struct TaskKey: Hashable {
+        let identity: ThreadHtmlRenderCardState.Identity
+        let reloadGeneration: Int
     }
 
     var body: some View {
+        let currentIdentity = identity
+        let syncURL = syncResolver?(attachmentID)
+        let effectiveURL = cardState.effectiveURL(identity: currentIdentity, syncURL: syncURL)
         Group {
             if let url = effectiveURL {
                 LiveHtmlWebView(
@@ -118,7 +218,7 @@ private struct ThreadHtmlRenderRetainedCardView: View {
                     onOpenExternalURL: onOpenExternalURL
                 )
             } else if asyncLoader != nil {
-                if let loadError {
+                if let loadError = cardState.errorMessage(for: currentIdentity) {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(title.isEmpty ? "HTML Render" : title)
                             .font(.caption.weight(.medium))
@@ -132,9 +232,8 @@ private struct ThreadHtmlRenderRetainedCardView: View {
                             Spacer(minLength: 8)
                             Button("Retry") {
                                 invalidator?(attachmentID)
-                                resolvedURL = nil
-                                self.loadError = nil
-                                reloadGeneration += 1
+                                cardState.prepareRetry(identity: currentIdentity)
+                                reloadGeneration &+= 1
                             }
                             .font(.caption.weight(.medium))
                             .buttonStyle(.bordered)
@@ -168,20 +267,37 @@ private struct ThreadHtmlRenderRetainedCardView: View {
                 }
             }
         }
-        .task(id: "\(slotID):\(attachmentID):\(reloadGeneration)") {
-            guard syncResolver?(attachmentID) == nil, let loader = asyncLoader else { return }
-            isLoading = true
-            loadError = nil
-            defer { isLoading = false }
+        .onChange(of: currentIdentity) { _, nextIdentity in
+            cardState.syncIdentity(nextIdentity)
+        }
+        .onAppear {
+            let now = Date()
+            let hadLoaded = cardState.loaded != nil
+            cardState.syncIdentity(currentIdentity, now: now)
+            if hadLoaded && cardState.loaded == nil,
+               cardState.effectiveURL(identity: currentIdentity, syncURL: syncResolver?(attachmentID), now: now) == nil,
+               asyncLoader != nil {
+                reloadGeneration &+= 1
+            }
+        }
+        .task(id: taskKey) {
+            let activeIdentity = currentIdentity
+            cardState.syncIdentity(activeIdentity)
+            guard cardState.effectiveURL(identity: activeIdentity, syncURL: syncResolver?(attachmentID)) == nil,
+                  let loader = asyncLoader else { return }
+            cardState.beginLoad(identity: activeIdentity)
             do {
-                let url = try await loader(attachmentID)
+                let asset = try await loader(attachmentID)
                 guard !Task.isCancelled else { return }
-                resolvedURL = url
+                cardState.recordSuccess(identity: activeIdentity, asset: asset)
             } catch {
                 guard !Task.isCancelled else { return }
-                loadError = GoatCoreError.userFacingMessage(
-                    for: error,
-                    fallback: "Could not load HTML render."
+                cardState.recordFailure(
+                    identity: activeIdentity,
+                    message: GoatCoreError.userFacingMessage(
+                        for: error,
+                        fallback: "Could not load HTML render."
+                    )
                 )
             }
         }

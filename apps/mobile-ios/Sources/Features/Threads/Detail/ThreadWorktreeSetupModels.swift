@@ -259,15 +259,43 @@ public enum WorktreeSetupLogic {
         WorktreeSetupStage(id: .setupScript, status: .pending),
     ]
 
+    /// Matches canonical raw wire thread IDs against host-scoped iOS thread IDs (`"env::thr"` vs `"thr"`),
+    /// while strictly rejecting mismatched environments when both sides are host-scoped.
+    public static func threadIDsMatch(_ lhs: String, _ rhs: String) -> Bool {
+        let a = lhs.trimmingCharacters(in: .whitespacesAndNewlines)
+        let b = rhs.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !a.isEmpty, !b.isEmpty else { return false }
+        if a == b { return true }
+        let parsedA = HostScopedThreadID.parse(a)
+        let parsedB = HostScopedThreadID.parse(b)
+        if let parsedA, let parsedB {
+            return parsedA.environmentID == parsedB.environmentID && parsedA.threadID == parsedB.threadID
+        }
+        let rawA = unwrapRemoteOrRawThreadID(parsedA?.threadID ?? a)
+        let rawB = unwrapRemoteOrRawThreadID(parsedB?.threadID ?? b)
+        return !rawA.isEmpty && rawA == rawB
+    }
+
+    private static func unwrapRemoteOrRawThreadID(_ value: String) -> String {
+        if value.hasPrefix("goat2-remote:") {
+            let rest = value.dropFirst("goat2-remote:".count)
+            if let colon = rest.firstIndex(of: ":") {
+                let inner = String(rest[rest.index(after: colon)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !inner.isEmpty { return inner }
+            }
+        }
+        return value
+    }
+
     /// Holds the newest snapshot by `sequence` for `threadID` across subscription replays or thread refreshes.
     public static func resolveSnapshot(
         threadID: String?,
         latest: WorktreeSetupSnapshot?,
         held: WorktreeSetupSnapshot?
     ) -> WorktreeSetupSnapshot? {
-        guard let threadID, !threadID.isEmpty else { return nil }
-        let current = latest?.threadID == threadID ? latest : nil
-        let previous = held?.threadID == threadID ? held : nil
+        guard let threadID, !threadID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        let current = latest.flatMap { threadIDsMatch($0.threadID, threadID) ? $0 : nil }
+        let previous = held.flatMap { threadIDsMatch($0.threadID, threadID) ? $0 : nil }
         if let current {
             if let previous, current.sequence < previous.sequence {
                 return previous
@@ -294,8 +322,9 @@ public enum WorktreeSetupLogic {
             || (snapshot.phase == .done && snapshot.stages.contains { $0.id == .setupScript && $0.status == .failed })
     }
 
-    /// Port of `resolveVisibleWorktreeSetup`: shows running setup, shows failed/cancelled setup until a follow-up
-    /// supersedes it, and stays silent (`PHIL-02`) once a healthy setup has handed off to the agent turn.
+    /// Port of `resolveVisibleWorktreeSetup` (`packages/client-runtime/src/worktreeSetup.ts:38-40`):
+    /// shows running setup, shows failed/cancelled setup until a follow-up supersedes it, and stays silent
+    /// (`PHIL-02`) once a healthy `.done` setup has reached a started/active turn (even without an explicit `.agent` stage).
     public static func resolveVisible(
         live: WorktreeSetupSnapshot?,
         latestRun: ThreadFeedRun?,
@@ -316,7 +345,7 @@ public enum WorktreeSetupLogic {
         if let latestRun,
            latestRun.status != .preparing,
            latestRun.status != .queued,
-           agentStarted(live) {
+           (latestRun.startedAt != nil || agentStarted(live) || latestRun.status == .running || latestRun.status == .completed || latestRun.status == .waiting) {
             return nil
         }
         return live
@@ -330,7 +359,11 @@ public enum WorktreeSetupLogic {
         let entries = detail.feed?.entries ?? []
 
         if latestRun?.status == .preparing {
-            if let embedded = extractEmbeddedSnapshot(from: entries) {
+            if let embedded = extractEmbeddedSnapshot(
+                from: entries,
+                matchingRunID: latestRun?.runID,
+                requireRunningPhase: true
+            ) {
                 return embedded
             }
             return WorktreeSetupSnapshot(
@@ -352,15 +385,20 @@ public enum WorktreeSetupLogic {
         for entry in entries.reversed() {
             guard case .activity(let activity) = entry else { continue }
             if let embedded = parseEmbeddedSnapshot(from: activity) {
+                if let latestRun,
+                   latestRun.status == .completed || latestRun.status == .running,
+                   let actRunID = activity.runID,
+                   actRunID != latestRun.runID {
+                    continue
+                }
                 return embedded
             }
             guard isWorkspacePreparationActivity(activity) else { continue }
             // If a later non-preparing, non-failed run succeeded after this activity, stay silent.
             if let latestRun,
                latestRun.status == .completed || latestRun.status == .running,
-               let latestRunID = latestRun.runID as String?,
                let actRunID = activity.runID,
-               actRunID != latestRunID {
+               actRunID != latestRun.runID {
                 return nil
             }
             let isRunning = activity.lifecycle == .inProgress
@@ -415,12 +453,21 @@ public enum WorktreeSetupLogic {
         return "\(minutes)m \(remainder)s"
     }
 
-    private static func extractEmbeddedSnapshot(from entries: [ThreadFeedSourceEntry]) -> WorktreeSetupSnapshot? {
+    private static func extractEmbeddedSnapshot(
+        from entries: [ThreadFeedSourceEntry],
+        matchingRunID: String?,
+        requireRunningPhase: Bool
+    ) -> WorktreeSetupSnapshot? {
         for entry in entries.reversed() {
-            if case .activity(let activity) = entry,
-               let parsed = parseEmbeddedSnapshot(from: activity) {
-                return parsed
+            guard case .activity(let activity) = entry else { continue }
+            if let matchingRunID, let actRunID = activity.runID, actRunID != matchingRunID {
+                continue
             }
+            guard let parsed = parseEmbeddedSnapshot(from: activity) else { continue }
+            if requireRunningPhase && parsed.phase != .running {
+                continue
+            }
+            return parsed
         }
         return nil
     }

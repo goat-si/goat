@@ -46,6 +46,11 @@ public struct ThreadWorktreeSetupCardView: View {
         }
     }
 
+    private var settledIconName: String {
+        if hasFailure { return "exclamationmark.circle" }
+        return snapshot.phase == .cancelled ? "xmark.circle" : "checkmark.circle"
+    }
+
     public var body: some View {
         if WorktreeSetupLogic.handedOff(snapshot, turnStarted: turnStarted) {
             if isRunning {
@@ -65,20 +70,17 @@ public struct ThreadWorktreeSetupCardView: View {
     }
 
     private func fullCard(now: Date) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let visibleStages = snapshot.stages.filter { $0.id != .agent }
+        return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 if isRunning && !detailsOpen {
                     ProgressView()
                         .controlSize(.mini)
                         .tint(palette.foregroundMuted.color)
-                } else if hasFailure {
-                    Image(systemName: "exclamationmark.circle")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(palette.danger.color)
                 } else {
-                    Image(systemName: snapshot.phase == .cancelled ? "xmark.circle" : "checkmark.circle")
+                    Image(systemName: settledIconName)
                         .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(palette.foregroundMuted.color)
+                        .foregroundStyle(hasFailure ? palette.danger.color : palette.foregroundMuted.color)
                 }
 
                 Text(headerTitle)
@@ -129,12 +131,13 @@ public struct ThreadWorktreeSetupCardView: View {
             }
             .padding(.horizontal, 12)
             .overlay(alignment: .bottom) {
-                Rectangle()
-                    .fill(palette.border.color)
-                    .frame(height: GoatTokens.Layout.borderWidth)
+                if !visibleStages.isEmpty {
+                    Rectangle()
+                        .fill(palette.border.color)
+                        .frame(height: GoatTokens.Layout.borderWidth)
+                }
             }
 
-            let visibleStages = snapshot.stages.filter { $0.id != .agent }
             if !visibleStages.isEmpty {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(visibleStages) { stage in
@@ -179,7 +182,7 @@ public struct ThreadWorktreeSetupCardView: View {
                         .controlSize(.mini)
                         .tint(palette.foregroundMuted.color)
                 } else {
-                    Image(systemName: failed ? "exclamationmark.circle" : "checkmark.circle")
+                    Image(systemName: settledIconName)
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(failed ? palette.danger.color : palette.foregroundMuted.color)
                 }
@@ -212,6 +215,7 @@ public struct ThreadWorktreeSetupCardView: View {
 }
 
 /// Full Worktree Setup detail sheet (`worktree-setup-sheet.tsx` + `worktree-setup-card.tsx` `WorktreeSetupDetails`).
+/// Stage rows sit directly on the recessed sheet canvas so `WorktreeSetupOutputTailView` is the sole bordered well (`PHIL-01`).
 public struct ThreadWorktreeSetupSheetView: View {
     @Environment(\.goatPalette) private var palette
     public let snapshot: WorktreeSetupSnapshot
@@ -283,6 +287,7 @@ public struct ThreadWorktreeSetupSheetView: View {
                     )
                 }
 
+                // Flat stage rows directly on the sheet canvas so `WorktreeSetupOutputTailView` is never box-in-box (`PHIL-01`).
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(snapshot.stages) { stage in
                         WorktreeSetupStageRowView(
@@ -300,13 +305,7 @@ public struct ThreadWorktreeSetupSheetView: View {
                         }
                     }
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(palette.card.color, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-                )
+                .padding(.horizontal, 4)
 
                 if let errorText = snapshot.error, !errorText.isEmpty {
                     Text(errorText)

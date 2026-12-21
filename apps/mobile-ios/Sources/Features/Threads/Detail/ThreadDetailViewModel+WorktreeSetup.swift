@@ -15,9 +15,13 @@ public enum ThreadWorktreeSetupCancelClassifier {
     private static let fallbackMessageTokens: [String] = [
         "bad_frame",
         "not a valid ",
-        "unknown",
+        "unknown frame",
+        "unknown method",
+        "unknown_method",
+        "unknown command",
         "unsupported",
         "not_implemented",
+        "not implemented",
         "invalid_frame",
         "unrecognized",
     ]
@@ -35,8 +39,10 @@ public enum ThreadWorktreeSetupCancelClassifier {
     public static func shouldFallbackToStopThread(reason: String?, message: String) -> Bool {
         if let reason {
             let normalized = reason.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if fallbackReasons.contains(normalized) {
-                return true
+            if !normalized.isEmpty {
+                // When the host returns an explicit structured reason code (e.g. `not_found`, `not_authorized`),
+                // trust the code instead of falling through to free-text substring matching.
+                return fallbackReasons.contains(normalized)
             }
         }
         let lowerMessage = message.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -48,6 +54,17 @@ public enum ThreadWorktreeSetupCancelClassifier {
 /// Optional host RPC seam for cancelling an active worktree setup (`B18-THR-01`).
 public protocol ThreadWorktreeSetupClient: Sendable {
     func cancelWorktreeSetup(threadID: String, machineID: String?) async throws
+}
+
+private func scopedStopThreadID(threadID: String, machineID: String?) -> String {
+    let trimmed = threadID.trimmingCharacters(in: .whitespacesAndNewlines)
+    if HostScopedThreadID.parse(trimmed) != nil {
+        return trimmed
+    }
+    if let env = machineID?.trimmingCharacters(in: .whitespacesAndNewlines), !env.isEmpty, !trimmed.isEmpty {
+        return HostScopedThreadID.format(environmentID: env, threadID: trimmed)
+    }
+    return trimmed
 }
 
 extension LiveGoatCoreClient: ThreadWorktreeSetupClient {
@@ -71,7 +88,14 @@ extension LiveGoatCoreClient: ThreadWorktreeSetupClient {
             )
         } catch {
             if ThreadWorktreeSetupCancelClassifier.shouldFallbackToStopThread(error: error) {
-                _ = try await stopThreadRun(threadID: trimmed)
+                // Dispatch canonical GOAT 2 `stop_thread` directly on the resolved target so unscoped thread IDs
+                // with explicit `machineID` and remote fleet targets keep exact routing without redundant reloads.
+                _ = try await performCanonicalRPC(
+                    environmentID: target.transportEnvironmentID,
+                    method: "stop_thread",
+                    paramsJSON: paramsJSON,
+                    clientRequestID: UUID().uuidString
+                )
                 return
             }
             if let structured = error as? LiveStructuredRPCError {
@@ -88,7 +112,7 @@ extension CutoverGatedGoatCoreClient: ThreadWorktreeSetupClient {
         if let target = underlying as? any ThreadWorktreeSetupClient {
             try await target.cancelWorktreeSetup(threadID: threadID, machineID: machineID)
         } else {
-            _ = try await underlying.stopThreadRun(threadID: threadID)
+            _ = try await underlying.stopThreadRun(threadID: scopedStopThreadID(threadID: threadID, machineID: machineID))
         }
     }
 }
@@ -99,7 +123,7 @@ extension DeferredLiveGoatCoreClient: ThreadWorktreeSetupClient {
         if let target = resolved as? any ThreadWorktreeSetupClient {
             try await target.cancelWorktreeSetup(threadID: threadID, machineID: machineID)
         } else {
-            _ = try await resolved.stopThreadRun(threadID: threadID)
+            _ = try await resolved.stopThreadRun(threadID: scopedStopThreadID(threadID: threadID, machineID: machineID))
         }
     }
 }
@@ -122,7 +146,7 @@ extension ThreadDetailViewModel {
         if let setupClient = client as? any ThreadWorktreeSetupClient {
             try await setupClient.cancelWorktreeSetup(threadID: threadID, machineID: envID)
         } else {
-            _ = try await client.stopThreadRun(threadID: threadID)
+            _ = try await client.stopThreadRun(threadID: scopedStopThreadID(threadID: threadID, machineID: envID))
         }
     }
 }
@@ -137,12 +161,14 @@ public final class ThreadWorktreeSetupController {
     public var isSheetPresented: Bool = false
     public private(set) var isCancelling: Bool = false
     public var cancelErrorMessage: String?
+    @ObservationIgnored private var cancelGeneration: UInt64 = 0
 
     public init() {}
 
     /// Synchronizes held worktree setup state against the latest `ThreadDetailSnapshot`.
     public func sync(with detail: ThreadDetailSnapshot?, threadID: String) {
         if activeThreadID != threadID {
+            cancelGeneration &+= 1
             activeThreadID = threadID
             heldSnapshot = nil
             isSheetPresented = false
@@ -152,7 +178,7 @@ public final class ThreadWorktreeSetupController {
         guard let detail else { return }
         let derived = WorktreeSetupLogic.deriveSnapshot(from: detail)
         heldSnapshot = WorktreeSetupLogic.resolveSnapshot(
-            threadID: detail.summary.id,
+            threadID: threadID,
             latest: derived,
             held: heldSnapshot
         )
@@ -181,23 +207,36 @@ public final class ThreadWorktreeSetupController {
         )
     }
 
-    /// Cancels the active worktree setup, updating held state optimistically on acceptance and surfacing
-    /// any non-fallback error without swallowing it.
+    /// Cancels the active worktree setup, fenced by `(cancelGeneration, activeThreadID)` so switching threads
+    /// mid-request never corrupts another thread's state, sheet presentation, or error banner.
     @discardableResult
     public func cancelSetup(viewModel: ThreadDetailViewModel) async -> Bool {
         guard !isCancelling else { return false }
+        let requestedThreadID = viewModel.threadID
+        if activeThreadID.isEmpty {
+            activeThreadID = requestedThreadID
+        }
+        guard activeThreadID == requestedThreadID else { return false }
+        cancelGeneration &+= 1
+        let generation = cancelGeneration
         isCancelling = true
         cancelErrorMessage = nil
-        defer { isCancelling = false }
+        defer {
+            if cancelGeneration == generation && activeThreadID == requestedThreadID {
+                isCancelling = false
+            }
+        }
         do {
             try await viewModel.cancelWorktreeSetup()
+            guard cancelGeneration == generation && activeThreadID == requestedThreadID else { return false }
             if let current = heldSnapshot {
                 heldSnapshot = current.markedCancelled()
             }
             isSheetPresented = false
             await viewModel.refreshSilently(afterSave: false)
-            return true
+            return cancelGeneration == generation && activeThreadID == requestedThreadID
         } catch {
+            guard cancelGeneration == generation && activeThreadID == requestedThreadID else { return false }
             if ThreadDetailViewModel.isCancellation(error) { return false }
             cancelErrorMessage = GoatCoreError.userFacingMessage(
                 for: error,

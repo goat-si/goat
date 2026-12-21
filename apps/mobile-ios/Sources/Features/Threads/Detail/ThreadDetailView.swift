@@ -73,6 +73,7 @@ public struct ThreadDetailView: View {
                 .environment(\.threadFeedAttachmentURL, viewModel.threadFeedAttachmentURLResolver())
                 .environment(\.threadFeedAttachmentURLLoader, viewModel.makeThreadFeedAttachmentURLLoader())
                 .environment(\.threadFeedAttachmentURLInvalidator, viewModel.makeThreadFeedAttachmentURLInvalidator())
+                .environment(\.threadFeedAttachmentScope, viewModel.resolvedAttachmentCacheScope)
                 .environment(\.threadDeliveryContext, deliveryContext)
                 // RN handleFeedTouchStart/End and collapseComposer (ThreadDetailScreen.tsx:1368-1371, 1393-1425): a tap
                 // on the feed, not a scroll, blurs the composer editor and nothing else, so Find and a card's field keep
@@ -283,7 +284,10 @@ public struct ThreadDetailView: View {
                 .environment(\.goatPalette, palette)
             }
         }
-        .onChange(of: viewModel.loadState, initial: true) { _, _ in
+        .onChange(of: viewModel.loadTaskKey, initial: true) { _, _ in
+            worktreeSetup.sync(with: currentLoadedDetail, threadID: viewModel.threadID)
+        }
+        .onChange(of: viewModel.loadState) { _, _ in
             worktreeSetup.sync(with: currentLoadedDetail, threadID: viewModel.threadID)
         }
         .onChange(of: viewModel.messages) { _, messages in
