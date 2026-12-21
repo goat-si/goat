@@ -136,14 +136,18 @@ struct ComposerModelStageView: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(spacing: 0) {
-                            ForEach(state.visibleModels) { model in
-                                modelRow(model).id(model.id)
+                            ForEach(state.visibleModels, id: \.selectionKey) { model in
+                                modelRow(model).id(model.selectionKey)
                             }
                         }
                         .padding(6)
                     }
                     .scrollDismissesKeyboard(.interactively)
-                    .onAppear { proxy.scrollTo(state.config.modelID, anchor: .center) }
+                    .onAppear {
+                        if let key = state.selectedModel?.selectionKey {
+                            proxy.scrollTo(key, anchor: .center)
+                        }
+                    }
                 }
             }
         }
@@ -224,7 +228,7 @@ struct ComposerModelStageView: View {
         let inert = state.isInert(model)
         return HStack(spacing: 0) {
             Button {
-                state.selectModel(id: model.id)
+                state.selectModel(id: model.id, providerInstanceID: model.providerInstanceID)
             } label: {
                 HStack(spacing: 8) {
                     if state.activeTab == .favorites {

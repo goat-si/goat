@@ -5,6 +5,7 @@ import Foundation
 public protocol GoatBotFullServicing: Sendable {
     func listBots() async throws -> [GoatBotFullBot]
     func loadChat(botID: String, chatID: String) async throws -> GoatBotChatSnapshot
+    func loadOlderChat(botID: String, chatID: String, before: UInt64) async throws -> GoatBotChatSnapshot
     /// Live feed operations for one chat. Ending the consumer (task cancellation) terminates the stream.
     func chatEvents(botID: String, chatID: String) -> AsyncThrowingStream<GoatBotStreamEvent, any Error>
     func send(botID: String, chatID: String, text: String, attachments: [ComposerAttachmentItem], clientKey: String) async throws
@@ -32,6 +33,9 @@ public protocol GoatBotFullServicing: Sendable {
 
 public extension GoatBotFullServicing {
     func isRosterSyncing(machineID: String?) async -> Bool { false }
+    func loadOlderChat(botID: String, chatID: String, before: UInt64) async throws -> GoatBotChatSnapshot {
+        GoatBotChatSnapshot(botID: botID, chatID: chatID, rows: [], hasMoreHistory: false, oldestSeq: nil)
+    }
 }
 
 public extension GoatBotFullServicing {
@@ -264,7 +268,11 @@ public actor PreviewGoatBotFullService: GoatBotFullServicing {
         configuration: ComposerConfiguration
     ) async throws -> GoatBotModelState {
         let models = PreviewGoatCoreFixtures.sampleModels
-        let matched = models.first { $0.id == configuration.modelID }
+        let matched = ComposerModelOption.resolve(
+            in: models,
+            modelID: configuration.modelID,
+            providerInstanceID: configuration.providerInstanceID
+        )
         return GoatBotModelState(
             providerID: matched?.providerLabel,
             configuration: configuration,

@@ -21,6 +21,8 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     let hotShellStore: NativeHotShellSnapshotStore
     var cachedHotShellSnapshot: NativeHotShellSnapshot?
     var hotShellLastPersistKey: String = ""
+    var hotShellLastPreBuildKey: String = ""
+    var pushCoalesceSentSocketIDs: Set<String> = []
     var onPhoneAlertDeliveredForTesting: (@Sendable (PhoneAlertNotificationPayload) -> Void)?
     var phoneAlertAppActiveOverrideForTesting: Bool?
     var cachedDiffRefsByKey: [String: (from: String?, to: String?)] = [:]
@@ -37,12 +39,23 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     let drainQueue = DispatchQueue(label: "si.goat.native.live-client.drain", qos: .userInitiated)
     let reconnectQueue = DispatchQueue(label: "si.goat.native.live-client.reconnect", qos: .utility)
     let workspaceNotifyQueue = DispatchQueue(label: "si.goat.native.live-client.workspace-notify", qos: .utility)
+    let socketGovernor = LiveMobileSocketGovernor()
     var wakeToken: UInt64?
     var isDraining = false
     var drainPending = false
     var workspaceBurstWorkItem: DispatchWorkItem?
+    var workspaceBurstWorkIsUrgent = false
     var workspaceBurstGeneration: UInt64 = 0
-    var workspaceBurstCoalesceNanoseconds: UInt64 = 60_000_000
+    /// Steady-state workspace burst throttle window (250ms, matching RN `CARD_UPDATE_BATCH_MS = 250`)
+    /// so 9,622-card catch-up & 21-host chatter never trigger O(N) rebuild storms; tests may set `0`.
+    var workspaceBurstCoalesceNanoseconds: UInt64 = 250_000_000
+    var workspaceUrgentCoalesceNanoseconds: UInt64 = 40_000_000
+    var lastWorkspaceBurstPostedUptimeNs: UInt64 = 0
+    var workspaceStateGeneration: UInt64 = 0
+    var cachedWorkspaceSnapshotKey: WorkspaceSnapshotCacheKey?
+    var cachedWorkspaceSnapshot: WorkspaceSnapshot?
+    var inFlightWorkspaceSnapshotTask: (key: WorkspaceSnapshotCacheKey, task: Task<WorkspaceSnapshot, Never>)?
+    var hotShellLastPersistAt: Date = .distantPast
     var cachedOfflineShellSummary: (fetchedAt: Date, byMachine: [String: NativeShellMachineCountRecord])?
     var offlineShellSummaryGeneration: UInt64 = 0
     static let offlineShellSummaryTTLSeconds: TimeInterval = 5.0
@@ -210,6 +223,16 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             frames.catalog.recordLocalNodeID(record.environmentID, forTransport: record.environmentID)
         }
         activeMachineID = hydrated.activeMachineID.flatMap { pairedMachines[$0] != nil ? $0 : nil } ?? machineOrder.first
+        if let homeID = activeMachineID {
+            _ = socketGovernor.setHomeEnvironmentID(homeID)
+            bridge.syncSupervisorHomeHost(homeID)
+        }
+        socketGovernor.setTimerEvictionHandler { [weak self] evicted in
+            self?.applyGovernorEvictions([evicted])
+        }
+        suspensionParticipant.setBackgroundStateChangedHandler { [weak self] isBackgrounded in
+            self?.socketGovernor.setBackgrounded(isBackgrounded)
+        }
 
         self.wakeToken = try? bridge.subscribeWake { [weak self] in
             self?.scheduleDrain()
@@ -218,11 +241,20 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             self?.handlePhoneHelloConnected(environmentID: envID, socketID: socketID)
             self?.scheduleOutboxDrainOnReconnect(environmentID: envID, socketID: socketID)
         }
+        frames.onPushCapabilityAdvertised = { [weak self] envID, socketID in
+            self?.sendPushCoalesceIfSupported(environmentID: envID, socketID: socketID)
+        }
+        frames.onInboundActivity = { [weak self] envID in
+            self?.socketGovernor.touchDirectActivity(environmentID: envID)
+        }
         frames.onWorkspaceChanged = { [weak self] in
-            self?.notifyWorkspaceChangedCoalesced()
+            self?.notifyWorkspaceChangedCoalesced(urgent: false)
         }
         frames.onWorkspaceChangedBurst = { [weak self] in
-            self?.notifyWorkspaceChangedCoalesced()
+            self?.notifyWorkspaceChangedCoalesced(urgent: false)
+        }
+        frames.onWorkspaceChangedUrgent = { [weak self] in
+            self?.notifyWorkspaceChangedCoalesced(urgent: true)
         }
         frames.onOfflineSummaryInvalidated = { [weak self] in
             self?.lock.withLock { self?.invalidateOfflineShellSummaryLocked() }
@@ -324,19 +356,9 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             suspensionParticipant.recordForegroundSurface(surface)
         }
 
-        let offlineMachines = lock.withLock { () -> [PersistedPairedMachineRecord] in
-            machineOrder.compactMap { envID in
-                guard socketIDByEnv[envID] == nil,
-                      pendingSocketIDByEnv[envID] == nil,
-                      reconnectWorkItemByEnv[envID] == nil,
-                      !revokedEnvIDs.contains(envID) else {
-                    return nil
-                }
-                return pairedMachines[envID]
-            }
-        }
-        if !offlineMachines.isEmpty {
-            connectMachinesWithStagger(offlineMachines)
+        let homeToConnect = governedHomeMachineForAutoConnect()
+        if !homeToConnect.isEmpty {
+            connectMachinesWithStagger(homeToConnect, immediateWaveSize: 1)
         }
 
         // Hydrate bots asynchronously in bounded background tasks so `loadWorkspaceSnapshot()`
@@ -460,6 +482,29 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         let nowMs = Int64(now.timeIntervalSince1970 * 1000.0)
         let (lifecycles, visitedMsByID) = frames.threadList.allLifecycleRecordsAndLocalVisitedMs()
         let pinOrderKeys = frames.allPinOrderKeysByScopedID()
+        let lookup = ThreadListPartition.ThreadLookupIndex(threads)
+        var parentIDsWithAttentionChild = Set<String>()
+        var parentIDsWithWorkingChild = Set<String>()
+        for child in threads {
+            guard let parentID = lookup.resolveCandidateParentID(for: child) else { continue }
+            let cRec = lifecycles[child.id]
+            let childNeedsAttention = child.status == .approval || child.status == .input
+                || cRec?.needsInput == true || cRec?.hasChildAttention == true
+            if childNeedsAttention {
+                parentIDsWithAttentionChild.insert(parentID)
+            } else if child.status == .working || child.status == .waiting
+                || cRec?.isWorking == true || cRec?.isWaiting == true {
+                let isRemoteTask = child.organizedParent == .unspecified && isRemoteDelegatedChild(
+                    launchedByKind: child.launchOrigin?.kind,
+                    via: child.launchOrigin?.via,
+                    launcherEnvironmentID: child.launchOrigin?.environmentID,
+                    isSubagentLineage: child.parentThreadID != nil
+                )
+                if !isRemoteTask {
+                    parentIDsWithWorkingChild.insert(parentID)
+                }
+            }
+        }
 
         func browseTier(_ thread: ThreadSummary) -> Int {
             // Invisible side chats never take browse-page slots ahead of visible roots.
@@ -470,20 +515,28 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             if snoozed { return 5 }
             let hasAttention = thread.status == .approval || thread.status == .input
                 || rec?.needsInput == true || rec?.hasChildAttention == true
+                || thread.childCounts.needsYou > 0
+                || parentIDsWithAttentionChild.contains(thread.id)
             let isWorking = thread.status == .working || thread.status == .waiting
                 || rec?.isWorking == true || rec?.isWaiting == true
+                || thread.childCounts.running > 0
+                || parentIDsWithWorkingChild.contains(thread.id)
             let isLocalSubagent = thread.organizedParent == .unspecified && thread.parentThreadID != nil
-            let isRemoteTask = thread.organizedParent == .unspecified && isRemoteDelegatedChild(
-                launchedByKind: thread.launchOrigin?.kind,
-                via: thread.launchOrigin?.via,
-                launcherEnvironmentID: thread.launchOrigin?.environmentID,
-                isSubagentLineage: thread.parentThreadID != nil
+            let isLaunchedChild = thread.organizedParent == .unspecified && (
+                thread.launchOrigin.map {
+                    foldsUnderLauncherRow(
+                        launchedByKind: $0.kind,
+                        via: $0.via,
+                        launcherEnvironmentID: $0.environmentID,
+                        isSubagentLineage: thread.parentThreadID != nil,
+                        pinned: thread.isPinned
+                    )
+                } ?? false
             )
-            // Unread finished subagents / delegated tasks belong folded under their parents (pulled in by
-            // `collectFoldableDescendants`), never competing in Tier 2 ahead of Pinned/Active/Settled roots.
-            if isLocalSubagent || isRemoteTask {
+            // Launched child lanes & subagents belong folded under their parents (pulled in by
+            // `collectFoldableDescendants`), never competing in Tier 1/2 ahead of parent roots.
+            if isLocalSubagent || isLaunchedChild {
                 if hasAttention { return 0 }
-                if isLocalSubagent && isWorking { return 1 }
                 return 7
             }
             if hasAttention { return 0 }

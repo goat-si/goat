@@ -24,7 +24,18 @@ public enum ThreadListPartition {
         case .approval, .input: return 0
         default: break
         }
-        if lifecycle.needsInput || lifecycle.hasChildAttention { return 0 }
+        if lifecycle.needsInput || lifecycle.hasChildAttention || thread.childCounts.needsYou > 0 { return 0 }
+        // RN `threadListPriority.ts:170-173`: a remote `task.create` (`delegate_task`) child belongs
+        // to its parent's work and never takes a Priority slot on its own unless asking the user.
+        if thread.organizedParent == .unspecified,
+           isRemoteDelegatedChild(
+               launchedByKind: thread.launchOrigin?.kind,
+               via: thread.launchOrigin?.via,
+               launcherEnvironmentID: thread.launchOrigin?.environmentID,
+               isSubagentLineage: thread.parentThreadID != nil
+           ) {
+            return nil
+        }
         // A waiting runtime lifts only a thread the host calls ready; RN resolves Request before Waiting
         // (`threadListPriority.ts:36-59`).
         if thread.status == .working || thread.status == .waiting || (lifecycle.isWaiting && thread.status == .ready) {

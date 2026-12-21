@@ -160,6 +160,7 @@ extension LiveGoatCoreClient {
         if let expectedSocketID, socketID != expectedSocketID {
             throw GoatCoreError.environmentOffline(environmentID: environmentID)
         }
+        socketGovernor.touchDirectActivity(environmentID: environmentID)
         if let flightKey = Self.normalizedSingleFlightKey(
             environmentID: environmentID,
             socketID: socketID,

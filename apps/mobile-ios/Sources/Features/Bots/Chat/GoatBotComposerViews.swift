@@ -6,6 +6,25 @@ import UIKit
 import AppKit
 #endif
 
+/// Layout mode for `GoatBotComposerBar` matching RN & `ThreadComposerBarView` (`ComposerCapsuleLayoutMode`):
+/// switches cleanly to a 2-row expanded layout when attachments are staged, text has a newline, or
+/// a long single-line draft wraps past compact height.
+enum GoatBotComposerLayoutMode: Equatable, Sendable {
+    case compactSingleRow
+    case expandedTwoRow
+
+    static func resolve(
+        text: String,
+        hasAttachments: Bool,
+        hasWrappedCompactLine: Bool = false
+    ) -> GoatBotComposerLayoutMode {
+        if hasAttachments || text.contains("\n") || hasWrappedCompactLine {
+            return .expandedTwoRow
+        }
+        return .compactSingleRow
+    }
+}
+
 /// RN GoatBotComposer: "+" menu, message box, Stop or Send, in one floating 27pt capsule (MOBILE_COMPOSER.regular).
 struct GoatBotComposerBar: View {
     @Environment(\.goatPalette) private var palette
@@ -19,9 +38,19 @@ struct GoatBotComposerBar: View {
     @State private var showsCamera = false
     @State private var cameraGeneration = 0
     @State private var voiceDraftRevision = 0
+    @State private var measuredFieldHeight: CGFloat = 0
+    @State private var wrappedCompactLatchLength: Int?
     @State private var voice: VoiceInputViewModel = ComposerDictationEngine.makeVoiceInput()
 
     private var title: String { viewModel.bot?.name ?? "" }
+
+    private var layoutMode: GoatBotComposerLayoutMode {
+        GoatBotComposerLayoutMode.resolve(
+            text: viewModel.composerText,
+            hasAttachments: !viewModel.attachments.isEmpty,
+            hasWrappedCompactLine: wrappedCompactLatchLength != nil
+        )
+    }
 
     var body: some View {
         VStack(spacing: 6) {
@@ -34,8 +63,21 @@ struct GoatBotComposerBar: View {
                 // The box keeps its height; the menu above it gives way (P11O-06).
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .onChange(of: viewModel.composerText) { _, _ in
+        .onChange(of: viewModel.composerText) { _, nextText in
             voiceDraftRevision &+= 1
+            updateWrapLatch(draftLength: nextText.count, editorHeight: measuredFieldHeight)
+        }
+    }
+
+    private func updateWrapLatch(draftLength: Int, editorHeight: CGFloat) {
+        let next = ComposerCapsuleLayoutMode.updatedWrapLatch(
+            currentLatch: wrappedCompactLatchLength,
+            draftLength: draftLength,
+            measuredEditorHeight: editorHeight,
+            wasExpanded: layoutMode == .expandedTwoRow
+        )
+        if next != wrappedCompactLatchLength {
+            wrappedCompactLatchLength = next
         }
     }
 
@@ -50,31 +92,36 @@ struct GoatBotComposerBar: View {
     }
 
     private var composerCapsule: some View {
-        GoatBotGlassGroup(spacing: 8) {
-            VStack(alignment: .leading, spacing: 8) {
-                if !viewModel.attachments.isEmpty {
+        let isExpanded = layoutMode == .expandedTwoRow
+        let hasAttachments = !viewModel.attachments.isEmpty
+        return GoatBotGlassGroup(spacing: 8) {
+            VStack(alignment: .leading, spacing: 0) {
+                if hasAttachments {
                     GoatBotAttachmentStrip(attachments: viewModel.attachments, staticLayout: staticLayout) {
                         viewModel.removeAttachment(id: $0)
                     }
-                    .padding(.top, 8)
-                    .padding(.horizontal, 8)
+                    .padding(.horizontal, ComposerCapsuleStyle.expandedEditorHorizontalPadding)
+                    .padding(.top, 10)
+                    .padding(.bottom, 2)
                 }
-                HStack(alignment: .bottom, spacing: 0) {
-                    if viewModel.showsComposerMenuButton {
-                        if staticLayout { plusGlyph } else { plusMenu }
-                    }
+                ComposerCapsuleLayout(
+                    isExpanded: isExpanded,
+                    hasStagedAttachments: hasAttachments
+                ) {
+                    attachSlot
                     field
-                        .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
-                    modelPillButton
-                    dictationControl
-                    trailingAction
+                    modelPillButton(iconOnly: !isExpanded)
+                    HStack(spacing: 0) {
+                        dictationControl
+                        trailingAction
+                    }
                 }
-                .padding(.horizontal, 4)
-                .padding(.vertical, 2)
             }
+            .padding(.vertical, ComposerCapsuleStyle.verticalPadding)
             .goatBotFloatingChrome(RoundedRectangle(cornerRadius: GoatTokens.Radius.composerCompact, style: .continuous))
+            .animation(.snappy(duration: 0.18), value: layoutMode)
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, ComposerCapsuleStyle.horizontalScreenInset)
         .padding(.bottom, 8)
         .photosPicker(isPresented: $showsPhotos, selection: $photoSelection, matching: .images)
         .onChange(of: photoSelection) { _, items in stagePhotos(items) }
@@ -102,20 +149,38 @@ struct GoatBotComposerBar: View {
         #endif
     }
 
+    /// Preserves `ComposerCapsuleLayout`'s 4-subview contract even when the "+" menu is hidden.
+    @ViewBuilder
+    private var attachSlot: some View {
+        if viewModel.showsComposerMenuButton {
+            if staticLayout { plusGlyph } else { plusMenu }
+        } else {
+            Color.clear
+                .frame(width: 12, height: ComposerCapsuleStyle.compactRowHeight)
+                .accessibilityHidden(true)
+        }
+    }
+
     @ViewBuilder
     private var field: some View {
         if staticLayout {
             Text(viewModel.composerText.isEmpty ? GoatBotChatCopy.placeholder(title) : viewModel.composerText)
                 .font(.body)
                 .foregroundStyle(viewModel.composerText.isEmpty ? palette.foregroundMuted.color : palette.foreground.color)
-                .padding(.vertical, 11)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
         } else {
             TextField(GoatBotChatCopy.placeholder(title), text: $viewModel.composerText, axis: .vertical)
                 .font(.body)
                 .lineLimit(1...6)
                 .foregroundStyle(palette.foreground.color)
                 .disabled(!viewModel.chatCanSend)
-                .padding(.vertical, 11)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
+                    measuredFieldHeight = newHeight
+                    updateWrapLatch(draftLength: viewModel.composerText.count, editorHeight: newHeight)
+                }
         }
     }
 
@@ -213,11 +278,12 @@ struct GoatBotComposerBar: View {
         }
     }
 
-    /// RN GoatBotModelPill (iconOnly in 1-row compact capsule): real active provider glyph + chevron.down.
-    /// Opens the Model/Effort Picker sheet (NEVER Bot Home / Routines).
-    private var modelPillButton: some View {
+    /// RN GoatBotModelPill (`iconOnly` in 1-row compact capsule, provider glyph + model label in 2-row expanded):
+    /// matches `ThreadComposerBarView.modelPickerTrigger(iconOnly:)`. Opens the Model/Effort Picker sheet.
+    private func modelPillButton(iconOnly: Bool) -> some View {
         let enabled = viewModel.canOpenModelPicker
-        let label = viewModel.activeModelLabel.map { "Choose model, \($0)" } ?? "Choose model"
+        let modelText = viewModel.activeModelLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let label = modelText.flatMap { $0.isEmpty ? nil : "Choose model, \($0)" } ?? "Choose model"
         return Button {
             viewModel.presentModelPicker()
         } label: {
@@ -229,12 +295,19 @@ struct GoatBotComposerBar: View {
                     decorative: true
                 )
                 .foregroundStyle(palette.icon.color)
+                if !iconOnly, let modelText, !modelText.isEmpty {
+                    Text(modelText)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
                 Image(systemName: "chevron.down")
                     .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(palette.iconMuted.color)
                     .accessibilityHidden(true)
             }
-            .padding(.horizontal, 6)
+            .padding(.horizontal, iconOnly ? 6 : 8)
             .frame(minHeight: GoatTokens.Layout.minTouchTarget)
             .contentShape(Rectangle())
         }
@@ -373,11 +446,16 @@ struct GoatBotAttachmentStrip: View {
     let onRemove: (String) -> Void
 
     var body: some View {
-        if staticLayout {
-            tiles
-        } else {
-            ScrollView(.horizontal, showsIndicators: false) { tiles }
+        Group {
+            if staticLayout {
+                tiles
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) { tiles }
+                    .frame(height: GoatBotFullMetrics.attachmentTile)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private var tiles: some View {

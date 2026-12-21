@@ -84,14 +84,30 @@ public struct ThreadComposerBarView: View {
         )
     }
 
+    private var threadProviderID: String? {
+        if case .loaded(let detail) = viewModel.loadState {
+            return detail.summary.providerID
+        }
+        return nil
+    }
+
+    private var resolvedModelOption: ComposerModelOption? {
+        ComposerModelOption.resolve(
+            in: viewModel.availableModels,
+            modelID: viewModel.composerConfig.modelID,
+            providerInstanceID: viewModel.composerConfig.providerInstanceID,
+            fallbackProviderID: threadProviderID
+        )
+    }
+
     private var railPhrase: ComposerRailPhrase {
         let config = viewModel.composerConfig
-        let model = viewModel.availableModels.first { $0.id == config.modelID }
+        let model = resolvedModelOption
         return ComposerRailPhrase(
             config: config,
             descriptors: model?.optionDescriptors ?? [],
             supportsEffort: model?.supportsReasoningEffort ?? true,
-            providerLabel: model?.providerLabel
+            providerLabel: model?.providerLabel ?? config.providerInstanceID ?? threadProviderID
         )
     }
 
@@ -164,7 +180,7 @@ public struct ThreadComposerBarView: View {
     }
 
     private var attachmentMenuItems: [ComposerAttachmentMenuModel.Item] {
-        let model = viewModel.availableModels.first { $0.id == viewModel.composerConfig.modelID }
+        let model = resolvedModelOption
         let descriptors = model?.optionDescriptors ?? []
         return ComposerAttachmentMenuModel.items(
             ComposerAttachmentMenuModel.Context(
@@ -207,7 +223,7 @@ public struct ThreadComposerBarView: View {
         case .mediaStudio:
             mediaStudioAction?()
         case .persistence:
-            let model = viewModel.availableModels.first { $0.id == viewModel.composerConfig.modelID }
+            let model = resolvedModelOption
             let next = ComposerAttachmentMenuModel.togglingPersistence(
                 viewModel.composerConfig,
                 descriptors: model?.optionDescriptors ?? []

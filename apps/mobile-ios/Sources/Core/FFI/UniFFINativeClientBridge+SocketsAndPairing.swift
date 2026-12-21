@@ -150,8 +150,16 @@ extension UniFFINativeClientBridge {
             let classified = UniFFINativeClientBridge.InboundFrameLaneClassifier.classifyEnvelope(rawJSON: text)
             if classified.lane == .transportControl {
                 // Rust `PenTransportManager` already applied `transport_negotiated` synchronously
-                // before invoking `onTextFrame`; swallow grant/rejection cleanly without RPC errors.
-                if classified.frameType == "error" {
+                // before invoking `onTextFrame`; log secret-free outcome and swallow cleanly.
+                if classified.frameType == "transport_negotiated" {
+                    GoatCoreLog.info(
+                        UniFFINativeClientBridge.formatTransportNegotiatedLog(
+                            environmentID: environmentID,
+                            socketID: socketId,
+                            rawJSON: text
+                        )
+                    )
+                } else if classified.frameType == "error" {
                     GoatCoreLog.info("Transport zstd negotiation declined by host env=\(environmentID) socketId=\(socketId) reqId=\(classified.reqID ?? "")")
                 }
                 return
@@ -213,31 +221,33 @@ extension UniFFINativeClientBridge {
                 return
             }
             bridge.inboundFrameDispatcher.enqueue(lane: .urgent) { [weak bridge] in
-                guard let bridge else { return }
-                guard !bridge.isStaleSocket(environmentID: envID, socketID: socketId, epoch: epoch) else { return }
-                // Parse JSON ONCE off Tokio and outside all locks; reuse across RPC error extraction & frames.
-                let parsedRoot = LiveGoatCoreClientProjections.parseJSONObject(text)
-                if let parsedRoot {
-                    bridge.recordInboundRpcErrorIfPresent(parsedRoot)
-                }
-                let ingested = bridge.ffiLifecycleLock.withLock { () -> Bool in
-                    guard !bridge.isStaleSocket(environmentID: envID, socketID: socketId, epoch: epoch) else { return false }
-                    _ = try? bridge.handle.ingestRawFrame(
-                        environmentId: envID,
-                        socketId: socketId,
-                        attachmentEpoch: epoch,
-                        rawJson: text,
-                        nowMs: UniFFINativeClientBridge.nowMs()
+                autoreleasepool {
+                    guard let bridge else { return }
+                    guard !bridge.isStaleSocket(environmentID: envID, socketID: socketId, epoch: epoch) else { return }
+                    // Parse JSON ONCE off Tokio and outside all locks; reuse across RPC error extraction & frames.
+                    let parsedRoot = LiveGoatCoreClientProjections.parseJSONObject(text)
+                    if let parsedRoot {
+                        bridge.recordInboundRpcErrorIfPresent(parsedRoot)
+                    }
+                    let ingested = bridge.ffiLifecycleLock.withLock { () -> Bool in
+                        guard !bridge.isStaleSocket(environmentID: envID, socketID: socketId, epoch: epoch) else { return false }
+                        _ = try? bridge.handle.ingestRawFrame(
+                            environmentId: envID,
+                            socketId: socketId,
+                            attachmentEpoch: epoch,
+                            rawJson: text,
+                            nowMs: UniFFINativeClientBridge.nowMs()
+                        )
+                        return true
+                    }
+                    guard ingested, !bridge.isStaleSocket(environmentID: envID, socketID: socketId, epoch: epoch) else { return }
+                    bridge.notifyInboundFrame(
+                        environmentID: envID,
+                        socketID: socketId,
+                        rawJSON: text,
+                        preParsed: parsedRoot.map(PreParsedJSONObject.init)
                     )
-                    return true
                 }
-                guard ingested, !bridge.isStaleSocket(environmentID: envID, socketID: socketId, epoch: epoch) else { return }
-                bridge.notifyInboundFrame(
-                    environmentID: envID,
-                    socketID: socketId,
-                    rawJSON: text,
-                    preParsed: parsedRoot.map(PreParsedJSONObject.init)
-                )
             }
         }
     }
@@ -419,6 +429,22 @@ extension UniFFINativeClientBridge {
 
     public func pairClose(handleID: String) {
         pairingService.pairClose(pairingId: handleID)
+    }
+
+    public func syncSupervisorHomeHost(_ environmentID: String?) {
+        _ = try? handle.supervisor().setHomeHost(environmentId: environmentID)
+    }
+
+    public func syncSupervisorFocusHost(_ environmentID: String?, nowMs: UInt64) {
+        _ = try? handle.supervisor().focusHost(environmentId: environmentID, nowMs: nowMs)
+    }
+
+    public func syncSupervisorDisconnectHost(_ environmentID: String) {
+        _ = try? handle.supervisor().requestDisconnect(environmentId: environmentID)
+    }
+
+    public func syncSupervisorTick(nowMs: UInt64) {
+        _ = try? handle.supervisor().tick(nowMs: nowMs)
     }
 }
 

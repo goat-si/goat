@@ -95,7 +95,12 @@ extension GoatBotFullViewModel {
         guard let bot, let chatID else { return }
         let previous = activeModelState ?? bot.modelState
         let models = previous?.availableModels ?? []
-        let matched = models.first(where: { $0.id == configuration.modelID })
+        let matched = ComposerModelOption.resolve(
+            in: models,
+            modelID: configuration.modelID,
+            providerInstanceID: configuration.providerInstanceID,
+            fallbackProviderID: previous?.providerID
+        )
         activeModelState = GoatBotModelState(
             providerID: matched?.providerLabel ?? previous?.providerID,
             configuration: configuration,
@@ -430,6 +435,9 @@ extension GoatBotFullViewModel {
         let captured = generation
         do {
             try await service.resetSession(botID: bot.id, chatID: chatID)
+            if captured == generation {
+                hasLoadedOlderPages = false
+            }
         } catch {
             guard captured == generation, !(error is CancellationError) else { return }
             alert = GoatBotAlertMessage(title: GoatBotChatCopy.resetSessionFailed, message: Self.message(for: error))
