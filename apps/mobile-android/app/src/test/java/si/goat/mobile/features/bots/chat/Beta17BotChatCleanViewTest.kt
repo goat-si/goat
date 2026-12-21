@@ -384,6 +384,165 @@ class Beta17BotChatCleanViewTest {
         }
     }
 
+    @Test
+    fun streamingSilentPrefixesAndPartialTrailingXmlAreHeldWithoutCorruptingLiveStatus() {
+        val heldPrefixes = listOf(
+            "NO",
+            "NO_REP",
+            "[SIL",
+            "`NO_REP",
+            "```\nNO_REP",
+            "NO_REPLY\nu",
+            "NO_REPLY\nuser\n<USER",
+            "NO_REPLY\n<USER_REQUEST>\n[GOAT watchdog: SILENT_DEATH]",
+        )
+        for (prefix in heldPrefixes) {
+            val snap = GoatBotFullSnapshot(
+                botName = "GOAT Bot",
+                machineName = "Mac Studio",
+                isOnline = true,
+                entries = listOf(
+                    GoatBotEntry.User("u1", "Status?", 1_000L, GoatBotDelivery.READ),
+                    GoatBotEntry.WorkLog("w1", 1_500L, "Checking status", isRunning = true),
+                    GoatBotEntry.Bot("streaming-thr-main", prefix, 2_000L),
+                ),
+                routines = emptyList(),
+                activeRunId = "run-live",
+                environmentId = "env-1",
+                activeThreadId = "thr-main",
+            )
+            val vm = GoatBotFullViewModel(
+                service = PreviewGoatBotFullService(snap),
+                clock = { 3_000L },
+                zone = ZoneOffset.UTC,
+                locale = Locale.US,
+            )
+            vm.load()
+            settleCompose()
+            assertFalse(
+                "Held streaming silent prefix '$prefix' must not surface as streaming tail",
+                vm.transcriptState.value.hasStreaming,
+            )
+            assertNull(
+                "Held streaming silent prefix '$prefix' must not populate streamingEntry",
+                vm.streamingEntry.value,
+            )
+            assertEquals(
+                "Held silent prefix must keep WORKING phase instead of flashing WRAPPING_UP",
+                GoatBotLiveStatus.Phase(GoatBotLivePhase.WORKING),
+                GoatBotLiveStatusResolver.deriveStatus(vm.uiState.value),
+            )
+        }
+
+        // Partial trailing XML envelope after real prose is stripped cleanly while streaming.
+        val partialTrailingSnap = GoatBotFullSnapshot(
+            botName = "GOAT Bot",
+            machineName = "Mac Studio",
+            isOnline = true,
+            entries = listOf(
+                GoatBotEntry.User("u1", "Status?", 1_000L, GoatBotDelivery.READ),
+                GoatBotEntry.Bot(
+                    "streaming-thr-main",
+                    "빌드 확인 완료했습니다.\nuser\n<USER_REQ",
+                    2_000L,
+                ),
+            ),
+            routines = emptyList(),
+            activeRunId = "run-live",
+            environmentId = "env-1",
+            activeThreadId = "thr-main",
+        )
+        val vmPartial = GoatBotFullViewModel(
+            service = PreviewGoatBotFullService(partialTrailingSnap),
+            clock = { 3_000L },
+            zone = ZoneOffset.UTC,
+            locale = Locale.US,
+        )
+        vmPartial.load()
+        settleCompose()
+        assertEquals("빌드 확인 완료했습니다.", vmPartial.streamingEntry.value?.text)
+    }
+
+    @Test
+    fun settledSilentVariantsSuppressedAndLeadingNoReplyEchoStrippedBeforeRealAnswer() {
+        val suppressedVariants = listOf(
+            "NO_REPLY",
+            "no_reply",
+            "[SILENT]",
+            "[SILENT] background check complete",
+            "nothing_to_do",
+            "[nothing_to_do]",
+            "no_report",
+            "\"NO_REPLY\"",
+            "\"[SILENT]\"",
+            "**NO_REPLY**",
+            "NO_REPLY.",
+            "(no reply)",
+            "No response.",
+            "응답 없음",
+            "답변 없음",
+            "`NO_REPLY`",
+            "```text\nNO_REPLY\n```",
+        )
+        val entries = buildList<GoatBotEntry> {
+            add(GoatBotEntry.User("u1", "Check overnight status", 1_000L, GoatBotDelivery.READ))
+            suppressedVariants.forEachIndexed { idx, body ->
+                add(GoatBotEntry.Bot("b-sup-$idx", body, 1_100L + idx))
+            }
+            add(
+                GoatBotEntry.Bot(
+                    "b-leading-echo-answer",
+                    "NO_REPLY\n<USER_REQUEST>[GOAT watchdog: STALLED]</USER_REQUEST>\nThe release build is ready.",
+                    2_000L,
+                ),
+            )
+            add(
+                GoatBotEntry.Bot(
+                    "b-inline-echo-answer",
+                    "NO_REPLY\n<remote_reports>ok</remote_reports> All checks passed.",
+                    2_100L,
+                ),
+            )
+            add(
+                GoatBotEntry.Bot(
+                    "b-real-no-response-prose",
+                    "No response from the remote server yet.",
+                    2_200L,
+                ),
+            )
+        }
+        val filtered = GoatBotCleanView.filterEntries(entries, showsTaskSteps = false)
+        val botTexts = filtered.filterIsInstance<GoatBotEntry.Bot>().associate { it.id to it.text }
+        assertEquals(
+            mapOf(
+                "b-leading-echo-answer" to "The release build is ready.",
+                "b-inline-echo-answer" to "All checks passed.",
+                "b-real-no-response-prose" to "No response from the remote server yet.",
+            ),
+            botTexts,
+        )
+
+        // P2-1: taskId != null (even when isTaskView = false) resolves TASK_VIEW empty copy.
+        val emptyTaskState = GoatBotFullUiState(
+            loadState = GoatBotLoadState.Loaded(
+                GoatBotFullSnapshot(
+                    botName = "Scout",
+                    machineName = "Mac Studio",
+                    isOnline = true,
+                    entries = emptyList(),
+                    routines = emptyList(),
+                    isMember = true,
+                    isTaskView = false,
+                    taskId = "task-empty-1",
+                ),
+            ),
+        )
+        assertEquals(
+            GoatBotEmptyState.Message(GoatBotEmptyCopy.TASK_VIEW),
+            GoatBotEmptyStateResolver.resolve(emptyTaskState, "Scout"),
+        )
+    }
+
     private fun renderCompose(content: @androidx.compose.runtime.Composable () -> Unit): org.robolectric.android.controller.ActivityController<ComponentActivity> {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         controller.get().setContent { GoatNativeTheme { content() } }

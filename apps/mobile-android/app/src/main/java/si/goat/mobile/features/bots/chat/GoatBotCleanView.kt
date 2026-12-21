@@ -28,11 +28,6 @@ internal object GoatBotCleanView {
         """^\[GOAT (?:watchdog|work ledger|work queue)(?::|\])""",
         RegexOption.IGNORE_CASE,
     )
-    private val SILENT_MARKER_REGEX = Regex("""^(?:NO_REPLY|\[SILENT\])$""")
-    private val INLINE_CODE_SILENT_REGEX = Regex("""^`+(?:NO_REPLY|\[SILENT\])`+$""")
-    private val FENCED_SILENT_REGEX = Regex(
-        """^(`{3,}|~{3,})[^\n]*\n\s*(?:NO_REPLY|\[SILENT\])\s*\n\1\s*$""",
-    )
 
     fun filterEntries(snapshot: GoatBotFullSnapshot?): List<GoatBotEntry> {
         if (snapshot == null) return emptyList()
@@ -51,8 +46,17 @@ internal object GoatBotCleanView {
                     out.add(entry)
                 }
                 is GoatBotEntry.Bot -> {
-                    val sanitized = ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(entry.text)
-                    if (entry.options.isEmpty() && (sanitized.isBlank() || isSuppressedSilentBotReply(sanitized))) {
+                    val isStreaming = entry.id.startsWith("streaming-")
+                    if (entry.options.isEmpty()) {
+                        if (isStreaming && GoatBotReplySanitizer.couldBeSuppressedStreamingPrefix(entry.text)) {
+                            continue
+                        }
+                        if (!isStreaming && GoatBotReplySanitizer.isSuppressedBotReply(entry.text)) {
+                            continue
+                        }
+                    }
+                    val sanitized = GoatBotReplySanitizer.sanitizeBotAssistantText(entry.text, streaming = isStreaming)
+                    if (entry.options.isEmpty() && sanitized.isBlank()) {
                         continue
                     }
                     out.add(if (sanitized == entry.text) entry else entry.copy(text = sanitized))
@@ -90,28 +94,8 @@ internal object GoatBotCleanView {
         return MEMORY_RECALL_REGEX.containsMatchIn(text.trim())
     }
 
-    internal fun isSuppressedSilentBotReply(text: String): Boolean {
-        val trimmed = text.trim()
-        if (trimmed.isEmpty()) return true
-        if (SILENT_MARKER_REGEX.matches(trimmed) ||
-            INLINE_CODE_SILENT_REGEX.matches(trimmed) ||
-            FENCED_SILENT_REGEX.matches(trimmed)
-        ) {
-            return true
-        }
-        val lines = trimmed.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
-        if (lines.isEmpty()) return true
-        val first = lines.first()
-        val startsSilent = SILENT_MARKER_REGEX.matches(first) || INLINE_CODE_SILENT_REGEX.matches(first)
-        if (!startsSilent) return false
-        return lines.drop(1).all { line ->
-            line.equals("user", ignoreCase = true) ||
-                line.startsWith("<remote_reports>", ignoreCase = true) ||
-                line.startsWith("Silent worker recap", ignoreCase = true) ||
-                WATCHDOG_OR_QUEUE_REGEX.containsMatchIn(line) ||
-                AGENT_SENDER_REGEX.containsMatchIn(line)
-        }
-    }
+    internal fun isSuppressedSilentBotReply(text: String): Boolean =
+        GoatBotReplySanitizer.isSuppressedBotReply(text)
 
     private fun isHiddenCleanViewUserEntry(text: String): Boolean {
         if (isRemoteReportsEnvelope(text)) return true
