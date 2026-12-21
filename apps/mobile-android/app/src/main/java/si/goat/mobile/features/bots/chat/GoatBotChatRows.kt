@@ -4,8 +4,11 @@ import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -32,13 +35,21 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
@@ -105,6 +116,7 @@ internal fun goatBotReplyCardShape(position: GoatBotGroupPosition): RoundedCorne
     GoatBotGroupPosition.LAST -> RoundedCornerShape(topStart = 6.dp, topEnd = 18.dp, bottomEnd = 18.dp, bottomStart = 18.dp)
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun GoatBotProseRow(
     text: String,
@@ -123,8 +135,56 @@ internal fun GoatBotProseRow(
     loadAvatarImage: (suspend (String) -> ByteArray?)? = null,
     visualScopeId: String? = null,
     entryId: String? = null,
+    canQuote: Boolean = false,
+    onQuote: ((String) -> Unit)? = null,
+    onCopyFeedback: ((String) -> Unit)? = null,
+    onActionError: ((String) -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    var actionSheetOpen by remember(entryId, text) { mutableStateOf(false) }
+    var selectTextOpen by remember(entryId, text) { mutableStateOf(false) }
+    val messageActions = remember(text, isStreaming, canQuote, onQuote) {
+        GoatBotMessageActionsResolver.actionsForBotMessage(
+            text = text,
+            isStreaming = isStreaming,
+            canQuote = canQuote && onQuote != null,
+        )
+    }
+    val performAction: (GoatBotMessageActionKind) -> Unit = { action ->
+        when (action) {
+            GoatBotMessageActionKind.COPY -> {
+                if (copyBotMessageToClipboard(context, text)) {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onCopyFeedback?.invoke(GoatBotMessageActionsCopy.COPIED)
+                } else {
+                    onActionError?.invoke(GoatBotMessageActionsCopy.COPY_FAILED)
+                }
+            }
+            GoatBotMessageActionKind.SELECT_TEXT -> selectTextOpen = true
+            GoatBotMessageActionKind.SHARE -> {
+                if (!shareBotMessage(context, text)) {
+                    onActionError?.invoke(GoatBotMessageActionsCopy.SHARE_FAILED)
+                }
+            }
+            GoatBotMessageActionKind.QUOTE_REPLY -> onQuote?.invoke(text)
+            else -> Unit
+        }
+    }
+    if (actionSheetOpen) {
+        GoatBotMessageActionSheet(
+            actions = messageActions,
+            onSelect = performAction,
+            onDismiss = { actionSheetOpen = false },
+        )
+    }
+    if (selectTextOpen) {
+        GoatBotSelectTextSheet(
+            text = text,
+            onDismiss = { selectTextOpen = false },
+        )
+    }
     val showsTime = !isStreaming &&
         createdAtMillis > 0L &&
         (position == GoatBotGroupPosition.LAST || position == GoatBotGroupPosition.SINGLE)
@@ -158,10 +218,36 @@ internal fun GoatBotProseRow(
                 )
             }
         }
+        val interactionSource = remember { MutableInteractionSource() }
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .then(if (cardTag != null) Modifier.testTag(cardTag) else Modifier),
+                .then(if (cardTag != null) Modifier.testTag(cardTag) else Modifier)
+                .then(
+                    if (messageActions.isNotEmpty()) {
+                        Modifier
+                            .combinedClickable(
+                                interactionSource = interactionSource,
+                                indication = null,
+                                onClick = {},
+                                onLongClickLabel = "Message actions",
+                                onLongClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    actionSheetOpen = true
+                                },
+                            )
+                            .semantics {
+                                customActions = messageActions.map { act ->
+                                    CustomAccessibilityAction(act.label) {
+                                        performAction(act)
+                                        true
+                                    }
+                                }
+                            }
+                    } else {
+                        Modifier
+                    },
+                ),
             shape = goatBotReplyCardShape(position),
             color = if (isFailure) colors.dangerSurface else colors.card,
             border = BorderStroke(
@@ -223,7 +309,7 @@ internal fun localizedBotDeliveryReceipt(
     GoatBotDelivery.FAILED -> null
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun GoatBotUserBubble(
     entry: GoatBotEntry.User,
@@ -233,8 +319,63 @@ internal fun GoatBotUserBubble(
     onRetry: (() -> Unit)? = null,
     onEdit: (() -> Unit)? = null,
     onDiscard: (() -> Unit)? = null,
+    canQuote: Boolean = false,
+    onQuote: ((String) -> Unit)? = null,
+    onCopyFeedback: ((String) -> Unit)? = null,
+    onActionError: ((String) -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    var actionSheetOpen by remember(entry.id, entry.text, entry.delivery) { mutableStateOf(false) }
+    var selectTextOpen by remember(entry.id, entry.text) { mutableStateOf(false) }
+    val messageActions = remember(entry, canRetry, canQuote, onRetry, onEdit, onDiscard, onQuote) {
+        GoatBotMessageActionsResolver.actionsForUserMessage(
+            entry = entry,
+            canRetry = canRetry,
+            canQuote = canQuote && onQuote != null,
+            hasRetryHandler = onRetry != null,
+            hasEditHandler = onEdit != null,
+            hasDiscardHandler = onDiscard != null,
+        )
+    }
+    val performAction: (GoatBotMessageActionKind) -> Unit = { action ->
+        when (action) {
+            GoatBotMessageActionKind.COPY -> {
+                if (copyBotMessageToClipboard(context, entry.text)) {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onCopyFeedback?.invoke(GoatBotMessageActionsCopy.COPIED)
+                } else {
+                    onActionError?.invoke(GoatBotMessageActionsCopy.COPY_FAILED)
+                }
+            }
+            GoatBotMessageActionKind.SELECT_TEXT -> selectTextOpen = true
+            GoatBotMessageActionKind.SHARE -> {
+                if (!shareBotMessage(context, entry.text)) {
+                    onActionError?.invoke(GoatBotMessageActionsCopy.SHARE_FAILED)
+                }
+            }
+            GoatBotMessageActionKind.QUOTE_REPLY -> onQuote?.invoke(entry.text)
+            GoatBotMessageActionKind.RETRY -> onRetry?.invoke()
+            GoatBotMessageActionKind.EDIT -> onEdit?.invoke()
+            GoatBotMessageActionKind.CANCEL_QUEUED,
+            GoatBotMessageActionKind.DISCARD_FAILED,
+            -> onDiscard?.invoke()
+        }
+    }
+    if (actionSheetOpen) {
+        GoatBotMessageActionSheet(
+            actions = messageActions,
+            onSelect = performAction,
+            onDismiss = { actionSheetOpen = false },
+        )
+    }
+    if (selectTextOpen) {
+        GoatBotSelectTextSheet(
+            text = entry.text,
+            onDismiss = { selectTextOpen = false },
+        )
+    }
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
         val bubbleMaxWidth = maxWidth * 0.8f
         Column(
@@ -291,6 +432,7 @@ internal fun GoatBotUserBubble(
                 }
             }
             if (entry.text.isNotBlank()) {
+                val bubbleInteraction = remember { MutableInteractionSource() }
                 Text(
                     text = entry.text,
                     style = MaterialTheme.typography.bodyLarge,
@@ -299,8 +441,34 @@ internal fun GoatBotUserBubble(
                         .widthIn(max = bubbleMaxWidth)
                         .clip(RoundedCornerShape(18.dp))
                         .background(colors.groupedCard, RoundedCornerShape(18.dp))
+                        .then(
+                            if (messageActions.isNotEmpty()) {
+                                Modifier.combinedClickable(
+                                    interactionSource = bubbleInteraction,
+                                    indication = null,
+                                    onClick = {},
+                                    onLongClickLabel = "Message actions",
+                                    onLongClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        actionSheetOpen = true
+                                    },
+                                )
+                            } else {
+                                Modifier
+                            },
+                        )
                         .padding(horizontal = 14.dp, vertical = 9.dp)
-                        .semantics { contentDescription = "You: " + entry.text },
+                        .semantics {
+                            contentDescription = "You: " + entry.text
+                            if (messageActions.isNotEmpty()) {
+                                customActions = messageActions.map { act ->
+                                    CustomAccessibilityAction(act.label) {
+                                        performAction(act)
+                                        true
+                                    }
+                                }
+                            }
+                        },
                 )
             }
             if (showReceipt && entry.delivery != GoatBotDelivery.FAILED) {

@@ -134,7 +134,12 @@ internal class BotsTabState(
             NewBotAction.NoOp -> Unit
             NewBotAction.Pair -> if (canPair()) onOpenPairing()
             is NewBotAction.Alert -> alert = BotsAlert.NewBot(roster)
-            NewBotAction.OpenSheet -> { sheetRevision++; lastCreate = null; creating = false; sheetError = null; newBotOrigin = roster.environmentId; newBotOn = roster.environmentId }
+            NewBotAction.OpenSheet -> {
+                sheetRevision++; lastCreate = null; creating = false; sheetError = null
+                newBotOrigin = roster.environmentId
+                val resolved = roster.environmentId?.let { rosterClient?.botCreationAvailability(it)?.targetEnvironmentId }
+                newBotOn = resolved ?: roster.environmentId
+            }
         }
     }
     fun retry() { scope.launch {

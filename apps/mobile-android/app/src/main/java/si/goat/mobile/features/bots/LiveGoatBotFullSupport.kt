@@ -22,6 +22,7 @@ import si.goat.mobile.features.bots.chat.GoatBotProposal
 import si.goat.mobile.features.bots.chat.GoatBotProposalStatus
 import si.goat.mobile.features.bots.chat.GoatBotRoutine
 import si.goat.mobile.features.bots.chat.GoatBotRoutineSchedule
+import si.goat.mobile.features.bots.chat.GoatBotSessionCleared
 import si.goat.mobile.features.bots.chat.GoatBotUserAttachment
 import si.goat.mobile.features.bots.chat.GoatBotWorkSection
 import si.goat.mobile.features.bots.chat.GoatBotWorkTask
@@ -341,7 +342,15 @@ internal object LiveGoatBotFullSupport {
                     }
                 }
                 ThreadMessageKind.SYSTEM -> {
-                    if (item.body.isNotBlank()) {
+                    if (GoatBotSessionCleared.isSessionClearedEntryId(item.id)) {
+                        projected.add(
+                            GoatBotEntry.Event(
+                                id = item.id,
+                                text = item.body.ifBlank { GoatBotSessionCleared.dividerLabel(item.id) },
+                                createdAtMillis = ts,
+                            ),
+                        )
+                    } else if (item.body.isNotBlank()) {
                         val classified = ThreadInternalDeliveryClassifier.classify(item)
                         val hidden = ThreadRemoteReportsParser.parse(item.body) != null ||
                             (classified != null && classified.kind != ThreadInternalDeliveryKind.DECISION) ||
