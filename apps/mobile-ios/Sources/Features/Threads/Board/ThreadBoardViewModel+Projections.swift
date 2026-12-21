@@ -12,13 +12,20 @@ extension ThreadBoardViewModel {
     }
 
     func commitFullSnapshot(_ incoming: ThreadBoardSnapshot) {
+        let uniquePosts = Self.deduplicateLatest(incoming.posts)
         let normalizedPosts: [ThreadBoardPost]
-        if Self.isSortedAscending(incoming.posts) {
-            normalizedPosts = incoming.posts
+        if Self.isSortedAscending(uniquePosts) {
+            normalizedPosts = uniquePosts
         } else {
-            normalizedPosts = incoming.posts.sorted(by: Self.isPostOrderedBefore)
+            normalizedPosts = uniquePosts.sorted(by: Self.isPostOrderedBefore)
         }
-        let normalizedSnapshot = incoming.with(posts: normalizedPosts)
+        let uniqueMembers = Self.deduplicateLatest(incoming.members)
+        let uniqueOutcomes = Self.deduplicateLatest(incoming.outcomes)
+        let normalizedSnapshot = incoming.with(
+            outcomes: uniqueOutcomes,
+            members: uniqueMembers,
+            posts: normalizedPosts
+        )
         lastLoadedSnapshot = normalizedSnapshot
         loadState = .loaded(normalizedSnapshot)
 
@@ -99,7 +106,13 @@ extension ThreadBoardViewModel {
         activeMemberByID = activeMap
         activeMembers = orderedMembers
 
-        let extraChannels = snapshot.channels.filter { $0 != "main" }
+        var seenChannels: Set<String> = ["main", "all"]
+        var extraChannels: [String] = []
+        for channel in snapshot.channels where !channel.isEmpty {
+            if seenChannels.insert(channel).inserted {
+                extraChannels.append(channel)
+            }
+        }
         channelTabs = extraChannels.isEmpty ? [] : (["all", "main"] + extraChannels)
 
         rebuildOutcomeProjection(outcomes: snapshot.outcomes)
@@ -193,6 +206,12 @@ extension ThreadBoardViewModel {
     // MARK: - Incremental O(1) Post Upsert
 
     func upsertPost(_ post: ThreadBoardPost) {
+        switch loadState {
+        case .idle, .failed:
+            return
+        case .loading, .loaded:
+            break
+        }
         guard let current = snapshot ?? lastLoadedSnapshot, current.threadID == threadID else { return }
 
         if let existingIndex = postIndexByID[post.id], existingIndex < sortedPosts.count {
@@ -374,6 +393,25 @@ extension ThreadBoardViewModel {
 
     static func isActionableAttention(_ post: ThreadBoardPost) -> Bool {
         post.needsAttention && !post.isStaleAttention
+    }
+
+    static func deduplicateLatest<T: Identifiable>(_ items: [T]) -> [T] {
+        guard items.count > 1 else { return items }
+        var lastIndexByID: [T.ID: Int] = [:]
+        lastIndexByID.reserveCapacity(items.count)
+        var hasDuplicate = false
+        for (idx, item) in items.enumerated() {
+            if lastIndexByID.updateValue(idx, forKey: item.id) != nil {
+                hasDuplicate = true
+            }
+        }
+        guard hasDuplicate else { return items }
+        var unique: [T] = []
+        unique.reserveCapacity(lastIndexByID.count)
+        for (idx, item) in items.enumerated() where lastIndexByID[item.id] == idx {
+            unique.append(item)
+        }
+        return unique
     }
 
     static func isPostOrderedBefore(_ lhs: ThreadBoardPost, _ rhs: ThreadBoardPost) -> Bool {

@@ -46,9 +46,8 @@ public final class ThreadBoardViewModel {
 
     public var draft: ThreadBoardPostDraft = ThreadBoardPostDraft() {
         didSet {
-            if draft.targetMemberID != oldValue.targetMemberID {
-                rebuildComposerRecipientsProjection()
-            }
+            guard !isRebuildingProjections, draft.targetMemberID != oldValue.targetMemberID else { return }
+            rebuildComposerRecipientsProjection()
         }
     }
 
@@ -61,7 +60,7 @@ public final class ThreadBoardViewModel {
 
     public var isOutcomesExpanded: Bool = false {
         didSet {
-            guard isOutcomesExpanded != oldValue else { return }
+            guard !isRebuildingProjections, isOutcomesExpanded != oldValue else { return }
             rebuildOutcomeProjection()
         }
     }
@@ -143,6 +142,7 @@ public final class ThreadBoardViewModel {
 
     public var isMembersExpanded: Bool {
         visibleMemberLimit > Self.defaultVisibleMemberLimit
+            && activeMembers.count > Self.defaultVisibleMemberLimit
     }
 
     public var hiddenComposerRecipientCount: Int {
@@ -321,21 +321,23 @@ public final class ThreadBoardViewModel {
         activeBoardID = nil
         lastLoadedSnapshot = nil
         loadState = .idle
+        clearProjections()
+        isRebuildingProjections = true
         selectedFilter = .all
         selectedChannel = "all"
         draft = ThreadBoardPostDraft()
+        isOutcomesExpanded = false
+        isRebuildingProjections = false
         isPosting = false
         resolvingPostIDs.removeAll()
         actionErrorMessage = nil
         highlightedSeq = nil
         jumpNonce = 0
         lastMarkedReadSeq = 0
-        isOutcomesExpanded = false
         visibleMemberLimit = Self.defaultVisibleMemberLimit
         visiblePostLimit = Self.defaultVisiblePostLimit
         composerRecipientLimit = Self.defaultComposerRecipientLimit
         pendingAttemptsByRecipient.removeAll()
-        clearProjections()
 
         await load()
     }

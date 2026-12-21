@@ -507,4 +507,242 @@ final class Build19ThreadBoardPerfTests: XCTestCase {
             "Initial hosted layout of 300-member / 1,000-post ThreadBoardScreenView must not freeze, took \(renderElapsed)"
         )
     }
+
+    // MARK: - 7. C-Gate Edge Cases: Failed Refresh Isolation, Deduplication, Seq/Channel Mutations & Shrink
+
+    private actor MutableBoardTestService: ThreadBoardServiceProtocol {
+        var snapshot: ThreadBoardSnapshot
+        var shouldFailNextFetch = false
+
+        init(snapshot: ThreadBoardSnapshot) {
+            self.snapshot = snapshot
+        }
+
+        func setShouldFailNextFetch(_ fail: Bool) {
+            shouldFailNextFetch = fail
+        }
+
+        func fetchBoard(threadID: String) async throws -> ThreadBoardSnapshot {
+            if shouldFailNextFetch {
+                shouldFailNextFetch = false
+                throw ThreadBoardError.transport("Simulated refresh failure")
+            }
+            return snapshot
+        }
+
+        func postMessage(
+            boardID: String,
+            draft: ThreadBoardPostDraft,
+            clientRequestID: String
+        ) async throws -> ThreadBoardPost {
+            ThreadBoardPost(
+                id: "evt_\(clientRequestID)",
+                seq: snapshot.highWaterSeq + 1,
+                authorID: "owner",
+                authorName: "@owner",
+                kind: draft.kind,
+                body: draft.body,
+                channel: draft.channel
+            )
+        }
+
+        func resolvePost(boardID: String, postID: String) async throws -> ThreadBoardPost {
+            ThreadBoardPost(id: postID, seq: 1, authorID: "owner", authorName: "@owner", kind: .urgent, body: "", isResolved: true)
+        }
+    }
+
+    func testFailedRefreshRefusesUpsertAndPreservesLastLoadedSnapshotForCancelRecovery() async {
+        let initial = Self.makeStressSnapshot(memberCount: 16, postCount: 40)
+        let service = MutableBoardTestService(snapshot: initial)
+        let vm = ThreadBoardViewModel(threadID: initial.threadID, service: service)
+        await vm.load()
+        XCTAssertEqual(vm.filteredPosts.count, 40)
+
+        // Trigger a failed same-thread refresh -> loadState becomes .failed and projections clear.
+        await service.setShouldFailNextFetch(true)
+        await vm.load()
+        if case .failed = vm.loadState {
+            XCTAssertTrue(vm.filteredPosts.isEmpty)
+        } else {
+            XCTFail("Expected .failed state after throwing refresh")
+        }
+
+        // Concurrent live upsert while .failed MUST be ignored (no corrupted 1-post overwrite of lastLoadedSnapshot).
+        vm.applyLiveUpdate(.postUpserted(
+            ThreadBoardPost(
+                id: "evt_stray_999",
+                seq: 999,
+                authorID: "bmb_0",
+                authorName: "Lane 0",
+                kind: .urgent,
+                body: "Stray live event during failed refresh",
+                isUrgent: true
+            )
+        ))
+        XCTAssertTrue(vm.filteredPosts.isEmpty)
+        XCTAssertTrue(vm.urgentEscalations.isEmpty)
+        XCTAssertEqual(vm.count(for: .all), 0)
+
+        // Reloading recovers cleanly with all 40 posts intact.
+        await vm.load()
+        XCTAssertEqual(vm.filteredPosts.count, 40)
+        XCTAssertFalse(vm.filteredPosts.contains(where: { $0.id == "evt_stray_999" }))
+    }
+
+    func testDuplicateIDsAndChannelsAreDeduplicatedAndSeqOrChannelMutationsStayConsistent() async {
+        let dupSnapshot = ThreadBoardSnapshot(
+            boardID: "brd_dup",
+            threadID: "thr_dup",
+            title: "Dup Test",
+            outcomes: [
+                ThreadBoardOutcome(id: "out_1", text: "Old outcome", status: .waiting),
+                ThreadBoardOutcome(id: "out_1", text: "Latest outcome", status: .working),
+            ],
+            members: [
+                ThreadBoardMember(id: "m_1", alias: "alpha", status: .waiting, isActive: true),
+                ThreadBoardMember(id: "m_1", alias: "alpha", status: .working, isActive: true),
+                ThreadBoardMember(id: "m_2", alias: "beta", status: .waiting, isActive: true),
+            ],
+            posts: [
+                ThreadBoardPost(
+                    id: "evt_dup",
+                    seq: 1,
+                    authorID: "m_1",
+                    authorName: "@alpha",
+                    kind: .urgent,
+                    body: "Stale duplicate copy",
+                    channel: "main",
+                    isUrgent: true,
+                    isResolved: false
+                ),
+                ThreadBoardPost(
+                    id: "evt_dup",
+                    seq: 1,
+                    authorID: "m_1",
+                    authorName: "@alpha",
+                    kind: .urgent,
+                    body: "Latest copy",
+                    channel: "ios",
+                    isUrgent: true,
+                    isResolved: false
+                ),
+                ThreadBoardPost(
+                    id: "evt_2",
+                    seq: 2,
+                    authorID: "m_2",
+                    authorName: "@beta",
+                    kind: .update,
+                    body: "Second post",
+                    channel: "main"
+                ),
+            ],
+            channels: ["all", "main", "ios", "ios", "", "main"]
+        )
+        let vm = ThreadBoardViewModel(threadID: "thr_dup", service: StressBoardService(snapshot: dupSnapshot))
+        await vm.load()
+
+        XCTAssertEqual(vm.visibleOutcomes.map(\.text), ["Latest outcome"])
+        XCTAssertEqual(vm.activeMembers.map(\.id), ["m_1", "m_2"])
+        XCTAssertEqual(vm.activeMembers.first?.status, .working)
+        XCTAssertEqual(vm.channelTabs, ["all", "main", "ios"])
+        XCTAssertEqual(vm.filteredPosts.map(\.id), ["evt_dup", "evt_2"])
+        XCTAssertEqual(vm.filteredPosts.first?.body, "Latest copy")
+        XCTAssertEqual(vm.urgentEscalations.count, 1)
+
+        // Resolving evt_dup leaves ZERO orphaned duplicates.
+        vm.applyLiveUpdate(.postUpserted(vm.filteredPosts[0].resolving()))
+        XCTAssertTrue(vm.urgentEscalations.isEmpty)
+        XCTAssertEqual(vm.count(for: .resolved), 1)
+        XCTAssertEqual(vm.count(for: .unresolved), 0)
+
+        // In-place channel change updates channel filter counts & membership cleanly.
+        vm.selectedChannel = "ios"
+        XCTAssertEqual(vm.filteredPosts.map(\.id), ["evt_dup"])
+        XCTAssertEqual(vm.count(for: .all), 1)
+        vm.applyLiveUpdate(.postUpserted(
+            ThreadBoardPost(
+                id: "evt_dup",
+                seq: 1,
+                authorID: "m_1",
+                authorName: "@alpha",
+                kind: .urgent,
+                body: "Moved to main",
+                channel: "main",
+                isUrgent: true,
+                isResolved: true
+            )
+        ))
+        XCTAssertTrue(vm.filteredPosts.isEmpty)
+        XCTAssertEqual(vm.count(for: .all), 0)
+
+        // Sequence reassignment (`oldPost.seq != post.seq`) re-orders posts cleanly.
+        vm.selectedChannel = "all"
+        vm.applyLiveUpdate(.postUpserted(
+            ThreadBoardPost(
+                id: "evt_dup",
+                seq: 5,
+                authorID: "m_1",
+                authorName: "@alpha",
+                kind: .urgent,
+                body: "Reassigned to seq 5",
+                channel: "main",
+                isUrgent: true,
+                isResolved: true
+            )
+        ))
+        XCTAssertEqual(vm.filteredPosts.map(\.seq), [2, 5])
+        XCTAssertEqual(vm.filteredPosts.last?.id, "evt_dup")
+
+        // `isMembersExpanded` turns false if live snapshot shrinks active members to <= default limit.
+        let big = Self.makeStressSnapshot(memberCount: 20, postCount: 5)
+        let small = Self.makeStressSnapshot(memberCount: 4, postCount: 5)
+        let shrinkVM = ThreadBoardViewModel(threadID: big.threadID, service: StressBoardService(snapshot: big))
+        await shrinkVM.load()
+        shrinkVM.showAllMembers()
+        XCTAssertTrue(shrinkVM.isMembersExpanded)
+        shrinkVM.applyLiveUpdate(.snapshotReplaced(small))
+        XCTAssertFalse(shrinkVM.isMembersExpanded)
+    }
+
+    func testRustProjectorBridgeDeduplicatesDuplicateMemberAndPostIDsOnResetAndUpdate() throws {
+        let bridge = RustThreadBoardProjectorBridge()
+        let scope = ThreadBoardProjectorScope(
+            environmentID: "env-1",
+            machineID: "mac-1",
+            boardID: "brd_dedup",
+            epoch: "ep-1"
+        )
+        let snapshotJSON = """
+        {
+          "read": {
+            "highWater": 2,
+            "events": [
+              {"eventId": "ev_1", "seq": 1, "kind": "emergency", "text": "Old copy", "urgent": true, "authorMemberId": "m_1"},
+              {"eventId": "ev_1", "seq": 1, "kind": "emergency", "text": "Latest copy", "urgent": true, "authorMemberId": "m_1"}
+            ]
+          },
+          "members": {
+            "members": [
+              {"memberId": "m_1", "alias": "old-alias", "active": true, "status": "waiting"},
+              {"memberId": "m_1", "alias": "new-alias", "active": true, "status": "working"}
+            ]
+          },
+          "plan": {"plan": {"outcomes": []}}
+        }
+        """
+        let patch = try bridge.resetSnapshot(scope: scope, snapshotJSON: snapshotJSON, threadID: "thr_dedup")
+        XCTAssertEqual(patch.snapshot.members.count, 1)
+        XCTAssertEqual(patch.snapshot.members.first?.alias, "new-alias")
+        XCTAssertEqual(patch.snapshot.posts.count, 1)
+        XCTAssertEqual(patch.snapshot.posts.first?.body, "Latest copy")
+
+        let receiptJSON = """
+        {"type": "receipt", "receipt": {"eventId": "ev_1", "state": "resolved"}}
+        """
+        let applied = try bridge.applyUpdate(scope: scope, updateJSON: receiptJSON)
+        XCTAssertTrue(applied.applied)
+        let drained = try bridge.drainSnapshot(scope: scope, fromRevision: patch.revision, threadID: "thr_dedup")
+        XCTAssertEqual(drained?.snapshot.posts.count, 1)
+        XCTAssertEqual(drained?.snapshot.posts.first?.isResolved, true)
+    }
 }

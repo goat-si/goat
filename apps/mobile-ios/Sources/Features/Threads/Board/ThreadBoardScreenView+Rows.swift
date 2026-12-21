@@ -55,7 +55,11 @@ extension ThreadBoardScreenView {
                         .font(GoatTokens.Typography.badge)
                         .fontWeight(.semibold)
                         .foregroundStyle(palette.foregroundMuted.color)
-                        .frame(minHeight: GoatTokens.Layout.minTouchTarget, alignment: .trailing)
+                        .frame(
+                            minWidth: GoatTokens.Layout.minTouchTarget,
+                            minHeight: GoatTokens.Layout.minTouchTarget,
+                            alignment: .trailing
+                        )
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)

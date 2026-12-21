@@ -100,8 +100,12 @@ public final class RustThreadBoardProjectorBridge: @unchecked Sendable {
         }
         let membersResult = root["members"] as? [String: Any]
         let rawMembers = (membersResult?["members"] as? [[String: Any]]) ?? []
-        let members = rawMembers.compactMap(MobileWireBoardProjector.decodeMember)
-        let membersByID = Dictionary(uniqueKeysWithValues: members.map { ($0.id, $0) })
+        let decodedMembers = rawMembers.compactMap(MobileWireBoardProjector.decodeMember)
+        let members = Self.deduplicateLatest(decodedMembers)
+        let membersByID = Dictionary(
+            members.map { ($0.id, $0) },
+            uniquingKeysWith: { _, latest in latest }
+        )
         let rawChannels = (root["channels"] as? [[String: Any]])
             ?? (membersResult?["channels"] as? [[String: Any]])
             ?? []
@@ -116,11 +120,12 @@ public final class RustThreadBoardProjectorBridge: @unchecked Sendable {
         })
         let rawEvents = (readObj["events"] as? [[String: Any]]) ?? []
         let untrustedIDs = MobileWireBoardProjector.extractUntrustedEventIDs(from: rawEvents)
-        let posts = rawEvents.compactMap {
+        let decodedPosts = rawEvents.compactMap {
             MobileWireBoardProjector.decodeEvent(
                 $0, membersByID: membersByID, resolvedEventIDs: resolvedIDs, untrustedEventIDs: untrustedIDs
             )
         }
+        let posts = Self.deduplicateLatest(decodedPosts)
         let planObj = ((root["plan"] as? [String: Any])?["plan"] as? [String: Any])
             ?? (root["plan"] as? [String: Any])
         let parsedPlan = planObj.map(MobileWireBoardProjector.decodePlan) ?? (goal: nil, outcomes: [])
@@ -309,6 +314,27 @@ public final class RustThreadBoardProjectorBridge: @unchecked Sendable {
         return lock.withLock { UInt32(scopes.count) }
         #endif
     }
+
+    #if !canImport(GoatClientCore)
+    private static func deduplicateLatest<T: Identifiable>(_ items: [T]) -> [T] {
+        guard items.count > 1 else { return items }
+        var lastIndexByID: [T.ID: Int] = [:]
+        lastIndexByID.reserveCapacity(items.count)
+        var hasDuplicate = false
+        for (idx, item) in items.enumerated() {
+            if lastIndexByID.updateValue(idx, forKey: item.id) != nil {
+                hasDuplicate = true
+            }
+        }
+        guard hasDuplicate else { return items }
+        var unique: [T] = []
+        unique.reserveCapacity(lastIndexByID.count)
+        for (idx, item) in items.enumerated() where lastIndexByID[item.id] == idx {
+            unique.append(item)
+        }
+        return unique
+    }
+    #endif
 
     #if canImport(GoatClientCore)
     private static func ffiScope(_ scope: ThreadBoardProjectorScope) -> FfiBoardScope {
