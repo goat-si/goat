@@ -12,6 +12,7 @@ public enum MermaidParser {
     static let maxSequenceMessages = 256
     static let maxSequenceBlocks = 64
     static let maxSequenceNotes = 128
+    static let maxSequenceDividers = 128
 
     public static func parse(_ rawSource: String) -> ParsedMermaidDiagram {
         guard rawSource.utf8.count <= maxSourceBytes else {
@@ -205,6 +206,7 @@ public enum MermaidParser {
         var openBlocks: [OpenSequenceBlock] = []
         var completedBlocks: [MermaidSequenceBlock] = []
         var notes: [MermaidSequenceNote] = []
+        var totalDividers = 0
         var timelineCount = 0
 
         func budgetExceeded() -> SequenceParseResult {
@@ -241,11 +243,16 @@ public enum MermaidParser {
                         dividers: []
                     )
                 )
+                timelineCount += 1
                 continue
             }
 
             if let divider = matchingSequenceKeyword(lower, keywords: sequenceBlockDividers) {
                 if !openBlocks.isEmpty {
+                    guard totalDividers < maxSequenceDividers else {
+                        return budgetExceeded()
+                    }
+                    totalDividers += 1
                     let rawLabel = String(line.dropFirst(divider.count)).trimmingCharacters(in: .whitespaces)
                     let label = MermaidGraphParser.normalizeBrTags(in: rawLabel)
                     openBlocks[openBlocks.count - 1].dividers.append(
@@ -256,6 +263,7 @@ public enum MermaidParser {
                             beforeTimelineIndex: timelineCount
                         )
                     )
+                    timelineCount += 1
                 }
                 continue
             }
@@ -275,6 +283,7 @@ public enum MermaidParser {
                             dividers: closing.dividers
                         )
                     )
+                    timelineCount += 1
                 }
                 continue
             }
@@ -354,6 +363,7 @@ public enum MermaidParser {
                     dividers: unclosed.dividers
                 )
             )
+            timelineCount += 1
         }
 
         let orderedBlocks = completedBlocks.sorted { lhs, rhs in

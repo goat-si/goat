@@ -318,9 +318,203 @@ final class Build17MermaidSubgraphTests: XCTestCase {
             XCTAssertGreaterThan(block.rect.width, 100)
             XCTAssertGreaterThan(block.rect.height, 30)
         }
+        // `Note left of Client: Local cache` sits inside both `rect` and `critical` without protruding past their borders.
+        let leftNote = try XCTUnwrap(layout.notes.first { $0.text == "Local cache" })
+        let rectBlock = try XCTUnwrap(layout.blocks.first { $0.kind == "rect" })
+        let criticalBlock = try XCTUnwrap(layout.blocks.first { $0.kind == "critical" })
+        XCTAssertTrue(criticalBlock.rect.contains(leftNote.rect))
+        XCTAssertTrue(rectBlock.rect.contains(criticalBlock.rect))
     }
 
-    // MARK: - 4. Light & Dark Canvas Rendering + Artifact Viewer Markdown Route
+    // MARK: - 4. C-Gate Edge Cases (Headers, Ownership, Cycles, Empty/Nested Sequence Blocks & Budgets)
+
+    func testSubgraphSpaceBracketSingleQuotedDuplicatesEmptyAndTopLevelOwnership() throws {
+        let source = """
+        flowchart TB
+          Top["Top Level"]
+          subgraph Spaced [Spaced Title]
+            Top --> S1A["Inside Spaced"]
+          end
+          subgraph 'Single Quoted'
+            S1A["Re-declared Ignored"] --> SQ1["Single Member"]
+          end
+          subgraph Dup["First Dup"]
+            D1["One"]
+          end
+          subgraph Dup["Second Dup"]
+          end
+        """
+        let diagram = MermaidParser.parse(source)
+        XCTAssertFalse(diagram.isFallback)
+        XCTAssertEqual(diagram.subgraphs.count, 4)
+
+        let spaced = try XCTUnwrap(diagram.subgraphs.first { $0.id == "Spaced" })
+        XCTAssertEqual(spaced.title, "Spaced Title")
+        // Top was explicitly declared at root and must NOT be stolen into Spaced.
+        XCTAssertFalse(spaced.memberNodeIDs.contains("Top"))
+        XCTAssertEqual(spaced.memberNodeIDs, ["S1A"])
+
+        let singleQuoted = try XCTUnwrap(diagram.subgraphs.first { $0.title == "Single Quoted" })
+        // S1A was already explicitly declared in Spaced; re-declaring it in Single Quoted must not steal ownership.
+        XCTAssertFalse(singleQuoted.memberNodeIDs.contains("S1A"))
+        XCTAssertEqual(singleQuoted.memberNodeIDs, ["SQ1"])
+
+        // Duplicate subgraph IDs are disambiguated so Identifiable IDs remain unique, and empty subgraphs render cleanly.
+        let uniqueSGIDs = Set(diagram.subgraphs.map(\.id))
+        XCTAssertEqual(uniqueSGIDs.count, 4)
+        let emptySG = try XCTUnwrap(diagram.subgraphs.first { $0.title == "Second Dup" })
+        XCTAssertTrue(emptySG.memberNodeIDs.isEmpty)
+
+        let layout = MermaidGraphLayoutEngine.layoutGraph(diagram)
+        XCTAssertEqual(layout.subgraphs.count, 4)
+        for i in 0..<layout.subgraphs.count {
+            for j in (i + 1)..<layout.subgraphs.count {
+                XCTAssertFalse(layout.subgraphs[i].rect.intersects(layout.subgraphs[j].rect))
+            }
+        }
+    }
+
+    func testIntraSubgraphCycleSelfLoopAndCrossSubgraphBackwardEdgeStayClean() throws {
+        let source = """
+        flowchart TB
+          subgraph Left["Cycle Group"]
+            A["Start"] --> B["Process"]
+            B -->|retry| A
+            B --> B
+          end
+          subgraph Right["Downstream"]
+            C["Finish"]
+          end
+          B --> C
+          C --> A
+        """
+        let diagram = MermaidParser.parse(source)
+        XCTAssertFalse(diagram.isFallback)
+
+        let layout = MermaidGraphLayoutEngine.layoutGraph(diagram)
+        let sgByID = Dictionary(layout.subgraphs.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let leftRect = try XCTUnwrap(sgByID["Left"]?.rect)
+        let rightRect = try XCTUnwrap(sgByID["Right"]?.rect)
+        XCTAssertFalse(leftRect.intersects(rightRect))
+
+        // Intra-subgraph back-edge (B -> A) arches cleanly inside Left's expanded container.
+        let intraBack = try XCTUnwrap(layout.edges.first { $0.edge.fromID == "B" && $0.edge.toID == "A" })
+        XCTAssertTrue(intraBack.isBackward)
+        let intraBackMid = MermaidGraphLayoutEngine.cubicPoint(
+            t: 0.5,
+            p0: intraBack.start,
+            c1: intraBack.control1,
+            c2: intraBack.control2,
+            p3: intraBack.end
+        )
+        XCTAssertLessThanOrEqual(intraBackMid.x, leftRect.maxX)
+
+        // Cross-subgraph backward edge (C -> A) in TB stays on vertical axis arching around the right side, not above minY.
+        let crossBack = try XCTUnwrap(layout.edges.first { $0.edge.fromID == "C" && $0.edge.toID == "A" })
+        XCTAssertTrue(crossBack.isBackward)
+        XCTAssertGreaterThan(crossBack.control1.x, max(leftRect.maxX, rightRect.maxX))
+    }
+
+    func testSequenceEmptyBlocksDividerBeforeNestedBlockBreakUnclosedAndBudgets() throws {
+        let source = """
+        sequenceDiagram
+          opt empty at start
+          end
+          A->>B: first
+          loop empty in middle
+          end
+          alt primary
+            A->>B: step 1
+          else fallback path with a reasonably wide divider label
+            opt nested right after else
+              B-->>A: nested reply
+            end
+          else third branch
+            break abort early
+              A->>B: cancel
+            end
+          end
+          opt unclosed tail
+            B-->>A: final
+        """
+        let diagram = MermaidParser.parse(source)
+        XCTAssertFalse(diagram.isFallback)
+        XCTAssertEqual(diagram.sequenceBlocks.count, 6)
+
+        let layout = MermaidGraphLayoutEngine.layoutSequence(diagram)
+        XCTAssertEqual(layout.blocks.count, 6)
+        let blockByLabel = Dictionary(layout.blocks.map { ($0.label, $0) }, uniquingKeysWith: { first, _ in first })
+
+        let emptyStart = try XCTUnwrap(blockByLabel["empty at start"])
+        let firstMsg = try XCTUnwrap(layout.messages.first { $0.message.label == "first" })
+        XCTAssertLessThan(emptyStart.rect.maxY, firstMsg.y, "Empty block at start must close above first message")
+
+        let emptyMid = try XCTUnwrap(blockByLabel["empty in middle"])
+        XCTAssertGreaterThan(emptyMid.rect.minY, firstMsg.y)
+        XCTAssertGreaterThanOrEqual(emptyMid.rect.height, 36)
+
+        let altBlock = try XCTUnwrap(blockByLabel["primary"])
+        let nestedOpt = try XCTUnwrap(blockByLabel["nested right after else"])
+        let firstElse = try XCTUnwrap(altBlock.dividers.first)
+        XCTAssertEqual(altBlock.dividers.count, 2)
+        XCTAssertLessThan(firstElse.y, nestedOpt.rect.minY, "Outer else divider must appear above nested opt frame")
+        XCTAssertTrue(altBlock.rect.contains(nestedOpt.rect))
+
+        // Budget caps: >64 blocks, >128 notes, >128 dividers all fall back cleanly.
+        let tooManyBlocks = (0..<65).map { "opt b\($0)\nend" }.joined(separator: "\n")
+        XCTAssertTrue(MermaidParser.parse("sequenceDiagram\nA->>B: x\n" + tooManyBlocks).isFallback)
+
+        let tooManyNotes = (0..<129).map { "Note over A: n\($0)" }.joined(separator: "\n")
+        XCTAssertTrue(MermaidParser.parse("sequenceDiagram\n" + tooManyNotes).isFallback)
+
+        let tooManyDividers = "alt start\n" + (0..<129).map { "else b\($0)" }.joined(separator: "\n") + "\nend"
+        XCTAssertTrue(MermaidParser.parse("sequenceDiagram\nA->>B: x\n" + tooManyDividers).isFallback)
+    }
+
+    func testPublicLayoutAPIsHandleDuplicateTimelineIndicesAndDuplicateIDsSafely() {
+        // Manually constructed sequence diagram with duplicate default timelineIndex == 0 plus a note and block.
+        let manualSeq = ParsedMermaidDiagram(
+            diagramType: .sequence,
+            participants: ["A", "B", "A"],
+            sequenceMessages: [
+                MermaidSequenceMessage(id: "m1", sender: "A", receiver: "B", label: "one"),
+                MermaidSequenceMessage(id: "m2", sender: "B", receiver: "A", label: "two"),
+            ],
+            sequenceBlocks: [
+                MermaidSequenceBlock(id: "b1", kind: "alt", label: "check", startMessageIndex: 0, endMessageIndex: 2),
+            ],
+            sequenceNotes: [
+                MermaidSequenceNote(id: "n1", position: .over, participants: ["A"], text: "note", beforeMessageIndex: 0),
+            ],
+            rawSource: "",
+            isFallback: false
+        )
+        let seqLayout = MermaidGraphLayoutEngine.layoutSequence(manualSeq)
+        XCTAssertEqual(seqLayout.messages.count, 2)
+        XCTAssertEqual(seqLayout.notes.count, 1)
+        XCTAssertEqual(seqLayout.blocks.count, 1)
+
+        // Manually constructed subgraph diagram with duplicate node and subgraph IDs.
+        let manualGraph = ParsedMermaidDiagram(
+            diagramType: .flowchart,
+            nodes: [
+                MermaidNode(id: "N1", label: "First"),
+                MermaidNode(id: "N1", label: "Duplicate"),
+            ],
+            edges: [MermaidEdge(id: "e1", fromID: "N1", toID: "N1")],
+            subgraphs: [
+                MermaidSubgraph(id: "S1", title: "One", memberNodeIDs: ["N1"]),
+                MermaidSubgraph(id: "S1", title: "Dup", memberNodeIDs: ["N1"]),
+            ],
+            rawSource: "",
+            isFallback: false
+        )
+        let graphLayout = MermaidGraphLayoutEngine.layoutGraph(manualGraph)
+        XCTAssertGreaterThan(graphLayout.width, 0)
+        XCTAssertGreaterThan(graphLayout.height, 0)
+    }
+
+    // MARK: - 5. Light & Dark Canvas Rendering + Artifact Viewer Markdown Route
 
     @MainActor
     func testJunSubgraphAndSequenceControlBlocksRenderInLightAndDarkAndArtifactMarkdown() throws {

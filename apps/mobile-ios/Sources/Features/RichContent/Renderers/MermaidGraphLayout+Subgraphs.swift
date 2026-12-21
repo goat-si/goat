@@ -45,9 +45,12 @@ extension MermaidGraphLayoutEngine {
             )
         }
 
-        let nodeByID = Dictionary(uniqueKeysWithValues: nodes.map { ($0.id, $0) })
-        let subgraphByID = Dictionary(uniqueKeysWithValues: subgraphs.map { ($0.id, $0) })
-        let subgraphOrder = Dictionary(uniqueKeysWithValues: subgraphs.enumerated().map { ($0.element.id, $0.offset) })
+        let nodeByID = Dictionary(nodes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let subgraphByID = Dictionary(subgraphs.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let subgraphOrder = Dictionary(
+            subgraphs.enumerated().map { ($0.element.id, $0.offset) },
+            uniquingKeysWith: { first, _ in first }
+        )
 
         var childrenByParent: [String?: [MermaidSubgraph]] = [:]
         for sg in subgraphs {
@@ -257,10 +260,50 @@ extension MermaidGraphLayoutEngine {
                 ? 12
                 : ceil(CGFloat(titleLines.count) * subgraphTitleLineHeight + 16)
 
-            let boxWidth = ceil(max(contentBounds.width + subgraphPaddingX * 2, titleWidth + subgraphPaddingX * 2, 152))
-            let boxHeight = ceil(headerHeight + subgraphHeaderBodyGap + contentBounds.height + subgraphPaddingBottom)
-            let innerShiftX = (boxWidth - contentBounds.width) / 2 - contentBounds.minX
-            let innerShiftY = headerHeight + subgraphHeaderBodyGap - contentBounds.minY
+            // Reserve interior space for intra-subgraph back-edges and self-loops so their curves
+            // stay inside this subgraph container instead of crossing into sibling subgraphs.
+            let directNodeIDSet = Set(directNodes.map(\.id))
+            var intraBackCount = 0
+            var intraBackMaxLabelHalfW: CGFloat = 0
+            var intraSelfLoopMaxLabelW: CGFloat = 0
+            var hasIntraSelfLoop = false
+            let reversedAxis = (effectiveDirection == .rightLeft || effectiveDirection == .bottomTop)
+            for edge in edges where directNodeIDSet.contains(edge.fromID) && directNodeIDSet.contains(edge.toID) {
+                if edge.fromID == edge.toID {
+                    hasIntraSelfLoop = true
+                    let lw = measureEdgeLabel(edge.label)?.width ?? 0
+                    intraSelfLoopMaxLabelW = max(intraSelfLoopMaxLabelW, lw)
+                } else {
+                    let fromL = localVisualLayers[edge.fromID] ?? 0
+                    let toL = localVisualLayers[edge.toID] ?? 0
+                    if fromL != toL && (reversedAxis ? (toL > fromL) : (toL < fromL)) {
+                        intraBackCount += 1
+                        let lw = measureEdgeLabel(edge.label)?.width ?? 0
+                        intraBackMaxLabelHalfW = max(intraBackMaxLabelHalfW, lw / 2)
+                    }
+                }
+            }
+
+            let extraTopForArch: CGFloat = (effectiveDirection.isHorizontal && intraBackCount > 0)
+                ? CGFloat(44 + (intraBackCount - 1) * 24)
+                : 0
+            let extraRightForBack: CGFloat = (!effectiveDirection.isHorizontal && intraBackCount > 0)
+                ? CGFloat(44 + (intraBackCount - 1) * 24) + intraBackMaxLabelHalfW
+                : 0
+            let extraRightForSelf: CGFloat = hasIntraSelfLoop ? (52 + intraSelfLoopMaxLabelW) : 0
+            let extraRight = max(extraRightForBack, extraRightForSelf)
+
+            let boxWidth = ceil(max(
+                contentBounds.width + subgraphPaddingX * 2 + extraRight,
+                titleWidth + subgraphPaddingX * 2,
+                152
+            ))
+            let boxHeight = ceil(
+                headerHeight + subgraphHeaderBodyGap + extraTopForArch + contentBounds.height + subgraphPaddingBottom
+            )
+            let availableContentW = boxWidth - extraRight
+            let innerShiftX = (availableContentW - contentBounds.width) / 2 - contentBounds.minX
+            let innerShiftY = headerHeight + subgraphHeaderBodyGap + extraTopForArch - contentBounds.minY
 
             for (nID, pNode) in positionedNodes {
                 positionedNodes[nID] = MermaidPositionedNode(
@@ -405,7 +448,7 @@ extension MermaidGraphLayoutEngine {
         }
 
         let syntheticNodes = items.map { MermaidNode(id: $0.key, label: $0.key, shape: .rectangle) }
-        let itemByKey = Dictionary(uniqueKeysWithValues: items.map { ($0.key, $0) })
+        let itemByKey = Dictionary(items.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
         let ranks = computeRanks(nodes: syntheticNodes, edges: liftedEdges)
         let maxRank = min(ranks.values.max() ?? 0, maxLayoutLayers - 1)
         let nodesByRank = Dictionary(grouping: syntheticNodes) { min(max(ranks[$0.id] ?? 0, 0), maxRank) }
@@ -539,7 +582,18 @@ extension MermaidGraphLayoutEngine {
             pairTotals["\(edge.fromID)->\(edge.toID)", default: 0] += 1
         }
         var pairSeen: [String: Int] = [:]
-        var backEdgeIndex = 0
+        var intraNodeBoundsBySubgraph: [String: CGRect] = [:]
+        for (nodeID, placed) in positionedNodes {
+            if let owner = ownerSubgraphByNodeID[nodeID] {
+                if let existing = intraNodeBoundsBySubgraph[owner] {
+                    intraNodeBoundsBySubgraph[owner] = existing.union(placed.rect)
+                } else {
+                    intraNodeBoundsBySubgraph[owner] = placed.rect
+                }
+            }
+        }
+        var intraBackIndexBySubgraph: [String: Int] = [:]
+        var globalBackEdgeIndex = 0
 
         return edges.compactMap { edge in
             guard let fromRect = positionedNodes[edge.fromID]?.rect ?? positionedSubgraphs[edge.fromID]?.rect,
@@ -561,6 +615,7 @@ extension MermaidGraphLayoutEngine {
             let sameLayer: Bool
             let isBackward: Bool
             let boundsForArch: CGRect
+            let archIndex: Int
 
             if sameSubgraph, let sgID = fromOwner {
                 let dir = localDirections[edge.fromID] ?? diagramDirection
@@ -572,7 +627,13 @@ extension MermaidGraphLayoutEngine {
                 isBackward = (edge.fromID != edge.toID)
                     && !sameLayer
                     && (reversedAxis ? (toL > fromL) : (toL < fromL))
-                boundsForArch = positionedSubgraphs[sgID]?.rect ?? globalBounds
+                boundsForArch = intraNodeBoundsBySubgraph[sgID] ?? fromRect.union(toRect)
+                if isBackward {
+                    archIndex = intraBackIndexBySubgraph[sgID, default: 0]
+                    intraBackIndexBySubgraph[sgID] = archIndex + 1
+                } else {
+                    archIndex = 0
+                }
             } else {
                 let dx = abs(toRect.midX - fromRect.midX)
                 let dy = abs(toRect.midY - fromRect.midY)
@@ -584,20 +645,31 @@ extension MermaidGraphLayoutEngine {
                     sameLayer = false
                     isBackward = false
                 } else {
-                    edgeDirection = (dx > dy * 1.25 && !diagramDirection.isHorizontal) ? .leftRight : diagramDirection
-                    sameLayer = false
+                    let computedBackward: Bool
                     if let fL = fromRoot, let tL = toRoot {
                         let reversedAxis = (diagramDirection == .rightLeft || diagramDirection == .bottomTop)
-                        isBackward = reversedAxis ? (tL > fL) : (tL < fL)
+                        computedBackward = reversedAxis ? (tL > fL) : (tL < fL)
                     } else {
-                        isBackward = false
+                        computedBackward = false
+                    }
+                    isBackward = computedBackward
+                    sameLayer = false
+                    // Keep backward cross-subgraph edges on the diagram's primary axis so TB/BT
+                    // back-edges arch cleanly outside `globalBounds.maxX` instead of cutting through upper clusters.
+                    if computedBackward {
+                        edgeDirection = diagramDirection
+                    } else {
+                        edgeDirection = (dx > dy * 1.25 && !diagramDirection.isHorizontal) ? .leftRight : diagramDirection
                     }
                 }
                 boundsForArch = globalBounds
+                if isBackward {
+                    archIndex = globalBackEdgeIndex
+                    globalBackEdgeIndex += 1
+                } else {
+                    archIndex = 0
+                }
             }
-
-            let archIndex = isBackward ? backEdgeIndex : 0
-            if isBackward { backEdgeIndex += 1 }
 
             return routeEdge(
                 edge: edge,

@@ -63,13 +63,16 @@ enum MermaidGraphParser {
             if !parsed.isExplicitDeclaration && subgraphIDSet.contains(node.id) && nodesByID[node.id] == nil {
                 return true
             }
-            if let activeIdx = subgraphStack.last {
-                let sgID = subgraphList[activeIdx].id
-                if parsed.isExplicitDeclaration {
-                    nodeSubgraphOwner[node.id] = sgID
+            if parsed.isExplicitDeclaration {
+                if !explicitSubgraphOwner.contains(node.id) {
+                    if let activeIdx = subgraphStack.last {
+                        nodeSubgraphOwner[node.id] = subgraphList[activeIdx].id
+                    }
                     explicitSubgraphOwner.insert(node.id)
-                } else if !explicitSubgraphOwner.contains(node.id), nodeSubgraphOwner[node.id] == nil {
-                    nodeSubgraphOwner[node.id] = sgID
+                }
+            } else if let activeIdx = subgraphStack.last {
+                if !explicitSubgraphOwner.contains(node.id), nodeSubgraphOwner[node.id] == nil {
+                    nodeSubgraphOwner[node.id] = subgraphList[activeIdx].id
                 }
             }
             if let existing = nodesByID[node.id] {

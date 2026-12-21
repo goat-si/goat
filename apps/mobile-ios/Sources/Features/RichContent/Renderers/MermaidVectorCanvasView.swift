@@ -40,12 +40,18 @@ struct MermaidVectorTheme: Sendable {
             edgeLabelBackground: palette.card.color,
             edgeLabelBorder: palette.foreground.color.opacity(isDark ? 0.24 : 0.18),
             edgeLabelText: palette.foregroundMuted.color,
-            subgraphFill: palette.recessedTray.color.opacity(isDark ? 0.50 : 0.56),
-            subgraphNestedFill: palette.recessedTray.color.opacity(isDark ? 0.72 : 0.78),
+            subgraphFill: isDark
+                ? Color.black.opacity(0.24)
+                : palette.recessedTray.color.opacity(0.56),
+            subgraphNestedFill: isDark
+                ? Color.black.opacity(0.38)
+                : palette.recessedTray.color.opacity(0.78),
             subgraphBorder: palette.foreground.color.opacity(isDark ? 0.22 : 0.16),
             subgraphHeaderDivider: palette.foreground.color.opacity(isDark ? 0.10 : 0.08),
             subgraphTitleText: palette.foreground.color,
-            sequenceBlockFill: palette.recessedTray.color.opacity(isDark ? 0.34 : 0.42),
+            sequenceBlockFill: isDark
+                ? Color.black.opacity(0.20)
+                : palette.recessedTray.color.opacity(0.42),
             sequenceBlockBorder: palette.foreground.color.opacity(isDark ? 0.28 : 0.22),
             sequenceBlockBadgeFill: palette.groupedCard.color,
             sequenceNoteFill: isDark
