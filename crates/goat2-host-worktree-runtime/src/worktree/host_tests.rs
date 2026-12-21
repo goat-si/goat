@@ -3635,10 +3635,13 @@ mod removal_tests {
             fake.clone(),
         )
         .await;
-        // The message is queued and its engine cannot start: Retry or drop.
+        // The message is queued and its engine cannot start: Retry or drop, which says why (#6947).
         send_to(&host, &tid, "queued").await;
         eventually_true("Retry or drop opens", || open_hold(&host, &tid).is_some()).await;
-        assert_eq!(open_hold(&host, &tid).unwrap().context, None);
+        assert_eq!(
+            open_hold(&host, &tid).unwrap().context,
+            Some(format!("engine start failed: {SPAWN_FAILED}"))
+        );
         // The lane ends and its sweep removes the worktree; the branch stays.
         sh(
             &f.root,

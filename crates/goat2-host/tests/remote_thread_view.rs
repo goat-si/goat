@@ -1756,7 +1756,17 @@ async fn workspace_controls_apply_and_replay_on_the_owner() {
             },
         )
         .unwrap();
-    let local_before = serde_json::to_value(mesh.a.host.store().card(&id).unwrap()).unwrap();
+    // A's own repository-identity sync may probe this card's folder at any point of the test and persist what it reads
+    // (`checkout: {}` for /tmp, outside a git work tree; #6948). That is A's local write, so the comparison leaves out
+    // the fields only that probe writes and still proves the remote controls never touched A's card.
+    let local_card = || {
+        let mut card = serde_json::to_value(mesh.a.host.store().card(&id).unwrap()).unwrap();
+        for probed in ["checkout", "repositoryKey", "rootCommitSha"] {
+            card.as_object_mut().unwrap().remove(probed);
+        }
+        card
+    };
+    let local_before = local_card();
     let mut ws = mesh.connect().await;
     let status_frame = json!({"type":"get_thread_workspace_status","reqId":"status","clientRequestId":"status-key","threadId":id,"machine":remote()});
     // A local owner's reservation under the same raw key cannot claim this peer's receipt.
@@ -1913,10 +1923,7 @@ async fn workspace_controls_apply_and_replay_on_the_owner() {
     let answer = call_as_c(request()).await.unwrap();
     let retry_c: CommandReply = serde_json::from_value(answer.value.unwrap()).unwrap();
     assert_eq!(retry_c.unwrap().deduped, Some(true));
-    assert_eq!(
-        serde_json::to_value(mesh.a.host.store().card(&id).unwrap()).unwrap(),
-        local_before
-    );
+    assert_eq!(local_card(), local_before);
     assert!(mesh.b.host.store().card(&id).is_some());
     drop(ws);
     mesh.close().await;

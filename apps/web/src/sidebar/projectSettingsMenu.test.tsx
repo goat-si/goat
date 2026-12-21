@@ -114,7 +114,15 @@ let cleanup: (() => void) | null = null;
 const navigated: NavigateOptions[] = [];
 
 // The bots and threads screens are route chunks (app/workspaceRoutes.tsx); main.tsx loads them before the first render.
-beforeAll(() => preloadWorkspaceRoutes());
+// Settings is two more chunks (app/workspacePrewarm.ts loads SettingsRouteContent, which loads each page); fetch both up
+// front so the Projects & Git wait below measures the render, not a cold transform on a loaded CI runner.
+beforeAll(() =>
+  Promise.all([
+    preloadWorkspaceRoutes(),
+    import("../settings/SettingsRouteContent.tsx"),
+    import("../settings/ProjectsGitSettingsPage.tsx"),
+  ]),
+);
 
 beforeEach(() => {
   navigated.length = 0;
