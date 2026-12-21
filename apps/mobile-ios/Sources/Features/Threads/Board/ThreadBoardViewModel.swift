@@ -45,6 +45,11 @@ public final class ThreadBoardViewModel {
         self.idGenerator = idGenerator
     }
 
+    isolated deinit {
+        activeLoadTask?.cancel()
+        liveUpdatesTask?.cancel()
+    }
+
     // MARK: - Derived Projections
 
     public var snapshot: ThreadBoardSnapshot? {
@@ -106,6 +111,7 @@ public final class ThreadBoardViewModel {
     /// Loads the board for `threadID`, cancelling any earlier in-flight load and discarding stale
     /// completions whose generation or thread identity no longer matches.
     public func load() async {
+        guard !Task.isCancelled else { return }
         let targetThreadID = threadID
         let targetScope = scopeGeneration
         let previousSnapshot: ThreadBoardSnapshot? = {
@@ -124,9 +130,16 @@ public final class ThreadBoardViewModel {
         loadState = .loading
         actionErrorMessage = nil
 
-        let task = Task { [service] in
+        let task = Task { [weak self, service] in
+            defer {
+                if let self, self.loadGeneration == generation {
+                    self.activeLoadTask = nil
+                }
+            }
             do {
+                try Task.checkCancellation()
                 let loaded = try await service.fetchBoard(threadID: targetThreadID)
+                guard let self else { return }
                 guard !Task.isCancelled,
                       self.loadGeneration == generation,
                       self.scopeGeneration == targetScope,
@@ -144,12 +157,18 @@ public final class ThreadBoardViewModel {
                     self.selectedChannel = "all"
                 }
                 self.startLiveUpdates(for: loaded.boardID, scope: targetScope)
+                guard !Task.isCancelled,
+                      self.loadGeneration == generation,
+                      self.scopeGeneration == targetScope
+                else { return }
                 await self.markReadUpToHighWater()
             } catch is CancellationError {
+                guard let self else { return }
                 if self.loadGeneration == generation && self.scopeGeneration == targetScope {
                     self.loadState = previousSnapshot.map { .loaded($0) } ?? .idle
                 }
             } catch {
+                guard let self else { return }
                 guard !Task.isCancelled,
                       self.loadGeneration == generation,
                       self.scopeGeneration == targetScope,
@@ -394,7 +413,7 @@ public final class ThreadBoardViewModel {
 
         var resolvedCount = 0
         for item in targets {
-            guard scopeGeneration == targetScope, activeBoardID == targetBoardID else {
+            guard !Task.isCancelled, scopeGeneration == targetScope, activeBoardID == targetBoardID else {
                 break
             }
             let ok = await resolvePost(id: item.id)
@@ -435,7 +454,9 @@ public final class ThreadBoardViewModel {
     private func startLiveUpdates(for boardID: String, scope: UInt64) {
         stopLiveUpdates()
         liveUpdatesTask = Task { [weak self, service] in
+            guard !Task.isCancelled else { return }
             let stream = await service.subscribeUpdates(boardID: boardID)
+            guard !Task.isCancelled else { return }
             for await update in stream {
                 guard !Task.isCancelled, let self else { return }
                 guard self.scopeGeneration == scope, self.snapshot?.boardID == boardID else { return }

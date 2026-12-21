@@ -33,6 +33,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import si.goat.mobile.R
 import si.goat.mobile.features.devtools.CoreValueResult
@@ -97,23 +98,25 @@ fun NoteConflictDestination(
 
     fun resolve(choice: NoteConflictChoice) {
         if (pending) return
+        pending = true
         scope.launch {
-            pending = true
-            runCatching {
-                outboxController.resolve(environmentId, path, choice)
-            }.onSuccess {
-                launch {
-                    runCatching {
+            try {
+                resolveNoteConflictAndPop(
+                    resolve = { outboxController.resolve(environmentId, path, choice) },
+                    flush = {
                         flushNotesOutbox(coreClient, environmentId) {
                             access.canWrite && access.connected && hostOnline
                         }
-                    }
-                }
-                navigator.goBack()
-            }.onFailure { err ->
+                    },
+                    onPop = { navigator.goBack() },
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Throwable) {
                 error = notesErrorMessage(err).resolve(context.resources)
+            } finally {
+                pending = false
             }
-            pending = false
         }
     }
 
@@ -216,6 +219,26 @@ fun NoteConflictDestination(
             }
         }
     }
+}
+
+/**
+ * Awaits conflict resolution and best-effort outbox flush before popping the destination so
+ * disposing the composable scope cannot cancel the flush RPC mid-flight.
+ */
+internal suspend fun resolveNoteConflictAndPop(
+    resolve: suspend () -> Unit,
+    flush: suspend () -> Unit,
+    onPop: () -> Unit,
+) {
+    resolve()
+    try {
+        flush()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Throwable) {
+        // Best-effort flush: resolved edit stays durably queued if offline or transient error.
+    }
+    onPop()
 }
 
 @Composable

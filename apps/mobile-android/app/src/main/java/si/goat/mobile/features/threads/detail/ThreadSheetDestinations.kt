@@ -19,12 +19,17 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
@@ -202,36 +207,103 @@ private fun ThreadSettingsSheetRoute(ref: GoatThreadRef, coreClient: GoatCoreCli
             }
         }
         HorizontalDivider(color = colors.divider)
+        var actionPending by remember { mutableStateOf(false) }
         (coreClient as? ThreadsListActionsClient)?.let { listActions ->
-            TextButton(onClick = {
-                scope.launch {
-                    val (_, newId) = listActions.forkThread(key, newWorktree = false)
-                    navigator.goBack()
-                    if (!newId.isNullOrBlank()) {
-                        val unwrapped = when {
-                            newId.startsWith("::$") -> HostScopedThreadId.parse(newId, ref.environmentId)
-                            newId.startsWith("${ref.environmentId}::") ->
-                                HostScopedThreadId(ref.environmentId, newId.removePrefix("${ref.environmentId}::").ifEmpty { newId })
-                            else -> HostScopedThreadId(ref.environmentId, newId)
+            TextButton(
+                enabled = !actionPending,
+                onClick = {
+                    if (actionPending) return@TextButton
+                    actionPending = true
+                    scope.launch {
+                        try {
+                            val (_, newId) = listActions.forkThread(key, newWorktree = false)
+                            navigator.goBack()
+                            if (!newId.isNullOrBlank()) {
+                                val unwrapped = when {
+                                    newId.startsWith("::$") -> HostScopedThreadId.parse(newId, ref.environmentId)
+                                    newId.startsWith("${ref.environmentId}::") ->
+                                        HostScopedThreadId(ref.environmentId, newId.removePrefix("${ref.environmentId}::").ifEmpty { newId })
+                                    else -> HostScopedThreadId(ref.environmentId, newId)
+                                }
+                                val targetRef = GoatThreadRef(
+                                    environmentId = unwrapped.environmentId.ifBlank { ref.environmentId },
+                                    threadId = unwrapped.threadId.ifBlank { newId },
+                                )
+                                navigator.navigate(
+                                    GoatRoute.Thread(GoatThreadTarget.Existing(targetRef)),
+                                )
+                            }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } finally {
+                            actionPending = false
                         }
-                        val targetRef = GoatThreadRef(
-                            environmentId = unwrapped.environmentId.ifBlank { ref.environmentId },
-                            threadId = unwrapped.threadId.ifBlank { newId },
-                        )
-                        navigator.navigate(
-                            GoatRoute.Thread(GoatThreadTarget.Existing(targetRef)),
-                        )
                     }
-                }
-            }) { Text("Fork thread") }
+                },
+            ) { Text("Fork thread") }
         }
         (coreClient as? ThreadExtendedActionsClient)?.let { ext ->
-            TextButton(onClick = {
-                scope.launch {
-                    ext.clearThreadSession(key)
-                    navigator.goBack()
-                }
-            }) { Text("Clear session", color = colors.danger) }
+            TextButton(
+                enabled = !actionPending,
+                onClick = {
+                    if (actionPending) return@TextButton
+                    actionPending = true
+                    scope.launch {
+                        try {
+                            ext.clearThreadSession(key)
+                            navigator.goBack()
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } finally {
+                            actionPending = false
+                        }
+                    }
+                },
+            ) { Text("Clear session", color = colors.danger) }
+        }
+    }
+}
+
+/**
+ * Coordinates [ComposerModelPickerSheet] commit + dismiss so an immediate `onDismiss()` after
+ * `onSelect()` never cancels the suspending `updateComposerSelection` RPC mid-flight or pops twice.
+ */
+internal class ThreadModelPickerPopGuard(
+    private val scope: CoroutineScope,
+    private val onPop: () -> Unit,
+) {
+    private var committing = false
+    private var popped = false
+
+    fun onSelect(commit: suspend () -> Unit) {
+        if (committing || popped) return
+        committing = true
+        scope.launch {
+            try {
+                commit()
+                popOnce()
+            } catch (cancelled: CancellationException) {
+                // Only pop if the route scope is still active (internal RPC cancellation);
+                // skip popping when the composable scope itself was cancelled externally.
+                if (scope.isActive) popOnce()
+                throw cancelled
+            } catch (_: Throwable) {
+                // Close after a failed commit; never leave a dismissed sheet stuck open.
+                popOnce()
+            } finally {
+                committing = false
+            }
+        }
+    }
+
+    fun onDismiss() {
+        if (!committing) popOnce()
+    }
+
+    private fun popOnce() {
+        if (!popped) {
+            popped = true
+            onPop()
         }
     }
 }
@@ -244,16 +316,16 @@ private fun ThreadModelOrSettingsRoute(ref: GoatThreadRef, coreClient: GoatCoreC
     val thread by coreClient.observeThread(key).collectAsStateWithLifecycle()
     val models = thread?.availableModels.orEmpty()
     val selection = thread?.composerSelection ?: si.goat.mobile.features.threads.ComposerSelection()
+    val popGuard = remember(scope, navigator, key) {
+        ThreadModelPickerPopGuard(scope = scope, onPop = { navigator.goBack() })
+    }
     ComposerModelPickerSheet(
         models = models,
         selection = selection,
         onSelect = { next ->
-            scope.launch {
-                coreClient.updateComposerSelection(key, next)
-                navigator.goBack()
-            }
+            popGuard.onSelect { coreClient.updateComposerSelection(key, next) }
         },
-        onDismiss = { navigator.goBack() },
+        onDismiss = { popGuard.onDismiss() },
     )
 }
 

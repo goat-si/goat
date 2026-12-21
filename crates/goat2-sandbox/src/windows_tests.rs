@@ -348,3 +348,254 @@ fn rejects_dangerous_cross_os_windows_file_link_targets() {
         assert!(validate_windows_file_link_target("link_target", safe).is_ok());
     }
 }
+
+#[test]
+fn windows_wfp_egress_plan_scopes_all_rules_to_app_container_sid_and_preserves_loopback_ipc() {
+    let valid_sid = "S-1-15-2-100-200-300-400-500-600-700";
+    assert!(validate_app_container_sid(valid_sid).is_ok());
+    for bad_sid in [
+        "",
+        "S-1-5-21-100-200",
+        "S-1-15-2-",
+        "S-1-15-2-abc",
+        "S-1-15-3-1",
+    ] {
+        assert!(matches!(
+            validate_app_container_sid(bad_sid),
+            Err(SandboxError::EnforcementFailed {
+                stage: "windows_wfp",
+                ..
+            })
+        ));
+    }
+
+    // 1. NetworkPolicy::Deny with NO IPC ports emits zero permit rules and blocks IPv4+IPv6 egress.
+    let deny_policy = SandboxPolicy::default();
+    let deny_plan = build_windows_wfp_egress_plan(
+        &deny_policy,
+        valid_sid,
+        &[],
+        WfpEnforcementMode::CleanDegradeWhenUnprivileged,
+    )
+    .unwrap();
+    assert!(deny_plan.session_dynamic);
+    assert_eq!(deny_plan.sublayer_name, WFP_SANDBOX_SUBLAYER_NAME);
+    assert_eq!(deny_plan.rules.len(), 2);
+    assert!(deny_plan.rules.iter().all(|r| {
+        r.action == WfpRuleAction::Block
+            && r.app_container_sid == valid_sid
+            && r.weight == WFP_BLOCK_RULE_WEIGHT
+    }));
+
+    // 2. NetworkPolicy::Deny with explicit GOAT host IPC port MUST require StrictFailClosed
+    //    (cannot degrade unprivileged while granting privateNetworkClientServer) and permits ONLY
+    //    127.0.0.1:port & ::1:port TCP.
+    assert!(matches!(
+        build_windows_wfp_egress_plan(
+            &deny_policy,
+            valid_sid,
+            &[49152],
+            WfpEnforcementMode::CleanDegradeWhenUnprivileged
+        ),
+        Err(SandboxError::EnforcementFailed {
+            stage: "windows_wfp",
+            ..
+        })
+    ));
+    let ipc_plan = build_windows_plan_with_wfp(
+        &deny_policy,
+        Some(Path::new(r"C:\Users\alice")),
+        valid_sid,
+        &[49152],
+        WfpEnforcementMode::StrictFailClosed,
+    )
+    .unwrap();
+    assert_eq!(
+        ipc_plan.app_container.capabilities,
+        vec![CAPABILITY_PRIVATE_NETWORK_CLIENT_SERVER]
+    );
+    assert_eq!(ipc_plan.wfp_egress.rules.len(), 4);
+    assert!(ipc_plan.wfp_egress.rules.iter().any(|r| {
+        r.action == WfpRuleAction::Permit
+            && r.layer == WfpLayer::AleAuthConnectV4
+            && r.remote_port == Some(49152)
+            && r.protocol == WfpIpProtocol::Tcp
+            && r.weight == WFP_PERMIT_RULE_WEIGHT
+            && r.app_container_sid == valid_sid
+    }));
+    assert!(ipc_plan.wfp_egress.rules.iter().any(|r| {
+        r.action == WfpRuleAction::Permit
+            && r.layer == WfpLayer::AleAuthConnectV6
+            && r.remote_port == Some(49152)
+            && r.protocol == WfpIpProtocol::Tcp
+            && r.weight == WFP_PERMIT_RULE_WEIGHT
+            && r.app_container_sid == valid_sid
+    }));
+
+    // 3. ProxyOnly requires StrictFailClosed + TCP proxy_port and permits exact loopback port only.
+    let proxy_policy = SandboxPolicy {
+        network: NetworkPolicy::ProxyOnly {
+            proxy_port: Some(8899),
+            proxy_socket: None,
+        },
+        ..Default::default()
+    };
+    assert!(matches!(
+        build_windows_wfp_egress_plan(
+            &proxy_policy,
+            valid_sid,
+            &[],
+            WfpEnforcementMode::CleanDegradeWhenUnprivileged
+        ),
+        Err(SandboxError::EnforcementFailed {
+            stage: "windows_wfp",
+            ..
+        })
+    ));
+    let proxy_plan = build_windows_plan_with_wfp(
+        &proxy_policy,
+        None,
+        valid_sid,
+        &[49152],
+        WfpEnforcementMode::StrictFailClosed,
+    )
+    .unwrap();
+    // Two ports (8899 + 49152) x IPv4/IPv6 permits (4) + IPv4/IPv6 catch-all blocks (2) = 6 rules.
+    assert_eq!(proxy_plan.wfp_egress.rules.len(), 6);
+    assert!(
+        proxy_plan
+            .wfp_egress
+            .rules
+            .iter()
+            .all(|r| r.app_container_sid == valid_sid)
+    );
+
+    // 4. LoopbackOnly refuses unprivileged degradation, succeeds under StrictFailClosed.
+    let loopback_policy = SandboxPolicy {
+        network: NetworkPolicy::LoopbackOnly,
+        ..Default::default()
+    };
+    assert!(matches!(
+        build_windows_wfp_egress_plan(
+            &loopback_policy,
+            valid_sid,
+            &[],
+            WfpEnforcementMode::CleanDegradeWhenUnprivileged
+        ),
+        Err(SandboxError::EnforcementFailed {
+            stage: "windows_wfp",
+            ..
+        })
+    ));
+    let loopback_plan = build_windows_wfp_egress_plan(
+        &loopback_policy,
+        valid_sid,
+        &[],
+        WfpEnforcementMode::StrictFailClosed,
+    )
+    .unwrap();
+    assert_eq!(loopback_plan.rules.len(), 4);
+
+    // 5. Port 0 and Allowlist fail closed.
+    assert!(matches!(
+        build_windows_wfp_egress_plan(
+            &deny_policy,
+            valid_sid,
+            &[0],
+            WfpEnforcementMode::StrictFailClosed
+        ),
+        Err(SandboxError::InvalidNetworkPolicy(_))
+    ));
+    let allowlist_policy = SandboxPolicy {
+        network: NetworkPolicy::Allowlist {
+            hosts: vec!["example.com".into()],
+            ports: vec![443],
+        },
+        ..Default::default()
+    };
+    assert!(matches!(
+        build_windows_wfp_egress_plan(
+            &allowlist_policy,
+            valid_sid,
+            &[],
+            WfpEnforcementMode::StrictFailClosed
+        ),
+        Err(SandboxError::EnforcementFailed {
+            stage: "windows_wfp",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn windows_wfp_error_classification_handles_non_elevated_degradation_and_fail_closed() {
+    for access_code in [WIN32_ERROR_ACCESS_DENIED, WFP_ERROR_ACCESS_DENIED] {
+        // StrictFailClosed always fails closed on access denied.
+        assert!(matches!(
+            classify_wfp_open_error(access_code, WfpEnforcementMode::StrictFailClosed, true),
+            Err(SandboxError::EnforcementFailed {
+                stage: "windows_wfp",
+                ..
+            })
+        ));
+        // CleanDegradeWhenUnprivileged degrades cleanly and honestly reports fallback_enforced.
+        let degraded_no_ac = classify_wfp_open_error(
+            access_code,
+            WfpEnforcementMode::CleanDegradeWhenUnprivileged,
+            false,
+        )
+        .unwrap();
+        assert!(matches!(
+            degraded_no_ac,
+            WfpApplyOutcome::DegradedUnprivileged {
+                fallback_enforced: false,
+                ..
+            }
+        ));
+        let degraded_with_ac = classify_wfp_open_error(
+            access_code,
+            WfpEnforcementMode::CleanDegradeWhenUnprivileged,
+            true,
+        )
+        .unwrap();
+        assert!(matches!(
+            degraded_with_ac,
+            WfpApplyOutcome::DegradedUnprivileged {
+                fallback_enforced: true,
+                ..
+            }
+        ));
+    }
+
+    // Non-access errors (e.g. Base Filtering Engine stopped) ALWAYS fail closed even in degrade mode.
+    assert!(matches!(
+        classify_wfp_open_error(
+            WFP_ERROR_BFE_NOT_RUNNING,
+            WfpEnforcementMode::CleanDegradeWhenUnprivileged,
+            true
+        ),
+        Err(SandboxError::EnforcementFailed {
+            stage: "windows_wfp",
+            ..
+        })
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn windows_plan_rejects_non_utf8_unix_paths_fail_closed() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    let mut policy = SandboxPolicy::default();
+    policy
+        .read_paths
+        .push(PathBuf::from(OsString::from_vec(b"/tmp/bad-\xff".to_vec())));
+    assert!(matches!(
+        build_windows_plan(&policy),
+        Err(SandboxError::InvalidPath {
+            field: "read_paths",
+            ..
+        })
+    ));
+}

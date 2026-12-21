@@ -2,6 +2,44 @@
 
 use super::*;
 use goat2_host_core::mcp::remote_dispatch::FleetHubGrant;
+use goat2_host_kit::remote_audit::{
+    RemoteAuditInput, RemoteAuditOutcome, RemoteAuditSurface, record_remote_audit_best_effort,
+};
+
+fn audit_rpc_event(
+    host: &dyn WsHost,
+    access: &PeerAccess,
+    node_id: &str,
+    meta: goat2_host_peer::audit::PeerRpcAuditMeta,
+    outcome: RemoteAuditOutcome,
+    error_code: Option<&str>,
+) {
+    if let Some(data_dir) = host.audit_data_dir() {
+        record_remote_audit_best_effort(
+            &data_dir,
+            RemoteAuditInput {
+                surface: meta.surface,
+                caller_node_id: node_id.to_owned(),
+                caller_role: goat2_host_peer::audit::peer_role_label(access.member_role(node_id))
+                    .to_owned(),
+                action: meta.action,
+                target_thread_id: meta.target_thread_id,
+                target_project_id: meta.target_project_id,
+                outcome,
+                error_code: error_code.map(str::to_owned),
+            },
+        );
+    }
+}
+
+fn simple_rpc_meta(action: &str) -> goat2_host_peer::audit::PeerRpcAuditMeta {
+    goat2_host_peer::audit::PeerRpcAuditMeta {
+        surface: RemoteAuditSurface::PeerRpc,
+        action: action.to_owned(),
+        target_thread_id: None,
+        target_project_id: None,
+    }
+}
 
 pub(super) async fn upgrade_rpc(
     State(app): State<PeerApp>,
@@ -22,6 +60,14 @@ pub(super) async fn upgrade_rpc(
             .access
             .peer_may(&peer.node_id, PeerCapability::ManageSettings)
     {
+        audit_rpc_event(
+            app.host.as_ref(),
+            &app.access,
+            &peer.node_id,
+            simple_rpc_meta("rpc_upgrade"),
+            RemoteAuditOutcome::Denied,
+            Some("capability_denied"),
+        );
         return axum::http::StatusCode::FORBIDDEN.into_response();
     }
     // The Noise key the Pen session proved for this caller (a member's delivery of this host's own service only):
@@ -39,14 +85,38 @@ pub(super) async fn upgrade_rpc(
             .and_then(|h| h.to_str().ok())
             .filter(|s| s.len() == 64 && values.next().is_none())
         else {
+            audit_rpc_event(
+                app.host.as_ref(),
+                &app.access,
+                &peer.node_id,
+                simple_rpc_meta("fleet_hub_upgrade"),
+                RemoteAuditOutcome::Error,
+                Some("invalid_hub_header"),
+            );
             return axum::http::StatusCode::BAD_REQUEST.into_response();
         };
         let Some(delivery) = delivery else {
+            audit_rpc_event(
+                app.host.as_ref(),
+                &app.access,
+                &peer.node_id,
+                simple_rpc_meta("fleet_hub_upgrade"),
+                RemoteAuditOutcome::Denied,
+                Some("missing_delivery"),
+            );
             return axum::http::StatusCode::FORBIDDEN.into_response();
         };
         let Some(grant) =
             FleetHubGrant::negotiate(app.host.as_ref(), &app.access, &peer, &delivery, scope).await
         else {
+            audit_rpc_event(
+                app.host.as_ref(),
+                &app.access,
+                &peer.node_id,
+                simple_rpc_meta("fleet_hub_upgrade"),
+                RemoteAuditOutcome::Denied,
+                Some("hub_negotiation_denied"),
+            );
             return axum::http::StatusCode::FORBIDDEN.into_response();
         };
         Some(grant)
@@ -476,6 +546,14 @@ pub(super) async fn rpc_connection(
                                     reason = diag.reason,
                                     "rejected invalid peer RPC request"
                                 );
+                                audit_rpc_event(
+                                    app.host.as_ref(),
+                                    &app.access,
+                                    &peer.node_id,
+                                    simple_rpc_meta(diag.op.unwrap_or("bad_frame")),
+                                    RemoteAuditOutcome::Error,
+                                    Some("bad_frame"),
+                                );
                                 let resp = PeerRpcResponse::err(
                                     diag.req_id.unwrap_or_default(),
                                     crate::api::ErrorCode::InvalidRequest,
@@ -494,6 +572,15 @@ pub(super) async fn rpc_connection(
                         let hub_request = matches!(req.body, crate::mcp::remote_dispatch::PeerRpcBody::FleetHub { .. });
                         if hub_request != hub.is_some() || (hub_request && req.brain_fence.is_some())
                             || hub.as_ref().is_some_and(|grant| !grant.current(app.host.as_ref())) {
+                            let meta = goat2_host_peer::audit::peer_rpc_audit_metadata(&req.body);
+                            audit_rpc_event(
+                                app.host.as_ref(),
+                                &app.access,
+                                &peer.node_id,
+                                meta,
+                                RemoteAuditOutcome::Denied,
+                                Some("hub_channel_mismatch"),
+                            );
                             break;
                         }
                         // Exhaustive capability classification: person-origin UI launch/discovery/
@@ -507,6 +594,15 @@ pub(super) async fn rpc_connection(
                             .access
                             .peer_may(&peer.node_id, capability)
                         {
+                            let meta = goat2_host_peer::audit::peer_rpc_audit_metadata(&req.body);
+                            audit_rpc_event(
+                                app.host.as_ref(),
+                                &app.access,
+                                &peer.node_id,
+                                meta,
+                                RemoteAuditOutcome::Denied,
+                                Some("not_allowed"),
+                            );
                             // A worker still admitted to this RPC stream can receive a definite
                             // refusal. Dropping the stream makes the sender report unknown_outcome.
                             if let crate::mcp::remote_dispatch::PeerRpcBody::UiThreadControl { frame, .. } = &req.body
@@ -566,6 +662,15 @@ pub(super) async fn rpc_connection(
                             break;
                         }
                         let Ok(permit) = sem.clone().try_acquire_owned() else {
+                            let meta = goat2_host_peer::audit::peer_rpc_audit_metadata(&req.body);
+                            audit_rpc_event(
+                                app.host.as_ref(),
+                                &app.access,
+                                &peer.node_id,
+                                meta,
+                                RemoteAuditOutcome::Error,
+                                Some("too_many_requests"),
+                            );
                             let resp = PeerRpcResponse::err(
                                 req.req_id,
                                 crate::api::ErrorCode::ResourceExhausted,
@@ -590,6 +695,7 @@ pub(super) async fn rpc_connection(
                             let _permit = permit;
                             // Remote desktop app calls are served on this socket (ws::remote_app), against this
                             // machine's live access fence and its own desktop engine.
+                            // Admitted FleetHub calls are audited once inside `handle_peer_rpc_with_access`.
                             let resp = match req.body {
                                 body @ crate::mcp::remote_dispatch::PeerRpcBody::FleetHub { .. } => {
                                     let Some(grant) = hub.as_ref() else { return; };
@@ -598,15 +704,47 @@ pub(super) async fn rpc_connection(
                                 }
                                 // Served with the caller key this Pen session proved (the forward is bound to it).
                                 crate::mcp::remote_dispatch::PeerRpcBody::OpencodexChildLink { request } => {
-                                    Box::pin(goat2_host_ports::opencodex_child_link::serve_rpc(host.clone(), &peer, proven_noise.as_deref(), &access, req.req_id, request)).await
+                                    let resp = Box::pin(goat2_host_ports::opencodex_child_link::serve_rpc(host.clone(), &peer, proven_noise.as_deref(), &access, req.req_id, request)).await;
+                                    if let Some(data_dir) = host.audit_data_dir() {
+                                        let meta = goat2_host_peer::audit::PeerRpcAuditMeta {
+                                            surface: RemoteAuditSurface::PeerRpc,
+                                            action: "opencodex_child_link".to_owned(),
+                                            target_thread_id: None,
+                                            target_project_id: None,
+                                        };
+                                        goat2_host_peer::audit::record_peer_rpc_audit(
+                                            &data_dir,
+                                            &peer.node_id,
+                                            access.member_role(&peer.node_id),
+                                            &meta,
+                                            &resp,
+                                        );
+                                    }
+                                    resp
                                 }
                                 crate::mcp::remote_dispatch::PeerRpcBody::RemoteApp { command } => {
                                     let outcome = crate::ws::remote_app::serve(host.as_ref(), &peer, command).await;
-                                    match serde_json::to_value(outcome) {
+                                    let resp = match serde_json::to_value(outcome) {
                                         Ok(value) => PeerRpcResponse::ok(req.req_id, value),
                                         Err(_) => PeerRpcResponse::err(req.req_id, crate::api::ErrorCode::Internal,
                                             "internal", "Could not encode the remote app outcome", false),
+                                    };
+                                    if let Some(data_dir) = host.audit_data_dir() {
+                                        let meta = goat2_host_peer::audit::PeerRpcAuditMeta {
+                                            surface: RemoteAuditSurface::PeerRpc,
+                                            action: "remote_app".to_owned(),
+                                            target_thread_id: None,
+                                            target_project_id: None,
+                                        };
+                                        goat2_host_peer::audit::record_peer_rpc_audit(
+                                            &data_dir,
+                                            &peer.node_id,
+                                            access.member_role(&peer.node_id),
+                                            &meta,
+                                            &resp,
+                                        );
                                     }
+                                    resp
                                 }
                                 body => {
                                     let req = PeerRpcRequest { body, ..req };

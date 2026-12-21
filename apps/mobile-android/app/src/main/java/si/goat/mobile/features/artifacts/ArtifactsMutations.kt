@@ -1,8 +1,10 @@
 package si.goat.mobile.features.artifacts
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.update
 import si.goat.mobile.core.media.ArtifactRecord
 import si.goat.mobile.core.media.ArtifactWrite
+import si.goat.mobile.core.media.HostCallError
 import si.goat.mobile.core.media.HostCallResult
 
 /**
@@ -13,6 +15,15 @@ private inline fun ArtifactsController.updateActionState(owner: Int, crossinline
     if (owner == currentOpenSeq()) mutableState.update { change(it) }
 }
 
+private suspend inline fun <T> safeArtifactCall(crossinline call: suspend () -> HostCallResult<T>): HostCallResult<T> =
+    try {
+        call()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        HostCallResult.Failure(HostCallError(code = "internal", message = e.message))
+    }
+
 internal suspend fun ArtifactsController.runTogglePin(
     state: ArtifactViewerState,
     version: Int,
@@ -21,35 +32,45 @@ internal suspend fun ArtifactsController.runTogglePin(
     mutableState.update { prev -> prev.viewer?.let { prev.copy(viewer = it.copy(pinBusy = true, pinMessage = null)) } ?: prev }
     val seq = currentOpenSeq()
     val id = state.artifact.artifactId
-    val result = host.setArtifactPinned(environmentId, id, version, pinned)
-    if (stopOnDenial(result)) return
-    when (result) {
-        is HostCallResult.Success -> {
-            cache.writeDetail(result.value, now = nowMs())
-            notePinned(result.value)
-            val updated = result.value.artifact
-            cache.readList()?.let { list ->
-                cache.writeList(list.value.map { if (it.artifactId == id) updated else it }, now = nowMs())
-            }
-            mutableState.update { prev ->
-                val nextList = (prev.list as? ArtifactListState.Ready)
-                    ?.let { it.copy(records = it.records.map { r -> if (r.artifactId == id) updated else r }) }
-                    ?: prev.list
-                val nextViewer = prev.viewer?.let { v ->
-                    if (v.artifact.artifactId != id || currentOpenSeq() != seq) v
-                    else v.copy(artifact = updated, detail = result.value, detailSource = ArtifactSource.Live, pinBusy = false)
+    try {
+        val result = safeArtifactCall { host.setArtifactPinned(environmentId, id, version, pinned) }
+        if (stopOnDenial(result)) return
+        when (result) {
+            is HostCallResult.Success -> {
+                val updated = result.value.artifact
+                withCacheIo {
+                    cache.writeDetail(result.value, now = nowMs())
+                    cache.readList()?.let { list ->
+                        cache.writeList(list.value.map { if (it.artifactId == id) updated else it }, now = nowMs())
+                    }
                 }
-                prev.copy(list = nextList, viewer = nextViewer)
+                notePinned(result.value)
+                mutableState.update { prev ->
+                    val nextList = (prev.list as? ArtifactListState.Ready)
+                        ?.let { it.copy(records = it.records.map { r -> if (r.artifactId == id) updated else r }) }
+                        ?: prev.list
+                    val nextViewer = prev.viewer?.let { v ->
+                        if (v.artifact.artifactId != id || currentOpenSeq() != seq) v
+                        else v.copy(artifact = updated, detail = result.value, detailSource = ArtifactSource.Live, pinBusy = false)
+                    }
+                    prev.copy(list = nextList, viewer = nextViewer)
+                }
+            }
+            is HostCallResult.Failure -> {
+                val message = if (result.error.isPinLimit) artifactPinLimitErrorMessage(strings)
+                else result.error.displayMessage ?: strings.pinChangeFailed()
+                mutableState.update { prev ->
+                    val v = prev.viewer
+                    if (v == null || v.artifact.artifactId != id || currentOpenSeq() != seq) prev
+                    else prev.copy(viewer = v.copy(pinBusy = false, pinMessage = message))
+                }
             }
         }
-        is HostCallResult.Failure -> {
-            val message = if (result.error.isPinLimit) artifactPinLimitErrorMessage(strings)
-            else result.error.displayMessage ?: strings.pinChangeFailed()
-            mutableState.update { prev ->
-                val v = prev.viewer
-                if (v == null || v.artifact.artifactId != id || currentOpenSeq() != seq) prev
-                else prev.copy(viewer = v.copy(pinBusy = false, pinMessage = message))
-            }
+    } finally {
+        mutableState.update { prev ->
+            val v = prev.viewer
+            if (v == null || v.artifact.artifactId != id || currentOpenSeq() != seq || !v.pinBusy) prev
+            else prev.copy(viewer = v.copy(pinBusy = false))
         }
     }
 }
@@ -57,69 +78,81 @@ internal suspend fun ArtifactsController.runTogglePin(
 internal suspend fun ArtifactsController.runRename(state: ArtifactViewerState, title: String) {
     mutableState.update { it.copy(actionBusy = true, actionError = null) }
     val owner = currentOpenSeq()
-    val result = host.renameArtifact(environmentId, state.artifact.artifactId, title)
-    if (stopOnDenial(result)) return
-    updateActionState(owner) { it.copy(actionBusy = false) }
-    when (result) {
-        is HostCallResult.Success -> {
-            cache.writeDetail(result.value, now = nowMs())
-            updateRecord(result.value.artifact)
-            mutableState.update { prev ->
-                val nextViewer = prev.viewer?.let { v ->
-                    if (v.artifact.artifactId == state.artifact.artifactId) v.copy(detail = result.value) else v
+    try {
+        val result = safeArtifactCall { host.renameArtifact(environmentId, state.artifact.artifactId, title) }
+        if (stopOnDenial(result)) return
+        updateActionState(owner) { it.copy(actionBusy = false) }
+        when (result) {
+            is HostCallResult.Success -> {
+                withCacheIo { cache.writeDetail(result.value, now = nowMs()) }
+                updateRecord(result.value.artifact)
+                mutableState.update { prev ->
+                    val nextViewer = prev.viewer?.let { v ->
+                        if (v.artifact.artifactId == state.artifact.artifactId) v.copy(detail = result.value) else v
+                    }
+                    prev.copy(viewer = nextViewer)
                 }
-                prev.copy(viewer = nextViewer)
+                updateActionState(owner) { it.copy(renameOpen = false) }
             }
-            updateActionState(owner) { it.copy(renameOpen = false) }
+            is HostCallResult.Failure -> updateActionState(owner) {
+                it.copy(actionError = result.error.displayMessage ?: strings.renameFailed())
+            }
         }
-        is HostCallResult.Failure -> updateActionState(owner) {
-            it.copy(actionError = result.error.displayMessage ?: strings.renameFailed())
-        }
+    } finally {
+        updateActionState(owner) { it.copy(actionBusy = false) }
     }
 }
 
 internal suspend fun ArtifactsController.runStar(state: ArtifactViewerState) {
     mutableState.update { it.copy(actionBusy = true, actionError = null) }
     val owner = currentOpenSeq()
-    val result = host.setArtifactStarred(environmentId, state.artifact.artifactId, !state.artifact.starred)
-    if (stopOnDenial(result)) return
-    updateActionState(owner) { it.copy(actionBusy = false) }
-    when (result) {
-        is HostCallResult.Success -> {
-            cache.writeDetail(result.value, now = nowMs())
-            updateRecord(result.value.artifact)
+    try {
+        val result = safeArtifactCall { host.setArtifactStarred(environmentId, state.artifact.artifactId, !state.artifact.starred) }
+        if (stopOnDenial(result)) return
+        updateActionState(owner) { it.copy(actionBusy = false) }
+        when (result) {
+            is HostCallResult.Success -> {
+                withCacheIo { cache.writeDetail(result.value, now = nowMs()) }
+                updateRecord(result.value.artifact)
+            }
+            is HostCallResult.Failure -> updateActionState(owner) {
+                it.copy(actionError = result.error.displayMessage ?: strings.starChangeFailed())
+            }
         }
-        is HostCallResult.Failure -> updateActionState(owner) {
-            it.copy(actionError = result.error.displayMessage ?: strings.starChangeFailed())
-        }
+    } finally {
+        updateActionState(owner) { it.copy(actionBusy = false) }
     }
 }
 
 internal suspend fun ArtifactsController.runDelete(state: ArtifactViewerState, onDeleted: () -> Unit) {
     mutableState.update { it.copy(actionBusy = true, actionError = null) }
     val seq = currentOpenSeq()
-    val result = host.deleteArtifact(environmentId, state.artifact.artifactId, state.artifact.latestVersion)
-    if (stopOnDenial(result)) return
-    when (result) {
-        is HostCallResult.Success -> {
-            cache.remove(state.artifact.artifactId)
-            ArtifactNoticeStore.setNotice(strings.deletedNotice())
-            val stale = seq != currentOpenSeq()
-            mutableState.update { prev ->
-                val nextList = (prev.list as? ArtifactListState.Ready)
-                    ?.let { it.copy(records = it.records.filter { r -> r.artifactId != state.artifact.artifactId }) }
-                    ?: prev.list
-                if (stale) prev.copy(list = nextList)
-                else prev.copy(actionBusy = false, list = nextList, sheet = null, confirmDelete = false, viewer = null)
+    try {
+        val result = safeArtifactCall { host.deleteArtifact(environmentId, state.artifact.artifactId, state.artifact.latestVersion) }
+        if (stopOnDenial(result)) return
+        when (result) {
+            is HostCallResult.Success -> {
+                withCacheIo { cache.remove(state.artifact.artifactId) }
+                ArtifactNoticeStore.setNotice(strings.deletedNotice())
+                val stale = seq != currentOpenSeq()
+                mutableState.update { prev ->
+                    val nextList = (prev.list as? ArtifactListState.Ready)
+                        ?.let { it.copy(records = it.records.filter { r -> r.artifactId != state.artifact.artifactId }) }
+                        ?: prev.list
+                    if (stale) prev.copy(list = nextList)
+                    else prev.copy(actionBusy = false, list = nextList, sheet = null, confirmDelete = false, viewer = null)
+                }
+                if (!stale) {
+                    bumpReadSeq()
+                    onDeleted()
+                }
             }
-            if (!stale) {
-                bumpReadSeq()
-                onDeleted()
+            is HostCallResult.Failure -> if (seq == currentOpenSeq()) {
+                mutableState.update { it.copy(actionBusy = false, actionError = result.error.displayMessage ?: strings.deleteFailed()) }
             }
         }
-        is HostCallResult.Failure -> if (seq == currentOpenSeq()) {
-            mutableState.update { it.copy(actionBusy = false, actionError = result.error.displayMessage ?: strings.deleteFailed()) }
-        }
+    } finally {
+        updateActionState(seq) { it.copy(actionBusy = false) }
     }
 }
 
@@ -161,31 +194,35 @@ private suspend fun ArtifactsController.runVersionWriteMutation(
 ) {
     mutableState.update { it.copy(actionBusy = true, actionError = null) }
     val owner = currentOpenSeq()
-    val result = call()
-    if (stopOnDenial(result)) return
-    updateActionState(owner) { it.copy(actionBusy = false) }
-    when (result) {
-        is HostCallResult.Success -> {
-            updateRecord(result.value.artifact)
-            val detailResult = host.getArtifact(environmentId, artifactId)
-            if (stopOnDenial(detailResult)) return
-            when (detailResult) {
-                is HostCallResult.Success -> {
-                    cache.writeDetail(detailResult.value, now = nowMs())
-                    if (owner == currentOpenSeq()) {
-                        showVersionInternal(result.value.artifact, detailResult.value, result.value.version.version, connected)
+    try {
+        val result = safeArtifactCall(call)
+        if (stopOnDenial(result)) return
+        updateActionState(owner) { it.copy(actionBusy = false) }
+        when (result) {
+            is HostCallResult.Success -> {
+                updateRecord(result.value.artifact)
+                val detailResult = safeArtifactCall { host.getArtifact(environmentId, artifactId) }
+                if (stopOnDenial(detailResult)) return
+                when (detailResult) {
+                    is HostCallResult.Success -> {
+                        withCacheIo { cache.writeDetail(detailResult.value, now = nowMs()) }
+                        if (owner == currentOpenSeq()) {
+                            showVersionInternal(result.value.artifact, detailResult.value, result.value.version.version, connected)
+                        }
+                    }
+                    is HostCallResult.Failure -> updateActionState(owner) {
+                        it.copy(actionError = detailResult.error.displayMessage ?: strings.versionsLoadFailed())
                     }
                 }
-                is HostCallResult.Failure -> updateActionState(owner) {
-                    it.copy(actionError = detailResult.error.displayMessage ?: strings.versionsLoadFailed())
-                }
+            }
+            is HostCallResult.Failure -> updateActionState(owner) {
+                val msg = if (result.error.isVersionConflict) strings.versionConflict()
+                else result.error.displayMessage ?: fallbackError
+                it.copy(actionError = msg)
             }
         }
-        is HostCallResult.Failure -> updateActionState(owner) {
-            val msg = if (result.error.isVersionConflict) strings.versionConflict()
-            else result.error.displayMessage ?: fallbackError
-            it.copy(actionError = msg)
-        }
+    } finally {
+        updateActionState(owner) { it.copy(actionBusy = false) }
     }
 }
 
@@ -230,34 +267,40 @@ private suspend fun ArtifactsController.runListInsertMutation(
         return
     }
     mutableState.update { it.copy(actionBusy = true, actionError = null) }
-    val result = call(parityHost)
-    // NOTE: `artifact_create` / `artifact_promote` can be refused as `LocalUiOnly` on phone sessions;
-    // never call `stopOnDenial` (which wipes the offline cache and transitions mounted screens to Denied).
-    if (!cache.current()) return
-    updateActionState(owner) { it.copy(actionBusy = false) }
-    when (result) {
-        is HostCallResult.Success -> {
-            val record = result.value.artifact
-            cache.readList()?.let { cached ->
-                cache.writeList(listOf(record) + cached.value.filterNot { it.artifactId == record.artifactId }, now = nowMs())
-            }
-            mutableState.update { prev ->
-                val nextList = when (val cur = prev.list) {
-                    is ArtifactListState.Ready -> cur.copy(
-                        records = listOf(record) + cur.records.filterNot { it.artifactId == record.artifactId },
-                        source = if (connected) ArtifactSource.Live else cur.source,
-                    )
-                    else -> ArtifactListState.Ready(
-                        records = listOf(record),
-                        source = if (connected) ArtifactSource.Live else ArtifactSource.Unavailable,
-                    )
+    try {
+        val result = safeArtifactCall { call(parityHost) }
+        // NOTE: `artifact_create` / `artifact_promote` can be refused as `LocalUiOnly` on phone sessions;
+        // never call `stopOnDenial` (which wipes the offline cache and transitions mounted screens to Denied).
+        if (!cache.current()) return
+        updateActionState(owner) { it.copy(actionBusy = false) }
+        when (result) {
+            is HostCallResult.Success -> {
+                val record = result.value.artifact
+                withCacheIo {
+                    cache.readList()?.let { cached ->
+                        cache.writeList(listOf(record) + cached.value.filterNot { it.artifactId == record.artifactId }, now = nowMs())
+                    }
                 }
-                prev.copy(list = nextList)
+                mutableState.update { prev ->
+                    val nextList = when (val cur = prev.list) {
+                        is ArtifactListState.Ready -> cur.copy(
+                            records = listOf(record) + cur.records.filterNot { it.artifactId == record.artifactId },
+                            source = if (connected) ArtifactSource.Live else cur.source,
+                        )
+                        else -> ArtifactListState.Ready(
+                            records = listOf(record),
+                            source = if (connected) ArtifactSource.Live else ArtifactSource.Unavailable,
+                        )
+                    }
+                    prev.copy(list = nextList)
+                }
+                onSuccess?.invoke(record)
             }
-            onSuccess?.invoke(record)
+            is HostCallResult.Failure -> updateActionState(owner) {
+                it.copy(actionError = result.error.displayMessage ?: fallbackError)
+            }
         }
-        is HostCallResult.Failure -> updateActionState(owner) {
-            it.copy(actionError = result.error.displayMessage ?: fallbackError)
-        }
+    } finally {
+        updateActionState(owner) { it.copy(actionBusy = false) }
     }
 }

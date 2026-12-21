@@ -7,34 +7,80 @@ import android.content.Intent
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.util.Consumer
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.models.GoatCoreClient
-import si.goat.mobile.navigation.GoatNavigator
-import si.goat.mobile.navigation.GoatThreadRef
+import si.goat.mobile.core.models.WorkspaceSnapshot
+import si.goat.mobile.designsystem.components.LocalGoatHaptics
+import si.goat.mobile.designsystem.components.NoOpGoatHapticEngine
+import si.goat.mobile.designsystem.components.rememberGoatHaptics
 import si.goat.mobile.features.adaptive.keyboard.HardwareKeyboardCommand
 import si.goat.mobile.features.adaptive.keyboard.HardwareKeyboardCommandEffect
 import si.goat.mobile.features.adaptive.keyboard.HardwareKeyboardCommandHost
 import si.goat.mobile.features.adaptive.keyboard.HardwareKeyboardCommandRegistry
 import si.goat.mobile.features.adaptive.palette.CommandPalette
 import si.goat.mobile.features.adaptive.shortcuts.EXTRA_SHORTCUT_HREF
-import si.goat.mobile.features.adaptive.shortcuts.LauncherShortcutsEffect
+import si.goat.mobile.features.adaptive.shortcuts.LauncherShortcutSyncState
+import si.goat.mobile.features.adaptive.shortcuts.RecentThreadShortcutSync
 import si.goat.mobile.features.adaptive.shortcuts.SharedPreferencesRecentThreadShortcutStore
 import si.goat.mobile.features.adaptive.shortcuts.ShortcutManagerCompatPublisher
+import si.goat.mobile.features.adaptive.shortcuts.activeThreadShortcut
 import si.goat.mobile.features.adaptive.shortcuts.launcherShortcutHref
 import si.goat.mobile.features.adaptive.shortcuts.openLauncherShortcut
-import si.goat.mobile.designsystem.components.LocalGoatHaptics
-import si.goat.mobile.designsystem.components.NoOpGoatHapticEngine
-import si.goat.mobile.designsystem.components.rememberGoatHaptics
+import si.goat.mobile.navigation.GoatNavigator
+import si.goat.mobile.navigation.GoatRoute
+import si.goat.mobile.navigation.GoatRouteName
+import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.WorkspaceTab
+
+internal data class AdaptiveShortcutNavProjection(
+    val topRoute: GoatRoute?,
+    val includeNewTask: Boolean,
+    val includeThreads: Boolean,
+)
+
+/** Narrow root projection so 20-host workspace ticks do not recompose [AdaptiveWorkspaceRoot]. */
+internal fun Flow<WorkspaceSnapshot>.adaptiveRootHubConnectedFlow(): Flow<Boolean> =
+    map { it.hosts.isNotEmpty() }.distinctUntilChanged()
+
+/** Narrow shortcut sync projection that suppresses redundant emissions on unrelated workspace ticks. */
+internal fun projectAdaptiveLauncherShortcutState(
+    nav: AdaptiveShortcutNavProjection,
+    snapshot: WorkspaceSnapshot,
+): LauncherShortcutSyncState = LauncherShortcutSyncState(
+    activeThread = activeThreadShortcut(nav.topRoute, snapshot.threads),
+    // Not ready while no machine catalog is bound (RN knownEnvironmentsAtom waits for catalog.isReady).
+    knownEnvironmentIds = if (snapshot.connectionState is CoreConnectionState.Unbound) {
+        null
+    } else {
+        snapshot.hosts.mapTo(HashSet(snapshot.hosts.size)) { it.id }
+    },
+    includeNewTask = nav.includeNewTask,
+    includeThreads = nav.includeThreads,
+)
+
+internal fun adaptiveLauncherShortcutSyncFlow(
+    navFlow: Flow<AdaptiveShortcutNavProjection>,
+    workspaceFlow: Flow<WorkspaceSnapshot>,
+): Flow<LauncherShortcutSyncState> = combine(
+    navFlow.distinctUntilChanged(),
+    workspaceFlow,
+    ::projectAdaptiveLauncherShortcutState,
+).distinctUntilChanged()
 
 /**
  * The workspace root for every window size, the one call the shell mounts around its navigator (RN Stack.tsx:
@@ -57,7 +103,9 @@ fun AdaptiveWorkspaceRoot(
     compactContent: @Composable () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val snapshot by coreClient.workspace.collectAsStateWithLifecycle()
+    val hubConnected by remember(coreClient) {
+        coreClient.workspace.adaptiveRootHubConnectedFlow()
+    }.collectAsStateWithLifecycle(initialValue = coreClient.workspace.value.hosts.isNotEmpty())
     val controller = rememberAdaptiveWorkspaceController()
     val registry = remember { HardwareKeyboardCommandRegistry() }
     var paletteOpen by rememberSaveable { mutableStateOf(false) }
@@ -70,13 +118,17 @@ fun AdaptiveWorkspaceRoot(
     val haptics = if (providedHaptics === NoOpGoatHapticEngine) systemHaptics else providedHaptics
     // RN onCommand "copyThreadReference" (HardwareKeyboardCommandProvider.tsx:98-110, 175-199): the open thread's
     // pull request link when it has one, else the thread as a chip with its context fragment. The palette's
-    // "Copy PR link or thread" runs the same callback.
-    val copyThreadReference: (GoatThreadRef) -> Unit = { ref ->
-        val summary = snapshot.threads.firstOrNull { it.id == ref.threadId && it.environmentId == ref.environmentId }
-        val target = resolveThreadCopyTarget(ref, summary?.title ?: "Thread", summary?.pullRequestUrl)
-        val copied = writeThreadCopyTarget(context, target)
-        if (copied) haptics.lightTap()
-        copyFeedback = CopyFeedback(copied, target is ThreadCopyTarget.PullRequestLink, target.value, System.nanoTime())
+    // "Copy PR link or thread" runs the same callback. Read workspace on demand so root never recomposes on ticks.
+    val copyThreadReference: (GoatThreadRef) -> Unit = remember(coreClient, context, haptics) {
+        { ref ->
+            val summary = coreClient.workspace.value.threads.firstOrNull {
+                it.id == ref.threadId && it.environmentId == ref.environmentId
+            }
+            val target = resolveThreadCopyTarget(ref, summary?.title ?: "Thread", summary?.pullRequestUrl)
+            val copied = writeThreadCopyTarget(context, target)
+            if (copied) haptics.lightTap()
+            copyFeedback = CopyFeedback(copied, target is ThreadCopyTarget.PullRequestLink, target.value, System.nanoTime())
+        }
     }
     HardwareKeyboardCommandHost(
         navigator = navigator,
@@ -96,7 +148,7 @@ fun AdaptiveWorkspaceRoot(
             navigator = navigator,
             controller = controller,
             inboxBadgeCount = inboxBadgeCount,
-            hubConnected = snapshot.hosts.isNotEmpty(),
+            hubConnected = hubConnected,
             onStartNewTask = onStartNewTask,
             sidebar = sidebar,
             homeContent = homeContent,
@@ -115,14 +167,21 @@ fun AdaptiveWorkspaceRoot(
     }
     val store = remember(context) { SharedPreferencesRecentThreadShortcutStore(context.applicationContext) }
     val publisher = remember(context) { ShortcutManagerCompatPublisher(context.applicationContext) }
-    LauncherShortcutsEffect(
-        navigator = navigator,
-        threads = snapshot.threads,
-        // Not ready while no machine catalog is bound (RN knownEnvironmentsAtom waits for catalog.isReady).
-        knownEnvironmentIds = if (snapshot.connectionState is CoreConnectionState.Unbound) null else snapshot.hosts.mapTo(HashSet()) { it.id },
-        store = store,
-        publisher = publisher,
-    )
+    val shortcutSync = remember(store, publisher) {
+        RecentThreadShortcutSync(store = store, publisher = publisher)
+    }
+    LaunchedEffect(coreClient, navigator, shortcutSync) {
+        val navFlow = snapshotFlow {
+            AdaptiveShortcutNavProjection(
+                topRoute = navigator.topRoute,
+                includeNewTask = navigator.canOpen(GoatRouteName.NewTaskProject),
+                includeThreads = navigator.canOpen(GoatRouteName.Thread),
+            )
+        }
+        adaptiveLauncherShortcutSyncFlow(navFlow, coreClient.workspace).collect { state ->
+            shortcutSync.sync(state)
+        }
+    }
     LauncherShortcutIntents(navigator)
 }
 

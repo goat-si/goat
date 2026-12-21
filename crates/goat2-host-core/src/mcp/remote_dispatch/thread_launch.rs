@@ -415,6 +415,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         Ok(placed) => placed,
         Err(refused) => return *refused,
     };
+    let has_managed_repo = managed_repo_root.is_some();
     let mut cwd = managed_repo_root
         .map(|p| p.to_string_lossy().into_owned())
         .or_else(|| args.cwd.clone());
@@ -512,6 +513,24 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             .collect();
         ThreadId::new(format!("thr_{}", &digest[..32]))
     });
+    if matches!(
+        args.workspace_strategy,
+        Some(WorkspaceStrategy::Worktree { .. })
+    ) && !has_managed_repo
+        && launch_id
+            .as_ref()
+            .and_then(|id| host.inner.store.card(id))
+            .is_none()
+        && let Some(refusal) = check_worktree_repository_refusal(
+            &goat2_host_worktree::home_path::expand_home_path(&cwd),
+        )
+        .await
+    {
+        return refusal;
+    }
+    if let Some(refused) = crate::bot::pool_brain::call_deadline_refusal() {
+        return refused;
+    }
     if let Some(key) = &launch_key {
         let mut guard = host
             .inner

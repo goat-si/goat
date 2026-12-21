@@ -16,6 +16,7 @@ public struct LibraryTabView: View {
     }
 
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Environment(\.workspaceTabActive) private var isTabActive
     @Bindable public var workspace: WorkspaceViewModel
     @State private var model: LibraryTabModel
@@ -39,7 +40,11 @@ public struct LibraryTabView: View {
     private var activeMachine: MachineSummary? {
         let shared = LibrarySharedSelection(workspace: workspace)
         return model.activeMachine(
-            in: machines, sharedID: shared.id, revision: shared.revision, threads: workspace.untrackedThreads
+            in: machines,
+            sharedID: shared.id,
+            revision: shared.revision,
+            threads: workspace.untrackedThreads,
+            preferredMachineID: workspace.activeMachine?.id
         )
     }
     private var libraryClient: any GoatLibraryClientProtocol { GoatLibraryClientResolver.resolve(workspace.client) }
@@ -63,6 +68,19 @@ public struct LibraryTabView: View {
         return { addEnvironment() }
     }
 
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+    }
+
+    private func segmentLabel(_ segment: LibrarySegment) -> String {
+        switch segment {
+        case .files: return GoatL10n.string(.filesTitle, locale: effectiveLocale)
+        case .memory: return GoatL10n.string(.memoryTitle, locale: effectiveLocale)
+        case .artifacts:
+            return MobileFeatureL10n.string(.libraryArtifacts, locale: effectiveLocale)
+        }
+    }
+
     public var body: some View {
         let machine = activeMachine
         // Latch the machine delivered to child segments while hidden so HostMemoryBrowserView and
@@ -81,7 +99,7 @@ public struct LibraryTabView: View {
                 onAccountTap: { workspace.presentAccountMenu() },
                 onTrailingTap: { withAnimation(.snappy(duration: 0.2)) { model.toggleSearch() } }
             ) {
-                Text("Library")
+                Text(GoatL10n.string(.libraryTitle, locale: effectiveLocale))
                     .font(GoatTokens.Typography.headerTitle)
                     .foregroundStyle(palette.foreground.color)
             }
@@ -125,8 +143,11 @@ public struct LibraryTabView: View {
                 guard let owner else { return nil }
                 let shared = LibrarySharedSelection(workspace: owner)
                 return model.activeMachine(
-                    in: owner.machines, sharedID: shared.id, revision: shared.revision,
-                    threads: owner.untrackedThreads
+                    in: owner.machines,
+                    sharedID: shared.id,
+                    revision: shared.revision,
+                    threads: owner.untrackedThreads,
+                    preferredMachineID: owner.activeMachine?.id
                 )?.id
             }
         }
@@ -191,8 +212,9 @@ public struct LibraryTabView: View {
         return HStack(spacing: 4) {
             ForEach(LibrarySegment.allCases) { item in
                 let isActive = segment == item
+                let label = segmentLabel(item)
                 Button { select(item) } label: {
-                    Text(item.rawValue)
+                    Text(label)
                         .font(.subheadline.weight(isActive ? .semibold : .medium))
                         .foregroundStyle(isActive ? palette.foreground.color : palette.foregroundMuted.color)
                         .frame(maxWidth: .infinity, minHeight: 36)
@@ -201,7 +223,7 @@ public struct LibraryTabView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(item.rawValue)
+                .accessibilityLabel(label)
                 .accessibilityAddTraits(isActive ? [.isSelected, .isButton] : .isButton)
             }
         }
@@ -220,7 +242,7 @@ public struct LibraryTabView: View {
                 .font(.system(size: 15))
                 .foregroundStyle(palette.iconMuted.color)
                 .accessibilityHidden(true)
-            Text(model.pathLabel(segment: segment, machine: machine))
+            Text(model.pathLabel(segment: segment, machine: machine, locale: effectiveLocale))
                 .font(.footnote)
                 .foregroundStyle(palette.foregroundMuted.color)
                 .lineLimit(1)
@@ -239,11 +261,12 @@ public struct LibraryTabView: View {
                 .accessibilityIdentifier("library-machine-pill")
             case .addEnvironment:
                 if canAddEnvironment {
+                    let pairLabel = GoatL10n.string(.actionPairMachine, locale: effectiveLocale)
                     Button { addEnvironment() } label: {
-                        RNCompactChip(label: "Pair machine", trailingSymbol: "chevron.down", isGlass: true)
+                        RNCompactChip(label: pairLabel, trailingSymbol: "chevron.down", isGlass: true)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Pair machine")
+                    .accessibilityLabel(pairLabel)
                     .accessibilityIdentifier("library-machine-pill")
                 }
             }

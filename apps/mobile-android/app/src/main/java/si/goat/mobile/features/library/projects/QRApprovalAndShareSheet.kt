@@ -1,5 +1,8 @@
 package si.goat.mobile.features.library.projects
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -190,12 +193,13 @@ private fun SuccessBlock(mesh: Boolean, onClose: () -> Unit) {
         color = colors.foreground,
         style = MaterialTheme.typography.bodyMedium,
     )
+    val doneLabel = stringResource(R.string.action_done)
     Button(
         onClick = onClose,
-        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics { contentDescription = "Done" },
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics { contentDescription = doneLabel },
         colors = ButtonDefaults.buttonColors(containerColor = colors.foreground, contentColor = colors.screen),
     ) {
-        Text("Done", style = MaterialTheme.typography.labelMedium)
+        Text(doneLabel, style = MaterialTheme.typography.labelMedium)
     }
 }
 
@@ -247,12 +251,13 @@ private fun ReviewBlock(
     }
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
         // QrApprovalSheet.tsx:751-777
+        val declineLabel = stringResource(R.string.inbox_queue_decline)
         TextButton(
             onClick = onClose,
             enabled = state.phase != QrApprovalPhase.SIGNING,
-            modifier = Modifier.weight(1f).heightIn(min = 48.dp).semantics { contentDescription = "Decline" },
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp).semantics { contentDescription = declineLabel },
         ) {
-            Text("Decline", color = colors.foreground, style = MaterialTheme.typography.labelMedium)
+            Text(declineLabel, color = colors.foreground, style = MaterialTheme.typography.labelMedium)
         }
         Button(
             onClick = onApprove,

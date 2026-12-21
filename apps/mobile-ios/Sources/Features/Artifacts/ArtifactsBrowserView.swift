@@ -5,6 +5,7 @@ import SwiftUI
 /// ellipsis pushes it with the More sheet open (`LibraryTabScreen.tsx:521-531`).
 public struct ArtifactsBrowserView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable var model: ArtifactsBrowserModel
     let connected: Bool
     let connecting: Bool
@@ -42,6 +43,10 @@ public struct ArtifactsBrowserView: View {
         let machineID: String
     }
 
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+    }
+
     public var body: some View {
         content
             .task(id: LoadKey(connected: connected, refreshKey: refreshKey)) {
@@ -65,7 +70,11 @@ public struct ArtifactsBrowserView: View {
             let copy = model.errorCopy(message: message, connected: connected)
             LibraryMessageCard(title: copy.title, message: copy.body) {
                 if connected, model.canLoad {
-                    LibraryCapsuleButton("Retry", accessibilityLabel: "Retry loading artifacts", isPrimary: true) {
+                    LibraryCapsuleButton(
+                        GoatL10n.string(.actionRetry, locale: effectiveLocale),
+                        accessibilityLabel: "Retry loading artifacts",
+                        isPrimary: true
+                    ) {
                         Task { await model.loadList(connected: connected) }
                     }
                 }
@@ -83,11 +92,14 @@ public struct ArtifactsBrowserView: View {
             LibraryFlowLayout(spacing: 8) {
                 ForEach(ArtifactsModel.kindFilters, id: \.value) { filter in
                     let isSelected = model.kind == filter.value
+                    let filterTitle = filter.value == "all"
+                        ? GoatL10n.string(.commonAll, locale: effectiveLocale)
+                        : filter.label
                     Button {
                         model.kind = filter.value
                     } label: {
                         // RN `ArtifactsBrowser.tsx:890-896` (Screenshot 8): rounded-full capsule pills (px-3 py-2, 14pt).
-                        Text(filter.label)
+                        Text(filterTitle)
                             .font(.system(size: 14, weight: .regular))
                             .foregroundStyle(isSelected ? palette.primaryForeground.color : palette.foreground.color)
                             .padding(.horizontal, 12)
@@ -115,7 +127,7 @@ public struct ArtifactsBrowserView: View {
                 .accessibilityIdentifier("artifacts-empty")
             }
             if let groups, !groups.pinned.isEmpty {
-                group(title: "Pinned", records: groups.pinned, source: source)
+                group(title: GoatL10n.string(.threadsPinned, locale: effectiveLocale), records: groups.pinned, source: source)
             }
             if let groups, !groups.recent.isEmpty {
                 group(title: "Recent", records: groups.recent, source: source)

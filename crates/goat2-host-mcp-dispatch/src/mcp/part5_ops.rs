@@ -199,6 +199,30 @@ pub(crate) async fn authorize_host(
     args: &Value,
 ) -> Result<(), SurfaceError> {
     match path {
+        "thread.delete" => {
+            let decoded: ThreadDeleteArgs = serde_json::from_value(args.clone()).map_err(|e| {
+                SurfaceError::new(
+                    ErrorCode::InvalidRequest,
+                    "invalid_params",
+                    e.to_string(),
+                    false,
+                )
+            })?;
+            if !decoded.confirm {
+                return Err(SurfaceError::new(
+                    ErrorCode::InvalidRequest,
+                    "invalid_params",
+                    "confirm must be true",
+                    false,
+                ));
+            }
+            authorize_thread_delete_caller(host, caller).map_err(|e| *e)?;
+            // Missing targets must reach the keyed replay before ownership is checked again.
+            if host.store().card(&decoded.thread_id).is_some() {
+                authorize_thread_delete(host, caller, &decoded.thread_id).map_err(|e| *e)?;
+            }
+            Ok(())
+        }
         "project.clone" => {
             let decoded: ProjectCloneArgs = serde_json::from_value(args.clone()).map_err(|e| {
                 SurfaceError::new(
@@ -390,9 +414,154 @@ pub(crate) async fn handle_host(
         "worktree.restore" => Some(handle_worktree_restore(host, caller, args).await),
         "project.clone" => Some(handle_project_clone(host, caller, args).await),
         "project.delete" => Some(handle_project_delete(host, caller, args).await),
+        "thread.delete" => Some(handle_thread_delete(host, caller, args).await),
         "thread.diff" => Some(handle_thread_diff(host, caller, args).await),
         "queue.promote_to_steer" => Some(handle_queue_promote_to_steer(host, caller, args).await),
         _ => None,
+    }
+}
+
+fn authorize_thread_delete_caller(host: &Host, caller: &Caller) -> Result<(), Box<SurfaceError>> {
+    let denied = || {
+        Box::new(SurfaceError::new(
+            ErrorCode::PermissionDenied,
+            "not_your_child",
+            "Only a bot may delete its own local worker or launched thread.",
+            false,
+        ))
+    };
+    if goat2_host_ports::core::mcp_ops::outside_client_for_caller(caller).is_some()
+        || crate::auth::active_remote_mcp().is_some()
+    {
+        return Err(denied());
+    }
+    let owner = host.store().card(&caller.thread_id).ok_or_else(denied)?;
+    if caller.kind != ThreadKind::Bot || owner.kind != ThreadKind::Bot {
+        return Err(denied());
+    }
+    Ok(())
+}
+
+fn authorize_thread_delete(
+    host: &Host,
+    caller: &Caller,
+    thread: &ThreadId,
+) -> Result<(), Box<SurfaceError>> {
+    authorize_thread_delete_caller(host, caller)?;
+    let denied = || {
+        Box::new(SurfaceError::new(
+            ErrorCode::PermissionDenied,
+            "not_your_child",
+            "Only a bot may delete its own local worker or launched thread.",
+            false,
+        ))
+    };
+    if thread == &caller.thread_id {
+        return Err(denied());
+    }
+    let target = resolve_thread_target(host, caller, Some(thread))?;
+    let worker = target.kind == ThreadKind::Worker
+        && target
+            .parent
+            .as_ref()
+            .is_some_and(|parent| parent.thread_id == caller.thread_id);
+    let launch = host
+        .remote_dispatch()
+        .is_local_launch_of(&caller.thread_id, thread)
+        || target.launched_by.as_ref().is_some_and(|launch| {
+            launch.environment_id.is_none()
+                && launch.thread_id.as_str() == caller.thread_id.as_str()
+        });
+    if target.kind == ThreadKind::Bot || !(worker || launch) {
+        return Err(denied());
+    }
+    Ok(())
+}
+
+async fn handle_thread_delete(host: &Host, caller: &Caller, args: Value) -> SurfaceResult {
+    let args: ThreadDeleteArgs = match serde_json::from_value(args) {
+        Ok(args) => args,
+        Err(e) => {
+            return SurfaceResult::err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                e.to_string(),
+                false,
+            );
+        }
+    };
+    if !args.confirm {
+        return SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "invalid_params",
+            "confirm must be true",
+            false,
+        );
+    }
+    if let Err(e) = authorize_thread_delete(host, caller, &args.thread_id) {
+        return SurfaceResult::Error { error: *e };
+    }
+    let cell = super::code_run::current_active_code_cell();
+    let mut scope = format!(
+        "thread.delete:{}",
+        json!([args.client_request_id, args.thread_id])
+    );
+    if let Some(ctx) = cell {
+        scope.push_str(&format!(
+            ":codecell:{}:{}:{}",
+            ctx.lineage_id, ctx.step_index, ctx.fingerprint
+        ));
+    }
+    let title = host
+        .store()
+        .card(&args.thread_id)
+        .map(|card| card.title.to_string())
+        .unwrap_or_default();
+    let summary = clamp_chars(
+        &format!(
+            "Delete thread '{}' ({})?",
+            clamp_chars(&title, 100),
+            args.thread_id
+        ),
+        NEEDS_YOU_SUMMARY_MAX_CHARS,
+    );
+    let reason = clamp_chars(
+        &format!(
+            "Approve this exact deletion of thread '{}' ({}) via thread.delete (clientRequestId '{}').",
+            clamp_chars(&title, 100),
+            args.thread_id,
+            args.client_request_id
+        ),
+        REQUEST_CONTEXT_MAX_CHARS,
+    );
+    if let Err(result) = ensure_delete_human_approval(
+        host,
+        caller,
+        scope,
+        summary,
+        reason,
+        "A person must approve this thread deletion.".into(),
+        "thread.delete",
+    )
+    .await
+    {
+        return result;
+    }
+    let _fenced = host.fence_lock(&caller.thread_id).lock_owned().await;
+    if !caller_live_for_approval(host, caller) {
+        return SurfaceResult::err(
+            ErrorCode::FailedPrecondition,
+            "no_active_run",
+            "The calling run has ended.",
+            false,
+        );
+    }
+    if let Err(e) = authorize_thread_delete(host, caller, &args.thread_id) {
+        return SurfaceResult::Error { error: *e };
+    }
+    match host.delete_idle_thread_maybe_receipt(&args.thread_id).await {
+        Ok(_) => SurfaceResult::ok(json!({"deleted": true, "threadId": args.thread_id})),
+        Err(e) => SurfaceResult::err(e.code.code(), e.code.as_str(), e.message, false),
     }
 }
 
@@ -1225,6 +1394,9 @@ fn delete_approval_standing_in(
                     let state = match resolved.outcome {
                         RequestOutcome::Accept => DeleteApprovalStanding::Allowed,
                         RequestOutcome::Decline => DeleteApprovalStanding::Declined,
+                        RequestOutcome::AcceptForSession if scope.starts_with("thread.delete:") => {
+                            DeleteApprovalStanding::Declined
+                        }
                         _ => DeleteApprovalStanding::Ask(grant_attempt_id(
                             &base,
                             n.saturating_add(1),
@@ -1299,6 +1471,29 @@ async fn ensure_project_delete_human_approval(
         project.id,
     );
 
+    ensure_delete_human_approval(
+        host,
+        caller,
+        scope,
+        summary,
+        reason,
+        handoff_title,
+        "project.delete",
+    )
+    .await
+}
+
+#[allow(clippy::result_large_err)] // reason: the shared MCP refusal type is returned by value
+async fn ensure_delete_human_approval(
+    host: &Host,
+    caller: &Caller,
+    scope: String,
+    summary: String,
+    reason: String,
+    handoff_title: String,
+    path: &'static str,
+) -> Result<(), SurfaceResult> {
+    let active_code_cell = super::code_run::current_active_code_cell();
     let _fenced = host.fence_lock(&caller.thread_id).lock_owned().await;
     if !caller_live_for_approval(host, caller) {
         return Err(SurfaceResult::err(
@@ -1385,7 +1580,7 @@ async fn ensure_project_delete_human_approval(
             .map_err(|e| {
                 tracing::warn!(
                     target: "goat2_host::mcp",
-                    "project.delete approval request not opened: {e}"
+                    "{path} approval request not opened: {e}"
                 );
             })?;
         Ok(DeleteApprovalStanding::Pending(id))
@@ -1395,7 +1590,7 @@ async fn ensure_project_delete_human_approval(
         SurfaceResult::err(
             ErrorCode::Unavailable,
             "unavailable",
-            "Project deletion approval could not be checked; nothing ran. Try again.",
+            format!("{path} approval could not be checked; nothing ran. Try again."),
             true,
         )
     })?
@@ -1403,7 +1598,7 @@ async fn ensure_project_delete_human_approval(
         SurfaceResult::err(
             ErrorCode::Unavailable,
             "unavailable",
-            "Project deletion approval could not be checked; nothing ran. Try again.",
+            format!("{path} approval could not be checked; nothing ran. Try again."),
             true,
         )
     })?;
@@ -1413,7 +1608,7 @@ async fn ensure_project_delete_human_approval(
         DeleteApprovalStanding::Declined => Err(SurfaceResult::err(
             ErrorCode::PermissionDenied,
             "capability_denied",
-            "A person declined project.delete for this call.",
+            format!("A person declined {path} for this call."),
             false,
         )),
         DeleteApprovalStanding::Pending(id) | DeleteApprovalStanding::Ask(id) => {
@@ -1425,11 +1620,11 @@ async fn ensure_project_delete_human_approval(
                     title: handoff_title,
                     state: "pending".to_owned(),
                     expires_at: None,
-                    target_path: "project.delete".to_owned(),
+                    target_path: path.to_owned(),
                 },
                 next: Some(NextCall {
                     after: "approval".to_owned(),
-                    path: "project.delete".to_owned(),
+                    path: path.to_owned(),
                     args: None,
                 }),
                 cell_abort: None,

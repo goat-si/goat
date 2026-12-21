@@ -52,8 +52,15 @@ export type RedactSpan = {
   start: number;
   end: number;
   priority: number;
+  ruleId?: string;
   format?: MarkerFormat;
 };
+
+export interface SecretTextSpan {
+  readonly start: number;
+  readonly end: number;
+  readonly ruleId: string;
+}
 
 type SpanRange = { start: number; end: number };
 
@@ -224,10 +231,11 @@ function buildCredentialSpan(
       start: baseOffset + start,
       end: baseOffset + end,
       priority,
+      ruleId: rule.id,
       format: { prefix, suffix: wrap },
     };
   }
-  return { start: baseOffset + start, end: baseOffset + end, priority };
+  return { start: baseOffset + start, end: baseOffset + end, priority, ruleId: rule.id };
 }
 
 function collectCredentialSpansInSlice(
@@ -443,4 +451,79 @@ export function redactSnapshot(
     rendered = renderSpans(text, mergedExposed, allProtected, helpers.replacement);
   }
   return rendered.text;
+}
+
+/**
+ * Collects merged secret spans for a chosen ordered list of compiled rules without mutating or
+ * rendering `snapshot`. For `bearer-auth` (whose `keep` ends right after `"Bearer"`), advances
+ * `start` past leading ASCII spaces/tabs so callers get exact token coordinates with no leading
+ * whitespace.
+ */
+export function collectRuleSpans(
+  snapshot: string,
+  orderedRules: readonly CompiledRule[],
+  helpers: SnapshotHelpers,
+): SecretTextSpan[] {
+  if (snapshot.length === 0 || orderedRules.length === 0) return [];
+  const allRules = orderedRules.map((compiled, priority) => ({ priority, compiled }));
+
+  const pemCandidates: RedactSpan[] = [];
+  for (const { priority, compiled } of allRules) {
+    if (isPemRule(compiled.rule)) {
+      collectCredentialSpansInSlice(snapshot, 0, compiled, priority, helpers, [], pemCandidates);
+    }
+  }
+  const mergedPems = mergeSpans(pemCandidates);
+  const pemBlocks: SpanRange[] = [];
+  for (const span of mergedPems) {
+    if (span.start < span.end) pemBlocks.push({ start: span.start, end: span.end });
+  }
+  const segments = nonPemSegments(snapshot.length, pemBlocks);
+
+  const candidates: RedactSpan[] = [...mergedPems];
+  for (const { priority, compiled } of allRules) {
+    if (isPemRule(compiled.rule)) continue;
+    if (compiled.rule.kind === "luhn") {
+      for (const seg of segments) {
+        const slice = seg.start === 0 && seg.end === snapshot.length ? snapshot : snapshot.slice(seg.start, seg.end);
+        helpers.collectCardsInSlice(slice, seg.start, compiled, priority, candidates);
+      }
+      continue;
+    }
+    const rawCount = candidates.length;
+    if (isStructuralRule(compiled.rule)) {
+      collectCredentialSpansInSlice(snapshot, 0, compiled, priority, helpers, pemBlocks, candidates);
+      if (pemBlocks.length > 0 && needsPemBoundaryStartCheck(compiled.rule)) {
+        for (const seg of segments) {
+          if (seg.start > 0) {
+            const slice = snapshot.slice(seg.start, seg.end);
+            collectBoundaryStartSpan(slice, seg.start, compiled, priority, helpers, candidates);
+          }
+        }
+      }
+    } else {
+      for (const seg of segments) {
+        const slice = seg.start === 0 && seg.end === snapshot.length ? snapshot : snapshot.slice(seg.start, seg.end);
+        collectCredentialSpansInSlice(slice, seg.start, compiled, priority, helpers, [], candidates);
+      }
+    }
+    if (compiled.rule.id === "bearer-auth") {
+      for (let i = rawCount; i < candidates.length; i++) {
+        const span = candidates[i];
+        if (!span) continue;
+        while (span.start < span.end && (snapshot.charCodeAt(span.start) === 32 || snapshot.charCodeAt(span.start) === 9)) {
+          span.start += 1;
+        }
+      }
+    }
+  }
+
+  const merged = mergeSpans(candidates);
+  const out: SecretTextSpan[] = [];
+  for (const span of merged) {
+    if (span.start < span.end) {
+      out.push({ start: span.start, end: span.end, ruleId: span.ruleId ?? "unknown" });
+    }
+  }
+  return out;
 }

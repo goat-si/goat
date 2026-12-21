@@ -224,15 +224,21 @@ extension ThreadListPartition {
                             launcherEnvironmentID: child.launchOrigin?.environmentID,
                             isSubagentLineage: child.parentThreadID != nil
                         )
-                    // C-Gate P1-3: local `parent.threadId` workers are never settled individually;
-                    // settling their parent must keep finished workers folded under it instead of
-                    // exploding them into the top-level Active list (matching RN's remoteTask rule).
+                    // C-Gate P1-3 + Build 12 Bug C.3: local `parent.threadId` subagents are never individually
+                    // read or settled; settling their parent keeps finished workers folded under it, AND an
+                    // unread finished local subagent (`.unseen`) must NEVER lift a settled/idle parent into Priority.
                     let isLocalSubagent = child.organizedParent == .unspecified
                         && child.parentThreadID != nil
-                        && child.launchOrigin == nil
-                    let effectiveLift: LaunchLift? = isRemoteTask
-                        ? ((childLift == .approval || childLift == .input) ? childLift : nil)
-                        : childLift
+                    let effectiveLift: LaunchLift? = if isRemoteTask {
+                        (childLift == .approval || childLift == .input) ? childLift : nil
+                    } else if isLocalSubagent {
+                        (childLift == .unseen) ? nil : childLift
+                    } else {
+                        childLift
+                    }
+                    if isRemoteTask || isLocalSubagent {
+                        unseenChildIDs.remove(childID)
+                    }
                     let stays = staysFoldedUnderLauncher(
                         childLift: effectiveLift,
                         childSettled: isRemoteTask || isLocalSubagent || childState.settled,

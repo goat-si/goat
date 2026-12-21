@@ -3,6 +3,7 @@ import SwiftUI
 /// RN BotsTabScreen: header, pinned faces, rows, pair card, offline strip, pending, new-bot sheet.
 public struct BotsTabView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Environment(\.workspaceTabActive) private var isTabActive
     @Bindable public var workspace: WorkspaceViewModel
     @State private var viewModel: BotsViewModel
@@ -15,6 +16,10 @@ public struct BotsTabView: View {
         self.workspace = workspace
         _viewModel = State(initialValue: BotsViewModel())
         _routes = State(initialValue: BotsTabRoutes.attached(to: workspace))
+    }
+
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
     }
 
     public var body: some View {
@@ -31,7 +36,7 @@ public struct BotsTabView: View {
             tabMounted = true
             syncComputer()
             if let liveBots = workspace.snapshot?.bots, !liveBots.isEmpty {
-                viewModel.recordLiveRoster(liveBots)
+                viewModel.recordLiveRosterAsync(liveBots)
             }
             armRecovery()
         }
@@ -41,8 +46,15 @@ public struct BotsTabView: View {
         }
         .onChange(of: workspace.snapshot?.bots) { _, liveBots in
             if let liveBots, !liveBots.isEmpty {
-                viewModel.recordLiveRoster(liveBots)
+                viewModel.recordLiveRosterAsync(liveBots)
             }
+        }
+        .task(id: offlinePreloadTaskID) {
+            let liveBots = workspace.snapshot?.bots ?? []
+            guard liveBots.isEmpty else { return }
+            let machines = workspace.snapshot?.machines ?? []
+            guard !machines.isEmpty else { return }
+            await viewModel.preloadOfflineBotsIfNeeded(for: machines)
         }
         .onChange(of: workspace.snapshot?.activeMachine?.id) { _, machineID in
             viewModel.computerID = machineID ?? ""
@@ -61,7 +73,7 @@ public struct BotsTabView: View {
             .environment(\.goatPalette, palette)
         }
         .alert(
-            newBotAlert?.title ?? "New bot",
+            newBotAlert?.title ?? GoatL10n.string(.botsNew, locale: effectiveLocale),
             isPresented: Binding(
                 get: { newBotAlert != nil },
                 set: { if !$0 { newBotAlert = nil } }
@@ -78,7 +90,7 @@ public struct BotsTabView: View {
         return WorkspaceTabHeader(
             accountInitials: workspace.accountInitials,
             trailingSymbol: "plus",
-            trailingAccessibilityLabel: "New bot",
+            trailingAccessibilityLabel: GoatL10n.string(.botsNew, locale: effectiveLocale),
             // P5A2-03: with no machine the plus leads only to Add Environment; hidden until that route is registered.
             trailingVisible: BotsNewBotGate.plusVisible(newBotContext, addEnvironmentAvailable: routes.addEnvironmentAvailable()),
             onAccountTap: { workspace.presentAccountMenu() },
@@ -113,6 +125,7 @@ public struct BotsTabView: View {
             BotsPendingSkeleton(
                 bodyState: pending,
                 showRecovery: viewModel.recoveryVisible,
+                isRetrying: viewModel.isRetryingSync,
                 onRecover: recoveryAction(pending.recovery)
             )
         case .pairCard:
@@ -149,7 +162,7 @@ public struct BotsTabView: View {
                     Text("No bots available yet.")
                         .font(.system(size: 14))
                         .foregroundStyle(palette.foregroundMuted.color)
-                    Button("Refresh") {
+                    Button(GoatL10n.string(.actionRefresh, locale: effectiveLocale)) {
                         Task { await workspace.refresh() }
                     }
                     .font(.system(size: 14, weight: .medium))
@@ -164,7 +177,11 @@ public struct BotsTabView: View {
                 .padding(.horizontal, 20)
             }
             if let strip {
-                BotsConnectionCard(strip: strip, onRecover: recoveryAction(strip.recovery))
+                BotsConnectionCard(
+                    strip: strip,
+                    isRetrying: viewModel.isRetryingSync,
+                    onRecover: recoveryAction(strip.recovery)
+                )
             }
         }
     }
@@ -179,11 +196,17 @@ public struct BotsTabView: View {
         }
     }
 
+    private var offlinePreloadTaskID: String {
+        let machineIDs = (workspace.snapshot?.machines ?? []).map(\.id).joined(separator: ",")
+        let hasLive = !(workspace.snapshot?.bots ?? []).isEmpty
+        return "\(viewModel.computerID)|\(hasLive)|\(machineIDs)"
+    }
+
     private func resolvedEffectiveBots(machines: [MachineSummary]) -> [BotRosterItem] {
         let liveBots = workspace.snapshot?.bots ?? []
-        return liveBots.isEmpty
-            ? viewModel.cachedOfflineBots(for: machines)
-            : liveBots
+        guard liveBots.isEmpty else { return liveBots }
+        let pairedIDs = Set(machines.map(\.id))
+        return viewModel.preloadedOfflineBots.filter { pairedIDs.contains($0.machineID) }
     }
 
     var bodyState: BotsBodyState {
@@ -287,17 +310,37 @@ public struct BotsTabView: View {
     private func open(_ entry: BotRosterEntry, in bots: [BotRosterItem]) {
         // RN selects GoatBot for every bot: no member id for the main bot, and a member with no session thread names
         // the roster's machine (BotsTabScreen.tsx:495-510).
-        guard let item = bots.first(where: { $0.id == entry.id }) else { return }
+        guard let item = bots.first(where: { entry.matches($0) }) else { return }
         routes.openGoatBotRoute(BotsOpenRouting.goatBotRoute(kind: entry.kind, bot: item))
+    }
+
+    /// Executes a Bots tab recovery control. `.retry` (`Try again`) ALWAYS refreshes in place on the
+    /// Bots tab and never pushes a screen onto the navigation stack.
+    @MainActor
+    static func performRecovery(
+        _ recovery: BotsRecoveryControl?,
+        viewModel: BotsViewModel,
+        routes: BotsTabRoutes,
+        machines: () -> [MachineSummary]
+    ) async {
+        guard let recovery else { return }
+        switch recovery.kind {
+        case .retry:
+            await viewModel.retrySync(using: routes.refresh, machines: machines)
+        case .manageMachines:
+            routes.openMachinesSettings?()
+        }
     }
 
     private func recover(_ recovery: BotsRecoveryControl?) {
         guard let recovery else { return }
-        switch recovery.kind {
-        case .retry:
-            Task { await routes.refresh() }
-        case .manageMachines:
-            routes.openMachinesSettings?()
+        Task {
+            await Self.performRecovery(
+                recovery,
+                viewModel: viewModel,
+                routes: routes,
+                machines: { workspace.machines }
+            )
         }
     }
 

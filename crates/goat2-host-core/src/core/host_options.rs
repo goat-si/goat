@@ -299,6 +299,7 @@ pub struct HostOptions {
     /// past it the least recently used idle ones are dropped. Watched and running threads are
     /// never dropped. Defaults to [live_residency::LIVE_IDLE_BUDGET_BYTES]; tests shrink it.
     pub live_idle_budget_bytes: u64,
+    pub archive_teardown_grace: Duration,
 }
 
 #[doc(hidden)]
@@ -493,6 +494,7 @@ impl HostOptions {
             before_out_of_band_interrupt_hook: None,
             after_stop_request_armed_hook: None,
             live_idle_budget_bytes: live_residency::LIVE_IDLE_BUDGET_BYTES,
+            archive_teardown_grace: Duration::from_secs(60),
         }
     }
 

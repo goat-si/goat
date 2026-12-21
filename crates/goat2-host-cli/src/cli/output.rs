@@ -23,7 +23,7 @@ pub fn format_outcome(
     json_mode: bool,
 ) -> CliOutput {
     if json_mode {
-        format_json(outcome)
+        format_json(outcome, command)
     } else {
         format_human(outcome, command)
     }
@@ -39,10 +39,27 @@ fn redact_output_value(value: &mut Value) {
     crate::auth::client_tokens::redact_client_tokens_value(value);
 }
 
-fn format_json(outcome: &CliOutcome) -> CliOutput {
+fn strip_phone_pending_sas_codes(value: &mut Value, command: Option<&CliCommand>) {
+    if matches!(
+        command,
+        Some(CliCommand::Connect(crate::connect::ConnectCommand::Phone(
+            crate::connect::ConnectPhoneCommand::Pending
+        )))
+    ) && let Some(requests) = value.get_mut("requests").and_then(Value::as_array_mut)
+    {
+        for req in requests {
+            if let Some(obj) = req.as_object_mut() {
+                obj.remove("code");
+            }
+        }
+    }
+}
+
+fn format_json(outcome: &CliOutcome, command: Option<&CliCommand>) -> CliOutput {
     let mut payload = match outcome {
         CliOutcome::Applied(value) => {
             let mut redacted = value.clone();
+            strip_phone_pending_sas_codes(&mut redacted, command);
             redact_output_value(&mut redacted);
             match redacted {
                 Value::Object(entries) => {

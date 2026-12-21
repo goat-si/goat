@@ -71,11 +71,18 @@ pub(super) fn validate_policy_path(
     reject_root: bool,
 ) -> Result<(), SandboxError> {
     let Some(raw) = path.to_str() else {
-        return Err(SandboxError::InvalidPath {
-            field,
-            path: path.to_string_lossy().into_owned(),
-            reason: "path must be valid UTF-8",
-        });
+        #[cfg(unix)]
+        {
+            return validate_raw_unix_policy_path(field, path, reject_root);
+        }
+        #[cfg(not(unix))]
+        {
+            return Err(SandboxError::InvalidPath {
+                field,
+                path: path.to_string_lossy().into_owned(),
+                reason: "path must be valid UTF-8",
+            });
+        }
     };
 
     if raw.is_empty() {
@@ -150,5 +157,75 @@ pub(super) fn validate_policy_path(
         }
     }
 
+    Ok(())
+}
+
+/// Validate a non-UTF-8 Unix raw-byte path (`OsStrExt::as_bytes`) without lossy UTF-8 conversion.
+///
+/// Platforms that require UTF-8 (macOS SBPL, Windows Win32/ACL, Linux Landlock) continue to
+/// enforce UTF-8 in their own planners; Linux Bubblewrap consumes raw `OsString` paths directly.
+#[cfg(unix)]
+fn validate_raw_unix_policy_path(
+    field: &'static str,
+    path: &Path,
+    reject_root: bool,
+) -> Result<(), SandboxError> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let bytes = path.as_os_str().as_bytes();
+    let diag_path = || format!("<non-utf8-unix-path len={}>", bytes.len());
+
+    if bytes.is_empty() {
+        return Err(SandboxError::InvalidPath {
+            field,
+            path: diag_path(),
+            reason: "path must not be empty",
+        });
+    }
+    if bytes.contains(&0) {
+        return Err(SandboxError::InvalidPath {
+            field,
+            path: diag_path(),
+            reason: "path must not contain NUL bytes",
+        });
+    }
+    if bytes[0] != b'/' {
+        return Err(SandboxError::InvalidPath {
+            field,
+            path: diag_path(),
+            reason: "path must be absolute",
+        });
+    }
+    if path.components().any(|c| matches!(c, Component::ParentDir))
+        || bytes[1..]
+            .split(|&b| b == b'/' || b == b'\\')
+            .any(|seg| seg == b"..")
+    {
+        return Err(SandboxError::InvalidPath {
+            field,
+            path: diag_path(),
+            reason: "path must not contain parent-directory traversal (`..`)",
+        });
+    }
+    if reject_root {
+        let has_non_trivial = bytes[1..]
+            .split(|&b| b == b'/' || b == b'\\')
+            .any(|seg| !seg.is_empty() && seg != b".");
+        if !has_non_trivial {
+            return Err(SandboxError::InvalidPath {
+                field,
+                path: diag_path(),
+                reason: "filesystem or drive root is forbidden for write access",
+            });
+        }
+        let normalized = crate::unix_paths::normalize_lexical_unix_bytes(bytes);
+        if crate::unix_paths::is_static_forbidden_write_root_bytes(&normalized) {
+            return Err(SandboxError::InvalidPath {
+                field,
+                path: diag_path(),
+                reason: "system or top-level root is forbidden for write access",
+            });
+        }
+    }
     Ok(())
 }

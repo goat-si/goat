@@ -189,13 +189,15 @@ internal fun goatBot(snapshot: SettingsSuiteSnapshot): SettingsPage {
                     ),
                 )
                 val modelControl = if (prefs.modelChoices.isNotEmpty()) {
-                    val idx = prefs.modelChoices.indexOfFirst { it.label == prefs.model || it.id == prefs.model }
+                    val idx = prefs.modelChoices.indexOfFirst {
+                        it.canonicalModelId == prefs.model || it.label == prefs.model || it.id == prefs.model
+                    }
                     SettingsControl.Choice(
                         id = SettingsControlIds.GOAT_BOT_MODEL_PICKER,
                         label = "GOAT Bot model",
                         options = prefs.modelChoices.map { "${it.label} (${it.provider})" },
                         selectedIndex = if (idx >= 0) idx else 0,
-                        subtitle = prefs.model.ifBlank { "Not chosen yet" },
+                        subtitle = SettingsGoatBotLogic.displayModelLabel(prefs),
                     )
                 } else {
                     info("goatBot.model", "GOAT Bot model", prefs.model.ifBlank { "Not chosen yet" })
@@ -270,7 +272,7 @@ private fun buildBackupModelsSection(
                 )
             }
             SettingsGoatBotLogic.availableBackupChoices(prefs)
-                .filter { choice -> pending.none { it.id == choice.id || it.model == choice.label } }
+                .filter { choice -> pending.none { it.id == choice.id || it.model == choice.canonicalModelId || it.model == choice.label } }
                 .forEach { choice ->
                     val cross = choice.provider != fromProvider
                     add(
@@ -281,10 +283,9 @@ private fun buildBackupModelsSection(
                             enabled = homeConnected && prefs.canEditModel,
                             effect = if (cross) {
                                 SettingsActionEffect.Confirm(
-                                    SettingsConfirmation.AllowBackupModel(
-                                        bot = botName,
-                                        model = choice.label,
-                                        provider = choice.provider,
+                                    SettingsGoatBotLogic.allowBackupModelConfirmation(
+                                        botName = botName,
+                                        choice = choice,
                                         fromProvider = fromProvider,
                                     ),
                                 )

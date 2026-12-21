@@ -755,6 +755,11 @@ impl WebhookIngressGateway {
         let secret = match secret {
             Some(secret) => secret,
             None => {
+                // The stored secret is authoritative: an endpoint an Auto-Hub transfer activated (or another
+                // gateway over the same store registered) keeps its secret without a restart.
+                if self.store.is_some() {
+                    self.refresh_endpoint_from_store_locked(&webhook_id)?;
+                }
                 let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
                 state
                     .endpoints
@@ -848,8 +853,114 @@ impl WebhookIngressGateway {
             .unwrap_or_else(|p| p.into_inner())
     }
 
+    /// Re-read one endpoint (config, scheme, secret and live replay keys) from the shared store and make this
+    /// gateway's in-memory view match it: `Ok(false)` and the endpoint dropped when the store no longer has it.
+    /// The rate window and replay cache already held for the endpoint are kept, as [`Self::register_endpoint`]
+    /// keeps them. Lets a second gateway over the same `gateway.sqlite` (the isolated webhook listener) and an
+    /// endpoint written by an Auto-Hub transfer activation be served without a restart. Without a store this
+    /// only reports whether the endpoint is registered.
+    pub fn sync_endpoint_from_store(&self, webhook_id: &str) -> Result<bool, WebhookGatewayError> {
+        let _endpoint_guard = self.endpoint_guard(webhook_id);
+        self.sync_endpoint_from_store_locked(webhook_id)
+    }
+
+    pub(super) fn sync_endpoint_from_store_locked(
+        &self,
+        webhook_id: &str,
+    ) -> Result<bool, WebhookGatewayError> {
+        let Some(store) = &self.store else {
+            let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            return Ok(state.endpoints.contains_key(webhook_id));
+        };
+        let now_ms = (self.clock)();
+        let loaded = store
+            .load_webhook_endpoint(webhook_id)
+            .map_err(|err| WebhookGatewayError::Storage(err.kind()))?;
+        let Some(endpoint) = loaded else {
+            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            state.endpoints.remove(webhook_id);
+            return Ok(false);
+        };
+        validate_endpoint(&endpoint)?;
+        let nonces = store
+            .load_live_replay_nonces_for(webhook_id, now_ms)
+            .map_err(|err| WebhookGatewayError::Storage(err.kind()))?;
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let entry = match state.endpoints.entry(webhook_id.to_owned()) {
+            std::collections::hash_map::Entry::Occupied(slot) => {
+                let entry = slot.into_mut();
+                entry.endpoint = endpoint;
+                entry
+            }
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(EndpointState::new(endpoint))
+            }
+        };
+        for (key, expires_at_ms) in nonces {
+            if expires_at_ms > now_ms {
+                entry.record_replay_key(key, expires_at_ms);
+            }
+        }
+        Ok(true)
+    }
+
+    /// With a store, make the cached endpoint match the stored one before it is used: an endpoint the store no
+    /// longer has (retired by an Auto-Hub transfer, removed by another gateway) is dropped (`Ok(false)`), a stored
+    /// one replaces the cached config, scheme and secret, and one not cached yet is loaded with its live replay
+    /// keys. The rate window and replay cache already held are kept. Without a store this only reports whether
+    /// the endpoint is registered. The caller holds the endpoint guard.
+    pub(super) fn refresh_endpoint_from_store_locked(
+        &self,
+        webhook_id: &str,
+    ) -> Result<bool, WebhookGatewayError> {
+        let known = self
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .endpoints
+            .contains_key(webhook_id);
+        let Some(store) = &self.store else {
+            return Ok(known);
+        };
+        if !known {
+            return self.sync_endpoint_from_store_locked(webhook_id);
+        }
+        let loaded = store
+            .load_webhook_endpoint(webhook_id)
+            .map_err(|err| WebhookGatewayError::Storage(err.kind()))?;
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        match loaded {
+            None => {
+                state.endpoints.remove(webhook_id);
+                Ok(false)
+            }
+            Some(endpoint) => {
+                validate_endpoint(&endpoint)?;
+                match state.endpoints.get_mut(webhook_id) {
+                    Some(entry) => entry.endpoint = endpoint,
+                    None => {
+                        state
+                            .endpoints
+                            .insert(webhook_id.to_owned(), EndpointState::new(endpoint));
+                    }
+                }
+                Ok(true)
+            }
+        }
+    }
+
+    /// Re-read a store-backed endpoint before a lookup; a store that can not be read leaves the cache as it is
+    /// (verification then fails closed on the same read).
+    fn refresh_for_lookup(&self, webhook_id: &str) {
+        if self.store.is_some() {
+            let _endpoint_guard = self.endpoint_guard(webhook_id);
+            let _ = self.refresh_endpoint_from_store_locked(webhook_id);
+        }
+    }
+
     /// Fetch wire-safe metadata for a registered webhook endpoint (never exposes secrets).
     pub fn get_config(&self, webhook_id: &str) -> Option<WebhookIngressConfig> {
+        self.refresh_for_lookup(webhook_id);
         let state = self
             .state
             .lock()
@@ -862,6 +973,7 @@ impl WebhookIngressGateway {
 
     /// Fetch the configured authentication scheme for a registered webhook endpoint.
     pub fn get_scheme(&self, webhook_id: &str) -> Option<WebhookAuthScheme> {
+        self.refresh_for_lookup(webhook_id);
         let state = self
             .state
             .lock()
@@ -873,7 +985,7 @@ impl WebhookIngressGateway {
     }
 }
 
-fn validate_endpoint(endpoint: &WebhookEndpoint) -> Result<(), WebhookGatewayError> {
+pub(crate) fn validate_endpoint(endpoint: &WebhookEndpoint) -> Result<(), WebhookGatewayError> {
     if endpoint.secret.as_bytes().is_empty() {
         return Err(WebhookGatewayError::EmptySecret);
     }

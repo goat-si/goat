@@ -63,6 +63,7 @@ public final class RustThreadSessionBridge: @unchecked Sendable {
     private let lock = NSLock()
     private var syncedInboxKeys: Set<TrackedKey> = []
     private var openSessionRefCounts: [SessionKey: Int] = [:]
+    private var activeSurface: ThreadSessionSurface = .workspace
 
     #if canImport(GoatClientCore)
     private let handle: ThreadSessionHandle
@@ -77,7 +78,6 @@ public final class RustThreadSessionBridge: @unchecked Sendable {
         let hasNeedsYou: Bool
         var isUnread: Bool
     }
-    private var activeSurface: ThreadSessionSurface = .workspace
     private var sessions: [SessionKey: BufferedSession] = [:]
     private var activityItems: [TrackedKey: LocalActivityItem] = [:]
     #endif
@@ -96,6 +96,8 @@ public final class RustThreadSessionBridge: @unchecked Sendable {
     // MARK: - Thread Session Coalescer & Memory Eviction
 
     public func setActiveSurface(_ surface: ThreadSessionSurface) throws {
+        lock.lock()
+        defer { lock.unlock() }
         #if canImport(GoatClientCore)
         let ffiSurface: FfiClientSurface = switch surface {
         case .workspace:
@@ -112,9 +114,8 @@ public final class RustThreadSessionBridge: @unchecked Sendable {
             .background
         }
         try handle.setActiveSurface(surface: ffiSurface)
-        #else
-        lock.withLock { activeSurface = surface }
         #endif
+        activeSurface = surface
     }
 
     @discardableResult
@@ -237,13 +238,26 @@ public final class RustThreadSessionBridge: @unchecked Sendable {
         #endif
     }
 
+    private func isActiveSurfaceKeyLocked(_ key: SessionKey, keepActiveSurface: Bool) -> Bool {
+        guard keepActiveSurface else { return false }
+        switch activeSurface {
+        case .thread(let env, let tid), .review(let env, let tid), .terminal(let env, let tid, _):
+            return Self.normalizedEnvironmentID(env) == key.environmentID && tid == key.threadID
+        case .bot(let env, let botID):
+            return Self.normalizedEnvironmentID(env) == key.environmentID && botID == key.threadID
+        case .workspace, .background:
+            return false
+        }
+    }
+
     public func evictSessionsOnMemoryWarning(keepActiveSurface: Bool) throws -> ThreadSessionMemoryEvictionReport {
         lock.lock()
         defer { lock.unlock() }
         #if canImport(GoatClientCore)
         let report = try handle.evictSessionsOnMemoryWarning(keepActiveSurface: keepActiveSurface)
         let evictedSet = Set(report.evictedThreadIds)
-        for key in Array(openSessionRefCounts.keys) where evictedSet.contains(key.threadID) {
+        for key in Array(openSessionRefCounts.keys)
+            where evictedSet.contains(key.threadID) && !isActiveSurfaceKeyLocked(key, keepActiveSurface: keepActiveSurface) {
             openSessionRefCounts.removeValue(forKey: key)
         }
         return ThreadSessionMemoryEvictionReport(
@@ -255,13 +269,7 @@ public final class RustThreadSessionBridge: @unchecked Sendable {
         var evicted: [String] = []
         var freed: UInt64 = 0
         for (key, session) in Array(sessions) {
-            let isActive: Bool = switch activeSurface {
-            case .thread(let env, let tid), .review(let env, let tid), .terminal(let env, let tid, _):
-                keepActiveSurface && Self.normalizedEnvironmentID(env) == key.environmentID && tid == key.threadID
-            default:
-                false
-            }
-            if !isActive {
+            if !isActiveSurfaceKeyLocked(key, keepActiveSurface: keepActiveSurface) {
                 evicted.append(key.threadID)
                 freed &+= session.totalBytes
                 sessions.removeValue(forKey: key)

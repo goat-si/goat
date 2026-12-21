@@ -97,8 +97,11 @@ extension LiveGoatCoreClient {
         }
         var relayEnvID: String?
         for envID in state.order where state.statuses[envID] == .online {
-            if let owner = frames.botSettings.snapshot(for: envID).poolOwner,
-               owner.isRemoteHub, owner.nodeID == environmentID {
+            let envSnap = frames.botSettings.snapshot(for: envID)
+            let localNode = state.records[envID]?.nodeID
+            let ownerNodeID = envSnap.poolOwner?.nodeID ?? frames.catalog.poolOwner(for: envID)?.nodeID
+            if isRemotePoolSecondary(environmentID: envID, localNodeID: localNode, botSnap: envSnap),
+               ownerNodeID == environmentID {
                 relayEnvID = envID
                 break
             }
@@ -151,7 +154,7 @@ extension LiveGoatCoreClient {
             method: "list_bots",
             paramsJSON: LiveGoatCoreClientProjections.encodeJSON(["machine": ["nodeId": hubNodeID, "name": machineName]]),
             clientRequestID: UUID().uuidString,
-            timeoutMs: 5_000
+            timeoutMs: 10_000
         )
         guard let root = LiveGoatCoreClientProjections.parseJSONObject(raw),
               let bots = (root["bots"] as? [[String: Any]]) ?? (root["items"] as? [[String: Any]]) else {

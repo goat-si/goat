@@ -87,6 +87,7 @@
   "settings.search.pageVoice.description": "로컬 음성 엔진 상태, 설치된 음성 모델, 받아쓰기 언어, 눌러서 말하기 설정이에요.",
   "settings.search.panelAnimationSpeed.description": "오른쪽 패널과 터미널 서랍을 열고 닫을 때의 전환 시간이에요.",
   "settings.search.prWatchStatus.description": "PR 칩과 풀 리퀘스트 패널 추적에 쓰는 호스트 Forge 지원 상태를 실시간으로 보여 줘요.",
+  "settings.search.privacyMask.description": "화면 공유 시 이메일, 홈 경로, 토큰, 내부 호스트를 시각적으로 가려요.",
   "settings.search.promptFont.description": "메시지 입력창의 글꼴과 크기예요.",
   "settings.search.promptFont.title": "프롬프트 글꼴",
   "settings.search.providerHealthChecks.description": "프로바이더 사용 가능 여부, 인증 상태, 모델을 백그라운드에서 새로 고치는 간격이에요.",

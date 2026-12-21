@@ -21128,7 +21128,7 @@
     },
     "PoolBrainStatus": {
       "additionalProperties": false,
-      "description": "`host_status.poolBrain`: the Pool's brain as this machine's replica of the control record shows it. Sent only\nwhile the Pool switch (`GOAT2_POOL`) is on and this machine is in a Pool with a running control record;\nomitted otherwise, as a host before this field sends. Present means the host answers `pool_primary_set`.",
+      "description": "`host_status.poolBrain`: the Pool's brain as this machine's replica of the control record shows it. Sent only\nwhile the Pool switch (`GOAT2_POOL`) is on and this machine is in a Pool with a running control record;\nomitted otherwise, as a host before this field sends. In manual Pool mode (`host_status.poolOwner` absent)\nthe host answers `pool_primary_set`; in Automatic Hub mode (`host_status.poolOwner` present) Hub transfers\nreplace `pool_primary_set`.",
       "properties": {
         "answering": {
           "description": "The machine that holds the live brain lease and so answers for the main bot now; omitted when none does.",
@@ -41526,7 +41526,7 @@
         },
         "poolBrain": {
           "$ref": "#/$defs/PoolBrainStatus",
-          "description": "The Pool's brain as this machine's replica shows it ([crate::PoolBrainStatus]): who answers\nfor the main bot now, the primary computer and the failover notice. Sent while the Pool switch\nis on and this machine is in a Pool with a running control record; then the host also answers\n`pool_primary_set`. Omitted otherwise, as a host before this field sends."
+          "description": "The Pool's brain as this machine's replica shows it ([crate::PoolBrainStatus]): who answers\nfor the main bot now, the primary computer and the failover notice. Sent while the Pool switch\nis on and this machine is in a Pool with a running control record; in manual Pool mode\n(`poolOwner` absent) the host also answers `pool_primary_set`, whereas Automatic Hub mode\ntransfers the Hub instead. Omitted otherwise, as a host before this field sends."
         },
         "poolMain": {
           "$ref": "#/$defs/PoolMainBot",

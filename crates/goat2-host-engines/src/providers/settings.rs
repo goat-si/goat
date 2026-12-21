@@ -624,32 +624,24 @@ pub fn save_private_if_absent(path: &Path, value: &impl serde::Serialize) -> std
 }
 
 /// Create or check a person-chosen private home (`shadowHomePath`): the last component must be
-/// a real folder (never a symlink), created with its parents if missing, and ends up 0700.
-/// Errors name no path.
+/// a real folder (never a symlink or Windows junction), created with its parents if missing, and
+/// ends up owner-only (0700 on Unix; owner-only DACL on Windows). Errors name no path.
 pub fn prepare_custom_home(home: &Path) -> std::io::Result<()> {
     let plain = |dir: &Path| match std::fs::symlink_metadata(dir) {
-        Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => Err(std::io::Error::other(
-            "a provider home folder is a link or not a folder",
-        )),
+        Ok(meta)
+            if goat2_engine_api::private_fs::is_link_or_reparse_point(&meta) || !meta.is_dir() =>
+        {
+            Err(std::io::Error::other(
+                "a provider home folder is a link or not a folder",
+            ))
+        }
         Ok(_) => Ok(()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(err) => Err(err),
     };
     plain(home)?;
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.create(home)?;
+    goat2_engine_api::private_fs::create_private_dir_all(home)?;
     plain(home)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o700))?;
-    }
     Ok(())
 }
 

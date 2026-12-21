@@ -1,6 +1,7 @@
 import type { EnvironmentProject, EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
 import type { ScopedProjectRef } from "@goat2/contracts";
 
+import { trailingRunStart, type LinearScanMeter } from "@goat2/client/linear-text";
 import { scopedProjectKey } from "../../lib/scopedEntities";
 import type { HomeProjectScope } from "../home/homeThreadList";
 import { workspaceFolderName } from "./new-task-project-selection";
@@ -25,12 +26,26 @@ export interface ProjectPickerRow {
 
 type ThreadWorktree = Pick<EnvironmentThreadShell, "environmentId" | "projectId" | "worktreePath">;
 
+const SEPARATORS = "/\\";
+const LINE_TERMINATORS = "\n\r\u2028\u2029";
+
+/**
+ * text.replace(/(.)[\\/]+$/, "$1") in one backward pass: drops the trailing separators but keeps the character
+ * before them, which "." only matches when it is not a line terminator (otherwise the first separator stays).
+ */
+export function trimTrailingSeparatorsAfterChar(text: string, meter?: LinearScanMeter): string {
+  const start = trailingRunStart(text, SEPARATORS, meter);
+  if (start === text.length) return text;
+  if (start > 0 && !LINE_TERMINATORS.includes(text.charAt(start - 1))) return text.slice(0, start);
+  return text.length - start >= 2 ? text.slice(0, start + 1) : text;
+}
+
 const HOME_PREFIX =
   /^(?:\/Users\/[^/]+|\/home\/[^/]+|\/root|[A-Za-z]:[\\/]Users[\\/][^\\/]+)(?=[\\/]|$)/;
 
 /** A workspace root as a person reads it: the home folder shown as "~". */
 export function displayWorkspacePath(workspaceRoot: string): string {
-  const trimmed = workspaceRoot.trim().replace(/(.)[\\/]+$/, "$1");
+  const trimmed = trimTrailingSeparatorsAfterChar(workspaceRoot.trim());
   if (trimmed === "~" || trimmed.startsWith("~/")) return trimmed;
   const home = HOME_PREFIX.exec(trimmed);
   return home ? "~" + trimmed.slice(home[0].length).replaceAll("\\", "/") : trimmed;

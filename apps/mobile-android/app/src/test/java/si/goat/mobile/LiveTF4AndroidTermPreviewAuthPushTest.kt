@@ -545,11 +545,11 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
             assertEquals("landscape_left", actionBody.getString("value"))
             assertFalse("Must NOT send invalid nested 'action' wrapper", actionBody.has("action"))
 
-            // Simulator tap must fail honestly rather than sending invalid JSON to /api/device/action
-            val tapFailed = runCatching {
-                deviceSource.client.sendInput(devKey, DeviceInput.Tap(0.5, 0.5))
-            }.exceptionOrNull()
-            assertTrue("Simulator tap must throw UnsupportedOperationException", tapFailed is UnsupportedOperationException)
+            // Simulator tap must fail honestly without crashing or sending invalid JSON to /api/device/action
+            val actionCountBeforeTap = penCalls.count { it.second == "/api/device/action" }
+            deviceSource.client.sendInput(devKey, DeviceInput.Tap(0.5, 0.5))
+            assertEquals(actionCountBeforeTap, penCalls.count { it.second == "/api/device/action" })
+            assertNotNull("Simulator tap must surface non-crashing device-hub notice", vm.uiState.value.errorMessage)
 
             // Shutdown routes to paired env-1 while sending hostId="mbp" in JSON body
             deviceSource.client.shutdown(devKey)

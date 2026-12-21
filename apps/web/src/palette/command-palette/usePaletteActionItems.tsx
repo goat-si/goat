@@ -7,6 +7,8 @@ import { stagePaletteItems } from "../stagePaletteItems";
 import { persistencePaletteItems } from "../persistencePaletteItems";
 import { diffPaletteItems } from "../diffPaletteItems";
 import { snapShotPaletteItems } from "../snapShotPaletteItems";
+import { privacyMaskPaletteItem } from "../../privacy/privacyMaskPaletteItem.tsx";
+import { usePrivacyMaskEnabled } from "../../privacy/privacyMaskStore.ts";
 import { rightPanelPaletteItems } from "../../components/commandPaletteRightPanelItem";
 import { validateMemorySettingsSearch } from "../../components/settings/MemorySettings.logic";
 import { threadPullRequestLinkMode } from "@goat2/client-runtime/thread-pull-request-compatibility";
@@ -143,6 +145,7 @@ type PaletteActionItemsInput = Pick<
 
 export function usePaletteActionItems(ctx: PaletteActionItemsInput) {
   const tr = useWebT();
+  const privacyMaskEnabled = usePrivacyMaskEnabled();
   const artifactTarget = useSyncExternalStore(subscribeArtifactPaletteTarget, getArtifactPaletteTarget, () => null);
   const {
     activeDraftThread,
@@ -777,6 +780,7 @@ export function usePaletteActionItems(ctx: PaletteActionItemsInput) {
       },
     });
   }
+  actionItems.push(privacyMaskPaletteItem(privacyMaskEnabled, tr));
   return { actionItems, goatBotItems };
 }
 

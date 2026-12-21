@@ -3,11 +3,22 @@ import SwiftUI
 /// SettingsGoatBotRouteScreen.tsx:76-217.
 struct SettingsBotHomePage: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable var model: SettingsBotHomeModel
     let preferences: SettingsPreferences
+
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+    }
+
     var body: some View {
         List {
-            if let error = model.error { Section { Text(error); Button("Try again") { Task { await model.refresh() } } } }
+            if let error = model.error {
+                Section {
+                    Text(error)
+                    Button(GoatL10n.string(.actionRetry, locale: effectiveLocale)) { Task { await model.refresh() } }
+                }
+            }
             if let snapshot = model.snapshot {
                 if snapshot.supported {
                     if snapshot.resolutionKnown, let id = snapshot.homeID,
@@ -26,7 +37,7 @@ struct SettingsBotHomePage: View {
                                     Label(target.label, systemImage: "desktopcomputer")
                                     Spacer()
                                     if target.id == snapshot.homeID { Text("Current home") }
-                                    else if !target.connected { Text("Offline") }
+                                    else if !target.connected { Text(GoatL10n.string(.commonOffline, locale: effectiveLocale)) }
                                     else if !target.writable { Text("Permission required") }
                                 }
                             }.disabled(!model.canSelectHome(target.id))

@@ -13,7 +13,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     let bridge: any NativeClientBridgeProtocol
     let machineStore: NativePairedMachineStore
     let identity: GoatAppIdentity
-    let frames = LiveGoatCoreClientFrames()
+    let frames: LiveGoatCoreClientFrames
     let historyPages = ThreadHistoryPageStore()
     let fileTreeCache = LiveFileTreeCache()
     let presenceAndPush = LivePresenceAndPushState()
@@ -127,6 +127,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     var cachedTerminals: [String: TerminalSessionItem] = [:]
     var terminalRosterScanInFlight: Bool = false
     var terminalRosterLastScanAt: Date?
+    var terminalRosterNeedsScanOnFirstCards: Bool = false
     var botsRefreshInFlightByEnv: Set<String> = []
     var connectBotsRefreshInFlightByEnv: Set<String> = []
     var connectBotsRefreshLastAttemptByEnv: [String: Date] = [:]
@@ -136,6 +137,13 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     static let maxConcurrentBotRefreshes = 3
     static let botRefreshCooldownSeconds: TimeInterval = 10.0
     var remotePoolBotsRefreshInFlight: Bool = false
+    var remotePoolBotsRefreshTask: Task<Void, Never>?
+    var remotePoolHubRetryDelaysNs: [UInt64] = [2_000_000_000, 5_000_000_000, 10_000_000_000]
+    var remotePoolHubRetryAttemptByHub: [String: Int] = [:]
+    var remotePoolHubRetryTaskByHub: [String: Task<Void, Never>] = [:]
+    var remotePoolHubRetryTokenByHub: [String: UUID] = [:]
+    var remotePoolHubRetryPendingHubs: Set<String> = []
+    var remotePoolHubRetryExhaustedKeyByHub: [String: String] = [:]
     var cachedUsageLedgerByEnv: [String: (fetchedAt: Date, rawJSON: String)] = [:]
     var cachedPRListPagesByKey: [String: (fetchedAt: Date, page: PullRequestListPage)] = [:]
     var cachedPRStatsByKey: [String: (fetchedAt: Date, counts: PullRequestDiffCounts)] = [:]
@@ -169,6 +177,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         botSettingsHostStatusWaitTimeoutNanoseconds: UInt64 = 3_000_000_000,
         enableNetworkMonitor: Bool = true,
         hotShellStore: NativeHotShellSnapshotStore? = nil,
+        cardCursorStore: LiveCardCursorStore? = nil,
         goatBotSelection: @escaping @Sendable () -> GoatBotDeviceSelection = { .none }
     ) {
         self.bridge = bridge
@@ -177,6 +186,10 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         self.hotShellStore = hotShellStore ?? (enableNetworkMonitor
             ? NativeHotShellSnapshotStore.liveDefault(bundleIdentifier: identity.bundleIdentifier)
             : NativeHotShellSnapshotStore.inMemory())
+        let resolvedCursorStore = cardCursorStore ?? (enableNetworkMonitor
+            ? LiveCardCursorStore.liveDefault(bundleIdentifier: identity.bundleIdentifier)
+            : LiveCardCursorStore.inMemory())
+        self.frames = LiveGoatCoreClientFrames(cardCursorStore: resolvedCursorStore)
         self.cachedHotShellSnapshot = self.hotShellStore.readSync()
         self.suspensionParticipant = NativeClientSuspensionParticipant(bridge: bridge)
         self.reconnectBaseDelaySeconds = max(0.01, reconnectBaseDelaySeconds)
@@ -206,7 +219,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             self?.scheduleOutboxDrainOnReconnect(environmentID: envID, socketID: socketID)
         }
         frames.onWorkspaceChanged = { [weak self] in
-            self?.notifyWorkspaceChanged()
+            self?.notifyWorkspaceChangedCoalesced()
         }
         frames.onWorkspaceChangedBurst = { [weak self] in
             self?.notifyWorkspaceChangedCoalesced()
@@ -219,6 +232,23 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         }
         frames.onThreadChanged = { [weak self] envID, rawThreadID in
             self?.notifyThreadChanged(environmentID: envID, rawThreadID: rawThreadID)
+        }
+        frames.onCardsCaughtUp = { [weak self] envID in
+            guard let self else { return }
+            let shouldNotify = self.lock.withLock { () -> Bool in
+                guard self.terminalRosterNeedsScanOnFirstCards,
+                      !self.frames.liveThreads(environmentID: envID).isEmpty else {
+                    return false
+                }
+                self.terminalRosterNeedsScanOnFirstCards = false
+                return true
+            }
+            if shouldNotify {
+                self.notifyTerminalsChanged()
+            }
+        }
+        frames.onHostStatusPoolOwnerUpdated = { [weak self] envID, owner in
+            self?.handleHostStatusPoolOwnerUpdated(environmentID: envID, owner: owner)
         }
         frames.botSettings.onTerminalStateChanged = { [weak self] envID, termID, status, exitCode in
             guard let self else { return }
@@ -234,34 +264,9 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         frames.onPhoneAlert = { [weak self] envID, socketID, event in
             self?.handlePhoneAlertFrame(environmentID: envID, socketID: socketID, event: event)
         }
-        if let uniFFI = bridge as? UniFFINativeClientBridge {
-            uniFFI.setParsedInboundFrameHandler { [weak self] envID, socketID, rawJSON, preParsed in
-                guard let self else { return }
-                guard self.isCurrentSocket(environmentID: envID, socketID: socketID) else { return }
-                self.forwardExtendedRuntimeFrames(environmentID: envID, rawJSON: rawJSON, preParsedRoot: preParsed?.dict)
-                self.frames.handleInboundFrame(
-                    environmentID: envID,
-                    socketID: socketID,
-                    rawJSON: rawJSON,
-                    preParsedRoot: preParsed?.dict,
-                    machineNameLookup: { self.machineDisplayName(for: $0) }
-                )
-            }
-        } else {
-            bridge.setInboundFrameHandler { [weak self] envID, socketID, rawJSON in
-                guard let self else { return }
-                guard self.isCurrentSocket(environmentID: envID, socketID: socketID) else { return }
-                let parsedRoot = LiveGoatCoreClientProjections.parseJSONObject(rawJSON)
-                self.forwardExtendedRuntimeFrames(environmentID: envID, rawJSON: rawJSON, preParsedRoot: parsedRoot)
-                self.frames.handleInboundFrame(
-                    environmentID: envID,
-                    socketID: socketID,
-                    rawJSON: rawJSON,
-                    preParsedRoot: parsedRoot,
-                    machineNameLookup: { self.machineDisplayName(for: $0) }
-                )
-            }
-        }
+        // Install LiveSubscriptionHub from startup so RustFleetProjectorBridge (`fleet_delta` dedup),
+        // extended runtime frame forwarding, and `artifact_updated` epoch tracking are active immediately.
+        LiveSubscriptionHub.shared.ensureHookInstalled(for: self)
         if enableNetworkMonitor {
             startNetworkPathMonitoring()
         }
@@ -270,7 +275,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     deinit {
         frames.botSettings.cancelAllHostStatusWaiters()
         stopReconnectAndNetworkMonitoring()
-        let (openPairingHandle, pendingBotSignals, pendingBurstWork) = lock.withLock { () -> (String?, [SingleShotSignal], DispatchWorkItem?) in
+        let (openPairingHandle, pendingBotSignals, pendingBurstWork, retryTasks, refreshTask) = lock.withLock { () -> (String?, [SingleShotSignal], DispatchWorkItem?, [Task<Void, Never>], Task<Void, Never>?) in
             let handle = activePairingHandleID
             activePairingHandleID = nil
             activePairingHandleGeneration = 0
@@ -279,9 +284,20 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             let burst = workspaceBurstWorkItem
             workspaceBurstWorkItem = nil
             workspaceBurstGeneration &+= 1
-            return (handle, signals, burst)
+            let tasks = Array(remotePoolHubRetryTaskByHub.values)
+            remotePoolHubRetryTaskByHub.removeAll()
+            remotePoolHubRetryTokenByHub.removeAll()
+            remotePoolHubRetryPendingHubs.removeAll()
+            let activeRefresh = remotePoolBotsRefreshTask
+            remotePoolBotsRefreshTask = nil
+            remotePoolBotsRefreshInFlight = false
+            return (handle, signals, burst, tasks, activeRefresh)
         }
         pendingBurstWork?.cancel()
+        refreshTask?.cancel()
+        for task in retryTasks {
+            task.cancel()
+        }
         for sig in pendingBotSignals {
             sig.signal()
         }
@@ -327,7 +343,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         // returns promptly (<=250ms grace window for LAN/tests, <1ms once cached) instead of stalling across 19+ machines.
         await scheduleBackgroundBotHydrationIfNeeded()
 
-        return buildWorkspaceSnapshot(shellCards: nil)
+        return await buildWorkspaceSnapshotAsync(shellCards: nil)
     }
 
 
@@ -427,9 +443,97 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
                     || $0.previewText.lowercased().contains(needle)
                     || $0.projectName.lowercased().contains(needle)
             }
+        } else {
+            threads = sortBrowsePageThreads(threads)
         }
         let page = Array(threads.prefix(max(1, query.limit)))
         return ThreadPageResult(items: page, nextCursor: nil, hasMore: threads.count > page.count, totalCount: threads.count)
+    }
+
+    /// Orders browse-mode candidates so Priority (needs-you / working / waiting / unread) + Pinned
+    /// unsettled rows + newest-`lastPromptAt` unsettled roots ALWAYS precede snoozed and old settled
+    /// rows before `prefix(limit)` truncation, while demoting side chats and non-urgent subagents
+    /// behind top-level roots so orphaned subagents can never flood Priority or evict Pinned/Active rows.
+    private func sortBrowsePageThreads(_ threads: [ThreadSummary]) -> [ThreadSummary] {
+        guard threads.count > 1 else { return threads }
+        let now = Date()
+        let nowMs = Int64(now.timeIntervalSince1970 * 1000.0)
+        let (lifecycles, visitedMsByID) = frames.threadList.allLifecycleRecordsAndLocalVisitedMs()
+        let pinOrderKeys = frames.allPinOrderKeysByScopedID()
+
+        func browseTier(_ thread: ThreadSummary) -> Int {
+            // Invisible side chats never take browse-page slots ahead of visible roots.
+            if thread.sideChatOfThreadID != nil { return 7 }
+            let rec = lifecycles[thread.id]
+            let raisedHand = rec.map { LiveThreadListCatalogStore.raisedHandWhileSnoozed($0) } ?? false
+            let snoozed = !raisedHand && (rec?.snoozedUntil.map { $0 > now } ?? false)
+            if snoozed { return 5 }
+            let hasAttention = thread.status == .approval || thread.status == .input
+                || rec?.needsInput == true || rec?.hasChildAttention == true
+            let isWorking = thread.status == .working || thread.status == .waiting
+                || rec?.isWorking == true || rec?.isWaiting == true
+            let isLocalSubagent = thread.organizedParent == .unspecified && thread.parentThreadID != nil
+            let isRemoteTask = thread.organizedParent == .unspecified && isRemoteDelegatedChild(
+                launchedByKind: thread.launchOrigin?.kind,
+                via: thread.launchOrigin?.via,
+                launcherEnvironmentID: thread.launchOrigin?.environmentID,
+                isSubagentLineage: thread.parentThreadID != nil
+            )
+            // Unread finished subagents / delegated tasks belong folded under their parents (pulled in by
+            // `collectFoldableDescendants`), never competing in Tier 2 ahead of Pinned/Active/Settled roots.
+            if isLocalSubagent || isRemoteTask {
+                if hasAttention { return 0 }
+                if isLocalSubagent && isWorking { return 1 }
+                return 7
+            }
+            if hasAttention { return 0 }
+            if isWorking { return 1 }
+            let settled = rec?.settled ?? false
+            let woke = rec.map {
+                LiveThreadListCatalogStore.isWoke(
+                    $0,
+                    localVisitedMs: visitedMsByID[thread.id],
+                    raisedHand: raisedHand,
+                    nowMs: nowMs
+                )
+            } ?? false
+            if thread.unreadCount > 0 || woke {
+                return 2
+            }
+            if settled { return 6 }
+            if thread.isPinned { return 3 }
+            return 4
+        }
+
+        let keyed = threads.enumerated().map { (offset: $0.offset, thread: $0.element, tier: browseTier($0.element)) }
+        return keyed.sorted { lhs, rhs in
+            if lhs.tier != rhs.tier { return lhs.tier < rhs.tier }
+            switch lhs.tier {
+            case 3:
+                let lKey = pinOrderKeys[lhs.thread.id]
+                let rKey = pinOrderKeys[rhs.thread.id]
+                switch (lKey, rKey) {
+                case let (l?, r?) where l != r: return l < r
+                case (_?, nil): return true
+                case (nil, _?): return false
+                default: break
+                }
+            case 5:
+                let lWake = lifecycles[lhs.thread.id]?.snoozedUntil ?? .distantFuture
+                let rWake = lifecycles[rhs.thread.id]?.snoozedUntil ?? .distantFuture
+                if lWake != rWake { return lWake < rWake }
+            case 6:
+                let lUpd = lhs.thread.updatedAt?.timeIntervalSince1970 ?? 0
+                let rUpd = rhs.thread.updatedAt?.timeIntervalSince1970 ?? 0
+                if lUpd != rUpd { return lUpd > rUpd }
+            default:
+                break
+            }
+            let lPrompt = (lhs.thread.lastPromptAt ?? lhs.thread.updatedAt)?.timeIntervalSince1970 ?? 0
+            let rPrompt = (rhs.thread.lastPromptAt ?? rhs.thread.updatedAt)?.timeIntervalSince1970 ?? 0
+            if lPrompt != rPrompt { return lPrompt > rPrompt }
+            return lhs.offset < rhs.offset
+        }.map(\.thread)
     }
 
     public func setThreadPinned(threadID: String, isPinned: Bool) async throws -> ThreadSummary {

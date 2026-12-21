@@ -3,14 +3,26 @@
 //!
 //! The default instance uses the person's shared Codex home (`~/.codex` or the one their settings
 //! name). Every other instance gets an "auth overlay": a private folder the host owns, in which
-//! every entry of the shared home is a symlink except the account's own files (`auth.json`,
-//! `auth.lock`, `models_cache.json`) and a few local ones (`log`, `memories`, `tmp`). The second
-//! account so keeps the person's config, MCP servers, skills, plugins and sessions, and a native
-//! thread resumes under either instance (the continuation key is the shared home).
+//! every entry of the shared home is linked (Unix symlinks; Windows directory junctions for
+//! folders and symlink -> NTFS hard link -> atomic owner-only copy fallback for files) except the
+//! account's own files (`auth.json`, `auth.lock`, `auth.json.lock`, `models_cache.json`) and a few
+//! local ones (`log`, `memories`, `tmp`). The second account so keeps the person's config, MCP
+//! servers, skills, plugins and sessions, and a native thread resumes under either instance (the
+//! continuation key is the shared home).
 
 use std::ffi::OsString;
 use std::io;
 use std::path::{Component, Path, PathBuf};
+
+mod overlay;
+mod overlay_manifest;
+mod overlay_ops;
+#[cfg(test)]
+mod overlay_tests;
+
+pub use overlay::materialize_overlay_simulated;
+pub use overlay_manifest::OVERLAY_MANIFEST_NAME;
+pub use overlay_ops::FallbackMode;
 
 /// v1 `CodexHomeLayout`. Its Debug shows no paths (home paths are never logged or shown).
 #[derive(Clone, PartialEq, Eq)]
@@ -42,42 +54,6 @@ impl std::fmt::Debug for HomeLayout {
     }
 }
 
-/// v1 `KNOWN_SHARED_DIRECTORIES`: created in the shared home and always linked.
-#[cfg(unix)]
-const KNOWN_SHARED_DIRECTORIES: [&str; 11] = [
-    "sessions",
-    "archived_sessions",
-    "sqlite",
-    "shell_snapshots",
-    "worktrees",
-    "skills",
-    "plugins",
-    "cache",
-    "logs",
-    "mcp-oauth-locks",
-    "thread-writer-locks",
-];
-/// v1 `PRIVATE_ENTRY_NAMES`: the account's own files (auth.lock guards the private auth.json),
-/// plus auth.json.lock, which codex 0.167.0 keeps beside auth.json (written difference: v1's
-/// list predates it, and sharing it would guard one account's auth.json with another's lock).
-#[cfg(unix)]
-const PRIVATE_ENTRY_NAMES: [&str; 4] = [
-    "auth.json",
-    "auth.lock",
-    "auth.json.lock",
-    "models_cache.json",
-];
-/// v1 `SHADOW_LOCAL_ENTRY_NAMES` (Finder keeps .DS_Store per folder).
-#[cfg(unix)]
-const SHADOW_LOCAL_ENTRY_NAMES: [&str; 4] = ["log", "memories", "tmp", ".DS_Store"];
-/// v1 `REPLACEABLE_SHARED_RUNTIME_ENTRIES`: Codex may create these locally first; they guard shared
-/// state, so a local one is replaced by the shared link.
-#[cfg(unix)]
-const REPLACEABLE_SHARED_RUNTIME_ENTRIES: [&str; 3] = [
-    "mcp-oauth-locks",
-    "thread-writer-locks",
-    ".sqlite-maintenance.lock",
-];
 /// v1 `BUNDLED_MARKETPLACE`: Codex accepts bundled plugins only from under CODEX_HOME.
 const BUNDLED_MARKETPLACE: &str = "openai-bundled";
 
@@ -99,6 +75,8 @@ pub enum HomeLayoutError {
     EntryConflict { entry: String, link: PathBuf },
     #[error("the private entry '{entry}' must be a real file, not a symlink")]
     PrivateEntrySymlink { entry: String, path: PathBuf },
+    #[error("the private entry '{entry}' must not be hard-linked to the shared home")]
+    PrivateEntryShared { entry: String, path: PathBuf },
     #[error("symlinks are not supported on this platform yet")]
     Unsupported,
 }
@@ -184,178 +162,14 @@ impl HomeLayout {
         let HomeLayout::AuthOverlay { shared, effective } = self else {
             return Ok(Materialized::default());
         };
-        if shared == effective {
+        if overlay_ops::paths_equal_platform(shared, effective) {
             return Err(HomeLayoutError::PathConflict {
                 shared: shared.clone(),
                 effective: effective.clone(),
             });
         }
-        materialize_overlay(shared, effective)
+        overlay::materialize_overlay(shared, effective)
     }
-}
-
-#[cfg(not(unix))]
-fn materialize_overlay(_shared: &Path, _effective: &Path) -> Result<Materialized, HomeLayoutError> {
-    // Windows (symlink privileges, junctions) is Part 2.
-    Err(HomeLayoutError::Unsupported)
-}
-
-#[cfg(unix)]
-fn materialize_overlay(shared: &Path, effective: &Path) -> Result<Materialized, HomeLayoutError> {
-    let fs_err = |operation: &'static str, path: &Path, target: Option<&Path>| {
-        let path = path.to_path_buf();
-        let target = target.map(Path::to_path_buf);
-        move |source: io::Error| HomeLayoutError::FileSystem {
-            operation,
-            path,
-            target,
-            source,
-        }
-    };
-    let make_dir = |p: &Path| std::fs::create_dir_all(p).map_err(fs_err("makeDirectory", p, None));
-    make_dir(shared)?;
-    make_dir(effective)?;
-    for dir in KNOWN_SHARED_DIRECTORIES {
-        make_dir(&shared.join(dir))?;
-    }
-    let mut entries: Vec<String> = KNOWN_SHARED_DIRECTORIES
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-    for entry in std::fs::read_dir(shared).map_err(fs_err("readDirectory", shared, None))? {
-        let entry = entry.map_err(fs_err("readDirectory", shared, None))?;
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
-        if !PRIVATE_ENTRY_NAMES.contains(&name.as_str())
-            && !SHADOW_LOCAL_ENTRY_NAMES.contains(&name.as_str())
-            && !entries.contains(&name)
-        {
-            entries.push(name);
-        }
-    }
-    // Private entries other than auth.json that are symlinks are removed (each account keeps its own).
-    for name in PRIVATE_ENTRY_NAMES.iter().filter(|n| **n != "auth.json") {
-        let path = effective.join(name);
-        if let LinkState::Symlink(_) = link_state(&path)? {
-            std::fs::remove_file(&path).map_err(fs_err("remove", &path, None))?;
-        }
-    }
-    let mut out = Materialized::default();
-    for name in &entries {
-        if ensure_symlink(shared, effective, name)? {
-            out.kept_local_thread_writer_locks = true;
-        }
-    }
-    let auth = effective.join("auth.json");
-    if let LinkState::Symlink(_) = link_state(&auth)? {
-        return Err(HomeLayoutError::PrivateEntrySymlink {
-            entry: "auth.json".into(),
-            path: auth,
-        });
-    }
-    Ok(out)
-}
-
-#[cfg(unix)]
-enum LinkState {
-    Missing,
-    NotSymlink,
-    Symlink(PathBuf),
-}
-
-/// v1 `readLinkState`.
-#[cfg(unix)]
-fn link_state(path: &Path) -> Result<LinkState, HomeLayoutError> {
-    match std::fs::symlink_metadata(path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(LinkState::Missing),
-        Err(source) => Err(HomeLayoutError::FileSystem {
-            operation: "readLink",
-            path: path.to_path_buf(),
-            target: None,
-            source,
-        }),
-        Ok(m) if m.file_type().is_symlink() => std::fs::read_link(path)
-            .map(LinkState::Symlink)
-            .map_err(|source| HomeLayoutError::FileSystem {
-                operation: "readLink",
-                path: path.to_path_buf(),
-                target: None,
-                source,
-            }),
-        Ok(_) => Ok(LinkState::NotSymlink),
-    }
-}
-
-/// v1 `ensureSymlink`. Returns whether a local thread-writer-locks folder was kept.
-#[cfg(unix)]
-fn ensure_symlink(shared: &Path, effective: &Path, name: &str) -> Result<bool, HomeLayoutError> {
-    let target = shared.join(name);
-    let link = effective.join(name);
-    let create = || {
-        std::os::unix::fs::symlink(&target, &link).map_err(|source| HomeLayoutError::FileSystem {
-            operation: "symlink",
-            path: link.clone(),
-            target: Some(target.clone()),
-            source,
-        })
-    };
-    let remove = |recursive: bool| {
-        let result = if recursive {
-            std::fs::remove_dir_all(&link).or_else(|_| std::fs::remove_file(&link))
-        } else {
-            std::fs::remove_file(&link)
-        };
-        result.map_err(|source| HomeLayoutError::FileSystem {
-            operation: "remove",
-            path: link.clone(),
-            target: None,
-            source,
-        })
-    };
-    match link_state(&link)? {
-        LinkState::Missing => create()?,
-        LinkState::NotSymlink => {
-            if !REPLACEABLE_SHARED_RUNTIME_ENTRIES.contains(&name) {
-                return Err(HomeLayoutError::EntryConflict {
-                    entry: name.into(),
-                    link,
-                });
-            }
-            if name == "thread-writer-locks" {
-                // Codex deletes a thread lock on release, so one that is left may still guard a
-                // live writer: keep the local folder until a later setup finds none.
-                let read_error = |source: io::Error| HomeLayoutError::FileSystem {
-                    operation: "readDirectory",
-                    path: link.clone(),
-                    target: None,
-                    source,
-                };
-                // v1 fails on a directory it cannot read; so does an entry it cannot read.
-                let mut live = false;
-                for entry in std::fs::read_dir(&link).map_err(read_error)? {
-                    let name = entry.map_err(read_error)?.file_name();
-                    let name = name.to_string_lossy();
-                    if name.ends_with(".lock") && name != ".coordination.lock" {
-                        live = true;
-                    }
-                }
-                if live {
-                    return Ok(true);
-                }
-            }
-            remove(true)?;
-            create()?;
-        }
-        LinkState::Symlink(existing) => {
-            let parent = link.parent().unwrap_or(effective);
-            if absolute(&parent.join(existing)) != target {
-                remove(false)?;
-                create()?;
-            }
-        }
-    }
-    Ok(false)
 }
 
 /// What [Redactor] puts in place of the private home.

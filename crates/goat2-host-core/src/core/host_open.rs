@@ -456,6 +456,7 @@ impl Host {
                     .expect("in-memory external mailbox sqlite")
             }),
         );
+        let archive_teardown_grace = opts.archive_teardown_grace;
         let host = Self {
             inner: Arc::new(Inner {
                 doorbell: OnceLock::new(),
@@ -565,6 +566,7 @@ impl Host {
                     terminal_token_secret,
                     assets,
                     uploads,
+                    archive_teardown_grace,
                 ),
                 signin_links: Mutex::new((0, HashMap::new())),
                 providers,

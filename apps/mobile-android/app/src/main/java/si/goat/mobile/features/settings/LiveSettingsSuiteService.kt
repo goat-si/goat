@@ -1,6 +1,9 @@
 package si.goat.mobile.features.settings
 
 import android.content.Context
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import si.goat.mobile.BuildConfig
 import si.goat.mobile.core.auth.CoreActionResult
@@ -10,8 +13,10 @@ import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.push.postSettingsTest
 import si.goat.mobile.core.push.prepareAlertPermission
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
+import si.goat.mobile.core.transport.PersistedPairedHost
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.LiveViewHostRpc
+import si.goat.mobile.features.settings.machines.EnvironmentDetailData
 import si.goat.mobile.features.settings.machines.WorktreeCleanupPatch
 import si.goat.mobile.features.settings.memory.MemoryRemovedBackup
 import si.goat.mobile.features.settings.memory.MemoryUndoResult
@@ -54,6 +59,16 @@ internal class LiveSettingsSuiteService(
     internal val reconnectHost: suspend (String) -> CoreActionResult,
     internal val removeHost: suspend (String) -> CoreActionResult,
     internal val switchActiveHost: suspend (String) -> CoreActionResult,
+    internal val updateHostConnection: suspend (String, String, String) -> CoreActionResult = { _, _, _ ->
+        CoreActionResult.Unavailable("Connection editing is not attached.")
+    },
+    internal val addHostDirectAddress: (String, String) -> CoreActionResult = { _, _ ->
+        CoreActionResult.Unavailable("Direct address storage is not attached.")
+    },
+    internal val removeHostDirectAddress: (String, String) -> CoreActionResult = { _, _ ->
+        CoreActionResult.Unavailable("Direct address storage is not attached.")
+    },
+    internal val pairedHostLookup: (String) -> PersistedPairedHost? = { null },
     private val accountHttpOverride: (suspend (envId: String, method: String, path: String, body: JSONObject?) -> Pair<Int, String>)? = null,
     internal val contextProvider: () -> Context? = { LiveSettingsSuiteRuntimeBindings.appContext },
     private val liveViewHttpProvider: () -> LiveViewHostRpc? = { LiveSettingsSuiteRuntimeBindings.liveViewHttp },
@@ -64,6 +79,7 @@ internal class LiveSettingsSuiteService(
     internal val versionLabelProvider: () -> String = { defaultVersionLabel() },
     internal val preferencesStore: RustPreferencesStoreBinding = RustPreferencesStoreAdapter.open(),
     internal val settingsStore: RustSettingsSuiteStoreBinding = RustWave2SettingsAdapter.openSettingsStore(),
+    internal val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : SettingsSuiteService {
 
     internal data class CachedServerMeta(val serverVersion: String? = null, val platform: String? = null, val availableVersion: String? = null)
@@ -325,8 +341,14 @@ internal class LiveSettingsSuiteService(
             is SettingsMutation.SubmitText -> { synchronized(localPreferencesLock) { localTexts[mutation.id] = mutation.text }; null }
             is SettingsMutation.Act -> handleActMutation(envId, mutation.id)
             is SettingsMutation.UpdateBotProfile -> PlannedHostRpc("update_bot", JSONObject().put("botId", resolvedMainBotId(envId)).put("name", mutation.name).put("purpose", mutation.purpose))
-            is SettingsMutation.SelectBotModel -> PlannedHostRpc("update_bot", JSONObject().put("botId", resolvedMainBotId(envId)).put("defaultModelSelection", JSONObject().put("instanceId", mutation.provider).put("model", mutation.model)))
-            is SettingsMutation.AddBackupModel -> buildAddBackupModelCallImpl(envId, mutation.id, mutation.model, mutation.provider)
+            is SettingsMutation.SelectBotModel -> {
+                val slug = resolveCanonicalModelSlug(envId, mutation.provider, mutation.model)
+                PlannedHostRpc("update_bot", JSONObject().put("botId", resolvedMainBotId(envId)).put("defaultModelSelection", JSONObject().put("instanceId", mutation.provider).put("model", slug)))
+            }
+            is SettingsMutation.AddBackupModel -> {
+                val slug = resolveCanonicalModelSlug(envId, mutation.provider, mutation.model)
+                buildAddBackupModelCallImpl(envId, mutation.id, slug, mutation.provider)
+            }
             is SettingsMutation.RemoveBackupModel -> buildRemoveBackupModelCallImpl(envId, mutation.id)
             is SettingsMutation.RenameProject -> PlannedHostRpc("update_project", JSONObject().put("projectId", mutation.projectKey).put("title", mutation.name))
             is SettingsMutation.SetProjectPinned -> PlannedHostRpc("update_project", JSONObject().put("projectId", mutation.projectKey).put("pinned", mutation.pinned))
@@ -440,7 +462,8 @@ internal class LiveSettingsSuiteService(
         SettingsConfirmation.ClearAllCaches -> { runtime.workspaceFlow.value.hosts.forEach { clearedCacheEnvs.add(it.id) }; clearLocalCacheDir(null); loadSnapshot() }
         is SettingsConfirmation.ForgetMemory -> rpcOrFail(envId, "memory_forget", JSONObject().put("path", confirmation.memoryId)) { loadSnapshot() }
         is SettingsConfirmation.AllowBackupModel -> {
-            val planned = buildAddBackupModelCallImpl(envId, "${confirmation.provider}:${confirmation.model}", confirmation.model, confirmation.provider, confirmation.fromProvider)
+            val slug = resolveCanonicalModelSlug(envId, confirmation.provider, confirmation.model)
+            val planned = buildAddBackupModelCallImpl(envId, "${confirmation.provider}:$slug", slug, confirmation.provider, confirmation.fromProvider)
             rpcOrFail(envId, planned.method, planned.params) { raw -> planned.onSuccess?.invoke(raw); loadSnapshot() }
         }
         is SettingsConfirmation.ArchiveBot -> rpcOrFail(envId, "archive_bot", JSONObject().put("botId", confirmation.botId)) { loadSnapshot() }
@@ -460,7 +483,23 @@ internal class LiveSettingsSuiteService(
         is SettingsConfirmation.DeleteArchivedThread -> deleteArchivedThread(confirmation.environmentId.ifBlank { envId.orEmpty() }, confirmation.threadId)
     }
 
-    private fun clearLocalCacheDir(environmentId: String?) {
+    internal fun resolveCanonicalModelSlug(envId: String?, provider: String, rawModel: String): String {
+        val trimmed = rawModel.trim()
+        if (trimmed.isEmpty()) return trimmed
+        val unprefixed = trimmed.removePrefix("$provider:").ifBlank { trimmed }
+        val models = envId?.let { runtime.frames.usageAndCatalog.availableModels(it) }.orEmpty()
+        val sameProvider = models.filter {
+            val inst = it.providerInstanceId ?: it.provider.lowercase(Locale.US)
+            inst.equals(provider, ignoreCase = true) || it.provider.equals(provider, ignoreCase = true)
+        }
+        sameProvider.firstOrNull { it.id == unprefixed || it.id == trimmed }?.let { return it.id }
+        sameProvider.firstOrNull { it.label.equals(trimmed, ignoreCase = true) }?.let { return it.id }
+        models.firstOrNull { it.id == unprefixed || it.id == trimmed }?.let { return it.id }
+        models.firstOrNull { it.label.equals(trimmed, ignoreCase = true) }?.let { return it.id }
+        return unprefixed
+    }
+
+    internal suspend fun clearLocalCacheDir(environmentId: String?) = withContext(ioDispatcher) {
         runCatching {
             contextProvider()?.cacheDir?.listFiles()?.forEach { child ->
                 val matches = if (environmentId.isNullOrBlank()) child.name.startsWith("goat-") || child.name.startsWith("pen-") else child.name.contains(environmentId)
@@ -623,6 +662,16 @@ internal class LiveSettingsSuiteService(
     override suspend fun updateEnvironmentServer(environmentId: String, targetVersion: String) = desktopOnlyFailure("Applying a GOAT server update is only available on GOAT Desktop.")
     override suspend fun refreshEnvironmentProviders(environmentId: String) = rpcOrFail(environmentId, "refresh_providers", JSONObject().put("refreshModels", true)) { reloadEnvironmentDetailOrNotFound(environmentId) }
     override suspend fun updateEnvironmentProvider(environmentId: String, driver: String, instanceId: String) = desktopOnlyFailure("Updating provider runtimes is only available on GOAT Desktop.")
+    override suspend fun updateEnvironmentConnectionDetails(environmentId: String, label: String, displayUrl: String?) =
+        updateHostConnection(environmentId, label, displayUrl.orEmpty()).toM4cFailureOrNull() ?: reloadEnvironmentDetailOrNotFound(environmentId)
+    override suspend fun probeEnvironmentDirectConnection(environmentId: String): M4CResult<EnvironmentDetailData> {
+        runtime.activeTransportPathByEnv.remove(environmentId)
+        return reconnectHost(environmentId).toM4cFailureOrNull() ?: reloadEnvironmentDetailOrNotFound(environmentId)
+    }
+    override suspend fun addEnvironmentDirectAddress(environmentId: String, address: String) =
+        addHostDirectAddress(environmentId, address).toM4cFailureOrNull() ?: reloadEnvironmentDetailOrNotFound(environmentId)
+    override suspend fun removeEnvironmentDirectAddress(environmentId: String, address: String) =
+        removeHostDirectAddress(environmentId, address).toM4cFailureOrNull() ?: reloadEnvironmentDetailOrNotFound(environmentId)
     override suspend fun loadScheduledTaskEditorData() = loadScheduledTaskEditorDataImpl()
     override suspend fun loadScheduledTaskBranches(environmentId: String, projectId: String, query: String) = loadScheduledTaskBranchesImpl(environmentId, projectId, query)
     override suspend fun upsertScheduledTask(environmentId: String, input: ScheduledTaskUpsertRequest) = upsertScheduledTaskImpl(environmentId, input)

@@ -4,6 +4,7 @@ import SwiftUI
 /// and pull-to-refresh instead of a custom header (`UsageRouteScreen.tsx:530-547`).
 public struct UsageScreenView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable public var viewModel: UsageViewModel
     private let onOpenConnections: () -> Void
     private let onStartThread: () -> Void
@@ -31,6 +32,7 @@ public struct UsageScreenView: View {
     }
 
     public var body: some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         Group {
             switch viewModel.tab {
             case .fleet:
@@ -46,7 +48,7 @@ public struct UsageScreenView: View {
             }
         }
         .background(palette.screen.color)
-        .navigationTitle("Usage")
+        .navigationTitle(GoatL10n.string(.usageTitle, locale: effectiveLocale))
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
@@ -58,18 +60,27 @@ public struct UsageScreenView: View {
             }
         }
         .task { await viewModel.loadIfNeeded() }
+        .onDisappear { viewModel.cancelPendingLoad() }
     }
 }
 
 /// RN UsageRouteScreen.tsx:513-530 places the selector inside the scrolling content.
 struct UsageTabPicker: View {
+    @Environment(\.locale) private var locale
     @Bindable var viewModel: UsageViewModel
     var body: some View {
-        Picker("Usage", selection: Binding(get: { viewModel.tab }, set: { viewModel.selectTab($0) })) {
-            ForEach(viewModel.tabOptions) { option in Text(option.label).tag(option.value) }
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        let usageTitle = GoatL10n.string(.usageTitle, locale: effectiveLocale)
+        Picker(usageTitle, selection: Binding(get: { viewModel.tab }, set: { viewModel.selectTab($0) })) {
+            ForEach(viewModel.tabOptions) { option in
+                let label = option.value == .fleet
+                    ? GoatL10n.string(.fleetTitle, locale: effectiveLocale)
+                    : option.label
+                Text(label).tag(option.value)
+            }
         }
         .pickerStyle(.segmented)
-        .accessibilityLabel("Usage")
+        .accessibilityLabel(usageTitle)
     }
 }
 
@@ -83,9 +94,13 @@ private func usageFilterPlacement() -> ToolbarItemPlacement {
 
 struct UsageEnvironmentMenu: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable var viewModel: UsageViewModel
 
     var body: some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        let allMachinesLabel = GoatL10n.string(.machinesAll, locale: effectiveLocale)
+        let offlineLabel = GoatL10n.string(.commonOffline, locale: effectiveLocale)
         Menu {
             Section("Environments") {
                 Button {
@@ -102,9 +117,9 @@ struct UsageEnvironmentMenu: View {
                         viewModel.selectAllMachines()
                     } label: {
                         if viewModel.allMachinesSelected {
-                            Label("All machines", systemImage: "checkmark")
+                            Label(allMachinesLabel, systemImage: "checkmark")
                         } else {
-                            Text("All machines")
+                            Text(allMachinesLabel)
                         }
                         Text("Every machine a connected host reaches")
                     }
@@ -130,7 +145,7 @@ struct UsageEnvironmentMenu: View {
                         } else {
                             Text(peer.name.isEmpty ? peer.id : peer.name)
                         }
-                        if !peer.online { Text("Offline") }
+                        if !peer.online { Text(offlineLabel) }
                     }
                 }
             }

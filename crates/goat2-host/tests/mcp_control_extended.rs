@@ -1581,7 +1581,7 @@ async fn skill_list_and_set_enabled_persist_and_are_idempotent() {
 
     let (_, token) = env.start_thread("skills", RuntimeMode::FullAccess).await;
 
-    // 1. skill.list returns goat:demo-skill and all 8 registered built-in skills enabled.
+    // 1. skill.list returns goat:demo-skill and all 9 registered built-in skills enabled.
     let initial = goat_call(&env.mcp_url, &token, "skill.list", json!({})).await;
     assert_eq!(initial["status"], "ok", "{initial}");
 
@@ -1593,7 +1593,7 @@ async fn skill_list_and_set_enabled_persist_and_are_idempotent() {
     assert_eq!(demo["enabled"], true);
 
     let built_in_skills = initial["value"]["builtInSkills"].as_array().unwrap();
-    assert_eq!(built_in_skills.len(), 8);
+    assert_eq!(built_in_skills.len(), 9);
     for expected in [
         "computer-use",
         "browser",
@@ -1603,6 +1603,7 @@ async fn skill_list_and_set_enabled_persist_and_are_idempotent() {
         "code-mode",
         "phone-use",
         "artifacts",
+        "genui",
     ] {
         let entry = built_in_skills
             .iter()
@@ -1762,9 +1763,9 @@ async fn skill_list_and_set_enabled_persist_and_are_idempotent() {
     assert_eq!(browser_restored["enabled"], true);
 
     // 4. Every registered built-in skill toggles the same way, including the GOAT 2 additions
-    // (code-mode, phone-use, artifacts), with and without an explicit scope, and skill.list lists
-    // them.
-    for (i, name) in ["code-mode", "phone-use", "artifacts"]
+    // (code-mode, phone-use, artifacts, genui), with and without an explicit scope, and skill.list
+    // lists them.
+    for (i, name) in ["code-mode", "phone-use", "artifacts", "genui"]
         .into_iter()
         .enumerate()
     {
