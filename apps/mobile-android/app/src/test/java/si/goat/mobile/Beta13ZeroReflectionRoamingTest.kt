@@ -21,6 +21,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import si.goat.mobile.app.GoatNativeApplication
 import si.goat.mobile.app.PenRoamingRecoveryCoordinator
 import si.goat.mobile.app.RoamingNetworkFingerprint
 import si.goat.mobile.core.auth.CoreActionResult
@@ -312,6 +313,104 @@ class Beta13ZeroReflectionRoamingTest {
         assertEquals(3, forgetCalls.get())
         assertEquals(3, retireCalls.get())
         assertEquals(listOf("forgetPaths", "retireTunnels"), events)
+    }
+
+    @Test
+    fun waveA2_roamingCoordinatorHandlesOutOfOrderLostAndColdStartForegroundWithoutEscalation() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val events = CopyOnWriteArrayList<String>()
+        val coordinator = PenRoamingRecoveryCoordinator(
+            scope = this,
+            dispatcher = dispatcher,
+            debounceMs = 350L,
+            onForgetPaths = {
+                events.add("forgetPaths")
+                true
+            },
+            onRetireTunnels = {
+                events.add("retireTunnels")
+                1
+            },
+            onNetworkAvailable = {
+                events.add("onNetworkAvailable")
+            },
+        )
+
+        // Cold start: onForegroundResume() arrives before initial capabilities/link baselines.
+        // Baseline arrival must NOT escalate foreground-only resume into onNetworkAvailable.
+        coordinator.onForegroundResume()
+        coordinator.onCapabilitiesChanged("net-cold", "wifi|internet|validated|not_vpn|unmetered")
+        coordinator.onLinkPropertiesChanged("net-cold", "wlan0|192.168.1.5|dns=1.1.1.1|domains=")
+        advanceTimeBy(350L)
+        runCurrent()
+        assertEquals(listOf("forgetPaths", "retireTunnels"), events)
+
+        // Out-of-order handover: onLost(net-cold) -> onCapabilitiesChanged(net-cell) -> onAvailable(net-cell).
+        // Must clear networkLostSinceLastAvailable on networkChanged so onAvailable(net-cell) does not
+        // wipe net-cell's capabilities fingerprint or double-fire recovery.
+        events.clear()
+        coordinator.onLost("net-cold")
+        coordinator.onCapabilitiesChanged("net-cell", "cell|internet|validated|not_vpn")
+        coordinator.onAvailable("net-cell")
+        advanceTimeBy(350L)
+        runCurrent()
+        assertEquals(listOf("forgetPaths", "retireTunnels", "onNetworkAvailable"), events)
+
+        // Repeated identical capabilities tick on net-cell must still be suppressed (fingerprint preserved).
+        events.clear()
+        coordinator.onCapabilitiesChanged("net-cell", "cell|internet|validated|not_vpn")
+        advanceTimeBy(500L)
+        runCurrent()
+        assertTrue("Identical net-cell capabilities tick must be suppressed, got $events", events.isEmpty())
+    }
+
+    @Test
+    fun waveA2_roamingCoordinatorGenerationGuardPreventsSupersededDebounceJobFromFiring() = runTest {
+        // With debounceMs = 0L, scheduling a second recovery before the first coroutine runs
+        // verifies generation guarding prevents the superseded coroutine from stealing state or double-firing.
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val events = CopyOnWriteArrayList<String>()
+        val coordinator = PenRoamingRecoveryCoordinator(
+            scope = this,
+            dispatcher = dispatcher,
+            debounceMs = 0L,
+            onForgetPaths = {
+                events.add("forgetPaths")
+                true
+            },
+            onRetireTunnels = {
+                events.add("retireTunnels")
+                1
+            },
+            onNetworkAvailable = {
+                events.add("onNetworkAvailable")
+            },
+        )
+
+        coordinator.onAvailable("net-1")
+        runCurrent()
+        events.clear()
+
+        coordinator.onAvailable("net-2")
+        coordinator.onForegroundResume()
+        runCurrent()
+        assertEquals(
+            "Superseded job must bail out; only the latest generation fires once with preserved notifyNetworkAvailable",
+            listOf("forgetPaths", "retireTunnels", "onNetworkAvailable"),
+            events,
+        )
+    }
+
+    @Test
+    fun waveA6_applicationNativeBridgeLinkMatchesDirectCompileFlagInStubBuilds() {
+        assertFalse(
+            "Stub builds must report isUniFfiNativeBridgeLinked=false even on non-robolectric fingerprint",
+            GoatNativeApplication.isUniFfiNativeBridgeLinked(fingerprint = "google/husky/husky:15"),
+        )
+        assertEquals(
+            "uniffi_stub_build",
+            GoatNativeApplication.uniFfiAvailabilityDiagnostic(fingerprint = "google/husky/husky:15"),
+        )
     }
 
     @Test

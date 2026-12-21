@@ -20,6 +20,7 @@ import kotlinx.coroutines.launch
 import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
 import si.goat.mobile.core.ffi.DirectCoreUtilityUniFfi
 import si.goat.mobile.core.ffi.DirectNativeClientListenersUniFfi
+import si.goat.mobile.core.ffi.DirectNativeClientUniFfi
 import si.goat.mobile.core.ffi.FfiBoundaryMetricsSnapshot
 import si.goat.mobile.core.transport.FleetSelectionStore
 import si.goat.mobile.core.models.GoatCoreClient
@@ -555,13 +556,11 @@ class GoatNativeApplication : Application() {
 
         internal fun isUniFfiNativeBridgeLinked(
             classLoader: ClassLoader? = GoatNativeApplication::class.java.classLoader,
-            fingerprint: String = Build.FINGERPRINT,
+            fingerprint: String? = Build.FINGERPRINT,
         ): Boolean {
             if (fingerprint.equals("robolectric", ignoreCase = true)) return false
-            if (DirectNativeClientListenersUniFfi.IS_DIRECT_COMPILED &&
-                classLoader === GoatNativeApplication::class.java.classLoader
-            ) {
-                return true
+            if (classLoader === GoatNativeApplication::class.java.classLoader) {
+                return DirectNativeClientUniFfi.IS_DIRECT_COMPILED
             }
             return isClassLoadableWithoutInit(UNIFFI_HANDLE_CLASS, classLoader) &&
                 isClassLoadableWithoutInit(UNIFFI_TOP_LEVEL_CLASS, classLoader)
@@ -569,10 +568,13 @@ class GoatNativeApplication : Application() {
 
         internal fun uniFfiAvailabilityDiagnostic(
             classLoader: ClassLoader? = GoatNativeApplication::class.java.classLoader,
-            fingerprint: String = Build.FINGERPRINT,
+            fingerprint: String? = Build.FINGERPRINT,
         ): String {
             if (fingerprint.equals("robolectric", ignoreCase = true)) {
                 return "robolectric_jvm_fingerprint"
+            }
+            if (classLoader === GoatNativeApplication::class.java.classLoader) {
+                return DirectNativeClientUniFfi.availabilityDiagnostic(fingerprint)
             }
             val missing = buildList {
                 if (!isClassLoadableWithoutInit(UNIFFI_HANDLE_CLASS, classLoader)) add(UNIFFI_HANDLE_CLASS)
@@ -638,6 +640,7 @@ internal class PenRoamingRecoveryCoordinator(
     private var lastLinkFingerprint: String? = null
     private var networkLostSinceLastAvailable: Boolean = false
     private var pendingJob: Job? = null
+    private var pendingGeneration: Long = 0L
     private var pendingNotifyNetworkAvailable: Boolean = false
 
     fun onAvailable(networkKey: String) {
@@ -683,6 +686,7 @@ internal class PenRoamingRecoveryCoordinator(
             val networkChanged = lastNetworkKey != null && lastNetworkKey != networkKey
             if (networkChanged) {
                 lastNetworkKey = networkKey
+                networkLostSinceLastAvailable = false
                 lastCapabilitiesFingerprint = capabilitiesFingerprint
                 lastLinkFingerprint = null
                 scheduleRecoveryLocked(notifyNetworkAvailable = true)
@@ -691,7 +695,7 @@ internal class PenRoamingRecoveryCoordinator(
             val previous = lastCapabilitiesFingerprint
             if (previous == null) {
                 lastCapabilitiesFingerprint = capabilitiesFingerprint
-                if (pendingJob?.isActive == true) {
+                if (pendingJob?.isActive == true && pendingNotifyNetworkAvailable) {
                     scheduleRecoveryLocked(notifyNetworkAvailable = true)
                 }
                 return
@@ -713,6 +717,7 @@ internal class PenRoamingRecoveryCoordinator(
             val networkChanged = lastNetworkKey != null && lastNetworkKey != networkKey
             if (networkChanged) {
                 lastNetworkKey = networkKey
+                networkLostSinceLastAvailable = false
                 lastLinkFingerprint = linkFingerprint
                 lastCapabilitiesFingerprint = null
                 scheduleRecoveryLocked(notifyNetworkAvailable = true)
@@ -721,7 +726,7 @@ internal class PenRoamingRecoveryCoordinator(
             val previous = lastLinkFingerprint
             if (previous == null) {
                 lastLinkFingerprint = linkFingerprint
-                if (pendingJob?.isActive == true) {
+                if (pendingJob?.isActive == true && pendingNotifyNetworkAvailable) {
                     scheduleRecoveryLocked(notifyNetworkAvailable = true)
                 }
                 return
@@ -740,10 +745,12 @@ internal class PenRoamingRecoveryCoordinator(
 
     private fun scheduleRecoveryLocked(notifyNetworkAvailable: Boolean) {
         pendingNotifyNetworkAvailable = pendingNotifyNetworkAvailable || notifyNetworkAvailable
+        val generation = ++pendingGeneration
         pendingJob?.cancel()
         pendingJob = scope.launch(dispatcher) {
             if (debounceMs > 0L) delay(debounceMs)
             val shouldNotify = synchronized(lock) {
+                if (generation != pendingGeneration) return@launch
                 val notify = pendingNotifyNetworkAvailable
                 pendingNotifyNetworkAvailable = false
                 pendingJob = null
