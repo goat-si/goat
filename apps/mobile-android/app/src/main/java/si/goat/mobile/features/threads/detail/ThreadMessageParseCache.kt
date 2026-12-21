@@ -74,6 +74,7 @@ internal object ThreadMessageParseCache {
     fun hasHostEnvelopeSignal(text: String): Boolean {
         val start = firstNonWhitespaceIndex(text)
         if (start >= text.length) return false
+        if (ThreadGateScriptMatcher.hasSignal(text)) return true
         return when (text[start]) {
             '[' -> true
             '<' -> text.regionMatches(start, "<remote_reports>", 0, 16)
@@ -84,6 +85,7 @@ internal object ThreadMessageParseCache {
     fun hasDeliverySignal(rawText: String, isSystemRole: Boolean): Boolean {
         val start = firstNonWhitespaceIndex(rawText)
         if (start >= rawText.length) return false
+        if (ThreadGateScriptMatcher.hasSignal(rawText)) return true
         val ch = rawText[start]
         if (ch == '[') return true
         if (ch == '<' && rawText.regionMatches(start, "<remote_reports>", 0, 16)) return true

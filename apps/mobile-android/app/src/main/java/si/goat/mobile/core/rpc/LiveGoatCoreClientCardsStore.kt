@@ -367,6 +367,7 @@ internal class LiveGoatCoreClientCardsStore(
             onCardsCursorUpdatedProvider()?.invoke(environmentId, null)
         }
         if (deferToPendingPublish) schedulePublishCards() else flushCardsNow(forceIfDirtyOnly = true)
+        if (pages.any { !it.parentThreadId.isNullOrBlank() }) _threadsListMetadata.notifyChanged()
     }
 
     fun handleProjectsFrame(environmentId: String, root: JSONObject) {

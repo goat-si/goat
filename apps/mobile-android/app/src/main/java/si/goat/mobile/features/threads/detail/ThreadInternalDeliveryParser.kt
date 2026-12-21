@@ -497,7 +497,8 @@ object ThreadInternalDeliveryClassifier {
             WATCHDOG_REGEX.containsMatchIn(afterRuntime) ||
             WORK_QUEUE_REGEX.containsMatchIn(afterRuntime) ||
             CHILD_WAKE_HEADER_REGEX.containsMatchIn(afterRuntime) ||
-            RUNTIME_NOTE_REGEX.containsMatchIn(trimmed)
+            RUNTIME_NOTE_REGEX.containsMatchIn(trimmed) ||
+            ThreadGateScriptMatcher.matches(afterRuntime)
     }
 
     /**
@@ -513,7 +514,9 @@ object ThreadInternalDeliveryClassifier {
                 senderThreadId = byText.senderThreadId?.takeIf { it.isNotBlank() } ?: item.deliverySenderThreadId,
             )
         }
-        if (!item.isInternalDelivery) return null
+        val isGenericSystemItem = item.isInternalDelivery ||
+            item.authorLabel.trim().equals("System", ignoreCase = true)
+        if (!isGenericSystemItem) return null
         val clean = ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(item.body).ifBlank { item.body.trim() }
         if (clean.isEmpty()) return null
         val kind = if (!item.deliverySenderLabel.isNullOrBlank() || !item.deliverySenderThreadId.isNullOrBlank()) {
@@ -577,14 +580,6 @@ object ThreadInternalDeliveryClassifier {
                 body = stripped.body,
             )
         }
-        if (RUNTIME_NOTE_REGEX.containsMatchIn(trimmed)) {
-            return ThreadInternalDeliveryPresentation(
-                kind = ThreadInternalDeliveryKind.RUNTIME_NOTE,
-                senderLabel = stripped.senderLabel,
-                summary = stripped.summary,
-                body = stripped.body,
-            )
-        }
         if (isSystemRole) {
             ThreadPrWatchParser.parse(trimmed)?.let { wake ->
                 val first = wake.items.firstOrNull()
@@ -616,6 +611,22 @@ object ThreadInternalDeliveryClassifier {
                 senderLabel = stripped.senderLabel ?: childSender,
                 senderThreadId = stripped.senderThreadId ?: childRawId,
                 senderMachine = stripped.senderMachine,
+                summary = stripped.summary,
+                body = stripped.body,
+            )
+        }
+        ThreadGateScriptMatcher.parse(afterRuntime)?.let { gate ->
+            return ThreadInternalDeliveryPresentation(
+                kind = ThreadInternalDeliveryKind.SYSTEM_NOTICE,
+                senderLabel = gate.taskTitle ?: stripped.senderLabel,
+                summary = gate.summary,
+                body = gate.body,
+            )
+        }
+        if (RUNTIME_NOTE_REGEX.containsMatchIn(trimmed)) {
+            return ThreadInternalDeliveryPresentation(
+                kind = ThreadInternalDeliveryKind.RUNTIME_NOTE,
+                senderLabel = stripped.senderLabel,
                 summary = stripped.summary,
                 body = stripped.body,
             )
@@ -684,6 +695,25 @@ object ThreadInternalDeliveryClassifier {
                 runtimeNoteInner = m.groupValues[1].trim()
                 remaining = remaining.substring(m.range.last + 1).trim()
                 continue
+            }
+            if (remaining.startsWith("[0-token gate woke]", ignoreCase = true) &&
+                (remaining.length == 19 || remaining[19].isWhitespace())
+            ) {
+                remaining = remaining.substring(19).trim()
+                continue
+            }
+            if (remaining.startsWith("[Triggered by schedule task:", ignoreCase = true)) {
+                val closeIdx = remaining.indexOf(']', 28)
+                val nlIdx = remaining.indexOf('\n', 28)
+                if (closeIdx > 28 && (nlIdx < 0 || closeIdx < nlIdx)) {
+                    val after = remaining.substring(closeIdx + 1)
+                    if (after.isEmpty() || after[0].isWhitespace()) {
+                        val title = remaining.substring(28, closeIdx).trim()
+                        if (senderLabel == null && title.isNotEmpty()) senderLabel = title
+                        remaining = after.trim()
+                        continue
+                    }
+                }
             }
             break
         }
