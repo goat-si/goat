@@ -183,7 +183,8 @@ extension LiveGoatCoreClient {
         botEnvironmentID: String,
         transportEnvironmentID: String,
         machineLabel: String,
-        isRemoteHub: Bool
+        isRemoteHub: Bool,
+        isHubHosted: Bool = false
     ) -> [GoatBotFullBot] {
         let liveThreadsByRawID = Dictionary(
             frames.liveThreads(environmentID: botEnvironmentID).map { (HostScopedThreadID.rawThreadID(from: $0.id), $0) },
@@ -215,7 +216,7 @@ extension LiveGoatCoreClient {
                 name: name, machineName: machineLabel, machineID: botEnvironmentID, isConnected: true,
                 chats: chats, chatTabsSupported: hostSupportsChatTabs || chats.count > 1, isMain: isMain,
                 acceptsAttachments: true, maxUploadBytes: Int(Self.maxSentAttachmentBytes),
-                face: face, modelState: modelState
+                face: face, modelState: modelState, isHubHosted: isHubHosted
             )
         }
     }

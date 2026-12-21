@@ -15,35 +15,13 @@ enum GoatBotPageProjection {
         chatID: String,
         canOperate: Bool
     ) -> GoatBotChatSnapshot {
-        let root = LiveGoatCoreClientProjections.parseJSONObject(pageJSON)
-        let pageObj = (root?["page"] as? [String: Any]) ?? root
-        let unsortedEntries = (pageObj?["lines"] as? [[String: Any]])
-            ?? (pageObj?["items"] as? [[String: Any]])
-            ?? (pageObj?["messages"] as? [[String: Any]])
-            ?? []
-        // Sort by ascending `seq` while preserving original wire order when `seq` is absent.
-        let rawEntries: [[String: Any]] = unsortedEntries.enumerated().sorted { lhs, rhs in
-            let lSeq = LiveGoatCoreClientProjections.uint64Value(lhs.element["seq"])
-            let rSeq = LiveGoatCoreClientProjections.uint64Value(rhs.element["seq"])
-            if let lSeq, let rSeq, lSeq != rSeq { return lSeq < rSeq }
-            return lhs.offset < rhs.offset
-        }.map(\.element)
-        let hasMoreHistory = (pageObj?["hasMore"] as? Bool) ?? (root?["hasMore"] as? Bool) ?? false
-        let oldestSeq = LiveGoatCoreClientProjections.uint64Value(pageObj?["nextBefore"])
-            ?? LiveGoatCoreClientProjections.uint64Value(root?["nextBefore"])
-            ?? rawEntries.compactMap { LiveGoatCoreClientProjections.uint64Value($0["seq"]) }.min()
+        let prepared = preparePage(pageJSON: pageJSON)
+        let rawEntries = prepared.entries
+        let resolvedDates = prepared.dates
+        let hasMoreHistory = prepared.hasMoreHistory
+        let oldestSeq = prepared.oldestSeq
+        let fallbackNow = prepared.fallbackNow
         let botMachineID = HostScopedThreadID.parse(botID)?.environmentID
-
-        // Pre-parse dates once per entry instead of re-parsing in Pass 2 and Pass 3.
-        let fallbackNow = Date()
-        var resolvedDates: [Date] = []
-        resolvedDates.reserveCapacity(rawEntries.count)
-        var runningDate = fallbackNow
-        for entry in rawEntries {
-            let (c, u) = LiveGoatCoreClientProjections.parseDates(entry)
-            if let d = c ?? u { runningDate = d }
-            resolvedDates.append(runningDate)
-        }
 
         let (coveredInputIDs, suppressedInputIDs) = LiveGoatCoreClientProjections.collectCoveredAndSuppressedInputIDs(from: rawEntries)
 
@@ -345,6 +323,11 @@ enum GoatBotPageProjection {
                         kind: .artifact(ref), text: ref.title, createdAt: resolvedDate, isStreaming: false
                     ))
                 }
+            case "event", "bot.proposal", "bot_proposal":
+                if let proposal = decodeInlineProposal(entry, allowSelf: tag != "event") {
+                    let seq = LiveGoatCoreClientProjections.uint64Value(entry["seq"])
+                    rows.append(GoatBotChatRow(id: uniqueRowID("proposal:\(proposal.proposalID)", seq: seq, index: index), kind: .proposal(proposal), text: proposal.name, createdAt: resolvedDate))
+                }
             case "request.opened", "request_opened":
                 recordOpenApproval(entry)
                 recordOpenQuestion(entry)
@@ -411,11 +394,7 @@ enum GoatBotPageProjection {
                 switch itemType {
                 case "user_message":
                     let msgID = nonEmpty(nested["messageId"]) ?? itemID
-                    let createdBy = ((nested["createdBy"] as? String) ?? "").lowercased()
-                    let creationSource = ((nested["creationSource"] as? String) ?? "").lowercased()
-                    if createdBy == "system" || createdBy == "agent" || createdBy == "t3code" || createdBy == "automation"
-                        || creationSource == "mcp"
-                        || nonEmpty(nested["senderThreadId"]) != nil
+                    if !isPersonInput(nested)
                         || nonPersonInputIDs.contains(msgID) || nonPersonInputIDs.contains(itemID) {
                         continue
                     }
@@ -499,7 +478,11 @@ enum GoatBotPageProjection {
                         nested: nested, entry: entry, itemID: itemID, at: itemDate, runID: rid, isStartedOnly: false
                     ) { stepsBuilder.recordStep(step) }
                     activePhaseHint = .working
-                case "channel_task_chip", "task_chip", "subagent", "notification":
+                case "channel_task_chip", "task_chip", "subagent", "notification", "event", "bot_proposal":
+                    if let proposal = decodeInlineProposal(nested, allowSelf: itemType == "bot_proposal") {
+                        rows.append(GoatBotChatRow(id: uniqueRowID("proposal:\(proposal.proposalID)", seq: seq, index: index), kind: .proposal(proposal), text: proposal.name, createdAt: itemDate))
+                        continue
+                    }
                     if let host = GoatBotPageStepsProjection.parseElsewhereHost(nested, botMachineID: botMachineID) {
                         stepsBuilder.recordElsewhere(host: host)
                     } else if itemType == "subagent" {
@@ -588,11 +571,10 @@ enum GoatBotPageProjection {
             ? ((trimmedStreamingOverride?.isEmpty == false) ? .working : activePhaseHint) : nil
         return GoatBotChatSnapshot(
             botID: botID, chatID: chatID, rows: rows, approvals: approvals,
-            questions: questions,
+            questions: questions, canResolveProposals: canOperate,
             liveStatus: derivedLiveStatus, turnRunning: turnRunning,
             hasMoreHistory: hasMoreHistory, oldestSeq: oldestSeq,
-            activeWork: activeWork,
-            activityPlacement: activityPlacement
+            activeWork: activeWork, activityPlacement: activityPlacement
         )
     }
 }

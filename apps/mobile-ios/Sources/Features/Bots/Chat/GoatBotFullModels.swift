@@ -115,6 +115,7 @@ public enum GoatBotChatRowKind: Sendable, Equatable, Hashable {
     case bot
     case user
     case artifact(GoatBotArtifactRef)
+    case proposal(GoatBotProposal)
 }
 
 public struct GoatBotChatRow: Identifiable, Sendable, Equatable, Hashable {
@@ -331,6 +332,8 @@ public struct GoatBotFullBot: Identifiable, Sendable, Equatable, Hashable {
     public let face: BotFaceDescriptor?
     /// Active provider/model/effort configuration and selectable catalog for the bot composer picker.
     public let modelState: GoatBotModelState?
+    /// True when this bot is hosted on the active Fleet Hub (#6860).
+    public let isHubHosted: Bool
 
     public init(
         id: String,
@@ -344,7 +347,8 @@ public struct GoatBotFullBot: Identifiable, Sendable, Equatable, Hashable {
         acceptsAttachments: Bool = true,
         maxUploadBytes: Int? = 50_000_000,
         face: BotFaceDescriptor? = nil,
-        modelState: GoatBotModelState? = nil
+        modelState: GoatBotModelState? = nil,
+        isHubHosted: Bool = false
     ) {
         self.id = id
         self.name = name
@@ -358,6 +362,7 @@ public struct GoatBotFullBot: Identifiable, Sendable, Equatable, Hashable {
         self.maxUploadBytes = maxUploadBytes
         self.face = face
         self.modelState = modelState
+        self.isHubHosted = isHubHosted
     }
 }
 
@@ -426,6 +431,7 @@ public enum GoatBotStreamEvent: Sendable, Equatable {
     case delivery(rowID: String, GoatBotDelivery)
     case approvals([GoatBotApproval])
     case questions([GoatBotQuestionRequest])
+    case proposals([GoatBotProposal])
     case liveStatus(GoatBotLivePhase?)
     case turnRunning(Bool)
 }
@@ -439,6 +445,10 @@ public struct GoatBotChatSnapshot: Sendable, Equatable {
     public let approvals: [GoatBotApproval]
     /// Pending structured question cards projected from `request.opened` (`question`/`decision`) and `user_input_request`.
     public let questions: [GoatBotQuestionRequest]
+    /// Pending bot proposals from `list_bot_proposals` (deduplicated against inline `.proposal` rows).
+    public let proposals: [GoatBotProposal]
+    /// Whether this phone pairing holds `orchestration:operate` to resolve proposals (`P2-3`).
+    public let canResolveProposals: Bool
     public let liveStatus: GoatBotLivePhase?
     public let turnRunning: Bool
     /// The unread proactive briefing; only the main bot's main chat has one.
@@ -463,6 +473,8 @@ public struct GoatBotChatSnapshot: Sendable, Equatable {
         rows: [GoatBotChatRow],
         approvals: [GoatBotApproval] = [],
         questions: [GoatBotQuestionRequest] = [],
+        proposals: [GoatBotProposal] = [],
+        canResolveProposals: Bool = true,
         liveStatus: GoatBotLivePhase? = nil,
         turnRunning: Bool = false,
         briefing: GoatBotBriefing? = nil,
@@ -479,6 +491,8 @@ public struct GoatBotChatSnapshot: Sendable, Equatable {
         self.rows = rows
         self.approvals = approvals
         self.questions = questions
+        self.proposals = proposals
+        self.canResolveProposals = canResolveProposals
         self.liveStatus = liveStatus
         self.turnRunning = turnRunning
         self.briefing = briefing
