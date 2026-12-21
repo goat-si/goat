@@ -78,6 +78,11 @@ enum Ev {
     Auth {
         turn: Option<String>,
     },
+    UsageLimited {
+        turn: Option<String>,
+        message: String,
+        reset_at: Option<String>,
+    },
     Usage {
         turn: Option<String>,
         usage: ThreadTokenUsageSnapshot,
@@ -279,6 +284,13 @@ impl Sink for RecordingSink {
         );
         self.record(Ev::Auth {
             turn: turn_id.map(str::to_owned),
+        });
+    }
+    fn usage_limited(&self, turn_id: Option<&str>, message: &str, reset_at: Option<&str>) {
+        self.record(Ev::UsageLimited {
+            turn: turn_id.map(str::to_owned),
+            message: message.into(),
+            reset_at: reset_at.map(str::to_owned),
         });
     }
     fn token_usage(&self, turn_id: Option<&str>, usage: ThreadTokenUsageSnapshot) {

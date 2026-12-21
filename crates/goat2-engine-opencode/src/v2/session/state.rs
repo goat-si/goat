@@ -155,6 +155,7 @@ pub(super) struct Turn {
     pub projection: Projection,
     pub tools: Vec<(String, Tool)>,
     pub completed_tools: HashSet<String>,
+    pub usage_limit_reset_at: Option<String>,
 }
 
 impl Turn {
@@ -184,6 +185,7 @@ impl Turn {
             projection,
             tools: Vec::new(),
             completed_tools: HashSet::new(),
+            usage_limit_reset_at: None,
         }
     }
     pub(super) fn steer(&self, id: &str) -> Option<&Steer> {

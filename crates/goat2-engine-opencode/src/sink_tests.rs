@@ -1,7 +1,7 @@
 //! [EventSink] against the helper driver's translator rules.
 
 use super::*;
-use crate::common::items::{ItemBase, assistant_message, error_item};
+use crate::common::items::{ItemBase, assistant_message, error_item, error_item_with_reset_at};
 
 fn base<'a>(id: &'a str, turn: &'a str) -> ItemBase<'a> {
     ItemBase {
@@ -79,7 +79,71 @@ fn a_usage_limit_error_item_also_reports_usage_limited() {
         "{events:?}"
     );
     assert!(
-        matches!(&events[1], EngineEvent::UsageLimited { turn_id: Some(t), message, .. } if t == "turn" && message == "Usage limit reached"),
+        matches!(&events[1], EngineEvent::UsageLimited { turn_id: Some(t), message, reset_at: None } if t == "turn" && message == "Usage limit reached"),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn usage_limit_error_and_retry_surface_only_explicit_timezone_reset_at() {
+    let (sink, mut rx) = sink();
+    sink.item_completed(
+        "turn",
+        error_item_with_reset_at(
+            &base("e1", "turn"),
+            "OpenCode usage limit reached.",
+            "usage_limit",
+            Some("2026-12-21T17:30:00+02:00"),
+        ),
+        None,
+    );
+    sink.item_completed(
+        "turn",
+        error_item_with_reset_at(
+            &base("e2", "turn"),
+            "OpenCode usage limit reached.",
+            "usage_limit",
+            Some("2026-12-21T17:30:00"),
+        ),
+        None,
+    );
+    sink.usage_limited(
+        Some("turn"),
+        "OpenCode usage limit reached.",
+        Some("2026-12-21T18:00:00Z"),
+    );
+    let events = drain(&mut rx);
+    assert!(
+        matches!(
+            &events[1],
+            EngineEvent::UsageLimited {
+                turn_id: Some(t),
+                reset_at: Some(ts),
+                ..
+            } if t == "turn" && ts == "2026-12-21T15:30:00.000Z"
+        ),
+        "{events:?}"
+    );
+    assert!(
+        matches!(
+            &events[3],
+            EngineEvent::UsageLimited {
+                turn_id: Some(t),
+                reset_at: None,
+                ..
+            } if t == "turn"
+        ),
+        "{events:?}"
+    );
+    assert!(
+        matches!(
+            &events[4],
+            EngineEvent::UsageLimited {
+                turn_id: Some(t),
+                reset_at: Some(ts),
+                ..
+            } if t == "turn" && ts == "2026-12-21T18:00:00.000Z"
+        ),
         "{events:?}"
     );
 }

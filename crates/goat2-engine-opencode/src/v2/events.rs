@@ -13,7 +13,7 @@ use serde_json::{Map, Value, json};
 use crate::common::items::{ItemBase, assistant_message, item, reasoning};
 use crate::seam::Sink;
 
-use super::usage::context_usage;
+use super::usage::context_usage_with_cost;
 
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 /// The most distinct events one turn's projection remembers (`events.ts:80`).
@@ -354,7 +354,10 @@ impl Projection {
         self.seen.insert(event_id);
         match kind {
             "session.step.ended" | "session.step.failed" => {
-                if let Some(usage) = data.get("tokens").and_then(context_usage) {
+                if let Some(usage) = data
+                    .get("tokens")
+                    .and_then(|tokens| context_usage_with_cost(tokens, data.get("cost")))
+                {
                     self.last_usage = Some(usage);
                 }
                 Ok(true)

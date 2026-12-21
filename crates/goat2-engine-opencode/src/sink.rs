@@ -309,7 +309,11 @@ fn usage_limited(event: &EngineEvent) -> Option<EngineEvent> {
             Some(EngineEvent::UsageLimited {
                 turn_id: Some(turn_id.clone()),
                 message: failure.message.clone(),
-                reset_at: failure.reset_at.clone().flatten(),
+                reset_at: failure
+                    .reset_at
+                    .as_ref()
+                    .and_then(Option::as_deref)
+                    .and_then(crate::common::failures::parse_explicit_reset_at),
             })
         }
         _ => None,
@@ -418,6 +422,14 @@ impl Sink for EventSink {
             turn_id: turn_id.map(str::to_owned),
             url: url.map(str::to_owned),
             message: message.to_owned(),
+        });
+    }
+
+    fn usage_limited(&self, turn_id: Option<&str>, message: &str, reset_at: Option<&str>) {
+        self.emit(EngineEvent::UsageLimited {
+            turn_id: turn_id.map(str::to_owned),
+            message: message.to_owned(),
+            reset_at: reset_at.and_then(crate::common::failures::parse_explicit_reset_at),
         });
     }
 

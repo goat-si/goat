@@ -217,6 +217,8 @@ pub(crate) trait Sink: Send + Sync {
         message: &str,
         key: Option<&str>,
     );
+    /// Notify the host of a usage-limit event (including retries carrying an explicit reset time).
+    fn usage_limited(&self, _turn_id: Option<&str>, _message: &str, _reset_at: Option<&str>) {}
     fn token_usage(&self, turn_id: Option<&str>, usage: ThreadTokenUsageSnapshot);
     fn subagent_update(
         &self,
