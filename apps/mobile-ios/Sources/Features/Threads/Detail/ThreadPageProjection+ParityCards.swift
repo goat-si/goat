@@ -177,40 +177,53 @@ extension LiveGoatCoreClientProjections {
         var latestRunID: String?
         var latestRunSeq: UInt64 = 0
 
+        func recordUsageLimitOpened(_ req: [String: Any], seq: UInt64) {
+            let kind = ((req["kind"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard kind == "usage_limit",
+                  let reqID = (req["requestId"] as? String)?.parityTrimmedNonEmpty else { return }
+            let expiresAt = (req["expiresAt"] as? String)?.parityTrimmedNonEmpty
+                ?? (req["resetAt"] as? String)?.parityTrimmedNonEmpty
+                ?? ((req["usageLimit"] as? [String: Any])?["resetAt"] as? String)?.parityTrimmedNonEmpty
+            let context = (req["context"] as? String)?.parityTrimmedNonEmpty
+            let summary = (req["summary"] as? String)?.parityTrimmedNonEmpty
+                ?? "The provider reached a usage limit."
+            let parsedRun = parseUsageLimitRequestID(reqID)?.runID
+                ?? (req["runId"] as? String)?.parityTrimmedNonEmpty
+            let errorCode = (req["errorCode"] as? String)?.parityTrimmedNonEmpty
+                ?? ((req["usageLimit"] as? [String: Any])?["code"] as? String)?.parityTrimmedNonEmpty
+            let rec = OpenedUL(
+                seq: seq,
+                requestID: reqID,
+                runID: parsedRun,
+                summary: summary,
+                expiresAt: expiresAt,
+                context: context,
+                errorCode: errorCode,
+                date: parseDates(req).createdAt
+            )
+            openedByID[reqID] = rec
+            if let existingIdx = openedList.firstIndex(where: { $0.requestID == reqID }) {
+                openedList[existingIdx] = rec
+            } else {
+                openedList.append(rec)
+            }
+        }
+
         for (index, entry) in rawEntries.enumerated() {
             let seq = uint64Value(entry["seq"]) ?? UInt64(index + 1)
             let tag = ((entry["type"] as? String) ?? "").lowercased()
-            if tag == "run.started" || tag == "run.finished" {
+            if tag == "checkpoint", let fold = entry["fold"] as? [String: Any],
+               let openReqs = fold["openRequests"] as? [[String: Any]] {
+                for req in openReqs {
+                    recordUsageLimitOpened(req, seq: seq)
+                }
+            } else if tag == "run.started" || tag == "run.finished" {
                 latestRunEventType = tag
                 latestRunOutcome = ((entry["outcome"] as? String) ?? "").lowercased()
                 latestRunID = (entry["runId"] as? String)?.parityTrimmedNonEmpty
                 latestRunSeq = seq
             } else if tag == "request.opened" || tag == "request_opened" {
-                let kind = ((entry["kind"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                guard kind == "usage_limit",
-                      let reqID = (entry["requestId"] as? String)?.parityTrimmedNonEmpty else { continue }
-                let expiresAt = (entry["expiresAt"] as? String)?.parityTrimmedNonEmpty
-                    ?? (entry["resetAt"] as? String)?.parityTrimmedNonEmpty
-                    ?? ((entry["usageLimit"] as? [String: Any])?["resetAt"] as? String)?.parityTrimmedNonEmpty
-                let context = (entry["context"] as? String)?.parityTrimmedNonEmpty
-                let summary = (entry["summary"] as? String)?.parityTrimmedNonEmpty
-                    ?? "The provider reached a usage limit."
-                let parsedRun = parseUsageLimitRequestID(reqID)?.runID
-                    ?? (entry["runId"] as? String)?.parityTrimmedNonEmpty
-                let errorCode = (entry["errorCode"] as? String)?.parityTrimmedNonEmpty
-                    ?? ((entry["usageLimit"] as? [String: Any])?["code"] as? String)?.parityTrimmedNonEmpty
-                let rec = OpenedUL(
-                    seq: seq,
-                    requestID: reqID,
-                    runID: parsedRun,
-                    summary: summary,
-                    expiresAt: expiresAt,
-                    context: context,
-                    errorCode: errorCode,
-                    date: parseDates(entry).createdAt
-                )
-                openedByID[reqID] = rec
-                openedList.append(rec)
+                recordUsageLimitOpened(entry, seq: seq)
             } else if tag == "request.resolved" || tag == "request_resolved" {
                 guard let reqID = (entry["requestId"] as? String)?.parityTrimmedNonEmpty else { continue }
                 let outcome = ((entry["outcome"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -272,12 +285,52 @@ extension LiveGoatCoreClientProjections {
         return (gen, runID)
     }
 
+    /// Hydrates open requests carried inside `checkpoint.fold.openRequests` (approvals, sign-in, questions,
+    /// decisions, secrets, handoffs — including runless requests opened before the checkpoint) into `messages`.
+    static func hydrateCheckpointOpenRequests(
+        _ checkpointEntry: [String: Any],
+        into messages: inout [ThreadMessageItem]
+    ) {
+        guard let fold = checkpointEntry["fold"] as? [String: Any],
+              let openReqs = fold["openRequests"] as? [[String: Any]], !openReqs.isEmpty else {
+            return
+        }
+        let checkpointDates = parseDates(checkpointEntry)
+        for req in openReqs {
+            let openedAt = parseSingleDate(req, keys: ["openedAt", "at", "createdAt", "createdAtMs", "created_at_ms"])
+                ?? checkpointDates.createdAt
+            if let approval = parseInlineApproval(req, typeTag: "request.opened") {
+                attachInlineApproval(approval, createdAt: openedAt, updatedAt: openedAt, into: &messages)
+            }
+            if let ask = parseAskRequest(req, typeTag: "request.opened") {
+                attachAskRequest(ask, createdAt: openedAt, updatedAt: openedAt, into: &messages)
+            }
+            if let secret = parseSecretRequestCard(req, typeTag: "request.opened") {
+                attachSecretRequest(secret, createdAt: openedAt, updatedAt: openedAt, into: &messages)
+            }
+            if let handoff = parseHumanHandoffCard(req, typeTag: "request.opened") {
+                attachHumanHandoff(handoff, createdAt: openedAt, updatedAt: openedAt, into: &messages)
+            }
+        }
+    }
+
     /// Replays canonical host queue state (`checkpoint.fold` + post-checkpoint `input.*`/`run.*`/`request.*`
-    /// events, matching `packages/goat2-client/src/queueFold.ts` & `crates/goat2-thread-store/src/fold.rs`)
-    /// and extracts fallback `queueRevision` / `startHold.nativeTurnId` from any `checkpoint.card`.
+    /// events, matching `packages/goat2-client/src/queueFold.ts` & `crates/goat2-thread-store/src/fold.rs`),
+    /// hydrates open resend/held-input holds, and extracts `queueRevision` / `startHold.nativeTurnId`.
     static func extractQueueAndHoldState(
         from rawEntries: [[String: Any]]
-    ) -> (queuedInputs: [ThreadQueuedInputSummary], queueRevision: UInt64?, heldNativeTurnID: String?) {
+    ) -> (
+        queuedInputs: [ThreadQueuedInputSummary],
+        queueRevision: UInt64?,
+        heldNativeTurnID: String?,
+        openResendRequests: [ThreadResendRequestCard]
+    ) {
+        struct ResendMeta {
+            var runID: String?
+            var summary: String?
+            var canRespond: Bool
+        }
+
         var activeRunID: String?
         var activeRunInputIDs: [String] = []
         var activeRunReachedEngine = false
@@ -287,8 +340,21 @@ extension LiveGoatCoreClientProjections {
         var startingInputIDs: [String] = []
         var heldInputsByRequestID: [String: [ThreadQueuedInputSummary]] = [:]
         var openResendRequestIDs: Set<String> = []
+        var resendOrder: [String] = []
+        var resendMetaByID: [String: ResendMeta] = [:]
         var queueRevision: UInt64?
         var heldNativeTurnID: String?
+
+        func recordResendOpen(reqID: String, runID: String?, summary: String?, canRespond: Bool = true) {
+            if openResendRequestIDs.insert(reqID).inserted {
+                resendOrder.append(reqID)
+            }
+            var meta = resendMetaByID[reqID] ?? ResendMeta(runID: nil, summary: nil, canRespond: true)
+            if let runID = runID?.parityTrimmedNonEmpty { meta.runID = runID }
+            if let summary = summary?.parityTrimmedNonEmpty { meta.summary = summary }
+            meta.canRespond = canRespond
+            resendMetaByID[reqID] = meta
+        }
 
         func parseQueuedItem(_ item: [String: Any]) -> ThreadQueuedInputSummary? {
             guard let id = (item["inputId"] as? String)?.parityTrimmedNonEmpty else { return nil }
@@ -311,9 +377,11 @@ extension LiveGoatCoreClientProjections {
 
         func holdInputs(_ items: [ThreadQueuedInputSummary], forRunID runID: String) {
             let reqID = "resend:\(runID)"
-            openResendRequestIDs.insert(reqID)
+            recordResendOpen(reqID: reqID, runID: runID, summary: nil)
             var existing = heldInputsByRequestID[reqID] ?? []
-            existing.append(contentsOf: items)
+            for item in items where !existing.contains(where: { $0.inputID == item.inputID }) {
+                existing.append(item)
+            }
             heldInputsByRequestID[reqID] = existing
         }
 
@@ -330,19 +398,30 @@ extension LiveGoatCoreClientProjections {
                     pendingSteers = ((fold["pendingSteers"] as? [[String: Any]]) ?? []).compactMap(parseQueuedItem)
                     startingInputIDs = (fold["startingInputIds"] as? [String]) ?? []
                     heldInputsByRequestID = [:]
+                    openResendRequestIDs = []
+                    resendOrder = []
+                    resendMetaByID = [:]
+                    if let openReqs = fold["openRequests"] as? [[String: Any]] {
+                        for req in openReqs {
+                            if ((req["kind"] as? String) ?? "").lowercased() == "resend",
+                               let reqID = (req["requestId"] as? String)?.parityTrimmedNonEmpty {
+                                recordResendOpen(
+                                    reqID: reqID,
+                                    runID: req["runId"] as? String,
+                                    summary: (req["summary"] as? String)?.parityTrimmedNonEmpty
+                                        ?? (req["context"] as? String)?.parityTrimmedNonEmpty,
+                                    canRespond: (req["canRespond"] as? Bool) ?? true
+                                )
+                            }
+                        }
+                    }
                     if let rawHeld = fold["heldInputs"] as? [[String: Any]] {
                         for hold in rawHeld {
                             guard let reqID = (hold["requestId"] as? String)?.parityTrimmedNonEmpty else { continue }
                             let items = ((hold["inputs"] as? [[String: Any]]) ?? []).compactMap(parseQueuedItem)
                             heldInputsByRequestID[reqID] = items
-                        }
-                    }
-                    openResendRequestIDs = []
-                    if let openReqs = fold["openRequests"] as? [[String: Any]] {
-                        for req in openReqs {
-                            if ((req["kind"] as? String) ?? "").lowercased() == "resend",
-                               let reqID = (req["requestId"] as? String)?.parityTrimmedNonEmpty {
-                                openResendRequestIDs.insert(reqID)
+                            if !items.isEmpty || openResendRequestIDs.contains(reqID) {
+                                recordResendOpen(reqID: reqID, runID: hold["runId"] as? String, summary: nil)
                             }
                         }
                     }
@@ -473,19 +552,26 @@ extension LiveGoatCoreClientProjections {
                     activeRunReachedEngine = true
                 }
 
-            case "request.opened":
+            case "request.opened", "request_opened":
                 let kind = ((entry["kind"] as? String) ?? "").lowercased()
                 let runID = (entry["runId"] as? String)?.parityTrimmedNonEmpty
                 if kind != "resend" && isActive(runID) {
                     activeRunReachedEngine = true
                 }
                 if kind == "resend", let reqID = (entry["requestId"] as? String)?.parityTrimmedNonEmpty {
-                    openResendRequestIDs.insert(reqID)
+                    recordResendOpen(
+                        reqID: reqID,
+                        runID: runID,
+                        summary: (entry["summary"] as? String)?.parityTrimmedNonEmpty
+                            ?? (entry["context"] as? String)?.parityTrimmedNonEmpty,
+                        canRespond: (entry["canRespond"] as? Bool) ?? true
+                    )
                 }
 
-            case "request.resolved":
+            case "request.resolved", "request_resolved":
                 guard let reqID = (entry["requestId"] as? String)?.parityTrimmedNonEmpty else { break }
                 openResendRequestIDs.remove(reqID)
+                resendMetaByID.removeValue(forKey: reqID)
                 if let held = heldInputsByRequestID.removeValue(forKey: reqID),
                    ((entry["outcome"] as? String) ?? "").lowercased() == "resend" {
                     queuedInputs = held + queuedInputs
@@ -534,7 +620,21 @@ extension LiveGoatCoreClientProjections {
         let activeSet = Set(activeRunInputIDs)
         let startingSet = Set(startingInputIDs)
         let visibleQueued = queuedInputs.filter { !activeSet.contains($0.inputID) && !startingSet.contains($0.inputID) }
-        return (visibleQueued, queueRevision, heldNativeTurnID)
+        let openResendRequests: [ThreadResendRequestCard] = resendOrder.compactMap { reqID in
+            guard openResendRequestIDs.contains(reqID) else { return nil }
+            let meta = resendMetaByID[reqID]
+            let held = heldInputsByRequestID[reqID] ?? []
+            let inferredRunID = meta?.runID ?? (reqID.hasPrefix("resend:") ? String(reqID.dropFirst("resend:".count)).parityTrimmedNonEmpty : nil)
+            let summary = meta?.summary ?? ""
+            return ThreadResendRequestCard(
+                requestID: reqID,
+                runID: inferredRunID,
+                summary: summary,
+                heldInputs: held,
+                canRespond: meta?.canRespond ?? true
+            )
+        }
+        return (visibleQueued, queueRevision, heldNativeTurnID, openResendRequests)
     }
 
     static func attachSecretRequest(

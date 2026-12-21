@@ -13,6 +13,27 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
         let remoteMachineWire: [String: Any]?
     }
 
+    func resolvedCatalogEnvironmentID(transportEnvID: String, remoteMachineNodeID: String?) -> String {
+        if let remoteNode = remoteMachineNodeID?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !remoteNode.isEmpty,
+           let remoteModels = frames.catalog.liveModelsByEnvironment()[remoteNode]?.models,
+           !remoteModels.isEmpty {
+            return remoteNode
+        }
+        return transportEnvID
+    }
+
+    func resolvedAvailableModels(transportEnvID: String, remoteMachineNodeID: String?) -> [ComposerModelOption] {
+        let catalogByEnv = frames.catalog.liveModelsByEnvironment()
+        if let remoteNode = remoteMachineNodeID?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !remoteNode.isEmpty,
+           let remoteModels = catalogByEnv[remoteNode]?.models,
+           !remoteModels.isEmpty {
+            return remoteModels
+        }
+        return catalogByEnv[transportEnvID]?.models ?? []
+    }
+
     /// Resolves `read_page` routing for both local threads and fleet-relayed `goat2-remote:<node>:<id>` threads
     /// matching Rust `ClientFrame::ReadPage` (`crates/goat2-host-ws/src/ws/connection/dispatch.rs:145-152`).
     func resolveReadPageTarget(threadID: String, machineID: String?) throws -> ReadPageTarget {
@@ -492,13 +513,15 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
             rawThreadID: resolvedWireID,
             remoteMachineNodeID: remoteMachineNodeID
         )
-        let availableModels = frames.catalog.liveModelsByEnvironment()[envID]?.models ?? []
+        let availableModels = resolvedAvailableModels(transportEnvID: transportEnvID, remoteMachineNodeID: remoteMachineNodeID)
         let storedConfig = lock.withLock { composerConfigByScopedThread[scoped] }
         let storedBaseline = frames.catalog.composerConfigBaseline(forScopedThread: scoped)
         let resolvedEngine = cardMeta?.engine ?? LiveThreadEngineConfig.extractFromLogLines(parsedPage.lines)
         let config: ComposerConfiguration
         if let engine = resolvedEngine {
-            if let storedConfig, storedBaseline == engine {
+            if let storedConfig,
+               let storedBaseline,
+               storedBaseline.matchesPendingWrite(current: engine, pending: storedConfig) {
                 config = LiveThreadEngineConfig.enrichLabel(for: storedConfig, availableModels: availableModels)
             } else {
                 if storedConfig != nil || storedBaseline != nil {
@@ -534,6 +557,9 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
         let liveLifecycle = frames.threadList.lifecycleRecord(forScopedID: summary.id)
             ?? frames.threadList.lifecycleRecord(forScopedID: scoped)
         let queueAndHold = LiveGoatCoreClientProjections.extractQueueAndHoldState(from: parsedPage.lines)
+        for resend in queueAndHold.openResendRequests {
+            frames.recordThreadRequestTarget(requestID: resend.requestID, environmentID: envID, threadID: resolvedWireID)
+        }
         let resolvedQueueRevision = liveLifecycle?.queueRevision ?? queueAndHold.queueRevision
         let resolvedHeldNativeTurnID = liveLifecycle?.heldNativeTurnID ?? queueAndHold.heldNativeTurnID
         return ThreadDetailSnapshot(
@@ -554,7 +580,8 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
             oldestHistorySeq: parsedPage.oldestSeq,
             hostQueuedInputs: queueAndHold.queuedInputs,
             hostQueueRevision: resolvedQueueRevision,
-            heldNativeTurnID: resolvedHeldNativeTurnID
+            heldNativeTurnID: resolvedHeldNativeTurnID,
+            openResendRequests: queueAndHold.openResendRequests
         )
     }
 }

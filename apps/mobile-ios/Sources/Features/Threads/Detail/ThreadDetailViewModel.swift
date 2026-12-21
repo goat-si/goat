@@ -55,6 +55,10 @@ public final class ThreadDetailViewModel {
     public internal(set) var dismissedUsageLimitIDs: Set<String> = []
     /// Human handoffs taken over locally (`handoff_take_over` writes no log line, so refreshes preserve `.opened`).
     public internal(set) var openedHumanHandoffIDs: Set<String> = []
+    /// Open unconfirmed-message resend holds hydrated from `checkpoint.fold` + live `request.opened(kind: "resend")`.
+    public internal(set) var openResendRequests: [ThreadResendRequestCard] = []
+    /// Resend requests already resolved locally so stale refreshes do not resurrect the card.
+    public internal(set) var resolvedResendRequestIDs: Set<String> = []
     public internal(set) var loadState: ThreadDetailLoadState = .idle {
         didSet {
             perfLoadStateMutationCount &+= 1
@@ -123,6 +127,10 @@ public final class ThreadDetailViewModel {
     var confirmedComposerConfig: ComposerConfiguration = ComposerConfiguration()
     var hasAppliedDetail = false
     var configWriteGeneration: UInt64 = 0
+    /// Number of in-flight `updateComposerConfiguration` writes; while > 0, snapshots must not overwrite `composerConfig`.
+    var activeConfigWriteCount: Int = 0
+    /// Snapshot request mark captured when a config write starts/confirms; older snapshots cannot snap back `composerConfig`.
+    var lastConfigWriteSnapshotMark: UInt64 = 0
 
     /// Explicit `load()` / `stopActiveRun()` generation is isolated from `silentRefreshGeneration`
     /// so confirming a send never cancels an active explicit `load()` and strands `loadState = .loading`.

@@ -190,6 +190,51 @@ extension ThreadDetailViewModel {
         isModelPickerPresented = true
     }
 
+    /// Resolves an open unconfirmed-message `RequestKind::Resend` hold via `resolve_request`
+    /// (`outcome: "resend"` or `"dropped"`), optimistically clears the card + any stale provider-switch
+    /// blocker error banner, and refreshes the thread silently.
+    @discardableResult
+    public func resolveResendRequest(
+        requestID: String,
+        outcome: ThreadResendOutcome
+    ) async -> Bool {
+        let trimmed = requestID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isDecisionBusy(trimmed) else { return false }
+        requestKeyboardDismissal()
+        let scopeKey = loadTaskKey
+        inFlightDecisionIDs.insert(trimmed)
+        ThreadDecisionInFlightBridge.shared.begin(trimmed, scopeKey: scopeKey)
+        defer {
+            inFlightDecisionIDs.remove(trimmed)
+            ThreadDecisionInFlightBridge.shared.end(trimmed, scopeKey: scopeKey)
+        }
+        do {
+            if let resendClient = client as? any ThreadDetailResendActionsClient {
+                try await resendClient.resolveThreadResendRequest(
+                    threadID: threadID,
+                    requestID: trimmed,
+                    outcome: outcome
+                )
+            } else {
+                try await client.answerDecision(
+                    decisionID: trimmed,
+                    answers: ["goat2:resend": .text(outcome.rawValue)]
+                )
+            }
+            resolvedResendRequestIDs.insert(trimmed)
+            openResendRequests.removeAll { $0.requestID == trimmed }
+            sendErrorMessage = nil
+            await refreshSilently()
+            return true
+        } catch {
+            pendingRequestError = ThreadPendingRequestError(
+                title: outcome == .resend ? "Could not resend message" : "Could not drop message",
+                message: error.localizedDescription
+            )
+            return false
+        }
+    }
+
     // MARK: - Optimistic Message Patches
 
     func patchSecretRequestResolution(decisionID: String, label: String) {

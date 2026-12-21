@@ -384,27 +384,38 @@ extension ThreadDetailViewModel {
                 feed: hydratedFeed,
                 workspaceRoot: detail.workspaceRoot,
                 hasMoreHistory: detail.hasMoreHistory,
-                oldestHistorySeq: detail.oldestHistorySeq
+                oldestHistorySeq: detail.oldestHistorySeq,
+                hostQueuedInputs: detail.hostQueuedInputs,
+                hostQueueRevision: detail.hostQueueRevision,
+                heldNativeTurnID: detail.heldNativeTurnID,
+                openResendRequests: detail.openResendRequests
             )
         } else {
             detailWithFeed = detail
         }
+        let shouldAdoptServerConfig = activeConfigWriteCount == 0
+            && (requestedAt == 0 || requestedAt > lastConfigWriteSnapshotMark)
+        let effectiveComposerConfig = shouldAdoptServerConfig ? detail.composerConfig : composerConfig
+        let effectiveModelLabel = shouldAdoptServerConfig ? detail.activeModelLabel : composerConfig.modelLabel
         let normalizedDetail = detailWithFeed.replacing(
             messages: merged,
-            activeModelLabel: detail.activeModelLabel,
-            composerConfig: detail.composerConfig,
+            activeModelLabel: effectiveModelLabel,
+            composerConfig: effectiveComposerConfig,
             outboxEntries: mergedOutbox,
             isStreamingActive: detail.isStreamingActive,
             runState: detail.runState
         )
         loadState = .loaded(normalizedDetail)
         releaseResolvedDecisions()
-        composerConfig = detail.composerConfig
-        confirmedComposerConfig = detail.composerConfig
+        if shouldAdoptServerConfig {
+            composerConfig = detail.composerConfig
+            confirmedComposerConfig = detail.composerConfig
+        }
         outboxEntries = mergedOutbox
         hostQueuedInputs = detail.hostQueuedInputs
         queueRevision = detail.hostQueueRevision
         heldNativeTurnID = detail.heldNativeTurnID
+        openResendRequests = detail.openResendRequests.filter { !resolvedResendRequestIDs.contains($0.requestID) }
         if let editing = editingQueuedEntry, !mergedOutbox.contains(where: { $0.id == editing.id }) {
             editingQueuedEntry = nil
             let stashed = stashedDraftBeforeQueuedEdit

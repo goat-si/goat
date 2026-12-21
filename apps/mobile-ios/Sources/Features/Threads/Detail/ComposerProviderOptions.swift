@@ -306,8 +306,8 @@ public enum ComposerProviderOptions {
             switch (descriptor.kind, selection.value) {
             case (.boolean, .bool):
                 return true
-            case (.select(let options, _, _), .string(let value)):
-                return options.contains { $0.id == value }
+            case (.select(let options, _, let injected), .string(let value)):
+                return options.contains { $0.id == value } && !injected.contains(value)
             default:
                 return false
             }

@@ -143,7 +143,8 @@ extension ThreadDetailSnapshot {
             oldestHistorySeq: oldestHistorySeq,
             hostQueuedInputs: hostQueuedInputs,
             hostQueueRevision: hostQueueRevision,
-            heldNativeTurnID: heldNativeTurnID
+            heldNativeTurnID: heldNativeTurnID,
+            openResendRequests: openResendRequests
         )
     }
 }

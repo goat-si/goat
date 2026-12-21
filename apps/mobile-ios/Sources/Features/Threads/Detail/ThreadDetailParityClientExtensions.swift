@@ -21,7 +21,17 @@ public protocol ThreadDetailParityActionsClient: Sendable {
     func dismissUsageLimitRecovery(threadID: String, requestID: String) async throws
 }
 
-extension LiveGoatCoreClient: ThreadDetailParityActionsClient {
+/// Thread-scoped host RPC seam for resolving unconfirmed-message `RequestKind::Resend` holds
+/// (`resolve_request { outcome: "resend" | "dropped" }`) with remote machine routing.
+public protocol ThreadDetailResendActionsClient: Sendable {
+    func resolveThreadResendRequest(
+        threadID: String,
+        requestID: String,
+        outcome: ThreadResendOutcome
+    ) async throws
+}
+
+extension LiveGoatCoreClient: ThreadDetailParityActionsClient, ThreadDetailResendActionsClient {
     public func answerThreadSecretRequest(
         threadID: String,
         requestID: String,
@@ -105,6 +115,14 @@ extension LiveGoatCoreClient: ThreadDetailParityActionsClient {
         try await sendThreadResolveRequest(threadID: threadID, requestID: requestID, outcome: "cancel")
     }
 
+    public func resolveThreadResendRequest(
+        threadID: String,
+        requestID: String,
+        outcome: ThreadResendOutcome
+    ) async throws {
+        try await sendThreadResolveRequest(threadID: threadID, requestID: requestID, outcome: outcome.rawValue)
+    }
+
     private func sendThreadResolveRequest(threadID: String, requestID: String, outcome: String) async throws {
         let trimmedRequestID = requestID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedRequestID.isEmpty else {
@@ -176,7 +194,7 @@ extension LiveGoatCoreClient: ThreadDetailParityActionsClient {
     }
 }
 
-extension CutoverGatedGoatCoreClient: ThreadDetailParityActionsClient {
+extension CutoverGatedGoatCoreClient: ThreadDetailParityActionsClient, ThreadDetailResendActionsClient {
     public func answerThreadSecretRequest(
         threadID: String,
         requestID: String,
@@ -225,6 +243,22 @@ extension CutoverGatedGoatCoreClient: ThreadDetailParityActionsClient {
         try await target.dismissUsageLimitRecovery(threadID: threadID, requestID: requestID)
     }
 
+    public func resolveThreadResendRequest(
+        threadID: String,
+        requestID: String,
+        outcome: ThreadResendOutcome
+    ) async throws {
+        try await ensureCutoverAllowed(operation: "resolving unconfirmed message")
+        guard let target = underlying as? any ThreadDetailResendActionsClient else {
+            try await underlying.answerDecision(
+                decisionID: requestID,
+                answers: ["goat2:resend": .text(outcome.rawValue)]
+            )
+            return
+        }
+        try await target.resolveThreadResendRequest(threadID: threadID, requestID: requestID, outcome: outcome)
+    }
+
     public func deleteAttachmentUpload(transportEnvironmentId: String, attachmentId: String) async throws {
         try await ensureCutoverAllowed(operation: "deleting attachment upload")
         guard let target = underlying as? any GoatCoreNewTaskFleetClient else { return }
@@ -232,7 +266,7 @@ extension CutoverGatedGoatCoreClient: ThreadDetailParityActionsClient {
     }
 }
 
-extension DeferredLiveGoatCoreClient: ThreadDetailParityActionsClient {
+extension DeferredLiveGoatCoreClient: ThreadDetailParityActionsClient, ThreadDetailResendActionsClient {
     public func answerThreadSecretRequest(
         threadID: String,
         requestID: String,
@@ -277,6 +311,22 @@ extension DeferredLiveGoatCoreClient: ThreadDetailParityActionsClient {
             throw GoatCoreError.coreBindingNotAttached(operation: "dismissUsageLimitRecovery")
         }
         try await target.dismissUsageLimitRecovery(threadID: threadID, requestID: requestID)
+    }
+
+    public func resolveThreadResendRequest(
+        threadID: String,
+        requestID: String,
+        outcome: ThreadResendOutcome
+    ) async throws {
+        let resolved = resolveForPenPairing()
+        guard let target = resolved as? any ThreadDetailResendActionsClient else {
+            try await resolved.answerDecision(
+                decisionID: requestID,
+                answers: ["goat2:resend": .text(outcome.rawValue)]
+            )
+            return
+        }
+        try await target.resolveThreadResendRequest(threadID: threadID, requestID: requestID, outcome: outcome)
     }
 
     public func deleteAttachmentUpload(transportEnvironmentId: String, attachmentId: String) async throws {

@@ -143,6 +143,7 @@ public struct ThreadDetailView: View {
             ThreadHeldTurnStopBannerView(viewModel: viewModel)
             ThreadCheckpointRevertUndoBannerView(viewModel: viewModel)
             ThreadQueueStripView(viewModel: viewModel)
+            ThreadDetailResendCardsContainerView(viewModel: viewModel)
             ThreadPendingRequestsView(viewModel: viewModel)
         } composer: {
             // A question alone takes input on its card. An approval keeps the feedback editor mounted and visible.

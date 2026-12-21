@@ -256,3 +256,35 @@ public struct ThreadProposedPlanCard: Sendable, Equatable, Hashable {
         ThreadProposedPlanCard(planID: planID, title: title, markdown: markdown, status: next)
     }
 }
+
+/// Canonical wire outcome for `RequestKind::Resend` (`crates/goat2-host-core/src/core/actor/resolve.rs:186`).
+public enum ThreadResendOutcome: String, Sendable, Equatable, Hashable {
+    case resend = "resend"
+    case dropped = "dropped"
+}
+
+/// In-thread unconfirmed message resend/drop card hydrated from `checkpoint.fold.openRequests(kind: "resend")` +
+/// `checkpoint.fold.heldInputs` and live `request.opened(kind: "resend")` / `request.resolved` lines.
+public struct ThreadResendRequestCard: Identifiable, Sendable, Equatable, Hashable {
+    public let requestID: String
+    public let runID: String?
+    public let summary: String
+    public let heldInputs: [ThreadQueuedInputSummary]
+    public let canRespond: Bool
+
+    public var id: String { requestID }
+
+    public init(
+        requestID: String,
+        runID: String? = nil,
+        summary: String,
+        heldInputs: [ThreadQueuedInputSummary] = [],
+        canRespond: Bool = true
+    ) {
+        self.requestID = requestID
+        self.runID = runID
+        self.summary = summary
+        self.heldInputs = heldInputs
+        self.canRespond = canRespond
+    }
+}
