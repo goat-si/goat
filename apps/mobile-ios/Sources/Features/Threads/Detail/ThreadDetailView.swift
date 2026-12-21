@@ -29,6 +29,7 @@ public struct ThreadDetailView: View {
     @State private var scrolledMessageID: String?
     @State private var windowMetrics: ThreadWindowMetrics?
     @State private var historySearchViewModel: HistorySearchViewModel?
+    @State private var isSessionStatusSheetPresented = false
     private let destinations: ThreadChromeDestinations
     private let liveSurfaces: LiveSurfaceClients
 
@@ -121,6 +122,7 @@ public struct ThreadDetailView: View {
                 )
             }
             // Pending approvals, questions, secret requests, human handoffs, usage-limit recovery, and queue/revert strips.
+            ThreadRunStopBannerView(viewModel: viewModel)
             ThreadHeldTurnStopBannerView(viewModel: viewModel)
             ThreadCheckpointRevertUndoBannerView(viewModel: viewModel)
             ThreadQueueStripView(viewModel: viewModel)
@@ -131,6 +133,7 @@ public struct ThreadDetailView: View {
             // Status, Fork and Clear stay nil until their screens and client calls exist, which hides their rows.
             ThreadComposerBarView(
                 viewModel: viewModel,
+                onOpenStatus: { isSessionStatusSheetPresented = true },
                 onOpenBoard: composerBoardOpener,
                 onFork: viewModel.canForkThread ? { Task { await viewModel.forkThread() } } : nil,
                 onClear: viewModel.canClearSession ? { Task { await viewModel.clearSession() } } : nil,
@@ -242,6 +245,14 @@ public struct ThreadDetailView: View {
             ThreadCheckpointRevertSheetView(viewModel: viewModel)
                 .environment(\.goatPalette, palette)
         }
+        .sheet(isPresented: $isSessionStatusSheetPresented) {
+            ThreadSessionStatusSheetView(viewModel: viewModel, chrome: chrome)
+                .environment(\.goatPalette, palette)
+        }
+        .onAppear { syncSlashInterceptHandlers() }
+        .onChange(of: chrome.snapshot.board?.boardID) { _, _ in syncSlashInterceptHandlers() }
+        .onChange(of: viewModel.isDetailLoaded) { _, _ in syncSlashInterceptHandlers() }
+        .onDisappear { viewModel.clearSlashInterceptHandlers() }
         .sheet(isPresented: historySearchPresented) {
             if let history = historySearchViewModel {
                 HistorySearchSheetView(
@@ -518,6 +529,23 @@ public struct ThreadDetailView: View {
             available: chrome.available(with: resolvedDestinations)
         ) else { return nil }
         return { chrome.perform(.openBoard, destinations: resolvedDestinations, messages: viewModel.messages) }
+    }
+
+    private func syncSlashInterceptHandlers() {
+        let canOpenUsage = navigator?.canOpen(.settingsUsage) == true
+        viewModel.configureSlashInterceptHandlers(
+            ComposerSlashInterceptHandlers(
+                boardOffered: composerBoardOpener != nil,
+                usageLimitsOffered: canOpenUsage,
+                onOpenStatus: { isSessionStatusSheetPresented = true },
+                onOpenBoard: composerBoardOpener,
+                onOpenUsageLimits: canOpenUsage ? {
+                    guard let route = GoatRoute.settingsPageRoute(.settingsUsage) else { return false }
+                    navigator?.navigate(route)
+                    return true
+                } : nil
+            )
+        )
     }
 
     private var deliveryContext: ThreadDeliveryContext {

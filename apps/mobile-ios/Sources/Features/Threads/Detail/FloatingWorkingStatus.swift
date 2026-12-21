@@ -1,4 +1,6 @@
 import Foundation
+import Observation
+import SwiftUI
 
 /// Inputs to the RN ThreadDetailScreen status derivation (807–912).
 struct FloatingWorkingStatusInput {
@@ -382,5 +384,320 @@ struct FloatingWorkingStatus: Equatable {
             return failure
         }
         return results[0]
+    }
+
+    /// Resolves the Thread Detail stop / unresponsive force-stop status from live view model state
+    /// (`ThreadDetailScreen.tsx:825-853`).
+    @MainActor
+    static func runStopStatus(for viewModel: ThreadDetailViewModel) -> Self? {
+        guard let stop = viewModel.activeRunStopState else { return nil }
+        var input = FloatingWorkingStatusInput()
+        input.ready = ThreadFloatingControlLogic.isBackgroundReady(viewModel.loadState)
+        input.runStop = stop
+        input.canForceStop = viewModel.canForceStopThread
+        input.forceStopSupported = ThreadForceStopClientResolver.resolve(viewModel.client) != nil
+        input.forceStopping = viewModel.isForceStoppingRun
+        guard let resolved = resolve(input), resolved.kind == .stop else { return nil }
+        return resolved
+    }
+}
+
+// MARK: - Thread Run Stop Coordinator & Force-Stop UI (P1-D1)
+
+/// Tracks per-`ThreadDetailViewModel` pending Stop requests, escalation to `.unresponsive`, and active
+/// `force_stop` execution without adding stored properties to `ThreadDetailViewModel.swift`.
+@MainActor
+@Observable
+public final class ThreadRunStopCoordinator {
+    public static let shared = ThreadRunStopCoordinator()
+
+    /// Grace window before an unanswered Stop escalates to `.unresponsive` and exposes Force stop.
+    public var unresponsiveDelay: Duration = .seconds(5)
+
+    private struct Record {
+        weak var owner: ThreadDetailViewModel?
+        var runID: String?
+        var state: FloatingWorkingStatusInput.Stop
+        var isForceStopping: Bool
+        var generation: UInt64
+        var timerTask: Task<Void, Never>?
+    }
+
+    @ObservationIgnored private var records: [ObjectIdentifier: Record] = [:]
+    private var revision: UInt64 = 0
+
+    public init() {}
+
+    func beginStop(for viewModel: ThreadDetailViewModel, runID: String?) {
+        prune()
+        let key = ObjectIdentifier(viewModel)
+        let nextGen = (records[key]?.generation ?? 0) &+ 1
+        records[key]?.timerTask?.cancel()
+        let delay = unresponsiveDelay
+        let timer = Task { @MainActor [weak self, weak viewModel] in
+            if delay > .zero {
+                try? await Task.sleep(for: delay)
+            }
+            guard !Task.isCancelled, let self, let viewModel else { return }
+            self.escalateIfStillStopping(for: viewModel, expectedGeneration: nextGen)
+        }
+        records[key] = Record(
+            owner: viewModel,
+            runID: runID,
+            state: .stopping,
+            isForceStopping: false,
+            generation: nextGen,
+            timerTask: timer
+        )
+        revision &+= 1
+    }
+
+    func markUnresponsive(for viewModel: ThreadDetailViewModel, runID: String? = nil) {
+        prune()
+        let key = ObjectIdentifier(viewModel)
+        let nextGen = (records[key]?.generation ?? 0) &+ 1
+        records[key]?.timerTask?.cancel()
+        records[key] = Record(
+            owner: viewModel,
+            runID: runID ?? records[key]?.runID ?? viewModel.activeRunIDForStop,
+            state: .unresponsive,
+            isForceStopping: records[key]?.isForceStopping ?? false,
+            generation: nextGen,
+            timerTask: nil
+        )
+        revision &+= 1
+    }
+
+    func setForceStopping(_ forceStopping: Bool, for viewModel: ThreadDetailViewModel) {
+        prune()
+        let key = ObjectIdentifier(viewModel)
+        if var existing = records[key], existing.owner === viewModel {
+            existing.isForceStopping = forceStopping
+            records[key] = existing
+        } else if forceStopping {
+            records[key] = Record(
+                owner: viewModel,
+                runID: viewModel.activeRunIDForStop,
+                state: .unresponsive,
+                isForceStopping: true,
+                generation: 1,
+                timerTask: nil
+            )
+        }
+        revision &+= 1
+    }
+
+    func clear(for viewModel: ThreadDetailViewModel) {
+        let key = ObjectIdentifier(viewModel)
+        if let existing = records.removeValue(forKey: key) {
+            existing.timerTask?.cancel()
+            revision &+= 1
+        }
+        prune()
+    }
+
+    func trackedRunID(for viewModel: ThreadDetailViewModel) -> String? {
+        _ = revision
+        let key = ObjectIdentifier(viewModel)
+        guard let record = records[key], record.owner === viewModel else { return nil }
+        return record.runID
+    }
+
+    func isForceStopping(for viewModel: ThreadDetailViewModel) -> Bool {
+        _ = revision
+        let key = ObjectIdentifier(viewModel)
+        guard let record = records[key], record.owner === viewModel else { return false }
+        return record.isForceStopping
+    }
+
+    func effectiveStopState(for viewModel: ThreadDetailViewModel) -> FloatingWorkingStatusInput.Stop? {
+        _ = revision
+        let key = ObjectIdentifier(viewModel)
+        guard let record = records[key], record.owner === viewModel else { return nil }
+        let runStillActive = viewModel.isStoppingRun || viewModel.isStreamingActive || viewModel.runState.canStop || record.isForceStopping
+        guard runStillActive else { return nil }
+        return record.state
+    }
+
+    private func escalateIfStillStopping(for viewModel: ThreadDetailViewModel, expectedGeneration: UInt64) {
+        let key = ObjectIdentifier(viewModel)
+        guard var record = records[key], record.owner === viewModel, record.generation == expectedGeneration else { return }
+        let runStillActive = viewModel.isStoppingRun || viewModel.isStreamingActive || viewModel.runState.canStop
+        if runStillActive {
+            record.state = .unresponsive
+            record.timerTask = nil
+            records[key] = record
+        } else {
+            records.removeValue(forKey: key)
+        }
+        revision &+= 1
+    }
+
+    private func prune() {
+        for (key, record) in records where record.owner == nil {
+            record.timerTask?.cancel()
+            records.removeValue(forKey: key)
+        }
+    }
+}
+
+/// Recessed Precision stop / unresponsive Force-stop status strip mounted in `ThreadDetailView`'s
+/// pending slot above the composer (RN `ThreadDetailScreen.tsx:825-853`).
+struct ThreadRunStopBannerView: View {
+    @Environment(\.goatPalette) private var palette
+    @Bindable var viewModel: ThreadDetailViewModel
+    @State private var confirmForceStop = false
+
+    var body: some View {
+        if let status = FloatingWorkingStatus.runStopStatus(for: viewModel) {
+            let isUnresponsive = viewModel.activeRunStopState == .unresponsive
+            HStack(spacing: 10) {
+                if isUnresponsive {
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(palette.warning.color)
+                } else {
+                    ProgressView()
+                        .controlSize(.small)
+                }
+                Text(status.label)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(palette.foreground.color)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                if status.action == .forceStop, let actionLabel = status.actionLabel {
+                    Button(actionLabel) {
+                        confirmForceStop = true
+                    }
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(palette.danger.color)
+                    .disabled(status.actionDisabled)
+                    .opacity(status.actionDisabled ? 0.5 : 1)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(status.actionAccessibilityLabel ?? "Force stop the agent")
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(ThreadRNFeedStyle.cardAlt(for: palette).color)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+            )
+            .padding(.horizontal, 16)
+            .padding(.bottom, 8)
+            .threadFeedTapExcluded()
+            .accessibilityElement(children: .contain)
+            .alert("Force stop the agent?", isPresented: $confirmForceStop) {
+                Button("Force stop", role: .destructive) {
+                    Task { _ = await viewModel.forceStopActiveRun() }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("It has not answered Stop. Force stop ends the turn and kills the agent's processes, unless other working threads share them.")
+            }
+        }
+    }
+}
+
+// MARK: - Session Status Sheet (`/status`, RN `ComposerStatusSheet.tsx`)
+
+struct ThreadSessionStatusSheetView: View {
+    @Environment(\.goatPalette) private var palette
+    @Environment(\.dismiss) private var dismiss
+    @Bindable var viewModel: ThreadDetailViewModel
+    let chrome: ThreadChromeViewModel
+
+    private var modelSummary: String {
+        if case .loaded(let detail) = viewModel.loadState {
+            let label = detail.activeModelLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !label.isEmpty { return label }
+        }
+        let configured = viewModel.composerConfig.modelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        return configured.isEmpty ? "Default model" : configured
+    }
+
+    private var machineSummary: String {
+        let baseName: String = {
+            if case .loaded(let detail) = viewModel.loadState, !detail.summary.machineName.isEmpty {
+                return detail.summary.machineName
+            }
+            return viewModel.machineID ?? "Connected host"
+        }()
+        if viewModel.isMachineOffline || viewModel.connection.phase == .offline || viewModel.connection.phase == .refused {
+            return "\(baseName) (offline)"
+        }
+        if viewModel.connection.phase == .connecting || viewModel.connection.phase == .reconnecting {
+            return "\(baseName) (reconnecting…)"
+        }
+        return baseName
+    }
+
+    private var workspaceSummary: String {
+        let branch = chrome.snapshot.gitStatus?.refName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let root: String = {
+            if case .loaded(let detail) = viewModel.loadState {
+                if let workspaceRoot = detail.workspaceRoot?.trimmingCharacters(in: .whitespacesAndNewlines), !workspaceRoot.isEmpty {
+                    return workspaceRoot
+                }
+                if let label = detail.summary.projectLabel?.trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty {
+                    return label
+                }
+            }
+            return ""
+        }()
+        if !branch.isEmpty && !root.isEmpty { return "\(branch) · \(root)" }
+        if !branch.isEmpty { return branch }
+        if !root.isEmpty { return root }
+        return "No workspace"
+    }
+
+    private var runSummary: String {
+        if viewModel.isStreamingActive || viewModel.runState.phase == .running {
+            return "Working"
+        }
+        if viewModel.runState.canResume {
+            return "Paused (resumable)"
+        }
+        let count = viewModel.messages.count
+        return count == 1 ? "Idle · 1 message" : "Idle · \(count) messages"
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                statusRow(title: "Model", value: modelSummary)
+                statusRow(title: "Machine", value: machineSummary)
+                statusRow(title: "Workspace", value: workspaceSummary)
+                statusRow(title: "Session", value: runSummary)
+            }
+            .navigationTitle("Session status")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium])
+        .presentationDragIndicator(.visible)
+    }
+
+    private func statusRow(title: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(palette.foregroundMuted.color)
+            Text(value)
+                .font(.system(size: 15, weight: .regular))
+                .foregroundStyle(palette.foreground.color)
+                .textSelection(.enabled)
+        }
+        .padding(.vertical, 2)
     }
 }

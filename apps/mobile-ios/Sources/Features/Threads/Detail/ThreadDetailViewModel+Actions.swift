@@ -170,6 +170,10 @@ extension ThreadDetailViewModel {
             await startSideChat(side)
             return false
         }
+        if let intercept = resolveTypedSlashIntercept(text: rawDraft, attachmentCount: attachmentsSnapshot.count) {
+            await executeTypedSlashIntercept(intercept)
+            return false
+        }
 
         if isMachineOffline {
             return await enqueueSnapshotToOutbox(rawDraft: rawDraft, trimmed: trimmed, attachments: attachmentsSnapshot)
@@ -344,6 +348,8 @@ extension ThreadDetailViewModel {
     public func stopActiveRun() async {
         guard !isStoppingRun else { return }
         isStoppingRun = true
+        let activeRunID = activeRunIDForStop
+        ThreadRunStopCoordinator.shared.beginStop(for: self, runID: activeRunID)
         explicitLoadGeneration &+= 1
         silentRefreshGeneration &+= 1
         let gen = explicitLoadGeneration
@@ -353,9 +359,187 @@ extension ThreadDetailViewModel {
             let detail = try await client.stopThreadRun(threadID: threadID)
             guard gen == explicitLoadGeneration else { return }
             applyLoadedDetail(detail, requestedAt: requested)
+            if !isStreamingActive && !runState.canStop {
+                ThreadRunStopCoordinator.shared.clear(for: self)
+            }
         } catch {
             sendErrorMessage = error.localizedDescription
+            if !Self.isCancellation(error) && (isStreamingActive || runState.canStop) {
+                ThreadRunStopCoordinator.shared.markUnresponsive(for: self)
+            } else if !isStreamingActive && !runState.canStop {
+                ThreadRunStopCoordinator.shared.clear(for: self)
+            }
         }
+    }
+
+    // MARK: - Typed Slash Command Intercepts (P0-D1, RN `composerSendIntercept.ts:4-23`)
+
+    public func configureSlashInterceptHandlers(_ handlers: ComposerSlashInterceptHandlers) {
+        ThreadSlashInterceptRegistry.shared.set(handlers, for: self)
+    }
+
+    public func clearSlashInterceptHandlers() {
+        ThreadSlashInterceptRegistry.shared.remove(for: self)
+    }
+
+    func resolveTypedSlashIntercept(text: String, attachmentCount: Int) -> ComposerSendInterceptKind? {
+        let handlers = ThreadSlashInterceptRegistry.shared.handlers(for: self)
+        return ComposerSendIntercept.resolve(
+            ComposerSendInterceptInput(
+                text: text,
+                attachmentCount: attachmentCount,
+                usageLimitsOffered: handlers.usageLimitsOffered,
+                inThread: true,
+                boardOffered: handlers.boardOffered
+            )
+        )
+    }
+
+    private func executeTypedSlashIntercept(_ intercept: ComposerSendInterceptKind) async {
+        let handlers = ThreadSlashInterceptRegistry.shared.handlers(for: self)
+        switch intercept {
+        case .status:
+            draftText = ""
+            handlers.onOpenStatus?()
+        case .board:
+            draftText = ""
+            handlers.onOpenBoard?()
+        case .usageLimits:
+            if handlers.onOpenUsageLimits?() == true {
+                draftText = ""
+            }
+        case .fork:
+            if canForkThread {
+                draftText = ""
+                _ = await forkThread()
+            } else if isMachineOffline || connection.phase != .connected {
+                sessionActionAlert = ComposerAlert(
+                    title: "Could not fork thread",
+                    message: "Connect to this environment to fork this thread."
+                )
+            } else {
+                _ = await forkThread()
+            }
+        case .clear:
+            if canClearSession {
+                draftText = ""
+                _ = await clearSession()
+            } else if isMachineOffline || connection.phase != .connected {
+                sessionActionAlert = ComposerAlert(
+                    title: "Could not clear the session",
+                    message: "Connect to this environment to clear the session."
+                )
+            } else {
+                let rawThreadID = HostScopedThreadID.rawThreadID(from: threadID)
+                let isRemote = ThreadFloatingControlLogic.isRemoteMachineThread(threadID)
+                    || ThreadFloatingControlLogic.isRemoteMachineThread(rawThreadID)
+                sessionActionAlert = ComposerAlert(
+                    title: "Could not clear the session",
+                    message: isRemote
+                        ? "Clearing a session is only supported on the local paired host."
+                        : "Clearing the session is unavailable on this host."
+                )
+            }
+        }
+    }
+
+    // MARK: - Force Stop (`orchestration_change` op: `force_stop`, P1-D1)
+
+    /// Active run identifier from the projected thread feed when a run is still in progress.
+    public var activeRunIDForStop: String? {
+        guard case .loaded(let detail) = loadState,
+              let latest = detail.feed?.latestRun,
+              latest.status == .running || isStreamingActive || runState.canStop,
+              !latest.runID.isEmpty else {
+            return nil
+        }
+        return latest.runID
+    }
+
+    /// True when the backing client supports `force_stop` on this local, connected thread.
+    public var canForceStopThread: Bool {
+        let rawThreadID = HostScopedThreadID.rawThreadID(from: threadID)
+        return isDetailLoaded
+            && !isMachineOffline
+            && connection.phase == .connected
+            && !ThreadFloatingControlLogic.isRemoteMachineThread(threadID)
+            && !ThreadFloatingControlLogic.isRemoteMachineThread(rawThreadID)
+            && ThreadForceStopClientResolver.resolve(client) != nil
+    }
+
+    public var isForceStoppingRun: Bool {
+        ThreadRunStopCoordinator.shared.isForceStopping(for: self)
+    }
+
+    var activeRunStopState: FloatingWorkingStatusInput.Stop? {
+        ThreadRunStopCoordinator.shared.effectiveStopState(for: self)
+    }
+
+    @discardableResult
+    public func forceStopActiveRun(runID: String? = nil) async -> Bool {
+        guard !isForceStoppingRun else { return false }
+        guard let forceClient = ThreadForceStopClientResolver.resolve(client) else {
+            sessionActionAlert = ComposerAlert(
+                title: "Could not force stop the agent",
+                message: "Force stop is unavailable on this host."
+            )
+            return false
+        }
+        let targetRunID = runID
+            ?? ThreadRunStopCoordinator.shared.trackedRunID(for: self)
+            ?? activeRunIDForStop
+        ThreadRunStopCoordinator.shared.setForceStopping(true, for: self)
+        sessionActionAlert = nil
+        explicitLoadGeneration &+= 1
+        silentRefreshGeneration &+= 1
+        let gen = explicitLoadGeneration
+        let requested = beginSnapshotRequest()
+        do {
+            let response = try await forceClient.forceStopThread(threadID: threadID, runID: targetRunID)
+            ThreadRunStopCoordinator.shared.clear(for: self)
+            if let detail = try? await client.loadThreadDetail(threadID: threadID, machineID: machineID),
+               gen == explicitLoadGeneration {
+                applyLoadedDetail(detail, requestedAt: requested)
+            }
+            if let notice = Self.forceStopOutcomeAlert(for: response) {
+                sessionActionAlert = notice
+            }
+            return true
+        } catch {
+            ThreadRunStopCoordinator.shared.setForceStopping(false, for: self)
+            if !Self.isCancellation(error) {
+                sessionActionAlert = ComposerAlert(
+                    title: "Could not force stop the agent",
+                    message: error.localizedDescription
+                )
+            }
+            return false
+        }
+    }
+
+    static func forceStopOutcomeAlert(for response: ThreadForceStopResponse) -> ComposerAlert? {
+        let normalized = (response.outcome ?? response.status).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if normalized == "releasing" || normalized == "pending" {
+            return ComposerAlert(
+                title: "Turn stopped; the agent is still shutting down",
+                message: "The stop request was accepted and the agent process is finishing shutdown."
+            )
+        }
+        if normalized == "shared" {
+            let count = response.sharedWithThreadIDs.count
+            let message: String = if count == 0 {
+                "Newer work is using it."
+            } else if count == 1 {
+                "It is shared with 1 working thread. Stop that thread to free it."
+            } else {
+                "It is shared with \(count) working threads. Stop those to free it."
+            }
+            return ComposerAlert(
+                title: "Turn stopped; the agent process kept running",
+                message: message
+            )
+        }
+        return nil
     }
 
     /// Applies on tap (U3-33): the choice shows at once, writes reach the host one at a time in tap order, and only
@@ -378,5 +562,209 @@ extension ThreadDetailViewModel {
         }
         configWriteChain = write
         await write.value
+    }
+}
+
+// MARK: - Typed Slash Command Intercept Contract (RN `composerSendIntercept.ts:4-23`)
+
+public enum ComposerSendInterceptKind: String, Sendable, Equatable {
+    case status
+    case board
+    case usageLimits = "usage-limits"
+    case fork
+    case clear
+}
+
+public struct ComposerSendInterceptInput: Sendable, Equatable {
+    public var text: String
+    public var attachmentCount: Int
+    public var usageLimitsOffered: Bool
+    public var inThread: Bool
+    public var boardOffered: Bool
+
+    public init(
+        text: String,
+        attachmentCount: Int = 0,
+        usageLimitsOffered: Bool = false,
+        inThread: Bool = true,
+        boardOffered: Bool = false
+    ) {
+        self.text = text
+        self.attachmentCount = attachmentCount
+        self.usageLimitsOffered = usageLimitsOffered
+        self.inThread = inThread
+        self.boardOffered = boardOffered
+    }
+}
+
+public enum ComposerSendIntercept {
+    public static func isUsageLimitsCommand(_ text: String) -> Bool {
+        let lower = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return lower == "/usage" || lower == "/usage-limits"
+    }
+
+    public static func resolve(_ input: ComposerSendInterceptInput) -> ComposerSendInterceptKind? {
+        let trimmedLower = input.text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if trimmedLower == "/status" { return .status }
+        if input.boardOffered && trimmedLower == "/board" && input.attachmentCount == 0 { return .board }
+        if input.usageLimitsOffered && isUsageLimitsCommand(trimmedLower) && input.attachmentCount == 0 {
+            return .usageLimits
+        }
+        // Attachments stay in the draft for the next message (RN `composerSendIntercept.ts:19-20`).
+        if input.inThread && trimmedLower == "/fork" { return .fork }
+        if input.inThread && trimmedLower == "/clear" && input.attachmentCount == 0 { return .clear }
+        return nil
+    }
+}
+
+@MainActor
+public struct ComposerSlashInterceptHandlers {
+    public var boardOffered: Bool
+    public var usageLimitsOffered: Bool
+    public var onOpenStatus: (() -> Void)?
+    public var onOpenBoard: (() -> Void)?
+    public var onOpenUsageLimits: (() -> Bool)?
+
+    public init(
+        boardOffered: Bool = false,
+        usageLimitsOffered: Bool = false,
+        onOpenStatus: (() -> Void)? = nil,
+        onOpenBoard: (() -> Void)? = nil,
+        onOpenUsageLimits: (() -> Bool)? = nil
+    ) {
+        self.boardOffered = boardOffered
+        self.usageLimitsOffered = usageLimitsOffered
+        self.onOpenStatus = onOpenStatus
+        self.onOpenBoard = onOpenBoard
+        self.onOpenUsageLimits = onOpenUsageLimits
+    }
+}
+
+@MainActor
+final class ThreadSlashInterceptRegistry {
+    static let shared = ThreadSlashInterceptRegistry()
+
+    private struct Entry {
+        weak var owner: ThreadDetailViewModel?
+        var handlers: ComposerSlashInterceptHandlers
+    }
+
+    private var entries: [ObjectIdentifier: Entry] = [:]
+
+    func set(_ handlers: ComposerSlashInterceptHandlers, for viewModel: ThreadDetailViewModel) {
+        prune()
+        entries[ObjectIdentifier(viewModel)] = Entry(owner: viewModel, handlers: handlers)
+    }
+
+    func remove(for viewModel: ThreadDetailViewModel) {
+        entries.removeValue(forKey: ObjectIdentifier(viewModel))
+        prune()
+    }
+
+    func handlers(for viewModel: ThreadDetailViewModel) -> ComposerSlashInterceptHandlers {
+        prune()
+        guard let entry = entries[ObjectIdentifier(viewModel)], entry.owner === viewModel else {
+            return ComposerSlashInterceptHandlers()
+        }
+        return entry.handlers
+    }
+
+    private func prune() {
+        entries = entries.filter { $0.value.owner != nil }
+    }
+}
+
+// MARK: - Force Stop Client Contract (`orchestration_change` op: `force_stop`)
+
+public struct ThreadForceStopResponse: Sendable, Equatable {
+    public let status: String
+    public let outcome: String?
+    public let sharedWithThreadIDs: [String]
+
+    public init(status: String, outcome: String? = nil, sharedWithThreadIDs: [String] = []) {
+        self.status = status
+        self.outcome = outcome
+        self.sharedWithThreadIDs = sharedWithThreadIDs
+    }
+}
+
+public protocol ThreadForceStopClient: Sendable {
+    var supportsThreadForceStop: Bool { get }
+    func forceStopThread(threadID: String, runID: String?) async throws -> ThreadForceStopResponse
+}
+
+public enum ThreadForceStopClientResolver {
+    public static func resolve(_ client: any GoatCoreClientProtocol) -> (any ThreadForceStopClient)? {
+        if let direct = client as? any ThreadForceStopClient, direct.supportsThreadForceStop {
+            return direct
+        }
+        if let forwarding = client as? any GoatCoreClientForwarding,
+           let ready = forwarding.readyForwardingTarget,
+           let resolved = resolve(ready) {
+            return resolved
+        }
+        return nil
+    }
+}
+
+extension LiveGoatCoreClient: ThreadForceStopClient {
+    public var supportsThreadForceStop: Bool { true }
+
+    public func forceStopThread(threadID: String, runID: String?) async throws -> ThreadForceStopResponse {
+        let target = try resolveReadPageTarget(threadID: threadID, machineID: nil)
+        guard target.remoteMachineWire == nil else {
+            throw GoatCoreError.rpcFailure(message: "Force stop is only supported on the local paired host.")
+        }
+        let envID = target.transportEnvironmentID
+        var inputPayload: [String: Any] = ["threadId": target.wireThreadID]
+        if let runID = runID?.trimmingCharacters(in: .whitespacesAndNewlines), !runID.isEmpty {
+            inputPayload["runId"] = runID
+        }
+        let params: [String: Any] = [
+            "request": [
+                "op": "force_stop",
+                "input": inputPayload,
+            ],
+        ]
+        let raw = try await performCanonicalRPC(
+            environmentID: envID,
+            method: "orchestration_change",
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
+            clientRequestID: UUID().uuidString
+        )
+        let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
+        let valueObj = (root["value"] as? [String: Any]) ?? root
+        let forceStopObj = (valueObj["forceStop"] as? [String: Any]) ?? valueObj
+        let status = (forceStopObj["status"] as? String) ?? "stopped"
+        let outcome = forceStopObj["outcome"] as? String
+        let shared = (forceStopObj["sharedWithThreadIds"] as? [String]) ?? []
+        return ThreadForceStopResponse(status: status, outcome: outcome, sharedWithThreadIDs: shared)
+    }
+}
+
+extension CutoverGatedGoatCoreClient: ThreadForceStopClient {
+    public var supportsThreadForceStop: Bool { true }
+
+    public func forceStopThread(threadID: String, runID: String?) async throws -> ThreadForceStopResponse {
+        try await gated("force stopping thread") { underlying in
+            guard let forceClient = underlying as? any ThreadForceStopClient else {
+                throw GoatCoreError.coreBindingNotAttached(operation: "forceStopThread")
+            }
+            return try await forceClient.forceStopThread(threadID: threadID, runID: runID)
+        }
+    }
+}
+
+extension DeferredLiveGoatCoreClient: ThreadForceStopClient {
+    var supportsThreadForceStop: Bool {
+        guard let ready = resolvedClientIfReady() else { return true }
+        return (ready as? any ThreadForceStopClient)?.supportsThreadForceStop ?? false
+    }
+
+    func forceStopThread(threadID: String, runID: String?) async throws -> ThreadForceStopResponse {
+        guard let forceClient = resolveForPenPairing() as? any ThreadForceStopClient else {
+            throw GoatCoreError.coreBindingNotAttached(operation: "forceStopThread")
+        }
+        return try await forceClient.forceStopThread(threadID: threadID, runID: runID)
     }
 }

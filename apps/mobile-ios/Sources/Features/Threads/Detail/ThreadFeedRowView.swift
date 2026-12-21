@@ -196,15 +196,20 @@ public struct ThreadFeedRowView: View {
         }
     }
 
+    @ViewBuilder
     private func activityRow(_ row: ThreadWorkActivityRow) -> some View {
-        ThreadWorkActivityRowView(
-            row: row,
-            isExpanded: feedState.isRowExpanded(row.id),
-            isCopied: feedState.copiedRowID == row.id,
-            onToggle: { disclose { feedState.toggleWorkRow(row.id, standInGroupID: row.standInGroupID) } },
-            onCopied: { feedState.markCopied(row.id) },
-            onOpenThread: onOpenThread
-        )
+        if row.activity.kind == .systemNotice && SessionClearedDividerLogic.isSessionClearedEntryID(row.activity.id) {
+            SessionClearedDividerView(entryID: row.activity.id)
+        } else {
+            ThreadWorkActivityRowView(
+                row: row,
+                isExpanded: feedState.isRowExpanded(row.id),
+                isCopied: feedState.copiedRowID == row.id,
+                onToggle: { disclose { feedState.toggleWorkRow(row.id, standInGroupID: row.standInGroupID) } },
+                onCopied: { feedState.markCopied(row.id) },
+                onOpenThread: onOpenThread
+            )
+        }
     }
 
     private static func isForkControlEligible(_ model: ThreadFeedMessageRow) -> Bool {
@@ -332,15 +337,35 @@ public struct ThreadFeedRowView: View {
     @ViewBuilder
     private func messageRow(_ model: ThreadFeedMessageRow) -> some View {
         let message = model.message.item
+        if SessionClearedDividerLogic.isSessionClearedEntryID(message.id) {
+            SessionClearedDividerView(entryID: message.id)
+        } else {
+        let standingSplit: (block: StandingInstructionsBlock?, text: String) = (message.role == .user || message.role == .system)
+            ? StandingInstructionsParser.split(message.body)
+            : (nil, message.body)
+        let displayMessage = standingSplit.block != nil ? message.replacing(body: standingSplit.text) : message
         let forkState = Self.resolveForkState(for: model, viewModel: viewModel)
-        let foldedRowKey = ThreadAutomationMessageClassifier.foldedRowKey(for: message)
+        let foldedRowKey = ThreadAutomationMessageClassifier.foldedRowKey(for: displayMessage)
         let isAutomationRow = foldedRowKey?.hasPrefix("automation:") == true
         let isFoldedExpanded = foldedRowKey.map { feedState.isRowExpanded($0) } ?? false
         let onToggleFolded: (() -> Void)? = foldedRowKey.map { key in
             { disclose { feedState.toggleWorkRow(key, standInGroupID: nil) } }
         }
+        let standingRowKey = "standing-instructions:\(message.id)"
+        let standingExpanded = Binding<Bool>(
+            get: { feedState.isRowExpanded(standingRowKey) },
+            set: { _ in disclose { feedState.toggleWorkRow(standingRowKey, standInGroupID: nil) } }
+        )
+        let showsCardBody = standingSplit.block == nil
+            || !standingSplit.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !displayMessage.attachments.isEmpty
+            || displayMessage.proposedPlan != nil
         VStack(alignment: .leading, spacing: 0) {
-            if let proposedPlan = message.proposedPlan {
+            if let standingBlock = standingSplit.block {
+                StandingInstructionsRowView(block: standingBlock, expanded: standingExpanded)
+                    .padding(.bottom, showsCardBody ? 6 : 0)
+            }
+            if let proposedPlan = displayMessage.proposedPlan {
                 let isActionable = viewModel.actionableProposedPlan?.planID == proposedPlan.planID
                 let canSave = viewModel.feedDetail?.workspaceRoot?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
                     && !viewModel.isMachineOffline
@@ -360,12 +385,12 @@ public struct ThreadFeedRowView: View {
                         Task { _ = await viewModel.saveProposedPlanToWorkspace(proposedPlan, relativePath: path) }
                     }
                 )
-                .id("\(message.id)::proposed-plan")
-            } else {
+                .id("\(displayMessage.id)::proposed-plan")
+            } else if showsCardBody {
                 ThreadMessageCardView(
-                    message: message,
-                    streamingTail: message.isStreaming ? viewModel.streamingTail : nil,
-                    askDraftText: Self.resolveAskDraftBinding(for: message, viewModel: viewModel),
+                    message: displayMessage,
+                    streamingTail: displayMessage.isStreaming ? viewModel.streamingTail : nil,
+                    askDraftText: Self.resolveAskDraftBinding(for: displayMessage, viewModel: viewModel),
                     showsAssistantMeta: model.showsAssistantMeta,
                     canReadResponse: model.canReadResponse,
                     onResolveApproval: { decisionID, action in
@@ -374,21 +399,21 @@ public struct ThreadFeedRowView: View {
                     onAnswerAsk: { decisionID, answer in
                         Task { await viewModel.answerInlineAsk(decisionID: decisionID, answer: answer) }
                     },
-                    onRetryQueued: retryQueuedAction(for: message),
+                    onRetryQueued: retryQueuedAction(for: displayMessage),
                     isFoldedRowExpanded: isFoldedExpanded,
                     onToggleFoldedRow: onToggleFolded
                 )
                 .equatable()
                 .environment(\.threadMessageForkAction, forkState.action)
                 .environment(\.threadMessageForkBusy, forkState.isBusy)
-                .environment(\.threadMessageEditQueuedAction, Self.resolveEditQueuedAction(for: message, viewModel: viewModel))
-                .environment(\.threadMessageCancelQueuedAction, cancelQueuedAction(for: message))
-                .environment(\.threadMessagePromoteQueuedAction, promoteQueuedAction(for: message))
-                .environment(\.threadMessageMoveQueuedUpAction, moveQueuedUpAction(for: message))
-                .environment(\.threadMessageMoveQueuedDownAction, moveQueuedDownAction(for: message))
+                .environment(\.threadMessageEditQueuedAction, Self.resolveEditQueuedAction(for: displayMessage, viewModel: viewModel))
+                .environment(\.threadMessageCancelQueuedAction, cancelQueuedAction(for: displayMessage))
+                .environment(\.threadMessagePromoteQueuedAction, promoteQueuedAction(for: displayMessage))
+                .environment(\.threadMessageMoveQueuedUpAction, moveQueuedUpAction(for: displayMessage))
+                .environment(\.threadMessageMoveQueuedDownAction, moveQueuedDownAction(for: displayMessage))
                 // Role-qualified identity prevents LazyVStack from reusing trailing user-bubble layout state
                 // for a leading assistant/system message (or vice versa) during scroll recycling.
-                .id("\(message.id)::\(message.role.rawValue)")
+                .id("\(displayMessage.id)::\(displayMessage.role.rawValue)")
             }
             if model.showsAssistantMeta, let checkpoint = model.checkpoint {
                 ThreadTurnDiffStatView(checkpoint: checkpoint, onOpen: onOpenTurnDiff)
@@ -414,8 +439,9 @@ public struct ThreadFeedRowView: View {
                 )
             }
         }
-        .padding(.top, (message.role == .user && !isAutomationRow) ? 8 : 0)
-        .padding(.bottom, message.role == .user || model.showsAssistantMeta ? 20 : 4)
+        .padding(.top, (displayMessage.role == .user && !isAutomationRow) ? 8 : 0)
+        .padding(.bottom, displayMessage.role == .user || model.showsAssistantMeta ? 20 : 4)
+        }
     }
 
 }
