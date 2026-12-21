@@ -52,7 +52,7 @@ internal object LiveSettingsSuiteRuntimeBindings {
         if (client != null) {
             liveViewHttp = client as? LiveViewHostRpc
             cloudCalls = client as? Wave12GCloudCoreCalls
-            (client.settingsSuite as? LiveSettingsSuiteService)?.attachComposerModelFavoritesSyncBridge()
+            LiveSettingsBeta17Registry.onClientAttached(client)
         }
     }
 
@@ -85,7 +85,7 @@ internal class LiveSettingsSuiteService(
     internal val cloudCallsProvider: () -> Wave12GCloudCoreCalls? = { LiveSettingsSuiteRuntimeBindings.cloudCalls },
     private val testNotificationPoster: ((Context) -> Boolean)? = null,
     internal val browserUrlLauncher: ((String) -> Boolean)? = null,
-    private val scopeProvider: () -> SettingsScope = { LiveSettingsSuiteRuntimeBindings.currentScope },
+    internal val scopeProvider: () -> SettingsScope = { LiveSettingsSuiteRuntimeBindings.currentScope },
     internal val versionLabelProvider: () -> String = { defaultVersionLabel() },
     internal val preferencesStore: RustPreferencesStoreBinding = RustPreferencesStoreAdapter.open(),
     internal val settingsStore: RustSettingsSuiteStoreBinding = RustWave2SettingsAdapter.openSettingsStore(),
@@ -102,6 +102,7 @@ internal class LiveSettingsSuiteService(
     private val localTexts = LinkedHashMap<String, String>()
     internal val clearedCacheEnvs = ConcurrentHashMap.newKeySet<String>()
     internal val machineEnabledOverrides = ConcurrentHashMap<String, Boolean>()
+    init { registerLiveBeta17Service() }
 
     private val confirmedHostTogglesByEnv = ConcurrentHashMap<String, ConcurrentHashMap<String, Boolean>>()
     private val lastHostSettingsRawByEnv = ConcurrentHashMap<String, String>()
@@ -360,7 +361,10 @@ internal class LiveSettingsSuiteService(
             is SettingsMutation.SetConnectorAccess -> return applyConnectorAccessImpl(envId, mutation.connectorId, mutation.access, mutation.botId)
             is SettingsMutation.CompleteConnectorOAuth -> return applyConnectorOAuthCompleteImpl(envId, mutation.state, mutation.code)
             is SettingsMutation.SaveConnectorSecret -> return applyConnectorVaultSecretImpl(envId, mutation.connectorId, mutation.slotName, mutation.value)
-            is SettingsMutation.Toggle -> desktopOnlyToggleMessage(mutation.id)?.let { return desktopOnlyFailure(it) }
+            is SettingsMutation.Toggle -> {
+                if (mutation.id == SettingsControlIds.NOTIFICATIONS_HIDE_PREVIEWS) return applyHidePreviewsToggleImpl(envId, mutation.value)
+                desktopOnlyToggleMessage(mutation.id)?.let { return desktopOnlyFailure(it) }
+            }
             is SettingsMutation.Choose -> if (mutation.id.startsWith(SettingsControlIds.CONNECTOR_ACCESS_PREFIX)) {
                 val access = SettingsConnectorAccess.entries.getOrNull(mutation.index) ?: return loadSnapshot()
                 return applyConnectorAccessImpl(envId, mutation.id.removePrefix(SettingsControlIds.CONNECTOR_ACCESS_PREFIX), access)
@@ -446,7 +450,6 @@ internal class LiveSettingsSuiteService(
         id == SettingsControlIds.NOTIFICATIONS_QUIET -> PlannedHostRpc("update_settings", JSONObject().put("notifications", previewNotificationsPatch(envId, JSONObject().put("quietHours", JSONObject().put("enabled", value)))))
         id == SettingsControlIds.NOTIFICATIONS_NEEDS_YOU -> PlannedHostRpc("update_settings", JSONObject().put("notifications", previewNotificationsPatch(envId, JSONObject().put("muteExemptNeedsYou", value))))
         id == SettingsControlIds.NOTIFICATIONS_ONLY_AWAY -> PlannedHostRpc("update_settings", JSONObject().put("notifications", previewNotificationsPatch(envId, JSONObject().put("phoneOnlyWhenAway", value))))
-        id == SettingsControlIds.NOTIFICATIONS_HIDE_PREVIEWS -> planHidePreviewsToggleImpl(envId, value)
         id == SettingsControlIds.GOAT_BOT_SESSION_ROUTING -> {
             val botId = resolvedMainBotId(envId)
             PlannedHostRpc("update_bot", JSONObject().put("botId", botId).put("fastRouting", JSONObject().put("enabled", !value))) { cachedBotFastRoutingByKey[botCacheKey(envId, botId)] = value }

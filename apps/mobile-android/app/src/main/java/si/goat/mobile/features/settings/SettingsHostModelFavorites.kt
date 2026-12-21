@@ -195,7 +195,8 @@ class SettingsModelFavoritesController(
     private val service: SettingsSuiteService,
     private val scope: CoroutineScope,
 ) {
-    private val beta17Service: SettingsBeta17Service? get() = service as? SettingsBeta17Service
+    private val beta17Service: SettingsBeta17Service?
+        get() = LiveSettingsBeta17Registry.resolveBeta17Service(service)
     private val _state = MutableStateFlow(SettingsModelFavoritesUiState())
     val state: StateFlow<SettingsModelFavoritesUiState> = _state.asStateFlow()
 

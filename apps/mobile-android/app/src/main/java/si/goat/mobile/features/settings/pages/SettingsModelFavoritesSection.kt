@@ -23,6 +23,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
@@ -81,6 +82,8 @@ internal fun SettingsModelFavoritesSection(
 ) {
     val state by controller.state.collectAsStateWithLifecycle()
     val colors = GoatTheme.colors
+    val config = LocalConfiguration.current
+    val activeLocale = config.locales[0] ?: Locale.getDefault()
     LaunchedEffect(controller, scope.selectedEnvironmentIds) {
         controller.load()
     }
@@ -90,7 +93,7 @@ internal fun SettingsModelFavoritesSection(
 
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
-            text = SettingsModelFavoritesCopy.sectionTitle(),
+            text = SettingsModelFavoritesCopy.sectionTitle(activeLocale),
             style = MaterialTheme.typography.labelLarge,
             color = colors.foregroundMuted,
             modifier = Modifier.padding(horizontal = 8.dp),
@@ -109,7 +112,7 @@ internal fun SettingsModelFavoritesSection(
             Column(Modifier.fillMaxWidth()) {
                 if (!snapshot.canWrite) {
                     Text(
-                        text = SettingsModelFavoritesCopy.readOnlyNotice(),
+                        text = SettingsModelFavoritesCopy.readOnlyNotice(activeLocale),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
@@ -120,7 +123,7 @@ internal fun SettingsModelFavoritesSection(
                 }
                 if (options.isEmpty()) {
                     Text(
-                        text = SettingsModelFavoritesCopy.emptyText(),
+                        text = SettingsModelFavoritesCopy.emptyText(activeLocale),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.foregroundMuted,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
@@ -160,7 +163,7 @@ internal fun SettingsModelFavoritesSection(
                             }
                             Icon(
                                 imageVector = if (starred) Icons.Rounded.Star else Icons.Outlined.StarOutline,
-                                contentDescription = SettingsModelFavoritesCopy.starredLabel(starred),
+                                contentDescription = SettingsModelFavoritesCopy.starredLabel(starred, activeLocale),
                                 tint = if (starred) colors.primary else colors.foregroundTertiary,
                                 modifier = Modifier.size(20.dp),
                             )
@@ -170,7 +173,7 @@ internal fun SettingsModelFavoritesSection(
             }
         }
         Text(
-            text = SettingsModelFavoritesCopy.footer(),
+            text = SettingsModelFavoritesCopy.footer(activeLocale),
             style = MaterialTheme.typography.bodySmall,
             color = colors.foregroundMuted,
         )

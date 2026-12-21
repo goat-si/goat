@@ -187,20 +187,20 @@ internal object ModelPickerFavoritesStore {
         models: List<ComposerModelOption>,
         modelKey: String,
     ): ModelPickerState {
-        val next = picker.toggleFavorite(modelKey)
+        val matched = models.firstOrNull { it.selectionKey == modelKey || it.id == modelKey }
+        val next = if (matched != null) picker.toggleFavorite(matched) else picker.toggleFavorite(modelKey)
         save(context, next.favoriteModelIds)
-        resolveFavoriteChange(models, modelKey, next)?.let { change ->
+        resolveFavoriteChange(matched, modelKey, next)?.let { change ->
             hostFavoriteSyncHandler?.invoke(change)
         }
         return next
     }
 
     private fun resolveFavoriteChange(
-        models: List<ComposerModelOption>,
+        matched: ComposerModelOption?,
         modelKey: String,
         next: ModelPickerState,
     ): HostModelFavoriteChange? {
-        val matched = models.firstOrNull { it.selectionKey == modelKey || it.id == modelKey }
         val provider: String
         val model: String
         val isNowFavorite: Boolean

@@ -80,6 +80,11 @@ internal fun applyNotificationsPreviewMutation(
     mutation: SettingsMutation,
 ): M4CResult<SettingsSuiteSnapshot>? {
     if (mutation is SettingsMutation.Toggle && mutation.id == SettingsControlIds.NOTIFICATIONS_HIDE_PREVIEWS) {
+        if (!snapshot.notifications.canWriteNotifications) {
+            return M4CResult.Failure(
+                M4CServiceError.ValidationFailed("Notifications cannot be changed on this computer."),
+            )
+        }
         val next = snapshot.notifications.copy(hidePreviews = mutation.value)
         snapshot.environments.firstOrNull { it.connected }?.id?.let { envId ->
             SettingsPreviewSuppression.record(envId, mutation.value)
@@ -98,13 +103,13 @@ internal fun applyNotificationsPreviewMutation(
 }
 
 /**
- * Reactive host-synced `hidePreviews` registry (`PR #6886`, `HostNotificationSettings.hidePreviews`).
- * Updated from live `subscribe_settings` frames and confirmed `update_settings` RPC responses so
- * notification builders and thread-list preview renderers suppress sensitive message snippets
- * consistently per paired environment.
+ * Reactive host-synced `hidePreviews` notification privacy mirror (`PR #6886`,
+ * `HostNotificationSettings.hidePreviews`, canonical placeholder matching Rust
+ * `REDACTED_NOTIFICATION_PREVIEW` in `crates/goat2-contracts/src/notifications.rs`).
+ * Updated from live `subscribe_settings` frames and confirmed `update_settings` RPC responses.
  */
 object SettingsPreviewSuppression {
-    const val GENERIC_PREVIEW_PLACEHOLDER = "New update"
+    const val GENERIC_PREVIEW_PLACEHOLDER = "New update from GOAT"
 
     private val _hidePreviewsByEnv = MutableStateFlow<Map<String, Boolean>>(emptyMap())
     val hidePreviewsByEnv: StateFlow<Map<String, Boolean>> = _hidePreviewsByEnv.asStateFlow()

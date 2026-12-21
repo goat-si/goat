@@ -74,6 +74,7 @@ class Beta17SettingsPreviewsFavoritesTest {
         appContext = RuntimeEnvironment.getApplication()
         ModelPickerFavoritesStore.resetForTesting(appContext)
         SettingsPreviewSuppression.resetForTesting()
+        LiveSettingsBeta17Registry.resetForTesting()
         LiveSettingsSuiteRuntimeBindings.updateScope(SettingsScope())
         LiveSettingsSuiteRuntimeBindings.attach(appContext, null)
     }
@@ -82,6 +83,7 @@ class Beta17SettingsPreviewsFavoritesTest {
     fun tearDown() {
         ModelPickerFavoritesStore.resetForTesting(appContext)
         SettingsPreviewSuppression.resetForTesting()
+        LiveSettingsBeta17Registry.resetForTesting()
         LiveSettingsSuiteRuntimeBindings.updateScope(SettingsScope())
         Dispatchers.resetMain()
     }
@@ -262,7 +264,7 @@ class Beta17SettingsPreviewsFavoritesTest {
         assertTrue(loadedTrue.value.notifications.hidePreviews)
         assertEquals(SettingsAgentAlertScope.OWNED_AGENTS_ONLY, loadedTrue.value.notifications.agentScope)
         assertTrue(SettingsPreviewSuppression.shouldHidePreviews(envId))
-        assertEquals("New update", SettingsPreviewSuppression.suppressPreviewText(envId, "Secret token 12345"))
+        assertEquals("New update from GOAT", SettingsPreviewSuppression.suppressPreviewText(envId, "Secret token 12345"))
 
         // 2. Host turns hidePreviews OFF and omits the key (Rust skip_serializing_if = "is_false").
         bridge.emitInboundFrame(
@@ -780,5 +782,227 @@ class Beta17SettingsPreviewsFavoritesTest {
         vm.setScope(SettingsScope(selectedEnvironmentIds = setOf("env-cap")))
         advanceUntilIdle()
         assertEquals(2, loadCalls)
+    }
+
+    // ---- C-Gate R1 Regression Proofs (P0-1, P1-1, P1-2, P1-3, P2-1, P2-4) ----
+
+    @Test
+    fun cgateR1_p0_1_cutoverWrapperResolvesLiveBeta17AndInitAttachesComposerBridgeBeforeSettingsOpens() = runTest(mainDispatcher) {
+        val envId = "env-cutover-p0"
+        val sentMethods = mutableListOf<Pair<String, JSONObject>>()
+        val bridge = FakeNativeClientBridge()
+        bridge.rpcResponder = { req ->
+            sentMethods += req.method to JSONObject(req.paramsJson)
+            true to "{}"
+        }
+        val store = InMemorySecretStore()
+        store.putString(
+            LiveGoatCoreClientPairing.KEY_PAIRED_HOSTS,
+            JSONArray().put(
+                JSONObject()
+                    .put("environmentId", envId)
+                    .put("label", "Cutover Host")
+                    .put("nodeId", "pennode26charbase32abcdefg")
+                    .put("remoteNoisePubB64", ApprovalCodec.encode(ByteArray(32) { 0x33 }))
+                    .put("deviceId", "phone-dev-cutover")
+                    .put("relays", JSONArray().put("wss://relay.example"))
+                    .put("direct", JSONArray()),
+            ).toString(),
+        )
+        // Construct LiveGoatCoreClient WITHOUT calling SettingsSuiteViewModelHolder.forClient / LiveSettingsSuiteRuntimeBindings.attach!
+        val client = LiveGoatCoreClient(
+            penChannel = PenChannel.DEV,
+            bridge = bridge,
+            secretStore = store,
+            ioDispatcher = mainDispatcher,
+            applicationContext = appContext,
+        )
+        runCurrent()
+        val socketId = bridge.openedManagedSockets.last().second.socketId
+        bridge.emitChange(
+            NativeClientChange(
+                revision = 1L,
+                kind = NativeChangeKind.SOCKET_STATE_CHANGED,
+                environmentId = envId,
+                socketId = socketId,
+                attachmentEpoch = 1L,
+                connected = true,
+            ),
+        )
+        runCurrent()
+
+        // 1. Composer star BEFORE Settings ever opens dispatches update_settings.setModelFavorites automatically!
+        val opt = ComposerModelOption("gpt-5.4", "GPT-5.4", "Codex", listOf("High"), listOf("Auto"), providerInstanceId = "codex")
+        val picker = ModelPickerState.open(ComposerSelection("gpt-5.4", "GPT-5.4", "High", "Auto", providerInstanceId = "codex"))
+        ModelPickerFavoritesStore.toggleAndSync(appContext, picker, listOf(opt), opt.selectionKey)
+        advanceUntilIdle()
+        assertTrue(
+            "Composer star before opening Settings must dispatch update_settings.setModelFavorites",
+            sentMethods.any { it.first == "update_settings" && it.second.has("setModelFavorites") },
+        )
+
+        // 2. CutoverGatedGoatCoreClient-style forwarding wrapper (does NOT implement SettingsBeta17Service) resolves live Beta17 service.
+        val cutoverLikeWrapper: SettingsSuiteService = object : SettingsSuiteService by client.settingsSuite {}
+        assertFalse(cutoverLikeWrapper is SettingsBeta17Service)
+        assertNull("Unregistered wrapper must NOT resolve Beta17", LiveSettingsBeta17Registry.resolveBeta17Service(cutoverLikeWrapper))
+        LiveSettingsBeta17Registry.registerCutoverWrapperForTesting(cutoverLikeWrapper)
+        assertNotNull("Registered cutover wrapper must resolve live Beta17", LiveSettingsBeta17Registry.resolveBeta17Service(cutoverLikeWrapper))
+        assertNull("UnconfiguredSettingsSuiteService must still fail closed", LiveSettingsBeta17Registry.resolveBeta17Service(UnconfiguredSettingsSuiteService()))
+
+        bridge.emitInboundFrame(
+            envId,
+            socketId,
+            JSONObject()
+                .put("type", "settings")
+                .put("settings", JSONObject().put("modelFavorites", JSONArray().put(JSONObject().put("provider", "codex").put("model", "gpt-5.4"))))
+                .toString(),
+        )
+        val controller = SettingsModelFavoritesController(cutoverLikeWrapper, this)
+        controller.load()
+        advanceUntilIdle()
+        assertEquals(envId, controller.state.value.snapshot?.environmentId)
+        assertEquals(listOf(HostModelFavorite("codex", "gpt-5.4")), controller.favorites())
+    }
+
+    @Test
+    fun cgateR1_p1_1_hidePreviewsFailsClosedWhenUnhydratedAndPersistsOnEmptyRustResponse() = runTest(mainDispatcher) {
+        val envId = "env-b17-p1-1"
+        val sentRpcs = mutableListOf<String>()
+        val bridge = FakeNativeClientBridge()
+        // Real Rust host returns empty "{}" on update_settings success.
+        bridge.rpcResponder = { req ->
+            sentRpcs += req.method
+            true to "{}"
+        }
+        val (client, socketId) = attachLiveClient(bridge, mainDispatcher, envId = envId)
+        val service = client.settingsSuite as LiveSettingsSuiteService
+
+        // 1. No host settings frame has arrived yet -> toggle MUST fail closed without sending update_settings!
+        val refused = service.apply(SettingsMutation.Toggle(SettingsControlIds.NOTIFICATIONS_HIDE_PREVIEWS, true))
+        assertTrue("Unhydrated hidePreviews toggle must fail closed", refused is M4CResult.Failure)
+        assertTrue("Must never send update_settings when host notifications are unhydrated", "update_settings" !in sentRpcs)
+
+        // 2. Once settings frame arrives with agentScope=owned_agents_only, toggle writes full preserved payload
+        //    and persists hidePreviews=true even when host returns Rust's canonical "{}".
+        bridge.emitInboundFrame(
+            envId,
+            socketId,
+            JSONObject()
+                .put("type", "settings")
+                .put("settings", JSONObject().put("notifications", JSONObject().put("agentScope", "owned_agents_only")))
+                .toString(),
+        )
+        val saved = service.apply(SettingsMutation.Toggle(SettingsControlIds.NOTIFICATIONS_HIDE_PREVIEWS, true)) as M4CResult.Success
+        assertTrue("hidePreviews must persist when host returns {}", saved.value.notifications.hidePreviews)
+        assertEquals(SettingsAgentAlertScope.OWNED_AGENTS_ONLY, saved.value.notifications.agentScope)
+        assertTrue(SettingsPreviewSuppression.shouldHidePreviews(envId))
+
+        // 3. Preview read-only guard (P2-1).
+        val roSnap = SettingsSuiteFixtures.snapshot().let {
+            it.copy(notifications = it.notifications.copy(canWriteNotifications = false))
+        }
+        val roPreview = PreviewSettingsSuiteService(roSnap)
+        assertTrue(roPreview.apply(SettingsMutation.Toggle(SettingsControlIds.NOTIFICATIONS_HIDE_PREVIEWS, true)) is M4CResult.Failure)
+    }
+
+    @Test
+    fun cgateR1_p1_2_emptyOrOfflineSettingsScopeNeverLeaksToUnselectedHost() = runTest(mainDispatcher) {
+        val envId = "env-b17-online"
+        val bridge = FakeNativeClientBridge()
+        bridge.rpcResponder = { true to "{}" }
+        val (client, _) = attachLiveClient(bridge, mainDispatcher, envId = envId)
+        val service = client.settingsSuite as LiveSettingsSuiteService
+
+        // Default scope (null = All) resolves the connected host.
+        assertEquals(envId, service.resolveModelFavoritesTargetEnvId())
+
+        // Empty explicit scope ("no machines selected") MUST return null, never leak active host.
+        LiveSettingsSuiteRuntimeBindings.updateScope(SettingsScope(selectedEnvironmentIds = emptySet()))
+        assertNull(service.resolveModelFavoritesTargetEnvId())
+        assertTrue(service.loadHostModelFavorites() is M4CResult.Failure)
+
+        // Scope selecting only an offline/unconnected machine MUST return null.
+        LiveSettingsSuiteRuntimeBindings.updateScope(SettingsScope(selectedEnvironmentIds = setOf("env-offline-other")))
+        assertNull(service.resolveModelFavoritesTargetEnvId())
+        assertTrue(service.loadHostModelFavorites() is M4CResult.Failure)
+    }
+
+    @Test
+    fun cgateR1_p1_3_concurrentComposerStarsSerializeUnderEmptyHostResponseAndOfflineRollsBack() = runTest(mainDispatcher) {
+        val envId = "env-b17-concurrent"
+        val bridge = FakeNativeClientBridge()
+        // Leave rpcResponder null initially so RPC #1 stays genuinely in-flight while star #2 is tapped!
+        bridge.rpcResponder = null
+        val (client, _) = attachLiveClient(bridge, mainDispatcher, envId = envId)
+        val opt1 = ComposerModelOption("m1", "M1", "Codex", emptyList(), emptyList(), providerInstanceId = "codex")
+        val opt2 = ComposerModelOption("m2", "M2", "Codex", emptyList(), emptyList(), providerInstanceId = "codex")
+        val opt3 = ComposerModelOption("m3", "M3", "Codex", emptyList(), emptyList(), providerInstanceId = "codex")
+        val models = listOf(opt1, opt2, opt3)
+        var picker = ModelPickerState.open(ComposerSelection("m1", "M1", "High", "Auto", providerInstanceId = "codex"))
+
+        // Rapidly star m1 and m2 before RPC #1 finishes (host returns Rust's canonical "{}").
+        picker = ModelPickerFavoritesStore.toggleAndSync(appContext, picker, models, opt1.selectionKey)
+        picker = ModelPickerFavoritesStore.toggleAndSync(appContext, picker, models, opt2.selectionKey)
+        runCurrent()
+
+        // Because updateHostModelFavoritesImpl is Mutex-serialized, ONLY RPC #1 is in-flight right now!
+        val firstUpdate = bridge.sentRpcs.filter { it.method == "update_settings" }
+        assertEquals("Mutex must serialize concurrent composer stars (only 1 in-flight)", 1, firstUpdate.size)
+
+        // Complete RPC #1 with real Rust "{}" response -> Mutex releases -> RPC #2 dispatches!
+        bridge.rpcResponder = { true to "{}" }
+        bridge.emitChange(
+            NativeClientChange(
+                revision = 100L,
+                kind = NativeChangeKind.RPC_RESPONSE_RECEIVED,
+                environmentId = envId,
+                requestId = firstUpdate.single().requestId,
+                method = "update_settings",
+                ok = true,
+                resultJson = "{}",
+            ),
+        )
+        advanceUntilIdle()
+
+        assertEquals(2, bridge.sentRpcs.count { it.method == "update_settings" })
+        // Both stars MUST survive (no dropped star from concurrent read-modify-write).
+        val afterBoth = ModelPickerFavoritesStore.load(appContext)
+        assertTrue("m1 must survive concurrent star under {} response", "codex::m1" in afterBoth)
+        assertTrue("m2 must survive concurrent star under {} response", "codex::m2" in afterBoth)
+
+        // Now simulate offline/error failure on starring m3 -> optimistic star MUST roll back!
+        bridge.rpcResponder = { false to "offline" }
+        ModelPickerFavoritesStore.toggleAndSync(appContext, picker, models, opt3.selectionKey)
+        advanceUntilIdle()
+        val afterFailedM3 = ModelPickerFavoritesStore.load(appContext)
+        assertFalse("Failed composer star must roll back in ModelPickerFavoritesStore", "codex::m3" in afterFailedM3)
+        assertTrue("Confirmed m1 must remain after m3 rollback", "codex::m1" in afterFailedM3)
+        assertTrue("Confirmed m2 must remain after m3 rollback", "codex::m2" in afterFailedM3)
+        assertNotNull(client)
+    }
+
+    @Test
+    fun cgateR1_p2_4_nullProviderInstanceIdOptionSurvivesHostConfirmationAndUnstar() {
+        val previewOption = ComposerModelOption(
+            id = "gpt-5.4",
+            label = "GPT-5.4",
+            provider = "Codex",
+            efforts = emptyList(),
+            modes = emptyList(),
+            providerInstanceId = null,
+        )
+        ModelPickerFavoritesStore.saveForEnvironment(
+            appContext,
+            "env-preview",
+            listOf(HostModelFavorite("codex", "gpt-5.4")),
+        )
+        val picker = ModelPickerState.open(
+            selection = ComposerSelection("gpt-5.4", "GPT-5.4", "High", "Auto"),
+            favoriteModelIds = ModelPickerFavoritesStore.load(appContext),
+        )
+        assertTrue("Null providerInstanceId option must match host-confirmed codex::gpt-5.4", picker.isFavorite(previewOption))
+
+        val afterUnstar = ModelPickerFavoritesStore.toggleAndSync(appContext, picker, listOf(previewOption), previewOption.selectionKey)
+        assertFalse("Unstarring null providerInstanceId option must clear codex::gpt-5.4", afterUnstar.isFavorite(previewOption))
     }
 }

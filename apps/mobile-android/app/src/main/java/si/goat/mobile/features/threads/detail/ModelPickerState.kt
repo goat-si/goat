@@ -1,6 +1,7 @@
 package si.goat.mobile.features.threads.detail
 
 import androidx.compose.ui.graphics.Color
+import java.util.Locale
 import kotlin.math.roundToInt
 import si.goat.mobile.designsystem.theme.GoatColorTokens
 import si.goat.mobile.features.threads.ComposerModelOption
@@ -95,8 +96,28 @@ internal data class ModelPickerState(
 
     fun isFavorite(modelId: String): Boolean = modelId in favoriteModelIds
 
-    fun isFavorite(option: ComposerModelOption): Boolean =
-        option.selectionKey in favoriteModelIds || option.id in favoriteModelIds
+    fun isFavorite(option: ComposerModelOption): Boolean {
+        if (option.selectionKey in favoriteModelIds || option.id in favoriteModelIds) return true
+        if (option.providerInstanceId.isNullOrBlank()) {
+            val providerSlug = option.provider.trim().lowercase(Locale.US)
+            if (providerSlug.isNotEmpty() && "$providerSlug::${option.id}" in favoriteModelIds) return true
+        }
+        return false
+    }
+
+    fun toggleFavorite(option: ComposerModelOption): ModelPickerState {
+        val providerSlug = option.providerInstanceId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: option.provider.trim().lowercase(Locale.US)
+        val canonicalKey = if (providerSlug.isNotEmpty()) "$providerSlug::${option.id}" else option.selectionKey
+        val currentlyFav = isFavorite(option)
+        return copy(
+            favoriteModelIds = if (currentlyFav) {
+                favoriteModelIds - option.selectionKey - option.id - canonicalKey
+            } else {
+                favoriteModelIds + canonicalKey
+            },
+        )
+    }
 
     fun toggleFavorite(modelId: String): ModelPickerState {
         val bareId = modelId.substringAfter("::", "").takeIf { modelId.contains("::") && it.isNotEmpty() }
