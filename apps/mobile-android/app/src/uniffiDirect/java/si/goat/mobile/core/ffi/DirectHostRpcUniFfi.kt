@@ -29,6 +29,38 @@ internal object DirectHostRpcUniFfi {
         }
     }
 
+    // ---- Wave 19-A rpc_ffi free functions ----
+
+    fun defaultRemoteCommandGateFlags(): RustRemoteCommandGateFlags? =
+        DirectWave19RoutingAndDeliveryUniFfi.defaultRemoteCommandGateFlags()
+
+    fun allSupportedRemoteCommandGateFlags(): RustRemoteCommandGateFlags? =
+        DirectWave19RoutingAndDeliveryUniFfi.allSupportedRemoteCommandGateFlags()
+
+    fun buildRoutedRpcEnvelope(
+        method: String,
+        paramsJson: String,
+        targetNodeId: String,
+        transportEnvId: String,
+        reqId: String,
+        clientRequestId: String?,
+    ): RustRoutedRpcResult = DirectWave19RoutingAndDeliveryUniFfi.buildRoutedRpcEnvelope(
+        method, paramsJson, targetNodeId, transportEnvId, reqId, clientRequestId,
+    )
+
+    fun buildRoutedRpcEnvelopeWithGates(
+        method: String,
+        paramsJson: String,
+        targetNodeId: String,
+        targetMachineName: String?,
+        transportEnvId: String,
+        reqId: String,
+        clientRequestId: String?,
+        gateFlags: RustRemoteCommandGateFlags?,
+    ): RustRoutedRpcResult = DirectWave19RoutingAndDeliveryUniFfi.buildRoutedRpcEnvelopeWithGates(
+        method, paramsJson, targetNodeId, targetMachineName, transportEnvId, reqId, clientRequestId, gateFlags,
+    )
+
     private class DirectHostRpcAdapter(
         private val handle: HostRpcClientHandle,
         private val maxPendingPerEnv: Int,

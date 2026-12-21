@@ -2,6 +2,7 @@ package si.goat.mobile.core.ffi
 
 import si.goat.mobile.core.push.RustDiagnosticsCollector
 import si.goat.mobile.core.push.RustNotificationCoordinator
+import si.goat.mobile.core.push.RustPushPlatform
 import si.goat.mobile.features.library.RustMemoryStoreHandle
 import si.goat.mobile.features.settings.RustPreferencesStoreBinding
 import si.goat.mobile.features.settings.RustSettingsSuiteStoreBinding
@@ -31,4 +32,12 @@ internal object Wave2DirectCorePlatformUniFfi {
     fun wireClassifyRpcErrorJson(inputJson: String): String? = null
     fun wireFormatRelativeTimeJson(iso: String, nowMs: Long): String? = null
     fun wireSortPriorityThreadsJson(inputJson: String): String? = null
+    fun normalizePushPayloadJson(
+        platform: RustPushPlatform?,
+        payloadJson: String,
+    ): RustNormalizedPushNotification? = null
+    fun normalizePushPayloadMap(
+        platform: RustPushPlatform?,
+        entries: Map<String, String>,
+    ): RustNormalizedPushNotification? = null
 }

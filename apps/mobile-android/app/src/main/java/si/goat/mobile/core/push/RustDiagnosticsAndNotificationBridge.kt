@@ -61,6 +61,14 @@ interface RustNotificationCoordinator : AutoCloseable {
     fun evaluateDismiss(directive: RustDismissDirective): RustNotificationActionKind
     fun routeTapWithCatalog(tap: RustNotificationTap, knownEnvironmentIds: List<String>, catalogReady: Boolean): RustTapRouteOutcome
     fun resetTransientState()
+    fun normalizePushPayloadJson(
+        platform: RustPushPlatform?,
+        payloadJson: String,
+    ): si.goat.mobile.core.ffi.RustNormalizedPushNotification? = null
+    fun normalizePushPayloadMap(
+        platform: RustPushPlatform?,
+        entries: Map<String, String>,
+    ): si.goat.mobile.core.ffi.RustNormalizedPushNotification? = null
     override fun close() = Unit
 }
 

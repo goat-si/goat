@@ -22,6 +22,10 @@ internal object DirectNativeClientUniFfi {
 
     fun wrapShellCache(rawHandle: Any?): RustShellCacheBackend? = rawHandle as? RustShellCacheBackend
 
+    fun defaultManagedSocketOptions(): RustManagedSocketOptions? = null
+
+    fun defaultRootCardsPageQuery(): RustRootCardsPageQuery? = null
+
     fun openSession(
         conversationsDbPath: String,
         shellStorePath: String?,

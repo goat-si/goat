@@ -78,6 +78,34 @@ internal interface SupervisorFleetBinding : AutoCloseable {
     fun hostState(environmentId: String): SupervisorHostState
     fun isRevoked(environmentId: String): Boolean
     fun activeSocketCount(): Int
+
+    // Wave 17-D: Cross-host Hub failover & one-hop machine interest folding (strictly additive)
+    fun configureHubFailover(config: si.goat.mobile.core.ffi.RustHubFailoverConfig): Boolean = false
+    fun setPreferredHub(preferredHubId: String?, nowMs: Long): si.goat.mobile.core.ffi.RustHubFailoverState? = null
+    fun setHubFailoverCandidates(
+        preferredHubId: String?,
+        candidates: List<si.goat.mobile.core.ffi.RustHubCandidate>,
+        nowMs: Long,
+    ): si.goat.mobile.core.ffi.RustHubFailoverState? = null
+    fun promoteStandbyHub(environmentId: String, nowMs: Long): si.goat.mobile.core.ffi.RustHubFailoverState? = null
+    fun reportHubHealth(
+        environmentId: String,
+        health: si.goat.mobile.core.ffi.RustHubHealth,
+        nowMs: Long,
+    ): si.goat.mobile.core.ffi.RustHubFailoverState? = null
+    fun resetHubFailoverFailures(nowMs: Long): si.goat.mobile.core.ffi.RustHubFailoverState? = null
+    fun setHubFailbackProbeAllowed(allowed: Boolean, nowMs: Long): si.goat.mobile.core.ffi.RustHubFailoverState? = null
+    fun hubFailoverState(): si.goat.mobile.core.ffi.RustHubFailoverState? = null
+    fun hubFailoverNextDeadlineMs(nowMs: Long): Long? = null
+    fun hubFailoverWatchedIds(): List<String> = emptyList()
+    fun foldMachineInterest(
+        input: si.goat.mobile.core.ffi.RustMachineInterestInput,
+        nowMs: Long,
+    ): si.goat.mobile.core.ffi.RustFoldedMachineInterestPlan? = null
+    fun foldInterestLevels(
+        levels: List<si.goat.mobile.core.ffi.RustMachineInterestLevel>,
+        hidden: Boolean,
+    ): si.goat.mobile.core.ffi.RustMachineInterestLevel? = null
 }
 
 internal fun createFallbackSupervisorBinding(config: SupervisorFleetConfig): SupervisorFleetBinding =

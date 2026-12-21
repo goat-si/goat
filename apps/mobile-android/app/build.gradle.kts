@@ -60,15 +60,36 @@ fun hasWave2AndWave3UniFfiExports(file: File?): Boolean {
     var hasSettings = false
     var hasMediaStudio = false
     var hasDiskCache = false
+    var hasDeviceStream = false
+    var hasLiveVoiceV2 = false
+    var hasRoutedRpc = false
+    var hasRemoteCatalog = false
+    var hasRouteHostFrame = false
     file.useLines { lines ->
         for (line in lines) {
             if (!hasSettings && line.contains("open class SettingsSuiteStoreHandle")) hasSettings = true
             if (!hasMediaStudio && line.contains("open class MediaStudioStoreHandle")) hasMediaStudio = true
             if (!hasDiskCache && line.contains("open class PenMediaDiskCache")) hasDiskCache = true
-            if (hasSettings && hasMediaStudio && hasDiskCache) return@useLines
+            if (!hasDeviceStream && line.contains("open class DeviceStreamSessionHandle")) hasDeviceStream = true
+            if (!hasLiveVoiceV2 && line.contains("open class LiveVoiceV2TransportHandle")) hasLiveVoiceV2 = true
+            if (!hasRoutedRpc && (line.contains("fun `wireBuildRoutedRpcEnvelope`(") || line.contains("fun wireBuildRoutedRpcEnvelope("))) {
+                hasRoutedRpc = true
+            }
+            if (!hasRemoteCatalog && (line.contains("fun `remoteCatalogLookupCardMetadata`(") || line.contains("fun remoteCatalogLookupCardMetadata("))) {
+                hasRemoteCatalog = true
+            }
+            if (!hasRouteHostFrame && (line.contains("fun `routeHostFrameJson`(") || line.contains("fun routeHostFrameJson("))) {
+                hasRouteHostFrame = true
+            }
+            if (hasSettings && hasMediaStudio && hasDiskCache &&
+                hasDeviceStream && hasLiveVoiceV2 && hasRoutedRpc && hasRemoteCatalog && hasRouteHostFrame
+            ) {
+                return@useLines
+            }
         }
     }
-    return hasSettings && hasMediaStudio && hasDiskCache
+    return hasSettings && hasMediaStudio && hasDiskCache &&
+        hasDeviceStream && hasLiveVoiceV2 && hasRoutedRpc && hasRemoteCatalog && hasRouteHostFrame
 }
 val hasWave2StandaloneUniFfiBindings = hasStandaloneUniFfiBindings &&
     hasWave2AndWave3UniFfiExports(standaloneBindingsFile)
@@ -415,7 +436,7 @@ val verifyGoatNativeFfiArtifacts = tasks.register("verifyGoatNativeFfiArtifacts"
         if (!hasStandaloneUniFfiBindings) {
             missing += "Kotlin UniFFI bindings (expo/modules/goatpenrs/core/goat_client_core.kt)"
         } else if (!hasWave2StandaloneUniFfiBindings) {
-            missing += "Wave-2 UniFFI exports in goat_client_core.kt (SettingsSuiteStoreHandle / wire_rich_ffi missing; build from PR #6888+)"
+            missing += "Wave-2/3/19-R UniFFI exports in goat_client_core.kt (SettingsSuiteStoreHandle / MediaStudioStoreHandle / PenMediaDiskCache / DeviceStreamSessionHandle / LiveVoiceV2TransportHandle / wireBuildRoutedRpcEnvelope / remoteCatalogLookupCardMetadata / routeHostFrameJson missing)"
         }
         val jniDir = configuredJniLibsDir
         for (abi in requiredNativeAbis) {

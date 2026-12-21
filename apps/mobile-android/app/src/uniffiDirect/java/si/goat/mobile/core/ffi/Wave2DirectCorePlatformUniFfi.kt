@@ -182,6 +182,18 @@ internal object Wave2DirectCorePlatformUniFfi {
 
     fun wireSortPriorityThreadsJson(inputJson: String): String? =
         try { nativeWireSortPriorityThreadsJson(inputJson) } catch (_: LinkageError) { null }
+
+    fun normalizePushPayloadJson(
+        platform: RustPushPlatform?,
+        payloadJson: String,
+    ): RustNormalizedPushNotification? =
+        DirectWave19BinaryWsAndPushUniFfi.normalizePushPayloadJson(platform, payloadJson)
+
+    fun normalizePushPayloadMap(
+        platform: RustPushPlatform?,
+        entries: Map<String, String>,
+    ): RustNormalizedPushNotification? =
+        DirectWave19BinaryWsAndPushUniFfi.normalizePushPayloadMap(platform, entries)
 }
 
 private class DirectDiagnosticsCollector(private val handle: DiagnosticsCollectorHandle) : RustDiagnosticsCollector {
@@ -335,6 +347,29 @@ private class DirectNotificationCoordinator(
     }
 
     override fun resetTransientState() = handle.resetTransientState()
+
+    override fun normalizePushPayloadJson(
+        platform: RustPushPlatform?,
+        payloadJson: String,
+    ): RustNormalizedPushNotification? =
+        try {
+            val nativePlatform = DirectWave19BinaryWsMappers.toFfiPushPlatform(platform)
+            DirectWave19BinaryWsMappers.mapNormalizedPush(handle.normalizePushPayloadJson(nativePlatform, payloadJson))
+        } catch (_: LinkageError) {
+            null
+        }
+
+    override fun normalizePushPayloadMap(
+        platform: RustPushPlatform?,
+        entries: Map<String, String>,
+    ): RustNormalizedPushNotification? =
+        try {
+            val nativePlatform = DirectWave19BinaryWsMappers.toFfiPushPlatform(platform)
+            DirectWave19BinaryWsMappers.mapNormalizedPush(handle.normalizePushPayloadMap(nativePlatform, entries))
+        } catch (_: LinkageError) {
+            null
+        }
+
     override fun close() { runCatching { handle.close() } }
 
     private fun FfiPushRegistrationRecord.toDomain(): RustPushRegistrationRecord = RustPushRegistrationRecord(
