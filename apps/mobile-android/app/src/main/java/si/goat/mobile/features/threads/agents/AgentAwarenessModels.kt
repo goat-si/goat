@@ -1,5 +1,7 @@
 package si.goat.mobile.features.threads.agents
 
+import si.goat.mobile.features.threads.ThreadChildKind
+
 /**
  * Shared agent-awareness types. Behavior lives in [SubagentRoster], [CapsuleStopPolicy],
  * [ComposerTriggerDetector], [ComposerTriggerMenuLogic], and [AgentAwarenessRepository].
@@ -62,6 +64,9 @@ data class SubagentEntry(
     val workspaceLabel: String? = null,
     val workspaceBranch: Boolean = false,
     val remoteHost: String? = null,
+    val childKind: ThreadChildKind = ThreadChildKind.SUBAGENT,
+    val isProviderNative: Boolean = false,
+    val childEnvironmentId: String? = null,
 )
 
 data class ThreadTurnSubagents(

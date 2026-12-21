@@ -35,7 +35,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
+import java.util.Locale
+import si.goat.mobile.features.threads.formatLaunchGroupSummary
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -294,6 +297,11 @@ internal fun ThreadListV2LaunchGroupRow(
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
+    val config = LocalConfiguration.current
+    val activeLocale = if (!config.locales.isEmpty) config.locales[0] ?: Locale.getDefault() else Locale.getDefault()
+    val displayLabel = remember(entry.kindCounts, entry.label, activeLocale) {
+        if (entry.kindCounts.totalCount > 0) formatLaunchGroupSummary(entry.kindCounts, activeLocale) else entry.label
+    }
     val startPad = ((entry.depth + 1) * LAUNCH_GROUP_INDENT_DP + 4).dp
     Box(
         modifier = modifier
@@ -307,7 +315,7 @@ internal fun ThreadListV2LaunchGroupRow(
                 onClick = { onToggle(entry.parentKey, entry.expanded) },
             )
             .semantics(mergeDescendants = true) {
-                contentDescription = "Launched threads: ${entry.label}"
+                contentDescription = "Launched threads: $displayLabel"
                 stateDescription = if (entry.expanded) "Expanded" else "Collapsed"
             }
             .padding(start = startPad, end = 20.dp, top = 4.dp, bottom = 4.dp),
@@ -329,7 +337,7 @@ internal fun ThreadListV2LaunchGroupRow(
                 modifier = Modifier.size(14.dp),
             )
             Text(
-                text = entry.label,
+                text = displayLabel,
                 style = GoatTokens.TabularNumericStyle.copy(fontSize = 12.sp),
                 color = colors.foregroundMuted,
                 maxLines = 1,

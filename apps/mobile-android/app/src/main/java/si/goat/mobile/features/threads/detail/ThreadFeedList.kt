@@ -35,6 +35,7 @@ import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.features.liveview.overlay.Wave11FBoardBinding
 import si.goat.mobile.features.threads.ThreadFeedSubagentStatus
+import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.core.media.TurnArtifactTarget
 import si.goat.mobile.features.richcontent.rememberTurnArtifacts
@@ -76,6 +77,7 @@ data class ThreadFeedActions(
     val workspaceRoot: String? = null,
     val boardFlow: StateFlow<Wave11FBoardBinding?>? = null,
     val workspaceFlow: StateFlow<WorkspaceSnapshot>? = null,
+    val metadataFlow: StateFlow<Map<String, ThreadListItemMetadata>>? = null,
     val currentEnvironmentId: String? = null,
     val resolveDeliverySource: ((threadId: String?, machine: String?) -> ThreadDeliverySourceResolution?)? = null,
     val onRetryFileChangeDiff: ((rowId: String) -> Unit)? = null,
@@ -453,6 +455,15 @@ private fun ThreadFeedRowView(
                     actions.onToggleWorkGroup(row.key)
                 },
                 onOpenChild = actions.onOpenThread,
+            )
+        }
+        is ThreadFeedRow.TurnThreadCards -> {
+            TurnThreadCardsView(
+                targets = row.targets,
+                workspaceFlow = actions.workspaceFlow,
+                metadataFlow = actions.metadataFlow,
+                currentEnvironmentId = actions.currentEnvironmentId,
+                onOpenThread = actions.onOpenThread,
             )
         }
     }

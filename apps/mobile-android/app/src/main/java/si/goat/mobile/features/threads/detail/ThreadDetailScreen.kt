@@ -63,6 +63,8 @@ import si.goat.mobile.features.threads.attach.ComposerAttachmentStrip
 import si.goat.mobile.features.threads.attach.resolve
 import si.goat.mobile.features.git.GitActionProgressOverlay
 import si.goat.mobile.features.liveview.overlay.Wave11FThreadSurfaces
+import si.goat.mobile.navigation.GoatRoute
+import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.designsystem.components.GoatFeedbackBanner
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -286,6 +288,7 @@ fun ThreadDetailScreen(
             workspaceRoot = workspaceRoot,
             boardFlow = wave11f.board,
             workspaceFlow = coreClient.workspace,
+            metadataFlow = (coreClient as? ThreadsListClient)?.threadsListMetadata,
             currentEnvironmentId = environmentId,
             onRetryFileChangeDiff = feedController::retryFileChangeDiff,
         )
@@ -587,20 +590,24 @@ private fun ThreadFeedPane(
                                     null
                                 },
                                 onOpenAgents = {
-                                    viewModel.revealLatestSubagents()
-                                    val immediateIdx = feed.rows.asReversed().indexOfFirst { it is ThreadFeedRow.Subagents }
-                                    if (immediateIdx >= 0) {
-                                        uiScope.launch { listState.animateScrollToItem(immediateIdx) }
+                                    if (navigator.canOpen(GoatRouteName.ThreadAgents)) {
+                                        navigator.navigate(GoatRoute.ThreadAgents(ref))
                                     } else {
-                                        val latestSubagentRunId = viewModel.uiState.value.items
-                                            .firstOrNull { it.subagent != null }?.runId
-                                        val foldToExpand = feed.rows.asReversed()
-                                            .filterIsInstance<ThreadFeedRow.RunFold>()
-                                            .firstOrNull { !it.expanded && (latestSubagentRunId == null || it.fold.runId == latestSubagentRunId) }
-                                            ?: feed.rows.asReversed().filterIsInstance<ThreadFeedRow.RunFold>().firstOrNull { !it.expanded }
-                                        if (foldToExpand != null) {
-                                            pendingRevealSubagents = true
-                                            feedController.toggleRunFold(foldToExpand.fold.runId)
+                                        viewModel.revealLatestSubagents()
+                                        val immediateIdx = feed.rows.asReversed().indexOfFirst { it is ThreadFeedRow.Subagents }
+                                        if (immediateIdx >= 0) {
+                                            uiScope.launch { listState.animateScrollToItem(immediateIdx) }
+                                        } else {
+                                            val latestSubagentRunId = viewModel.uiState.value.items
+                                                .firstOrNull { it.subagent != null }?.runId
+                                            val foldToExpand = feed.rows.asReversed()
+                                                .filterIsInstance<ThreadFeedRow.RunFold>()
+                                                .firstOrNull { !it.expanded && (latestSubagentRunId == null || it.fold.runId == latestSubagentRunId) }
+                                                ?: feed.rows.asReversed().filterIsInstance<ThreadFeedRow.RunFold>().firstOrNull { !it.expanded }
+                                            if (foldToExpand != null) {
+                                                pendingRevealSubagents = true
+                                                feedController.toggleRunFold(foldToExpand.fold.runId)
+                                            }
                                         }
                                     }
                                 },

@@ -25,6 +25,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Computer
+import androidx.compose.material3.Icon
+import si.goat.mobile.features.threads.ProviderNativeReadOnlyBadge
+import si.goat.mobile.features.threads.ThreadChildKind
+import si.goat.mobile.features.threads.ThreadChildKindBadge
 import si.goat.mobile.features.threads.ThreadFeedActivity
 import si.goat.mobile.features.threads.ThreadFeedItemKind
 import si.goat.mobile.features.threads.ThreadFeedLineCounts
@@ -311,6 +317,23 @@ private fun ThreadSubagentRow(agent: ThreadFeedSubagent, onOpenChild: ((String) 
                 )
                 Text("·", style = TextStyle(fontSize = 12.sp), color = colors.foregroundMuted)
                 Text(agent.statusLabel, style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium), color = dot)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                ThreadChildKindBadge(kind = ThreadChildKind.SUBAGENT, colors = colors)
+                if (agent.isProviderNative && agent.childThreadId.isNullOrBlank()) {
+                    ProviderNativeReadOnlyBadge(colors = colors)
+                }
+                if (!agent.remoteHost.isNullOrBlank()) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Icon(
+                            imageVector = Icons.Outlined.Computer,
+                            contentDescription = null,
+                            tint = colors.foregroundTertiary,
+                            modifier = Modifier.size(11.dp),
+                        )
+                        Text(agent.remoteHost, style = TextStyle(fontSize = 11.sp), color = colors.foregroundTertiary, maxLines = 1)
+                    }
+                }
             }
             agent.modelLabel?.let { Text(it, style = TextStyle(fontSize = 12.sp), color = colors.foregroundMuted, maxLines = 1) }
             agent.detail?.let {

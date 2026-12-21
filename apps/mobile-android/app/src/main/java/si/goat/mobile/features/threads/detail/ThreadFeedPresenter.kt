@@ -26,6 +26,8 @@ object ThreadFeedPresenter {
 
     fun rows(source: ThreadFeedSource, disclosure: ThreadFeedDisclosure): List<ThreadFeedRow> {
         val grouped = groupAdjacentActivities(source.entries)
+        val turnThreadTargetsByRun = collectTurnThreadTargetsByRun(source.entries)
+        val emittedTurnCardRuns = HashSet<String>()
         val folds = deriveRunFolds(grouped, source.latestRun, source.runlessWorkActive, source.timingKnown, source.runBoundaries)
         val hidden = folds.values.filter { it.runId !in disclosure.folds }.flatMap { it.hiddenEntryIds }.toSet()
         val lastReplies = mutableMapOf<String, String>()
@@ -113,6 +115,21 @@ object ThreadFeedPresenter {
                     }
                     val presentedMessage = if (checkpointOnFold) message.copy(checkpoint = null) else message
                     result.add(ThreadFeedRow.Message("message:${message.item.id}", presentedMessage, settled))
+                    // Desktop attachTurnThreadCards (turnThreadTargets.ts:127-170) & RN TurnThreadCards:
+                    // Attach inline child/launch cards right after each turn's closing assistant answer.
+                    if (settled) {
+                        val runKey = message.runId ?: "__runless__"
+                        val targets = turnThreadTargetsByRun[runKey]
+                        if (!targets.isNullOrEmpty() && emittedTurnCardRuns.add(runKey)) {
+                            result.add(
+                                ThreadFeedRow.TurnThreadCards(
+                                    key = "thread-cards:${message.item.id}",
+                                    runId = runKey,
+                                    targets = targets,
+                                ),
+                            )
+                        }
+                    }
                 }
                 is ThreadFeedGroupedEntry.Group -> {
                     if (entry.group.runId in failedRuns || entry.group.activities.any { it.isSevereProviderError }) {
@@ -135,6 +152,18 @@ object ThreadFeedPresenter {
         }
         if (working && !workingInserted) {
             result.add(ThreadFeedRow.Working("working:${activeRun ?: "runless"}", source.activeWorkStartedAt))
+        }
+        // Any run with thread targets that hasn't emitted a closing assistant answer yet still surfaces its cards.
+        for ((runKey, targets) in turnThreadTargetsByRun) {
+            if (targets.isNotEmpty() && emittedTurnCardRuns.add(runKey)) {
+                result.add(
+                    ThreadFeedRow.TurnThreadCards(
+                        key = "thread-cards:run:$runKey",
+                        runId = runKey,
+                        targets = targets,
+                    ),
+                )
+            }
         }
         val streaming = (result.lastOrNull() as? ThreadFeedRow.Message)?.message?.item?.isStreaming == true
         val liveActivity = result.any { row ->

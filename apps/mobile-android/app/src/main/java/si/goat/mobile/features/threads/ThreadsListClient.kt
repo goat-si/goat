@@ -115,6 +115,8 @@ data class ThreadListItemMetadata(
     val hasParsedPromptTimestamp: Boolean = false,
     val launchedByDetached: Boolean = false,
     val isRemoteDelegatedChild: Boolean = false,
+    val directParentThreadId: String? = null,
+    val lineageRelationship: String? = null,
 )
 
 /**

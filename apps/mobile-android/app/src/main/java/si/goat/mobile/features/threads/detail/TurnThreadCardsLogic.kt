@@ -1,0 +1,391 @@
+package si.goat.mobile.features.threads.detail
+
+import org.json.JSONArray
+import org.json.JSONObject
+import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.core.models.ThreadSummary
+import si.goat.mobile.core.models.WorkspaceSnapshot
+import si.goat.mobile.features.threads.ThreadChildKind
+import si.goat.mobile.features.threads.ThreadFeedSourceEntry
+import si.goat.mobile.features.threads.ThreadListItemMetadata
+import si.goat.mobile.features.threads.ThreadListStatus
+import si.goat.mobile.features.threads.resolveThreadChildKind
+
+/** How a turn reached another thread (`packages/shared/src/turnThreadTargets.ts:104`). */
+enum class TurnThreadCardVia {
+    LAUNCH,
+    SEND,
+}
+
+/** Live card status matching Desktop & RN `TurnThreadCards.tsx:26-49`. */
+enum class TurnThreadCardStatus {
+    WORKING,
+    WAITING,
+    DONE,
+    FAILED,
+    IDLE,
+}
+
+/**
+ * A child/launched/messaged thread started or contacted by a turn, rendered as an inline card
+ * after the turn's answer.
+ *
+ * Faithful port of:
+ * - `packages/shared/src/turnThreadTargets.ts` (`readGoatThreadCall`, `collectTurnThreadTargets`)
+ * - `apps/web/src/components/chat/turnThreadTargets.ts` & `goatThreadCalls.ts`
+ * - `apps/mobile/src/features/threads/turnThreadCards.logic.ts`
+ */
+data class TurnThreadCardTarget(
+    val threadId: String,
+    val title: String? = null,
+    val via: TurnThreadCardVia = TurnThreadCardVia.LAUNCH,
+    val childKind: ThreadChildKind = ThreadChildKind.SUBTHREAD,
+    val host: String? = null,
+    val nodeId: String? = null,
+    val providerId: String? = null,
+    val modelLabel: String? = null,
+    val placed: Boolean = false,
+)
+
+data class TurnThreadCardPresentation(
+    val target: TurnThreadCardTarget,
+    val title: String,
+    val detailExcerpt: String?,
+    val childKind: ThreadChildKind,
+    val status: TurnThreadCardStatus?,
+    val hostLabel: String?,
+    val openTargetId: String?,
+    val isDeleted: Boolean = false,
+)
+
+private enum class GoatThreadToolKind {
+    LAUNCH,
+    CREATE_MANY,
+    SSH_LAUNCH,
+    TASK,
+    SEND,
+}
+
+/**
+ * Extracts inline [TurnThreadCardTarget] entries from a `thread_created` or completed `dynamic_tool`
+ * turn item (`packages/shared/src/turnThreadTargets.ts:36-102`, `goatThreadCalls.ts:36-116`).
+ */
+fun parseTurnThreadCardTargets(
+    item: JSONObject,
+    bodyType: String,
+): List<TurnThreadCardTarget> {
+    if (bodyType == "thread_created") {
+        val targetThreadId = item.optNonNullTrimmed("targetThreadId") ?: return emptyList()
+        val machine = item.optJSONObject("targetMachine")
+        val nodeId = item.optNonNullTrimmed("targetPeerNodeId")
+            ?: machine?.optNonNullTrimmed("nodeId")
+        val host = machine?.optNonNullTrimmed("name")
+        return listOf(
+            TurnThreadCardTarget(
+                threadId = targetThreadId,
+                title = item.optNonNullTrimmed("title"),
+                via = TurnThreadCardVia.LAUNCH,
+                childKind = ThreadChildKind.SUBTHREAD,
+                host = host,
+                nodeId = nodeId,
+                providerId = item.optNonNullTrimmed("targetProviderInstanceId"),
+                modelLabel = item.optNonNullTrimmed("targetModel"),
+                placed = nodeId != null || host != null,
+            ),
+        )
+    }
+    if (bodyType != "dynamic_tool") return emptyList()
+    val rawStatus = item.optNonNullTrimmed("status")?.lowercase().orEmpty()
+    if (rawStatus !in setOf("", "completed", "succeeded")) return emptyList()
+
+    val rawToolName = item.optNonNullTrimmed("toolName").orEmpty()
+    val rawInput = item.optJSONObject("input")
+    val (resolvedName, resolvedArgs) = unwrapGoatCall(rawToolName, rawInput)
+    val toolKind = classifyGoatThreadTool(resolvedName) ?: return emptyList()
+
+    val resultObj = unwrapToolResult(item.opt("output")) as? JSONObject ?: return emptyList()
+    val records = ArrayList<JSONObject>()
+    val threadsArr = resultObj.optJSONArray("threads")
+    if (threadsArr != null) {
+        for (i in 0 until threadsArr.length()) {
+            threadsArr.optJSONObject(i)?.let(records::add)
+        }
+    } else {
+        records.add(resultObj)
+    }
+    val threadIds = records.mapNotNull { rec ->
+        rec.optNonNullTrimmed("threadId")
+            ?: rec.optJSONObject("thread")?.optNonNullTrimmed("threadId")
+    }
+    if (threadIds.isEmpty()) return emptyList()
+
+    val first = records.first()
+    val nodeId = first.optNonNullTrimmed("peerNodeId")
+    val host = if (toolKind == GoatThreadToolKind.SEND || nodeId != null) {
+        first.optNonNullTrimmed("host")
+    } else {
+        null
+    }
+    val argsTitle = resolvedArgs?.optNonNullTrimmed("title")
+    val resultTitle = first.optNonNullTrimmed("title")
+    val sharedTitle = if (toolKind == GoatThreadToolKind.SEND || threadIds.size > 1) {
+        null
+    } else {
+        argsTitle ?: resultTitle
+    }
+    val via = if (toolKind == GoatThreadToolKind.SEND) TurnThreadCardVia.SEND else TurnThreadCardVia.LAUNCH
+    val childKind = if (toolKind == GoatThreadToolKind.TASK) {
+        ThreadChildKind.SUBAGENT
+    } else {
+        ThreadChildKind.SUBTHREAD
+    }
+    val placed = !item.optBoolean("outputOmitted", false)
+
+    return threadIds.map { tid ->
+        TurnThreadCardTarget(
+            threadId = tid,
+            title = sharedTitle,
+            via = via,
+            childKind = childKind,
+            host = host,
+            nodeId = nodeId,
+            placed = placed,
+        )
+    }
+}
+
+/**
+ * Collects and deduplicates [TurnThreadCardTarget] items per run in timeline order, mirroring
+ * `packages/shared/src/turnThreadTargets.ts:132-199` and `apps/web/src/components/chat/turnThreadTargets.ts:46-120`.
+ */
+fun collectTurnThreadTargetsByRun(
+    entries: List<ThreadFeedSourceEntry>,
+): Map<String, List<TurnThreadCardTarget>> {
+    val byRun = LinkedHashMap<String, MutableList<TurnThreadCardTarget>>()
+    for (entry in entries) {
+        if (entry !is ThreadFeedSourceEntry.Activity) continue
+        val targets = entry.activity.threadCardTargets
+        if (targets.isEmpty()) continue
+        val runKey = entry.activity.runId ?: "__runless__"
+        val list = byRun.getOrPut(runKey) { mutableListOf() }
+        for (next in targets) {
+            val idx = list.indexOfFirst { sameTurnTarget(it, next) }
+            if (idx < 0) {
+                list.add(next)
+            } else {
+                list[idx] = mergeTurnTarget(list[idx], next)
+            }
+        }
+    }
+    return byRun
+}
+
+private fun sameTurnTarget(existing: TurnThreadCardTarget, next: TurnThreadCardTarget): Boolean {
+    if (existing.threadId != next.threadId) return false
+    if (existing.placed && next.placed) {
+        return existing.host == next.host && existing.nodeId == next.nodeId
+    }
+    if (!existing.placed && !next.placed) return true
+    val placed = if (existing.placed) existing else next
+    return placed.via == TurnThreadCardVia.LAUNCH || (placed.host == null && placed.nodeId == null)
+}
+
+private fun mergeTurnTarget(
+    existing: TurnThreadCardTarget,
+    next: TurnThreadCardTarget,
+): TurnThreadCardTarget {
+    val placedBy = when {
+        existing.placed -> existing
+        next.placed -> next
+        else -> null
+    }
+    val mergedKind = when {
+        existing.childKind == ThreadChildKind.SUBAGENT || next.childKind == ThreadChildKind.SUBAGENT ->
+            ThreadChildKind.SUBAGENT
+        existing.childKind == ThreadChildKind.SIDE_CHAT || next.childKind == ThreadChildKind.SIDE_CHAT ->
+            ThreadChildKind.SIDE_CHAT
+        else -> ThreadChildKind.SUBTHREAD
+    }
+    val mergedVia = if (existing.via == TurnThreadCardVia.LAUNCH || next.via == TurnThreadCardVia.LAUNCH) {
+        TurnThreadCardVia.LAUNCH
+    } else {
+        TurnThreadCardVia.SEND
+    }
+    return TurnThreadCardTarget(
+        threadId = existing.threadId,
+        title = existing.title ?: next.title,
+        via = mergedVia,
+        childKind = mergedKind,
+        host = (placedBy ?: existing).host ?: next.host,
+        nodeId = (placedBy ?: existing).nodeId ?: next.nodeId,
+        providerId = existing.providerId ?: next.providerId,
+        modelLabel = existing.modelLabel ?: next.modelLabel,
+        placed = placedBy != null,
+    )
+}
+
+/**
+ * Joins a [TurnThreadCardTarget] with live [workspace] and [metadata] to resolve live title,
+ * canonical [ThreadChildKind], status dot/label, host label, and tappable open target ID.
+ * Mirrors Desktop & RN `TurnThreadCards.tsx:26-49,134-184`.
+ */
+fun resolveTurnThreadCardPresentation(
+    target: TurnThreadCardTarget,
+    workspace: WorkspaceSnapshot?,
+    metadata: Map<String, ThreadListItemMetadata>,
+    currentEnvironmentId: String?,
+): TurnThreadCardPresentation {
+    val curEnv = currentEnvironmentId?.trim().orEmpty()
+    val hosts = workspace?.hosts.orEmpty()
+    val matchedHost = target.nodeId?.let { node -> hosts.firstOrNull { it.id == node } }
+        ?: target.host?.trim()?.takeIf { it.isNotEmpty() }?.let { hostName ->
+            hosts.filter { it.name.equals(hostName, ignoreCase = true) }.singleOrNull()
+        }
+    val resolvedEnvId = matchedHost?.id ?: target.nodeId ?: curEnv
+    val rawTid = HostScopedThreadId.parse(target.threadId, resolvedEnvId).threadId
+
+    val matchedSummary: ThreadSummary? = workspace?.threads.orEmpty().firstOrNull { summary ->
+        val parsed = HostScopedThreadId.parse(summary.id, summary.environmentId)
+        parsed.threadId == rawTid &&
+            (resolvedEnvId.isBlank() || parsed.environmentId.isBlank() || parsed.environmentId == resolvedEnvId)
+    } ?: workspace?.threads.orEmpty().filter { summary ->
+        HostScopedThreadId.parse(summary.id, summary.environmentId).threadId == rawTid
+    }.singleOrNull()
+
+    val meta = matchedSummary?.let { metadata[it.id] }
+        ?: metadata[HostScopedThreadId.format(resolvedEnvId, rawTid)]
+        ?: metadata[rawTid]
+
+    val refinedKind = when {
+        target.childKind == ThreadChildKind.SUBAGENT -> ThreadChildKind.SUBAGENT
+        matchedSummary != null -> resolveThreadChildKind(matchedSummary, meta, depth = 1) ?: target.childKind
+        meta != null -> resolveThreadChildKind(
+            ThreadSummary(rawTid, target.title.orEmpty(), "", "", "", environmentId = resolvedEnvId),
+            meta,
+            depth = 1,
+        ) ?: target.childKind
+        else -> target.childKind
+    }
+
+    val liveTitle = matchedSummary?.title?.trim()?.takeIf { it.isNotEmpty() }
+        ?: target.title?.trim()?.takeIf { it.isNotEmpty() }
+        ?: if (refinedKind == ThreadChildKind.SUBAGENT) "Subagent" else "Subthread"
+
+    val hostLabel = matchedHost?.name?.takeIf { it.isNotBlank() && matchedHost.id != curEnv }
+        ?: meta?.remoteMachineName?.takeIf { it.isNotBlank() }
+        ?: matchedSummary?.environmentName?.takeIf {
+            it.isNotBlank() && matchedSummary.environmentId.isNotBlank() && matchedSummary.environmentId != curEnv
+        }
+        ?: target.host?.trim()?.takeIf { it.isNotEmpty() }
+
+    val status = matchedSummary?.let { resolveLiveCardStatus(it, meta) }
+    val excerpt = matchedSummary?.lastMessagePreview?.trim()?.takeIf { it.isNotEmpty() }
+    val openEnv = matchedSummary?.environmentId?.takeIf { it.isNotBlank() }
+        ?: resolvedEnvId.takeIf { it.isNotBlank() }
+    val openTargetId = when {
+        matchedSummary?.isArchived == true -> null
+        openEnv != null -> HostScopedThreadId.format(openEnv, rawTid)
+        else -> rawTid
+    }
+
+    return TurnThreadCardPresentation(
+        target = target,
+        title = liveTitle,
+        detailExcerpt = excerpt,
+        childKind = refinedKind,
+        status = status,
+        hostLabel = hostLabel,
+        openTargetId = openTargetId,
+        isDeleted = false,
+    )
+}
+
+private fun resolveLiveCardStatus(
+    summary: ThreadSummary,
+    meta: ThreadListItemMetadata?,
+): TurnThreadCardStatus = when (meta?.status ?: summary.threadStatus) {
+    ThreadListStatus.APPROVAL, ThreadListStatus.INPUT, ThreadListStatus.REQUEST -> TurnThreadCardStatus.WAITING
+    ThreadListStatus.WORKING, ThreadListStatus.WAITING -> TurnThreadCardStatus.WORKING
+    ThreadListStatus.FAILED, ThreadListStatus.LIMITED -> TurnThreadCardStatus.FAILED
+    ThreadListStatus.READY -> when {
+        summary.needsAttention -> TurnThreadCardStatus.WAITING
+        summary.isRunning -> TurnThreadCardStatus.WORKING
+        else -> TurnThreadCardStatus.DONE
+    }
+    null -> when {
+        summary.needsAttention -> TurnThreadCardStatus.WAITING
+        summary.isRunning -> TurnThreadCardStatus.WORKING
+        summary.lastMessagePreview.isNotBlank() || summary.updatedEpochMs > 0L -> TurnThreadCardStatus.DONE
+        else -> TurnThreadCardStatus.IDLE
+    }
+}
+
+private fun unwrapGoatCall(
+    toolName: String,
+    input: JSONObject?,
+): Pair<String, JSONObject?> {
+    val normalized = toolName.trim().lowercase()
+    if (
+        normalized == "goat_call" ||
+        normalized == "goat.call" ||
+        normalized.endsWith("_goat_call") ||
+        normalized.endsWith(":goat_call") ||
+        normalized.endsWith("__goat_call")
+    ) {
+        val path = input?.optNonNullTrimmed("path")
+        if (path != null) {
+            return path to (input.optJSONObject("args") ?: input)
+        }
+    }
+    return toolName to input
+}
+
+private fun classifyGoatThreadTool(rawName: String): GoatThreadToolKind? {
+    val norm = rawName.trim().lowercase()
+        .replace(':', '.')
+        .replace('/', '.')
+    val suffix = norm.substringAfterLast("__").substringAfterLast("goat.")
+    return when {
+        suffix == "thread.launch" || suffix == "goat_thread_launch" || suffix == "thread_launch" ->
+            GoatThreadToolKind.LAUNCH
+        suffix == "create_threads" || suffix == "thread.create_many" ->
+            GoatThreadToolKind.CREATE_MANY
+        suffix == "ssh.thread_launch" || suffix == "goat_ssh_thread_launch" || suffix == "ssh_thread_launch" ->
+            GoatThreadToolKind.SSH_LAUNCH
+        suffix == "task.create" || suffix == "delegate_task" || suffix == "goat_delegate_task" || suffix == "thread.start" ->
+            GoatThreadToolKind.TASK
+        suffix == "thread.send" || suffix == "goat_thread_send" || suffix == "thread_send" ->
+            GoatThreadToolKind.SEND
+        else -> null
+    }
+}
+
+private fun unwrapToolResult(output: Any?, depth: Int = 0): Any? {
+    if (output == null || output === JSONObject.NULL || depth > 4) return null
+    if (output is String) {
+        val trimmed = output.trim()
+        if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+            val parsed = runCatching { JSONObject(trimmed) }.getOrNull() ?: return null
+            return unwrapToolResult(parsed, depth + 1)
+        }
+        return null
+    }
+    if (output is JSONObject) {
+        output.optJSONObject("structuredContent")?.let { return unwrapToolResult(it, depth + 1) }
+        if (output.optString("status") == "ok" && output.has("value")) {
+            return unwrapToolResult(output.opt("value"), depth + 1)
+        }
+        val content: JSONArray? = output.optJSONArray("content")
+        if (content != null && content.length() > 0) {
+            val first = content.optJSONObject(0)
+            if (first != null && first.has("text")) {
+                return unwrapToolResult(first.opt("text"), depth + 1)
+            }
+        }
+        return output
+    }
+    return output
+}
+
+private fun JSONObject.optNonNullTrimmed(key: String): String? =
+    if (isNull(key)) null else optString(key, "").trim().ifEmpty { null }

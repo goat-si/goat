@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import si.goat.mobile.R
 import si.goat.mobile.core.models.PullRequestBadgeState
+import si.goat.mobile.features.threads.ThreadChildKindBadge
 import si.goat.mobile.features.threads.ThreadHistoryArchive
 import si.goat.mobile.features.threads.ThreadListStatus
 import si.goat.mobile.navigation.GoatRoute
@@ -134,8 +135,11 @@ internal fun CardMetadataLine(
         Row(
             modifier = Modifier.weight(1f),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
+            entry.childKind?.let { kind ->
+                ThreadChildKindBadge(kind = kind, colors = colors)
+            }
             if (entry.hasProject) {
                 Icon(
                     imageVector = Icons.Outlined.Folder,
