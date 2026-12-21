@@ -4,7 +4,12 @@ import SwiftUI
 public struct MediaStudioScreen: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.locale) private var locale
     @State private var viewModel: MediaStudioViewModel
+
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+    }
     private let onOpenProviderAccounts: (() -> Void)?
     private let onBack: (() -> Void)?
 
@@ -51,7 +56,11 @@ public struct MediaStudioScreen: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(studioCanvasColor.ignoresSafeArea())
-        .navigationTitle(viewModel.isPickingReference ? "Choose image" : "Media")
+        .navigationTitle(
+            viewModel.isPickingReference
+                ? MediaL10n.chooseImage(locale: effectiveLocale)
+                : MediaL10n.title(locale: effectiveLocale)
+        )
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
@@ -63,7 +72,7 @@ public struct MediaStudioScreen: View {
                             .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(palette.icon.color)
                     }
-                    .accessibilityLabel("Back")
+                    .accessibilityLabel(MediaL10n.back(locale: effectiveLocale))
                 }
             }
             if viewModel.status != .notAttached {
@@ -76,7 +85,7 @@ public struct MediaStudioScreen: View {
                                 .font(.system(size: 16, weight: .medium))
                                 .foregroundStyle(palette.icon.color)
                         }
-                        .accessibilityLabel("Cancel")
+                        .accessibilityLabel(MediaL10n.cancel(locale: effectiveLocale))
                     }
                 } else if viewModel.hasProviders {
                     ToolbarItem(placement: .primaryAction) {
@@ -87,7 +96,7 @@ public struct MediaStudioScreen: View {
                                 .font(.system(size: 17, weight: .medium))
                                 .foregroundStyle(palette.icon.color)
                         }
-                        .accessibilityLabel("Providers")
+                        .accessibilityLabel(MediaL10n.providers(locale: effectiveLocale))
                     }
                 }
             }
@@ -146,11 +155,11 @@ public struct MediaStudioScreen: View {
                         .foregroundStyle(palette.iconMuted.color)
                 }
 
-            Text("Connect a host")
+            Text(MediaL10n.connectHostTitle(locale: effectiveLocale))
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(palette.foreground.color)
 
-            Text("Connect to a GOAT host to browse your library and generate media.")
+            Text(MediaL10n.connectHostMessage(locale: effectiveLocale))
                 .font(.system(size: 14, weight: .regular))
                 .foregroundStyle(palette.foregroundMuted.color)
                 .multilineTextAlignment(.center)
@@ -189,7 +198,7 @@ public struct MediaStudioScreen: View {
                 Button {
                     viewModel.setFilter(filter)
                 } label: {
-                    Text(filter.label)
+                    Text(MediaL10n.filterLabel(filter, locale: effectiveLocale))
                         .font(.system(size: 14, weight: selected ? .semibold : .regular))
                         .foregroundStyle(selected ? palette.foreground.color : palette.foregroundMuted.color)
                         .padding(.horizontal, 12)
@@ -268,11 +277,11 @@ public struct MediaStudioScreen: View {
                 .font(.system(size: 22, weight: .regular))
                 .foregroundStyle(palette.iconMuted.color)
 
-            Text("Load failed")
+            Text(MediaL10n.loadFailedTitle(locale: effectiveLocale))
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(palette.foreground.color)
 
-            Text("Check your host connection and try again.")
+            Text(MediaL10n.loadFailedMessage(locale: effectiveLocale))
                 .font(.system(size: 12, weight: .regular))
                 .foregroundStyle(palette.foregroundMuted.color)
                 .multilineTextAlignment(.center)
@@ -280,8 +289,8 @@ public struct MediaStudioScreen: View {
             Button {
                 Task { await viewModel.refresh() }
             } label: {
-                Text("Retry")
-                    .font(.system(size: 12, weight: .medium))
+                Text(MediaL10n.retry(locale: effectiveLocale))
+                    .font(.system(size: 12, weight: GoatL10n.fontWeight(for: .medium, locale: effectiveLocale)))
                     .foregroundStyle(palette.foreground.color)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
@@ -323,14 +332,18 @@ public struct MediaStudioScreen: View {
                 }
                 .padding(.bottom, 2)
 
-            Text(viewModel.isFiltered ? "Nothing here yet" : "No media")
+            Text(
+                viewModel.isFiltered
+                    ? MediaL10n.emptyFilteredTitle(locale: effectiveLocale)
+                    : MediaL10n.emptyTitle(locale: effectiveLocale)
+            )
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(palette.foreground.color)
 
             Text(
                 viewModel.isFiltered
-                    ? "Items matching this filter will appear here."
-                    : "Describe an image or video below, or start with an idea."
+                    ? MediaL10n.emptyFilteredMessage(locale: effectiveLocale)
+                    : MediaL10n.emptyMessage(locale: effectiveLocale)
             )
             .font(.system(size: 13, weight: .regular))
             .foregroundStyle(palette.foregroundMuted.color)
@@ -340,8 +353,8 @@ public struct MediaStudioScreen: View {
                 Button {
                     viewModel.setFilter(.all)
                 } label: {
-                    Text("Show all")
-                        .font(.system(size: 13, weight: .medium))
+                    Text(MediaL10n.showAll(locale: effectiveLocale))
+                        .font(.system(size: 13, weight: GoatL10n.fontWeight(for: .medium, locale: effectiveLocale)))
                         .foregroundStyle(palette.foreground.color)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 10)
@@ -356,7 +369,7 @@ public struct MediaStudioScreen: View {
                 .padding(.top, 4)
             } else {
                 MediaStudioCenteredWrapLayout(spacing: 8) {
-                    ForEach(MediaStudioLogic.starterPrompts, id: \.self) { prompt in
+                    ForEach(MediaL10n.starterPrompts(locale: effectiveLocale), id: \.self) { prompt in
                         Button {
                             viewModel.applyStarterPrompt(prompt)
                         } label: {

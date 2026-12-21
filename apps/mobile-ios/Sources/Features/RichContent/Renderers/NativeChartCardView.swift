@@ -281,7 +281,9 @@ public struct NativeChartCardView: View {
         let isRadial = (spec.kind == .donut || spec.kind == .pie)
 
         return HStack(spacing: 8) {
-            if let idx = selectedIndex, idx >= 0, idx < spec.labels.count {
+            if spec.kind == .scatter {
+                scatterReadoutContent(for: spec, activeSeries: activeSeries)
+            } else if let idx = selectedIndex, idx >= 0, idx < spec.labels.count {
                 Text(spec.labels[idx])
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(palette.foreground.color)
@@ -345,7 +347,7 @@ public struct NativeChartCardView: View {
         palette.groupedCard.color
     }
 
-    private func defaultReadoutHint(for spec: GoatChartSpec, activeCount: Int) -> String {
+    func defaultReadoutHint(for spec: GoatChartSpec, activeCount: Int) -> String {
         if activeCount == 0 && !spec.series.isEmpty {
             return "All series hidden — tap a legend item to restore"
         }
@@ -366,6 +368,8 @@ public struct NativeChartCardView: View {
             horizontalBarPlot(for: spec)
         case .line, .area:
             lineAreaPlot(for: spec, filled: spec.kind == .area)
+        case .scatter:
+            scatterPlot(for: spec)
         case .donut, .pie:
             radialPlot(for: spec, isDonut: spec.kind == .donut)
         case .kpi:

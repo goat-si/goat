@@ -154,7 +154,7 @@ public extension MediaStudioViewModel {
             guard let self, !Task.isCancelled, !self.disposed else { return false }
             guard !items.isEmpty else { return true }
             guard self.remainingPhotoPickerSlots > 0 else {
-                self.capsuleHint = "Could not add image"
+                self.capsuleHint = MediaL10n.couldNotAddImage()
                 return false
             }
 
@@ -162,7 +162,7 @@ public extension MediaStudioViewModel {
             for item in items {
                 guard !Task.isCancelled, !self.disposed else { return false }
                 guard self.remainingPhotoPickerSlots > 0 else {
-                    self.capsuleHint = "Could not add image"
+                    self.capsuleHint = MediaL10n.couldNotAddImage()
                     allSucceeded = false
                     break
                 }
@@ -173,14 +173,14 @@ public extension MediaStudioViewModel {
                     return false
                 } catch {
                     if !Task.isCancelled && !self.disposed {
-                        self.capsuleHint = "Could not add image"
+                        self.capsuleHint = MediaL10n.couldNotAddImage()
                     }
                     allSucceeded = false
                     continue
                 }
                 guard !Task.isCancelled, !self.disposed else { return false }
                 guard let picked else {
-                    self.capsuleHint = "Could not add image"
+                    self.capsuleHint = MediaL10n.couldNotAddImage()
                     allSucceeded = false
                     continue
                 }
@@ -223,7 +223,7 @@ public extension MediaStudioViewModel {
         } catch {
             providerErrorMessage = MediaStudioLogic.sanitizeError(
                 error.localizedDescription,
-                fallback: "Could not update provider"
+                fallback: MediaL10n.errUpdateProvider()
             )
         }
         busyProviderId = nil
@@ -248,7 +248,7 @@ public extension MediaStudioViewModel {
         } catch {
             providerErrorMessage = MediaStudioLogic.sanitizeError(
                 error.localizedDescription,
-                fallback: "Could not save API key"
+                fallback: MediaL10n.errSaveApiKey()
             )
         }
         busyProviderId = nil
@@ -274,7 +274,7 @@ public extension MediaStudioViewModel {
         } catch {
             providerErrorMessage = MediaStudioLogic.sanitizeError(
                 error.localizedDescription,
-                fallback: "Could not remove API key"
+                fallback: MediaL10n.errRemoveApiKey()
             )
         }
         busyProviderId = nil

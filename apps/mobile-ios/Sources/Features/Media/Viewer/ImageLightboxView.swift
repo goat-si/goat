@@ -14,7 +14,12 @@ import AppKit
 /// (Close + Share), `>= 44pt` hit targets, and full VoiceOver actions.
 public struct GoatMediaViewer: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.locale) private var locale
     private let obsidian = GoatColorPalette.dark
+
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+    }
 
     public let items: [LightboxMediaItem]
     public let onDismiss: () -> Void
@@ -97,7 +102,7 @@ public struct GoatMediaViewer: View {
                 chromeCircleBadge(systemName: "xmark", weight: .semibold, size: GoatTokens.Layout.headerActionButtonSize)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Close viewer")
+            .accessibilityLabel(MediaL10n.closeViewer(locale: effectiveLocale))
 
             Spacer(minLength: 8)
 
@@ -111,7 +116,13 @@ public struct GoatMediaViewer: View {
                     .background(obsidian.card.color)
                     .clipShape(Capsule())
                     .overlay(Capsule().strokeBorder(obsidian.border.color, lineWidth: GoatTokens.Layout.borderWidth))
-                    .accessibilityLabel("Image \(state.currentIndex + 1) of \(state.items.count)")
+                    .accessibilityLabel(
+                        MediaL10n.imagePositionOf(
+                            position: state.currentIndex + 1,
+                            total: state.items.count,
+                            locale: effectiveLocale
+                        )
+                    )
             }
 
             Spacer(minLength: 8)
@@ -129,19 +140,19 @@ public struct GoatMediaViewer: View {
             if let onShare {
                 Button { onShare(item) } label: { shareIconBadge(isEnabled: true) }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Share image")
+                    .accessibilityLabel(MediaL10n.shareImage(locale: effectiveLocale))
             } else if let shareURL = item.effectiveShareURL {
                 ShareLink(item: shareURL) { shareIconBadge(isEnabled: true) }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Share image")
+                    .accessibilityLabel(MediaL10n.shareImage(locale: effectiveLocale))
             } else if let imageData = item.imageData {
-                ShareLink(item: LightboxShareImageData(data: imageData), preview: SharePreview(item.title ?? "Image")) {
+                ShareLink(item: LightboxShareImageData(data: imageData), preview: SharePreview(item.title ?? MediaL10n.defaultMediaTitle(isVideo: false, locale: effectiveLocale))) {
                     shareIconBadge(isEnabled: true)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Share image")
+                .accessibilityLabel(MediaL10n.shareImage(locale: effectiveLocale))
             } else {
-                shareIconBadge(isEnabled: false).accessibilityLabel("Share unavailable")
+                shareIconBadge(isEnabled: false).accessibilityLabel(MediaL10n.shareUnavailable(locale: effectiveLocale))
             }
         } else {
             shareIconBadge(isEnabled: false).accessibilityHidden(true)
@@ -173,10 +184,10 @@ public struct GoatMediaViewer: View {
                 Image(systemName: "photo")
                     .font(.system(size: 28, weight: .regular))
                     .foregroundStyle(obsidian.iconMuted.color)
-                Text("No image available")
+                Text(MediaL10n.noImageAvailable(locale: effectiveLocale))
                     .font(GoatTokens.Typography.rowTitle)
                     .foregroundStyle(obsidian.foreground.color)
-                GoatSecondaryButton("Close", action: onDismiss)
+                GoatSecondaryButton(MediaL10n.close(locale: effectiveLocale), action: onDismiss)
             }
             .environment(\.goatPalette, obsidian)
         } else {
@@ -201,11 +212,11 @@ public struct GoatMediaViewer: View {
                 interactivePage(item: item, isCurrent: true, viewportSize: viewportSize)
                 if state.items.count > 1 && state.isChromeVisible {
                     HStack {
-                        macStepButton(systemName: "chevron.left", label: "Previous image", enabled: state.canStepPrevious) {
+                        macStepButton(systemName: "chevron.left", label: MediaL10n.previousImage(locale: effectiveLocale), enabled: state.canStepPrevious) {
                             state.stepPrevious()
                         }
                         Spacer()
-                        macStepButton(systemName: "chevron.right", label: "Next image", enabled: state.canStepNext) {
+                        macStepButton(systemName: "chevron.right", label: MediaL10n.nextImage(locale: effectiveLocale), enabled: state.canStepNext) {
                             state.stepNext()
                         }
                     }
@@ -330,25 +341,29 @@ public struct GoatMediaViewer: View {
             LightboxPagingAccessibilityModifier(
                 canStepPrevious: state.canStepPrevious,
                 canStepNext: state.canStepNext,
+                previousLabel: MediaL10n.previousImage(locale: effectiveLocale),
+                nextLabel: MediaL10n.nextImage(locale: effectiveLocale),
                 onStepPrevious: { state.stepPrevious() },
                 onStepNext: { state.stepNext() }
             )
         )
-        .accessibilityAction(named: Text(state.isZoomed ? "Reset zoom" : "Zoom in")) {
+        .accessibilityAction(named: Text(state.isZoomed ? MediaL10n.resetZoom(locale: effectiveLocale) : MediaL10n.zoomIn(locale: effectiveLocale))) {
             withAnimation(settleAnimation) { state.toggleDoubleTapZoom() }
         }
-        .accessibilityAction(named: Text("Close viewer")) { onDismiss() }
+        .accessibilityAction(named: Text(MediaL10n.closeViewer(locale: effectiveLocale))) { onDismiss() }
     }
 
     private func accessibilityValue(for item: LightboxMediaItem) -> String {
         let zoomPercent = Int((state.zoomScale * 100).rounded())
-        if let pagingLabel = state.pagingLabel { return "\(pagingLabel), zoom \(zoomPercent) percent" }
-        return "Zoom \(zoomPercent) percent"
+        let zoomText = MediaL10n.zoomPercent(zoomPercent, locale: effectiveLocale)
+        if let pagingLabel = state.pagingLabel { return "\(pagingLabel), \(zoomText)" }
+        return zoomText
     }
 }
 
 /// Per-page cached media view for `GoatMediaViewer`.
 private struct LightboxPageMediaView: View {
+    @Environment(\.locale) private var locale
     private struct LoadIdentity: Equatable {
         let item: LightboxMediaItem
         let retryNonce: Int
@@ -388,23 +403,26 @@ private struct LightboxPageMediaView: View {
                     .accessibilityLabel(imageLabel)
                     .accessibilityValue(imageValue)
             } else if failedIdentity == loadIdentity {
+                let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
                 if item.imageURL != nil {
                     VStack(spacing: 12) {
                         Image(systemName: "exclamationmark.triangle")
                             .font(.system(size: 26, weight: .regular))
                             .foregroundStyle(obsidian.warning.color)
                             .accessibilityHidden(true)
-                        Text("Could not load image")
+                        Text(MediaL10n.couldNotLoadImage(locale: effectiveLocale))
                             .font(GoatTokens.Typography.body)
                             .foregroundStyle(obsidian.foreground.color)
-                        GoatSecondaryButton("Retry", systemImage: "arrow.clockwise") { retryNonce &+= 1 }
+                        GoatSecondaryButton(MediaL10n.retry(locale: effectiveLocale), systemImage: "arrow.clockwise") { retryNonce &+= 1 }
                     }
                     .environment(\.goatPalette, obsidian)
                 } else {
                     unavailablePlaceholder
                 }
             } else if hasAnySource {
-                ProgressView().tint(obsidian.foreground.color).accessibilityLabel("Loading image")
+                ProgressView()
+                    .tint(obsidian.foreground.color)
+                    .accessibilityLabel(MediaL10n.loadingImage(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
             } else {
                 unavailablePlaceholder
             }
@@ -439,7 +457,7 @@ private struct LightboxPageMediaView: View {
                 .font(.system(size: 28, weight: .regular))
                 .foregroundStyle(obsidian.iconMuted.color)
                 .accessibilityHidden(true)
-            Text(item.title ?? "Image unavailable")
+            Text(item.title ?? MediaL10n.imageUnavailable(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                 .font(GoatTokens.Typography.caption)
                 .foregroundStyle(obsidian.foregroundMuted.color)
         }
@@ -485,13 +503,15 @@ public typealias ImageLightboxView = GoatMediaViewer
 private struct LightboxPagingAccessibilityModifier: ViewModifier {
     let canStepPrevious: Bool
     let canStepNext: Bool
+    let previousLabel: String
+    let nextLabel: String
     let onStepPrevious: () -> Void
     let onStepNext: () -> Void
 
     func body(content: Content) -> some View {
         content
-            .modifier(OptionalAccessibilityAction(enabled: canStepNext, name: "Next image", action: onStepNext))
-            .modifier(OptionalAccessibilityAction(enabled: canStepPrevious, name: "Previous image", action: onStepPrevious))
+            .modifier(OptionalAccessibilityAction(enabled: canStepNext, name: nextLabel, action: onStepNext))
+            .modifier(OptionalAccessibilityAction(enabled: canStepPrevious, name: previousLabel, action: onStepPrevious))
     }
 }
 

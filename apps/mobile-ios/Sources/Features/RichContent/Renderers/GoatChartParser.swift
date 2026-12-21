@@ -4,7 +4,7 @@ import Foundation
 
 /// Canonical GOAT `chart-json` visual kinds matching RN `NativeChartCard` and `html.render`.
 public enum GoatChartKind: String, Sendable, Equatable, Hashable, CaseIterable {
-    case bar, horizontalBar, groupedBar, stackedBar, line, area, donut, pie, kpi, table
+    case bar, horizontalBar, groupedBar, stackedBar, line, area, scatter, donut, pie, kpi, table
 
     public var displayName: String {
         switch self {
@@ -14,6 +14,7 @@ public enum GoatChartKind: String, Sendable, Equatable, Hashable, CaseIterable {
         case .stackedBar: return "Stacked bar chart"
         case .line: return "Line chart"
         case .area: return "Area chart"
+        case .scatter: return "Scatter plot"
         case .donut: return "Donut chart"
         case .pie: return "Pie chart"
         case .kpi: return "KPI metrics"
@@ -42,20 +43,35 @@ public struct GoatKPIItem: Identifiable, Sendable, Equatable, Hashable {
     }
 }
 
+public struct GoatChartPoint: Identifiable, Sendable, Equatable, Hashable {
+    public let id: String
+    public let x: Double
+    public let y: Double
+    public let label: String?
+
+    public init(id: String, x: Double, y: Double, label: String? = nil) {
+        self.id = id
+        self.x = x
+        self.y = y
+        self.label = label
+    }
+}
+
 public struct GoatChartSeries: Identifiable, Sendable, Equatable, Hashable {
     public let id: String
     public let name: String
     public let values: [Double?]
+    public let points: [GoatChartPoint]
     public let hexColor: String?
     public let colorIndex: Int
     public let valuePrefix: String?
     public let valueSuffix: String?
 
     public init(
-        id: String, name: String, values: [Double?], hexColor: String? = nil,
+        id: String, name: String, values: [Double?], points: [GoatChartPoint] = [], hexColor: String? = nil,
         colorIndex: Int = 0, valuePrefix: String? = nil, valueSuffix: String? = nil
     ) {
-        self.id = id; self.name = name; self.values = values; self.hexColor = hexColor
+        self.id = id; self.name = name; self.values = values; self.points = points; self.hexColor = hexColor
         self.colorIndex = colorIndex; self.valuePrefix = valuePrefix; self.valueSuffix = valueSuffix
     }
 }
@@ -394,6 +410,39 @@ public enum GoatChartParser {
         let rawSlices = (obj["slices"] as? [Any])?.compactMap { $0 as? [String: Any] }
         var series: [GoatChartSeries] = []
 
+        if kind == .scatter {
+            series = extractScatterSeries(
+                rawSeries: rawSeries,
+                rawData: rawDataObjects,
+                rawPoints: (obj["points"] as? [Any]) ?? rawDataArray,
+                xKey: xKey,
+                yKey: yKey,
+                fallbackName: yLabel ?? title ?? "Points",
+                fallbackColor: sanitizeHexColor(obj["color"])
+            )
+            let allPoints = series.flatMap(\.points)
+            guard !allPoints.isEmpty else {
+                return .fallback(reason: "Scatter chart contains no finite coordinate points", rawJSON: rawJSON)
+            }
+            let xs = allPoints.map(\.x), ys = allPoints.map(\.y)
+            let allCoords = xs + ys
+            if allCoords.contains(where: { !$0.isFinite || abs($0) > maxRepresentableMagnitude }) {
+                return .fallback(reason: "Chart contains out-of-range numeric values", rawJSON: rawJSON)
+            }
+            if let xLo = xs.min(), let xHi = xs.max(), !(xHi - xLo).isFinite {
+                return .fallback(reason: "Chart value span is not representable", rawJSON: rawJSON)
+            }
+            if let yLo = ys.min(), let yHi = ys.max(), !(yHi - yLo).isFinite {
+                return .fallback(reason: "Chart value span is not representable", rawJSON: rawJSON)
+            }
+            return .success(GoatChartSpec(
+                kind: .scatter, title: title, subtitle: subtitle, footer: footer, unit: unit, format: format,
+                xLabel: xLabel, yLabel: yLabel, showValues: showValues,
+                showLegend: explicitLegend ?? (series.count > 1),
+                labels: [], series: series
+            ), repaired: repaired)
+        }
+
         if let rawData = rawDataObjects, !rawData.isEmpty {
             let rows = Array(rawData.prefix(maxPoints)), firstRow = rows[0], firstKeys = firstRow.keys.sorted()
             let resolvedXKey = xKey ?? preferredXKey(in: firstRow) ?? firstKeys.first(where: { firstRow[$0] is String }) ?? firstKeys.first
@@ -495,10 +544,75 @@ public enum GoatChartParser {
         case "stacked-bar", "stackedbar", "stacked-column", "stackedcolumn", "stacked": return .stackedBar
         case "line": return .line
         case "area": return .area
+        case "scatter", "scatter-plot", "scatterplot": return .scatter
         case "donut", "doughnut": return .donut
         case "pie": return .pie
         default: return nil
         }
+    }
+
+    private static func extractScatterSeries(
+        rawSeries: [[String: Any]]?,
+        rawData: [[String: Any]]?,
+        rawPoints: [Any]?,
+        xKey: String?,
+        yKey: String?,
+        fallbackName: String,
+        fallbackColor: String?
+    ) -> [GoatChartSeries] {
+        let resolvedXKey = xKey ?? "x"
+        let resolvedYKey = yKey ?? "y"
+        func parsePointArray(_ array: [Any], seriesPrefix: String) -> [GoatChartPoint] {
+            var pts: [GoatChartPoint] = []
+            for (idx, item) in array.prefix(maxPoints).enumerated() {
+                if let pair = item as? [Any], pair.count >= 2,
+                   let x = readFiniteDouble(pair[0]), let y = readFiniteDouble(pair[1]) {
+                    pts.append(GoatChartPoint(id: "\(seriesPrefix)-pt-\(idx)", x: x, y: y, label: nil))
+                } else if let dict = item as? [String: Any],
+                          let x = readFiniteDouble(dict[resolvedXKey]),
+                          let y = readFiniteDouble(dict[resolvedYKey]) {
+                    let lbl = clampString(dict["label"] ?? dict["name"], maxChars: maxLabelChars)
+                    pts.append(GoatChartPoint(id: "\(seriesPrefix)-pt-\(idx)", x: x, y: y, label: lbl))
+                }
+            }
+            return pts
+        }
+
+        var result: [GoatChartSeries] = []
+        if let rawSeries, !rawSeries.isEmpty {
+            for (sIdx, entry) in rawSeries.prefix(maxSeries).enumerated() {
+                let rawPts = (entry["points"] ?? entry["data"]) as? [Any] ?? []
+                let pts = parsePointArray(rawPts, seriesPrefix: "series-\(sIdx)")
+                guard !pts.isEmpty else { continue }
+                result.append(GoatChartSeries(
+                    id: "series-\(sIdx)",
+                    name: clampString(entry["name"] ?? entry["label"], maxChars: maxLabelChars) ?? "Series \(sIdx + 1)",
+                    values: pts.map { Optional($0.y) },
+                    points: pts,
+                    hexColor: sanitizeHexColor(entry["color"]),
+                    colorIndex: sIdx % paletteColorCount,
+                    valuePrefix: clampString(entry["valuePrefix"], maxChars: 16),
+                    valueSuffix: clampString(entry["valueSuffix"], maxChars: 16)
+                ))
+            }
+        } else if let rawData, !rawData.isEmpty {
+            let pts = parsePointArray(rawData, seriesPrefix: "series-0")
+            if !pts.isEmpty {
+                result.append(GoatChartSeries(
+                    id: "series-0", name: fallbackName, values: pts.map { Optional($0.y) },
+                    points: pts, hexColor: fallbackColor, colorIndex: 0
+                ))
+            }
+        } else if let rawPoints, !rawPoints.isEmpty {
+            let pts = parsePointArray(rawPoints, seriesPrefix: "series-0")
+            if !pts.isEmpty {
+                result.append(GoatChartSeries(
+                    id: "series-0", name: fallbackName, values: pts.map { Optional($0.y) },
+                    points: pts, hexColor: fallbackColor, colorIndex: 0
+                ))
+            }
+        }
+        return result
     }
 
     private static func parseSeriesValues(_ rawValues: [Any], xKey: String?, yKey: String?, fallbackLabels: inout [String]) -> [Double?] {

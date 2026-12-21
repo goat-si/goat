@@ -9,7 +9,12 @@ import PhotosUI
 public struct MediaStudioPromptCapsule: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.locale) private var locale
     @Bindable public var viewModel: MediaStudioViewModel
+
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+    }
     public let onConnectKey: (() -> Void)?
     public let onPickFromLibrary: () -> Void
 
@@ -95,14 +100,14 @@ public struct MediaStudioPromptCapsule: View {
                 referenceChip(reference: reference, index: index)
             }
             addImageMenu
-            TextField("Describe…", text: promptBinding, axis: .vertical)
+            TextField(MediaL10n.describePlaceholder(locale: effectiveLocale), text: promptBinding, axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(.system(size: 16, weight: .regular))
                 .foregroundStyle(palette.foreground.color)
                 .tint(palette.focus.color)
                 .lineLimit(1...5)
                 .focused($isPromptFocused)
-                .accessibilityLabel("Prompt")
+                .accessibilityLabel(MediaL10n.promptLabel(locale: effectiveLocale))
         }
     }
 
@@ -140,7 +145,7 @@ public struct MediaStudioPromptCapsule: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Remove image")
+            .accessibilityLabel(MediaL10n.removeImage(locale: effectiveLocale))
         }
         .padding(4)
         .background(innerPillColor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -155,13 +160,13 @@ public struct MediaStudioPromptCapsule: View {
             Button {
                 onPickFromLibrary()
             } label: {
-                Label("Library", systemImage: "photo.on.rectangle")
+                Label(MediaL10n.library(locale: effectiveLocale), systemImage: "photo.on.rectangle")
             }
 
             Button {
                 handlePhotosMenuSelection()
             } label: {
-                Label("Photos", systemImage: "photo")
+                Label(MediaL10n.photos(locale: effectiveLocale), systemImage: "photo")
             }
         } label: {
             Image(systemName: "plus")
@@ -175,18 +180,18 @@ public struct MediaStudioPromptCapsule: View {
         .menuIndicator(.hidden)
         #endif
         .buttonStyle(.plain)
-        .accessibilityLabel("Add image")
+        .accessibilityLabel(MediaL10n.addImage(locale: effectiveLocale))
     }
 
     private var bottomControlsRow: some View {
         HStack(spacing: 8) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
-                    optionPill(label: viewModel.draft.mode.label, target: .mode)
+                    optionPill(label: MediaL10n.modeLabel(viewModel.draft.mode, locale: effectiveLocale), target: .mode)
 
                     if viewModel.configuredModels.isEmpty {
                         if let onConnectKey {
-                            pillButton(label: "Connect key", ratioGlyph: nil, action: onConnectKey)
+                            pillButton(label: MediaL10n.connectKey(locale: effectiveLocale), ratioGlyph: nil, action: onConnectKey)
                         }
                     } else if let model = viewModel.resolvedModel, model.configured {
                         optionPill(label: model.displayName, target: .model)
@@ -201,13 +206,13 @@ public struct MediaStudioPromptCapsule: View {
 
                         if viewModel.draft.mode == .video {
                             if let duration = viewModel.activeDurationSeconds {
-                                optionPill(label: "\(duration)s", target: .duration)
+                                optionPill(label: MediaL10n.seconds(duration, locale: effectiveLocale), target: .duration)
                             }
                         } else {
                             optionPill(label: "×\(viewModel.draft.count)", target: .count)
                         }
                     } else {
-                        optionPill(label: "Choose model", target: .model)
+                        optionPill(label: MediaL10n.chooseModel(locale: effectiveLocale), target: .model)
                     }
                 }
             }
@@ -233,7 +238,7 @@ public struct MediaStudioPromptCapsule: View {
         .buttonStyle(MediaStudioPressScaleButtonStyle(pressedScale: 0.94))
         .opacity(viewModel.canGenerate ? 1 : 0.5)
         .disabled(!viewModel.canGenerate)
-        .accessibilityLabel("Generate")
+        .accessibilityLabel(MediaL10n.generate(locale: effectiveLocale))
     }
 
     private var promptBinding: Binding<String> {
@@ -269,7 +274,7 @@ public struct MediaStudioPromptCapsule: View {
                     MediaRatioGlyphView(ratio: ratioGlyph, size: 16)
                 }
                 Text(label)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.system(size: 12, weight: GoatL10n.fontWeight(for: .medium, locale: effectiveLocale)))
                     .foregroundStyle(palette.foreground.color)
                     .lineLimit(1)
             }
@@ -289,12 +294,12 @@ public struct MediaStudioPromptCapsule: View {
     private func handlePhotosMenuSelection() {
         #if canImport(PhotosUI) && os(iOS)
         guard viewModel.remainingPhotoPickerSlots > 0 else {
-            viewModel.capsuleHint = "Could not add image"
+            viewModel.capsuleHint = MediaL10n.couldNotAddImage(locale: effectiveLocale)
             return
         }
         isPhotoPickerPresented = true
         #else
-        viewModel.capsuleHint = "Could not add image"
+        viewModel.capsuleHint = MediaL10n.couldNotAddImage(locale: effectiveLocale)
         #endif
     }
 

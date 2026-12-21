@@ -344,9 +344,11 @@ public final class ConversationFindViewModel {
         return "\(activeIndex + 1)/\(matches.count)"
     }
 
-    public func statusMessage(hasOlderHistory: Bool) -> String? {
+    public func statusMessage(hasOlderHistory: Bool, locale: Locale = GoatL10n.activeLocale) -> String? {
         guard hasQuery, matches.isEmpty else { return nil }
-        return hasOlderHistory ? "No results in loaded messages" : "No results"
+        return hasOlderHistory
+            ? FindL10n.noResultsInLoadedMessages(locale: locale)
+            : FindL10n.noResults(locale: locale)
     }
 
     /// Returns the active match once per settled query when the view should auto-reveal it
