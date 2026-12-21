@@ -224,6 +224,54 @@ extension GoatBotFullViewModel {
         }
     }
 
+    /// Retries a failed message while preserving cross-bot `local-bot-*` routing cleanup (removing the
+    /// temporary local row from the source chat on delivery instead of leaving a phantom `.sent` bubble).
+    public func retryTriggerAware(rowID: String) {
+        guard rowID.hasPrefix("local-bot-"),
+              let target = GoatBotPendingSendTargetBridge.shared.peek(clientKey: rowID),
+              let index = rowIndexByID[rowID],
+              chatCanSend, let bot, let chatID
+        else {
+            retry(rowID: rowID)
+            return
+        }
+        switch rows[index].delivery {
+        case .failed(rejection: nil, _), .waitingForConnection: break
+        default: return
+        }
+        let text = rows[index].text
+        let sent = sentAttachmentsByKey[rowID] ?? []
+        rows[index].delivery = .sending
+        refreshFeedRow(at: index)
+        runAddressedBotSend(
+            key: rowID,
+            botID: bot.id,
+            chatID: chatID,
+            text: text,
+            attachments: sent,
+            target: target
+        )
+    }
+
+    /// Restores the `"To <bot>"` recipient chip when editing a failed cross-bot message and clears its bridge entry.
+    public func editTriggerAware(rowID: String) {
+        guard canEdit(rowID: rowID) else { return }
+        if let target = GoatBotPendingSendTargetBridge.shared.peek(clientKey: rowID) {
+            let state = triggerState
+            state.addressedTarget = target
+            state.addressedGeneration = generation
+            state.unknownHandle = nil
+            GoatBotPendingSendTargetBridge.shared.remove(clientKey: rowID)
+        }
+        edit(rowID: rowID)
+    }
+
+    /// Discards a failed message and removes any pending cross-bot target entry for `rowID`.
+    public func discardTriggerAware(rowID: String) {
+        GoatBotPendingSendTargetBridge.shared.remove(clientKey: rowID)
+        discard(rowID: rowID)
+    }
+
     /// Sends a cross-bot `@<bot>` addressed message keyed strictly by `clientKey`:
     /// - Keeps the target registered across transient failures so Retry delivers to the addressed bot.
     /// - Removes the temporary local row from the source chat once routed (host writes only to target bot's chat).
@@ -242,8 +290,26 @@ extension GoatBotFullViewModel {
         replaceRows(next)
         clearUnreadOnUserSend()
         sentAttachmentsByKey[key] = sent
+        runAddressedBotSend(
+            key: key,
+            botID: bot.id,
+            chatID: chatID,
+            text: text,
+            attachments: sent,
+            target: target
+        )
+    }
+
+    private func runAddressedBotSend(
+        key: String,
+        botID: String,
+        chatID: String,
+        text: String,
+        attachments sent: [ComposerAttachmentItem],
+        target: GoatBotComposerTarget
+    ) {
+        GoatBotPendingSendTargetBridge.shared.register(target, clientKey: key)
         let captured = generation
-        let botID = bot.id
         Task { [weak self] in
             guard let self else { return }
             do {

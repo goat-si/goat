@@ -273,6 +273,7 @@ struct NewTaskComposerFloatingMenus: View {
 
     @State private var dismissedKey: String?
     @State private var retryNonce: UInt64 = 0
+    @State private var handledRetryNonce: UInt64 = 0
     @State private var skills: [GlobalSkillRecord] = []
     @State private var apps: [NewTaskMentionApp] = []
     @State private var computerUnavailableReason: String?
@@ -342,7 +343,9 @@ struct NewTaskComposerFloatingMenus: View {
                     onRetry: errorMessage != nil ? { retryNonce &+= 1 } : nil
                 )
                 .task(id: loadKey) {
-                    await loadTriggerData(for: trigger, force: retryNonce > 0)
+                    let isRetry = retryNonce != handledRetryNonce
+                    handledRetryNonce = retryNonce
+                    await loadTriggerData(for: trigger, force: isRetry)
                 }
             }
         }

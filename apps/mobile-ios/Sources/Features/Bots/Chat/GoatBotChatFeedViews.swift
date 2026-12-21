@@ -527,12 +527,12 @@ struct GoatBotUserBubbleView: View {
                         .foregroundStyle(palette.danger.color)
                 }
                 if rejection == nil && !waiting {
-                    captionButton("Retry", disabled: !viewModel.chatCanSend) { viewModel.retry(rowID: row.id) }
+                    captionButton("Retry", disabled: !viewModel.chatCanSend) { viewModel.retryTriggerAware(rowID: row.id) }
                 }
                 if viewModel.canEdit(rowID: row.id) {
-                    captionButton("Edit") { viewModel.edit(rowID: row.id) }
+                    captionButton("Edit") { viewModel.editTriggerAware(rowID: row.id) }
                 }
-                captionButton("Discard") { viewModel.discard(rowID: row.id) }
+                captionButton("Discard") { viewModel.discardTriggerAware(rowID: row.id) }
             }
             if rejection == nil && !waiting, let reason {
                 Text(reason.text)

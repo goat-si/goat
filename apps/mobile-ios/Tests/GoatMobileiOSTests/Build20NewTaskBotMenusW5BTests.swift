@@ -607,6 +607,75 @@ final class Build20NewTaskBotMenusW5BTests: XCTestCase {
         XCTAssertNil(opsVM.globalSkillsError)
     }
 
+    func testCGateR2DesktopAppsUnavailableReasonEnumAndFailedCrossBotLifecycle() async throws {
+        // Exact Rust DesktopAppsUnavailableReason wire values map to human copy (never leak snake_case)
+        let reasons: [(String, String)] = [
+            ("computer_use_disabled", "turned off"),
+            ("unsupported_platform", "not supported"),
+            ("permissions_needed", "Screen Recording"),
+            ("helper_unavailable", "helper is unavailable"),
+        ]
+        for (wire, expectedFragment) in reasons {
+            let listing = LiveGoatCoreClient.parseDesktopAppsListing(
+                from: #"{"desktopApps":{"computerUseEnabled":true,"unavailableReason":"\#(wire)","apps":[]}}"#
+            )
+            let message = try XCTUnwrap(listing.unavailableReason)
+            XCTAssertFalse(message.contains("_"), "Must never leak raw snake_case wire token \(wire)")
+            XCTAssertTrue(message.contains(expectedFragment), "Expected \(expectedFragment) in \(message)")
+        }
+
+        // Failed cross-bot send: Edit restores "To <bot>" chip & removes bridge entry; Discard clears bridge entry
+        let main = GoatBotFullBot(
+            id: "env-1::bot-main", name: "GOAT Bot", machineName: "Studio", machineID: "env-1",
+            isConnected: true, chats: [GoatBotChat(id: "chat-main", title: "GOAT Bot")], isMain: true
+        )
+        let shuffle = GoatBotFullBot(
+            id: "env-1::bot-shuffle", name: "셔플", machineName: "Studio", machineID: "env-1",
+            isConnected: true, chats: [GoatBotChat(id: "chat-shuffle", title: "셔플")], isMain: false
+        )
+        let service = ScriptedGoatBotService(bots: [main, shuffle])
+        await service.setError("send", GoatCoreError.rpcFailure(message: "temporary error"))
+        let vm = await GoatBotFullTestHarness.loaded(service)
+        vm.composerText = "@셔플 다시 보내기"
+        vm.sendWithComposerTriggers()
+        func hasFailedLocalBotRow() -> Bool {
+            vm.rows.contains { row in
+                guard row.id.hasPrefix("local-bot-") else { return false }
+                if case .failed = row.delivery { return true }
+                return false
+            }
+        }
+        try await waitUntil { hasFailedLocalBotRow() }
+        let failedRow = try XCTUnwrap(vm.rows.first(where: { $0.id.hasPrefix("local-bot-") }))
+        XCTAssertNotNil(GoatBotPendingSendTargetBridge.shared.peek(clientKey: failedRow.id))
+
+        // Edit restores "To 셔플" chip and clears bridge
+        vm.editTriggerAware(rowID: failedRow.id)
+        XCTAssertEqual(vm.addressedBotTarget?.name, "셔플")
+        XCTAssertEqual(vm.composerText, "다시 보내기")
+        XCTAssertNil(GoatBotPendingSendTargetBridge.shared.peek(clientKey: failedRow.id))
+
+        // Retry after failure removes temporary bubble cleanly once service recovers
+        let initialRowIDs = vm.rows.map(\.id)
+        vm.sendWithComposerTriggers()
+        try await waitUntil { hasFailedLocalBotRow() }
+        let failedForRetry = try XCTUnwrap(vm.rows.first(where: { $0.id.hasPrefix("local-bot-") }))
+        await service.setError("send", nil)
+        vm.retryTriggerAware(rowID: failedForRetry.id)
+        try await waitUntil { vm.rows.map(\.id) == initialRowIDs }
+        XCTAssertNil(GoatBotPendingSendTargetBridge.shared.peek(clientKey: failedForRetry.id))
+
+        // Discard clears pending bridge entry
+        await service.setError("send", GoatCoreError.rpcFailure(message: "offline"))
+        vm.composerText = "@셔플 버리기"
+        vm.sendWithComposerTriggers()
+        try await waitUntil { hasFailedLocalBotRow() }
+        let failedForDiscard = try XCTUnwrap(vm.rows.first(where: { $0.id.hasPrefix("local-bot-") }))
+        XCTAssertNotNil(GoatBotPendingSendTargetBridge.shared.peek(clientKey: failedForDiscard.id))
+        vm.discardTriggerAware(rowID: failedForDiscard.id)
+        XCTAssertNil(GoatBotPendingSendTargetBridge.shared.peek(clientKey: failedForDiscard.id))
+    }
+
     private func waitUntil(
         timeout: Duration = .seconds(2),
         condition: @escaping @MainActor () -> Bool
