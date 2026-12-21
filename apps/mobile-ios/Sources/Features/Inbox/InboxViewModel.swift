@@ -78,11 +78,18 @@ public final class InboxViewModel {
     }
 
     /// The thread a request opens, on the request's own machine (RN opens `item.ref`).
+    /// For hub-relayed `goat2-remote:` thread IDs, routes via the encoded hub transport environment
+    /// so `resolveReadPageTarget` dials the hub with `machine: { nodeId }` even if `fleetPeer` is absent.
     public func resolveThreadOpen(
         for item: InboxDecisionItem,
         in snapshot: WorkspaceSnapshot?
     ) -> InboxThreadOpenResolution {
-        .resolved(threadID: item.threadID, machineID: item.machineID)
+        if inboxDecodeRemoteThreadComponents(from: item.threadID) != nil,
+           let transportEnv = HostScopedThreadID.environmentID(from: item.threadID),
+           !transportEnv.isEmpty {
+            return .resolved(threadID: item.threadID, machineID: transportEnv)
+        }
+        return .resolved(threadID: item.threadID, machineID: item.machineID)
     }
 
     public func reportActionError(_ message: String) {

@@ -13,9 +13,93 @@ extension LiveGoatCoreClient {
 
     func resolveInboxRPCTarget(decisionID: String) throws -> InboxRPCTarget {
         let meta = frames.inboxResolutionMeta(for: decisionID)
-        let (envID, rawThreadID) = try resolveDecisionTarget(decisionID: decisionID)
-        let requestID = meta?.requestID ?? decisionID
+        let connectedEnvs = Set(connectedEnvironmentIDs())
+        let origin = InboxRelayOriginRegistry.preferredLiveOrigin(
+            for: decisionID,
+            on: frames,
+            connectedTransports: connectedEnvs.isEmpty ? nil : connectedEnvs
+        )
+        let liveItem = frames.liveInboxItems().first(where: { $0.id == decisionID })
+
+        let effectiveRequestID = (meta?.requestID.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+            ?? (origin?.requestID.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+
+        // P0-4 / RN `decisionMethod.ts:563-569`: refuse ALL non-operable items (synthesized `:remote-`,
+        // `truncated`, `clamped`, `codex-hooks`, or missing authoritative `requestId` on remote items).
+        let isNonOperable = (liveItem?.canOperate == false)
+            || (origin?.canOperate == false)
+            || (origin?.isSynthesizedRemote == true)
+            || (decisionID.contains(":remote-") && effectiveRequestID == nil)
+        if isNonOperable {
+            throw GoatCoreError.rpcFailure(
+                message: "Open this thread on its host to respond to this request."
+            )
+        }
+
+        // P0-4: If `inboxMetaByID` was wiped by a colliding hub refresh/disconnect, fall back cleanly
+        // to the surviving live `origin` instead of failing unconditionally.
+        let resolvedPair: (environmentID: String, threadID: String)
+        if let pair = try? resolveDecisionTarget(decisionID: decisionID) {
+            resolvedPair = pair
+        } else if let origin, !origin.rawThreadID.isEmpty {
+            resolvedPair = (origin.transportEnvironmentID, origin.rawThreadID)
+        } else {
+            resolvedPair = try resolveDecisionTarget(decisionID: decisionID)
+        }
+        var envID = resolvedPair.environmentID
+        let rawThreadID: String = {
+            if let originThread = origin?.rawThreadID.trimmingCharacters(in: .whitespacesAndNewlines),
+               !originThread.isEmpty {
+                return originThread
+            }
+            return resolvedPair.threadID
+        }()
+        let requestID = effectiveRequestID ?? decisionID
+
+        // `#6417` owning-host routing: when the canonical owning host is directly connected,
+        // dispatch directly to the owning host without a Hub relay `machine` wrapper.
+        let canonicalOwnerID: String? = {
+            if let owner = origin?.canonicalOwnerID.trimmingCharacters(in: .whitespacesAndNewlines), !owner.isEmpty {
+                if let mapped = lock.withLock({ pairedMachines.values.first(where: { $0.nodeID == owner })?.environmentID }) {
+                    return mapped
+                }
+                return owner
+            }
+            if let remoteNode = meta?.remoteMachineNodeID?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !remoteNode.isEmpty {
+                return frames.catalog.transportEnvironmentID(forLocalNodeID: remoteNode)
+                    ?? lock.withLock({ pairedMachines.values.first(where: { $0.nodeID == remoteNode })?.environmentID })
+            }
+            return nil
+        }()
+        if let ownerEnv = canonicalOwnerID,
+           lock.withLock({ socketIDByEnv[ownerEnv] != nil }) {
+            return InboxRPCTarget(
+                environmentID: ownerEnv,
+                rawThreadID: rawThreadID,
+                requestID: requestID,
+                meta: meta,
+                remoteMachineWire: nil
+            )
+        }
+
+        if let originTransport = origin?.transportEnvironmentID.trimmingCharacters(in: .whitespacesAndNewlines),
+           !originTransport.isEmpty,
+           lock.withLock({ socketIDByEnv[originTransport] != nil }) {
+            envID = originTransport
+        }
+
         var remoteMachineWire = meta?.remoteMachineWire
+        if remoteMachineWire == nil,
+           let fromHost = origin?.fromHost?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !fromHost.isEmpty,
+           fromHost != envID {
+            let remoteName = origin?.remoteMachineName?.trimmingCharacters(in: .whitespacesAndNewlines)
+            remoteMachineWire = [
+                "nodeId": fromHost,
+                "name": (remoteName?.isEmpty == false ? remoteName! : fromHost),
+            ]
+        }
         if remoteMachineWire == nil {
             let scoped = HostScopedThreadID.format(environmentID: envID, threadID: rawThreadID)
             if let rec = frames.threadList.lifecycleRecord(forScopedID: scoped),

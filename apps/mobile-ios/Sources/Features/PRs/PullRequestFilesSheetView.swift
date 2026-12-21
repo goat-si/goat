@@ -1,5 +1,21 @@
 import SwiftUI
 
+// MARK: - Flattened Lazy Row Model (`B18-THR-03`)
+
+public enum PullRequestFilesSheetRow: Identifiable, Equatable, Sendable {
+    case directory(groupIndex: Int, directory: String, collapsed: Bool)
+    case file(DiffFileDetail)
+
+    public var id: String {
+        switch self {
+        case .directory(let groupIndex, let directory, _):
+            return "dir:\(groupIndex):\(directory)"
+        case .file(let detail):
+            return "file:\(detail.summary.path)"
+        }
+    }
+}
+
 // MARK: - Non-ScrollView Files Sheet Content (for ImageRenderer Snapshots & Sheet Body)
 
 public struct PullRequestFilesSheetContentView: View {
@@ -79,8 +95,40 @@ public struct PullRequestFilesSheetContentView: View {
         return parts.joined(separator: " \u{00B7} ")
     }
 
+    /// Pure flattened row builder for `LazyVStack` so every directory header and file row
+    /// materializes independently without eager nested `ForEach` allocation (`B18-THR-03`),
+    /// deduplicating duplicate file paths defensively (`P1-5`).
+    public static func buildLazyRows(
+        files: [DiffFileDetail],
+        hideTestFiles: Bool,
+        collapsedDirectories: Set<String>
+    ) -> [PullRequestFilesSheetRow] {
+        var seenPaths = Set<String>()
+        let uniqueFiles = files.filter { seenPaths.insert($0.summary.path).inserted }
+        let visible = hideTestFiles
+            ? uniqueFiles.filter { !PullRequestFilterRules.isTestOrMockFile($0.summary.path) }
+            : uniqueFiles
+        let groups = PullRequestFilterRules.groupFilesByDirectory(visible)
+        var rows: [PullRequestFilesSheetRow] = []
+        rows.reserveCapacity(groups.count + visible.count)
+        for (groupIndex, group) in groups.enumerated() {
+            let isCollapsed = collapsedDirectories.contains(group.directory)
+            rows.append(.directory(groupIndex: groupIndex, directory: group.directory, collapsed: isCollapsed))
+            if !isCollapsed {
+                for file in group.files {
+                    rows.append(.file(file))
+                }
+            }
+        }
+        return rows
+    }
+
     public var body: some View {
-        let groups = PullRequestFilterRules.groupFilesByDirectory(visibleFiles)
+        let lazyRows = Self.buildLazyRows(
+            files: files,
+            hideTestFiles: hideTestFiles,
+            collapsedDirectories: collapsedDirectories
+        )
         return LazyVStack(alignment: .leading, spacing: 0) {
             if let unavailableMessage {
                 Text(unavailableMessage)
@@ -118,13 +166,12 @@ public struct PullRequestFilesSheetContentView: View {
                     if visibleFiles.isEmpty && hiddenCount > 0 {
                         onlyTestsEmptyState
                     } else {
-                        ForEach(Array(groups.enumerated()), id: \.offset) { _, group in
-                            let isCollapsed = collapsedDirectories.contains(group.directory)
-                            directoryHeader(group.directory, collapsed: isCollapsed)
-                            if !isCollapsed {
-                                ForEach(group.files, id: \.summary.path) { file in
-                                    fileRow(file)
-                                }
+                        ForEach(lazyRows) { row in
+                            switch row {
+                            case .directory(_, let directory, let isCollapsed):
+                                directoryHeader(directory, collapsed: isCollapsed)
+                            case .file(let file):
+                                fileRow(file)
                             }
                         }
                     }
@@ -433,7 +480,8 @@ public struct PullRequestFilesSheetView: View {
                 commit: params.commit,
                 cursor: nil
             )
-            files = page.files
+            var seenInitial = Set<String>()
+            files = page.files.filter { seenInitial.insert($0.summary.path).inserted }
             nextCursor = page.nextCursor
             truncationNotice = page.truncationNotice
         } catch {
