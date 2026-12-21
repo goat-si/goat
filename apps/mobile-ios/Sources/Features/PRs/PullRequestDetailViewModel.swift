@@ -90,6 +90,7 @@ public final class PullRequestDetailViewModel {
     private var loadGeneration: UInt64 = 0
     private var checksGeneration: UInt64 = 0
     private var stackGeneration: UInt64 = 0
+    private var hasAttemptedOnlineFallback = false
 
     public init(
         target: GoatPullRequestTarget,
@@ -179,10 +180,10 @@ public final class PullRequestDetailViewModel {
     // MARK: - Loading & Refresh
 
     public func loadAll() async {
-        await performLoadAll(allowOnlineFallback: true)
+        await performLoadAll()
     }
 
-    private func performLoadAll(allowOnlineFallback: Bool) async {
+    private func performLoadAll() async {
         loadGeneration &+= 1
         stackGeneration &+= 1
         let generation = loadGeneration
@@ -213,26 +214,21 @@ public final class PullRequestDetailViewModel {
 
         let needsOnlineFallback: Bool = {
             switch detailResult {
-            case .success(let loaded): return !loaded.isConnected
-            case .failure: return true
+            case .success(let loaded):
+                return !loaded.isConnected
+            case .failure(let error):
+                return PullRequestEnvironmentFallback.isOfflineError(error)
             }
         }()
-        if allowOnlineFallback, needsOnlineFallback,
-           let page = try? await client.loadPullRequestList(
-               request: PullRequestListRequest(
-                   environmentId: nil,
-                   controls: .defaultControls,
-                   query: "",
-                   cursor: nil,
-                   limit: 1,
-                   refresh: false
-               )
-           ),
-           generation == loadGeneration,
-           !Task.isCancelled,
-           applyOnlineFallback(environments: page.environments, projects: page.projects) {
-            await performLoadAll(allowOnlineFallback: false)
-            return
+        if !hasAttemptedOnlineFallback, needsOnlineFallback {
+            hasAttemptedOnlineFallback = true
+            if let catalog = (coordinator.underlyingClient as? any PullRequestEnvironmentCatalogProviding)?
+                .cachedPullRequestEnvironmentsAndProjects(),
+               applyOnlineFallback(environments: catalog.environments, projects: catalog.projects) {
+                guard !Task.isCancelled else { return }
+                await performLoadAll()
+                return
+            }
         }
         guard generation == loadGeneration, !Task.isCancelled else { return }
 

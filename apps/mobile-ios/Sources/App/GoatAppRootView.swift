@@ -115,21 +115,25 @@ public enum OnScreenPresenceResolver {
     ) -> BotRosterItem? {
         let trimmedBot = requestedBotID?.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedEnv = rosterEnvironmentID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasEnv = (trimmedEnv?.isEmpty == false)
         if let trimmedBot, !trimmedBot.isEmpty {
-            if let trimmedEnv, !trimmedEnv.isEmpty,
-               let exact = bots.first(where: { $0.id == trimmedBot && $0.machineID == trimmedEnv }) {
-                return exact
+            if let trimmedEnv, hasEnv {
+                // Strictly require both botId and environmentId match to prevent cross-host collision.
+                return bots.first(where: { $0.id == trimmedBot && $0.machineID == trimmedEnv })
             }
-            if let byID = bots.first(where: { $0.id == trimmedBot }) {
-                return byID
-            }
-            return nil
+            return bots.first(where: { $0.id == trimmedBot })
         }
-        if let trimmedEnv, !trimmedEnv.isEmpty,
-           let byEnv = bots.first(where: { $0.machineID == trimmedEnv }) {
-            return byEnv
+        let pool: [BotRosterItem] = if let trimmedEnv, hasEnv {
+            bots.filter { $0.machineID == trimmedEnv }
+        } else {
+            bots
         }
-        return bots.first
+        return pool.first(where: { Self.isMainBotID($0.id) }) ?? pool.first
+    }
+
+    private static func isMainBotID(_ id: String) -> Bool {
+        let lower = id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return lower == "goat" || lower == "bot-main" || lower == "main"
     }
 
     private static func hostScopedThreadID(threadID: String, environmentID: String) -> String {
@@ -302,6 +306,7 @@ public struct GoatAppRootView: View {
             }
             .onChange(of: workspaceViewModel.loadPhase) { _, _ in
                 syncMultiHostBadge()
+                reportPresence(for: scenePhase)
             }
             .onAppear {
                 if let pending = PendingNotificationDeepLinkStore.shared.takePending() {

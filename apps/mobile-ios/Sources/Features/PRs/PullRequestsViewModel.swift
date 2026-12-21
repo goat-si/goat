@@ -51,6 +51,9 @@ public final class PullRequestsViewModel {
     @ObservationIgnored private var nextScheduledLoadToken: UInt64 = 0
     @ObservationIgnored private var listGeneration: UInt64 = 0
     @ObservationIgnored private var facetsEnvironmentID: String?
+    /// Ephemeral online fallback environment used when the persisted `preferences.selectedEnvironmentId`
+    /// is offline while an online host exists — never mutates persisted `UserDefaults` on transient blips.
+    private var ephemeralOnlineFallbackEnvironmentId: String?
 
     public init(
         coordinator: PullRequestCoordinatorStore,
@@ -78,6 +81,10 @@ public final class PullRequestsViewModel {
     }
 
     public var selectedEnvironmentId: String? {
+        if let fallback = ephemeralOnlineFallbackEnvironmentId, !fallback.isEmpty,
+           environments.isEmpty || environments.contains(where: { $0.id == fallback && $0.isConnected }) {
+            return fallback
+        }
         guard let stored = preferences.selectedEnvironmentId, !stored.isEmpty else { return nil }
         if environments.isEmpty || environments.contains(where: { $0.id == stored }) {
             return stored
@@ -317,16 +324,18 @@ public final class PullRequestsViewModel {
             }
             guard gen == listGeneration else { return }
             if allowOnlineFallback,
-               let requestedEnvID,
-               let fallbackEnv = PullRequestEnvironmentFallback.resolveListEnvironment(
-                   selectedEnvironmentId: requestedEnvID,
-                   environments: page.environments
-               ),
-               fallbackEnv != requestedEnvID {
-                preferences.selectEnvironment(fallbackEnv)
-                // Keep `lastLoadedFiltersDocument` in sync immediately so `PullRequestsView.onChange`
-                // does not schedule a duplicate reload racing this fallback pass.
-                lastLoadedFiltersDocument = preferences.filtersDocument
+               let storedEnvID = preferences.selectedEnvironmentId, !storedEnvID.isEmpty,
+               page.environments.contains(where: { $0.id == storedEnvID && $0.isConnected }) {
+                ephemeralOnlineFallbackEnvironmentId = nil
+            } else if allowOnlineFallback,
+                      let requestedEnvID,
+                      let fallbackEnv = PullRequestEnvironmentFallback.resolveListEnvironment(
+                          selectedEnvironmentId: requestedEnvID,
+                          environments: page.environments
+                      ),
+                      fallbackEnv != requestedEnvID {
+                // Keep fallback ephemeral so persisted `UserDefaults` preference survives transient blips.
+                ephemeralOnlineFallbackEnvironmentId = fallbackEnv
                 await performLoad(refresh: refresh, scheduledToken: nil, allowOnlineFallback: false)
                 return
             }
@@ -399,6 +408,7 @@ public final class PullRequestsViewModel {
     // MARK: - Filter & View Controls
 
     public func selectEnvironment(_ environmentId: String?) async {
+        ephemeralOnlineFallbackEnvironmentId = nil
         preferences.selectEnvironment(environmentId)
         await load()
     }
@@ -409,11 +419,13 @@ public final class PullRequestsViewModel {
     }
 
     public func resetFilters(clearEnvironment: Bool = false) async {
+        if clearEnvironment { ephemeralOnlineFallbackEnvironmentId = nil }
         preferences.resetFilters(clearEnvironment: clearEnvironment)
         await load()
     }
 
     public func applySavedView(_ view: PullRequestSavedView) async {
+        ephemeralOnlineFallbackEnvironmentId = nil
         preferences.applySavedView(view)
         selectedSavedViewID = view.id
         searchQuery = view.query.trimmingCharacters(in: .whitespacesAndNewlines)

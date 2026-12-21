@@ -240,6 +240,9 @@ public final class MultiHostBadgeCoordinator: @unchecked Sendable {
     private var onlineHostIDs: Set<String> = []
     private var badgeCountByHostID: [String: Int] = [:]
     private var lastAppliedBadgeCount: Int?
+    private var seenSilentDismissKeys: Set<String> = []
+    private var seenSilentDismissOrder: [String] = []
+    private static let maxSeenSilentDismissKeys = 256
 
     public init(applyBadgeCount: (@Sendable (Int) -> Void)? = nil) {
         if let applyBadgeCount {
@@ -417,6 +420,39 @@ public final class MultiHostBadgeCoordinator: @unchecked Sendable {
         return decision.aggregate
     }
 
+    /// Deduplicates repeated silent APNs dismiss deliveries by `eventId`/`event_id` or
+    /// `(environmentId, sequence)` (RN `notificationDismissSync.ts` `MAX_SEEN_PUSH_EVENTS = 256`).
+    /// Returns `true` if this dismiss should be processed, `false` if already seen.
+    public func shouldProcessSilentDismiss(userInfo: [AnyHashable: Any]) -> Bool {
+        guard let key = Self.silentDismissDedupKey(from: userInfo) else { return true }
+        return lock.withLock {
+            if seenSilentDismissKeys.contains(key) { return false }
+            if seenSilentDismissOrder.count >= Self.maxSeenSilentDismissKeys,
+               let oldest = seenSilentDismissOrder.first {
+                seenSilentDismissOrder.removeFirst()
+                seenSilentDismissKeys.remove(oldest)
+            }
+            seenSilentDismissKeys.insert(key)
+            seenSilentDismissOrder.append(key)
+            return true
+        }
+    }
+
+    public static func silentDismissDedupKey(from userInfo: [AnyHashable: Any]) -> String? {
+        let payload = ForegroundNotificationPolicy.flattenedPayload(userInfo)
+        if let eventID = ForegroundNotificationPolicy.firstNonEmptyString(in: payload, keys: ["eventId", "event_id"]) {
+            return "ev:\(eventID)"
+        }
+        let seq = (payload["sequence"] as? Int)
+            ?? (payload["seq"] as? Int)
+            ?? (payload["sequence"] as? String).flatMap(Int.init)
+        if let seq, seq > 0 {
+            let envID = notificationEnvironmentID(from: userInfo) ?? ""
+            return "seq:\(envID):\(seq)"
+        }
+        return nil
+    }
+
     public func reset() {
         lock.withLock {
             hasWorkspaceSync = false
@@ -424,6 +460,8 @@ public final class MultiHostBadgeCoordinator: @unchecked Sendable {
             onlineHostIDs.removeAll()
             badgeCountByHostID.removeAll()
             lastAppliedBadgeCount = nil
+            seenSilentDismissKeys.removeAll()
+            seenSilentDismissOrder.removeAll()
         }
     }
 
@@ -541,6 +579,10 @@ public final class GoatAppDelegate: NSObject, UIApplicationDelegate {
         fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
     ) {
         if GoatDeepLink.isSilentNotificationDismiss(userInfo) {
+            guard MultiHostBadgeCoordinator.shared.shouldProcessSilentDismiss(userInfo: userInfo) else {
+                completionHandler(.noData)
+                return
+            }
             let ids = GoatDeepLink.notificationDismissIdentifiers(from: userInfo)
             #if canImport(UserNotifications)
             Self.removeDeliveredNotifications(threadID: ids.threadID, requestID: ids.requestID, asksOnly: false, nonAsksOnly: false)
@@ -664,13 +706,15 @@ extension GoatAppDelegate: UNUserNotificationCenterDelegate {
     ) {
         let userInfo = notification.request.content.userInfo
         if GoatDeepLink.isSilentNotificationDismiss(userInfo) {
-            let ids = GoatDeepLink.notificationDismissIdentifiers(from: userInfo)
-            Self.removeDeliveredNotifications(threadID: ids.threadID, requestID: ids.requestID, asksOnly: false, nonAsksOnly: false)
-            let envID = MultiHostBadgeCoordinator.notificationEnvironmentID(from: userInfo, fallbackThreadID: ids.threadID)
-            _ = MultiHostBadgeCoordinator.shared.applyHostDismiss(
-                environmentID: envID,
-                reportedBadgeCount: ids.badgeCount
-            )
+            if MultiHostBadgeCoordinator.shared.shouldProcessSilentDismiss(userInfo: userInfo) {
+                let ids = GoatDeepLink.notificationDismissIdentifiers(from: userInfo)
+                Self.removeDeliveredNotifications(threadID: ids.threadID, requestID: ids.requestID, asksOnly: false, nonAsksOnly: false)
+                let envID = MultiHostBadgeCoordinator.notificationEnvironmentID(from: userInfo, fallbackThreadID: ids.threadID)
+                _ = MultiHostBadgeCoordinator.shared.applyHostDismiss(
+                    environmentID: envID,
+                    reportedBadgeCount: ids.badgeCount
+                )
+            }
             completionHandler([])
             return
         }

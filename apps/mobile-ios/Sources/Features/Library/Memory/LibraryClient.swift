@@ -21,7 +21,7 @@ public struct LibraryProject: Identifiable, Sendable, Equatable, Hashable {
 
 /// A file saved by GOAT Bot workers on a machine (RN `MobileBotLibrary.tsx`).
 public struct LibraryBotFileEntry: Identifiable, Sendable, Equatable, Hashable {
-    public var id: String { relativePath }
+    public var id: String { artifactID ?? relativePath }
     public let relativePath: String
     public let sizeBytes: Int64
     public let updatedAt: Date?

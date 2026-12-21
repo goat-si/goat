@@ -238,7 +238,7 @@ struct LibraryMemoryHost: View {
             LibraryBotNotesFooterView(
                 machineID: machine.id,
                 client: client,
-                connected: connected,
+                connected: LibraryTabModel.isConnected(machine),
                 onOpenNotes: onOpenNotes
             )
         }

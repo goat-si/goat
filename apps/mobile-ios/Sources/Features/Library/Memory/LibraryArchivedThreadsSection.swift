@@ -171,8 +171,15 @@ struct LibraryArchivedThreadsSectionView: View {
                 }
             }
         }
-        .task(id: machine.id) {
+        .task(id: "\(machine.id):\(connected)") {
             await model.load()
+        }
+        .onReceive(
+            NotificationCenter.default.publisher(for: .goatLiveWorkspaceDidChange)
+                .receive(on: DispatchQueue.main)
+        ) { _ in
+            guard connected else { return }
+            Task { await model.load() }
         }
     }
 }
