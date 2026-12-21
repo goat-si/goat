@@ -786,6 +786,8 @@ private final class Build19MockSocketFactory: LiveVoiceSocketChannelFactory, @un
     var latestSocket: Build19MockLiveVoiceSocket? { lock.withLock { _latestSocket } }
 
     func openLiveVoiceV2Socket(environmentID: String, sessionID: String) async throws -> any LiveVoiceSocketChannel {
+        // Mirror PenLiveVoiceSocketChannel.waitUntilOpen(): fail immediately if invoked on a cancelled task.
+        try Task.checkCancellation()
         let socket = Build19MockLiveVoiceSocket()
         lock.withLock {
             _openedSessionIDs.append(sessionID)
@@ -870,6 +872,8 @@ private final class Build19MockLiveVoiceClient: GoatCoreLiveVoiceProviding, @unc
     }
 
     func openLiveVoiceV2Socket(environmentID: String, sessionID: String) async throws -> any LiveVoiceSocketChannel {
+        // Mirror PenLiveVoiceSocketChannel.waitUntilOpen(): fail immediately if invoked on a cancelled task.
+        try Task.checkCancellation()
         let socket = Build19MockLiveVoiceSocket()
         lock.withLock { _latestSocket = socket }
         return socket
