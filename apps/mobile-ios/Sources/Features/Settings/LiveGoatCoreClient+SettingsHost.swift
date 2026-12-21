@@ -5,11 +5,24 @@ import Foundation
 extension LiveGoatCoreClient {
     // MARK: - Host Notification Settings (Settings > Notifications)
 
+    static func parseHostNotificationSettingsWithPrivacy(_ obj: [String: Any]) -> HostNotificationSettings {
+        var parsed = LiveGoatCoreClientBotSettingsStore.parseHostNotificationSettings(obj)
+        parsed.hidePreviews = (obj["hidePreviews"] as? Bool) ?? false
+        return parsed
+    }
+
     public func loadHostNotificationSettings(environmentID: String) async throws -> HostNotificationSettingsSnapshot {
         let (envID, _) = try requireConnectedSettingsHost(environmentID)
         await waitForSettingsSnapshotIfNeeded(environmentID: envID)
         let snap = frames.botSettings.snapshot(for: envID)
-        let settings = snap.hostNotificationSettings ?? HostNotificationSettings()
+        var settings = snap.hostNotificationSettings ?? HostNotificationSettings()
+        if !settings.hidePreviews,
+           let cachedSnap = try? RustSettingsSuiteStore.shared.snapshotSectionJSON(environmentID: envID, section: .notifications),
+           cachedSnap.revision > 0,
+           let cached = RustSettingsSuiteStore.decodeHostNotificationSettings(fromSectionPayloadJSON: cachedSnap.payloadJSON),
+           cached.hidePreviews {
+            settings.hidePreviews = true
+        }
         if snap.hostNotificationSettings != nil {
             RustSettingsSuiteStore.shared.hydrateConfirmedHostNotificationSettings(environmentID: envID, settings: settings)
         }
@@ -32,7 +45,7 @@ extension LiveGoatCoreClient {
         if let root = LiveGoatCoreClientProjections.parseJSONObject(raw),
            let settingsObj = (root["settings"] as? [String: Any]) ?? root as [String: Any]?,
            let notifObj = settingsObj["notifications"] as? [String: Any] {
-            saved = LiveGoatCoreClientBotSettingsStore.parseHostNotificationSettings(notifObj)
+            saved = Self.parseHostNotificationSettingsWithPrivacy(notifObj)
             confirmedHostObj = notifObj
         } else {
             saved = settings
@@ -41,6 +54,66 @@ extension LiveGoatCoreClient {
         RustSettingsSuiteStore.shared.hydrateConfirmedHostNotificationSettings(environmentID: envID, settings: saved, extraFromHost: confirmedHostObj)
         frames.botSettings.updateLocalHostNotificationSettings(environmentID: envID, settings: saved)
         return saved
+    }
+
+    // MARK: - Host Model Favorites Sync (`update_settings.setModelFavorites`, PR #6344)
+
+    public func loadHostModelFavorites(
+        environmentID: String,
+        store: HostModelFavoritesStore = .shared
+    ) async throws -> HostModelFavoritesSnapshot {
+        let (envID, _) = try requireConnectedSettingsHost(environmentID)
+        await waitForSettingsSnapshotIfNeeded(environmentID: envID)
+        let snap = frames.botSettings.snapshot(for: envID)
+        let label = lock.withLock { pairedMachines[envID] }?.displayName ?? envID
+        let favorites = store.load(environmentID: envID)
+        let options: [HostModelFavoriteOption] = snap.modelChoices.map { choice in
+            HostModelFavoriteOption(
+                provider: choice.instanceID,
+                providerLabel: choice.providerLabel,
+                model: choice.model,
+                displayName: choice.label
+            )
+        }
+        return HostModelFavoritesSnapshot(
+            environmentID: envID,
+            environmentLabel: label,
+            canWrite: snap.canWriteSettings(connected: true),
+            favorites: favorites,
+            availableModels: options
+        )
+    }
+
+    public func updateHostModelFavorites(
+        environmentID: String,
+        changes: [HostModelFavoriteChange],
+        store: HostModelFavoritesStore = .shared
+    ) async throws -> [HostModelFavorite] {
+        let (envID, _) = try requireConnectedSettingsHost(environmentID)
+        guard frames.botSettings.snapshot(for: envID).canWriteSettings(connected: true) else {
+            throw GoatCoreError.rpcFailure(message: "This phone does not have permission to change favorite models on this computer.")
+        }
+        let existing = store.load(environmentID: envID)
+        let validatedNext = try HostModelFavorite.applyChanges(changes, to: existing)
+        let params = LiveGoatCoreClientProjections.encodeJSON([
+            "setModelFavorites": changes.map { $0.wireDictionary() },
+        ])
+        let raw = try await performCanonicalRPC(
+            environmentID: envID,
+            method: "update_settings",
+            paramsJSON: params,
+            clientRequestID: UUID().uuidString
+        )
+        let confirmed: [HostModelFavorite]
+        if let root = LiveGoatCoreClientProjections.parseJSONObject(raw),
+           let settingsObj = (root["settings"] as? [String: Any]) ?? root as [String: Any]?,
+           let parsed = HostModelFavorite.parseList(settingsObj["modelFavorites"]) {
+            confirmed = parsed
+        } else {
+            confirmed = validatedNext
+        }
+        store.save(confirmed, for: envID)
+        return confirmed
     }
 
     // MARK: - Thread Server Settings (Settings > Threads)

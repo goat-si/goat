@@ -4,6 +4,7 @@ import SwiftUI
 public struct SettingsMicrophonePage: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.locale) private var locale
     @Bindable private var model: SettingsMicrophonePageModel
     private let onOpen: (SettingsRouteRequest) -> Void
 
@@ -15,7 +16,8 @@ public struct SettingsMicrophonePage: View {
     public func open(_ request: SettingsRouteRequest) { onOpen(request) }
 
     public var body: some View {
-        SettingsInsetList(title: SettingsRouteName.settingsMicrophone.title) {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        SettingsInsetList(title: SettingsRouteName.settingsMicrophone.localizedTitle(locale: effectiveLocale)) {
             Section {
                 Button {
                     model.selectVoiceEnvironment(nil)
@@ -57,7 +59,7 @@ public struct SettingsMicrophonePage: View {
                                 .foregroundStyle(palette.icon.color)
                                 .frame(width: 24)
                                 .accessibilityHidden(true)
-                            Text("Transcribe on \(env.label)")
+                            Text(SettingsL10n.pair(en: "Transcribe on \(env.label)", ko: "\(env.label)에서 음성 인식", locale: effectiveLocale))
                                 .font(.body)
                                 .foregroundStyle(palette.foreground.color)
                             Spacer()
@@ -120,10 +122,10 @@ public struct SettingsMicrophonePage: View {
                 .onMove(perform: model.move)
             } header: {
                 HStack {
-                    sectionHeader("Preferred order")
+                    sectionHeader(SettingsL10n.pair(en: "Preferred order", ko: "선호 순서", locale: effectiveLocale))
                     Spacer()
                     if model.showsEditControl {
-                        Button(model.isEditing ? "Done" : "Edit") { model.toggleEditing() }
+                        Button(model.isEditing ? GoatL10n.string(.actionDone, locale: effectiveLocale) : SettingsL10n.pair(en: "Edit", ko: "편집", locale: effectiveLocale)) { model.toggleEditing() }
                             .font(.footnote.weight(.medium))
                             .foregroundStyle(palette.foreground.color)
                             .textCase(nil)

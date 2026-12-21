@@ -39,7 +39,7 @@ public struct SettingsAppearancePage: View {
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
             } header: {
-                sectionHeader("Color scheme")
+                sectionHeader(SettingsL10n.pair(en: "Color scheme", ko: "색상 모드", locale: effectiveLocale))
             }
             Section {
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
@@ -50,24 +50,24 @@ public struct SettingsAppearancePage: View {
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
             } header: {
-                sectionHeader("Themes")
+                sectionHeader(SettingsL10n.pair(en: "Themes", ko: "테마", locale: effectiveLocale))
             }
             Section {
                 SettingsSymbolToggle(
                     symbol: "desktopcomputer",
-                    label: "Sync computer theme",
-                    subtitle: "Use custom colors and layout set on your connected computer.",
+                    label: SettingsL10n.pair(en: "Sync computer theme", ko: "컴퓨터 테마 동기화", locale: effectiveLocale),
+                    subtitle: SettingsL10n.pair(en: "Use custom colors and layout set on your connected computer.", ko: "연결된 컴퓨터에 설정된 사용자 지정 색상 및 레이아웃을 사용합니다.", locale: effectiveLocale),
                     isOn: Binding(get: { model.syncHostTheme }, set: { model.setSyncHostTheme($0) })
                 )
             } header: {
-                sectionHeader("Computer theme")
+                sectionHeader(SettingsL10n.pair(en: "Computer theme", ko: "컴퓨터 테마", locale: effectiveLocale))
             }
             if model.showsAgentThemeReset {
                 Section {
                     Button { Task { await model.resetAgentTheme() } } label: {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Reset to default").font(.body).foregroundStyle(palette.foreground.color)
-                            Text("Removes the theme and layout an agent set on this machine.")
+                            Text(SettingsL10n.pair(en: "Reset to default", ko: "기본값으로 재설정", locale: effectiveLocale)).font(.body).foregroundStyle(palette.foreground.color)
+                            Text(SettingsL10n.pair(en: "Removes the theme and layout an agent set on this machine.", ko: "에이전트가 이 기기에 설정한 테마와 레이아웃을 제거합니다.", locale: effectiveLocale))
                                 .font(.subheadline)
                                 .foregroundStyle(palette.foregroundMuted.color)
                         }
@@ -76,7 +76,7 @@ public struct SettingsAppearancePage: View {
                     .buttonStyle(.plain)
                     .listRowBackground(palette.card.color)
                 } header: {
-                    sectionHeader("Agent theme")
+                    sectionHeader(SettingsL10n.pair(en: "Agent theme", ko: "에이전트 테마", locale: effectiveLocale))
                 }
             }
             textSection
@@ -219,19 +219,19 @@ public struct SettingsAppearancePage: View {
         Section {
             SettingsTextPreview(fontSize: model.baseFontSize)
             fontSlider(.text)
-            SettingsSymbolToggle(symbol: "plusminus", label: "Render math", isOn: Binding(
+            SettingsSymbolToggle(symbol: "plusminus", label: SettingsL10n.pair(en: "Render math", ko: "수식 렌더링", locale: effectiveLocale), isOn: Binding(
                 get: { model.mathRenderingEnabled },
                 set: { model.setMathRenderingEnabled($0) }
             ))
         } header: {
-            sectionHeader("Text")
+            sectionHeader(SettingsL10n.pair(en: "Text", ko: "텍스트", locale: effectiveLocale))
         }
     }
 
     private var terminalSection: some View {
         Section {
             SettingsTerminalPreview(fontSize: model.terminalFontSize)
-            SettingsSymbolToggle(symbol: "terminal", label: "Custom font size", isOn: Binding(
+            SettingsSymbolToggle(symbol: "terminal", label: SettingsL10n.pair(en: "Custom font size", ko: "사용자 지정 글꼴 크기", locale: effectiveLocale), isOn: Binding(
                 get: { model.terminalFontSizeCustom },
                 set: { model.setTerminalFontCustom($0) }
             ))
@@ -239,7 +239,7 @@ public struct SettingsAppearancePage: View {
                 fontSlider(.terminal)
             }
         } header: {
-            sectionHeader("Terminal")
+            sectionHeader(SettingsL10n.pair(en: "Terminal", ko: "터미널", locale: effectiveLocale))
         }
     }
 
@@ -248,18 +248,18 @@ public struct SettingsAppearancePage: View {
             SettingsCodePreview(fontSize: model.codeFontSize, wordBreak: model.codeWordBreak)
             SettingsSymbolToggle(
                 symbol: "chevron.left.forwardslash.chevron.right",
-                label: "Custom font size",
+                label: SettingsL10n.pair(en: "Custom font size", ko: "사용자 지정 글꼴 크기", locale: effectiveLocale),
                 isOn: Binding(get: { model.codeFontSizeCustom }, set: { model.setCodeFontCustom($0) })
             )
             if model.codeFontSizeCustom {
                 fontSlider(.code)
             }
-            SettingsSymbolToggle(symbol: "text.word.spacing", label: "Word break", isOn: Binding(
+            SettingsSymbolToggle(symbol: "text.word.spacing", label: SettingsL10n.pair(en: "Word break", ko: "자동 줄 바꿈", locale: effectiveLocale), isOn: Binding(
                 get: { model.codeWordBreak },
                 set: { model.setCodeWordBreak($0) }
             ))
         } header: {
-            sectionHeader("Code & Diffs")
+            sectionHeader(SettingsL10n.pair(en: "Code & Diffs", ko: "코드 및 변경사항", locale: effectiveLocale))
         }
     }
 
@@ -273,19 +273,19 @@ public struct SettingsAppearancePage: View {
         let step: Double
         switch kind {
         case .text:
-            label = "Text size"
+            label = SettingsL10n.pair(en: "Text size", ko: "텍스트 크기", locale: effectiveLocale)
             valueLabel = model.baseFontSizeLabel
             value = Double(model.baseFontSize)
             range = 11...22
             step = 1
         case .terminal:
-            label = "Font size"
+            label = SettingsL10n.pair(en: "Font size", ko: "글꼴 크기", locale: effectiveLocale)
             valueLabel = model.terminalFontSizeLabel
             value = model.terminalFontSize
             range = 6...14
             step = 0.5
         case .code:
-            label = "Font size"
+            label = SettingsL10n.pair(en: "Font size", ko: "글꼴 크기", locale: effectiveLocale)
             valueLabel = model.codeFontSizeLabel
             value = Double(model.codeFontSize)
             range = 8...18

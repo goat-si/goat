@@ -29,6 +29,7 @@ public final class SettingsDiagnosticsViewModel {
     public private(set) var crashSection: SettingsCrashSection
     public private(set) var crashCopied = false
     public private(set) var streamCopied = false
+    public private(set) var isCrashExportOptedIn = false
 
     @ObservationIgnored private let crashes: (any CrashLogSource)?
     @ObservationIgnored private let streams: (any StreamDiagnosticsSource)?
@@ -38,6 +39,8 @@ public final class SettingsDiagnosticsViewModel {
     @ObservationIgnored private let copiedAt: @MainActor () -> Date
     @ObservationIgnored private var records: [StartupCrashRecord] = []
     @ObservationIgnored private var ready: Bool
+    @ObservationIgnored private var lastStartupStatus: StartupCrashLogStatus = .kept
+    @ObservationIgnored private var lastRecordedLog = true
 
     public init(
         crashes: (any CrashLogSource)?,
@@ -53,6 +56,7 @@ public final class SettingsDiagnosticsViewModel {
         self.version = version
         self.build = build
         self.copiedAt = copiedAt
+        self.isCrashExportOptedIn = (crashes as? any CrashCaptureOptInControlling)?.isCrashExportOptedIn() ?? false
         if crashes == nil {
             crashSection = .unavailable(title: CrashLogCopy.unavailableTitle, detail: CrashLogCopy.unavailableDetail)
             ready = true
@@ -62,6 +66,8 @@ public final class SettingsDiagnosticsViewModel {
         }
     }
 
+    public var supportsCrashExportOptIn: Bool { crashes is any CrashCaptureOptInControlling }
+    public var canClearCrashReports: Bool { supportsCrashExportOptIn && !records.isEmpty }
     public var crashCopyEnabled: Bool { ready }
     public var crashCopyTitle: String { crashCopied ? "Copied" : "Copy crash report" }
     public var crashCopySymbol: String { crashCopied ? "checkmark" : "doc.on.doc" }
@@ -71,9 +77,33 @@ public final class SettingsDiagnosticsViewModel {
     public var streamCopySymbol: String { streamCopied ? "checkmark" : "doc.on.doc" }
     public var threadStreamLines: [String] { streams?.lines() ?? [] }
 
+    public func crashSection(locale: Locale) -> SettingsCrashSection {
+        switch crashSection {
+        case .loading:
+            return .loading
+        case .unavailable:
+            return .unavailable(
+                title: CrashLogCopy.unavailableTitle(locale: locale),
+                detail: CrashLogCopy.unavailableDetail(locale: locale)
+            )
+        case .empty:
+            return .empty(
+                title: CrashLogCopy.emptyTitle(locale: locale),
+                detail: CrashLogCopy.emptyDetail(lastStartupStatus, locale: locale)
+            )
+        case .records(let rows):
+            return .records(rows)
+        }
+    }
+
     public func load() async {
         guard let crashes else { return }
+        if let optIn = crashes as? any CrashCaptureOptInControlling {
+            isCrashExportOptedIn = optIn.isCrashExportOptedIn()
+        }
         let snapshot = await crashes.load()
+        lastStartupStatus = snapshot.startupLog
+        lastRecordedLog = snapshot.recordedLog
         // RN SettingsDiagnosticsRouteScreen.tsx:73 redacts displayed & copied crash records.
         let redacted = snapshot.records.map { record in
             StartupCrashRecord(
@@ -101,6 +131,21 @@ public final class SettingsDiagnosticsViewModel {
         ready = true
     }
 
+    public func setCrashExportOptIn(_ enabled: Bool) async {
+        guard let optIn = crashes as? any CrashCaptureOptInControlling else { return }
+        optIn.setCrashExportOptIn(enabled)
+        isCrashExportOptedIn = optIn.isCrashExportOptedIn()
+        crashCopied = false
+        await load()
+    }
+
+    public func clearCrashReports() async {
+        guard let optIn = crashes as? any CrashCaptureOptInControlling else { return }
+        _ = optIn.clearAllCrashReports()
+        crashCopied = false
+        await load()
+    }
+
     public func perform(_ id: String) async {
         switch id {
         case "copy-crash":
@@ -113,6 +158,8 @@ public final class SettingsDiagnosticsViewModel {
             let raw = "GOAT \(version) (\(build)), copied \(CrashReportText.iso8601(copiedAt()))\n\n\(streams.currentReport())"
             guard let text = try? DiagnosticsRedactor.safeRedactedExport(raw) else { return }
             if copier.copy(text) { streamCopied = true }
+        case "clear-crashes":
+            await clearCrashReports()
         default:
             break
         }

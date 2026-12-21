@@ -43,16 +43,16 @@ public struct SettingsKeyboardPage: View {
         let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         SettingsInsetList(title: SettingsRouteName.settingsKeyboard.localizedTitle(locale: effectiveLocale)) {
             Section {
-                ForEach(model.choices) { choice in
+                ForEach(model.choices(locale: effectiveLocale)) { choice in
                     SettingsMarkedChoiceRow(choice: choice) { model.select(choice.id) }
                 }
             } header: {
-                Text("Return key")
+                Text(SettingsL10n.pair(en: "Return key", ko: "Return 키", locale: effectiveLocale))
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(palette.foregroundMuted.color)
                     .textCase(nil)
             } footer: {
-                Text(model.footer)
+                Text(model.localizedFooter(locale: effectiveLocale))
                     .font(.footnote)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
@@ -61,8 +61,12 @@ public struct SettingsKeyboardPage: View {
                     // RN HostPromptSuggestionsSetting.tsx:91-98 renders no leading icon on Prompt suggestions.
                     SettingsSymbolToggle(
                         symbol: nil,
-                        label: "Prompt suggestions",
-                        subtitle: "After a reply, show a likely next prompt above the empty composer. Tap it to fill the composer; it is never sent for you.",
+                        label: SettingsL10n.pair(en: "Prompt suggestions", ko: "프롬프트 제안", locale: effectiveLocale),
+                        subtitle: SettingsL10n.pair(
+                            en: "After a reply, show a likely next prompt above the empty composer. Tap it to fill the composer; it is never sent for you.",
+                            ko: "응답 후 빈 입력창 위에 예상되는 다음 프롬프트를 표시합니다. 탭하면 입력창에 채워지며 자동으로 전송되지는 않습니다.",
+                            locale: effectiveLocale
+                        ),
                         isOn: Binding(
                             get: { suggestions.enabled },
                             set: { enabled in Task { await model.setPromptSuggestions(enabled) } }
@@ -75,7 +79,7 @@ public struct SettingsKeyboardPage: View {
                             .listRowBackground(palette.card.color)
                     }
                 } header: {
-                    Text("Composer")
+                    Text(SettingsL10n.pair(en: "Composer", ko: "입력창", locale: effectiveLocale))
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(palette.foregroundMuted.color)
                         .textCase(nil)
@@ -104,7 +108,7 @@ public struct SettingsProjectGroupingPage: View {
         SettingsChoicePage(
             title: SettingsRouteName.settingsProjectGrouping.localizedTitle(locale: effectiveLocale),
             footer: model.footer,
-            choices: model.choices,
+            choices: model.choices(locale: effectiveLocale),
             select: model.select
         )
     }
@@ -127,9 +131,9 @@ public struct SettingsFollowUpsPage: View {
         let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         SettingsChoicePage(
             title: SettingsRouteName.settingsFollowUp.localizedTitle(locale: effectiveLocale),
-            sectionTitle: model.sectionTitle,
-            footer: model.footer,
-            choices: model.choices,
+            sectionTitle: model.localizedSectionTitle(locale: effectiveLocale),
+            footer: model.localizedFooter(locale: effectiveLocale),
+            choices: model.choices(locale: effectiveLocale),
             select: model.select
         )
     }
