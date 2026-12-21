@@ -22,11 +22,19 @@ extension ThreadDetailViewModel {
     }
 
     public nonisolated static func attachmentByteSize(for attachment: ComposerAttachmentItem) -> Int64 {
-        if let url = URL(string: attachment.localURI), url.isFileURL {
-            if let values = try? url.resourceValues(forKeys: [.fileSizeKey]), let size = values.fileSize {
+        let trimmedURI = attachment.localURI.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fileURL: URL? = if let parsed = URL(string: trimmedURI), parsed.isFileURL {
+            parsed
+        } else if trimmedURI.hasPrefix("/") {
+            URL(fileURLWithPath: trimmedURI)
+        } else {
+            nil
+        }
+        if let fileURL {
+            if let values = try? fileURL.resourceValues(forKeys: [.fileSizeKey]), let size = values.fileSize {
                 return Int64(max(0, size))
             }
-            if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+            if let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
                let num = attrs[.size] as? NSNumber {
                 return max(0, num.int64Value)
             }
@@ -43,11 +51,36 @@ extension ThreadDetailViewModel {
         return total
     }
 
+    public func validateStagedAttachmentsForSend(_ attachments: [ComposerAttachmentItem]) -> String? {
+        guard !attachments.isEmpty else { return nil }
+        let isKo = GoatL10n.isKoreanLocale(GoatL10n.activeLocale)
+        if attachments.count > Self.maxAttachmentsPerMessage {
+            return Self.attachmentCountLimitErrorMessage(isKorean: isKo)
+        }
+        var totalImages: Int64 = 0
+        for item in attachments {
+            let size = Self.attachmentByteSize(for: item)
+            if Self.isImageAttachment(fileName: item.fileName, mimeType: item.mimeType) {
+                if size > Self.maxImageAttachmentBytes {
+                    return Self.imageSizeLimitErrorMessage(fileName: item.fileName, isKorean: isKo)
+                }
+                let (next, overflow) = totalImages.addingReportingOverflow(size)
+                if overflow || next > Self.maxTotalImageAttachmentBytes {
+                    return Self.totalImageLimitErrorMessage(isKorean: isKo)
+                }
+                totalImages = next
+            } else if size > Self.maxFileAttachmentBytes {
+                return Self.fileSizeLimitErrorMessage(fileName: item.fileName, isKorean: isKo)
+            }
+        }
+        return nil
+    }
+
     private nonisolated static func parseSizeLabelBytes(_ label: String) -> Int64 {
         let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         guard !trimmed.isEmpty else { return 0 }
         let parts = trimmed.split(separator: " ")
-        guard let first = parts.first, let value = Double(first), value >= 0 else { return 0 }
+        guard let first = parts.first, let value = Double(first), value.isFinite, value >= 0 else { return 0 }
         let unit = parts.dropFirst().first.map(String.init) ?? "B"
         let multiplier: Double = switch unit {
         case "GB", "GIB": 1024 * 1024 * 1024
@@ -55,7 +88,10 @@ extension ThreadDetailViewModel {
         case "KB", "KIB": 1024
         default: 1
         }
-        return Int64((value * multiplier).rounded())
+        let product = (value * multiplier).rounded()
+        guard product.isFinite, product >= 0 else { return 0 }
+        if product >= Double(Int64.max) { return Int64.max }
+        return Int64(product)
     }
 
     nonisolated static func attachmentCountLimitErrorMessage(isKorean: Bool) -> String {

@@ -328,12 +328,24 @@ extension ThreadDetailViewModel {
         }
     }
 
+    static func scopedThreadIDForSessionAction(threadID: String, machineID: String?) -> String {
+        if HostScopedThreadID.environmentID(from: threadID) != nil {
+            return threadID
+        }
+        if let env = machineID?.trimmingCharacters(in: .whitespacesAndNewlines), !env.isEmpty {
+            return HostScopedThreadID.format(environmentID: env, threadID: threadID)
+        }
+        return threadID
+    }
+
     /// Pulls a local pending/failed outbox entry (text + attachments) back into the composer and
     /// cancels the outbox entry atomically, rolling back the draft if cancellation fails (S2-P2-1,
     /// parity with Android `ThreadViewModel.editPending`).
     @discardableResult
     public func editPendingOutboxEntry(id: String) async -> Bool {
         guard editingQueuedEntry == nil,
+              id.hasPrefix("outbox-"),
+              !id.hasPrefix("new-thread-"),
               !inFlightOutboxIDs.contains(id),
               let entry = outboxEntries.first(where: { $0.id == id }),
               entry.status != .sending else {

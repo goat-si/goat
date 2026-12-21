@@ -143,7 +143,7 @@ struct ThreadQueueStripView: View {
                         Task { await viewModel.retryOutboxEntry(id: entry.id) }
                     }
                 }
-                iconButton("pencil", label: "Edit queued message", disabled: busy || isEditing || isSending) {
+                iconButton("pencil", label: "Edit queued message", disabled: busy || isEditing || isSending || viewModel.editingQueuedEntry != nil) {
                     if !entry.attachments.isEmpty || failedReason != nil {
                         Task { _ = await viewModel.editPendingOutboxEntry(id: entry.id) }
                     } else {

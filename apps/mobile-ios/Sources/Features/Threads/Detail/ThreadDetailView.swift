@@ -770,10 +770,16 @@ public struct ThreadDetailView: View {
         case .loaded(let loaded):
             // Queued outbox messages end the thread inside the feed (RN renderMessageEntry.tsx:550-585).
             let detail = viewModel.feedDetail ?? loaded
-            // RN ThreadFeed.tsx:965-984: an empty, ready thread with no work running shows RN's placeholder.
-            if let placeholder = ThreadFeedPlaceholderView.loadedContent(for: detail) {
+            let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+            // RN ThreadFeed.tsx:965-984 + B20 seq 920: show offline-uncached Retry state or empty placeholder.
+            if let placeholder = ThreadFeedPlaceholderView.loadedContent(for: detail, locale: effectiveLocale) {
                 ThreadFeedNonScrollingContent {
-                    ThreadFeedPlaceholderView(title: placeholder.title, detail: placeholder.detail)
+                    ThreadFeedPlaceholderView(
+                        title: placeholder.title, detail: placeholder.detail,
+                        icon: placeholder.showsRetry ? "wifi.slash" : nil,
+                        retryLabel: placeholder.showsRetry ? ThreadFeedPlaceholderView.retryLabel(locale: effectiveLocale) : nil,
+                        onRetry: placeholder.showsRetry ? { Task { await viewModel.load() } } : nil
+                    )
                 }
             } else {
                 // Feed hook (lane s7 owns ThreadFeedScrollView).

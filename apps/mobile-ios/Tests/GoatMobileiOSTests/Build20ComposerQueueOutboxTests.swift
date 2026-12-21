@@ -68,6 +68,31 @@ final class Build20ComposerQueueOutboxTests: XCTestCase {
     }
 
     @MainActor
+    func testS1_P0_1_ConfigWriteBeforeInitialLoadDoesNotSuppressInitialLoadAdoption() async {
+        let serverConfig = ComposerConfiguration(
+            modelID: "claude-opus-4-6",
+            modelLabel: "Claude Opus 4.6",
+            providerInstanceID: "claude-work",
+            effort: .high,
+            runtimeMode: .approvalRequired,
+            interactionMode: .build
+        )
+        let detail = Self.makeThreadDetail(
+            threadID: "env-hub::thr-pre-load",
+            machineID: "env-hub",
+            messages: [],
+            composerConfig: serverConfig
+        )
+        let spy = Build20SpyCoreClient(detail: detail)
+        let vm = ThreadDetailViewModel(threadID: "env-hub::thr-pre-load", machineID: "env-hub", client: spy)
+        // Write before initial load() bumps snapshotRequestCounter past 0 -> 1, so initial load gets requestedAt = 2 (> 1).
+        await vm.updateComposerConfiguration(ComposerConfiguration(modelID: "gpt-6.1-sol", modelLabel: "GPT 6.1 Sol"))
+        spy.detail = detail // simulate server having authoritative serverConfig on subsequent load()
+        await vm.load()
+        XCTAssertEqual(vm.composerConfig.modelID, "claude-opus-4-6")
+    }
+
+    @MainActor
     func testS1_P0_1_ApproveProposedPlanFailureSurfacesAlertAndKeepsPlanMode() async throws {
         let initialConfig = ComposerConfiguration(
             modelID: "gpt-6.1-sol",
@@ -249,6 +274,14 @@ final class Build20ComposerQueueOutboxTests: XCTestCase {
             socketID: socketID,
             rawJSON: #"{"type":"phone_hello","protocolVersion":2,"hostLabel":"Hub Mac","scopes":["threads:read","threads:write"]}"#
         )
+        // Wait for phone_hello's initial empty reconnect drain task to finish before deterministic test assertions.
+        while client.lock.withLock({ client.outboxDrainInFlightByEnv.contains("env-hub") }) {
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        try await Task.sleep(nanoseconds: 20_000_000)
+        while client.lock.withLock({ client.outboxDrainInFlightByEnv.contains("env-hub") }) {
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
 
         // Enqueue 3 outbox items across 3 threads: one permanent failure, one transient failure, one success.
         _ = try recordingBridge.enqueueOutbox(
@@ -315,6 +348,101 @@ final class Build20ComposerQueueOutboxTests: XCTestCase {
         XCTAssertTrue(healthyRemaining.isEmpty, "Healthy thread outbox entry must drain even when another thread fails")
     }
 
+    func testS2_P0_2_NativeDispatchHonorsBackoffReconcilesStaleInFlightAndRequeuesAbortedBatch() async throws {
+        // 1. Transient HTTP 429/5xx & disconnect classification.
+        XCTAssertFalse(LiveGoatCoreClient.isPermanentOutboxDrainError(GoatCoreError.rpcFailure(message: "Attachment upload failed (HTTP 429).")))
+        XCTAssertFalse(LiveGoatCoreClient.isPermanentOutboxDrainError(GoatCoreError.rpcFailure(message: "Attachment upload failed (HTTP 503).")))
+        XCTAssertFalse(LiveGoatCoreClient.isPermanentOutboxDrainError(GoatCoreError.rpcFailure(message: "Peer connection reset by remote")))
+        XCTAssertTrue(LiveGoatCoreClient.isPermanentOutboxDrainError(GoatCoreError.rpcFailure(message: "Attachment upload failed (HTTP 400).")))
+        XCTAssertTrue(LiveGoatCoreClient.isPermanentOutboxDrainError(GoatCoreError.rpcFailure(message: "Thread is archived")))
+
+        let baseBridge = FakeNativeClientBridge()
+        let nativeBridge = Build20NativeDispatchBridge(inner: baseBridge)
+        let keychain = InMemoryKeychainForRealHub()
+        let store = NativePairedMachineStore(backend: keychain, accessGroup: "test.b20.native.\(UUID().uuidString)")
+        store.savePairedMachines([
+            PersistedPairedMachineRecord(
+                environmentID: "env-hub",
+                nodeID: "env-hub",
+                displayName: "Hub Mac",
+                remoteNoisePubB64: "bm9pc2VwdWI",
+                relays: ["wss://relay.goat.si"],
+                direct: [],
+                hostAddress: "wss://relay.goat.si",
+                routeKindRaw: "pen_relay"
+            ),
+        ])
+        let client = LiveGoatCoreClient(bridge: nativeBridge, identity: .dev, machineStore: store, enableNetworkMonitor: false)
+        _ = try await client.loadWorkspaceSnapshot()
+        let socketID = try XCTUnwrap(baseBridge.openedSockets.first?.socketID)
+        baseBridge.emitInboundFrame(
+            environmentID: "env-hub",
+            socketID: socketID,
+            rawJSON: #"{"type":"phone_hello","protocolVersion":2,"hostLabel":"Hub Mac","scopes":["threads:read","threads:write"]}"#
+        )
+        while client.lock.withLock({ client.outboxDrainInFlightByEnv.contains("env-hub") }) {
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        try await Task.sleep(nanoseconds: 20_000_000)
+        while client.lock.withLock({ client.outboxDrainInFlightByEnv.contains("env-hub") }) {
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+
+        // 2. When Rust takeReadyOutboxEntries returns empty (future backoff / edit lock), drain MUST NOT fall back to raw listOutbox!
+        _ = try nativeBridge.enqueueOutbox(
+            entryID: "outbox-backoff",
+            clientRequestID: "cid-backoff",
+            environmentID: "env-hub",
+            scopeID: "thr-backoff",
+            kind: .threadMessage,
+            payloadJSON: #"{"threadId":"thr-backoff","text":"backed off","mode":"followup"}"#,
+            attachmentPaths: []
+        )
+        nativeBridge.nextReadyBatch = []
+        await client.drainPendingOutbox(environmentID: "env-hub")
+        XCTAssertTrue(
+            baseBridge.recordedRPCs.filter({ $0.method == "send_input" }).isEmpty,
+            "Native dispatch must NEVER bypass Rust backoff via raw listOutbox fallback"
+        )
+
+        // 3. When only stale in_flight entries exist, drain still invokes takeReadyOutboxEntries to reconcile them.
+        baseBridge.outboxEntries = [
+            NativeOutboxEntryRecord(
+                entryID: "outbox-stale-inflight",
+                clientRequestID: "cid-stale",
+                environmentID: "env-hub",
+                scopeID: "thr-stale",
+                kind: .threadMessage,
+                payloadJSON: #"{"threadId":"thr-stale","text":"stale inflight","mode":"followup"}"#,
+                status: "in_flight"
+            ),
+        ]
+        let staleBatchItem = baseBridge.outboxEntries[0]
+        let secondBatchItem = NativeOutboxEntryRecord(
+            entryID: "outbox-batch-2",
+            clientRequestID: "cid-batch-2",
+            environmentID: "env-hub",
+            scopeID: "thr-batch-2",
+            kind: .threadMessage,
+            payloadJSON: #"{"threadId":"thr-batch-2","text":"second in batch","mode":"followup"}"#,
+            status: "in_flight"
+        )
+        nativeBridge.nextReadyBatch = [staleBatchItem, secondBatchItem]
+        // Simulate environment offline mid-batch on first item: BOTH first & untouched second item must be requeued!
+        baseBridge.rpcResponder = { _, _ in (true, "{}", nil) }
+        nativeBridge.disconnectAfterTake = { [weak client] in
+            // Drop socket right after batch is taken so first entry hits disconnected guard and requeues all entries.
+            client?.lock.withLock { _ = client?.socketIDByEnv.removeValue(forKey: "env-hub") }
+        }
+        await client.drainPendingOutbox(environmentID: "env-hub")
+        XCTAssertEqual(nativeBridge.takeReadyCallCount, 2, "Drain must call takeReadyOutboxEntries even when listOutbox only has in_flight")
+        XCTAssertEqual(
+            Set(nativeBridge.requeuedEntryIDs),
+            Set(["outbox-stale-inflight", "outbox-batch-2"]),
+            "Aborted native batch must requeue every un-acked InFlight entry"
+        )
+    }
+
     // MARK: - S1-P1-1: Legacy effort slider updates optionSelections without snap-back
 
     func testS1_P1_1_LegacyEffortSliderUpdatesOptionSelectionsAndWirePayload() {
@@ -364,6 +492,61 @@ final class Build20ComposerQueueOutboxTests: XCTestCase {
         XCTAssertEqual(
             picker.config.optionSelections,
             [ProviderOptionSelection(id: "reasoningEffort", value: .string("medium"))]
+        )
+
+        // Codex xhigh / Extra High alias matching in ComposerPickerState.
+        let codexDescriptor = ProviderOptionDescriptor.select(
+            id: "reasoningEffort",
+            label: "Effort",
+            description: nil,
+            options: [
+                ProviderOptionChoice(id: "low", label: "Low"),
+                ProviderOptionChoice(id: "medium", label: "Medium", isDefault: true),
+                ProviderOptionChoice(id: "high", label: "High"),
+                ProviderOptionChoice(id: "xhigh", label: "Extra High"),
+            ],
+            currentValue: "medium",
+            promptInjectedValues: [],
+            role: .reasoning
+        )
+        let codexModel = ComposerModelOption(
+            id: "gpt-6.1-terra",
+            displayName: "GPT 6.1 Terra",
+            providerLabel: "Codex",
+            providerInstanceID: "codex-primary",
+            supportsReasoningEffort: true,
+            optionDescriptors: [codexDescriptor]
+        )
+        var codexPicker = ComposerPickerState(
+            models: [codexModel, legacyModel],
+            config: ComposerConfiguration(modelID: "gpt-6.1-terra", modelLabel: "GPT 6.1 Terra", providerInstanceID: "codex-primary", effort: .medium)
+        )
+        codexPicker.setEffort(.max)
+        XCTAssertEqual(codexPicker.config.effort, .max)
+        XCTAssertEqual(codexPicker.config.optionSelections, [ProviderOptionSelection(id: "reasoningEffort", value: .string("xhigh"))])
+
+        // Switching from descriptor model to legacy model syncs legacy reasoning selection.
+        codexPicker.selectModel(id: "legacy-reasoner", providerInstanceID: "codex-primary")
+        XCTAssertEqual(codexPicker.config.optionSelections, [ProviderOptionSelection(id: "reasoningEffort", value: .string("max"))])
+
+        // Direct mutation of effort on a legacy model (optionDescriptors: []) with stale optionSelections syncs to new effort.
+        let directLegacyMutation = ComposerConfiguration(
+            modelID: "legacy-reasoner",
+            modelLabel: "Legacy Reasoner",
+            providerInstanceID: "codex-primary",
+            effort: .low,
+            optionSelections: [ProviderOptionSelection(id: "reasoningEffort", value: .string("high"))]
+        )
+        let resolvedDirectLegacy = LiveThreadEngineConfig.resolveModelSelection(
+            for: directLegacyMutation,
+            priorEngine: nil,
+            availableModels: [legacyModel],
+            catalogFallbackInstanceID: nil
+        )
+        XCTAssertEqual(resolvedDirectLegacy.sanitizedConfig.effort, .low)
+        XCTAssertEqual(
+            resolvedDirectLegacy.resolvedOptions,
+            [ProviderOptionSelection(id: "reasoningEffort", value: .string("low"))]
         )
     }
 
@@ -487,6 +670,94 @@ final class Build20ComposerQueueOutboxTests: XCTestCase {
         let effortRPC = try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "change_thread" }))
         let effortParams = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(effortRPC.paramsJSON))
         XCTAssertNotNil(effortParams["modelSelection"], "Effort/option change must include modelSelection")
+
+        // Rapid A -> B -> A before card_changed(B) arrives MUST still send modelSelection when reverting to A!
+        let toClaude = ComposerConfiguration(
+            modelID: "claude-opus-4-6",
+            modelLabel: "Claude Opus 4.6",
+            providerInstanceID: "claude-work",
+            effort: .high,
+            runtimeMode: .fullAccess,
+            interactionMode: .build
+        )
+        _ = try await client.updateComposerConfiguration(threadID: "env-hub::thr-mode-only", configuration: toClaude)
+        _ = try await client.updateComposerConfiguration(threadID: "env-hub::thr-mode-only", configuration: modeOnly)
+        let revertRPC = try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "change_thread" }))
+        let revertParams = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(revertRPC.paramsJSON))
+        XCTAssertNotNil(
+            revertParams["modelSelection"],
+            "Rapid A->B->A switch before card_changed(B) must still send modelSelection to revert host back to A"
+        )
+
+        // Default-medium model with empty prior options switching explicitly to High MUST send modelSelection!
+        bridge.emitInboundFrame(
+            environmentID: "env-hub",
+            socketID: socketID,
+            rawJSON: """
+            {
+              "type": "providers",
+              "providers": [
+                {
+                  "instanceId": "codex-primary",
+                  "driver": "codex",
+                  "displayName": "Codex",
+                  "enabled": true,
+                  "probe": {
+                    "models": [
+                      {
+                        "slug": "gpt-med-default",
+                        "name": "GPT Med Default",
+                        "capabilities": {
+                          "supportsReasoning": true,
+                          "optionDescriptors": [
+                            { "id": "reasoningEffort", "label": "Effort", "type": "select", "role": "reasoning", "currentValue": "medium", "options": [{"id":"medium","label":"Medium","isDefault":true},{"id":"high","label":"High"}] }
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+            """
+        )
+        bridge.emitInboundFrame(
+            environmentID: "env-hub",
+            socketID: socketID,
+            rawJSON: """
+            {
+              "type": "card_changed",
+              "card": {
+                "id": "thr-med-default",
+                "kind": "user",
+                "title": "Med Default",
+                "status": "idle",
+                "updatedAt": "2026-12-22T02:00:00Z",
+                "engine": {
+                  "providerInstanceId": "codex-primary",
+                  "runtimeMode": "full-access",
+                  "cwd": "/tmp/repo",
+                  "modelSelection": { "instanceId": "codex-primary", "model": "gpt-med-default" }
+                }
+              }
+            }
+            """
+        )
+        let explicitHigh = ComposerConfiguration(
+            modelID: "gpt-med-default",
+            modelLabel: "GPT Med Default",
+            providerInstanceID: "codex-primary",
+            effort: .high,
+            runtimeMode: .fullAccess,
+            interactionMode: .build
+        )
+        _ = try await client.updateComposerConfiguration(threadID: "env-hub::thr-med-default", configuration: explicitHigh)
+        let highRPC = try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "change_thread" }))
+        let highParams = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(highRPC.paramsJSON))
+        XCTAssertNotNil(
+            highParams["modelSelection"],
+            "Explicit High on a medium-default model with empty prior options must include modelSelection"
+        )
     }
 
     // MARK: - S1-P1-6: Queue reorder/edit silentRefreshGeneration, detailWithFeed queue/hold preservation, EN/KO clearSession blockers
@@ -661,6 +932,50 @@ final class Build20ComposerQueueOutboxTests: XCTestCase {
         XCTAssertEqual(vm100.stagedAttachments.count, 100)
         XCTAssertTrue(vm100.sendErrorMessage?.contains("100") == true)
         XCTAssertTrue(((try? FileManager.default.contentsOfDirectory(atPath: stageDir100.path)) ?? []).isEmpty)
+
+        // 5. Bare POSIX path byte resolution & non-finite / huge sizeLabel safety.
+        let posixItem = ComposerAttachmentItem(
+            id: "att-posix", fileName: "huge.png", mimeType: "image/png",
+            sizeLabel: "1 KB", localURI: hugeImage.path
+        )
+        XCTAssertEqual(ThreadDetailViewModel.attachmentByteSize(for: posixItem), 11 * 1024 * 1024)
+        let hugeLabelItem = ComposerAttachmentItem(
+            id: "att-inf", fileName: "x.bin", mimeType: "application/octet-stream",
+            sizeLabel: "1e309 GB", localURI: ""
+        )
+        XCTAssertEqual(ThreadDetailViewModel.attachmentByteSize(for: hugeLabelItem), 0)
+        let nanLabelItem = ComposerAttachmentItem(
+            id: "att-nan", fileName: "y.bin", mimeType: "application/octet-stream",
+            sizeLabel: "NaN MB", localURI: ""
+        )
+        XCTAssertEqual(ThreadDetailViewModel.attachmentByteSize(for: nanLabelItem), 0)
+
+        // 6. Send-time guard blocks restored/external oversized attachments in sendDraft.
+        let vmSendGuard = ThreadDetailViewModel(threadID: "env-hub::thr-att-send", machineID: "env-hub", client: spy)
+        vmSendGuard.applyLoadedDetail(detail, requestedAt: 1)
+        vmSendGuard.stagedAttachments = [posixItem]
+        let sendBlocked = vmSendGuard.validateStagedAttachmentsForSend(vmSendGuard.stagedAttachments)
+        XCTAssertNotNil(sendBlocked)
+        XCTAssertTrue(sendBlocked?.contains("10 MB") == true)
+    }
+
+    @MainActor
+    func testP2_1_SaveEditedQueuedMessageScopesUnscopedThreadIDWithMachineID() async throws {
+        let q1 = ThreadQueuedInputSummary(inputID: "in_remote_1", text: "Old text")
+        let detail = Self.makeThreadDetail(
+            threadID: "thr-unscoped",
+            machineID: "env-secondary",
+            messages: [],
+            hostQueuedInputs: [q1]
+        )
+        let spy = Build20SpyCoreClient(detail: detail)
+        let vm = ThreadDetailViewModel(threadID: "thr-unscoped", machineID: "env-secondary", client: spy)
+        await vm.load()
+        vm.beginEditingHostQueuedInput(q1)
+        vm.draftText = "New text"
+        let saved = await vm.saveEditedQueuedMessage()
+        XCTAssertTrue(saved)
+        XCTAssertEqual(spy.lastEditedQueuedThreadID, "env-secondary::thr-unscoped")
     }
 
     // MARK: - S2-P2-1: Local outbox `editPending` merges text + attachments, preserves files, rolls back on cancel error
@@ -720,6 +1035,120 @@ final class Build20ComposerQueueOutboxTests: XCTestCase {
             FileManager.default.fileExists(atPath: stagedFile.path),
             "editPendingOutboxEntry must preserve attachment file on disk because it moved back into stagedAttachments"
         )
+    }
+
+    // MARK: - Board Seq 920 P0: Offline / Uncached Thread Detail (Working blank screen + Settled false empty)
+
+    @MainActor
+    func testSeq920_P0_OfflineUncachedWorkingAndSettledThreadsNeverShowBlankOrFalseEmptyAndAutoReloadOnReconnect() async throws {
+        let en = Locale(identifier: "en_US")
+        let ko = Locale(identifier: "ko_KR")
+
+        let workingOffline = ThreadDetailSnapshot(
+            summary: ThreadSummary(
+                id: "env-hub::thr-offline-working",
+                title: "Working thread",
+                projectName: "goat",
+                machineName: "mac-studio",
+                previewText: "",
+                runState: .running,
+                unreadCount: 0,
+                isPinned: false,
+                isArchived: false,
+                machineID: "env-hub",
+                projectID: "proj-1",
+                updatedAt: Date()
+            ),
+            messages: [],
+            activeModelLabel: "Default",
+            composerConfig: ComposerConfiguration(),
+            availableModels: [],
+            autocompleteItems: [],
+            outboxEntries: [],
+            isStreamingActive: true,
+            isMachineOffline: true,
+            feed: ThreadFeedSource(entries: [], latestRun: nil)
+        )
+        let workingEn = try XCTUnwrap(ThreadFeedPlaceholderView.loadedContent(for: workingOffline, locale: en))
+        XCTAssertEqual(workingEn.kind, .offlineUncached)
+        XCTAssertTrue(workingEn.showsRetry)
+        XCTAssertEqual(workingEn.title, "Host offline")
+        XCTAssertTrue(workingEn.detail.contains("mac-studio"))
+        XCTAssertNotEqual(workingEn.title, "No conversation yet")
+
+        let workingKo = try XCTUnwrap(ThreadFeedPlaceholderView.loadedContent(for: workingOffline, locale: ko))
+        XCTAssertEqual(workingKo.kind, .offlineUncached)
+        XCTAssertEqual(workingKo.title, "호스트 오프라인")
+        XCTAssertTrue(workingKo.detail.contains("mac-studio"))
+        XCTAssertEqual(ThreadFeedPlaceholderView.retryLabel(locale: ko), "다시 시도")
+
+        let settledOffline = ThreadDetailSnapshot(
+            summary: ThreadSummary(
+                id: "env-hub::thr-offline-settled",
+                title: "Settled thread",
+                projectName: "goat",
+                machineName: "mac-studio",
+                previewText: "",
+                runState: .idle,
+                unreadCount: 0,
+                isPinned: false,
+                isArchived: false,
+                machineID: "env-hub",
+                projectID: "proj-1",
+                updatedAt: Date()
+            ),
+            messages: [],
+            activeModelLabel: "Default",
+            composerConfig: ComposerConfiguration(),
+            availableModels: [],
+            autocompleteItems: [],
+            outboxEntries: [],
+            isStreamingActive: false,
+            isMachineOffline: true,
+            feed: ThreadFeedSource(entries: [], latestRun: nil)
+        )
+        let settledEn = try XCTUnwrap(ThreadFeedPlaceholderView.loadedContent(for: settledOffline, locale: en))
+        XCTAssertEqual(settledEn.kind, .offlineUncached)
+        XCTAssertTrue(settledEn.showsRetry)
+        XCTAssertNotEqual(settledEn.title, "No conversation yet")
+
+        // Cached messages while offline MUST still render the cached feed (nil placeholder).
+        let cachedMsg = ThreadMessageItem(
+            id: "msg-cached-1", role: .assistant, authorLabel: "Assistant",
+            body: "Cached reply", timestampLabel: "1m ago", isStreaming: false
+        )
+        let cachedOffline = ThreadDetailSnapshot(
+            summary: settledOffline.summary,
+            messages: [cachedMsg],
+            activeModelLabel: "Default",
+            composerConfig: ComposerConfiguration(),
+            availableModels: [],
+            autocompleteItems: [],
+            outboxEntries: [],
+            isStreamingActive: false,
+            isMachineOffline: true,
+            feed: nil
+        )
+        XCTAssertNil(ThreadFeedPlaceholderView.loadedContent(for: cachedOffline, locale: en))
+
+        // Auto-reload when connection recovers (`.goatLiveWorkspaceDidChange` -> `handleLiveWorkspaceDidChangeNotification`).
+        let spy = Build20SpyCoreClient(detail: workingOffline)
+        let vm = ThreadDetailViewModel(threadID: "env-hub::thr-offline-working", machineID: "env-hub", client: spy)
+        await vm.load()
+        XCTAssertTrue(vm.isMachineOffline)
+        XCTAssertTrue(vm.messages.isEmpty)
+
+        // Simulate host coming back online with populated conversation.
+        let recoveredOnline = Self.makeThreadDetail(
+            threadID: "env-hub::thr-offline-working",
+            machineID: "env-hub",
+            messages: [cachedMsg]
+        )
+        spy.detail = recoveredOnline
+        vm.handleLiveWorkspaceDidChangeNotification()
+        await vm.waitForLiveRefreshIdle()
+        XCTAssertFalse(vm.isMachineOffline)
+        XCTAssertEqual(vm.messages.map(\.id), ["msg-cached-1"])
     }
 
     // MARK: - Helpers
@@ -864,6 +1293,81 @@ private final class Build20FailureRecordingBridge: NativeClientBridgeProtocol, N
     func setSocketCloseDetailHandler(_ handler: (@Sendable (String, String, UInt16, String, String?) -> Void)?) { inner.setSocketCloseDetailHandler(handler) }
 }
 
+private final class Build20NativeDispatchBridge: NativeClientBridgeProtocol, NativeOutboxFailureRecordingBridge, @unchecked Sendable {
+    let inner: FakeNativeClientBridge
+    private let lock = NSLock()
+    var usesNativeOutboxDispatch: Bool { true }
+    var nextReadyBatch: [NativeOutboxEntryRecord] = []
+    var disconnectAfterTake: (@Sendable () -> Void)?
+    private var _takeReadyCallCount = 0
+    private var _requeuedEntryIDs: [String] = []
+    var takeReadyCallCount: Int { lock.withLock { _takeReadyCallCount } }
+    var requeuedEntryIDs: [String] { lock.withLock { _requeuedEntryIDs } }
+
+    init(inner: FakeNativeClientBridge) {
+        self.inner = inner
+    }
+
+    func takeReadyOutboxEntries(environmentID: String, maxEntries: UInt32) throws -> (generation: UInt64, entries: [NativeOutboxEntryRecord])? {
+        let (batch, hook) = lock.withLock { () -> ([NativeOutboxEntryRecord], (@Sendable () -> Void)?) in
+            _takeReadyCallCount += 1
+            let out = nextReadyBatch
+            nextReadyBatch = []
+            let h = disconnectAfterTake
+            disconnectAfterTake = nil
+            return (out, h)
+        }
+        hook?()
+        return (generation: 7, entries: batch)
+    }
+
+    func recordOutboxFailure(entryID: String, clientRequestID: String, environmentID: String, socketGeneration: UInt64, error: String, permanent: Bool) throws {}
+
+    func requeueAbortedOutboxEntry(entryID: String, clientRequestID: String, environmentID: String, socketGeneration: UInt64, reason: String) throws {
+        lock.withLock { _requeuedEntryIDs.append(entryID) }
+    }
+
+    func subscribeWake(_ onWake: @escaping @Sendable () -> Void) throws -> UInt64 { try inner.subscribeWake(onWake) }
+    func unsubscribeWake(token: UInt64) { inner.unsubscribeWake(token: token) }
+    func drainChanges(maxItems: UInt32) -> NativeChangeBatch { inner.drainChanges(maxItems: maxItems) }
+    func setActiveSurface(_ surface: NativeClientSurface) { inner.setActiveSurface(surface) }
+    func metricsSnapshot() -> FfiBoundaryMetricsSnapshot { inner.metricsSnapshot() }
+    func canonicalMethodName(_ method: String) -> String { inner.canonicalMethodName(method) }
+    func openManagedSocket(environmentID: String, request: PenOpenSocketRequest) throws { try inner.openManagedSocket(environmentID: environmentID, request: request) }
+    func closeManagedSocket(socketID: String, reason: String) { inner.closeManagedSocket(socketID: socketID, reason: reason) }
+    func sendRawText(socketID: String, text: String) throws { try inner.sendRawText(socketID: socketID, text: text) }
+    func sendRpcRequest(socketID: String, environmentID: String, method: String, paramsJSON: String, clientRequestID: String?, timeoutMs: UInt64?) throws -> String {
+        try inner.sendRpcRequest(socketID: socketID, environmentID: environmentID, method: method, paramsJSON: paramsJSON, clientRequestID: clientRequestID, timeoutMs: timeoutMs)
+    }
+    func subscribeTopic(socketID: String, environmentID: String, topic: String, paramsJSON: String?, cursor: String?) throws {
+        try inner.subscribeTopic(socketID: socketID, environmentID: environmentID, topic: topic, paramsJSON: paramsJSON, cursor: cursor)
+    }
+    func newPhoneIdentity() throws -> PenPhoneIdentityRecord { try inner.newPhoneIdentity() }
+    func phoneIdentity(fromNoiseKeyB64 noiseKeyB64: String) throws -> PenPhoneIdentityRecord { try inner.phoneIdentity(fromNoiseKeyB64: noiseKeyB64) }
+    func pairOpen(request: PenPairingDialRequest) throws -> PenPairingOpenedRecord { try inner.pairOpen(request: request) }
+    func pairHttp(handleID: String, method: String, path: String, bodyText: String?, timeoutMs: UInt32) throws -> PenPairingHttpResponse {
+        try inner.pairHttp(handleID: handleID, method: method, path: path, bodyText: bodyText, timeoutMs: timeoutMs)
+    }
+    func pairClose(handleID: String) { inner.pairClose(handleID: handleID) }
+    func queryShellCards(environmentID: String?, limit: UInt32) throws -> [NativeShellCardRecord] { try inner.queryShellCards(environmentID: environmentID, limit: limit) }
+    func listActivityItems(environmentID: String?) throws -> [NativeActivityItemRecord] { try inner.listActivityItems(environmentID: environmentID) }
+    func activeMarkdownSnapshot(environmentID: String, threadID: String) -> String? { inner.activeMarkdownSnapshot(environmentID: environmentID, threadID: threadID) }
+    func enqueueOutbox(entryID: String, clientRequestID: String, environmentID: String, scopeID: String, kind: NativeOutboxKind, payloadJSON: String, attachmentPaths: [String]) throws -> NativeOutboxEntryRecord {
+        try inner.enqueueOutbox(entryID: entryID, clientRequestID: clientRequestID, environmentID: environmentID, scopeID: scopeID, kind: kind, payloadJSON: payloadJSON, attachmentPaths: attachmentPaths)
+    }
+    func listOutbox(environmentID: String, scopeID: String) throws -> [NativeOutboxEntryRecord] { try inner.listOutbox(environmentID: environmentID, scopeID: scopeID) }
+    func ackOutboxDelivered(clientRequestID: String) throws { try inner.ackOutboxDelivered(clientRequestID: clientRequestID) }
+    func cancelOutbox(entryID: String) throws -> Bool { try inner.cancelOutbox(entryID: entryID) }
+    func retryOutbox(entryID: String) throws -> Bool { try inner.retryOutbox(entryID: entryID) }
+    func pauseWrites() -> NativeLifecycleReport { inner.pauseWrites() }
+    func quiesceAndClose(generation: UInt64, deadlineMs: UInt32) throws -> NativeQuiesceReport { try inner.quiesceAndClose(generation: generation, deadlineMs: deadlineMs) }
+    func willEnterForeground() -> NativeLifecycleReport { inner.willEnterForeground() }
+    func didBecomeActive() -> NativeLifecycleReport { inner.didBecomeActive() }
+    func trimMemory() -> NativeTrimReport { inner.trimMemory() }
+    func setInboundFrameHandler(_ handler: (@Sendable (String, String, String) -> Void)?) { inner.setInboundFrameHandler(handler) }
+    func setSocketCloseDetailHandler(_ handler: (@Sendable (String, String, UInt16, String, String?) -> Void)?) { inner.setSocketCloseDetailHandler(handler) }
+}
+
 private final class Build20SpyCoreClient: GoatCoreClientForwarding, ThreadDetailResendActionsClient, GoatThreadOpsControlClientProtocol, ThreadSessionActionsClient, ThreadHostQueueCancelClient, @unchecked Sendable {
     let base = PreviewGoatCoreClient()
     var readyForwardingTarget: (any GoatCoreClientProtocol)? { base }
@@ -879,6 +1383,7 @@ private final class Build20SpyCoreClient: GoatCoreClientForwarding, ThreadDetail
     var clearSessionError: (any Error)?
     var cancelledHostInputIDs: [String] = []
     var cancelledOutboxIDs: [String] = []
+    var lastEditedQueuedThreadID: String?
     var supportsThreadSessionActions: Bool { true }
 
     init(detail: ThreadDetailSnapshot) {
@@ -1013,6 +1518,7 @@ private final class Build20SpyCoreClient: GoatCoreClientForwarding, ThreadDetail
     }
 
     func editQueuedMessage(threadID: String, entryID: String, newText: String) async throws -> OutboxMessageEntry {
-        OutboxMessageEntry(id: entryID, threadID: threadID, text: newText, status: .queued)
+        lock.withLock { lastEditedQueuedThreadID = threadID }
+        return OutboxMessageEntry(id: entryID, threadID: threadID, text: newText, status: .queued)
     }
 }

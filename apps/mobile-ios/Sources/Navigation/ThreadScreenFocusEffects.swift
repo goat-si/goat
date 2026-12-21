@@ -221,6 +221,13 @@ struct ThreadScreenFocusEffects: ViewModifier {
                 guard !isDraft else { return }
                 viewModel.handlePendingOutboxNotification(notification.userInfo)
             }
+            .onReceive(
+                NotificationCenter.default.publisher(for: .goatLiveWorkspaceDidChange)
+                    .receive(on: DispatchQueue.main)
+            ) { _ in
+                guard !isDraft else { return }
+                viewModel.handleLiveWorkspaceDidChangeNotification()
+            }
             .onChange(of: ThreadScreenFocusState.visitShell(viewModel)) { _, _ in focus.shellChanged(viewModel) }
             .onChange(of: ThreadFeedReturnTracker.tailSignature(viewModel)) { _, _ in focus.tailChanged() }
             .onChange(of: viewModel.scrollState.isUserDragging) { _, dragging in

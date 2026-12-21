@@ -441,6 +441,8 @@ extension LiveGoatCoreClient {
         if let machine = target.remoteMachineWire {
             params["machine"] = machine
         }
+        let hasPendingUnconfirmedSwitch = lock.withLock { composerConfigByScopedThread[scoped] != nil }
+            || frames.catalog.composerConfigBaseline(forScopedThread: scoped) != nil
         if !enriched.modelID.isEmpty, enriched.modelID != "default" {
             let resolved = LiveThreadEngineConfig.resolveModelSelection(
                 for: enriched,
@@ -449,18 +451,19 @@ extension LiveGoatCoreClient {
                 catalogFallbackInstanceID: nil
             )
             let modelSelectionUnchanged: Bool
-            if let priorEngine {
-                let priorResolved = LiveThreadEngineConfig.resolveModelSelection(
-                    for: priorEngine.toComposerConfiguration(availableModels: availableModels),
-                    priorEngine: priorEngine,
-                    availableModels: availableModels,
-                    catalogFallbackInstanceID: nil
-                )
+            if !hasPendingUnconfirmedSwitch, let priorEngine {
                 let sameModel = priorEngine.modelID == resolved.sanitizedConfig.modelID
                 let sameProvider = resolved.instanceID == "default"
                     || priorEngine.providerInstanceID == resolved.instanceID
-                let sameOptions = LiveThreadEngineConfig.normalizedOptions(priorResolved.resolvedOptions)
-                    == LiveThreadEngineConfig.normalizedOptions(resolved.resolvedOptions)
+                let sameOptions: Bool
+                if !priorEngine.optionSelections.isEmpty {
+                    sameOptions = LiveThreadEngineConfig.normalizedOptions(priorEngine.optionSelections)
+                        == LiveThreadEngineConfig.normalizedOptions(resolved.resolvedOptions)
+                } else {
+                    let effectiveDefaultEffort = LiveThreadEngineConfig.defaultEffort(for: resolved.matchedModel) ?? .high
+                    sameOptions = configuration.optionSelections.isEmpty
+                        && configuration.effort == effectiveDefaultEffort
+                }
                 modelSelectionUnchanged = sameModel && sameProvider && sameOptions
             } else {
                 modelSelectionUnchanged = false

@@ -301,10 +301,14 @@ public struct ThreadFeedRowView: View {
               entry.status != .sending,
               !viewModel.inFlightOutboxIDs.contains(entry.id) else { return nil }
         let vm = viewModel
+        if !entry.id.hasPrefix("outbox-") && vm.hostQueuedInputs.contains(where: { $0.inputID == entry.id }) {
+            guard !vm.isQueueMutating, !vm.isMachineOffline else { return nil }
+        }
         if entry.id.hasPrefix("outbox-"), !entry.attachments.isEmpty || {
             if case .failed = entry.status { return true }
             return false
         }() {
+            guard vm.editingQueuedEntry == nil else { return nil }
             let entryID = entry.id
             return {
                 Task { @MainActor in

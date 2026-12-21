@@ -675,4 +675,17 @@ extension ThreadDetailViewModel {
         snapshotRequestCounter &+= 1
         return snapshotRequestCounter
     }
+
+    /// Auto-reloads an offline/uncached or failed thread as soon as host connectivity recovers (Board seq 920 P0).
+    public func handleLiveWorkspaceDidChangeNotification() {
+        switch loadState {
+        case .failed:
+            requestLiveRefresh(debounceMs: 150)
+        case .loaded(let detail):
+            guard detail.isMachineOffline || detail.connection.phase != .connected else { return }
+            requestLiveRefresh(debounceMs: 150)
+        case .idle, .loading:
+            break
+        }
+    }
 }

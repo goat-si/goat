@@ -98,7 +98,8 @@ extension ThreadDetailViewModel {
         do {
             let updated: OutboxMessageEntry
             if let actions = ThreadSessionActionsClientResolver.resolve(client) {
-                updated = try await actions.editQueuedMessage(threadID: threadID, entryID: entry.id, newText: trimmed)
+                let scopedTID = Self.scopedThreadIDForSessionAction(threadID: threadID, machineID: machineID)
+                updated = try await actions.editQueuedMessage(threadID: scopedTID, entryID: entry.id, newText: trimmed)
             } else {
                 updated = OutboxMessageEntry(
                     id: entry.id,
@@ -179,6 +180,10 @@ extension ThreadDetailViewModel {
         let trimmed = rawDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         let attachmentsSnapshot = stagedAttachments
         guard !trimmed.isEmpty || !attachmentsSnapshot.isEmpty else { return false }
+        if let limitError = validateStagedAttachmentsForSend(attachmentsSnapshot) {
+            sendErrorMessage = limitError
+            return false
+        }
         if let side = ComposerSideChatCommand.parse(rawDraft) {
             await startSideChat(side)
             return false
@@ -279,6 +284,10 @@ extension ThreadDetailViewModel {
         let trimmed = rawDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         let attachmentsSnapshot = stagedAttachments
         guard !trimmed.isEmpty || !attachmentsSnapshot.isEmpty else { return }
+        if let limitError = validateStagedAttachmentsForSend(attachmentsSnapshot) {
+            sendErrorMessage = limitError
+            return
+        }
         if ComposerSideChatCommand.parse(rawDraft) != nil
             || resolveTypedSlashIntercept(text: rawDraft, attachmentCount: attachmentsSnapshot.count) != nil {
             return
@@ -570,7 +579,7 @@ extension ThreadDetailViewModel {
         configWriteGeneration &+= 1
         let generation = configWriteGeneration
         activeConfigWriteCount += 1
-        lastConfigWriteSnapshotMark = max(lastConfigWriteSnapshotMark, max(1, snapshotRequestCounter))
+        lastConfigWriteSnapshotMark = max(lastConfigWriteSnapshotMark, beginSnapshotRequest())
         composerConfig = next
         sendErrorMessage = nil
         patchLoadedComposerConfig(next)
@@ -589,7 +598,7 @@ extension ThreadDetailViewModel {
                 } else {
                     saved = try await client.updateComposerConfiguration(threadID: threadID, configuration: next)
                 }
-                self.lastConfigWriteSnapshotMark = max(self.lastConfigWriteSnapshotMark, max(1, self.snapshotRequestCounter))
+                self.lastConfigWriteSnapshotMark = max(self.lastConfigWriteSnapshotMark, self.snapshotRequestCounter)
                 self.confirmedComposerConfig = saved
                 if generation == self.configWriteGeneration {
                     self.sendErrorMessage = nil
@@ -597,7 +606,7 @@ extension ThreadDetailViewModel {
                     self.patchLoadedComposerConfig(saved)
                 }
             } catch {
-                self.lastConfigWriteSnapshotMark = max(self.lastConfigWriteSnapshotMark, max(1, self.snapshotRequestCounter))
+                self.lastConfigWriteSnapshotMark = max(self.lastConfigWriteSnapshotMark, self.snapshotRequestCounter)
                 if generation == self.configWriteGeneration {
                     self.composerConfig = self.confirmedComposerConfig
                     self.patchLoadedComposerConfig(self.confirmedComposerConfig)
