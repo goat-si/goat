@@ -84,6 +84,8 @@ public final class GoatHaptics {
     public var isEnabled: Bool
     /// When `true` (default), tactile feedback is suppressed while iOS Reduce Motion is active.
     public var respectsReduceMotion: Bool
+    /// Optional SwiftUI `@Environment(\.accessibilityReduceMotion)` mirror synced from app root.
+    public var accessibilityReduceMotionOverride: Bool?
 
     private let driver: any GoatHapticFeedbackDriver
     private let reduceMotionProvider: @MainActor () -> Bool
@@ -97,6 +99,7 @@ public final class GoatHaptics {
         self.driver = driver ?? Self.makeDefaultDriver()
         self.isEnabled = isEnabled
         self.respectsReduceMotion = respectsReduceMotion
+        self.accessibilityReduceMotionOverride = nil
         self.reduceMotionProvider = reduceMotionProvider ?? Self.defaultReduceMotionProvider
     }
 
@@ -106,7 +109,39 @@ public final class GoatHaptics {
     }
 
     public var isSuppressed: Bool {
-        !isEnabled || (respectsReduceMotion && reduceMotionProvider())
+        let reduceMotionActive = (accessibilityReduceMotionOverride == true) || reduceMotionProvider()
+        return !isEnabled || (respectsReduceMotion && reduceMotionActive)
+    }
+
+    /// Resolves the persisted user haptics preference (`RustPreferencesStore` runtime patch wins;
+    /// otherwise `goat.preferences` JSON `"hapticsEnabled"`, defaulting to `true`).
+    public static func resolvePreferredEnabled(
+        preferencesJSON: Data? = UserDefaultsPreferenceStorage().loadData(),
+        rustPreferences: RustPreferencesStore = .shared
+    ) -> Bool {
+        if let rev = try? rustPreferences.revision(), rev > 0,
+           let snapshot = try? rustPreferences.snapshot() {
+            return snapshot.hapticsEnabled
+        }
+        if let data = preferencesJSON,
+           let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let enabled = object["hapticsEnabled"] as? Bool {
+            return enabled
+        }
+        return true
+    }
+
+    /// Synchronizes user haptics preference and SwiftUI Reduce Motion state without redundant writes.
+    public func syncPreferences(
+        isEnabled nextEnabled: Bool? = nil,
+        accessibilityReduceMotion nextReduceMotion: Bool? = nil
+    ) {
+        if let nextEnabled, isEnabled != nextEnabled {
+            isEnabled = nextEnabled
+        }
+        if let nextReduceMotion, accessibilityReduceMotionOverride != nextReduceMotion {
+            accessibilityReduceMotionOverride = nextReduceMotion
+        }
     }
 
     public func prepare(_ event: GoatHapticEvent) {

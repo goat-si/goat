@@ -17,10 +17,33 @@ public struct GoatAgentActivityAttributes: ActivityAttributes, Sendable {
 
 @MainActor
 public final class ActivityKitLiveActivityDriver: LiveActivityDriving {
-    public init() {}
+    private let allowSimulator: Bool
+    private let bundle: Bundle
+    private let environment: [String: String]
+
+    public init(
+        allowSimulator: Bool = false,
+        bundle: Bundle = .main,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) {
+        self.allowSimulator = allowSimulator
+        self.bundle = bundle
+        self.environment = environment
+    }
 
     public var isSupported: Bool {
-        ActivityAuthorizationInfo().areActivitiesEnabled
+        if NSClassFromString("XCTestCase") != nil
+            || environment["XCTestConfigurationFilePath"] != nil
+            || environment["XCTestBundlePath"] != nil {
+            return false
+        }
+        #if targetEnvironment(simulator)
+        if !allowSimulator { return false }
+        #endif
+        guard bundle.object(forInfoDictionaryKey: "NSSupportsLiveActivities") as? Bool == true else {
+            return false
+        }
+        return ActivityAuthorizationInfo().areActivitiesEnabled
     }
 
     public func currentActivityIDs() -> [String] {

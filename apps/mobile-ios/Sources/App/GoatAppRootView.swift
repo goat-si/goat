@@ -288,6 +288,62 @@ private struct GoatScrollsToTopBridgeView: UIViewRepresentable {
 }
 #endif
 
+/// Injects the live `GoatHaptics` instance into `\.goatHaptics` at app root and keeps its
+/// enabled/accessibility state synchronized with user preferences and SwiftUI Reduce Motion (`iOS P0-2`).
+public struct GoatRootHapticsModifier: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+
+    private let haptics: GoatHaptics
+    private let syncGlobalPreference: Bool
+    private let preferencesStorage: any SettingsPreferenceStorage
+    private let rustPreferences: RustPreferencesStore
+
+    public init(
+        haptics: GoatHaptics = .shared,
+        syncGlobalPreference: Bool = true,
+        preferencesStorage: any SettingsPreferenceStorage = UserDefaultsPreferenceStorage(),
+        rustPreferences: RustPreferencesStore = .shared
+    ) {
+        self.haptics = haptics
+        self.syncGlobalPreference = syncGlobalPreference
+        self.preferencesStorage = preferencesStorage
+        self.rustPreferences = rustPreferences
+    }
+
+    public func body(content: Content) -> some View {
+        content
+            .environment(\.goatHaptics, haptics)
+            .onAppear {
+                syncHaptics()
+            }
+            .onChange(of: accessibilityReduceMotion) { _, reduceMotion in
+                haptics.syncPreferences(accessibilityReduceMotion: reduceMotion)
+            }
+            .onChange(of: SettingsPreferences.app.isHydrated) { _, _ in
+                syncHaptics()
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active {
+                    syncHaptics()
+                }
+            }
+    }
+
+    private func syncHaptics() {
+        let preferredEnabled: Bool? = syncGlobalPreference
+            ? GoatHaptics.resolvePreferredEnabled(
+                preferencesJSON: preferencesStorage.loadData(),
+                rustPreferences: rustPreferences
+            )
+            : nil
+        haptics.syncPreferences(
+            isEnabled: preferredEnabled,
+            accessibilityReduceMotion: accessibilityReduceMotion
+        )
+    }
+}
+
 /// Root SwiftUI container connecting `GoatAppIdentity`, `ProtectedDataGate`, shared `BootstrapCutoverGate`,
 /// `GoatCoreClientProtocol`, and `WorkspaceShellView`.
 public struct GoatAppRootView: View {
@@ -299,6 +355,8 @@ public struct GoatAppRootView: View {
     @StateObject private var container: GoatAppRootContainer
     private let draftStore: ComposerDraftStore
     private let memoryPressureHandler: GoatMemoryPressureHandler?
+    private let haptics: GoatHaptics
+    private let syncsGlobalHapticsPreference: Bool
 
     private var workspaceViewModel: WorkspaceViewModel {
         container.workspaceViewModel
@@ -334,10 +392,13 @@ public struct GoatAppRootView: View {
         migrator: LegacyExpoSecureStoreMigrator? = nil,
         draftStore: ComposerDraftStore = .live,
         memoryPressureHandler: GoatMemoryPressureHandler? = nil,
-        hotShellStore: NativeHotShellSnapshotStore? = nil
+        hotShellStore: NativeHotShellSnapshotStore? = nil,
+        haptics: GoatHaptics? = nil
     ) {
         self.draftStore = draftStore
         self.memoryPressureHandler = memoryPressureHandler
+        self.haptics = haptics ?? .shared
+        self.syncsGlobalHapticsPreference = (haptics == nil)
         _container = StateObject(wrappedValue: GoatAppRootContainer(
             client: client,
             identity: identity,
@@ -359,6 +420,11 @@ public struct GoatAppRootView: View {
         WorkspaceShellView(viewModel: workspaceViewModel)
             .environment(\.goatPalette, palette)
             .environment(\.locale, activeLocale)
+            .environment(\.goatHaptics, haptics)
+            .modifier(GoatRootHapticsModifier(
+                haptics: haptics,
+                syncGlobalPreference: syncsGlobalHapticsPreference
+            ))
             .preferredColorScheme(appearance.colorScheme)
             .settingsTextSize(appearance.dynamicTypeSize)
             .tint(palette.focus.color)

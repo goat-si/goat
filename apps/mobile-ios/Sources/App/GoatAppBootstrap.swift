@@ -244,8 +244,10 @@ public final class GoatAppBootstrap: @unchecked Sendable {
     public let suspensionDriver: GoatSuspensionDriver
     public let crashCaptureManager: CrashCaptureManager
     public private(set) var memoryPressureHandler: GoatMemoryPressureHandler!
+    public private(set) var agentActivityRuntime: BootstrapAgentActivityRuntime!
 
     private let keychainBackend: any KeychainStorageBackend
+    private let machineOverridesSource: MachineDeviceOverridesSource
     private let localCatalogMetadataProvider: any LocalCatalogMetadataProvider
     private let cacheDirectoryOverride: URL?
     private let bridgeFactory: NativeBridgeFactory?
@@ -253,6 +255,7 @@ public final class GoatAppBootstrap: @unchecked Sendable {
     private let legacyImportQueue: DispatchQueue
     private let externalQuiesceMarkObserver: (@Sendable (_ markMs: Int, _ lowPowerMode: Bool) -> Void)?
     private let externalLowPowerModeObserver: (@Sendable (_ lowPowerMode: Bool) -> Void)?
+    private var overridesObserver: (any NSObjectProtocol)?
     /// Guards fast pointer/string reads (`memoizedCoreClient`, `resolvedPostCutoverClient`,
     /// `startupStatusLine`, pending pre-cutover APNs/presence buffers). Never held across SQLite/FFI
     /// startup so `@MainActor` callers such as `cancelActivePenPairing()` never block on cold start.
@@ -303,7 +306,9 @@ public final class GoatAppBootstrap: @unchecked Sendable {
         onLowPowerModeChanged: (@Sendable (_ lowPowerMode: Bool) -> Void)? = nil,
         crashCaptureManager: CrashCaptureManager? = nil,
         threadSessionBridge: RustThreadSessionBridge = .shared,
-        memoryWarningNotificationName: Notification.Name? = GoatMemoryPressureHandler.defaultMemoryWarningNotificationName
+        memoryWarningNotificationName: Notification.Name? = GoatMemoryPressureHandler.defaultMemoryWarningNotificationName,
+        machineOverridesSource: MachineDeviceOverridesSource = .shared,
+        agentActivityRuntime: BootstrapAgentActivityRuntime? = nil
     ) {
         self.identity = identity
         self.protectedDataGate = protectedDataGate
@@ -313,6 +318,7 @@ public final class GoatAppBootstrap: @unchecked Sendable {
         )
         self.hotShellStore = canonicalHotShellStore
         self.keychainBackend = keychainBackend
+        self.machineOverridesSource = machineOverridesSource
         let catalogProvider = localCatalogMetadataProvider ?? SQLiteHotShellCatalogMetadataProvider()
         self.localCatalogMetadataProvider = catalogProvider
         self.cacheDirectoryOverride = cacheDirectoryOverride
@@ -377,6 +383,24 @@ public final class GoatAppBootstrap: @unchecked Sendable {
             notificationCenter: notificationCenter,
             memoryWarningNotificationName: memoryWarningNotificationName
         )
+        self.agentActivityRuntime = agentActivityRuntime ?? BootstrapAgentActivityRuntime(
+            capabilities: .current(),
+            lowPowerModeProvider: lowPowerModeProvider,
+            notificationCenter: notificationCenter,
+            clientProvider: { [weak self] in self?.resolvedLiveClientIfReady() }
+        )
+        self.overridesObserver = machineOverridesSource.observeChanges(on: legacyImportQueue) { [weak self] kind, envID in
+            guard let live = self?.existingLiveClientIfInitialized() as? LiveGoatCoreClient else { return }
+            live.applyMachineDeviceOverrides(changeKind: kind, affectedEnvironmentID: envID)
+        }
+    }
+
+    deinit {
+        if let overridesObserver { machineOverridesSource.notificationCenter.removeObserver(overridesObserver) }
+        if let runtime = agentActivityRuntime {
+            _ = suspensionCoordinator.unregister(runtime.suspensionParticipant)
+            runtime.stop()
+        }
     }
 
     /// Caps `URLCache.shared` memory and disk budgets so HTTP image/asset responses cannot grow
@@ -412,9 +436,6 @@ public final class GoatAppBootstrap: @unchecked Sendable {
         (live as? any LivePresenceAndPushClient)?.updateClientPresence(state)
     }
 
-    /// Routes SwiftUI `scenePhase` / `UIApplication` background/foreground transitions exclusively
-    /// through the deduplicated `GoatSuspensionDriver` -> `SerialSuspensionCoordinator` -> Rust
-    /// `NativeClientHandle::{pauseWrites, quiesceAndClose, willEnterForeground, trimMemory}` path.
     public func handleScenePhaseTransition(_ phase: AppSceneLifecyclePhase) {
         switch phase {
         case .active:
@@ -431,14 +452,10 @@ public final class GoatAppBootstrap: @unchecked Sendable {
     #if canImport(SwiftUI)
     public func handleScenePhase(_ phase: ScenePhase) {
         switch phase {
-        case .active:
-            handleScenePhaseTransition(.active)
-        case .inactive:
-            handleScenePhaseTransition(.inactive)
-        case .background:
-            handleScenePhaseTransition(.background)
-        @unknown default:
-            break
+        case .active: handleScenePhaseTransition(.active)
+        case .inactive: handleScenePhaseTransition(.inactive)
+        case .background: handleScenePhaseTransition(.background)
+        @unknown default: break
         }
     }
     #endif
@@ -609,7 +626,8 @@ public final class GoatAppBootstrap: @unchecked Sendable {
                 }
                 let store = NativePairedMachineStore(
                     backend: keychainBackend,
-                    accessGroup: identity.keychainAccessGroup
+                    accessGroup: identity.keychainAccessGroup,
+                    overridesSource: machineOverridesSource
                 )
                 let live = LiveGoatCoreClient(
                     bridge: bridge,
@@ -625,10 +643,9 @@ public final class GoatAppBootstrap: @unchecked Sendable {
                     hasCachedState: live.cachedHotShellSnapshot != nil,
                     firstFrameReady: cutoverGate.isFirstFrameReadySync
                 )
-                // Register SQLite 0xdead10cc suspension participant BEFORE any shell-store.sqlite
-                // legacy import runs, so background transitions always acquire a background task
-                // and cancel in-flight legacy import readers via Rust's ExternalOpGuard.
+                // Register SQLite 0xdead10cc & adaptive activity lifecycle participants strictly post-cutover.
                 _ = suspensionCoordinator.register(live.suspensionParticipant)
+                _ = suspensionCoordinator.register(agentActivityRuntime.suspensionParticipant)
                 let hasImportWork = (bridge is UniFFINativeClientBridge) || (legacyShellImportRunner != nil)
                 if hasImportWork {
                     let fgParticipant = LegacyImportForegroundParticipant(bootstrap: self)
@@ -651,6 +668,7 @@ public final class GoatAppBootstrap: @unchecked Sendable {
                 if let replayedApns {
                     live.registerApnsDeviceTokenHex(replayedApns.tokenHex, environment: replayedApns.environment)
                 }
+                agentActivityRuntime.startIfNeeded()
                 return (live, hasImportWork)
             } catch {
                 let status = "Active core client: UnconfiguredGoatCoreClient (penChannel=\(identity.penChannel.rawValue), reason=\(type(of: error)): \(error.localizedDescription))"

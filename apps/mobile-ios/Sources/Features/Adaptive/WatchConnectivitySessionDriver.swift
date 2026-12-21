@@ -71,8 +71,21 @@ public final class WatchConnectivitySessionDriver: WatchSessionDriving {
     private let queue = DispatchQueue(label: "si.goat.watch-bridge")
     private let proxy = WatchConnectivityDelegateProxy()
     private let mailbox = WatchApprovalReplyMailbox()
+    private let sessionAllowed: Bool
 
-    public init() {
+    public init(
+        allowSimulator: Bool = false,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) {
+        let isTestHost = NSClassFromString("XCTestCase") != nil
+            || environment["XCTestConfigurationFilePath"] != nil
+            || environment["XCTestBundlePath"] != nil
+        #if targetEnvironment(simulator)
+        let allowed = !isTestHost && allowSimulator
+        #else
+        let allowed = !isTestHost
+        #endif
+        self.sessionAllowed = allowed
         let proxy = proxy
         let queue = queue
         proxy.onUserInfo = { [weak self] box in
@@ -91,6 +104,7 @@ public final class WatchConnectivitySessionDriver: WatchSessionDriving {
                 }
             }
         }
+        guard allowed else { return }
         queue.async {
             guard WCSession.isSupported() else { return }
             let session = WCSession.default
@@ -102,11 +116,11 @@ public final class WatchConnectivitySessionDriver: WatchSessionDriving {
     }
 
     public var isSupported: Bool {
-        WCSession.isSupported()
+        sessionAllowed && WCSession.isSupported()
     }
 
     public func sessionState() async -> WatchSessionState {
-        guard WCSession.isSupported() else {
+        guard sessionAllowed, WCSession.isSupported() else {
             return WatchSessionState(supported: false, paired: false, watchAppInstalled: false)
         }
         let proxy = proxy
@@ -134,7 +148,7 @@ public final class WatchConnectivitySessionDriver: WatchSessionDriving {
 
     public func updateApplicationContext(_ json: String) async -> Bool {
         guard json.utf8.count <= WatchApplicationContext.maxBytes else { return false }
-        guard WCSession.isSupported() else { return false }
+        guard sessionAllowed, WCSession.isSupported() else { return false }
         let proxy = proxy
         let queue = queue
         return await withCheckedContinuation { continuation in
