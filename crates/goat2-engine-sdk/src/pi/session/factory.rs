@@ -133,6 +133,112 @@ impl EngineFactory for PiFactory {
         true
     }
 
+    /// Fork a whole Pi session via a short-lived `--mode rpc --fork <sessionFile>` process in
+    /// `target_engine.cwd`, returning the newly created `sessionFile` without starting a turn or
+    /// sending any prompt. Any refusal before spawning (foreign driver, turn-level fork request,
+    /// invalid args, preflight/spawn failure) or a response pointing back at the source session
+    /// returns `EngineError::Unsupported` so portable fork fallback remains safe.
+    async fn fork(&self, spec: goat2_engine_api::NativeForkSpec) -> Result<EngineRef, EngineError> {
+        if spec.source.driver != self.profile.driver() || spec.source.id.trim().is_empty() {
+            return Err(EngineError::Unsupported(
+                "fork: the source is not a session of this Pi profile".into(),
+            ));
+        }
+        if spec.source_turn.is_some() {
+            return Err(EngineError::Unsupported(
+                "fork: Pi native fork supports whole sessions only".into(),
+            ));
+        }
+        let raw_args = spec
+            .target_instance
+            .launch
+            .as_ref()
+            .map(|l| l.args.as_slice())
+            .unwrap_or(&[]);
+        let args = resolve_launch_args(raw_args, self.profile.name())
+            .map_err(|e| EngineError::Unsupported(format!("fork: {e}")))?;
+        if self.profile == PiProfile::Mhc {
+            crate::pi::mhc::reject_reserved_launch_args(&args)
+                .map_err(|e| EngineError::Unsupported(format!("fork: {e}")))?;
+        }
+        let binary = spec
+            .target_instance
+            .launch
+            .as_ref()
+            .and_then(|l| l.binary.clone())
+            .unwrap_or_else(|| self.binary.clone());
+        let mut launch = base_launch(binary, self.profile);
+        launch.cwd = Some(PathBuf::from(&spec.target_engine.cwd));
+        if let Some(config) = spec.target_instance.launch.as_ref() {
+            launch
+                .env_set
+                .extend(config.env.iter().map(|(k, v)| (k.into(), v.into())));
+        }
+        if matches!(self.profile, PiProfile::Omo | PiProfile::Mhc) {
+            launch.env_set.retain(|(name, _)| {
+                name != "SENPI_RPC_HOST_IDLE_EXIT_MS" && name != "SENPI_RPC_HOST_EMPTY_EXIT_MS"
+            });
+            launch.env_set.extend([
+                ("SENPI_RPC_HOST_IDLE_EXIT_MS".into(), "1".into()),
+                ("SENPI_RPC_HOST_EMPTY_EXIT_MS".into(), "1".into()),
+            ]);
+        }
+        launch.env_set.retain(|(k, _)| {
+            let name = k.to_string_lossy();
+            !name.starts_with("GOAT_")
+                && !name.starts_with("T3CODE_")
+                && !goat2_engine_api::process::is_host_runtime_env_key(&name)
+                && !name.eq_ignore_ascii_case("ELECTRON_RUN_AS_NODE")
+        });
+        launch
+            .env_remove
+            .push("GOAT_EXTERNAL_MCP_SERVERS_FILE".into());
+        launch.env_remove.push("GOAT_PI_INTERACTION_MODE".into());
+        launch.args.extend([
+            "--mode".into(),
+            "rpc".into(),
+            "--fork".into(),
+            spec.source.id.clone().into(),
+        ]);
+        crate::pi::probe::preflight(
+            &mut launch,
+            self.profile,
+            spec.target_instance.launch.as_ref(),
+            None,
+        )
+        .await
+        .map_err(|e| EngineError::Unsupported(format!("fork: {e}")))?;
+        launch.args.extend(args.into_iter().map(Into::into));
+        launch.memory_limit = goat2_engine_api::agent_memory_limit::MemoryLimit::Own;
+
+        let (mut process, client, inbound) =
+            spawn(&launch).map_err(|e| EngineError::Unsupported(format!("fork: {e}")))?;
+        let state = client.call(json!({"type": "get_state"})).await;
+        client.close_input().await;
+        process.shutdown().await;
+        drop(inbound);
+
+        let state =
+            state.map_err(|e| EngineError::Transport(format!("fork: {}", call_reason(&e))))?;
+        let forked_file = state
+            .get("sessionFile")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+            .ok_or_else(|| {
+                EngineError::Transport("fork: get_state returned no persisted sessionFile".into())
+            })?;
+        if forked_file == spec.source.id.trim() {
+            return Err(EngineError::Unsupported(
+                "fork: Pi did not create a distinct forked session file".into(),
+            ));
+        }
+        Ok(EngineRef {
+            driver: self.profile.driver(),
+            id: forked_file.to_owned(),
+        })
+    }
+
     /// P0-01.8: the session's instructions reach Pi only as `--append-system-prompt` in its
     /// launch arguments (and the first prompt's preamble, [PiSession::start_turn_gated]). The
     /// session spawn takes a permit right before it and drops it right after. When PATH has

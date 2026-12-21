@@ -4,7 +4,6 @@ import si.goat.mobile.features.settings.formatBytes
 import si.goat.mobile.features.settings.SettingsConfirmation
 import si.goat.mobile.features.settings.SettingsDefaultPermissions
 import si.goat.mobile.features.settings.SettingsDefaultWorkspace
-import si.goat.mobile.features.settings.SettingsEnvironmentKind
 import si.goat.mobile.features.settings.about.SettingsLicenseCopy
 import si.goat.mobile.features.settings.SettingsResponseStreaming
 import si.goat.mobile.features.settings.SettingsRoute
@@ -13,10 +12,13 @@ import si.goat.mobile.features.settings.SettingsSuiteSnapshot
 
 // Provider, server, about, storage, licenses and legal pages.
 
-// RN SettingsProviderAccountsRouteScreen.tsx:84-198.
-internal fun providers(snapshot: SettingsSuiteSnapshot): SettingsPage {
-    val connectedV1 = snapshot.environments.firstOrNull { it.kind == SettingsEnvironmentKind.V1 && it.connected }
-    if (connectedV1 == null) {
+// RN SettingsProviderAccountsRouteScreen.tsx:84-198 (V2: supports both GOAT 2 and V1 connected hosts).
+internal fun providers(snapshot: SettingsSuiteSnapshot, ui: SettingsPageUi = SettingsPageUi()): SettingsPage {
+    val selectedIds = ui.scope.selectedEnvironmentIds
+    val connectedEnvs = snapshot.environments.filter { env ->
+        env.connected && (selectedIds == null || env.id in selectedIds)
+    }
+    if (connectedEnvs.isEmpty()) {
         return page(
             SettingsRoute.PROVIDER_ACCOUNTS,
             emptyList(),
@@ -24,33 +26,71 @@ internal fun providers(snapshot: SettingsSuiteSnapshot): SettingsPage {
             emptyDetail = "Select a connected environment.",
         )
     }
-    val rows = snapshot.providers.map { provider ->
-        info("provider." + provider.id, provider.providerName, if (provider.signedIn) provider.accountLabel else "Not signed in")
+    val firstEnvId = connectedEnvs.first().id
+    val connectedIds = connectedEnvs.map { it.id }.toSet()
+    val scopedProviders = snapshot.providers.filter { p ->
+        p.environmentId == null || p.environmentId in connectedIds
     }
-    if (rows.isEmpty()) {
+    if (scopedProviders.isEmpty()) {
+        val goat2Connected = connectedEnvs.filter { it.kind == si.goat.mobile.features.settings.SettingsEnvironmentKind.GOAT2 }
+        val refreshSections = goat2Connected.map { env ->
+            section(
+                SettingsControl.Action(
+                    id = SettingsControlIds.PROVIDERS_REFRESH_PREFIX + env.id,
+                    label = "Refresh providers",
+                    subtitle = "Re-check signed-in provider accounts and available models",
+                    effect = SettingsActionEffect.Mutate,
+                ),
+                title = env.label,
+            )
+        }
         return page(
             SettingsRoute.PROVIDER_ACCOUNTS,
-            emptyList(),
+            refreshSections,
             emptyTitle = "Other providers can be configured in web or desktop Settings.",
         )
     }
-    return page(
-        SettingsRoute.PROVIDER_ACCOUNTS,
-        listOf(section(*rows.toTypedArray(), title = connectedV1.label)),
-    )
+    val sections = connectedEnvs.mapNotNull { env ->
+        val envProviders = scopedProviders.filter { (it.environmentId ?: firstEnvId) == env.id }
+        if (envProviders.isEmpty()) return@mapNotNull null
+        val rows = envProviders.map { provider ->
+            info(
+                id = "provider.${env.id}.${provider.id}",
+                label = provider.providerName,
+                value = if (provider.signedIn) provider.accountLabel else "Not signed in",
+            )
+        } + SettingsControl.Action(
+            id = SettingsControlIds.PROVIDERS_REFRESH_PREFIX + env.id,
+            label = "Refresh providers",
+            subtitle = "Re-check signed-in provider accounts and available models",
+            effect = SettingsActionEffect.Mutate,
+        )
+        section(*rows.toTypedArray(), title = env.label)
+    }
+    return page(SettingsRoute.PROVIDER_ACCOUNTS, sections)
 }
 
 internal fun newThreads(snapshot: SettingsSuiteSnapshot) = page(
     SettingsRoute.NEW_THREADS,
     listOf(
         section(
-choice(SettingsControlIds.SERVER_WORKSPACE, "Default workspace", SettingsDefaultWorkspace.entries.map { it.label }, selected(SettingsDefaultWorkspace.entries, snapshot.server.defaultWorkspace)),
-title = "Default workspace"
-),
+            choice(SettingsControlIds.SERVER_WORKSPACE, "Default workspace", SettingsDefaultWorkspace.entries.map { it.label }, selected(SettingsDefaultWorkspace.entries, snapshot.server.defaultWorkspace)),
+            title = "Default workspace",
+        ),
         section(
-choice(SettingsControlIds.SERVER_PERMISSIONS, "Default permissions", SettingsDefaultPermissions.entries.map { it.label }, selected(SettingsDefaultPermissions.entries, snapshot.server.defaultPermissions)),
-title = "Default permissions"
-),
+            choice(
+                SettingsControlIds.SERVER_SUBMODULES,
+                "Worktree submodules",
+                ServerWorktreeSubmodules.entries.map { it.label },
+                selected(ServerWorktreeSubmodules.entries, snapshot.server.worktreeSubmodules),
+                optionDescriptions = ServerWorktreeSubmodules.entries.map { it.description },
+            ),
+            title = "Worktree submodules",
+        ),
+        section(
+            choice(SettingsControlIds.SERVER_PERMISSIONS, "Default permissions", SettingsDefaultPermissions.entries.map { it.label }, selected(SettingsDefaultPermissions.entries, snapshot.server.defaultPermissions)),
+            title = "Default permissions",
+        ),
     ),
 )
 
@@ -58,25 +98,94 @@ internal fun sourceControl(snapshot: SettingsSuiteSnapshot) = page(
     SettingsRoute.SOURCE_CONTROL,
     listOf(
         section(
-toggle(SettingsControlIds.SERVER_CREDITS, "Remove agent credits when merging", snapshot.server.removeAgentCredits, "Remove recognized agent credits from merge and squash messages on hosts that support it, keeping human co-authors. Includes auto-merge. Excludes merge queues, stack merges, and existing commits."),
-title = "Pull requests"
-),
+            toggle(SettingsControlIds.SERVER_CREDITS, "Remove agent credits when merging", snapshot.server.removeAgentCredits, "Remove recognized agent credits from merge and squash messages on hosts that support it, keeping human co-authors. Includes auto-merge. Excludes merge queues, stack merges, and existing commits."),
+            title = "Pull requests",
+        ),
         section(
-toggle(SettingsControlIds.SERVER_PULL, "Automatically pull", snapshot.server.automaticallyPull, "Keep the default branch current when there are no local changes."),
-title = "Default branch"
-),
+            toggle(SettingsControlIds.SERVER_PULL, "Automatically pull", snapshot.server.automaticallyPull, "Keep the default branch current when there are no local changes."),
+            title = "Default branch",
+        ),
+        section(
+            toggle(SettingsControlIds.SERVER_START_FROM_ORIGIN, "Start from remote", snapshot.server.newWorktreesStartFromOrigin, "Uses the latest commit of the base branch's tracked remote branch when creating worktrees."),
+            title = "Worktrees",
+        ),
     ),
 )
 
-internal fun agentBehavior(snapshot: SettingsSuiteSnapshot) = page(
-    SettingsRoute.AGENT_BEHAVIOR,
-    listOf(
-        section(
-choice(SettingsControlIds.SERVER_STREAMING, "Response streaming", SettingsResponseStreaming.entries.map { it.label }, selected(SettingsResponseStreaming.entries, snapshot.server.responseStreaming)),
-title = "Response streaming"
-),
-    ),
-)
+internal fun agentBehavior(snapshot: SettingsSuiteSnapshot): SettingsPage {
+    val server = snapshot.server
+    val builtInSkillControls = ServerControlsWireCodec.CANONICAL_BUILT_IN_SKILLS.map { (name, label) ->
+        toggle(
+            SettingsControlIds.SERVER_BUILTIN_SKILL_PREFIX + name,
+            label,
+            name !in server.disabledBuiltInSkills,
+            "\$$name · Built-in skill",
+        )
+    }
+    val cuaSkillControls = ServerControlsWireCodec.COMPUTER_USE_BUILT_IN_SKILLS.map { (name, label) ->
+        toggle(
+            SettingsControlIds.SERVER_BUILTIN_SKILL_PREFIX + name,
+            label,
+            name !in server.disabledBuiltInSkills,
+            "\$$name · Built-in skill",
+        )
+    }
+    return page(
+        SettingsRoute.AGENT_BEHAVIOR,
+        listOf(
+            section(*builtInSkillControls.toTypedArray(), title = "Built-in skills"),
+            section(
+                toggle(
+                    SettingsControlIds.SERVER_FINAL_CONFIRM,
+                    "Final confirm",
+                    server.finalConfirm,
+                    "Ask before agents send messages or perform irreversible external actions.",
+                ),
+                title = "Safety",
+            ),
+            section(
+                choice(SettingsControlIds.SERVER_STREAMING, "Response streaming", SettingsResponseStreaming.entries.map { it.label }, selected(SettingsResponseStreaming.entries, server.responseStreaming)),
+                title = "Response streaming",
+            ),
+            section(
+                toggle(
+                    SettingsControlIds.SERVER_BROWSER_ACCESS,
+                    "Agent browser access",
+                    server.enableAgentBrowserAccess,
+                    "Allow agents to use the in-app preview browser.",
+                ),
+                title = "Preview browser",
+            ),
+            section(
+                toggle(
+                    SettingsControlIds.SERVER_CUA_ENABLE,
+                    "Computer use",
+                    server.enableCua,
+                    "Allow agents to see and use apps on the selected environments' computers. A Mac also needs Accessibility and Screen Recording granted on that Mac.",
+                ),
+                // Strictly read-only on mobile (PR #6859/#6753; RN SettingsServerControlsRouteScreen.tsx:660).
+                info(
+                    id = SettingsControlIds.SERVER_CUA_STRICT_INPUT_GUARDS,
+                    label = ServerControlsWireCodec.STRICT_INPUT_GUARDS_LABEL,
+                    value = ServerControlsWireCodec.strictInputGuardsDisplayValue(server.cuaStrictInputGuards),
+                    subtitle = ServerControlsWireCodec.STRICT_INPUT_GUARDS_DESCRIPTION,
+                ),
+                *cuaSkillControls.toTypedArray(),
+                title = "Computer use",
+            ),
+            section(
+                choice(
+                    SettingsControlIds.SERVER_TOOL_LISTING,
+                    "GOAT tools agents see",
+                    ServerAgentToolListing.entries.map { it.label },
+                    selected(ServerAgentToolListing.entries, server.agentToolListing),
+                    optionDescriptions = ServerAgentToolListing.entries.map { it.description },
+                ),
+                title = "GOAT tools agents see",
+            ),
+        ),
+    )
+}
 
 internal fun maintenance(snapshot: SettingsSuiteSnapshot) = page(
     SettingsRoute.MAINTENANCE,

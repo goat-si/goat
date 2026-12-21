@@ -13,6 +13,7 @@ internal fun GoatBotEntryBody(
     loadAvatarImage: (suspend (String) -> ByteArray?)? = null,
     onOpenArtifact: ((String, Int?) -> Unit)?,
     onAnswer: (String, Int) -> Unit,
+    onAnswerFreeform: ((String, String) -> Unit)? = null,
     onRespond: (String, String) -> Unit,
     onResolve: (String, Boolean) -> Unit,
     onRetryMessage: ((String) -> Unit)? = null,
@@ -48,6 +49,7 @@ internal fun GoatBotEntryBody(
                     avatarCrop = snap?.avatarCrop,
                     loadAvatarImage = loadAvatarImage,
                     visualScopeId = "goat-bot:${entry.id}",
+                    entryId = entry.id,
                 )
             }
             if (entry.options.isNotEmpty()) {
@@ -55,6 +57,8 @@ internal fun GoatBotEntryBody(
                     entry = entry,
                     canAnswer = canAnswer && entry.id !in state.answeringMessageIds,
                     onAnswer = { index -> onAnswer(entry.id, index) },
+                    onAnswerFreeform = onAnswerFreeform?.let { cb -> { text -> cb(entry.id, text) } },
+                    isSending = entry.id in state.answeringMessageIds,
                 )
             }
         }

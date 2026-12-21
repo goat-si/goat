@@ -110,6 +110,94 @@ fn failure_classification_prioritizes_auth_and_billing_and_keeps_secrets_out() {
         safe_failure("OpenCode", FailureCategory::Auth).0,
         "OpenCode sign-in required: the provider rejected the credentials."
     );
+    assert_eq!(
+        failure_category(&FailureSignal {
+            kind: Some("account_rate_limit"),
+            ..Default::default()
+        }),
+        Some(FailureCategory::UsageLimit)
+    );
+    assert_eq!(
+        failure_category(&FailureSignal {
+            text: Some(r#"{"error":{"code":"free_tier_limit"}}"#),
+            ..Default::default()
+        }),
+        Some(FailureCategory::UsageLimit)
+    );
+    assert_eq!(
+        failure_category(&FailureSignal {
+            text: Some("account_rate_limit: retry later"),
+            ..Default::default()
+        }),
+        Some(FailureCategory::UsageLimit)
+    );
+}
+
+#[test]
+fn explicit_reset_at_requires_utc_or_numeric_offset_and_rejects_naive_local_times() {
+    assert_eq!(
+        parse_explicit_reset_at("2026-12-21T15:30:00Z").as_deref(),
+        Some("2026-12-21T15:30:00.000Z")
+    );
+    assert_eq!(
+        parse_explicit_reset_at("2026-12-21T17:30:00+02:00").as_deref(),
+        Some("2026-12-21T15:30:00.000Z")
+    );
+    assert_eq!(
+        parse_explicit_reset_at("2026-12-21 10:30:00.250-05:00").as_deref(),
+        Some("2026-12-21T15:30:00.250Z")
+    );
+    assert_eq!(
+        extract_reset_at_from_text("account_rate_limit: resets at 2026-12-21T17:30:00+02:00.")
+            .as_deref(),
+        Some("2026-12-21T15:30:00.000Z")
+    );
+    for naive_or_invalid in [
+        "2026-12-21T15:30:00",
+        "2026-12-21 15:30:00",
+        "2026-12-21T15:30:00.000",
+        "Try again at 3:37 PM",
+        "Resets 2026-12-21 15:30 PST",
+        "2026-02-30T15:30:00Z",
+        "2026-12-21T15:30:00+25:00",
+        "later",
+    ] {
+        assert_eq!(
+            parse_explicit_reset_at(naive_or_invalid),
+            None,
+            "{naive_or_invalid}"
+        );
+        assert_eq!(
+            extract_reset_at_from_text(naive_or_invalid),
+            None,
+            "{naive_or_invalid}"
+        );
+    }
+    let base = ItemBase {
+        id: "err-1",
+        turn_id: "t1",
+        driver: "opencode",
+        native_id: Some("err-1"),
+        strength: None,
+        parent_item_id: None,
+        status: None,
+        title: None,
+        started_at: None,
+        completed_at: None,
+        now: "2026-12-21T00:00:00.000Z",
+    };
+    let with_reset = error_item_with_reset_at(
+        &base,
+        "OpenCode usage limit reached.",
+        "usage_limit",
+        Some("2026-12-21T15:30:00.000Z"),
+    );
+    assert_eq!(with_reset["failure"]["resetAt"], "2026-12-21T15:30:00.000Z");
+    assert!(
+        error_item(&base, "OpenCode usage limit reached.", "usage_limit")["failure"]
+            .get("resetAt")
+            .is_none()
+    );
 }
 
 #[test]

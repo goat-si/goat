@@ -1,7 +1,7 @@
 import "./goatBotNativeModules.testkit";
 import "./mobileBotWorkSafeArea.testkit";
 import { useState } from "react";
-import { act, useEffect, useImperativeHandle, type ReactNode, type Ref } from "react";
+import { act, useEffect, useImperativeHandle, useRef, type ReactNode, type Ref } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 // Home lists the phone's saved and fleet computers; these tests do not look at them.
@@ -41,13 +41,21 @@ vi.mock("react-native", () => ({
   View: (props: Props) => <div {...forward(props)}>{props.children}</div>,
   ScrollView: (props: Props) => <div {...forward(props)}>{props.children}</div>,
   // Android's system back and an iOS swipe-down both reach the sheet as onRequestClose.
-  Modal: (props: Props & { visible: boolean; onRequestClose?: () => void }) =>
-    props.visible ? (
+  Modal: function Modal(
+    props: Props & { visible: boolean; onRequestClose?: () => void; onDismiss?: () => void },
+  ) {
+    const shown = useRef(props.visible);
+    useEffect(() => {
+      if (shown.current && !props.visible && nativePlatform.OS === "ios") props.onDismiss?.();
+      shown.current = props.visible;
+    }, [props.visible, props.onDismiss]);
+    return props.visible ? (
       <div>
         <button aria-label="System back" onClick={props.onRequestClose} />
         {props.children}
       </div>
-    ) : null,
+    ) : null;
+  },
   Alert: { alert: nativeAlert },
   Text: (props: Props) => <span>{props.children}</span>,
   Pressable: (

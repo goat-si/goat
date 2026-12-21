@@ -379,11 +379,60 @@ impl Goat2PhoneEngine {
             return Err(refusal("control_paused"));
         }
         let owner = format!("screen-cell:{}", ctx.thread.as_str());
-        let lease = self
+        let lease = match self
             .adapter
-            .claim_control(&binding.device_id, owner)
+            .claim_control(&binding.device_id, owner.clone())
             .await
-            .map_err(map_lock_denied)?;
+        {
+            Ok(lease) => lease,
+            Err(denied @ ControlLockDenied::AlreadyHeld { .. }) => {
+                let policy = self.access_policy();
+                if !policy
+                    .has_open_session(&ctx.thread, &binding.device_id)
+                    .await
+                {
+                    return Err(PhoneError::new(
+                        "control_lock_denied",
+                        "This thread has not opened a device session for this phone, and control is currently held or unavailable; nothing was sent.",
+                        Effect::NotSent,
+                    )
+                    .with_next_step(
+                        "Call device.open for this device first, then call phone.claimControl().",
+                    )
+                    .with_raw_code(SafeRefusalCode::parse_or_unknown("control_lock_denied"))
+                    .with_detail(SafeRefusalCode::parse_or_unknown("device_session_required")));
+                }
+                if !self.is_device_stopped(&binding.device_id)
+                    && self.require_collab(&binding.device_id).is_ok()
+                    && let Some(lock) = self.adapter.lock_state(&binding.device_id).await
+                    && !lock.paused
+                    && lock.allow_control
+                    && lock.control_epoch > 0
+                    && let Some(existing_owner) = lock.owner.as_deref()
+                    && existing_owner != owner.as_str()
+                    && policy
+                        .can_reclaim_stale_lease(&binding.device_id, existing_owner)
+                        .await
+                    && self
+                        .adapter
+                        .release_control(
+                            &binding.device_id,
+                            Some(existing_owner),
+                            Some(lock.control_epoch),
+                        )
+                        .await
+                        .is_ok()
+                {
+                    self.adapter
+                        .claim_control(&binding.device_id, owner)
+                        .await
+                        .map_err(map_lock_denied)?
+                } else {
+                    return Err(map_lock_denied(denied));
+                }
+            }
+            Err(denied) => return Err(map_lock_denied(denied)),
+        };
         Ok(PhoneReply {
             value: json!({
                 "deviceId": lease.device_id,

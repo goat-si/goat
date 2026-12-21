@@ -4,14 +4,24 @@
 //! metadata, and reconnect generation fencing while keeping raw VT rendering cleanly decoupled
 //! for GhosttyKit / `libghostty-vt`.
 
+mod binary_frame;
 mod store;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_binary_frame;
 
 use crate::domains::DomainError;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+pub use binary_frame::{
+    DecodedTerminalOutput, StreamingUtf8Decoder, TERMINAL_BINARY_FLAG_GAP,
+    TERMINAL_BINARY_FLAG_RESET, TERMINAL_BINARY_HEADER_LEN, TERMINAL_BINARY_MAGIC,
+    TERMINAL_BINARY_MAX_FRAME_BYTES, TERMINAL_BINARY_VERSION_OUTPUT, TERMINAL_WS_BINARY_CAP,
+    TerminalBinaryCodecError, decode_legacy_terminal_output_json, decode_terminal_output,
+    encode_terminal_input_json, encode_terminal_output, is_terminal_binary_frame,
+};
 pub use store::TerminalStore;
 
 /// Minimum allowed terminal width in character cells.

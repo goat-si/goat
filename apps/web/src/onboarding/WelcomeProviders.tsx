@@ -6,7 +6,7 @@ import { ProviderDetail } from "../providers/ProviderDetail.tsx";
 import { iconOf, providerState, title } from "../providers/view.ts";
 import { Logo } from "../providers/ui.tsx";
 import type { ProviderInstallState, ServerProviderEntry } from "../providers/wire.ts";
-import { openSafeExternalUrl } from "../settings/AccountSignInSheet.tsx";
+import { openSafeExternalUrl } from "../settings/safeExternalUrl.ts";
 import { hasDesktopOpener } from "../auth/signInTab.ts";
 import { CheckIcon, CopyIcon, RefreshCwIcon } from "../components/solar/index.tsx";
 import "./welcomeProviders.css";

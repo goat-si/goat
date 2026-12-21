@@ -19,6 +19,7 @@ export interface ChatComposerProps {
   multipleModelSelections: ReadonlyArray<ModelSelection> | null;
   onUsageLimitsCommand?: (() => void) | undefined;
   forkCommand?: ComposerForkCommand | undefined;
+  hasPreparingImages?: boolean | undefined;
   activePendingProgress: {
     questionIndex: number;
     isLastQuestion: boolean;

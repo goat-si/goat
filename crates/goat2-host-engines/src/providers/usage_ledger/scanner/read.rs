@@ -482,10 +482,10 @@ where
     let cursor = store.files.entry(key.to_owned()).or_default();
     cursor.provider = Some(provider);
 
-    let wal_stamp = sqlite_wal_stamp_with_hint(
-        path,
-        existed.then_some(cursor.head_hash.as_deref()).flatten(),
-    );
+    let prev_wal_hint = existed
+        .then(|| sqlite_wal_stamp_from_head_hash(cursor.head_hash.as_deref()))
+        .flatten();
+    let wal_stamp = sqlite_wal_stamp_with_hint(path, prev_wal_hint);
 
     if existed
         && file_len == cursor.file_len
@@ -494,7 +494,8 @@ where
         && cursor.modified_nanos == modified_nanos
         && cursor.inode == current_inode
         && cursor.dev == current_dev
-        && cursor.head_hash.as_deref() == Some(wal_stamp.as_str())
+        && prev_wal_hint == Some(wal_stamp.as_str())
+        && (file_len == 0 || cursor.head_len > 0)
     {
         stats.files_skipped_unchanged += 1;
         return Ok(());
@@ -521,14 +522,62 @@ where
     let added = replace_cursor_events_deduped(cursor, parsed);
     stats.events_added = stats.events_added.saturating_add(added);
 
+    let (head_len, head_hash) =
+        compute_sqlite_identity_hash(path, file_len, &wal_stamp).unwrap_or((0, wal_stamp));
+
     cursor.offset = file_len;
     cursor.file_len = file_len;
+    cursor.head_len = head_len;
+    cursor.head_hash = Some(head_hash);
     cursor.inode = current_inode;
     cursor.dev = current_dev;
     cursor.modified_secs = modified_secs;
     cursor.modified_nanos = modified_nanos;
-    cursor.head_hash = Some(wal_stamp);
     Ok(())
+}
+
+/// Prefix bytes hashed for SQLite DB identity (64 KiB covers header, schema, and initial data
+/// pages so two distinct DBs sharing identical DDL never share the same identity digest).
+const SQLITE_HEAD_HASH_MAX_BYTES: u64 = 64 * 1024;
+const SQLITE_IDENTITY_PREFIX: &str = "sqlite-id:";
+
+pub(crate) fn split_sqlite_identity(head_hash: &str) -> Option<(&str, &str)> {
+    head_hash
+        .strip_prefix(SQLITE_IDENTITY_PREFIX)?
+        .split_once('|')
+}
+
+fn sqlite_wal_stamp_from_head_hash(head_hash: Option<&str>) -> Option<&str> {
+    let raw = head_hash?;
+    if let Some((_, wal)) = split_sqlite_identity(raw) {
+        Some(wal)
+    } else if raw.starts_with("sqlite-wal:") {
+        Some(raw)
+    } else {
+        None
+    }
+}
+
+fn compute_sqlite_identity_hash(
+    db_path: &Path,
+    fallback_len: u64,
+    wal_stamp: &str,
+) -> Option<(u64, String)> {
+    let mut file = File::open(db_path).ok()?;
+    let actual_len = file.metadata().map(|m| m.len()).unwrap_or(fallback_len);
+    let head_len = actual_len.min(SQLITE_HEAD_HASH_MAX_BYTES);
+    if head_len == 0 {
+        return None;
+    }
+    let db_hash = compute_head_hash(&mut file, head_len).ok()?;
+    Some((
+        head_len,
+        format!("{SQLITE_IDENTITY_PREFIX}{db_hash}|{wal_stamp}"),
+    ))
+}
+
+pub(crate) fn sqlite_wal_stamp(db_path: &Path) -> String {
+    sqlite_wal_stamp_with_hint(db_path, None)
 }
 
 fn sqlite_wal_stamp_with_hint(db_path: &Path, prev_hint: Option<&str>) -> String {

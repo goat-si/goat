@@ -92,7 +92,7 @@ impl PhoneAccessPolicy for HostPhoneAccessPolicy {
         if matching.is_empty() {
             return PhoneAccessDecision::Denied {
                 code: "device_control_unapproved",
-                next_step: "Device is not recognized or approved in DeviceService; nothing was sent.",
+                next_step: "Device is not yet opened or approved in DeviceService; call device.open for this device first, then retry phone.claimControl().",
             };
         }
         if matching.iter().any(|d| d.paused == Some(true)) {
@@ -118,6 +118,67 @@ impl PhoneAccessPolicy for HostPhoneAccessPolicy {
             .devices
             .resolve_device_alias(LOCAL_DEVICE_HOST_ID, requested);
         (resolved != requested).then_some(resolved)
+    }
+
+    async fn has_open_session(&self, thread: &ThreadId, device_id: &str) -> bool {
+        let state = self.devices.state().await;
+        let resolved = self
+            .devices
+            .resolve_device_alias(LOCAL_DEVICE_HOST_ID, device_id);
+        state.sessions.iter().any(|s| {
+            s.host_id == LOCAL_DEVICE_HOST_ID
+                && s.thread_id == thread.as_str()
+                && (s.device_id.eq_ignore_ascii_case(device_id)
+                    || s.device_id.eq_ignore_ascii_case(&resolved))
+        })
+    }
+
+    async fn can_reclaim_stale_lease(&self, device_id: &str, owner: &str) -> bool {
+        if self.computer_use_state.borrow().emergency_stopped
+            || *self.devices.media_stop_watch().borrow()
+        {
+            return false;
+        }
+        let state = self.devices.state().await;
+        if state.host_status == DeviceHostStatus::Disabled {
+            return false;
+        }
+        let resolved = self
+            .devices
+            .resolve_device_alias(LOCAL_DEVICE_HOST_ID, device_id);
+        let matching: Vec<_> = state
+            .devices
+            .iter()
+            .filter(|d| {
+                d.host_id == LOCAL_DEVICE_HOST_ID
+                    && (d.id.eq_ignore_ascii_case(device_id)
+                        || d.id.eq_ignore_ascii_case(&resolved))
+            })
+            .collect();
+        if matching.is_empty()
+            || matching.iter().any(|d| d.paused == Some(true))
+            || matching
+                .iter()
+                .any(|d| d.physical && d.allow_control != Some(true))
+        {
+            return false;
+        }
+        if owner == "physical-ios-service" {
+            return self
+                .devices
+                .can_reclaim_stale_physical_ios_service_lease(&resolved)
+                .await;
+        }
+        if let Some(other_thread) = owner.strip_prefix("screen-cell:") {
+            let holder_has_open_session = state.sessions.iter().any(|s| {
+                s.host_id == LOCAL_DEVICE_HOST_ID
+                    && s.thread_id == other_thread
+                    && (s.device_id.eq_ignore_ascii_case(device_id)
+                        || s.device_id.eq_ignore_ascii_case(&resolved))
+            });
+            return !holder_has_open_session;
+        }
+        false
     }
 }
 
@@ -154,6 +215,12 @@ impl PhoneEngineBridge for DevicePhoneBridge {
     async fn revoke_device_control(&self, device_id: &str) {
         if let Some(engine) = self.engine.upgrade() {
             engine.revoke_device_control(device_id).await;
+        }
+    }
+
+    async fn release_thread_control(&self, device_id: &str, thread_id: &str) {
+        if let Some(engine) = self.engine.upgrade() {
+            engine.release_thread_control(device_id, thread_id).await;
         }
     }
 

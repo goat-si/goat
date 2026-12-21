@@ -14,7 +14,7 @@ use chrono::Timelike;
 use super::cursor::{FileCursor, compute_head_hash};
 use super::pricing::calculate_cost;
 use super::pricing_catalog::{PricingCatalog, calculate_cost_with_catalog};
-use super::scanner::extract_file_identity;
+use super::scanner::{extract_file_identity, split_sqlite_identity, sqlite_wal_stamp};
 use super::types::{TokenCounts, UsageEvent, UsageProvider};
 
 pub(super) struct FileIdentityProbe {
@@ -47,7 +47,18 @@ const MAX_ARCHIVED_FILE_CURSORS: usize = 256;
 /// before older days collapse into per-(provider, model) all-time rollup rows.
 const MAX_ARCHIVED_ROLLUP_BUCKETS: usize = 4096;
 
+fn is_unverified_sqlite_cursor(cursor: &FileCursor) -> bool {
+    cursor.head_len == 0
+        && cursor
+            .head_hash
+            .as_deref()
+            .is_some_and(|hash| hash.starts_with("sqlite-"))
+}
+
 fn head_hash_matches(cursor: &FileCursor, path: &Path, opened: &mut Option<File>) -> bool {
+    if is_unverified_sqlite_cursor(cursor) {
+        return false;
+    }
     if cursor.head_len == 0 {
         return true;
     }
@@ -63,6 +74,11 @@ fn head_hash_matches(cursor: &FileCursor, path: &Path, opened: &mut Option<File>
             opened.insert(f)
         }
     };
+    if let Some((expected_db_hash, expected_wal_stamp)) = split_sqlite_identity(expected_hash) {
+        return compute_head_hash(file, cursor.head_len)
+            .is_ok_and(|actual| actual == expected_db_hash)
+            && sqlite_wal_stamp(path) == expected_wal_stamp;
+    }
     compute_head_hash(file, cursor.head_len).is_ok_and(|actual| actual == expected_hash)
 }
 
@@ -367,12 +383,15 @@ pub(super) fn archive_cursor_preserving_totals(archived: &mut Vec<FileCursor>, c
         if is_rollup_archive_cursor(existing) || existing.provider != cursor.provider {
             return false;
         }
-        // Only match by `(dev, inode)` when head digests do not disagree.
-        let head_compatible = existing.head_len == 0
-            || cursor.head_len == 0
-            || (existing.head_len == cursor.head_len
-                && existing.head_hash.is_some()
-                && existing.head_hash == cursor.head_hash);
+        // Only match by `(dev, inode)` when head digests do not disagree and never merge
+        // unverified SQLite cursors that lack a content digest.
+        let head_compatible = !is_unverified_sqlite_cursor(existing)
+            && !is_unverified_sqlite_cursor(&cursor)
+            && (existing.head_len == 0
+                || cursor.head_len == 0
+                || (existing.head_len == cursor.head_len
+                    && existing.head_hash.is_some()
+                    && existing.head_hash == cursor.head_hash));
         if existing.inode.is_some()
             && existing.dev.is_some()
             && cursor.inode.is_some()

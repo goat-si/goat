@@ -42,10 +42,13 @@ mod callback_dispatch;
 mod codec;
 mod lifecycle;
 mod manager;
+mod terminal_binary;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_dispatch;
+#[cfg(test)]
+mod tests_terminal_binary;
 
 pub use codec::{Z1Processor, is_speech_route};
 use manager::{ManagerInner, guard_ffi};
@@ -239,6 +242,34 @@ pub struct PenCloseEvent {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiTerminalBinaryOutputFrame {
+    pub sub_id: String,
+    pub terminal_id: String,
+    pub epoch: u64,
+    pub position: u64,
+    pub gap: bool,
+    pub reset: bool,
+    /// Raw untouched PTY bytes (no lossy UTF-8 conversion).
+    pub data: Vec<u8>,
+}
+
+impl From<goat2_client_core::domains::terminal::DecodedTerminalOutput>
+    for FfiTerminalBinaryOutputFrame
+{
+    fn from(v: goat2_client_core::domains::terminal::DecodedTerminalOutput) -> Self {
+        Self {
+            sub_id: v.sub_id,
+            terminal_id: v.terminal_id,
+            epoch: v.epoch,
+            position: v.position,
+            gap: v.gap,
+            reset: v.reset,
+            data: v.data,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct PenTransportStats {
     pub active_sockets: u64,
     pub pending_opens: u64,
@@ -419,6 +450,101 @@ pub fn pen_node_id_from_sign_pub(sign_pub_b64: String) -> Result<String, PenTran
     })
 }
 
+/// Returns `true` when `data` begins with the 2-byte `T1` magic (`terminal_ws.binary/1`).
+#[uniffi::export]
+pub fn pen_is_terminal_binary_frame(data: Vec<u8>) -> bool {
+    goat2_client_core::domains::terminal::is_terminal_binary_frame(&data)
+}
+
+/// Decodes one `T1` (`terminal_ws.binary/1`) binary PTY output frame into raw bytes without lossy UTF-8 conversion.
+#[uniffi::export]
+pub fn pen_decode_terminal_binary_frame(
+    data: Vec<u8>,
+) -> Result<FfiTerminalBinaryOutputFrame, PenTransportError> {
+    guard_ffi(None, || {
+        goat2_client_core::domains::terminal::decode_terminal_output(&data)
+            .map(Into::into)
+            .map_err(|e| PenTransportError::InvalidArgument {
+                reason: e.to_string(),
+            })
+    })
+}
+
+/// Encodes one `T1` (`terminal_ws.binary/1`) binary PTY output frame (round-trip / test harness support).
+#[uniffi::export]
+pub fn pen_encode_terminal_binary_frame(
+    sub_id: String,
+    terminal_id: String,
+    epoch: u64,
+    position: u64,
+    gap: bool,
+    reset: bool,
+    data: Vec<u8>,
+) -> Result<Vec<u8>, PenTransportError> {
+    guard_ffi(None, || {
+        goat2_client_core::domains::terminal::encode_terminal_output(
+            &sub_id,
+            &terminal_id,
+            epoch,
+            position,
+            gap,
+            reset,
+            &data,
+        )
+        .map_err(|e| PenTransportError::InvalidArgument {
+            reason: e.to_string(),
+        })
+    })
+}
+
+/// Decodes a legacy JSON `HostFrame::TerminalOutput` frame when `terminal_ws.binary/1` was not granted.
+#[uniffi::export]
+pub fn pen_decode_terminal_output_json_fallback(
+    json: String,
+) -> Result<FfiTerminalBinaryOutputFrame, PenTransportError> {
+    guard_ffi(None, || {
+        goat2_client_core::domains::terminal::decode_legacy_terminal_output_json(&json)
+            .map(Into::into)
+            .map_err(|e| PenTransportError::InvalidArgument {
+                reason: e.to_string(),
+            })
+    })
+}
+
+/// Encodes a client-to-host `ClientFrame::TerminalInput` JSON frame (`T1` is host-to-client only).
+#[uniffi::export]
+pub fn pen_encode_terminal_input_frame(
+    terminal_id: String,
+    data: String,
+    thread_id: Option<String>,
+    machine_node_id: Option<String>,
+    machine_name: Option<String>,
+) -> Result<String, PenTransportError> {
+    guard_ffi(None, || {
+        let machine = match (machine_node_id, machine_name) {
+            (Some(node_id), Some(name)) => {
+                Some(goat2_client_core::routing::WireMachineRef { node_id, name })
+            }
+            (None, None) => None,
+            _ => {
+                return Err(PenTransportError::InvalidArgument {
+                    reason: "machine_node_id and machine_name must both be set or both omitted"
+                        .into(),
+                });
+            }
+        };
+        goat2_client_core::domains::terminal::encode_terminal_input_json(
+            &terminal_id,
+            &data,
+            thread_id.as_deref(),
+            machine.as_ref(),
+        )
+        .map_err(|e| PenTransportError::InvalidArgument {
+            reason: e.to_string(),
+        })
+    })
+}
+
 /// After a network path change: every Rust dialer of the process forgets its relay winners and every resolved MagicDNS
 /// name is dropped (Go `mobile.ForgetRelayWinners`). Open sockets and tunnels are untouched. Needs no transport.
 #[uniffi::export]
@@ -512,6 +638,62 @@ impl PenTransportManager {
         req_id: String,
     ) -> Result<(), PenTransportError> {
         self.offer_schema_binary_inner(socket_id, req_id)
+    }
+
+    /// Offers `terminal_ws.binary/1` (raw `T1` PTY output framing) on an open socket and queues
+    /// the `transport_negotiate` JSON frame. Falls back cleanly to legacy JSON `terminal_output`
+    /// when the host does not grant `terminal_ws.binary/1`.
+    pub fn offer_terminal_binary(
+        &self,
+        socket_id: String,
+        req_id: String,
+    ) -> Result<(), PenTransportError> {
+        self.offer_transport_capabilities_inner(socket_id, req_id, false, false, true)
+    }
+
+    /// Sends one combined `transport_negotiate` offer (`client_ws.zstd/1`, SchemaBinary, and/or
+    /// `terminal_ws.binary/1`) on an open socket. Because hosts latch on the first valid offer,
+    /// callers wanting both `Z1` and `T1` should call this once on socket open.
+    pub fn offer_transport_capabilities(
+        &self,
+        socket_id: String,
+        req_id: String,
+        include_zstd: bool,
+        include_schema_binary: bool,
+        include_terminal_binary: bool,
+    ) -> Result<(), PenTransportError> {
+        self.offer_transport_capabilities_inner(
+            socket_id,
+            req_id,
+            include_zstd,
+            include_schema_binary,
+            include_terminal_binary,
+        )
+    }
+
+    /// Returns `true` iff the host granted `terminal_ws.binary/1` (`T1`) on `socket_id`.
+    pub fn is_terminal_binary_granted(&self, socket_id: String) -> bool {
+        self.is_terminal_binary_granted_inner(socket_id)
+    }
+
+    /// Encodes and queues one client-to-host `ClientFrame::TerminalInput` text frame on `socket_id`.
+    pub fn send_terminal_input(
+        &self,
+        socket_id: String,
+        terminal_id: String,
+        data: String,
+        thread_id: Option<String>,
+        machine_node_id: Option<String>,
+        machine_name: Option<String>,
+    ) -> Result<(), PenTransportError> {
+        self.send_terminal_input_inner(
+            socket_id,
+            terminal_id,
+            data,
+            thread_id,
+            machine_node_id,
+            machine_name,
+        )
     }
 
     /// Encodes `text` as a SchemaBinary S0 Control frame (GSB1) after SchemaBinary was granted

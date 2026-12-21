@@ -2,6 +2,7 @@ package si.goat.mobile.features.bots
 
 import org.json.JSONArray
 import org.json.JSONObject
+import si.goat.mobile.features.bots.chat.GoatBotActiveWorkItem
 import si.goat.mobile.features.bots.chat.GoatBotApprovalKind
 import si.goat.mobile.features.bots.chat.GoatBotApprovalOption
 import si.goat.mobile.features.bots.chat.GoatBotApprovalRequest
@@ -310,6 +311,7 @@ internal object LiveGoatBotFullSupport {
                     val answerIndex = ask?.selectedAnswer?.let { selected ->
                         options.indexOfFirst { it.equals(selected, ignoreCase = true) }.takeIf { it >= 0 }
                     }
+                    val answeredText = ask?.selectedAnswer?.takeIf { answerIndex == null && it.isNotBlank() }
                     if (text.isNotBlank() || options.isNotEmpty()) {
                         projected.add(
                             GoatBotEntry.Bot(
@@ -321,6 +323,7 @@ internal object LiveGoatBotFullSupport {
                                 answerIndex = answerIndex,
                                 askId = ask?.askId,
                                 questionId = ask?.questionId,
+                                answeredText = answeredText,
                             ),
                         )
                     }
@@ -483,6 +486,25 @@ internal object LiveGoatBotFullSupport {
         }
     }
 
+    fun buildActiveWork(
+        workTasks: List<GoatBotWorkTask>,
+        workspaceThreads: List<si.goat.mobile.core.models.ThreadSummary>,
+        botKey: String,
+        activeRawThreadId: String?,
+        effectiveEnvId: String?,
+    ): List<GoatBotActiveWorkItem> = LiveGoatBotActiveWorkAndRoutines.buildActiveWork(
+        workTasks, workspaceThreads, botKey, activeRawThreadId, effectiveEnvId,
+    )
+
+    fun activeWorkSignature(
+        workspaceThreads: List<si.goat.mobile.core.models.ThreadSummary>,
+        botKey: String,
+        activeRawThreadId: String?,
+        effectiveEnvId: String?,
+    ): List<String> = LiveGoatBotActiveWorkAndRoutines.activeWorkSignature(
+        workspaceThreads, botKey, activeRawThreadId, effectiveEnvId,
+    )
+
     fun parseWorkTasks(rawJson: String, environmentId: String? = null): List<GoatBotWorkTask> {
         val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return emptyList()
         val botWorkObj = root.optJSONObject("botWork") ?: root.optJSONObject("value")?.optJSONObject("botWork")
@@ -568,6 +590,8 @@ internal object LiveGoatBotFullSupport {
                         threads = threads,
                         ownThread = threads.firstOrNull(),
                         activityPreview = activityPreview,
+                        summary = t.string("summary"),
+                        snoozed = t.optBoolean("snoozed", false) || stateStr == "snoozed",
                     ),
                 )
             }
@@ -615,10 +639,10 @@ internal object LiveGoatBotFullSupport {
         rawJson: String,
         sessionAdapter: RustWave2BotSessionAdapter = RustWave2BotSessionAdapter.create(),
         environmentId: String = "default",
-    ): List<GoatBotRoutine> =
-        RustWave2BotSessionAdapter.decodeRoutinesEnvelope(
-            sessionAdapter.ingestRoutinesJson(environmentId, rawJson),
-        )
+    ): List<GoatBotRoutine> = LiveGoatBotActiveWorkAndRoutines.overlayRawRoutineErrors(
+        rawJson,
+        RustWave2BotSessionAdapter.decodeRoutinesEnvelope(sessionAdapter.ingestRoutinesJson(environmentId, rawJson)),
+    )
 
     internal fun parseRoutineSchedule(obj: JSONObject?): GoatBotRoutineSchedule =
         RustWave2BotSessionAdapter.decodeRoutineSchedule(obj)

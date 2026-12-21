@@ -14,7 +14,7 @@
     "canReadThreadSnapshot": true,
     "canRollbackThread": true,
     "canForkThread": true,
-    "canForkFromTurn": true,
+    "canForkFromTurn": false,
     "canForkFromSubagentThread": false,
     "exposesNativeThreadId": true,
     "forkHonorsTargetCwd": true

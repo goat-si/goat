@@ -314,7 +314,10 @@ async fn batch_halts_immediately_on_guard_refusal_without_swallowing_refusal() {
     assert_eq!(reply.value["halted"], json!(true));
     assert_eq!(reply.value["haltedAtStep"], json!(1));
     assert_eq!(reply.value["finalVerdict"], json!("refused"));
-    assert_eq!(reply.value["refusal"]["code"], json!("policy_denied"));
+    assert_eq!(
+        reply.value["refusal"]["code"],
+        json!("secure_field_requires_fill_secret")
+    );
     let steps = reply.value["steps"].as_array().unwrap();
     assert_eq!(
         steps.len(),
@@ -322,7 +325,7 @@ async fn batch_halts_immediately_on_guard_refusal_without_swallowing_refusal() {
         "step 2 must NOT execute after step 1 refusal"
     );
     assert_eq!(steps[1]["verdict"], json!("refused"));
-    assert_eq!(steps[1]["code"], json!("policy_denied"));
+    assert_eq!(steps[1]["code"], json!("secure_field_requires_fill_secret"));
     assert!(driver.tapped_refs().is_empty());
 }
 

@@ -16,11 +16,37 @@ impl Goat2PhoneAdapter {
         y: f64,
         hold_ms: Option<u64>,
     ) -> Option<CommandReceipt> {
-        let target = target.into();
+        self.try_atomic_tap_point_inner(target.into(), x, y, hold_ms, false)
+            .await
+    }
+
+    /// Same as [`Self::try_atomic_tap_point`], called immediately after `coverRecheck` cleared a
+    /// `target_covered` (`NotSent`) refusal from `act(Tap)`: reuses the foreground/surface
+    /// verification just performed milliseconds earlier without repeating `probe_foreground` or
+    /// `observe_background`, while still enforcing taint, curtain, control epoch, policy, cached
+    /// secure-box screening, and on-dispatch `expectedForegroundBundle`.
+    pub async fn try_atomic_tap_point_after_cover_recheck(
+        &self,
+        target: impl Into<CommandTarget>,
+        x: f64,
+        y: f64,
+    ) -> Option<CommandReceipt> {
+        self.try_atomic_tap_point_inner(target.into(), x, y, None, true)
+            .await
+    }
+
+    async fn try_atomic_tap_point_inner(
+        &self,
+        target: CommandTarget,
+        x: f64,
+        y: f64,
+        hold_ms: Option<u64>,
+        after_cover_recheck: bool,
+    ) -> Option<CommandReceipt> {
         if !self.use_sidecar_for(&target.device_id).await {
             return None;
         }
-        let (caps, _) = self.sidecar_capabilities_with_peer().await;
+        let (caps, expected_peer) = self.sidecar_capabilities_with_peer().await;
         if !caps.tap_point {
             return None;
         }
@@ -78,20 +104,75 @@ impl Goat2PhoneAdapter {
                 }),
             });
         }
-        // Require fresh AX secure-box screening for raw coordinate taps whenever the sidecar
-        // does not advertise on-device atomic secure screening.
-        let require_fresh_secure_boxes = !caps.atomic_swipe_secure_screening;
-        let verified_fg = match self
-            .verify_sidecar_mutation_foreground(
-                &target,
-                "phone.tapPoint",
-                None,
-                require_fresh_secure_boxes,
-            )
-            .await
-        {
-            Ok(fg) => fg,
-            Err(refusal) => return Some(refusal),
+        let preverified_cover_fg = if after_cover_recheck && caps.foreground_binding {
+            let cached = self
+                .last_observed
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&target.device_id)
+                .cloned();
+            if let Some(obs) = cached
+                && !obs.mutated_since_observe
+                && obs.locked == Some(false)
+                && !obs.secure_screen_detected
+                && obs.secure_boxes_complete
+                && obs
+                    .foreground_verified_at
+                    .or(obs.observed_at)
+                    .is_some_and(|at| at.elapsed() <= foreground::FRESH_OBSERVATION_FAST_PATH_TTL)
+                && let Some(fg) = obs.foreground_bundle
+                && expected_peer.is_some()
+            {
+                let platform = self.resolve_device_platform(&target.device_id).await;
+                if let PolicyDecision::Deny { code, reason } =
+                    self.policy_guard.evaluate(&PolicyContext {
+                        device_id: target.device_id.clone(),
+                        platform,
+                        foreground_bundle: Some(fg.clone()),
+                        allow_control: true,
+                        method: "phone.tapPoint".to_owned(),
+                        is_mutating: true,
+                        secret_handle: None,
+                    })
+                {
+                    return Some(CommandReceipt {
+                        verdict: CommandVerdict::Refused,
+                        effect: ActionEffect::NotSent,
+                        snapshot_id: None,
+                        error_code: Some(code),
+                        nothing_sent: true,
+                        detail: json!({ "method": "phone.tapPoint", "reason": reason }),
+                    });
+                }
+                Some(VerifiedSidecarForeground {
+                    bundle: Some(fg),
+                    expected_peer,
+                })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let verified_fg = match preverified_cover_fg {
+            Some(fg) => fg,
+            None => {
+                // Require fresh AX secure-box screening for raw coordinate taps whenever the sidecar
+                // does not advertise on-device atomic secure screening.
+                let require_fresh_secure_boxes = !caps.atomic_swipe_secure_screening;
+                match self
+                    .verify_sidecar_mutation_foreground(
+                        &target,
+                        "phone.tapPoint",
+                        None,
+                        require_fresh_secure_boxes,
+                    )
+                    .await
+                {
+                    Ok(fg) => fg,
+                    Err(refusal) => return Some(refusal),
+                }
+            }
         };
         if let Some(refusal) =
             self.check_cached_swipe_security_coords(&target.device_id, x, y, x, y)
@@ -117,6 +198,9 @@ impl Goat2PhoneAdapter {
         {
             Ok(mut receipt) => {
                 crate::refusal::normalize_policy_denied_receipt(&mut receipt);
+                if receipt.effect != ActionEffect::NotSent {
+                    self.mark_mutated_since_observe(&target.device_id);
+                }
                 if receipt.effect.is_tainting() {
                     self.mark_adapter_tainted(&target.device_id);
                 }
@@ -125,6 +209,7 @@ impl Goat2PhoneAdapter {
             }
             Err(PhoneError::Unimplemented(_)) => None,
             Err(err) => {
+                self.mark_mutated_since_observe(&target.device_id);
                 if matches!(err, PhoneError::Transport(_)) {
                     self.mark_adapter_tainted(&target.device_id);
                 }

@@ -13,6 +13,7 @@ import si.goat.mobile.features.bots.BotRosterEntry
 import si.goat.mobile.features.bots.BotRosterPersistence
 import si.goat.mobile.features.bots.BotRosterSnapshot
 import si.goat.mobile.features.bots.BotTapAction
+import si.goat.mobile.features.bots.chat.GoatBotVisitStore
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.transport.FleetKeyValueStore
@@ -56,6 +57,7 @@ internal class BotsTabState(
     var creating by mutableStateOf(false)
     var refreshError by mutableStateOf<String?>(null)
     var showAll by mutableStateOf(false)
+    var hiddenOpen by mutableStateOf(false)
     var revision by mutableIntStateOf(0); private set
     private var onBotsTab = false
     private var navigationRevision = 0L
@@ -69,6 +71,7 @@ internal class BotsTabState(
 
     init {
         BotRosterPersistence.shared.attachStore(storage)
+        GoatBotVisitStore.attachStore(storage)
         synchronizeSelection(client.workspace.value)
     }
     suspend fun observeFleet() {
@@ -107,7 +110,7 @@ internal class BotsTabState(
             else -> Unit
         }
         synchronizedMachineId = id
-        fleet.select(id); fleetState = fleet.state; showAll = false; selectionRevision++
+        fleet.select(id); fleetState = fleet.state; showAll = false; hiddenOpen = false; selectionRevision++
     }
     fun toggleMachinePin(id: String) { fleet.togglePin(id); fleetState = fleet.state }
     fun sections(computer: String, entries: List<BotRosterEntry>): RosterSections =

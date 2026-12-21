@@ -55,7 +55,7 @@ internal const val THREAD_REF_MAX_LABEL_CHARS = 28
  * to [parseMarkdownBlocks] (which routes through Rust `markdown_ffi` via `parseRichBlocks`).
  */
 internal object ThreadMarkdownBlockCache {
-    private const val MAX_ENTRIES: Int = 256
+    private const val MAX_ENTRIES: Int = 512
     private const val MAX_CACHED_CHARS: Int = 32_768
     private val lock = Any()
     private val lru = object : LinkedHashMap<String, List<MarkdownBlock>>(64, 0.75f, true) {
@@ -80,6 +80,14 @@ internal object ThreadMarkdownBlockCache {
         }
         return parsed
     }
+
+    fun clear() {
+        synchronized(lock) {
+            lru.clear()
+        }
+    }
+
+    internal fun cachedEntryCountForTests(): Int = synchronized(lock) { lru.size }
 
     internal fun clearForTests() {
         synchronized(lock) {

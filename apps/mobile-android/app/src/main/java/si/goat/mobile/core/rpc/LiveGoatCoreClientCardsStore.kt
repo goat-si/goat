@@ -81,8 +81,10 @@ internal class LiveGoatCoreClientCardsStore(
     private val cardsCursorByEnv = ConcurrentHashMap<String, String>()
     private val listPageSubIds = ConcurrentHashMap.newKeySet<String>()
     private val pinOrderKeyByScopedId = ConcurrentHashMap<String, String>()
+    private val catchupGuard = LiveGoatCoreClientCardsCatchupGuard()
 
     internal val publishCardsCount = AtomicLong(0L)
+    internal val dedupedCaughtUpCount: AtomicLong get() = catchupGuard.dedupedCaughtUpCount
 
     private val _projectsVersion = MutableStateFlow(0L)
     val projectsVersion: StateFlow<Long> = _projectsVersion
@@ -183,13 +185,7 @@ internal class LiveGoatCoreClientCardsStore(
 
     fun cardPagesFor(environmentId: String? = null, projectKey: String? = null): List<ProjectCardPageRecord> =
         synchronized(cardsLock) {
-            cardPagesByEnv.values.flatten().filter { page ->
-                val envMatch = environmentId == null || page.environmentId == environmentId || page.nodeId == environmentId
-                val projTitle = page.projectId?.let { projectNamesByEnv[page.environmentId]?.get(it) }
-                val projMatch = projectKey == null || page.projectId == projectKey ||
-                    (projTitle != null && projTitle.equals(projectKey, ignoreCase = true))
-                envMatch && projMatch
-            }
+            LiveGoatCoreClientCardsPolicy.filterCardPages(cardPagesByEnv, projectNamesByEnv, environmentId, projectKey)
         }
 
     fun projectsForEnvironment(environmentId: String): List<LiveProjectRecord> =
@@ -200,17 +196,7 @@ internal class LiveGoatCoreClientCardsStore(
     }
 
     fun allNewTaskProjects(): List<NewTaskProject> = synchronized(cardsLock) {
-        projectsByEnv.flatMap { (envId, list) ->
-            list.map { proj ->
-                NewTaskProject(
-                    id = proj.id,
-                    environmentId = envId,
-                    title = proj.title,
-                    workspaceRoot = proj.workspaceRoot,
-                    isArchived = proj.archived,
-                )
-            }
-        }
+        LiveGoatCoreClientCardsPolicy.projectNewTaskProjects(projectsByEnv)
     }
 
     fun markThreadVisitedLocally(scopedId: String, visitedAtEpochMs: Long) {
@@ -230,12 +216,14 @@ internal class LiveGoatCoreClientCardsStore(
             }
             cardsDirty = true
             metadataDirty = true
+            catchupGuard.recordAllEnvironmentsMutated(cardsByEnv.keys)
         }
         flushCardsNow(forceIfDirtyOnly = true)
     }
 
     fun onEnvironmentDisconnected(environmentId: String) {
         val needsFlush = synchronized(cardsLock) {
+            catchupGuard.onEnvironmentDisconnected(environmentId)
             val wasResetting = resettingCardEnvs.remove(environmentId)
             wasResetting && (cardsDirty || metadataDirty || paginationDirty)
         }
@@ -244,6 +232,7 @@ internal class LiveGoatCoreClientCardsStore(
 
     fun clearEnvironment(environmentId: String) {
         synchronized(cardsLock) {
+            catchupGuard.clearEnvironment(environmentId)
             authoritativeCardEnvs.remove(environmentId)
             resettingCardEnvs.remove(environmentId)
             partialCardEnvs.remove(environmentId)
@@ -280,30 +269,67 @@ internal class LiveGoatCoreClientCardsStore(
         val isPartial = synchronized(cardsLock) {
             environmentId in partialCardEnvs || cardPagesByEnv[environmentId]?.any { it.remaining > 0 } == true
         }
+        var cursorChanged = false
+        var effectiveCursor: String? = if (remoteNode.isEmpty()) {
+            cardsCursorByEnv[environmentId]
+        } else {
+            root.optJSONObject("cursor")?.toString()
+        }
         if (remoteNode.isEmpty()) {
             if (isPartial) {
-                cardsCursorByEnv.remove(environmentId)
-                onCardsCursorUpdatedProvider()?.invoke(environmentId, null)
+                cursorChanged = cardsCursorByEnv.remove(environmentId) != null
+                effectiveCursor = null
+                if (cursorChanged) onCardsCursorUpdatedProvider()?.invoke(environmentId, null)
             } else {
                 root.optJSONObject("cursor")?.let { cursorObj ->
-                    val updated = if (isDelta) {
-                        mergeCardsCursorDelta(cardsCursorByEnv[environmentId], cursorObj)
-                    } else {
-                        cursorObj.toString()
+                    val prev = cardsCursorByEnv[environmentId]
+                    val updated = if (isDelta) mergeCardsCursorDelta(prev, cursorObj) else cursorObj.toString()
+                    effectiveCursor = updated
+                    if (!LiveGoatCoreClientCardsCatchupGuard.cursorsSemanticallyEqual(prev, updated)) {
+                        cardsCursorByEnv[environmentId] = updated
+                        cursorChanged = true
+                        onCardsCursorUpdatedProvider()?.invoke(environmentId, updated)
                     }
-                    cardsCursorByEnv[environmentId] = updated
-                    onCardsCursorUpdatedProvider()?.invoke(environmentId, updated)
                 }
             }
         }
-        val count = synchronized(cardsLock) {
-            authoritativeCardEnvs.add(environmentId)
-            resettingCardEnvs.remove(environmentId)
-            cardsByEnv[environmentId]?.size ?: 0
+        var invokeCaughtUpInline = false
+        val (count, action) = synchronized(cardsLock) {
+            val wasAuthoritative = !authoritativeCardEnvs.add(environmentId)
+            val wasResetting = resettingCardEnvs.remove(environmentId)
+            val cardCount = cardsByEnv[environmentId]?.size ?: 0
+            val hasDirty = cardsDirty || metadataDirty || paginationDirty
+            val decision = catchupGuard.evaluateCaughtUp(
+                environmentId = environmentId,
+                remoteNode = remoteNode,
+                effectiveCursor = effectiveCursor,
+                cardCount = cardCount,
+                isPartial = isPartial,
+                hasDirtyState = hasDirty,
+                cursorChanged = cursorChanged,
+                wasResetting = wasResetting,
+                wasAuthoritative = wasAuthoritative,
+                otherEnvsResetting = resettingCardEnvs.isNotEmpty(),
+                coalesceEnabled = coalesceScope != null && !coalesceYieldOnly,
+                nowMs = clockMs(),
+            )
+            if (remoteNode.isEmpty() && decision != LiveGoatCoreClientCardsCatchupGuard.CaughtUpAction.SKIP_DUPLICATE) {
+                val reqGen = if (hasDirty) cardsSnapshotGen + 1L else cardsSnapshotGen
+                invokeCaughtUpInline = !catchupGuard.deferCaughtUpUntilPublished(environmentId, reqGen)
+            }
+            cardCount to decision
         }
+        if (action == LiveGoatCoreClientCardsCatchupGuard.CaughtUpAction.SKIP_DUPLICATE) return
         GoatCoreLog.i("Cards caught up env=$environmentId count=$count partial=$isPartial")
-        flushCardsNow(forceIfDirtyOnly = true, waitForInFlightPublish = true)
-        onCardsCaughtUpProvider()?.invoke(environmentId)
+        when (action) {
+            LiveGoatCoreClientCardsCatchupGuard.CaughtUpAction.COALESCE_PUBLISH -> schedulePublishCards()
+            LiveGoatCoreClientCardsCatchupGuard.CaughtUpAction.FLUSH_NOW ->
+                flushCardsNow(forceIfDirtyOnly = true, waitForInFlightPublish = true)
+            LiveGoatCoreClientCardsCatchupGuard.CaughtUpAction.NO_FLUSH_NEEDED,
+            LiveGoatCoreClientCardsCatchupGuard.CaughtUpAction.SKIP_DUPLICATE,
+            -> Unit
+        }
+        if (invokeCaughtUpInline) onCardsCaughtUpProvider()?.invoke(environmentId)
     }
 
     fun handleCardPageFrame(environmentId: String, root: JSONObject) {
@@ -333,6 +359,7 @@ internal class LiveGoatCoreClientCardsStore(
                 becamePartial = true
             }
             paginationDirty = true
+            catchupGuard.recordMutation(environmentId)
             cardsPublishJob?.isActive == true || environmentId in resettingCardEnvs
         }
         if (becamePartial) {
@@ -344,39 +371,17 @@ internal class LiveGoatCoreClientCardsStore(
 
     fun handleProjectsFrame(environmentId: String, root: JSONObject) {
         val arr = root.optJSONArray("projects") ?: return
-        val map = LinkedHashMap<String, String>(arr.length())
-        val roots = LinkedHashMap<String, String>(arr.length())
-        val records = ArrayList<LiveProjectRecord>(arr.length())
-        for (i in 0 until arr.length()) {
-            val proj = arr.optJSONObject(i) ?: continue
-            val id = proj.optNonNullString("id").trim()
-            if (id.isEmpty()) continue
-            val workspaceRoot = proj.optNonNullString("workspaceRoot").trim()
-            val title = proj.optNonNullString("title").trim()
-                .ifEmpty { proj.optNonNullString("name").trim() }
-                .ifEmpty { LiveGoatCoreClientProjections.lastPathSegment(workspaceRoot).orEmpty() }
-            if (title.isNotEmpty()) map[id] = title
-            if (workspaceRoot.isNotEmpty()) roots[id] = workspaceRoot
-            records.add(
-                LiveProjectRecord(
-                    id = id,
-                    title = title.ifEmpty { id },
-                    workspaceRoot = workspaceRoot,
-                    pinned = proj.optBoolean("pinned", proj.optNonNullString("pinnedAt").isNotBlank()),
-                    archived = proj.optBoolean("archived", proj.optNonNullString("archivedAt").isNotBlank()),
-                ),
-            )
-        }
+        val parsed = LiveGoatCoreClientCardsPolicy.parseProjectsPayload(arr)
         val updatedProjectsByScopedId = LinkedHashMap<String, String>()
         synchronized(cardsLock) {
-            projectNamesByEnv[environmentId] = map
-            projectRootsByEnv[environmentId] = roots
-            projectsByEnv[environmentId] = records
+            projectNamesByEnv[environmentId] = parsed.namesById
+            projectRootsByEnv[environmentId] = parsed.rootsById
+            projectsByEnv[environmentId] = parsed.records
             val envCards = cardsByEnv[environmentId]
             if (envCards != null) {
                 for ((scopedId, summary) in envCards.entries.toList()) {
                     val pid = cardProjectIdByScopedId[scopedId] ?: continue
-                    val resolvedTitle = map[pid] ?: continue
+                    val resolvedTitle = parsed.namesById[pid] ?: continue
                     if (summary.projectName != resolvedTitle) {
                         envCards[scopedId] = summary.copy(projectName = resolvedTitle)
                         updatedProjectsByScopedId[scopedId] = resolvedTitle
@@ -391,7 +396,10 @@ internal class LiveGoatCoreClientCardsStore(
             }
         }
         if (updatedProjectsByScopedId.isNotEmpty()) {
-            synchronized(cardsLock) { cardsDirty = true }
+            synchronized(cardsLock) {
+                cardsDirty = true
+                catchupGuard.recordMutation(environmentId)
+            }
             schedulePublishCards()
         }
         onFleetUpdated()
@@ -444,6 +452,7 @@ internal class LiveGoatCoreClientCardsStore(
             cardsDirty = true
             metadataDirty = true
             paginationDirty = true
+            catchupGuard.onCardsReset(environmentId, remoteNodeId)
         }
         if (remoteNodeId.isEmpty()) {
             cardsCursorByEnv.remove(environmentId)
@@ -552,6 +561,7 @@ internal class LiveGoatCoreClientCardsStore(
                 val appliedSeq = card.optLong("appliedSeq", 0L)
                 if (appliedSeq > 0L) latestSeqByThread.merge(parsed.first.id, appliedSeq, ::maxOf)
             }
+            if (anyDirty) catchupGuard.recordMutation(environmentId)
         }
         if (newlyOverflowed) {
             onCardsCursorUpdatedProvider()?.invoke(environmentId, cardsCursorByEnv[environmentId])
@@ -581,6 +591,7 @@ internal class LiveGoatCoreClientCardsStore(
             }
             if (r1) cardsDirty = true
             if (r2) metadataDirty = true
+            if (r1 || r2) catchupGuard.recordMutation(transportEnvironmentId)
             r1 || r2
         }
         if (removed) schedulePublishCards()
@@ -598,27 +609,17 @@ internal class LiveGoatCoreClientCardsStore(
         synchronized(cardsLock) {
             val envCards = cardsByEnv[environmentId] ?: return
             val existing = envCards[scopedId] ?: return
-            val nextRunning = runningOverride ?: existing.isRunning
-            val nextStatus = when {
-                runningOverride == true -> ThreadListStatus.WORKING
-                runningOverride == false && (existing.threadStatus == ThreadListStatus.WORKING || existing.threadStatus == ThreadListStatus.WAITING) ->
-                    if (existing.needsAttention) ThreadListStatus.APPROVAL else ThreadListStatus.READY
-                else -> existing.threadStatus
-            }
-            val nextExcerpt = excerptOverride?.takeIf { it.isNotBlank() } ?: existing.lastMessagePreview
-            val nextUpdated = maxOf(existing.updatedEpochMs, eventTsMs)
-            val updated = existing.copy(
-                isRunning = nextRunning,
-                threadStatus = nextStatus,
-                lastMessagePreview = nextExcerpt,
-                updatedEpochMs = nextUpdated,
-                updatedRelativeLabel = LiveGoatCoreClientProjections.formatRelativeTime(nextUpdated, nowMs),
-                activeRunStartedAtMs = if (nextRunning) existing.activeRunStartedAtMs ?: eventTsMs else null,
-                workingDurationLabel = if (nextRunning) existing.workingDurationLabel else null,
+            val updated = LiveGoatCoreClientCardsPolicy.applyThreadEventToCard(
+                existing = existing,
+                runningOverride = runningOverride,
+                excerptOverride = excerptOverride,
+                eventTsMs = eventTsMs,
+                nowMs = nowMs,
             )
             if (updated != existing) {
                 envCards[scopedId] = updated
                 cardsDirty = true
+                catchupGuard.recordMutation(environmentId)
                 changed = true
             }
         }
@@ -639,6 +640,7 @@ internal class LiveGoatCoreClientCardsStore(
                 if (updated != existing) {
                     envCards[scopedId] = updated
                     cardsDirty = true
+                    catchupGuard.recordMutation(environmentId)
                     cardsChanged = true
                 }
             }
@@ -689,6 +691,7 @@ internal class LiveGoatCoreClientCardsStore(
                 doPagination = paginationDirty || doCards
                 cardsDirty = false; metadataDirty = false; paginationDirty = false
                 snapshotGen = ++cardsSnapshotGen
+                catchupGuard.onPublishStarted(snapshotGen)
                 if (doCards || doMeta) {
                     val (deduped, meta) = LiveGoatCoreClientCardsPolicy.dedupCardsAndMetadata(
                         cardsByEnv = cardsByEnv,
@@ -709,49 +712,62 @@ internal class LiveGoatCoreClientCardsStore(
             if (waitForInFlightPublish) synchronized(cardsPublishLock) {}
             return
         }
-        val nextCursor = ThreadPageCursor(nextCursor = nextPage?.before, hasMore = nextPage != null)
-        val sorted = if (doCards) {
-            rawCards.sortedWith(compareByDescending<ThreadSummary> { it.isPinned }.thenByDescending { it.updatedEpochMs })
-        } else null
-        synchronized(cardsPublishLock) {
-            if (sorted != null) {
-                if (snapshotGen < lastPublishedCardsGen) return
-                lastPublishedCardsGen = snapshotGen
-                val applyPagination = doPagination && snapshotGen >= lastPublishedPaginationGen
-                if (applyPagination) lastPublishedPaginationGen = snapshotGen
-                publishCardsCount.incrementAndGet()
-                val metaChanged = allMeta != null && snapshotGen >= lastPublishedMetaGen && latestThreadsListMetadata != allMeta
-                if (metaChanged) {
-                    lastPublishedMetaGen = snapshotGen
-                    latestThreadsListMetadata = allMeta!!
-                }
-                var workspaceSliceChanged = false
-                workspaceFlow.update { current ->
-                    val nextCacheSummary = current.cacheSummary.copy(
-                        cachedThreadsCount = sorted.size,
-                        durableMetadataPreserved = true,
-                    )
-                    val targetPagination = if (applyPagination) nextCursor else current.threadPagination
-                    // ThreadsViewModel.workspaceSliceFlow drops cacheSummary-only updates; reset per CAS retry.
-                    workspaceSliceChanged = current.threads != sorted || current.threadPagination != targetPagination
-                    if (!workspaceSliceChanged && current.cacheSummary == nextCacheSummary) current else {
-                        current.copy(threads = sorted, cacheSummary = nextCacheSummary, threadPagination = targetPagination)
+        var published = false
+        try {
+            val nextCursor = ThreadPageCursor(nextCursor = nextPage?.before, hasMore = nextPage != null)
+            val sorted = if (doCards) {
+                rawCards.sortedWith(compareByDescending<ThreadSummary> { it.isPinned }.thenByDescending { it.updatedEpochMs })
+            } else null
+            synchronized(cardsPublishLock) {
+                if (sorted != null) {
+                    if (snapshotGen >= lastPublishedCardsGen) {
+                        lastPublishedCardsGen = snapshotGen
+                        catchupGuard.recordPublish(clockMs())
+                        val applyPagination = doPagination && snapshotGen >= lastPublishedPaginationGen
+                        if (applyPagination) lastPublishedPaginationGen = snapshotGen
+                        publishCardsCount.incrementAndGet()
+                        val metaChanged = allMeta != null && snapshotGen >= lastPublishedMetaGen && latestThreadsListMetadata != allMeta
+                        if (metaChanged) {
+                            lastPublishedMetaGen = snapshotGen
+                            latestThreadsListMetadata = allMeta!!
+                        }
+                        var workspaceSliceChanged = false
+                        workspaceFlow.update { current ->
+                            val nextCacheSummary = current.cacheSummary.copy(
+                                cachedThreadsCount = sorted.size,
+                                durableMetadataPreserved = true,
+                            )
+                            val targetPagination = if (applyPagination) nextCursor else current.threadPagination
+                            // ThreadsViewModel.workspaceSliceFlow drops cacheSummary-only updates; reset per CAS retry.
+                            workspaceSliceChanged = current.threads != sorted || current.threadPagination != targetPagination
+                            if (!workspaceSliceChanged && current.cacheSummary == nextCacheSummary) current else {
+                                current.copy(threads = sorted, cacheSummary = nextCacheSummary, threadPagination = targetPagination)
+                            }
+                        }
+                        if (metaChanged && !workspaceSliceChanged) _threadsListMetadata.notifyChanged()
                     }
-                }
-                if (metaChanged && !workspaceSliceChanged) _threadsListMetadata.notifyChanged()
-            } else {
-                if (doMeta && allMeta != null && snapshotGen >= lastPublishedMetaGen && latestThreadsListMetadata != allMeta) {
-                    lastPublishedMetaGen = snapshotGen
-                    latestThreadsListMetadata = allMeta!!
-                    _threadsListMetadata.notifyChanged()
-                }
-                if (doPagination && snapshotGen >= lastPublishedPaginationGen) {
-                    lastPublishedPaginationGen = snapshotGen
-                    workspaceFlow.update { current ->
-                        if (current.threadPagination == nextCursor) current else current.copy(threadPagination = nextCursor)
+                } else {
+                    if (doMeta && allMeta != null && snapshotGen >= lastPublishedMetaGen && latestThreadsListMetadata != allMeta) {
+                        lastPublishedMetaGen = snapshotGen
+                        latestThreadsListMetadata = allMeta!!
+                        _threadsListMetadata.notifyChanged()
+                    }
+                    if (doPagination && snapshotGen >= lastPublishedPaginationGen) {
+                        lastPublishedPaginationGen = snapshotGen
+                        workspaceFlow.update { current ->
+                            if (current.threadPagination == nextCursor) current else current.copy(threadPagination = nextCursor)
+                        }
                     }
                 }
             }
+            published = true
+        } finally {
+            if (!published) synchronized(cardsLock) { catchupGuard.onPublishAborted(snapshotGen) }
+        }
+        val readyCaughtUpEnvs = synchronized(cardsLock) { catchupGuard.onPublishCompleted(snapshotGen) }
+        if (readyCaughtUpEnvs.isNotEmpty()) {
+            val callback = onCardsCaughtUpProvider()
+            if (callback != null) readyCaughtUpEnvs.forEach(callback)
         }
     }
 
@@ -766,27 +782,13 @@ internal class LiveGoatCoreClientCardsStore(
         internal const val CAPABILITY_PUSH_V1: String = LiveGoatCoreClientCardsPolicy.CAPABILITY_PUSH_V1
         internal const val DEFAULT_PUSH_COALESCE_MS: Int = LiveGoatCoreClientCardsPolicy.DEFAULT_PUSH_COALESCE_MS
 
-        internal fun shouldIncludeRemoteCards(
-            environmentId: String,
-            activeEnvironmentId: String?,
-            pairedHostIds: Collection<String>,
-        ): Boolean = LiveGoatCoreClientCardsPolicy.shouldIncludeRemoteCards(
-            environmentId, activeEnvironmentId, pairedHostIds,
-        )
+        internal fun shouldIncludeRemoteCards(environmentId: String, activeEnvironmentId: String?, pairedHostIds: Collection<String>): Boolean =
+            LiveGoatCoreClientCardsPolicy.shouldIncludeRemoteCards(environmentId, activeEnvironmentId, pairedHostIds)
 
-        internal fun shouldSubscribeFullFleet(
-            environmentId: String,
-            activeEnvironmentId: String?,
-            pairedHostIds: Collection<String>,
-        ): Boolean = LiveGoatCoreClientCardsPolicy.shouldSubscribeFullFleet(
-            environmentId, activeEnvironmentId, pairedHostIds,
-        )
+        internal fun shouldSubscribeFullFleet(environmentId: String, activeEnvironmentId: String?, pairedHostIds: Collection<String>): Boolean =
+            LiveGoatCoreClientCardsPolicy.shouldSubscribeFullFleet(environmentId, activeEnvironmentId, pairedHostIds)
 
-        internal fun buildSetPushFrameIfSupported(
-            hostCapabilities: Set<String>,
-            coalesceMs: Int = DEFAULT_PUSH_COALESCE_MS,
-        ): JSONObject? = LiveGoatCoreClientCardsPolicy.buildSetPushFrameIfSupported(
-            hostCapabilities, coalesceMs,
-        )
+        internal fun buildSetPushFrameIfSupported(hostCapabilities: Set<String>, coalesceMs: Int = DEFAULT_PUSH_COALESCE_MS): JSONObject? =
+            LiveGoatCoreClientCardsPolicy.buildSetPushFrameIfSupported(hostCapabilities, coalesceMs)
     }
 }

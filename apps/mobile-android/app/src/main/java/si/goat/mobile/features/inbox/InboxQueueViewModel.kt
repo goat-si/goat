@@ -1,5 +1,6 @@
 package si.goat.mobile.features.inbox
 
+import android.content.Context
 import androidx.compose.runtime.staticCompositionLocalOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -13,6 +14,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.threads.responseCapability
 
 /** RN InboxTabScreen.tsx:75, 475-575. */
@@ -32,6 +34,7 @@ data class InboxActionState(
     val busy: Set<String> = emptySet(),
     val drafts: Map<InboxDraftKey, Map<String, InboxQuestionDraft>> = emptyMap(),
     val decisionDrafts: Map<InboxDraftKey, String> = emptyMap(),
+    val openedHandoffs: Map<String, InboxHandoffHuman> = emptyMap(),
     val errors: Map<String, String> = emptyMap(),
 )
 
@@ -53,6 +56,22 @@ class InboxQueueViewModel(
     val presentation = presentationState.asStateFlow()
     private val timers = mutableMapOf<String, Job>()
     private val sends = mutableSetOf<Job>()
+    private val handoffGenerations = mutableMapOf<String, Long>()
+    @Volatile private var handoffClipboard: HandoffExpiringClipboard? = null
+
+    fun clipboardFor(context: Context): HandoffExpiringClipboard =
+        handoffClipboard ?: HandoffExpiringClipboard(context).also { handoffClipboard = it }
+
+    fun attachHandoffClipboardForTest(clipboard: HandoffExpiringClipboard) {
+        handoffClipboard = clipboard
+    }
+
+    fun clearOpenedHandoffs(clearClipboard: Boolean = true) {
+        val ids = (handoffGenerations.keys + state.value.openedHandoffs.keys).toList()
+        ids.forEach { id -> handoffGenerations[id] = (handoffGenerations[id] ?: 0L) + 1L }
+        state.update { it.copy(openedHandoffs = emptyMap()) }
+        if (clearClipboard) handoffClipboard?.clearNow()
+    }
 
     init {
         scope.launch {
@@ -60,8 +79,26 @@ class InboxQueueViewModel(
                 val items = queue.items + listOfNotNull(queue.checkingItem)
                 val live = items.map(::draftKey).toSet()
                 val liveIds = items.map { it.id }.toSet()
-                state.update { it.copy(drafts = it.drafts.filterKeys { key -> key in live }, decisionDrafts = it.decisionDrafts.filterKeys { key -> key in live },
-                    errors = it.errors.filterKeys { id -> id in liveIds }) }
+                val removedHandoff = state.value.openedHandoffs.keys.any { it !in liveIds }
+                state.update {
+                    val mergedHandoffs = LinkedHashMap<String, InboxHandoffHuman>()
+                    for ((id, human) in it.openedHandoffs) {
+                        if (id in liveIds) mergedHandoffs[id] = human
+                    }
+                    for (item in items) {
+                        val liveHuman = item.handoffHuman
+                        if (liveHuman != null) {
+                            mergedHandoffs[item.id] = liveHuman
+                        }
+                    }
+                    it.copy(
+                        drafts = it.drafts.filterKeys { key -> key in live },
+                        decisionDrafts = it.decisionDrafts.filterKeys { key -> key in live },
+                        openedHandoffs = mergedHandoffs,
+                        errors = it.errors.filterKeys { id -> id in liveIds },
+                    )
+                }
+                if (removedHandoff) handoffClipboard?.clearNow()
             }
         }
     }
@@ -124,7 +161,7 @@ class InboxQueueViewModel(
             }
             val isApproving = decision in setOf("accept", "acceptForSession", "acceptAlways")
             val authorizer = biometricAuthorizer
-            if (isApproving && authorizer != null) {
+            if (isApproving && preLive.requiresBiometricPolicy() && authorizer != null) {
                 when (val authOutcome = authorizer.authorizeApproval("Authenticate to approve: ${preLive.title}")) {
                     InboxBiometricOutcome.Authorized -> Unit
                     InboxBiometricOutcome.Cancelled -> return@perform CoreActionResult.Rejected("Biometric approval cancelled.")
@@ -224,16 +261,46 @@ class InboxQueueViewModel(
     }
 
     fun handoff(item: InboxQueueItem, action: InboxHandoffAction) {
-        val live = current(item) ?: return
+        val rawLive = current(item) ?: return
+        val live = if (rawLive.id in state.value.openedHandoffs && !rawLive.handoffOpened) {
+            rawLive.copy(handoffOpened = true, handoffHuman = state.value.openedHandoffs[rawLive.id])
+        } else rawLive
         if (!enabled(live) || !live.allowsHandoff(action)) return
+        val gen = (handoffGenerations[live.id] ?: 0L) + 1L
+        handoffGenerations[live.id] = gen
         perform(live.id) {
-            val latest = current(live)
-            if (latest == null || !latest.allowsHandoff(action))
+            val latestRaw = current(live)
+            val latest = if (latestRaw != null && latestRaw.id in state.value.openedHandoffs && !latestRaw.handoffOpened) {
+                latestRaw.copy(handoffOpened = true, handoffHuman = state.value.openedHandoffs[latestRaw.id])
+            } else latestRaw
+            if (latest == null || !latest.allowsHandoff(action)) {
                 CoreActionResult.Rejected("This decision is no longer available to answer. Open its thread to continue.")
-            else try {
-                when (client.respondInboxHandoff(requireNotNull(latest.requestRef()), action)) {
-                    CoreActionResult.Accepted -> CoreActionResult.Accepted
-                    else -> CoreActionResult.Rejected("Could not answer the request. Try again.")
+            } else try {
+                if (action == InboxHandoffAction.OPENED) {
+                    when (val opened = client.openInboxHandoff(requireNotNull(latest.requestRef()))) {
+                        is CoreValueResult.Success -> {
+                            val resolved = current(live)?.handoffHuman ?: opened.value
+                            if (handoffGenerations[live.id] == gen && current(live) != null) {
+                                state.update { it.copy(openedHandoffs = it.openedHandoffs + (live.id to resolved)) }
+                            }
+                            CoreActionResult.Accepted
+                        }
+                        is CoreValueResult.Failure -> CoreActionResult.Rejected(
+                            opened.message.ifBlank { "Could not open this handoff. Check its status and your permissions." },
+                        )
+                    }
+                } else {
+                    when (val res = client.respondInboxHandoff(requireNotNull(latest.requestRef()), action)) {
+                        CoreActionResult.Accepted -> {
+                            handoffGenerations[live.id] = (handoffGenerations[live.id] ?: 0L) + 1L
+                            state.update { it.copy(openedHandoffs = it.openedHandoffs - live.id) }
+                            handoffClipboard?.clearNow()
+                            CoreActionResult.Accepted
+                        }
+                        is CoreActionResult.Rejected -> CoreActionResult.Rejected(res.message.ifBlank { "Could not answer the request. Try again." })
+                        is CoreActionResult.Unavailable -> CoreActionResult.Unavailable(res.reason.ifBlank { "Could not answer the request. Try again." })
+                        is CoreActionResult.QueuedOffline -> CoreActionResult.QueuedOffline(res.outboxId, res.message.ifBlank { "Could not answer the request. Try again." })
+                    }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -313,6 +380,7 @@ class InboxQueueViewModel(
 
     fun close() {
         flush()
+        clearOpenedHandoffs()
         scope.launch { sends.toList().joinAll(); scope.cancel() }
     }
 }

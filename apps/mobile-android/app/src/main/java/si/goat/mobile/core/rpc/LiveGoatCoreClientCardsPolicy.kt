@@ -3,9 +3,11 @@ package si.goat.mobile.core.rpc
 import android.content.SharedPreferences
 import org.json.JSONArray
 import org.json.JSONObject
+import si.goat.mobile.core.models.NewTaskProject
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.core.transport.FleetKeyValueStore
 import si.goat.mobile.features.threads.ThreadListItemMetadata
+import si.goat.mobile.features.threads.ThreadListStatus
 import java.util.TreeMap
 
 /**
@@ -21,6 +23,92 @@ internal object LiveGoatCoreClientCardsPolicy {
     const val MAX_PERSISTED_BASELINE_CARDS: Int = 256
     const val MAX_PERSISTED_BASELINE_BYTES_PER_ENV: Int = 256 * 1024
     const val MAX_PERSISTED_BASELINE_BYTES_TOTAL: Int = 512 * 1024
+
+    internal data class ParsedProjectsPayload(
+        val namesById: LinkedHashMap<String, String>,
+        val rootsById: LinkedHashMap<String, String>,
+        val records: ArrayList<LiveProjectRecord>,
+    )
+
+    fun parseProjectsPayload(arr: JSONArray): ParsedProjectsPayload {
+        val map = LinkedHashMap<String, String>(arr.length())
+        val roots = LinkedHashMap<String, String>(arr.length())
+        val records = ArrayList<LiveProjectRecord>(arr.length())
+        for (i in 0 until arr.length()) {
+            val proj = arr.optJSONObject(i) ?: continue
+            val id = proj.optNonNullString("id").trim()
+            if (id.isEmpty()) continue
+            val workspaceRoot = proj.optNonNullString("workspaceRoot").trim()
+            val title = proj.optNonNullString("title").trim()
+                .ifEmpty { proj.optNonNullString("name").trim() }
+                .ifEmpty { LiveGoatCoreClientProjections.lastPathSegment(workspaceRoot).orEmpty() }
+            if (title.isNotEmpty()) map[id] = title
+            if (workspaceRoot.isNotEmpty()) roots[id] = workspaceRoot
+            records.add(
+                LiveProjectRecord(
+                    id = id,
+                    title = title.ifEmpty { id },
+                    workspaceRoot = workspaceRoot,
+                    pinned = proj.optBoolean("pinned", proj.optNonNullString("pinnedAt").isNotBlank()),
+                    archived = proj.optBoolean("archived", proj.optNonNullString("archivedAt").isNotBlank()),
+                ),
+            )
+        }
+        return ParsedProjectsPayload(namesById = map, rootsById = roots, records = records)
+    }
+
+    fun projectNewTaskProjects(projectsByEnv: Map<String, List<LiveProjectRecord>>): List<NewTaskProject> =
+        projectsByEnv.flatMap { (envId, list) ->
+            list.map { proj ->
+                NewTaskProject(
+                    id = proj.id,
+                    environmentId = envId,
+                    title = proj.title,
+                    workspaceRoot = proj.workspaceRoot,
+                    isArchived = proj.archived,
+                )
+            }
+        }
+
+    fun filterCardPages(
+        cardPagesByEnv: Map<String, List<ProjectCardPageRecord>>,
+        projectNamesByEnv: Map<String, Map<String, String>>,
+        environmentId: String?,
+        projectKey: String?,
+    ): List<ProjectCardPageRecord> = cardPagesByEnv.values.flatten().filter { page ->
+        val envMatch = environmentId == null || page.environmentId == environmentId || page.nodeId == environmentId
+        val projTitle = page.projectId?.let { projectNamesByEnv[page.environmentId]?.get(it) }
+        val projMatch = projectKey == null || page.projectId == projectKey ||
+            (projTitle != null && projTitle.equals(projectKey, ignoreCase = true))
+        envMatch && projMatch
+    }
+
+    fun applyThreadEventToCard(
+        existing: ThreadSummary,
+        runningOverride: Boolean?,
+        excerptOverride: String?,
+        eventTsMs: Long,
+        nowMs: Long,
+    ): ThreadSummary {
+        val nextRunning = runningOverride ?: existing.isRunning
+        val nextStatus = when {
+            runningOverride == true -> ThreadListStatus.WORKING
+            runningOverride == false && (existing.threadStatus == ThreadListStatus.WORKING || existing.threadStatus == ThreadListStatus.WAITING) ->
+                if (existing.needsAttention) ThreadListStatus.APPROVAL else ThreadListStatus.READY
+            else -> existing.threadStatus
+        }
+        val nextExcerpt = excerptOverride?.takeIf { it.isNotBlank() } ?: existing.lastMessagePreview
+        val nextUpdated = maxOf(existing.updatedEpochMs, eventTsMs)
+        return existing.copy(
+            isRunning = nextRunning,
+            threadStatus = nextStatus,
+            lastMessagePreview = nextExcerpt,
+            updatedEpochMs = nextUpdated,
+            updatedRelativeLabel = LiveGoatCoreClientProjections.formatRelativeTime(nextUpdated, nowMs),
+            activeRunStartedAtMs = if (nextRunning) existing.activeRunStartedAtMs ?: eventTsMs else null,
+            workingDurationLabel = if (nextRunning) existing.workingDurationLabel else null,
+        )
+    }
 
     /** Zero-allocation exact UTF-8 byte length for enforcing byte caps accurately on CJK/emoji text. */
     fun utf8ByteLength(text: String): Int {

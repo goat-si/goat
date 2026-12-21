@@ -220,6 +220,7 @@ export function MobileBotWork(props: {
   const homeRemote = props.taskId ? (listData?.remoteWork ?? []) : history.remoteWork;
   const [olderHome, setOlderHome] = useState<"open" | "closing" | null>(null);
   const afterOlderHome = useAfterSheetGone(props.visible, Platform.OS !== "android", workOwner);
+  const afterHome = useAfterSheetGone(props.visible, Platform.OS !== "android", JSON.stringify([workOwner, sheet.generation]));
   // The task this sheet peeks at; its child work loads like a task screen's.
   const [peekTaskId, setPeekTaskId] = useState<ChannelTaskId | null>(null);
   const [board, setBoard] = useState<{ owner: string; generation: number; worker: { environmentId: EnvironmentId; threadId: ThreadId } } | null>(null);
@@ -271,10 +272,22 @@ export function MobileBotWork(props: {
     if (thread === null) props.onOpenTask(id, title);
     else props.onOpenThread({ environmentId: thread.environmentId, id: thread.threadId });
   };
-  const openTaskFromHome = (id: ChannelTaskId, title?: string) => {
-    closeSheet();
-    openTaskOrThread(id, title);
+  const resetSheet = () => {
+    setReturnKey(null);
+    setPeekTaskId(null);
+    setBoard(null);
+    setTaskFocus(null);
   };
+  // Push stack routes only after the iOS Modal has finished dismissing (onDismiss), matching
+  // Edit/Settings and olderHome so UIKit never collides modal dismissal with a stack push.
+  const openAfterHome = (go: () => void) => {
+    if (!open) return go();
+    afterHome.hold(go);
+    resetSheet();
+    setOpen(false);
+  };
+  const openTaskFromHome = (id: ChannelTaskId, title?: string) => openAfterHome(() => openTaskOrThread(id, title));
+  const openThreadFromHome = (thread: { readonly environmentId: EnvironmentId; readonly id: ThreadId }) => openAfterHome(() => props.onOpenThread(thread));
   // What the work list says about each task and thread; the machines follow its changes.
   const workKey = rows
     .map((row) =>
@@ -300,7 +313,10 @@ export function MobileBotWork(props: {
   // A scroll to an entry the list has not measured lands near it and is aimed again as it measures.
   const [homeScroll] = useState(createMobileBotHomeScroll);
   const [returnKey, setReturnKey] = useState<string | null>(null);
-  if (!open && returnKey !== null) setReturnKey(null);
+  if (!open && (returnKey !== null || taskFocus !== null)) {
+    if (returnKey !== null) setReturnKey(null);
+    if (taskFocus !== null) setTaskFocus(null);
+  }
   const scrollHome = (scroll: MobileBotHomeScrollTarget) =>
     homeScroll.scrollTo(() => listRef.current, scroll);
   if (open && props.focus && props.focus.seq !== focusSeq) {
@@ -398,10 +414,8 @@ export function MobileBotWork(props: {
   if (peekTaskId !== null && peekEntry === null && (listedTasks !== null || !enabled))
     setPeekTaskId(null);
   const closeSheet = () => {
-    setReturnKey(null);
-    setPeekTaskId(null);
-    setBoard(null);
-    setTaskFocus(null);
+    afterHome.cancel();
+    resetSheet();
     setOpen(false);
   };
   const newRoutine = props.onDraft
@@ -416,14 +430,12 @@ export function MobileBotWork(props: {
       closeSheet();
     });
   const reduceMotion = useReduceMotionEnabled();
-  const openTask = openTaskOrThread;
   // oxlint-disable-next-line goat/react-effect-budget -- Navigate to a task screen once the list a focused task waited on arrives without it.
   useEffect(() => {
     if (leaveFor === null || leftFor.current === leaveFor.seq) return;
     leftFor.current = leaveFor.seq;
-    setOpen(false);
-    openTask(leaveFor.id);
-  }, [leaveFor, openTask, setOpen]);
+    openTaskFromHome(leaveFor.id);
+  }, [leaveFor, openTaskFromHome]);
   // The system back (Android's button or gesture) leaves a peek before it leaves the sheet.
   const leavePeek = () => {
     if (
@@ -498,11 +510,8 @@ export function MobileBotWork(props: {
           }
           refreshRows={threads.refresh}
           turnsWaiting={props.turnsWaiting ?? []}
-          onOpenChat={props.chatBelow === false ? undefined : () => setOpen(false)}
-          onOpenTask={(id) => {
-            setOpen(false);
-            openTaskOrThread(id);
-          }}
+          onOpenChat={props.chatBelow === false ? undefined : closeSheet}
+          onOpenTask={(id) => openTaskFromHome(id)}
           quietWhenReady
         />
       ),
@@ -544,7 +553,7 @@ export function MobileBotWork(props: {
         environmentId,
         botId,
         capabilities?.goatBotThreadFollows === true ? threads.data?.followedThreads : undefined,
-        props.onOpenThread,
+        openThreadFromHome,
       ),
     );
     if (environmentId && enabled && capabilities?.goatBotTaskLookupSearch === true)
@@ -644,7 +653,7 @@ export function MobileBotWork(props: {
             detailSupported: enabled && capabilities?.goatBotChildWork === true,
             detailError: expandedChildren.error, detailPending: expandedChildren.isPending,
             detailGroups: expandedData?.groups ?? [], detailLinks: current.linksFor,
-            detailOpenThread: (thread) => { closeSheet(); props.onOpenThread(thread); },
+            detailOpenThread: openThreadFromHome,
             // Offline rows stay listed, but nothing can be opened or changed until it reconnects.
             canUpdate: actions.canUpdate,
             openable: enabled,
@@ -657,7 +666,7 @@ export function MobileBotWork(props: {
             onPeekTask: (id) => { setReturnKey(null); setPeekTaskId(id); },
             onOpenBoard: routineThreadId ? ({ worker }) => setBoard({ owner: workOwner, generation: sheet.generation, worker }) : undefined,
             onOpenTask: openTaskFromHome,
-            onOpenThread: (thread) => { closeSheet(); props.onOpenThread(thread); },
+            onOpenThread: openThreadFromHome,
             onUpdate: (input) => void actions.update(input),
             failed: threads.error !== null && threads.error !== undefined,
           }),
@@ -696,7 +705,14 @@ export function MobileBotWork(props: {
           onNewRoutine={newRoutine}
           checkInDraft={checkInDraft}
           onCheckInDraftChange={updateCheckIn}
-          onOpenSettings={props.onOpenSettings}
+          onOpenSettings={
+            props.onOpenSettings
+              ? (page) => {
+                  props.onOpenSettings?.(page);
+                  closeSheet();
+                }
+              : undefined
+          }
         />
       ),
     };
@@ -768,25 +784,44 @@ export function MobileBotWork(props: {
   const listed = task ?? (actions.lookup.state === "known" ? actions.lookup.task : null);
   const worker = choreWorker(listed, task ? rows : actions.lookup.state === "known" ? actions.lookup.result.codingRows : []);
   const [dismissed, setDismissed] = useState<ChannelTaskId | null>(null);
+  const [directPhase, setDirectPhase] = useState<{ taskId: ChannelTaskId; state: "closing" | "closed" } | null>(null);
+  const direct = Boolean(props.taskId && props.taskId !== dismissed && listed && worker && !threads.error && !children.error && !actions.approvalTask);
+  if (directPhase !== null && (!props.visible || !direct || directPhase.taskId !== props.taskId)) setDirectPhase(null);
+  const activeDirectPhase = directPhase !== null && directPhase.taskId === props.taskId ? directPhase.state : "open";
+  const afterDirect = useAfterSheetGone(props.visible, Platform.OS !== "android", JSON.stringify([workOwner, props.taskId ?? null, direct]));
+  const deferDirect = (go: () => void) => {
+    if (Platform.OS !== "android" && direct && props.visible && props.taskId) {
+      afterDirect.hold(go);
+      setDirectPhase({ taskId: props.taskId, state: "closing" });
+    } else go();
+  };
   const leaveTask = () => {
-    if (props.onBack) props.onBack();
+    if (activeDirectPhase !== "open") return;
+    if (props.onBack) deferDirect(props.onBack);
     else setDismissed(props.taskId ?? null);
+  };
+  const openDirectDetails = () => {
+    if (activeDirectPhase !== "open" || !worker) return;
+    deferDirect(() => props.onOpenThread({ environmentId: worker.environmentId, id: worker.threadId }));
   };
   const generalProps = {
     chips, visible: props.visible, connected: selected?.connected === true,
     canUpdate: actions.canUpdate, update: actions.update,
   };
-  const direct = props.taskId && props.taskId !== dismissed && listed && worker && !threads.error && !children.error && !actions.approvalTask;
   return (
     <>
-      {direct && listed && worker ? (
+      {direct && activeDirectPhase !== "closed" && listed && worker ? (
         <AdaptiveSheetContainer
           kind="document"
           className="flex-1 bg-screen"
-          visible={props.visible}
+          visible={props.visible && activeDirectPhase === "open"}
           statusBarTranslucent
           navigationBarTranslucent
           animationType="none"
+          onDismiss={() => {
+            if (props.taskId) setDirectPhase({ taskId: props.taskId, state: "closed" });
+            afterDirect.gone();
+          }}
           onRequestClose={leaveTask}
         >
           <MobileBotWorkSafeArea>
@@ -794,10 +829,11 @@ export function MobileBotWork(props: {
               <MobileGeneralWorkTimeline
                 key={listed.row.task.taskId}
                 {...generalProps}
+                visible={props.visible && activeDirectPhase === "open"}
                 entry={listed}
                 worker={worker}
                 onBack={leaveTask}
-                onDetails={() => props.onOpenThread({ environmentId: worker.environmentId, id: worker.threadId })}
+                onDetails={openDirectDetails}
               />
             </View>
           </MobileBotWorkSafeArea>
@@ -870,7 +906,7 @@ export function MobileBotWork(props: {
         animationType={reduceMotion ? "none" : "slide"}
         presentationStyle="pageSheet"
         allowSwipeDismissal
-        onDismiss={props.onDismissed}
+        onDismiss={props.taskId && !props.sheetOnly ? props.onDismissed : () => { afterHome.gone(); props.onDismissed?.(); }}
         // iOS calls this when the sheet is swiped away; Android when back leaves a peek first.
         onRequestClose={Platform.OS === "android" ? goBack : closeSheet}
       >
@@ -898,7 +934,7 @@ export function MobileBotWork(props: {
           />
           {boardPane && environmentId && routineThreadId ? (
             <View className="absolute inset-0 bg-screen px-4 pt-4">
-              <MobileBoardHandoff environmentId={environmentId} boardThreadId={routineThreadId} boardTitle={botName} threadId={boardPane.worker.threadId} canOperate={actions.canUpdate} onBack={() => setBoard(null)} onOpenThread={(thread) => { closeSheet(); props.onOpenThread(thread); }} />
+              <MobileBoardHandoff environmentId={environmentId} boardThreadId={routineThreadId} boardTitle={botName} threadId={boardPane.worker.threadId} canOperate={actions.canUpdate} onBack={() => setBoard(null)} onOpenThread={openThreadFromHome} />
             </View>
           ) : null}
           {peekEntry ? (
@@ -907,13 +943,11 @@ export function MobileBotWork(props: {
                 <MobileGeneralWorkTimeline
                   key={peekEntry.row.task.taskId}
                   {...generalProps}
+                  visible={open && props.visible}
                   entry={peekEntry}
                   worker={peekWorker}
                   onBack={leavePeek}
-                  onDetails={() => {
-                    closeSheet();
-                    props.onOpenThread({ environmentId: peekWorker.environmentId, id: peekWorker.threadId });
-                  }}
+                  onDetails={() => openThreadFromHome({ environmentId: peekWorker.environmentId, id: peekWorker.threadId })}
                 />
               ) : <MobileBotPeek
                 key={peekEntry.row.task.taskId}
@@ -923,14 +957,8 @@ export function MobileBotWork(props: {
                 connected={selected?.connected === true}
                 machineLabel={selected?.label ?? botName}
                 onBack={leavePeek}
-                onOpenThread={(thread) => {
-                  closeSheet();
-                  props.onOpenThread(thread);
-                }}
-                onOpenTask={(id) => {
-                  closeSheet();
-                  openTaskOrThread(id, peekEntry.row.task.title);
-                }}
+                onOpenThread={openThreadFromHome}
+                onOpenTask={(id) => openTaskFromHome(id, peekEntry.row.task.title)}
               />}
             </View>
           ) : null}

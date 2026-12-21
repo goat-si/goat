@@ -44,8 +44,8 @@ use discover::{
     discover_jsonl_files, discover_muse_files, discover_opencode_files,
 };
 pub use parse::{extract_cost_usd, non_empty_str, parse_timestamp, read_optional_u64_field};
-pub(super) use read::extract_file_identity;
 use read::{ScanContext, scan_file, scan_sqlite_file, scan_whole_json_file};
+pub(super) use read::{extract_file_identity, split_sqlite_identity, sqlite_wal_stamp};
 
 const READER_BUFFER_CAPACITY: usize = 64 * 1024;
 const EPOCH_MILLIS_THRESHOLD: i64 = 1_000_000_000_000;

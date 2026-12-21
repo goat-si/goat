@@ -36,6 +36,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -93,6 +94,17 @@ internal fun GoatBotTimeCaption(
     )
 }
 
+/**
+ * Softens touching inner-left corners (6dp) for consecutive grouped bot reply cards
+ * matching RN `goatBotGroupedCornerStyle` (`GoatBotMessageParts.tsx:35-41`).
+ */
+internal fun goatBotReplyCardShape(position: GoatBotGroupPosition): RoundedCornerShape = when (position) {
+    GoatBotGroupPosition.SINGLE -> RoundedCornerShape(18.dp)
+    GoatBotGroupPosition.FIRST -> RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomEnd = 18.dp, bottomStart = 6.dp)
+    GoatBotGroupPosition.MIDDLE -> RoundedCornerShape(topStart = 6.dp, topEnd = 18.dp, bottomEnd = 18.dp, bottomStart = 6.dp)
+    GoatBotGroupPosition.LAST -> RoundedCornerShape(topStart = 6.dp, topEnd = 18.dp, bottomEnd = 18.dp, bottomStart = 18.dp)
+}
+
 @Composable
 internal fun GoatBotProseRow(
     text: String,
@@ -110,11 +122,14 @@ internal fun GoatBotProseRow(
     avatarCrop: String? = null,
     loadAvatarImage: (suspend (String) -> ByteArray?)? = null,
     visualScopeId: String? = null,
+    entryId: String? = null,
 ) {
     val colors = GoatTheme.colors
     val showsTime = !isStreaming &&
         createdAtMillis > 0L &&
         (position == GoatBotGroupPosition.LAST || position == GoatBotGroupPosition.SINGLE)
+    val isFailure = tone == GoatBotBotTone.FAILURE
+    val cardTag = entryId?.let { "goat-bot-reply-card-$it" }
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.Start,
@@ -143,29 +158,49 @@ internal fun GoatBotProseRow(
                 )
             }
         }
-        if (tone == GoatBotBotTone.FAILURE) {
-            Text(
-                text = text,
-                style = MaterialTheme.typography.bodyLarge,
-                color = colors.danger,
-                textAlign = TextAlign.Start,
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (cardTag != null) Modifier.testTag(cardTag) else Modifier),
+            shape = goatBotReplyCardShape(position),
+            color = if (isFailure) colors.dangerSurface else colors.card,
+            border = BorderStroke(
+                GoatTokens.BorderWidth,
+                if (isFailure) colors.dangerBorder else colors.border,
+            ),
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+        ) {
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .semantics { contentDescription = "$botName: $text" },
-            )
-        } else {
-            RichMarkdownDocument(
-                markdown = text,
-                visualScopeId = visualScopeId,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .semantics { contentDescription = "$botName: $text" },
-            )
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+            ) {
+                if (isFailure) {
+                    Text(
+                        text = text,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = colors.danger,
+                        textAlign = TextAlign.Start,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .semantics { contentDescription = "$botName: $text" },
+                    )
+                } else {
+                    RichMarkdownDocument(
+                        markdown = text,
+                        visualScopeId = visualScopeId,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .semantics { contentDescription = "$botName: $text" },
+                    )
+                }
+            }
         }
         if (showsTime) {
             GoatBotTimeCaption(
                 createdAtMillis = createdAtMillis,
-                modifier = Modifier.padding(top = 4.dp),
+                modifier = Modifier.padding(top = 4.dp, start = 2.dp),
             )
         }
     }

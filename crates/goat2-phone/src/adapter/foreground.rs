@@ -10,7 +10,12 @@ use crate::guards::{
     detail_has_attested_surface_metadata, detect_sensitive_surface_leak,
     detect_sensitive_surface_leak_excluding_unattested,
 };
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// Maximum age of an unmutated, attested cached observation that may satisfy host pre-dispatch
+/// screening when the sidecar advertises atomic `foregroundBinding` and enforces
+/// `expectedForegroundBundle` on dispatch.
+pub(super) const FRESH_OBSERVATION_FAST_PATH_TTL: Duration = Duration::from_millis(1500);
 
 impl Goat2PhoneAdapter {
     pub(crate) async fn sidecar_capabilities_with_peer(
@@ -114,9 +119,11 @@ impl Goat2PhoneAdapter {
                 existing.os_version = probe.os_version;
             }
             existing.surface_screened = probe.surface_screened;
+            existing.foreground_verified_at = Some(Instant::now());
         } else {
             probe.snapshot_id = None;
             probe.cover_elements = None;
+            probe.foreground_verified_at = Some(Instant::now());
             cache.insert(device_id.to_owned(), probe);
         }
     }
@@ -186,18 +193,23 @@ impl Goat2PhoneAdapter {
             ));
         }
 
-        // Fast path ONLY when the sidecar explicitly advertises atomic `foregroundBinding` +
-        // `dispatchSecurityGuard` + `atomicSurfaceLeakGuard` (and `atomicSwipeSecureScreening`
-        // when trajectory screening is required), we hold a verified `expected_peer` to bind the
-        // dispatch socket, AND the cached observation passed attested surface-leak screening.
-        // Without explicit on-device atomic multi-surface screening, always fall through to live
-        // attested `probeForeground` / `observe_background` screening.
-        if caps.foreground_binding
+        // Fast path when the sidecar advertises atomic `foregroundBinding` + verified peer:
+        // 1. Full on-device atomic guards (`dispatchSecurityGuard` + `atomicSurfaceLeakGuard`,
+        //    plus `atomicSwipeSecureScreening` when trajectory screening is required): any
+        //    unlocked, non-secure, surface-screened cached observation satisfies pre-dispatch.
+        // 2. Foreground-bound sidecar (`foregroundBinding` + `expectedForegroundBundle` enforced
+        //    atomically on dispatch): a fresh (`<= 1.5s`), unmutated, unlocked, non-secure,
+        //    `surface_screened == true` cached observation satisfies host pre-dispatch screening
+        //    without repeating `probe_foreground` + `observe_background` before `act(...)`.
+        let has_full_atomic_guards = caps.foreground_binding
             && caps.dispatch_security_guard
             && caps.atomic_surface_leak_guard
             && (!require_fresh_secure_boxes || caps.atomic_swipe_secure_screening)
-            && expected_peer.is_some()
-        {
+            && expected_peer.is_some();
+        let can_use_fresh_bound_cache = caps.foreground_binding
+            && (!require_fresh_secure_boxes || caps.atomic_swipe_secure_screening)
+            && expected_peer.is_some();
+        if has_full_atomic_guards || can_use_fresh_bound_cache {
             let cached = self
                 .last_observed
                 .lock()
@@ -205,47 +217,78 @@ impl Goat2PhoneAdapter {
                 .get(device_id)
                 .cloned();
             if let Some(obs) = cached {
-                if obs.locked == Some(true) {
-                    return Err(refused(
-                        "device_locked",
-                        "device locked before mutating action",
-                    ));
-                }
-                if obs.secure_screen_detected {
-                    if !allow_unlocked_home_escape {
+                if has_full_atomic_guards {
+                    if obs.locked == Some(true) {
                         return Err(refused(
-                            "secure_screen_detected",
-                            "secure screen detected before mutating action",
+                            "device_locked",
+                            "device locked before mutating action",
                         ));
                     }
-                } else if obs.locked == Some(false)
-                    && obs.surface_screened
-                    && let Some(fg) = obs.foreground_bundle
-                {
-                    let platform = self.resolve_device_platform(device_id).await;
-                    if let PolicyDecision::Deny { code, reason } =
-                        self.policy_guard.evaluate(&PolicyContext {
-                            device_id: device_id.clone(),
-                            platform,
-                            foreground_bundle: Some(fg.clone()),
-                            allow_control: true,
-                            method: method.to_owned(),
-                            is_mutating: true,
-                            secret_handle: None,
-                        })
+                    if obs.secure_screen_detected {
+                        if !allow_unlocked_home_escape {
+                            return Err(refused(
+                                "secure_screen_detected",
+                                "secure screen detected before mutating action",
+                            ));
+                        }
+                    } else if obs.locked == Some(false)
+                        && obs.surface_screened
+                        && let Some(fg) = obs.foreground_bundle
                     {
-                        return Err(refused(&code, &reason));
+                        let platform = self.resolve_device_platform(device_id).await;
+                        if let PolicyDecision::Deny { code, reason } =
+                            self.policy_guard.evaluate(&PolicyContext {
+                                device_id: device_id.clone(),
+                                platform,
+                                foreground_bundle: Some(fg.clone()),
+                                allow_control: true,
+                                method: method.to_owned(),
+                                is_mutating: true,
+                                secret_handle: None,
+                            })
+                        {
+                            return Err(refused(&code, &reason));
+                        }
+                        return Ok(VerifiedSidecarForeground {
+                            bundle: Some(fg),
+                            expected_peer,
+                        });
                     }
-                    return Ok(VerifiedSidecarForeground {
-                        bundle: Some(fg),
-                        expected_peer,
-                    });
+                } else {
+                    let fresh_unmutated = !obs.mutated_since_observe
+                        && obs
+                            .observed_at
+                            .is_some_and(|at| at.elapsed() <= FRESH_OBSERVATION_FAST_PATH_TTL);
+                    if fresh_unmutated
+                        && obs.locked == Some(false)
+                        && !obs.secure_screen_detected
+                        && obs.surface_screened
+                        && let Some(fg) = obs.foreground_bundle
+                    {
+                        let platform = self.resolve_device_platform(device_id).await;
+                        if let PolicyDecision::Deny { code, reason } =
+                            self.policy_guard.evaluate(&PolicyContext {
+                                device_id: device_id.clone(),
+                                platform,
+                                foreground_bundle: Some(fg.clone()),
+                                allow_control: true,
+                                method: method.to_owned(),
+                                is_mutating: true,
+                                secret_handle: None,
+                            })
+                        {
+                            return Err(refused(&code, &reason));
+                        }
+                        return Ok(VerifiedSidecarForeground {
+                            bundle: Some(fg),
+                            expected_peer,
+                        });
+                    }
                 }
             }
         }
 
         let prev_fg = self.last_foreground_bundle(device_id);
-        let mut probe_unknown_started: Option<Instant> = None;
 
         // Fast lightweight foreground probe (`probe_foreground`) when advertised, full AX
         // secure-box screening is not required, AND the probe carries attested multi-surface /
@@ -350,16 +393,26 @@ impl Goat2PhoneAdapter {
                                     )
                                     .await;
                             }
+                            let transient_ax_unknown = probe.locked.is_none()
+                                && probe_raw
+                                    .get("curtainTrigger")
+                                    .or_else(|| probe_raw.get("curtain_trigger"))
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|s| {
+                                        s.trim().eq_ignore_ascii_case("transient_ax_unknown")
+                                    });
                             if !detail_has_attested_surface_metadata(&probe_raw)
-                                && probe.locked == Some(false)
+                                && !probe.secure_screen_detected
+                                && !probe.privacy_curtain_active
                                 && curtain_clear
+                                && (probe.locked == Some(false) || transient_ax_unknown)
                             {
                                 // Lightweight unattested `probe_foreground` could not identify the
-                                // foreground app (e.g. physical iOS `FrontMostApp(4)` 2s timeout),
-                                // while explicitly reporting unlocked with privacy curtain clear;
-                                // fall through to full attested `observe_background` below.
+                                // foreground app (e.g. physical iOS `FrontMostApp(4)` 2s timeout
+                                // or `transient_ax_unknown`), while privacy curtain is explicitly
+                                // clear and neither locked nor secure screen is true; fall through
+                                // to full attested `observe_background` below.
                                 probe_fg_unknown_fallback = true;
-                                probe_unknown_started = Some(probe_started);
                             } else {
                                 return Err(foreground_unread_refusal(
                                     method,
@@ -382,6 +435,7 @@ impl Goat2PhoneAdapter {
                     if !probe_fg_unknown_fallback
                         && detail_has_attested_surface_metadata(&probe_raw)
                     {
+                        self.note_foreground_verified(device_id);
                         return Ok(VerifiedSidecarForeground {
                             bundle: fresh_fg,
                             expected_peer: Some(probe_peer),
@@ -407,7 +461,11 @@ impl Goat2PhoneAdapter {
                             )
                             .await;
                     }
-                    return Err(refused(&code, &reason));
+                    if !is_accessibility_busy(&code) {
+                        return Err(refused(&code, &reason));
+                    }
+                    // Transient accessibility busy on lightweight probe: fall through to one
+                    // bounded `observe_background` verification below.
                 }
                 Err(err) => {
                     let unread =
@@ -427,22 +485,29 @@ impl Goat2PhoneAdapter {
                             )
                             .await;
                     }
-                    return Err(foreground_unread_refusal(
-                        method,
-                        unread,
-                        probe_started.elapsed(),
-                    ));
+                    if !escape_eligible_error(&err) {
+                        return Err(foreground_unread_refusal(
+                            method,
+                            unread,
+                            probe_started.elapsed(),
+                        ));
+                    }
+                    // Lightweight `probe_foreground` timed out or hit a transient AX error;
+                    // fall through to one bounded `observe_background` verification below before
+                    // declaring `app_unresponsive`.
                 }
             }
         }
 
         // Live security verification via `observe_background_with_identity` (`background: true`).
+        // Always start a fresh slow-read timer so a slow `probe_foreground` stall never
+        // pre-poisons a fast `observe_background` fallback read.
         // Retry briefly on transient mid-animation window transitions (`window_offscreen_transition`
         // / `window_not_ready`) while input budget remains and no privacy curtain is active (#6588).
         const MUTATION_FG_TRANSITION_MAX_RETRIES: usize = 3;
         const MUTATION_FG_TRANSITION_RETRY_DELAY: std::time::Duration =
             std::time::Duration::from_millis(150);
-        let observe_started = probe_unknown_started.unwrap_or_else(Instant::now);
+        let observe_started = Instant::now();
         let mut transition_attempt = 0usize;
         let (fresh_obs, probe_peer) = loop {
             if self.privacy_curtain.is_active(device_id) {
@@ -654,10 +719,18 @@ impl Goat2PhoneAdapter {
             ));
         }
         if require_fresh_secure_boxes && !fresh_boxes_complete {
-            return Err(refused(
-                "policy_denied",
-                "live screen could not be fully read to screen the swipe for secure elements; observe and retry",
-            ));
+            return Err(CommandReceipt {
+                verdict: CommandVerdict::Refused,
+                effect: ActionEffect::NotSent,
+                snapshot_id: None,
+                error_code: Some("policy_denied".to_owned()),
+                nothing_sent: true,
+                detail: json!({
+                    "method": method,
+                    "code": "screen_not_readable",
+                    "reason": "live screen could not be fully read to screen the swipe for secure elements; observe and retry",
+                }),
+            });
         }
         Ok(VerifiedSidecarForeground {
             bundle: fresh_fg,

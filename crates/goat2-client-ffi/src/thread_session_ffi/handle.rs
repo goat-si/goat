@@ -9,7 +9,13 @@ use goat2_client_core::activity::{
     TaggedSessionDeltaPacket, ThreadSessionCoalescer,
 };
 use goat2_client_core::contracts::DEFAULT_DRAIN_BATCH_BYTES;
+use goat2_client_core::feed_projection::ThreadReplayBackfillStore;
+use goat2_client_core::routing::WireMachineRef;
 
+use crate::thread_session_ffi::backfill_types::{
+    FfiBackfillMachineRef, FfiHistoryBackfillApplyResult, FfiHistoryBackfillCommand,
+    FfiThreadBackfillState,
+};
 use crate::thread_session_ffi::session_types::{
     FfiActivityHandleStats, FfiClientSurface, FfiMemoryEvictionReport, FfiSessionCoalesceDecision,
     FfiSessionDeltaPacket, FfiThreadSessionStats,
@@ -26,6 +32,7 @@ const MAX_DRAIN_BUDGET_BYTES: u64 = 1024 * 1024;
 struct ActivityEngineState {
     inbox: ActivityInboxStore,
     coalescer: ThreadSessionCoalescer,
+    backfill: ThreadReplayBackfillStore,
     wake_armed: bool,
 }
 
@@ -34,6 +41,7 @@ impl ActivityEngineState {
         Self {
             inbox: ActivityInboxStore::new(),
             coalescer: ThreadSessionCoalescer::new(),
+            backfill: ThreadReplayBackfillStore::new(),
             wake_armed: true,
         }
     }
@@ -456,7 +464,143 @@ impl ThreadSessionHandle {
         thread_id: String,
     ) -> Result<bool, FfiActivityError> {
         let mut guard = self.lock_state()?;
+        guard.backfill.clear_session(&environment_id, &thread_id);
         Ok(guard.coalescer.close_session(&environment_id, &thread_id))
+    }
+
+    /// Applies an inbound `HostFrame::ThreadCaughtUp` JSON frame, preserving latest-first session
+    /// state without blanking or reloading from seq 0 and merging any same-epoch `replayGap`.
+    pub fn apply_thread_caught_up_json(
+        &self,
+        environment_id: String,
+        caught_up_json: String,
+    ) -> Result<FfiThreadBackfillState, FfiActivityError> {
+        let mut guard = self.lock_state()?;
+        guard
+            .backfill
+            .apply_thread_caught_up_json(&environment_id, &caught_up_json)
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    /// Returns the tracked latest-first `replayGap` / backfill state for `(environment_id, thread_id)`.
+    pub fn replay_gap_state(
+        &self,
+        environment_id: String,
+        thread_id: String,
+    ) -> Result<Option<FfiThreadBackfillState>, FfiActivityError> {
+        let guard = self.lock_state()?;
+        Ok(guard
+            .backfill
+            .state(&environment_id, &thread_id)
+            .map(Into::into))
+    }
+
+    /// Starts one bounded `ClientFrame::HistoryBackfill` request for the active `replayGap`
+    /// (`limit == 0` uses the default `100`, capped at `500`).
+    pub fn begin_history_backfill(
+        &self,
+        environment_id: String,
+        thread_id: String,
+        req_id: String,
+        machine: Option<FfiBackfillMachineRef>,
+        limit: u32,
+        max_bytes: Option<u32>,
+    ) -> Result<FfiHistoryBackfillCommand, FfiActivityError> {
+        let core_machine: Option<WireMachineRef> = machine.map(Into::into);
+        let mut guard = self.lock_state()?;
+        guard
+            .backfill
+            .begin_history_backfill(
+                &environment_id,
+                &thread_id,
+                &req_id,
+                core_machine.as_ref(),
+                limit,
+                max_bytes,
+            )
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    /// Applies an inbound `HostFrame::HistoryBackfill` JSON frame correlated by `reqId`.
+    pub fn apply_history_backfill_json(
+        &self,
+        environment_id: String,
+        backfill_json: String,
+    ) -> Result<FfiHistoryBackfillApplyResult, FfiActivityError> {
+        let mut guard = self.lock_state()?;
+        guard
+            .backfill
+            .apply_history_backfill_json(&environment_id, &backfill_json)
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    /// Marks an in-flight `history_backfill` request failed, clearing its in-flight lock while
+    /// preserving the active `replayGap` for retry or `read_page` fallback.
+    pub fn fail_history_backfill(
+        &self,
+        environment_id: String,
+        thread_id: String,
+        req_id: String,
+        error_message: String,
+    ) -> Result<bool, FfiActivityError> {
+        let mut guard = self.lock_state()?;
+        Ok(guard.backfill.fail_history_backfill(
+            &environment_id,
+            &thread_id,
+            &req_id,
+            &error_message,
+        ))
+    }
+
+    /// Reconciles an applied legacy `read_page` response against an active `replayGap`.
+    pub fn reconcile_page_read_with_replay_gap(
+        &self,
+        environment_id: String,
+        thread_id: String,
+        requested_before_seq: Option<u64>,
+        line_seqs: Vec<u64>,
+        has_more: bool,
+        is_internal: bool,
+    ) -> Result<Option<FfiThreadBackfillState>, FfiActivityError> {
+        let mut guard = self.lock_state()?;
+        Ok(guard
+            .backfill
+            .reconcile_page_read(
+                &environment_id,
+                &thread_id,
+                requested_before_seq,
+                &line_seqs,
+                has_more,
+                is_internal,
+            )
+            .map(Into::into))
+    }
+
+    /// Clears an active `replayGap` once window eviction advances past `gap.to_seq`.
+    pub fn note_thread_window_evicted(
+        &self,
+        environment_id: String,
+        thread_id: String,
+        oldest_retained_seq: u64,
+    ) -> Result<Option<FfiThreadBackfillState>, FfiActivityError> {
+        let mut guard = self.lock_state()?;
+        Ok(guard
+            .backfill
+            .note_window_evicted(&environment_id, &thread_id, oldest_retained_seq)
+            .map(Into::into))
+    }
+
+    /// Clears tracked `replayGap` state for `(environment_id, thread_id)` (e.g. on `thread_reset`).
+    pub fn clear_replay_gap(
+        &self,
+        environment_id: String,
+        thread_id: String,
+    ) -> Result<bool, FfiActivityError> {
+        let mut guard = self.lock_state()?;
+        Ok(guard.backfill.clear_session(&environment_id, &thread_id))
     }
 
     pub fn enqueue_session_delta(

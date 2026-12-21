@@ -241,6 +241,7 @@ internal fun GoatBotHomeSheet(
     onCustomize: (() -> Unit)? = null,
     onRoutineEdit: (() -> Unit)? = null,
     onPairComputer: (() -> Unit)? = null,
+    onManageComputers: (() -> Unit)? = null,
     canOpenThread: (environmentId: String, threadId: String) -> Boolean = { _, _ -> false },
     onOpenThread: ((environmentId: String, threadId: String) -> Unit)? = null,
 ) {
@@ -331,6 +332,19 @@ internal fun GoatBotHomeSheet(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        val roleText = if (isMember) {
+                            stringResource(R.string.bot_roster_member)
+                        } else {
+                            stringResource(R.string.bot_roster_main)
+                        }
+                        val machineSubtitle = snapshot?.machineName?.takeIf { it.isNotBlank() }
+                        Text(
+                            text = if (machineSubtitle != null) "$roleText · $machineSubtitle" else roleText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.foregroundMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
 
                     when (state.homeTab) {
@@ -344,6 +358,8 @@ internal fun GoatBotHomeSheet(
                                 onNewRoutine = onNewRoutine,
                                 onCustomize = onCustomize,
                                 onPairComputer = onPairComputer,
+                                onManageComputers = onManageComputers,
+                                onOpenLibrary = { viewModel.selectHomeTab(GoatBotHomeTab.LIBRARY) },
                                 canOpenThread = canOpenThread,
                                 onOpenThread = onOpenThread,
                             )
@@ -407,7 +423,7 @@ private fun GoatBotHomeSheetHeader(
             ) {
                 Icon(
                     imageVector = Icons.Outlined.Edit,
-                    contentDescription = "Edit bot",
+                    contentDescription = stringResource(R.string.bot_home_edit_bot),
                     tint = colors.foregroundMuted,
                     modifier = Modifier.size(20.dp),
                 )
@@ -449,7 +465,10 @@ private fun GoatBotHomeSegmentedControl(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = tab.label,
+                        text = when (tab) {
+                            GoatBotHomeTab.HOME -> stringResource(R.string.bot_home_tab_home)
+                            GoatBotHomeTab.LIBRARY -> stringResource(R.string.bot_home_tab_library)
+                        },
                         style = MaterialTheme.typography.labelLarge,
                         color = if (isSelected) colors.foreground else colors.foregroundMuted,
                         maxLines = 1,
@@ -488,12 +507,12 @@ private fun GoatBotLibraryTabBody(
             ) {
                 when {
                     !connected -> Text(
-                        text = "Files are unavailable while $botName is offline.",
+                        text = stringResource(R.string.bot_library_files_offline, botName),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.foregroundMuted,
                     )
                     snapshot.librarySupported.not() -> Text(
-                        text = "Files need a newer GOAT server.",
+                        text = stringResource(R.string.bot_library_files_server_required),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.foregroundMuted,
                     )
@@ -504,7 +523,7 @@ private fun GoatBotLibraryTabBody(
                             color = colors.foreground,
                         )
                         Text(
-                            text = "Files $botName saves will appear here.",
+                            text = stringResource(R.string.bot_library_files_empty_detail, botName),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.foregroundMuted,
                         )
@@ -578,7 +597,7 @@ private fun GoatBotLibraryTabBody(
             ) {
                 when {
                     !connected -> Text(
-                        text = "Notes are unavailable while $botName is offline.",
+                        text = stringResource(R.string.bot_library_notes_offline, botName),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.foregroundMuted,
                     )
@@ -594,7 +613,7 @@ private fun GoatBotLibraryTabBody(
                             color = colors.foreground,
                         )
                         Text(
-                            text = "Ask $botName to remember a standing rule.",
+                            text = stringResource(R.string.bot_library_notes_empty_detail, botName),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.foregroundMuted,
                         )

@@ -1,5 +1,8 @@
 // Public entry for the messages timeline row logic; the implementation lives in seam/goat2/timeline/messages-timeline.
-import { replaceStreamingMessageRows } from "./timelineStreamingRows";
+import {
+  replaceStreamingMessageRows,
+  reuseUnchangedWorkLogEntries,
+} from "./timelineStreamingRows";
 import { deriveMessagesTimelineRows } from "../../timeline/messages-timeline/deriveRows";
 import type {
   MessagesTimelineRowsInput,
@@ -48,10 +51,11 @@ export function deriveMessagesTimelineRowsWithState(
   input: MessagesTimelineRowsInput,
   previous: MessagesTimelineRowsProjection | null = null,
 ): MessagesTimelineRowsProjection {
-  return {
-    input,
-    rows:
-      (previous === null ? null : replaceStreamingMessageRows(input, previous)) ??
-      deriveMessagesTimelineRows(input),
-  };
+  const fastRows = previous === null ? null : replaceStreamingMessageRows(input, previous);
+  const rows =
+    fastRows ??
+    (previous === null
+      ? deriveMessagesTimelineRows(input)
+      : reuseUnchangedWorkLogEntries(deriveMessagesTimelineRows(input), previous.rows));
+  return { input, rows };
 }

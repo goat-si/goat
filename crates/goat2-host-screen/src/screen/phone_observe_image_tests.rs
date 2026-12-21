@@ -325,3 +325,111 @@ fn tier_b_android_premasked_gray_png_requires_trusted_viewport_contract_and_pres
         assert!(conflict.image.is_none());
     }
 }
+
+#[test]
+fn attach_observe_coordinate_metadata_surfaces_logical_viewport_and_resized_image_dims() {
+    let clear = CurtainSnapshot {
+        active: false,
+        epoch: 1,
+    };
+
+    // 1. Explicit logical viewport (393x852) + full-res 3x screenshot (1179x2556).
+    let full_b64 = make_red_png_base64(393, 852);
+    let mut reply = PhoneReply {
+        value: json!({
+            "locked": false,
+            "secureScreenDetected": false,
+            "privacyCurtainActive": false,
+            "viewportWidth": 393.0,
+            "viewportHeight": 852.0,
+            "elements": [],
+            "screenshotBase64": full_b64,
+        }),
+        effect: Effect::NotSent,
+        image: None,
+    };
+    attach_observe_image(&mut reply, true, clear, clear, 512 * 1024).unwrap();
+    attach_observe_coordinate_metadata(&mut reply.value, reply.image.as_ref());
+    assert_eq!(
+        reply.value["viewport"],
+        json!({ "width": 393.0, "height": 852.0 })
+    );
+    assert_eq!(reply.value["coordinateSpace"], json!("logical"));
+    assert_eq!(reply.value["imageWidth"], json!(393));
+    assert_eq!(reply.value["imageHeight"], json!(852));
+
+    // 2. Resized/reencoded screenshot: imageWidth/imageHeight reflect the actual downscaled JPEG
+    // dimensions while viewport stays in logical device points (393x852).
+    let mut noisy = image::RgbaImage::new(393, 852);
+    for (x, y, px) in noisy.enumerate_pixels_mut() {
+        let v = ((x.wrapping_mul(31) ^ y.wrapping_mul(17)) & 0xFF) as u8;
+        *px = image::Rgba([v, v.wrapping_add(73), v.wrapping_add(149), 255]);
+    }
+    let mut noisy_png = Vec::new();
+    PngEncoder::new(&mut noisy_png)
+        .write_image(noisy.as_raw(), 393, 852, image::ExtendedColorType::Rgba8)
+        .unwrap();
+    let noisy_b64 = base64::engine::general_purpose::STANDARD.encode(&noisy_png);
+    let mut resized_reply = PhoneReply {
+        value: json!({
+            "locked": false,
+            "secureScreenDetected": false,
+            "privacyCurtainActive": false,
+            "viewportWidth": 393.0,
+            "viewportHeight": 852.0,
+            "elements": [],
+            "screenshotBase64": noisy_b64,
+        }),
+        effect: Effect::NotSent,
+        image: None,
+    };
+    // Tight budget forces JPEG downscale (< 393x852).
+    attach_observe_image(&mut resized_reply, true, clear, clear, 18 * 1024).unwrap();
+    attach_observe_coordinate_metadata(&mut resized_reply.value, resized_reply.image.as_ref());
+    assert_eq!(resized_reply.value["imageReencoded"], json!(true));
+    assert_eq!(
+        resized_reply.value["viewport"],
+        json!({ "width": 393.0, "height": 852.0 })
+    );
+    assert_eq!(resized_reply.value["coordinateSpace"], json!("logical"));
+    let iw = resized_reply.value["imageWidth"].as_u64().unwrap();
+    let ih = resized_reply.value["imageHeight"].as_u64().unwrap();
+    assert!(
+        iw > 0 && iw < 393,
+        "expected downscaled imageWidth, got {iw}"
+    );
+    assert!(
+        ih > 0 && ih < 852,
+        "expected downscaled imageHeight, got {ih}"
+    );
+
+    // 3. Fallback from pixel dims + scaleFactor when explicit viewportWidth/Height are absent.
+    let mut scaled_val = json!({
+        "screenWidthPx": 1170,
+        "screenHeightPx": 2532,
+        "scaleFactor": 3.0,
+        "elements": []
+    });
+    attach_observe_coordinate_metadata(&mut scaled_val, None);
+    assert_eq!(
+        scaled_val["viewport"],
+        json!({ "width": 390.0, "height": 844.0 })
+    );
+    assert_eq!(scaled_val["coordinateSpace"], json!("logical"));
+
+    // 4. Fallback from root-origin element bounds when viewport/scale fields are absent.
+    let mut root_el_val = json!({
+        "elements": [
+            {
+                "role": "window",
+                "bounds": { "x": 0.0, "y": 0.0, "width": 390.0, "height": 844.0 }
+            }
+        ]
+    });
+    attach_observe_coordinate_metadata(&mut root_el_val, None);
+    assert_eq!(
+        root_el_val["viewport"],
+        json!({ "width": 390.0, "height": 844.0 })
+    );
+    assert_eq!(root_el_val["coordinateSpace"], json!("logical"));
+}

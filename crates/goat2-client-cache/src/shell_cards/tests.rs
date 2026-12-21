@@ -320,3 +320,60 @@ fn keyset_tuple_pagination_uses_composite_index_seek_without_table_scan() {
         "expected composite index seek on shell_cards_keyset_env, got: {env_plan}"
     );
 }
+
+#[test]
+fn upsert_cards_skips_identical_rows_without_sqlite_writes_or_update_triggers() {
+    let conn = mem_cards_conn();
+    conn.execute_batch(
+        "CREATE TABLE audit_updates (n INTEGER NOT NULL);
+         CREATE TRIGGER audit_shell_cards_au AFTER UPDATE ON shell_cards BEGIN
+             INSERT INTO audit_updates (n) VALUES (1);
+         END;",
+    )
+    .expect("install audit trigger");
+
+    let initial = vec![
+        make_card("env-1", "t1", "thread", "active", true, 1, 1_000),
+        make_card("env-1", "t2", "thread", "idle", false, 0, 2_000),
+        make_card("env-2", "b1", "bot", "pinned", true, 3, 3_000),
+    ];
+    assert_eq!(shell_cards::upsert_cards(&conn, &initial).expect("seed"), 3);
+
+    let total_before = conn.total_changes();
+    let reupsert_count = shell_cards::upsert_cards(&conn, &initial).expect("re-upsert unchanged");
+    let total_after = conn.total_changes();
+    let trigger_fires: i64 = conn
+        .query_row("SELECT COUNT(*) FROM audit_updates", [], |r| r.get(0))
+        .expect("count audit");
+
+    assert_eq!(
+        reupsert_count, 0,
+        "identical re-upsert must report 0 modified rows"
+    );
+    assert_eq!(
+        total_after - total_before,
+        0,
+        "identical re-upsert must perform 0 SQLite row writes"
+    );
+    assert_eq!(
+        trigger_fires, 0,
+        "identical re-upsert must fire 0 AFTER UPDATE triggers"
+    );
+
+    // Changing a single field on one card updates ONLY that card.
+    let mut mixed = initial.clone();
+    mixed[1].unread_count = 7;
+    let mixed_count = shell_cards::upsert_cards(&conn, &mixed).expect("mixed upsert");
+    let trigger_fires_after: i64 = conn
+        .query_row("SELECT COUNT(*) FROM audit_updates", [], |r| r.get(0))
+        .expect("count audit after");
+    assert_eq!(mixed_count, 1);
+    assert_eq!(trigger_fires_after, 1);
+    assert_eq!(
+        shell_cards::get_card(&conn, "env-1", "t2")
+            .expect("get t2")
+            .expect("t2 exists")
+            .unread_count,
+        7
+    );
+}

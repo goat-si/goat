@@ -184,7 +184,7 @@ fun MermaidCodeBlock(
             }
 
             if (layout != null && !showCode) {
-                val aspectRatio = (layout.width / layout.height).coerceIn(0.2f, 5f)
+                val aspectRatio = (layout.width / layout.height).coerceIn(0.15f, 5f)
                 Box(
                     modifier = Modifier.fillMaxWidth(),
                     contentAlignment = Alignment.Center,

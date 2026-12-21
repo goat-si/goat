@@ -365,6 +365,83 @@ pub(super) fn extract_logical_viewport(value: &Value) -> Option<(f64, f64)> {
     None
 }
 
+/// Normalizes explicit logical viewport metadata (`viewport: { width, height }`,
+/// `coordinateSpace: "logical"`) and attached screenshot pixel dimensions (`imageWidth`,
+/// `imageHeight`) onto an observe reply so callers never confuse resized screenshot pixel
+/// coordinates with logical device point coordinates accepted by `phone.tap({ x, y })` /
+/// `phone.swipe(...)`.
+pub(super) fn attach_observe_coordinate_metadata(
+    value: &mut Value,
+    attached_image: Option<&AppImage>,
+) {
+    let logical_dims = extract_logical_viewport(value)
+        .or_else(|| infer_logical_viewport_from_pixels_and_scale(value))
+        .or_else(|| infer_logical_viewport_from_root_elements(value));
+    let image_dims = attached_image.and_then(|img| image_pixel_dimensions(&img.bytes));
+
+    let Some(obj) = value.as_object_mut() else {
+        return;
+    };
+    if let Some((vw, vh)) = logical_dims {
+        match obj.get_mut("viewport").and_then(Value::as_object_mut) {
+            Some(vp) => {
+                vp.entry("width".to_owned()).or_insert_with(|| json!(vw));
+                vp.entry("height".to_owned()).or_insert_with(|| json!(vh));
+            }
+            None => {
+                obj.insert("viewport".into(), json!({ "width": vw, "height": vh }));
+            }
+        }
+        obj.entry("coordinateSpace".to_owned())
+            .or_insert_with(|| json!("logical"));
+    }
+    if let Some((iw, ih)) = image_dims {
+        obj.insert("imageWidth".into(), json!(iw));
+        obj.insert("imageHeight".into(), json!(ih));
+    }
+}
+
+fn infer_logical_viewport_from_pixels_and_scale(value: &Value) -> Option<(f64, f64)> {
+    let scale = value
+        .get("scaleFactor")
+        .or_else(|| value.get("scale_factor"))
+        .and_then(Value::as_f64)
+        .filter(|s| s.is_finite() && *s > 0.0)?;
+    let ctx = extract_screen_context(value, None);
+    let (pw, ph) = (ctx.width_px?, ctx.height_px?);
+    let (lw, lh) = (f64::from(pw) / scale, f64::from(ph) / scale);
+    (lw.is_finite() && lh.is_finite() && lw > 0.0 && lh > 0.0).then_some((lw, lh))
+}
+
+fn infer_logical_viewport_from_root_elements(value: &Value) -> Option<(f64, f64)> {
+    let elements = value.get("elements").and_then(Value::as_array)?;
+    let mut best_w = 0.0_f64;
+    let mut best_h = 0.0_f64;
+    for el in elements {
+        let Some(b) = el.get("bounds") else {
+            continue;
+        };
+        let (Some(x), Some(y), Some(w), Some(h)) = (
+            b.get("x").and_then(Value::as_f64),
+            b.get("y").and_then(Value::as_f64),
+            b.get("width").and_then(Value::as_f64),
+            b.get("height").and_then(Value::as_f64),
+        ) else {
+            continue;
+        };
+        if [x, y, w, h].iter().all(|v| v.is_finite())
+            && (-1.0..=1.0).contains(&x)
+            && (-1.0..=1.0).contains(&y)
+            && w >= 200.0
+            && h >= 300.0
+        {
+            best_w = best_w.max(w);
+            best_h = best_h.max(h);
+        }
+    }
+    (best_w > 0.0 && best_h > 0.0).then_some((best_w, best_h))
+}
+
 /// Cuts an observe reply's `elements` to `max_elements` and `return_bytes` using 4-tier
 /// bottom-bar-preserving priority, restoring original `@eN` document order among kept elements.
 pub(super) fn fit_observe_elements(

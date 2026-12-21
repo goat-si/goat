@@ -4,6 +4,14 @@ package si.goat.mobile.features.inbox
 enum class InboxDisplayMode { GROUPED, FOCUS }
 enum class InboxCountKind { LOADED, NEED_YOU, WITH_AGENTS }
 
+/**
+ * Actionable Inbox badge count mirroring RN `liveInboxBadgeCount` / `inboxQueueWaitingCount`
+ * (`apps/mobile/src/features/workspace/InboxTabScreen.tsx:355`, `features/decisions/inboxBadge.ts:16-31`).
+ * Excludes items routed to a parent agent (`routedToAgent == true`) so only person-actionable items count.
+ */
+fun inboxActionableBadgeCount(snapshot: InboxQueueSnapshot): Int =
+    snapshot.items.count { !it.routedToAgent }
+
 fun inboxShowsFilters(queueCount: Int, machineCount: Int) = queueCount > 1 || machineCount > 1
 
 /** RN features/workspace/InboxTabScreen.tsx:740-768, 920-948. */

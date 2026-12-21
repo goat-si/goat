@@ -213,7 +213,7 @@ fun ThreadDetailScreen(
     val onOpenComputerUseHistory = remember(coreClient, threadKey) { { showComputerUseHistory = true } }
     // Keyed strictly per (coreClient, threadId) so scroll position never bleeds across threads.
     val listState = remember(coreClient, threadKey) { LazyListState() }
-    val feedActions = remember(feedController, viewModel, controlCoordinator, clipboard, onOpenThread) {
+    val feedActions = remember(feedController, viewModel, controlCoordinator, clipboard, onOpenThread, wave11f, coreClient, environmentId) {
         ThreadFeedActions(
             onToggleRunFold = feedController::toggleRunFold,
             onToggleWorkGroup = feedController::toggleWorkGroup,
@@ -246,6 +246,10 @@ fun ThreadDetailScreen(
             },
             onFork = onOpenThread?.let { open -> { messageId -> feedController.fork(messageId, open) } },
             onOpenThread = onOpenThread,
+            onOpenBoard = { wave11f.openBoard() },
+            boardFlow = wave11f.board,
+            workspaceFlow = coreClient.workspace,
+            currentEnvironmentId = environmentId,
         )
     }
 

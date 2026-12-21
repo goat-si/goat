@@ -17,8 +17,8 @@ const val THREAD_LIST_V2_SETTLED_INITIAL_COUNT = 10
 /** RN `PROJECT_THREAD_PAGE_COUNT` (`features/threads/threadListV2.ts:195`). */
 const val PROJECT_THREAD_PAGE_COUNT = 20
 
-/** RN `THREAD_LIST_V2_LAUNCH_PAGE` (`features/threads/threadListV2LaunchFold.ts`). */
-const val THREAD_LIST_V2_LAUNCH_PAGE = 5
+/** RN `THREAD_LIST_V2_LAUNCH_PAGE` (`features/threads/threadListV2LaunchFold.ts:360`, PR #6838 / #6404). */
+const val THREAD_LIST_V2_LAUNCH_PAGE = 25
 
 /** Row visual variant matching RN `ThreadListV2Item["variant"]` (`threadListV2Types.ts`). */
 enum class ThreadListV2RowVariant {
@@ -223,6 +223,7 @@ sealed interface ThreadListV2Entry {
         val states: List<ThreadListV2LaunchChildState>,
         val expanded: Boolean,
         val disabled: Boolean,
+        val loaded: Int = 0,
         override val key: String = "v2-launch-group:$parentKey",
     ) : ThreadListV2Entry
 
@@ -290,4 +291,5 @@ data class ThreadListV2PartitionResult(
     val hiddenSettledCount: Int,
     val settledTotalCount: Int,
     val paging: ThreadListV2PagingState,
+    val unsentDraftCount: Int = 0,
 )

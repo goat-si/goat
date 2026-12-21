@@ -370,6 +370,8 @@ fun FilesBrowserScreen(
                                             null
                                         },
                                         highlightedLine = state.highlightedLine,
+                                        richMediaState = state.richMediaState,
+                                        onRetryRichMedia = viewModel::retryFilePreview,
                                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                                     )
                                 }

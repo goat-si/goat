@@ -3030,3 +3030,178 @@ fn antigravity_never_discovers_or_reads_auth_or_credential_files() {
     );
     assert_eq!(stats.events_added, 0);
 }
+
+#[test]
+fn opencode_parser_retains_positive_cost_zero_token_records_and_drops_empty_zero_cost() {
+    use super::provider_scanners::parse_opencode_message_value;
+
+    let paid_zero_tokens = serde_json::json!({
+        "id": "msg-paid-zero",
+        "sessionID": "ses-1",
+        "role": "assistant",
+        "providerID": "openai",
+        "modelID": "gpt-5.4",
+        "cost": 0.42,
+        "time": { "created": 1_766_000_000_000i64 },
+        "tokens": { "input": 0, "output": 0, "reasoning": 0, "cache": { "read": 0, "write": 0 } }
+    });
+    let parsed = parse_opencode_message_value(&paid_zero_tokens, None, None, None, None)
+        .expect("positive-cost zero-token record must be retained");
+    assert!(parsed.tokens.is_zero());
+    assert_eq!(parsed.reported_cost_usd, Some(0.42));
+    assert_eq!(parsed.dedup_key.as_deref(), Some("opencode:msg-paid-zero"));
+
+    let empty_zero_cost = serde_json::json!({
+        "id": "msg-empty",
+        "sessionID": "ses-1",
+        "role": "assistant",
+        "providerID": "opencode",
+        "modelID": "model-free",
+        "cost": 0.0,
+        "time": { "created": 1_766_000_000_000i64 },
+        "tokens": { "input": 0, "output": 0, "reasoning": 0, "cache": { "read": 0, "write": 0 } }
+    });
+    assert!(
+        parse_opencode_message_value(&empty_zero_cost, None, None, None, None).is_none(),
+        "zero-token zero-cost noise record must still be dropped"
+    );
+}
+
+#[test]
+fn deleted_sqlite_db_archive_survives_unix_inode_reuse_and_preserves_wal_updates() {
+    use super::archive::find_matching_cursor;
+    use super::archive::probe_file_identity;
+    use rusqlite::Connection;
+
+    let tmp = TempDir::new().expect("tempdir");
+    let home = tmp.path().join("home");
+    let oc_dir = home.join(".local").join("share").join("opencode");
+    fs::create_dir_all(&oc_dir).unwrap();
+    let db_path = oc_dir.join("opencode.db");
+    let now_ms = Utc::now().timestamp_millis();
+
+    let create_opencode_db = |path: &Path, msg_id: &str, input: u64, output: u64| {
+        let conn = Connection::open(path).unwrap();
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT)",
+            [],
+        )
+        .unwrap();
+        let data = serde_json::json!({
+            "role": "assistant",
+            "providerID": "openai",
+            "modelID": "gpt-5.4",
+            "tokens": { "input": input, "output": output, "reasoning": 0, "cache": { "read": 0, "write": 0 } }
+        })
+        .to_string();
+        conn.execute(
+            "INSERT INTO message (id, session_id, time_created, data) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![msg_id, "ses-1", now_ms, data],
+        )
+        .unwrap();
+    };
+
+    // 1. Scan initial SQLite DB and verify legitimate append/WAL update on the same DB works.
+    create_opencode_db(&db_path, "m-old-1", 100, 50);
+    let mut ledger = UsageLedger::in_memory(UsageLedgerConfig::new(&home, None));
+    ledger.scan().unwrap();
+    assert_eq!(ledger.snapshot_local().all.totals.total_tokens, 150);
+
+    {
+        let cursor = ledger
+            .cursor_store()
+            .files
+            .values()
+            .next()
+            .expect("active sqlite cursor");
+        assert!(
+            cursor.head_len > 0,
+            "sqlite cursor must persist non-zero head_len identity"
+        );
+        assert!(
+            cursor
+                .head_hash
+                .as_deref()
+                .is_some_and(|h| h.starts_with("sqlite-id:")),
+            "sqlite cursor must persist sqlite-id digest: {:?}",
+            cursor.head_hash
+        );
+    }
+
+    // Legitimate WAL append to the same active DB must be detected and accumulated while `-wal`
+    // is live, and stay intact after the connection closes and checkpoints.
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+        let data = serde_json::json!({
+            "role": "assistant",
+            "providerID": "openai",
+            "modelID": "gpt-5.4",
+            "tokens": { "input": 40, "output": 10, "reasoning": 0, "cache": { "read": 0, "write": 0 } }
+        })
+        .to_string();
+        conn.execute(
+            "INSERT INTO message (id, session_id, time_created, data) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params!["m-old-2", "ses-1", now_ms + 1_000, data],
+        )
+        .unwrap();
+        ledger.scan().unwrap();
+        assert_eq!(ledger.snapshot_local().all.totals.total_tokens, 200);
+    }
+    ledger.scan().unwrap();
+    assert_eq!(ledger.snapshot_local().all.totals.total_tokens, 200);
+
+    // 2. Delete the SQLite DB (and sidecars) -> archived into `archived_files`.
+    for suffix in ["", "-wal", "-shm"] {
+        let mut os = db_path.as_os_str().to_os_string();
+        os.push(suffix);
+        let _ = fs::remove_file(PathBuf::from(os));
+    }
+    ledger.scan().unwrap();
+    assert_eq!(ledger.snapshot_local().all.totals.total_tokens, 200);
+    assert_eq!(ledger.cursor_store().archived_files.len(), 1);
+
+    // 3. Create a brand-new SQLite DB with the same schema and different events, then force its
+    //    exact `(dev, inode)` onto the archived cursor to deterministically simulate Unix inode
+    //    reuse regardless of filesystem allocator behavior.
+    create_opencode_db(&db_path, "m-new-1", 300, 100);
+    let new_probe =
+        probe_file_identity(&db_path, UsageProvider::OpenCode).expect("probe new sqlite db");
+    let mut store = ledger.cursor_store().clone();
+    store.archived_files[0].inode = Some(12345);
+    store.archived_files[0].dev = Some(67);
+    {
+        let meta = fs::metadata(&db_path).unwrap();
+        let (actual_inode, actual_dev) = super::scanner::extract_file_identity(&meta);
+        store.archived_files[0].inode = actual_inode;
+        store.archived_files[0].dev = actual_dev;
+        // Ensure offset <= new file_len so Pass 1 reaches head_hash_matches.
+        store.archived_files[0].offset = meta.len();
+    }
+    assert_eq!(
+        find_matching_cursor(&store.archived_files, &new_probe, &db_path),
+        None,
+        "newly created SQLite DB reusing a deleted DB's inode must NOT match archived cursor"
+    );
+
+    // Also verify a legacy unverified SQLite archive (`head_len == 0`, `sqlite-wal:...`) cannot
+    // falsely match a newly created DB on inode reuse.
+    let mut legacy_cursor = store.archived_files[0].clone();
+    legacy_cursor.head_len = 0;
+    legacy_cursor.head_hash = Some("sqlite-wal:none".into());
+    assert_eq!(
+        find_matching_cursor(&[legacy_cursor], &new_probe, &db_path),
+        None,
+        "legacy archived SQLite cursor with head_len=0 must never falsely match on inode reuse"
+    );
+
+    // Full end-to-end scan with forced same-inode archived cursor preserves both old & new totals!
+    let mut patched_ledger = UsageLedger::in_memory(UsageLedgerConfig::new(&home, None));
+    patched_ledger.store = store;
+    patched_ledger.scan().unwrap();
+    assert_eq!(
+        patched_ledger.snapshot_local().all.totals.total_tokens,
+        200 + 400,
+        "archived deleted-DB usage totals (200) must survive alongside newly created DB totals (400)"
+    );
+}

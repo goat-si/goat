@@ -159,6 +159,8 @@ const reactTests = [
   "src/features/goat-bot/MobileBotWork.details.test.tsx",
   "src/features/goat-bot/MobileBotWork.offline.test.tsx",
   "src/features/goat-bot/MobileBotWork.history.test.tsx",
+  "src/features/goat-bot/MobileBotWork.sheetDismiss.test.tsx",
+  "src/features/goat-bot/GoatBotScreen.workBack.test.tsx",
   "src/features/goat-bot/MobileBotRowMenu.test.tsx",
   "src/features/goat-bot/MobileBotMemory.test.tsx",
   "src/features/goat-bot/MobileBotLibrary.test.tsx",

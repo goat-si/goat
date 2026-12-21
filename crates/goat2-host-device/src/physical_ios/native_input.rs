@@ -307,7 +307,16 @@ fn refusal_to_error(code: &str, message: String) -> PhoneError {
             call_id: 0,
             reason: message,
         },
-        "policy_denied" | "blocked_bundle" => PhoneError::PolicyDenied {
+        "policy_denied"
+        | "blocked_bundle"
+        | "hard_denied_app"
+        | "secure_field_requires_fill_secret"
+        | "secure_element_blocked"
+        | "target_covered"
+        | "target_disabled"
+        | "control_disabled"
+        | "active_call_in_progress"
+        | "incoming_call_active" => PhoneError::PolicyDenied {
             code: code.to_owned(),
             reason: message,
         },

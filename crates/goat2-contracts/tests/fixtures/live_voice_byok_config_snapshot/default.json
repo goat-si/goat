@@ -1,0 +1,28 @@
+{
+  "consumerOauthProxyingAllowed": false,
+  "providers": [
+    {
+      "provider": "openai",
+      "label": "OpenAI",
+      "hasStoredKey": true,
+      "keySource": "vault",
+      "ready": true,
+      "supportsRealtime": true,
+      "supportsStt": true,
+      "supportsTts": true,
+      "defaultVoice": "marin",
+      "voices": [
+        {
+          "id": "marin",
+          "name": "Marin"
+        }
+      ]
+    }
+  ],
+  "settings": {
+    "hearingProvider": "local",
+    "speakingProvider": "auto",
+    "voices": {},
+    "models": {}
+  }
+}

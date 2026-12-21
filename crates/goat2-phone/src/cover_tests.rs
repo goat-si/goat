@@ -15,12 +15,13 @@ fn el(ref_id: &str, role: &str, x: f64, y: f64, width: f64, height: f64) -> Cove
         },
         enabled: true,
         is_secure: false,
+        focused: false,
     }
 }
 
 /// The issue #4777 screen on a 402x874 iPhone 17: header confirm button @e3 (346,66 36x36), a
-/// focused field, a "Send" button under the keyboard, the full-screen `tab` (0,0 402x874) and
-/// the software keyboard.
+/// focused field, a "Send" button overlapping the keyboard band, the full-screen `tab`
+/// (0,0 402x874), and the software keyboard.
 fn issue_4777(tab_first: bool) -> Vec<CoverElement> {
     let tab = el("@e0", "tab", 0.0, 0.0, 402.0, 874.0);
     let mut elements = vec![
@@ -64,199 +65,115 @@ fn issue_4777_header_button_is_clear_whether_the_full_screen_tab_comes_before_or
 }
 
 #[test]
-fn a_target_under_the_keyboard_is_covered_even_in_the_gap_between_keys() {
-    // @e5's center (200,720) lies in the keyboard area but on no key.
-    let verdict = recheck_ref_tap_cover(&issue_4777(false), "@e5");
-    assert!(
-        matches!(
-            verdict,
-            CoverRecheck::Covered {
-                reason: "keyboard",
-                ..
-            }
-        ),
-        "{verdict:?}"
-    );
-    // Keys only, no keyboard container: the band still starts at the top key.
-    let keys_only: Vec<_> = issue_4777(false)
-        .into_iter()
-        .filter(|e| e.role != "keyboard")
-        .collect();
-    let verdict = recheck_ref_tap_cover(&keys_only, "@e5");
-    assert!(
-        matches!(
-            verdict,
-            CoverRecheck::Covered {
-                reason: "keyboard",
-                ..
-            }
-        ),
-        "{verdict:?}"
-    );
-}
+fn non_secure_overlapping_chrome_backdrops_modals_keyboards_and_nested_controls_do_not_block_taps()
+{
+    let labeled = |ref_id: &str, role: &str, label: &str, x: f64, y: f64, w: f64, h: f64| {
+        let mut e = el(ref_id, role, x, y, w, h);
+        e.label = label.to_owned();
+        e
+    };
 
-#[test]
-fn a_keyboard_drawn_with_generic_roles_still_covers_the_target_under_it() {
-    // Keyboard background reported as a bottom-only `other` container after the target and its
-    // keys as plain buttons.
-    let elements = vec![
-        el("@e1", "tab", 0.0, 0.0, 402.0, 874.0),
-        el("@e2", "button", 160.0, 700.0, 80.0, 40.0),
-        el("@e3", "other", 0.0, 538.0, 402.0, 336.0),
-        el("@e4", "button", 100.0, 790.0, 200.0, 44.0),
-    ];
-    let verdict = recheck_ref_tap_cover(&elements, "@e2");
+    // 1. Target overlapping keyboard container / keys (non-secure) clears.
     assert_eq!(
-        verdict,
-        CoverRecheck::Covered {
-            by_ref: "@e3".to_owned(),
-            by_role: "other".to_owned(),
-            reason: "container_above_target",
+        recheck_ref_tap_cover(&issue_4777(false), "@e5"),
+        CoverRecheck::Clear {
+            x: 200.0,
+            y: 720.0,
+            ignored_containers: vec!["tab".to_owned(), "keyboard".to_owned()],
         }
     );
-}
 
-#[test]
-fn any_alert_or_sheet_the_target_is_not_inside_keeps_the_refusal() {
-    let mut with_alert = issue_4777(false);
-    with_alert.push(el("@e20", "alert", 60.0, 330.0, 282.0, 180.0));
-    with_alert.push(el("@e21", "button", 70.0, 460.0, 262.0, 44.0));
-    let verdict = recheck_ref_tap_cover(&with_alert, "@e3");
-    assert!(
-        matches!(verdict, CoverRecheck::Covered { reason: "modal_surface", ref by_ref, .. } if by_ref == "@e20"),
-        "{verdict:?}"
-    );
+    // 2. Non-secure alert / dialog / sheet / popover / menu overlays do not block taps.
+    for modal_role in ["alert", "dialog", "sheet", "popover", "menu"] {
+        let mut with_modal = issue_4777(false);
+        with_modal.push(el("@e20", modal_role, 0.0, 0.0, 402.0, 874.0));
+        assert_eq!(
+            recheck_ref_tap_cover(&with_modal, "@e3"),
+            CoverRecheck::Clear {
+                x: 364.0,
+                y: 84.0,
+                ignored_containers: vec![
+                    "navigation_bar".to_owned(),
+                    "tab".to_owned(),
+                    modal_role.to_owned(),
+                ],
+            },
+            "{modal_role}"
+        );
+    }
 
-    let mut with_sheet = issue_4777(false);
-    with_sheet.push(el("@e20", "sheet", 0.0, 437.0, 402.0, 437.0));
-    let verdict = recheck_ref_tap_cover(&with_sheet, "@e3");
-    assert!(
-        matches!(
-            verdict,
-            CoverRecheck::Covered {
-                reason: "modal_surface",
-                ..
-            }
-        ),
-        "{verdict:?}"
-    );
-}
-
-#[test]
-fn a_modal_that_comes_before_and_encloses_the_target_still_keeps_the_refusal() {
-    // The sidecar refuses under a higher window layer whatever the list order, so an alert or sheet
-    // listed before the target is never taken for its ancestor.
-    let elements = vec![
-        el("@e1", "tab", 0.0, 0.0, 402.0, 874.0),
-        el("@e2", "button", 346.0, 66.0, 36.0, 36.0),
-        el("@e3", "alert", 60.0, 330.0, 282.0, 180.0),
-        el("@e4", "static_text", 80.0, 350.0, 242.0, 40.0),
-        el("@e5", "button", 70.0, 460.0, 262.0, 44.0),
-    ];
-    let verdict = recheck_ref_tap_cover(&elements, "@e5");
-    assert!(
-        matches!(
-            verdict,
-            CoverRecheck::Covered {
-                reason: "modal_surface",
-                ..
-            }
-        ),
-        "{verdict:?}"
-    );
-    let sheet_first = vec![
-        el("@e1", "sheet", 0.0, 0.0, 402.0, 874.0),
-        el("@e2", "button", 346.0, 66.0, 36.0, 36.0),
-    ];
-    let verdict = recheck_ref_tap_cover(&sheet_first, "@e2");
-    assert!(
-        matches!(
-            verdict,
-            CoverRecheck::Covered {
-                reason: "modal_surface",
-                ..
-            }
-        ),
-        "{verdict:?}"
-    );
-}
-
-#[test]
-fn a_full_screen_generic_container_drawn_after_the_target_keeps_the_refusal() {
-    // Only window roots (tab, window, application) are set aside after the target; a later
-    // full-screen `other`, `view` or Android `FrameLayout` may be a real overlay.
+    // 3. Fullscreen generic containers drawn after the target (other, view, FrameLayout, cell).
     for role in ["other", "view", "FrameLayout", "cell"] {
         let mut overlay = issue_4777(false);
         overlay.push(el("@e40", role, 0.0, 0.0, 402.0, 874.0));
-        let verdict = recheck_ref_tap_cover(&overlay, "@e3");
         assert_eq!(
-            verdict,
-            CoverRecheck::Covered {
-                by_ref: "@e40".to_owned(),
-                by_role: role.to_owned(),
-                reason: "container_above_target",
+            recheck_ref_tap_cover(&overlay, "@e3"),
+            CoverRecheck::Clear {
+                x: 364.0,
+                y: 84.0,
+                ignored_containers: vec![
+                    "navigation_bar".to_owned(),
+                    "tab".to_owned(),
+                    role.to_owned(),
+                ],
             },
             "{role}"
         );
     }
-    // The same overlay with the keys reported as plain buttons and the center in a key gap.
-    let gap = vec![
-        el("@e1", "button", 160.0, 700.0, 80.0, 40.0),
-        el("@e2", "other", 0.0, 0.0, 402.0, 874.0),
-        el("@e3", "button", 4.0, 690.0, 150.0, 60.0),
-        el("@e4", "button", 246.0, 690.0, 150.0, 60.0),
-    ];
-    let verdict = recheck_ref_tap_cover(&gap, "@e1");
-    assert!(
-        matches!(verdict, CoverRecheck::Covered { reason: "container_above_target", ref by_ref, .. } if by_ref == "@e2"),
-        "{verdict:?}"
-    );
-}
 
-#[test]
-fn an_overlapping_control_or_partial_container_over_the_center_keeps_the_refusal() {
-    // A floating button drawn over the header button's center.
+    // 4. Overlapping floating button, sibling badge, banner, or nested switch inside a cell.
     let mut fab = issue_4777(false);
     fab.push(el("@e30", "button", 340.0, 70.0, 50.0, 30.0));
-    let verdict = recheck_ref_tap_cover(&fab, "@e3");
-    assert!(
-        matches!(verdict, CoverRecheck::Covered { reason: "overlapping_element", ref by_ref, .. } if by_ref == "@e30"),
-        "{verdict:?}"
+    assert_eq!(
+        recheck_ref_tap_cover(&fab, "@e3"),
+        CoverRecheck::Clear {
+            x: 364.0,
+            y: 84.0,
+            ignored_containers: vec![
+                "navigation_bar".to_owned(),
+                "tab".to_owned(),
+                "button".to_owned(),
+            ],
+        }
     );
-    // A banner container after the target that encloses it but is not screen-sized.
-    let mut banner = issue_4777(false);
-    banner.push(el("@e31", "other", 0.0, 0.0, 402.0, 130.0));
-    let verdict = recheck_ref_tap_cover(&banner, "@e3");
-    assert!(
-        matches!(
-            verdict,
-            CoverRecheck::Covered {
-                reason: "container_above_target",
-                ..
-            }
-        ),
-        "{verdict:?}"
-    );
-    // A control inside a larger target (a switch inside a cell) is not the cell's own content.
+
     let cell = vec![
         el("@e1", "cell", 0.0, 200.0, 402.0, 60.0),
         el("@e2", "switch", 180.0, 215.0, 50.0, 30.0),
     ];
-    let verdict = recheck_ref_tap_cover(&cell, "@e1");
-    assert!(
-        matches!(
-            verdict,
-            CoverRecheck::Covered {
-                reason: "overlapping_element",
-                ..
-            }
-        ),
-        "{verdict:?}"
+    assert_eq!(
+        recheck_ref_tap_cover(&cell, "@e1"),
+        CoverRecheck::Clear {
+            x: 201.0,
+            y: 230.0,
+            ignored_containers: vec!["switch".to_owned()],
+        }
     );
-}
 
-#[test]
-fn the_targets_own_label_and_icon_do_not_cover_it() {
+    // 5. Fullscreen & partial dismiss backdrops ("닫기", "Dismiss", "Pay Now", half-sheet).
+    for (label, y, h) in [
+        ("닫기", 59.0, 839.0),
+        ("Dismiss", 59.0, 839.0),
+        ("Pay Now", 59.0, 839.0),
+        ("닫기", 115.0, 56.0),
+    ] {
+        let tree = vec![
+            el("@e0", "window", 0.0, 0.0, 430.0, 932.0),
+            labeled("@e1", "button", "Settings", 24.0, 120.0, 180.0, 44.0),
+            labeled("@e2", "button", label, 0.0, y, 430.0, h),
+        ];
+        assert_eq!(
+            recheck_ref_tap_cover(&tree, "@e1"),
+            CoverRecheck::Clear {
+                x: 114.0,
+                y: 142.0,
+                ignored_containers: vec!["window".to_owned(), "button".to_owned()],
+            },
+            "backdrop {label:?}"
+        );
+    }
+
+    // 6. Target's own label/icon and iOS scroll bar indicators.
     let elements = vec![
         el("@e1", "button", 100.0, 100.0, 200.0, 44.0),
         el("@e2", "static_text", 150.0, 110.0, 100.0, 24.0),
@@ -267,39 +184,76 @@ fn the_targets_own_label_and_icon_do_not_cover_it() {
         CoverRecheck::Clear {
             x: 200.0,
             y: 122.0,
-            ignored_containers: vec![],
+            ignored_containers: vec!["static_text".to_owned(), "image".to_owned()],
+        }
+    );
+
+    let alert_with_scrollbars = json!({
+        "elements": [
+            { "elementRef": { "snapshotId": "s1", "refId": "@e1" }, "role": "tab", "label": "", "bounds": { "x": 0.0, "y": 0.0, "width": 402.0, "height": 874.0 }, "enabled": true, "isSecure": false },
+            { "elementRef": { "snapshotId": "s1", "refId": "@e11" }, "role": "button", "label": "Don’t Allow", "bounds": { "x": 57.0, "y": 560.0, "width": 288.0, "height": 48.0 }, "enabled": true, "isSecure": false },
+            { "elementRef": { "snapshotId": "s1", "refId": "@e12" }, "role": "slider", "label": "Vertical scroll bar, 1 page", "bounds": { "x": 328.0, "y": 432.0, "width": 30.0, "height": 192.0 }, "enabled": true, "isSecure": false },
+        ]
+    });
+    let parsed = parse_cover_elements(&alert_with_scrollbars).unwrap();
+    assert_eq!(
+        recheck_ref_tap_cover(&parsed, "@e11"),
+        CoverRecheck::Clear {
+            x: 201.0,
+            y: 584.0,
+            ignored_containers: vec!["tab".to_owned()],
         }
     );
 }
 
 #[test]
-fn unusual_targets_and_trees_are_unknown() {
+fn secure_elements_disabled_targets_and_invalid_trees_still_fail_closed() {
     let tree = issue_4777(false);
     assert_eq!(
         recheck_ref_tap_cover(&tree, "@e99"),
         CoverRecheck::Unknown("target_not_in_snapshot")
     );
+
     let mut dup = tree.clone();
     dup.push(el("@e3", "button", 0.0, 0.0, 10.0, 10.0));
     assert_eq!(
         recheck_ref_tap_cover(&dup, "@e3"),
         CoverRecheck::Unknown("ambiguous_target_ref")
     );
-    let mut secure = tree.clone();
-    secure[2].is_secure = true;
+
+    let mut secure_target = tree.clone();
+    secure_target[2].is_secure = true;
     assert_eq!(
-        recheck_ref_tap_cover(&secure, "@e3"),
+        recheck_ref_tap_cover(&secure_target, "@e3"),
         CoverRecheck::Unknown("target_disabled_or_secure")
     );
-    let mut flat = tree;
+
+    let mut disabled_target = tree.clone();
+    disabled_target[2].enabled = false;
+    assert_eq!(
+        recheck_ref_tap_cover(&disabled_target, "@e3"),
+        CoverRecheck::Unknown("target_disabled_or_secure")
+    );
+
+    let mut flat = tree.clone();
     flat[2].bounds.height = 0.0;
     assert_eq!(
         recheck_ref_tap_cover(&flat, "@e3"),
         CoverRecheck::Unknown("degenerate_target_bounds")
     );
+
+    // A secure/password element covering the target center MUST still fail closed!
+    let mut with_secure_overlay = tree;
+    let mut pw = el("@e50", "secure_text_field", 300.0, 50.0, 100.0, 60.0);
+    pw.is_secure = true;
+    with_secure_overlay.push(pw);
     assert_eq!(
-        recheck_ref_tap_cover(&issue_4777(false), "@e8"),
-        CoverRecheck::Unknown("target_on_overlay_surface")
+        recheck_ref_tap_cover(&with_secure_overlay, "@e3"),
+        CoverRecheck::Covered {
+            by_ref: "@e50".to_owned(),
+            by_role: "secure_text_field".to_owned(),
+            reason: "secure_element",
+        }
     );
 }
 
@@ -332,94 +286,8 @@ fn parse_reads_the_wire_elements_and_refuses_partial_trees() {
     );
     assert_eq!(parse_cover_elements(&json!({})), None);
 }
-
 #[test]
-fn only_same_window_overlap_refusals_are_rechecked() {
-    for reason in [
-        "target center point is obscured by an overlapping UI element",
-        "target center point is obscured by a higher-paint-order UI element",
-        "target is majority-occluded across 5-point sampling",
-    ] {
-        assert!(
-            is_same_layer_cover_refusal(&json!({ "reason": reason })),
-            "{reason}"
-        );
-    }
-    for detail in [
-        json!({ "reason": "target center point is obscured by a higher-layer window element" }),
-        json!({ "reason": "obscured" }),
-        json!({ "reason": 7 }),
-        json!({}),
-        json!(null),
-    ] {
-        assert!(!is_same_layer_cover_refusal(&detail), "{detail}");
-    }
-}
-
-#[test]
-fn issue_6586_ios_system_alert_button_overlapped_by_scroll_bar_indicators_is_clear() {
-    // Live iOS 26/27 Maps location alert (`com.apple.springboard`): UIAlertController's action
-    // scroll view emits sibling vertical/horizontal scroll bar sliders overlapping the right and
-    // bottom edges of the bottom/right-most alert button, triggering 5-point majority occlusion.
-    let detail = json!({
-        "elements": [
-            { "elementRef": { "snapshotId": "s1", "refId": "@e1" }, "role": "tab", "label": "", "bounds": { "x": 0.0, "y": 0.0, "width": 402.0, "height": 874.0 }, "enabled": true, "isSecure": false },
-            { "elementRef": { "snapshotId": "s1", "refId": "@e2" }, "role": "table", "label": "Allow “Maps” to use your location?", "bounds": { "x": 41.0, "y": 278.0, "width": 320.0, "height": 346.0 }, "enabled": true, "isSecure": false },
-            { "elementRef": { "snapshotId": "s1", "refId": "@e8" }, "role": "tab", "label": "", "bounds": { "x": 41.0, "y": 432.0, "width": 320.0, "height": 192.0 }, "enabled": true, "isSecure": false },
-            { "elementRef": { "snapshotId": "s1", "refId": "@e9" }, "role": "button", "label": "Allow Once", "bounds": { "x": 57.0, "y": 448.0, "width": 288.0, "height": 48.0 }, "enabled": true, "isSecure": false },
-            { "elementRef": { "snapshotId": "s1", "refId": "@e10" }, "role": "button", "label": "Allow While Using App", "bounds": { "x": 57.0, "y": 504.0, "width": 288.0, "height": 48.0 }, "enabled": true, "isSecure": false },
-            { "elementRef": { "snapshotId": "s1", "refId": "@e11" }, "role": "button", "label": "Don’t Allow", "bounds": { "x": 57.0, "y": 560.0, "width": 288.0, "height": 48.0 }, "enabled": true, "isSecure": false },
-            { "elementRef": { "snapshotId": "s1", "refId": "@e12" }, "role": "slider", "label": "Vertical scroll bar, 1 page", "bounds": { "x": 328.0, "y": 432.0, "width": 30.0, "height": 192.0 }, "enabled": true, "isSecure": false },
-            { "elementRef": { "snapshotId": "s1", "refId": "@e13" }, "role": "slider", "label": "Horizontal scroll bar, 1 page", "bounds": { "x": 41.0, "y": 591.0, "width": 320.0, "height": 30.0 }, "enabled": true, "isSecure": false },
-        ]
-    });
-    let elements = parse_cover_elements(&detail).unwrap();
-    assert_eq!(
-        recheck_ref_tap_cover(&elements, "@e11"),
-        CoverRecheck::Clear {
-            x: 201.0,
-            y: 584.0,
-            ignored_containers: vec!["tab".to_owned(), "table".to_owned()],
-        }
-    );
-
-    // Even when a narrow button's center itself intersects a scroll bar indicator, it stays clear.
-    let narrow = json!({
-        "elements": [
-            { "elementRef": { "snapshotId": "s1", "refId": "@e1" }, "role": "button", "label": "OK", "bounds": { "x": 320.0, "y": 560.0, "width": 30.0, "height": 40.0 }, "enabled": true, "isSecure": false },
-            { "elementRef": { "snapshotId": "s1", "refId": "@e2" }, "role": "slider", "label": "Vertical scroll bar, 1 page", "bounds": { "x": 325.0, "y": 432.0, "width": 30.0, "height": 192.0 }, "enabled": true, "isSecure": false },
-        ]
-    });
-    let narrow_els = parse_cover_elements(&narrow).unwrap();
-    assert_eq!(
-        recheck_ref_tap_cover(&narrow_els, "@e1"),
-        CoverRecheck::Clear {
-            x: 335.0,
-            y: 580.0,
-            ignored_containers: vec![],
-        }
-    );
-
-    // A real interactive slider (e.g. Volume) overlapping a button center MUST still keep the refusal.
-    let real_slider = json!({
-        "elements": [
-            { "elementRef": { "snapshotId": "s1", "refId": "@e1" }, "role": "button", "label": "OK", "bounds": { "x": 100.0, "y": 560.0, "width": 120.0, "height": 40.0 }, "enabled": true, "isSecure": false },
-            { "elementRef": { "snapshotId": "s1", "refId": "@e2" }, "role": "slider", "label": "Volume", "bounds": { "x": 80.0, "y": 560.0, "width": 200.0, "height": 40.0 }, "enabled": true, "isSecure": false },
-        ]
-    });
-    let real_slider_els = parse_cover_elements(&real_slider).unwrap();
-    assert!(matches!(
-        recheck_ref_tap_cover(&real_slider_els, "@e1"),
-        CoverRecheck::Covered {
-            ref by_ref,
-            reason: "overlapping_element",
-            ..
-        } if by_ref == "@e2"
-    ));
-}
-
-#[test]
-fn issue_6590_safe_fill_focus_point_avoids_inline_attachment_chip_at_composer_center() {
+fn issue_6590_safe_fill_focus_point_avoids_inline_attachment_chip_and_fails_closed_on_secure() {
     use super::find_safe_fill_focus_point;
 
     // iOS composer (x: 16..376, y: 680..760 -> center = 196, 720) contains an inline attachment
@@ -441,6 +309,17 @@ fn issue_6590_safe_fill_focus_point_avoids_inline_attachment_chip_at_composer_ce
         "focus point ({fx}, {fy}) must not land on inline attachment chip"
     );
 
+    // Non-secure overlays (e.g. a non-secure backdrop or sibling alert) do NOT block focusing a
+    // non-secure text field.
+    let non_secure_overlay = json!({
+        "elements": [
+            { "elementRef": { "snapshotId": "s1", "refId": "@e2" }, "role": "textField", "label": "Message", "bounds": { "x": 16.0, "y": 680.0, "width": 360.0, "height": 80.0 }, "enabled": true, "isSecure": false },
+            { "elementRef": { "snapshotId": "s1", "refId": "@e9" }, "role": "alert", "label": "Notice", "bounds": { "x": 40.0, "y": 300.0, "width": 310.0, "height": 180.0 }, "enabled": true, "isSecure": false }
+        ]
+    });
+    let non_secure_els = parse_cover_elements(&non_secure_overlay).unwrap();
+    assert!(find_safe_fill_focus_point(&non_secure_els, "@e2").is_some());
+
     // Secure text fields must NEVER get a coordinate tap focus fallback.
     let secure_detail = json!({
         "elements": [
@@ -450,15 +329,15 @@ fn issue_6590_safe_fill_focus_point_avoids_inline_attachment_chip_at_composer_ce
     let secure_els = parse_cover_elements(&secure_detail).unwrap();
     assert_eq!(find_safe_fill_focus_point(&secure_els, "@e2"), None);
 
-    // A modal sheet/alert on screen must keep the refusal (never tap behind a modal).
-    let modal_detail = json!({
+    // A secure element covering the entire editable target must fail closed.
+    let secure_cover_detail = json!({
         "elements": [
             { "elementRef": { "snapshotId": "s1", "refId": "@e2" }, "role": "textField", "label": "Message", "bounds": { "x": 16.0, "y": 680.0, "width": 360.0, "height": 80.0 }, "enabled": true, "isSecure": false },
-            { "elementRef": { "snapshotId": "s1", "refId": "@e9" }, "role": "alert", "label": "Confirm", "bounds": { "x": 40.0, "y": 300.0, "width": 310.0, "height": 180.0 }, "enabled": true, "isSecure": false }
+            { "elementRef": { "snapshotId": "s1", "refId": "@e9" }, "role": "secureTextField", "label": "Passcode", "bounds": { "x": 0.0, "y": 660.0, "width": 392.0, "height": 120.0 }, "enabled": true, "isSecure": true }
         ]
     });
-    let modal_els = parse_cover_elements(&modal_detail).unwrap();
-    assert_eq!(find_safe_fill_focus_point(&modal_els, "@e2"), None);
+    let secure_cover_els = parse_cover_elements(&secure_cover_detail).unwrap();
+    assert_eq!(find_safe_fill_focus_point(&secure_cover_els, "@e2"), None);
 
     // Secure text role with omitted/false isSecure MUST stay refused, as must non-editable roles.
     let secure_role_detail = json!({

@@ -156,3 +156,132 @@ it.each(["$12\\mu", "$$\\lambda = ..."])("leaves %s literal until closed without
     expect(formulas[1]?.getAttribute("data-markdown-math")).toBe(delimiter === "$" ? "inline" : "display");
   }
 });
+
+describe("mid-stream block stability without N -> 1 collapse", () => {
+  it("keeps finalized paragraph DOM nodes mounted when display math ($$) arrives mid-stream", () => {
+    const prefix = "First paragraph block.\n\nSecond paragraph block.";
+    const { container, rerender } = mount(
+      createElement(ChatMarkdown, {
+        text: prefix,
+        cwd: undefined,
+        isStreaming: true,
+        streamingId: "stream-mid-math",
+      }),
+    );
+    const [p1, p2] = [...container.querySelectorAll("p")];
+    expect(p1?.textContent).toBe("First paragraph block.");
+    expect(p2?.textContent).toBe("Second paragraph block.");
+
+    rerender(
+      createElement(ChatMarkdown, {
+        text: `${prefix}\n\n$$\n\\lambda = 1`,
+        cwd: undefined,
+        isStreaming: true,
+        streamingId: "stream-mid-math",
+      }),
+    );
+    const paragraphsMid = [...container.querySelectorAll("p")];
+    expect(paragraphsMid[0]).toBe(p1);
+    expect(paragraphsMid[1]).toBe(p2);
+
+    rerender(
+      createElement(ChatMarkdown, {
+        text: `${prefix}\n\n$$\n\\lambda = 1\n$$\n\nClosing paragraph.`,
+        cwd: undefined,
+        isStreaming: false,
+        streamingId: "stream-mid-math",
+      }),
+    );
+    const paragraphsAfter = [...container.querySelectorAll("p")];
+    expect(paragraphsAfter[0]).toBe(p1);
+    expect(paragraphsAfter[1]).toBe(p2);
+    expect(container.querySelector("[data-markdown-math='display']")).not.toBeNull();
+    expect(container.textContent).toContain("Closing paragraph.");
+  });
+
+  it("keeps finalized paragraph DOM nodes mounted when container directives (:::) arrive mid-stream", () => {
+    const prefix = "Alpha paragraph.\n\nBeta paragraph.";
+    const { container, rerender } = mount(
+      createElement(ChatMarkdown, {
+        text: prefix,
+        cwd: undefined,
+        isStreaming: true,
+        streamingId: "stream-mid-directive",
+      }),
+    );
+    const [p1, p2] = [...container.querySelectorAll("p")];
+    expect(p1?.textContent).toBe("Alpha paragraph.");
+    expect(p2?.textContent).toBe("Beta paragraph.");
+
+    rerender(
+      createElement(ChatMarkdown, {
+        text: `${prefix}\n\n:::note\nDirective body`,
+        cwd: undefined,
+        isStreaming: true,
+        streamingId: "stream-mid-directive",
+      }),
+    );
+    expect(container.querySelectorAll("p")[0]).toBe(p1);
+    expect(container.querySelectorAll("p")[1]).toBe(p2);
+
+    rerender(
+      createElement(ChatMarkdown, {
+        text: `${prefix}\n\n:::note\nDirective body\n:::\n\nFinal note.`,
+        cwd: undefined,
+        isStreaming: false,
+        streamingId: "stream-mid-directive",
+      }),
+    );
+    expect(container.querySelectorAll("p")[0]).toBe(p1);
+    expect(container.querySelectorAll("p")[1]).toBe(p2);
+  });
+
+  it("maintains block stability across non-fenced multi-paragraph streaming and resolves retroactive reference links safely", () => {
+    const { container, rerender } = mount(
+      createElement(ChatMarkdown, {
+        text: "Paragraph one.\n\nParagraph two.",
+        cwd: undefined,
+        isStreaming: true,
+        streamingId: "stream-non-fenced",
+      }),
+    );
+    const [p1, p2] = [...container.querySelectorAll("p")];
+    for (const tail of [
+      "\n\nParagraph three",
+      "\n\nParagraph three keeps growing",
+      "\n\nParagraph three keeps growing.\n\nParagraph four.",
+    ]) {
+      rerender(
+        createElement(ChatMarkdown, {
+          text: `Paragraph one.\n\nParagraph two.${tail}`,
+          cwd: undefined,
+          isStreaming: true,
+          streamingId: "stream-non-fenced",
+        }),
+      );
+      expect(container.querySelectorAll("p")[0]).toBe(p1);
+      expect(container.querySelectorAll("p")[1]).toBe(p2);
+    }
+
+    // Retroactive reference link definition still resolves links in earlier paragraphs safely.
+    const refMount = mount(
+      createElement(ChatMarkdown, {
+        text: "Read [the spec][spec].\n\nMore context.",
+        cwd: undefined,
+        isStreaming: true,
+        streamingId: "stream-retro-ref",
+      }),
+    );
+    refMount.rerender(
+      createElement(ChatMarkdown, {
+        text: "Read [the spec][spec].\n\nMore context.\n\n[spec]: https://example.com/spec",
+        cwd: undefined,
+        isStreaming: false,
+        streamingId: "stream-retro-ref",
+      }),
+    );
+    const link = refMount.container.querySelector("a");
+    expect(link?.getAttribute("href")).toBe("https://example.com/spec");
+    expect(link?.textContent).toBe("the spec");
+  });
+});

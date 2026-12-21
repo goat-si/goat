@@ -45,6 +45,7 @@ data class ThreadListV2Input(
     val pageOneLimit: Int? = null,
     val bots: List<si.goat.mobile.core.models.BotSummary> = emptyList(),
     val botsFoldExpanded: Boolean = false,
+    val launchPages: LaunchPagesIndex = LaunchPagesIndex(),
 )
 
 /**
@@ -164,6 +165,7 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
         }
     }
     val childrenByParentId = linkedMapOf<String, MutableList<ThreadSummary>>()
+    val unfoldedCountByParentId = hashMapOf<String, Int>()
     val foldedChildIds = hashSetOf<String>()
     val liftByThreadId = mutableMapOf<String, ThreadListV2LaunchLift>()
     val subtreeLiftById = HashMap<String, ThreadListV2LaunchLift?>(scoped.size)
@@ -192,6 +194,7 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
                     launcherSettled = launcherSettled,
                 )
             ) {
+                unfoldedCountByParentId[id] = (unfoldedCountByParentId[id] ?: 0) + 1
                 continue
             }
             foldedChildIds.add(childId)
@@ -324,11 +327,25 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
             canMoveUp = canMoveUp,
             canMoveDown = canMoveDown,
         )
-        val children = childrenByParentId[thread.id].orEmpty()
-        val unsent = metaMap[thread.id]?.launchUnsentCount ?: 0
-        val totalCount = maxOf(children.size + unsent, thread.childrenTotal)
-        if (totalCount <= 0) return
         val parentKey = threadScopeKey(thread)
+        val children = childrenByParentId[thread.id].orEmpty()
+        val pageUnsent = input.launchPages.unsent[parentKey]
+        val unsent = maxOf(metaMap[thread.id]?.launchUnsentCount ?: 0, pageUnsent ?: 0)
+        val hostTotal = input.launchPages.totals[parentKey] ?: thread.childrenTotal.takeIf { it > 0 }
+        val hostCrossMachine = input.launchPages.crossMachine[parentKey] == true
+        val unfoldedCount = unfoldedCountByParentId[thread.id] ?: 0
+        val sameMachineLoaded = children.count { it.environmentId == thread.environmentId }
+        val resolvedCounts = resolveLauncherChildCounts(
+            loadedCount = children.size,
+            sqliteTotal = children.size,
+            unsent = unsent,
+            hostTotal = hostTotal,
+            hostCrossMachine = hostCrossMachine,
+            unfoldedCount = unfoldedCount,
+            sameMachineLoadedCount = sameMachineLoaded,
+        )
+        val totalCount = resolvedCounts.totalCount
+        if (totalCount <= 0) return
         val expanded = input.launchGroupsExpanded[parentKey] == true
         val loadedStates = children.map { child ->
             when (subtreeLiftById[child.id]) {
@@ -369,9 +386,10 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
             states = states,
             expanded = expanded,
             disabled = !input.shelfPreferencesLoaded,
+            loaded = children.size,
         )
         if (!expanded) return
-        val limit = input.launchGroupLimits[parentKey] ?: THREAD_LIST_V2_LAUNCH_PAGE
+        val limit = (input.launchGroupLimits[parentKey] ?: THREAD_LIST_V2_LAUNCH_PAGE).coerceAtLeast(THREAD_LIST_V2_LAUNCH_PAGE)
         val shown = children.take(limit)
         for (child in shown) {
             val childMeta = metaMap[child.id]
@@ -385,7 +403,7 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
                 depth = depth + 1,
             )
         }
-        val remaining = (children.size + unsent - shown.size).coerceAtLeast(0)
+        val remaining = (totalCount - shown.size).coerceAtLeast(0)
         if (remaining > 0) {
             entries += ThreadListV2Entry.LaunchMoreRow(parentKey = parentKey, depth = depth, hidden = remaining)
         }
@@ -527,6 +545,7 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
             canShowLess = canShowLess,
             isSearchScope = false,
         ),
+        unsentDraftCount = scopedDrafts.size,
     )
 }
 
@@ -562,6 +581,11 @@ private fun buildSearchPartition(
         )
     }
 
+    val scopedDraftCount = input.pendingDrafts.count { draft ->
+        (input.selectedMachineId == null || draft.environmentId == input.selectedMachineId) &&
+            (input.selectedProjectKey == null ||
+                normalizeProjectKey(draft.projectKey ?: draft.projectName) == normalizeProjectKey(input.selectedProjectKey))
+    }
     val searchCanMore = input.isSearchFailed || input.isSearchPending || input.searchHasMore
     return ThreadListV2PartitionResult(
         entries = applyTrailingDividers(entries),
@@ -579,6 +603,7 @@ private fun buildSearchPartition(
             canShowLess = false,
             isSearchScope = true,
         ),
+        unsentDraftCount = scopedDraftCount,
     )
 }
 

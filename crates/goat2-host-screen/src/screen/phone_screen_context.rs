@@ -297,10 +297,10 @@ pub fn validate_screen_context_consistency(
         (Some(a), Some(b)) if !a.eq_ignore_ascii_case(b) => {
             return Err(ScreenContextMismatch::ForegroundAppChanged);
         }
-        (Some(_), None) | (None, Some(_)) => {
+        (Some(_), None) => {
             return Err(ScreenContextMismatch::ForegroundAppChanged);
         }
-        (Some(_), Some(_)) | (None, None) => {}
+        (Some(_), Some(_)) | (None, Some(_)) | (None, None) => {}
     }
 
     match (&pre.active_window, &post.active_window) {

@@ -185,7 +185,22 @@ export function V5CardStackView(
                 if (preventedRoutes[route.key]?.preventRemove) descriptor.navigation.goBack();
               }}
               onWillAppear={() => {
-                cardRevealed.current = true;
+                const source = nativePopSource.current;
+                if (source) {
+                  const state = props.navigation.getState();
+                  const sourceIndex = state.routes.findIndex((current) => current.key === source);
+                  const appearingIndex = state.routes.findIndex((current) => current.key === route.key);
+                  // Only a card at or beneath `source` counts as revealed by Back; a newly pushed
+                  // screen above `source` must not preserve a stale `nativePopSource`. If `source`
+                  // is already gone from router state, clear it immediately rather than deferring.
+                  if (sourceIndex < 0) {
+                    setNativePopSource(null);
+                  } else if (appearingIndex >= 0 && appearingIndex <= sourceIndex) {
+                    cardRevealed.current = true;
+                  }
+                } else {
+                  cardRevealed.current = true;
+                }
                 if (index === 0 && isTabActive?.() !== false) props.onRootVisibilityChange?.(true);
                 props.navigation.emit({
                   type: "transitionStart",
@@ -216,6 +231,12 @@ export function V5CardStackView(
                     }));
                     setNativePopSource(null);
                     props.navigation.dispatch(action);
+                  } else {
+                    const sourceIndex = state.routes.findIndex((current) => current.key === source);
+                    const appearingIndex = state.routes.findIndex((current) => current.key === route.key);
+                    if (sourceIndex < 0 || appearingIndex >= sourceIndex) {
+                      setNativePopSource(null);
+                    }
                   }
                 }
                 props.navigation.emit({
@@ -225,7 +246,7 @@ export function V5CardStackView(
                 });
               }}
               onWillDisappear={() => {
-                if (index === 0) props.onRootVisibilityChange?.(false);
+                if (index === 0 && isTabActive?.() !== false) props.onRootVisibilityChange?.(false);
                 if (isTabActive?.() === false) return;
                 const state = props.navigation.getState();
                 // Only native Back leaves the disappearing card active; JS navigation already changed history.

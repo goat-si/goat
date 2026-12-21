@@ -2,6 +2,7 @@ package si.goat.mobile.features.inbox
 
 import kotlinx.coroutines.flow.StateFlow
 import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.threads.responseCapability
 
 /** RN state/threads/decisionInbox, presented by features/workspace/InboxTabScreen.tsx:745-768. */
@@ -30,6 +31,20 @@ data class InboxRouting(val parent: String? = null, val escalationBy: String? = 
 data class InboxDecisionOption(val id: String, val label: String, val consequence: String? = null)
 enum class InboxHandoffAction { OPENED, COMPLETED, ALLOW_SESSION, ALLOW_ALWAYS, DECLINED, CANCELLED }
 enum class InboxHandoffKind { STEP, APPROVAL, SSH_KEY, TRUST_HOST, UPDATE, PROVIDER, COMPUTER_APPS, BROWSER }
+
+/** RN `HandoffHuman` (`HumanHandoffCard.tsx:354-404`): returned after `handoff_take_over`. */
+data class InboxHandoffHuman(
+    val location: String,
+    val fingerprint: String? = null,
+    val url: String? = null,
+    val userCode: String? = null,
+    val command: String? = null,
+    val expiresAt: String? = null,
+) {
+    companion object {
+        const val DEFAULT_LOCATION = "The agent's workspace"
+    }
+}
 data class InboxSecretProvider(val id: String, val label: String)
 enum class InboxSecretKind { SECRET, LOGIN, CARD }
 class InboxSecretReply private constructor(val kind: String, val fields: Map<String, String>) {
@@ -86,6 +101,7 @@ data class InboxQueueItem(
     val handoffActions: Set<InboxHandoffAction> = emptySet(),
     val handoffOpened: Boolean = false,
     val handoffLocation: String? = null,
+    val handoffHuman: InboxHandoffHuman? = null,
     val handoffKind: InboxHandoffKind = InboxHandoffKind.STEP,
     val handoffCanTarget: Boolean = false,
     val handoffApps: List<String> = emptyList(),
@@ -96,7 +112,12 @@ data class InboxQueueItem(
     val secretPlaceholder: String? = null,
     val secretCanAnswer: Boolean = false,
     val secretPrivacyNote: String? = null,
+    /** Explicit sensitive/secret policy gate; routine approvals never force BiometricPrompt (RN InboxTabScreen.tsx:530). */
+    val requiresBiometricApproval: Boolean = false,
 ) {
+    /** True only when an explicit sensitive/secret policy requires biometric verification before approval. */
+    fun requiresBiometricPolicy(): Boolean = requiresBiometricApproval || kind == InboxQueueKind.SECRET
+
     /** RN useDecisionInbox.ts:340-351 sends the environment, thread and request together. */
     fun requestRef(): InboxRequestRef? {
         val environment = environmentId?.takeIf { it.isNotBlank() } ?: return null
@@ -128,6 +149,18 @@ interface InboxQueueClient {
     suspend fun answerInboxQuestions(ref: InboxRequestRef, answers: Map<String, InboxQuestionAnswer>): CoreActionResult
     suspend fun answerInboxDecision(ref: InboxRequestRef, optionId: String): CoreActionResult = throw UnsupportedOperationException("Inbox decisions are unsupported")
     suspend fun respondInboxHandoff(ref: InboxRequestRef, action: InboxHandoffAction): CoreActionResult = throw UnsupportedOperationException("Inbox handoffs are unsupported")
+    suspend fun openInboxHandoff(ref: InboxRequestRef): CoreValueResult<InboxHandoffHuman> =
+        when (val result = respondInboxHandoff(ref, InboxHandoffAction.OPENED)) {
+            CoreActionResult.Accepted -> {
+                val liveItem = inboxQueue.value.items.firstOrNull { it.requestRef() == ref }
+                val human = liveItem?.handoffHuman
+                    ?: InboxHandoffHuman(liveItem?.handoffLocation ?: InboxHandoffHuman.DEFAULT_LOCATION)
+                CoreValueResult.Success(human)
+            }
+            is CoreActionResult.Rejected -> CoreValueResult.Failure(result.message)
+            is CoreActionResult.Unavailable -> CoreValueResult.Failure(result.reason, isUnavailable = true)
+            is CoreActionResult.QueuedOffline -> CoreValueResult.Failure(result.message, isUnavailable = true)
+        }
     suspend fun openInboxSecret(ref: InboxRequestRef): CoreActionResult = throw UnsupportedOperationException("Opening private handoffs is unsupported")
     suspend fun answerInboxSecret(ref: InboxRequestRef, answer: InboxSecretReply): CoreActionResult = throw UnsupportedOperationException("Inbox secrets are unsupported")
 }

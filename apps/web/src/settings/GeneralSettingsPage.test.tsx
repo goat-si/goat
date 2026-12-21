@@ -265,7 +265,7 @@ beforeAll(loadDeferredSurfaces);
 
 describe("GeneralSettingsPage integration", () => {
   it("renders data-settings-page='general' plus every section anchor and search targetId in the DOM", async () => {
-    const { container, fake } = await mountGeneralPage();
+    const { container, fake, rerender } = await mountGeneralPage();
 
     const pageRoot = container.querySelector<HTMLElement>('[data-settings-page="general"]');
     expect(pageRoot).not.toBeNull();
@@ -279,6 +279,30 @@ describe("GeneralSettingsPage integration", () => {
     await act(async () => {
       fake.enableDevImportScene({ available: true, offerPrompt: false });
     });
+    await flushMicrotasks();
+
+    // Open at login stays hidden outside packaged Windows/macOS desktop builds with the login-item bridge.
+    expect(document.getElementById("open-at-login")).toBeNull();
+    (window as { goat2Desktop?: unknown }).goat2Desktop = {
+      platform: "darwin",
+      getLoginItemState: async () => ({
+        supported: true,
+        enabled: false,
+        systemState: "disabled",
+        unsupportedReason: null,
+        ok: true,
+        errorCode: null,
+      }),
+      setLoginItemEnabled: async () => ({
+        supported: true,
+        enabled: false,
+        systemState: "disabled",
+        unsupportedReason: null,
+        ok: true,
+        errorCode: null,
+      }),
+    };
+    await rerender({});
     await flushMicrotasks();
 
     for (const entry of GENERAL_SETTINGS_SEARCH_ENTRIES) {

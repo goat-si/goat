@@ -87,10 +87,11 @@ sealed interface GoatBotEntry {
         val answerIndex: Int? = null,
         val askId: String? = null,
         val questionId: String? = null,
+        val answeredText: String? = null,
     ) : GoatBotEntry {
         override val side: GoatBotSide = GoatBotSide.BOT
         val isQuestionOpen: Boolean
-            get() = options.isNotEmpty() && answerIndex == null
+            get() = options.isNotEmpty() && answerIndex == null && answeredText.isNullOrBlank()
     }
 
     data class WorkLog(
@@ -406,6 +407,10 @@ data class GoatBotFullSnapshot(
     val activeThreadId: String? = null,
     /** Proactive bot briefings, contextual nudges, and reply drafts (`S3-08`). */
     val proactive: GoatBotProactiveState = GoatBotProactiveState(),
+    /** Running background tasks and child worker threads surfaced as the Active Work pill (`Beta 15`). */
+    val activeWork: List<GoatBotActiveWorkItem> = emptyList(),
+    /** Bot instructions / purpose summary shown on Bot Home sheet (`Beta 15`). */
+    val botPurpose: String? = null,
 )
 
 /** Bot connection and chat readiness state matching RN `GoatBotEmptyChat.tsx:26,51-85`. */
@@ -572,11 +577,11 @@ object GoatBotComposerMenuResolver {
 }
 
 /**
- * Android dictation availability matching RN `apps/mobile/src/native/voiceTranscription.ts:3-12`:
- * `getVoiceTranscriber` returns `null` on Android, so the dictation mic button stays hidden.
+ * Android voice dictation & LiveVoiceV2 availability (`S1-04`): wired via [si.goat.mobile.features.voice.VoiceInputBar]
+ * + host WAV transcriber and empty-draft [si.goat.mobile.features.voice.live.LiveVoiceV2Overlay] trigger.
  */
 object GoatBotVoiceSupport {
-    const val TRANSCRIBER_AVAILABLE_ANDROID: Boolean = false
+    const val TRANSCRIBER_AVAILABLE_ANDROID: Boolean = true
 }
 
 /** Exact RN copy for New routine and occupied-draft guard (`goatBotDraftRequests.ts:2`, `GoatBotComposerPane.tsx:345-348`). */
