@@ -39,6 +39,7 @@ final class LiveHostRpcSessionCoordinator: @unchecked Sendable {
         let ffiScopeID: String
         let environmentID: String
         let topic: String
+        let baseParamsJSON: String?
         let paramsJSON: String?
         var cursor: String?
     }
@@ -203,14 +204,16 @@ final class LiveHostRpcSessionCoordinator: @unchecked Sendable {
                 paramsJSON: paramsJSON,
                 cursor: cursor
             )
-            var list = desiredSubscriptionsByEnv[environmentID] ?? []
+            var list = desiredSubscriptionsByEnv.removeValue(forKey: environmentID) ?? []
+            defer { desiredSubscriptionsByEnv[environmentID] = list }
             let stored: DesiredSubscription
             if let idx = list.firstIndex(where: { $0.scopeID == scopeID && $0.topic == topic && ($0.paramsJSON == effectiveParams || topic == "subscribe_cards") }) {
                 let existing = list.remove(at: idx)
                 let nextCursor = cursor ?? existing.cursor
+                let nextBaseParams = paramsJSON ?? existing.baseParamsJSON
                 let nextParams = LiveGoatCoreClient.sanitizedSubscriptionParamsJSON(
                     topic: topic,
-                    paramsJSON: effectiveParams ?? existing.paramsJSON,
+                    paramsJSON: nextBaseParams,
                     cursor: nextCursor
                 )
                 stored = DesiredSubscription(
@@ -218,6 +221,7 @@ final class LiveHostRpcSessionCoordinator: @unchecked Sendable {
                     ffiScopeID: existing.ffiScopeID,
                     environmentID: existing.environmentID,
                     topic: existing.topic,
+                    baseParamsJSON: nextBaseParams,
                     paramsJSON: nextParams,
                     cursor: nextCursor
                 )
@@ -240,12 +244,12 @@ final class LiveHostRpcSessionCoordinator: @unchecked Sendable {
                     ffiScopeID: ffiScope,
                     environmentID: environmentID,
                     topic: topic,
+                    baseParamsJSON: paramsJSON,
                     paramsJSON: effectiveParams,
                     cursor: cursor
                 )
                 list.append(stored)
             }
-            desiredSubscriptionsByEnv[environmentID] = list
 
             let epoch = attachmentEpochByEnv[environmentID] ?? 1
             #if canImport(GoatClientCore)
@@ -286,6 +290,38 @@ final class LiveHostRpcSessionCoordinator: @unchecked Sendable {
                 payloadJSON: nil
             )
             #endif
+        }
+    }
+
+    /// Updates the retained cursor for `(environmentID, topic)` (e.g. `subscribe_cards` on
+    /// `cards_caught_up` or clearing to `nil` on `cards_reset`) and recomputes sanitized params
+    /// so reconnect replay sends `after: <cursor>` without `projectPage` (or restores `projectPage`
+    /// when cleared to `nil`).
+    func updateSubscriptionCursor(environmentID: String, topic: String, cursor: String?) {
+        lock.withLock {
+            guard var list = desiredSubscriptionsByEnv.removeValue(forKey: environmentID) else { return }
+            defer { desiredSubscriptionsByEnv[environmentID] = list }
+            for idx in list.indices where list[idx].topic == topic {
+                let existing = list[idx]
+                let nextParams = LiveGoatCoreClient.sanitizedSubscriptionParamsJSON(
+                    topic: topic,
+                    paramsJSON: existing.baseParamsJSON ?? existing.paramsJSON,
+                    cursor: cursor
+                )
+                let updated = DesiredSubscription(
+                    scopeID: existing.scopeID,
+                    ffiScopeID: existing.ffiScopeID,
+                    environmentID: existing.environmentID,
+                    topic: existing.topic,
+                    baseParamsJSON: existing.baseParamsJSON,
+                    paramsJSON: nextParams,
+                    cursor: cursor
+                )
+                list[idx] = updated
+                for (subID, meta) in desiredBySubID where meta.scopeID == existing.scopeID && meta.topic == topic {
+                    desiredBySubID[subID] = updated
+                }
+            }
         }
     }
 
@@ -340,10 +376,10 @@ final class LiveHostRpcSessionCoordinator: @unchecked Sendable {
                         }
                         return nil
                     }()
-                    let effectiveCursor = meta?.cursor ?? wireAfterCursor
+                    let effectiveCursor = meta != nil ? meta?.cursor : wireAfterCursor
                     let replayedParams = LiveGoatCoreClient.sanitizedSubscriptionParamsJSON(
                         topic: topic,
-                        paramsJSON: meta?.paramsJSON,
+                        paramsJSON: meta?.baseParamsJSON ?? meta?.paramsJSON,
                         cursor: effectiveCursor
                     )
                     out.append(ReplayedHostSubscription(
@@ -365,7 +401,7 @@ final class LiveHostRpcSessionCoordinator: @unchecked Sendable {
             return retained.map { item in
                 let replayedParams = LiveGoatCoreClient.sanitizedSubscriptionParamsJSON(
                     topic: item.topic,
-                    paramsJSON: item.paramsJSON,
+                    paramsJSON: item.baseParamsJSON ?? item.paramsJSON,
                     cursor: item.cursor
                 )
                 return ReplayedHostSubscription(

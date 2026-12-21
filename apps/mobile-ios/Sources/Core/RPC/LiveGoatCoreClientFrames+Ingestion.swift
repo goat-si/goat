@@ -127,7 +127,7 @@ extension LiveGoatCoreClientFrames {
                             $0.value.summary.machineID != canonicalRemote && $0.value.summary.machineID != rawRemoteNode
                         }
                     }
-                    if var transportLife = lifecyclesByTransportAndScoped[environmentID] {
+                    if var transportLife = lifecyclesByTransportAndScoped.removeValue(forKey: environmentID) {
                         for key in removed { transportLife.removeValue(forKey: key) }
                         lifecyclesByTransportAndScoped[environmentID] = transportLife
                     }
@@ -136,6 +136,24 @@ extension LiveGoatCoreClientFrames {
                     winningLifecycleLocked(forScopedID: scoped).map { (scoped, $0.record) }
                 }
                 return (removed, survivors)
+            }
+            if canonicalRemote.isEmpty {
+                cardCursorStore.clear(environmentID: environmentID)
+                rpcSession.updateSubscriptionCursor(
+                    environmentID: environmentID,
+                    topic: "subscribe_cards",
+                    cursor: nil
+                )
+            } else {
+                let updatedCursor = cardCursorStore.removeRemote(
+                    environmentID: environmentID,
+                    remoteNodeID: rawRemoteNode
+                )
+                rpcSession.updateSubscriptionCursor(
+                    environmentID: environmentID,
+                    topic: "subscribe_cards",
+                    cursor: updatedCursor
+                )
             }
             let survivorKeys = Set(surviving.map(\.scopedID))
             for key in removedKeys where !survivorKeys.contains(key) {
@@ -187,6 +205,20 @@ extension LiveGoatCoreClientFrames {
             }
 
         case "cards_caught_up":
+            if let cursorObj = root["cursor"] as? [String: Any] {
+                let isDelta = (root["delta"] as? Bool) == true
+                if let nextCursor = cardCursorStore.recordCaughtUp(
+                    environmentID: environmentID,
+                    cursorObject: cursorObj,
+                    isDelta: isDelta
+                ) {
+                    rpcSession.updateSubscriptionCursor(
+                        environmentID: environmentID,
+                        topic: "subscribe_cards",
+                        cursor: nextCursor
+                    )
+                }
+            }
             let count = lock.withLock { () -> Int in
                 cardsCaughtUpEnvs.insert(environmentID)
                 return cardsByEnv[environmentID]?.count ?? 0
@@ -372,8 +404,8 @@ extension LiveGoatCoreClientFrames {
         }
         lock.withLock {
             projectsByEnv[environmentID] = map
-            guard var envCards = cardsByEnv[environmentID] else { return }
-            var changed = false
+            guard var envCards = cardsByEnv.removeValue(forKey: environmentID) else { return }
+            defer { cardsByEnv[environmentID] = envCards }
             for (key, entry) in envCards {
                 guard let pid = entry.metadata.projectID, let proj = map[pid] else { continue }
                 let s = entry.summary
@@ -404,10 +436,6 @@ extension LiveGoatCoreClientFrames {
                     transportEnvironmentID: entry.transportEnvironmentID,
                     pinOrderKey: entry.pinOrderKey
                 )
-                changed = true
-            }
-            if changed {
-                cardsByEnv[environmentID] = envCards
             }
         }
     }
@@ -434,10 +462,13 @@ extension LiveGoatCoreClientFrames {
         guard !parsed.isEmpty else { return [] }
         let (changedThreads, winningLifecycles) = lock.withLock {
             () -> ([(environmentID: String, rawThreadID: String)], [(scopedID: String, record: LiveThreadCardLifecycleRecord)]) in
-            var envCards = cardsByEnv[environmentID] ?? [:]
-            var transportLifecycles = lifecyclesByTransportAndScoped[environmentID] ?? [:]
+            // Detach dictionaries before mutating so refcount == 1 (true O(1) in-place mutation, zero CoW copies).
+            var envCards = cardsByEnv.removeValue(forKey: environmentID) ?? [:]
+            var transportLifecycles = lifecyclesByTransportAndScoped.removeValue(forKey: environmentID) ?? [:]
             var changed: [(environmentID: String, rawThreadID: String)] = []
             var winners: [(scopedID: String, record: LiveThreadCardLifecycleRecord)] = []
+            winners.reserveCapacity(parsed.count)
+            var relayedKeysToResolve: [String] = []
             for item in parsed {
                 let previous = envCards[item.key]
                 envCards[item.key] = item.entry
@@ -448,6 +479,12 @@ extension LiveGoatCoreClientFrames {
                     updatedMs: item.entry.updatedMs,
                     transportEnvironmentID: environmentID
                 )
+                if item.entry.isDirect {
+                    // Direct paired transport uniquely and unconditionally beats every relayed copy.
+                    winners.append((item.key, item.lifecycle))
+                } else {
+                    relayedKeysToResolve.append(item.key)
+                }
                 let progressed = previous == nil
                     || item.entry.appliedSeq != previous?.appliedSeq
                     || item.entry.summary.runState != previous?.summary.runState
@@ -462,9 +499,9 @@ extension LiveGoatCoreClientFrames {
             }
             cardsByEnv[environmentID] = envCards
             lifecyclesByTransportAndScoped[environmentID] = transportLifecycles
-            for item in parsed {
-                if let winner = winningLifecycleLocked(forScopedID: item.key) {
-                    winners.append((item.key, winner.record))
+            for key in relayedKeysToResolve {
+                if let winner = winningLifecycleLocked(forScopedID: key) {
+                    winners.append((key, winner.record))
                 }
             }
             return (changed, winners)
