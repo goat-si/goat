@@ -97,8 +97,11 @@ extension LiveGoatCoreClient {
         }
         var relayEnvID: String?
         for envID in state.order where state.statuses[envID] == .online {
-            if let owner = frames.botSettings.snapshot(for: envID).poolOwner,
-               owner.isRemoteHub, owner.nodeID == environmentID {
+            let envSnap = frames.botSettings.snapshot(for: envID)
+            let localNode = state.records[envID]?.nodeID
+            let ownerNodeID = envSnap.poolOwner?.nodeID ?? frames.catalog.poolOwner(for: envID)?.nodeID
+            if isRemotePoolSecondary(environmentID: envID, localNodeID: localNode, botSnap: envSnap),
+               ownerNodeID == environmentID {
                 relayEnvID = envID
                 break
             }

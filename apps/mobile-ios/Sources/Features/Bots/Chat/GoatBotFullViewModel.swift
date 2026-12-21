@@ -439,9 +439,11 @@ public final class GoatBotFullViewModel {
     public func retry() {
         banner = nil
         guard bot != nil else {
+            clearSyncRecovery()
+            startTask?.cancel()
             loadTask?.cancel()
             loadPhase = .idle
-            loadTask = Task { [weak self] in await self?.start() }
+            startTask = Task { [weak self] in await self?.start() }
             return
         }
         let captured = generation

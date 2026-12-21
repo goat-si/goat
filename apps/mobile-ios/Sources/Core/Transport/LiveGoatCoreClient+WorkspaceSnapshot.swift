@@ -325,12 +325,17 @@ extension LiveGoatCoreClient {
         // hydrate cached bot roster summaries from `NativeHotShellSnapshot` so BotsTab never blanks
         // while 0/21 sockets are still connecting. Once a connected host returns an authoritative
         // `bots_snapshot` OR `list_bots` response (even if empty `{"bots":[]}`), never resurrect cached bots.
+        let nodeIDByEnv: [String: String] = Dictionary(
+            pairedRecords.map { ($0.record.environmentID, $0.record.nodeID) },
+            uniquingKeysWith: { first, _ in first }
+        )
         let hydratedCachedBots = mergeCachedHotShellBots(
             into: bots,
             cachedBots: hotShell?.bots,
             validMachineIDs: Set(machines.map(\.id)),
             connectedEnvs: connectedEnvs,
-            rawBotsByEnv: rawBotsByEnv
+            rawBotsByEnv: rawBotsByEnv,
+            nodeIDByEnv: nodeIDByEnv
         )
         bots.append(contentsOf: hydratedCachedBots.map { $0.toBotRosterItem() })
         let anyOnlineBotsPending: Bool = {
@@ -341,7 +346,8 @@ extension LiveGoatCoreClient {
             } ?? envOrder.first(where: { connectedEnvs.contains($0) })
             guard let primaryEnv else { return false }
             if isRemotePoolHubSyncPending(connectedEnvs: connectedEnvs, primaryEnv: primaryEnv) { return true }
-            if !frames.botSettings.snapshot(for: primaryEnv).botsSnapshotReady && rawBotsByEnv[primaryEnv] == nil { return true }
+            let primarySnap = frames.botSettings.snapshot(for: primaryEnv)
+            if !primarySnap.botsSnapshotReady && rawBotsByEnv[primaryEnv] == nil { return true }
             if let ownerNode = frames.catalog.poolOwner(for: primaryEnv)?.nodeID,
                let ownerEnv = frames.catalog.transportEnvironmentID(forLocalNodeID: ownerNode),
                ownerEnv != primaryEnv, connectedEnvs.contains(ownerEnv) {
@@ -428,7 +434,8 @@ extension LiveGoatCoreClient {
         cachedBots: [NativeHotShellBotSummary]?,
         validMachineIDs: Set<String>,
         connectedEnvs: Set<String>,
-        rawBotsByEnv: [String: String]
+        rawBotsByEnv: [String: String],
+        nodeIDByEnv: [String: String]
     ) -> [NativeHotShellBotSummary] {
         guard let cachedBots, !cachedBots.isEmpty else { return [] }
         let coveredMachines = Set(liveBots.map(\.machineID))
@@ -441,7 +448,7 @@ extension LiveGoatCoreClient {
                   seenBotIDs.insert(cached.id).inserted else { continue }
             if connectedEnvs.contains(envID) {
                 let botSnap = frames.botSettings.snapshot(for: envID)
-                let localNode = lock.withLock { pairedMachines[envID]?.nodeID }
+                let localNode = nodeIDByEnv[envID]
                 if isRemotePoolSecondary(environmentID: envID, localNodeID: localNode, botSnap: botSnap) { continue }
                 if botSnap.botsSnapshotReady || rawBotsByEnv[envID] != nil { continue }
             }
@@ -460,12 +467,14 @@ extension LiveGoatCoreClient {
             // Preserve previously cached bots for connected hosts that are still streaming cards before
             // `bot_changed` / `cards_caught_up` arrive (`cards_answer.rs:202`) so early `card_changed`
             // bursts never wipe persisted hot-shell bots to `[]`.
+            let nodeIDByEnv = pairedMachines.mapValues(\.nodeID)
             let preserved = mergeCachedHotShellBots(
                 into: snapshot.bots,
                 cachedBots: cachedHotShellSnapshot?.bots,
                 validMachineIDs: Set(snapshot.machines.map(\.id)),
                 connectedEnvs: connectedEnvs,
-                rawBotsByEnv: rawBotsByEnv
+                rawBotsByEnv: rawBotsByEnv,
+                nodeIDByEnv: nodeIDByEnv
             )
             if !preserved.isEmpty {
                 candidate = NativeHotShellSnapshot(

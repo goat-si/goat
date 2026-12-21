@@ -141,6 +141,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     var remotePoolHubRetryDelaysNs: [UInt64] = [2_000_000_000, 5_000_000_000, 10_000_000_000]
     var remotePoolHubRetryAttemptByHub: [String: Int] = [:]
     var remotePoolHubRetryTaskByHub: [String: Task<Void, Never>] = [:]
+    var remotePoolHubRetryTokenByHub: [String: UUID] = [:]
     var remotePoolHubRetryPendingHubs: Set<String> = []
     var remotePoolHubRetryExhaustedKeyByHub: [String: String] = [:]
     var cachedUsageLedgerByEnv: [String: (fetchedAt: Date, rawJSON: String)] = [:]
@@ -269,7 +270,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     deinit {
         frames.botSettings.cancelAllHostStatusWaiters()
         stopReconnectAndNetworkMonitoring()
-        let (openPairingHandle, pendingBotSignals, pendingBurstWork, retryTasks) = lock.withLock { () -> (String?, [SingleShotSignal], DispatchWorkItem?, [Task<Void, Never>]) in
+        let (openPairingHandle, pendingBotSignals, pendingBurstWork, retryTasks, refreshTask) = lock.withLock { () -> (String?, [SingleShotSignal], DispatchWorkItem?, [Task<Void, Never>], Task<Void, Never>?) in
             let handle = activePairingHandleID
             activePairingHandleID = nil
             activePairingHandleGeneration = 0
@@ -280,10 +281,15 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             workspaceBurstGeneration &+= 1
             let tasks = Array(remotePoolHubRetryTaskByHub.values)
             remotePoolHubRetryTaskByHub.removeAll()
+            remotePoolHubRetryTokenByHub.removeAll()
             remotePoolHubRetryPendingHubs.removeAll()
-            return (handle, signals, burst, tasks)
+            let activeRefresh = remotePoolBotsRefreshTask
+            remotePoolBotsRefreshTask = nil
+            remotePoolBotsRefreshInFlight = false
+            return (handle, signals, burst, tasks, activeRefresh)
         }
         pendingBurstWork?.cancel()
+        refreshTask?.cancel()
         for task in retryTasks {
             task.cancel()
         }

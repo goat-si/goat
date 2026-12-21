@@ -68,6 +68,17 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
         var localEnvFetchJobs: [String] = []
         var localProfilesByEnv: [String: [[String: Any]]] = [:]
 
+        var directOnlineNodes = Set<String>()
+        for env in orderedPairedEnvs {
+            directOnlineNodes.insert(env)
+            if let node = machineState.records[env]?.nodeID, !node.isEmpty {
+                directOnlineNodes.insert(node)
+            }
+            if let local = frames.catalog.localNodeID(forTransport: env), !local.isEmpty {
+                directOnlineNodes.insert(local)
+            }
+        }
+
         for env in orderedPairedEnvs {
             let envSnap = frames.botSettings.snapshot(for: env)
             let localNode = machineState.records[env]?.nodeID
@@ -77,6 +88,7 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
                 : nil
 
             if let hubNodeID = remoteHubID,
+               !directOnlineNodes.contains(hubNodeID),
                plannedHubIDs.insert(hubNodeID).inserted {
                 let cachedLive = envSnap.remoteHubBotsByNodeID[hubNodeID]?.values
                     .compactMap { LiveGoatCoreClientProjections.parseJSONObject($0) } ?? []
@@ -196,6 +208,7 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
                 : nil
 
             if let hubNodeID = remoteHubID,
+               !directOnlineNodes.contains(hubNodeID),
                coveredHubNodeIDs.insert(hubNodeID).inserted,
                let remoteProfiles = remoteProfilesByHub[hubNodeID],
                !remoteProfiles.isEmpty {
@@ -255,34 +268,6 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
             }
         }
         return [main] + collected.filter { $0.id != main.id }
-    }
-
-    public func goatBotIsSyncing(machineID: String?) -> Bool {
-        let state = botSettingsMachineSnapshot()
-        guard !state.order.isEmpty else { return false }
-        if !resolveBotSettingsHomeState().resolutionKnown { return true }
-        let connectedEnvs = Set(state.order.filter { state.statuses[$0] == .online })
-        if let targetID = machineID?.trimmingCharacters(in: .whitespacesAndNewlines), !targetID.isEmpty {
-            if state.records[targetID] != nil {
-                if state.statuses[targetID] == .connecting { return true }
-                if connectedEnvs.contains(targetID) {
-                    let snap = frames.botSettings.snapshot(for: targetID)
-                    if !snap.botsSnapshotReady && lock.withLock({ cachedBotsRawJSONByEnv[targetID] == nil }) {
-                        return true
-                    }
-                }
-            }
-            if isRemotePoolHubSyncPending(connectedEnvs: connectedEnvs, primaryEnv: nil) {
-                return true
-            }
-            return false
-        }
-        if state.order.contains(where: { state.statuses[$0] == .connecting }) { return true }
-        if isRemotePoolHubSyncPending(connectedEnvs: connectedEnvs, primaryEnv: state.activeID) { return true }
-        return connectedEnvs.contains { envID in
-            let snap = frames.botSettings.snapshot(for: envID)
-            return !snap.botsSnapshotReady && lock.withLock({ cachedBotsRawJSONByEnv[envID] == nil })
-        }
     }
 
     func confirmedBot(_ id: String, thread: String? = nil) throws -> SettingsGoatBotRef {

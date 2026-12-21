@@ -143,8 +143,10 @@ extension UniFFINativeClientBridge {
     }
 
     public func closeManagedSocket(socketID: String, reason: String) {
-        lock.withLock {
-            socketFence.markClosed(environmentID: nil, socketID: socketID)
+        ffiLifecycleLock.withLock {
+            lock.withLock {
+                socketFence.markClosed(environmentID: nil, socketID: socketID)
+            }
         }
         _ = try? handle.penTransport().closeSocket(socketId: socketID, code: 1000, reason: reason)
     }

@@ -341,11 +341,12 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
 
     func recordAttachmentEpoch(environmentID: String, socketID: String, epoch: UInt64) {
         lock.withLock {
+            // Never resurrect a socket already marked closed by a racing `closeManagedSocket` (`P2-3`).
             socketFence.recordOpen(
                 environmentID: environmentID,
                 socketID: socketID,
                 epoch: epoch,
-                allowReopenFromClosed: true
+                allowReopenFromClosed: false
             )
         }
     }

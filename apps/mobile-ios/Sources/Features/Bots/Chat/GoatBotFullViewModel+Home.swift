@@ -118,6 +118,7 @@ extension GoatBotFullViewModel {
                 try? await Task.sleep(nanoseconds: timeoutNs)
             }
             guard let self, !Task.isCancelled else { return }
+            self.syncTimeoutTask = nil
             guard self.bot == nil, self.awaitingSync else { return }
             self.awaitingSync = false
             self.loadPhase = .failed(GoatBotChatCopy.rosterSyncing)
@@ -148,8 +149,13 @@ extension GoatBotFullViewModel {
             let stillSyncing = await service.isRosterSyncing(machineID: requestedMachineID)
             guard !Task.isCancelled, bot == nil else { return }
             if !stillSyncing && awaitingSync {
-                clearSyncRecovery()
+                syncTimeoutTask?.cancel()
+                syncTimeoutTask = nil
+                awaitingSync = false
                 loadPhase = .loaded
+                if !(service is ClientGoatBotFullService) {
+                    clearSyncRecovery()
+                }
             }
         } catch {
             // Keep waiting for subsequent workspace updates or the bounded timeout.

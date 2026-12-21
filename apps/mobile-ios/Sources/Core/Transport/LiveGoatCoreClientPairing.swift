@@ -311,10 +311,13 @@ extension LiveGoatCoreClient {
                 return false
             }
             // Allow same cloud session, cloud re-login (new `goat.native.cloud.identity.*` keyRef),
-            // or QR-to-cloud transition (`phoneKeyRef == nil`) when TOFU server key & nodeID match (`P0-5`).
+            // or QR-to-cloud transition (`phoneKeyRef == nil` or Expo-migrated QR key refs) when TOFU
+            // server key & nodeID match identically (`P0-5`).
             if let existingKeyRef = existing.phoneKeyRef?.trimmingCharacters(in: .whitespacesAndNewlines),
                !existingKeyRef.isEmpty {
                 return existingKeyRef.hasPrefix("goat.native.cloud.identity.")
+                    || existingKeyRef == LegacyExpoSecureStoreKeys.phoneIdentityV1
+                    || existingKeyRef.hasPrefix(LegacyExpoSecureStoreKeys.penKeyPrefix)
             }
             return true
         }

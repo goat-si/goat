@@ -104,12 +104,18 @@ extension LiveGoatCoreClient {
         botSnap: LiveGoatCoreClientBotSettingsStore.EnvironmentSnapshot? = nil
     ) -> Bool {
         let snap = botSnap ?? frames.botSettings.snapshot(for: environmentID)
+        let catalogLocalNode = frames.catalog.localNodeID(forTransport: environmentID)
+        func isSelfNode(_ nodeID: String) -> Bool {
+            nodeID == environmentID
+                || (localNodeID?.isEmpty == false && nodeID == localNodeID)
+                || (catalogLocalNode?.isEmpty == false && nodeID == catalogLocalNode)
+        }
         if let owner = snap.poolOwner {
             if owner.isRemoteHub { return true }
-            if owner.nodeID != environmentID && owner.nodeID != localNodeID { return true }
+            if !isSelfNode(owner.nodeID) { return true }
         }
         if let catOwner = frames.catalog.poolOwner(for: environmentID) {
-            if catOwner.nodeID != environmentID && catOwner.nodeID != localNodeID { return true }
+            if !isSelfNode(catOwner.nodeID) { return true }
         }
         return false
     }
@@ -149,6 +155,7 @@ extension LiveGoatCoreClient {
             for (hubID, task) in remotePoolHubRetryTaskByHub where !activeHubs.contains(hubID) {
                 cancelled.append(task)
                 remotePoolHubRetryTaskByHub.removeValue(forKey: hubID)
+                remotePoolHubRetryTokenByHub.removeValue(forKey: hubID)
             }
             return cancelled
         }
@@ -209,7 +216,7 @@ extension LiveGoatCoreClient {
     }
 
     @discardableResult
-    func fetchRemotePoolHubBotsIfNeeded() async -> Bool {
+    func fetchRemotePoolHubBotsIfNeeded() async -> (changed: Bool, exhausted: Bool) {
         pruneStaleRemotePoolBots()
         let candidates: [(transportEnvID: String, hubNodeID: String, hubLabel: String, revisionKey: String)] = lock.withLock {
             let connected = Set(socketIDByEnv.keys)
@@ -217,6 +224,7 @@ extension LiveGoatCoreClient {
             for envID in machineOrder where connected.contains(envID) {
                 directOnlineNodes.insert(envID)
                 if let node = pairedMachines[envID]?.nodeID { directOnlineNodes.insert(node) }
+                if let local = frames.catalog.localNodeID(forTransport: envID) { directOnlineNodes.insert(local) }
             }
             var out: [(String, String, String, String)] = []
             var seenHubs = Set<String>()
@@ -234,6 +242,7 @@ extension LiveGoatCoreClient {
             return out
         }
         var anyUpdated = false
+        var anyExhausted = false
         for candidate in candidates {
             let machineRef = (try? resolveWireMachineRef(targetEnvID: candidate.hubNodeID))
                 ?? RemoteMachineWireTarget(nodeID: candidate.hubNodeID, name: candidate.hubLabel)
@@ -255,6 +264,7 @@ extension LiveGoatCoreClient {
                         remotePoolHubRetryAttemptByHub.removeValue(forKey: candidate.hubNodeID)
                         remotePoolHubRetryPendingHubs.remove(candidate.hubNodeID)
                         remotePoolHubRetryExhaustedKeyByHub.removeValue(forKey: candidate.hubNodeID)
+                        remotePoolHubRetryTokenByHub.removeValue(forKey: candidate.hubNodeID)
                         let old = remotePoolHubRetryTaskByHub.removeValue(forKey: candidate.hubNodeID)
                         return (true, old)
                     }
@@ -262,29 +272,35 @@ extension LiveGoatCoreClient {
                     if updated { anyUpdated = true }
                 } else {
                     GoatCoreLog.warning("Remote Pool Hub list_bots returned empty payload env=\(candidate.transportEnvID) hub=\(candidate.hubNodeID)")
-                    scheduleRemotePoolHubRetry(
+                    if scheduleRemotePoolHubRetry(
                         transportEnvID: candidate.transportEnvID,
                         hubNodeID: candidate.hubNodeID,
                         revisionKey: candidate.revisionKey
-                    )
+                    ) {
+                        anyExhausted = true
+                    }
                 }
             } catch {
                 GoatCoreLog.warning(
                     "Remote Pool Hub list_bots failed env=\(candidate.transportEnvID) hub=\(candidate.hubNodeID) rev=\(candidate.revisionKey): \(error)"
                 )
-                scheduleRemotePoolHubRetry(
+                if scheduleRemotePoolHubRetry(
                     transportEnvID: candidate.transportEnvID,
                     hubNodeID: candidate.hubNodeID,
                     revisionKey: candidate.revisionKey
-                )
+                ) {
+                    anyExhausted = true
+                }
             }
         }
-        return anyUpdated
+        return (anyUpdated, anyExhausted)
     }
 
-    private func scheduleRemotePoolHubRetry(transportEnvID: String, hubNodeID: String, revisionKey: String) {
+    /// Returns `true` when retry attempts are exhausted (caller notifies workspace *after* clearing
+    /// `remotePoolBotsRefreshInFlight` so observers see `isBotsSyncing == false`).
+    private func scheduleRemotePoolHubRetry(transportEnvID: String, hubNodeID: String, revisionKey: String) -> Bool {
         enum RetryAction {
-            case schedule(delayNs: UInt64, previousTask: Task<Void, Never>?)
+            case scheduled(previousTask: Task<Void, Never>?)
             case exhausted(previousTask: Task<Void, Never>?)
             case ignore
         }
@@ -299,29 +315,24 @@ extension LiveGoatCoreClient {
             guard attempt < remotePoolHubRetryDelaysNs.count else {
                 remotePoolHubRetryPendingHubs.remove(hubNodeID)
                 remotePoolHubRetryExhaustedKeyByHub[hubNodeID] = revisionKey
+                remotePoolHubRetryTokenByHub.removeValue(forKey: hubNodeID)
                 let old = remotePoolHubRetryTaskByHub.removeValue(forKey: hubNodeID)
                 return .exhausted(previousTask: old)
             }
             let delayNs = remotePoolHubRetryDelaysNs[attempt]
             remotePoolHubRetryAttemptByHub[hubNodeID] = attempt + 1
             remotePoolHubRetryPendingHubs.insert(hubNodeID)
+            let token = UUID()
+            remotePoolHubRetryTokenByHub[hubNodeID] = token
             let old = remotePoolHubRetryTaskByHub.removeValue(forKey: hubNodeID)
-            return .schedule(delayNs: delayNs, previousTask: old)
-        }
-        switch action {
-        case .ignore:
-            break
-        case .exhausted(let previousTask):
-            previousTask?.cancel()
-            notifyWorkspaceChanged()
-        case .schedule(let delayNs, let previousTask):
-            previousTask?.cancel()
             let task = Task.detached(priority: .utility) { [weak self] in
                 if delayNs > 0 {
                     try? await Task.sleep(nanoseconds: delayNs)
                 }
                 guard let self, !Task.isCancelled else { return }
                 let stillNeeded = self.lock.withLock { () -> Bool in
+                    guard self.remotePoolHubRetryTokenByHub[hubNodeID] == token else { return false }
+                    self.remotePoolHubRetryTokenByHub.removeValue(forKey: hubNodeID)
                     self.remotePoolHubRetryTaskByHub.removeValue(forKey: hubNodeID)
                     guard self.socketIDByEnv[transportEnvID] != nil,
                           let owner = self.frames.catalog.poolOwner(for: transportEnvID),
@@ -337,7 +348,54 @@ extension LiveGoatCoreClient {
                     self.scheduleRemotePoolHubBotHydrationInBackground()
                 }
             }
-            lock.withLock { remotePoolHubRetryTaskByHub[hubNodeID] = task }
+            remotePoolHubRetryTaskByHub[hubNodeID] = task
+            return .scheduled(previousTask: old)
+        }
+        switch action {
+        case .ignore:
+            return false
+        case .exhausted(let previousTask):
+            previousTask?.cancel()
+            return true
+        case .scheduled(let previousTask):
+            previousTask?.cancel()
+            return false
+        }
+    }
+
+    public func goatBotIsSyncing(machineID: String?) -> Bool {
+        let state = botSettingsMachineSnapshot()
+        guard !state.order.isEmpty else { return false }
+        if !resolveBotSettingsHomeState().resolutionKnown { return true }
+        let connectedEnvs = Set(state.order.filter { state.statuses[$0] == .online })
+        if let targetID = machineID?.trimmingCharacters(in: .whitespacesAndNewlines), !targetID.isEmpty {
+            if state.records[targetID] != nil {
+                if state.statuses[targetID] == .connecting { return true }
+                if connectedEnvs.contains(targetID) {
+                    let snap = frames.botSettings.snapshot(for: targetID)
+                    if !snap.botsSnapshotReady && lock.withLock({ cachedBotsRawJSONByEnv[targetID] == nil }) {
+                        return true
+                    }
+                }
+            } else {
+                // Remote Pool Hub bot (not directly paired): still syncing while any paired host is
+                // connecting or awaiting `host_status` that identifies its remote `poolOwner`.
+                if state.order.contains(where: { state.statuses[$0] == .connecting }) { return true }
+                if connectedEnvs.contains(where: { !frames.botSettings.snapshot(for: $0).hostStatusReceived }) {
+                    return true
+                }
+            }
+            if isRemotePoolHubSyncPending(connectedEnvs: connectedEnvs, primaryEnv: nil) {
+                return true
+            }
+            return false
+        }
+        if state.order.contains(where: { state.statuses[$0] == .connecting }) { return true }
+        if isRemotePoolHubSyncPending(connectedEnvs: connectedEnvs, primaryEnv: state.activeID) { return true }
+        return connectedEnvs.contains { envID in
+            let snap = frames.botSettings.snapshot(for: envID)
+            return !snap.hostStatusReceived
+                || (!snap.botsSnapshotReady && lock.withLock({ cachedBotsRawJSONByEnv[envID] == nil }))
         }
     }
 
@@ -365,12 +423,12 @@ extension LiveGoatCoreClient {
             let task = Task.detached(priority: .utility) { [weak self] in
                 defer { completionSignal?.signal() }
                 guard let self else { return }
-                let changed = await self.fetchRemotePoolHubBotsIfNeeded()
+                let outcome = await self.fetchRemotePoolHubBotsIfNeeded()
                 self.lock.withLock {
                     self.remotePoolBotsRefreshInFlight = false
                     self.remotePoolBotsRefreshTask = nil
                 }
-                if changed {
+                if outcome.changed || outcome.exhausted {
                     self.notifyWorkspaceChanged()
                 }
             }

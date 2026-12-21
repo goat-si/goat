@@ -736,5 +736,183 @@ final class Build13RealPoolBotsP0FixesTests: XCTestCase {
         await Self.awaitCondition { vm.showsRosterRetry }
         XCTAssertTrue(vm.showsRosterRetry, "P0-3: bounded cold-boot timeout must surface retryable state instead of permanent botUnavailable")
         XCTAssertFalse(vm.botUnavailable)
+
+        // C-Gate R1 P1-3: tapping retry() after timeout must clear old syncTimeoutTask, re-arm timeout,
+        // and transition back to showsRosterRetry rather than hanging forever in .loading.
+        vm.retry()
+        await Self.awaitCondition { vm.loadPhase == .loading }
+        await Self.awaitCondition { vm.showsRosterRetry }
+        XCTAssertTrue(vm.showsRosterRetry, "C-Gate P1-3: retry() after sync timeout must re-arm bounded timeout")
+    }
+
+    func testCGateR1_P0_1_HotShellPersistWithCachedBotsDoesNotDeadlock() async throws {
+        let proxy = P0BridgeProxy()
+        let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
+        let hotStore = NativeHotShellSnapshotStore.inMemory()
+        hotStore.writeSync(NativeHotShellSnapshot(
+            schemaVersion: 1,
+            savedAtMs: 1_760_000_000_000,
+            activeMachineID: "env-hot",
+            machines: [
+                NativeHotShellMachineSummary(
+                    id: "env-hot",
+                    name: "Hot Mac",
+                    routeKind: "penRelay",
+                    hostAddress: nil,
+                    waiting: 0,
+                    running: 0
+                ),
+            ],
+            cards: [],
+            bots: [
+                NativeHotShellBotSummary(
+                    id: "goat",
+                    environmentID: "env-hot",
+                    name: "Cached GOAT",
+                    roleSummary: "Main",
+                    activeThreadID: "env-hot::thr-1",
+                    unreadCount: 0,
+                    needsYou: false,
+                    isOwnedAgent: true,
+                    latestAnswerExcerpt: nil
+                ),
+            ],
+            inboxCounts: NativeHotShellInboxCounts(needsYou: 0, unread: 0)
+        ))
+        let client = LiveGoatCoreClient(
+            bridge: proxy,
+            identity: .preview,
+            machineStore: store,
+            enableNetworkMonitor: false,
+            hotShellStore: hotStore
+        )
+        proxy.base.rpcResponder = { _, _ in (false, nil, "local_ui_only") }
+
+        let (_, _, sock) = try await Self.pairHost(
+            client: client,
+            bridge: proxy.base,
+            environmentID: "env-hot",
+            label: "Hot Mac",
+            seedByte: 0xC1
+        )
+        // Emit a live card BEFORE bot_changed / cards_caught_up so scheduleHotShellPersist runs
+        // mergeCachedHotShellBots while holding LiveGoatCoreClient.lock (used to deadlock recursively!).
+        proxy.base.emitInboundFrame(
+            environmentID: "env-hot",
+            socketID: sock,
+            rawJSON: #"{"type":"card_changed","subId":"c","card":{"threadId":"thr-live-1","title":"Live Card","status":"idle","updatedAt":"2026-12-21T00:00:00Z"}}"#
+        )
+        await client.waitForDrainIdle()
+
+        let snap = client.buildWorkspaceSnapshot(shellCards: [])
+        XCTAssertEqual(snap.bots.map(\.id), ["goat"], "C-Gate P0-1: scheduleHotShellPersist must preserve cached bots without recursive NSLock deadlock")
+    }
+
+    func testCGateR1_P1_1_DirectOnlinePoolHubSkipsRedundantSecondaryRelayListBots() async throws {
+        let proxy = P0BridgeProxy()
+        let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
+        let client = LiveGoatCoreClient(bridge: proxy, identity: .preview, machineStore: store, enableNetworkMonitor: false)
+        proxy.base.rpcResponder = { _, _ in (false, nil, "local_ui_only") }
+
+        // Pair secondary FIRST, then the real Pool Owner directly.
+        let (_, _, secSock) = try await Self.pairHost(
+            client: client,
+            bridge: proxy.base,
+            environmentID: "env-sec-first",
+            label: "Secondary Mac",
+            seedByte: 0xC5
+        )
+        let (_, _, hubSock) = try await Self.pairHost(
+            client: client,
+            bridge: proxy.base,
+            environmentID: "env-direct-hub",
+            label: "Direct Hub",
+            seedByte: 0xC9
+        )
+        proxy.base.emitInboundFrame(
+            environmentID: "env-sec-first",
+            socketID: secSock,
+            rawJSON: """
+            {"type":"host_status","subId":"hs",
+             "poolOwner":{"v":1,"phase":"ready","nodeId":"env-direct-hub","clusterId":"c-direct","generation":1,"rosterRevision":1},
+             "poolMain":{"nodeId":"env-direct-hub","botId":"goat"}}
+            """
+        )
+        proxy.base.emitInboundFrame(
+            environmentID: "env-direct-hub",
+            socketID: hubSock,
+            rawJSON: #"{"type":"host_status","subId":"hs","poolOwner":{"v":1,"phase":"ready","nodeId":"env-direct-hub","clusterId":"c-direct","generation":1,"rosterRevision":1}}"#
+        )
+        proxy.base.emitInboundFrame(
+            environmentID: "env-direct-hub",
+            socketID: hubSock,
+            rawJSON: #"{"type":"bot_changed","subId":"c","bot":{"botId":"goat","role":"main","name":"Direct Hub GOAT","sessionThreadId":"thr-direct"}}"#
+        )
+        proxy.base.emitInboundFrame(environmentID: "env-direct-hub", socketID: hubSock, rawJSON: #"{"type":"cards_caught_up","subId":"c"}"#)
+        await client.waitForDrainIdle()
+
+        let listBotsBefore = proxy.base.recordedRPCs.filter { $0.method == "list_bots" }.count
+        let listed = try await client.goatBotList()
+        XCTAssertEqual(listed.map(\.id), ["env-direct-hub::goat"])
+        XCTAssertEqual(
+            proxy.base.recordedRPCs.filter { $0.method == "list_bots" }.count,
+            listBotsBefore,
+            "C-Gate P1-1: goatBotList must NOT send redundant relayed list_bots via secondary when Pool Owner is directly online"
+        )
+    }
+
+    func testCGateR1_P1_4_ExhaustedRemotePoolHubRetryClearsSyncingBeforeWorkspaceNotification() async throws {
+        let proxy = P0BridgeProxy()
+        let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
+        let client = LiveGoatCoreClient(bridge: proxy, identity: .preview, machineStore: store, enableNetworkMonitor: false)
+        client.workspaceBurstCoalesceNanoseconds = 0
+        client.remotePoolHubRetryDelaysNs = [15_000_000]
+        let attempts = AtomicIntBox(0)
+        proxy.base.rpcResponder = { method, _ in
+            if method == "list_bots" {
+                _ = attempts.incrementAndGet()
+                return (false, nil, "wan_unreachable")
+            }
+            return (false, nil, "local_ui_only")
+        }
+
+        let (_, _, secSock) = try await Self.pairHost(
+            client: client,
+            bridge: proxy.base,
+            environmentID: "env-sec-exhaust",
+            label: "Exhaust Secondary",
+            seedByte: 0xD1
+        )
+        proxy.base.emitInboundFrame(environmentID: "env-sec-exhaust", socketID: secSock, rawJSON: #"{"type":"cards_caught_up","subId":"c"}"#)
+
+        let observedNotSyncing = AtomicIntBox(0)
+        let observer = NotificationCenter.default.addObserver(
+            forName: .goatLiveWorkspaceDidChange,
+            object: nil,
+            queue: nil
+        ) { _ in
+            if attempts.current >= 2 && !client.buildWorkspaceSnapshot(shellCards: []).isBotsSyncing {
+                _ = observedNotSyncing.incrementAndGet()
+            }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        proxy.base.emitInboundFrame(
+            environmentID: "env-sec-exhaust",
+            socketID: secSock,
+            rawJSON: """
+            {"type":"host_status","subId":"hs",
+             "poolOwner":{"v":1,"phase":"ready","nodeId":"node-dead-hub","clusterId":"c-dead","generation":1,"rosterRevision":1},
+             "poolMain":{"nodeId":"node-dead-hub","botId":"goat"}}
+            """
+        )
+        await client.waitForDrainIdle()
+        await Self.awaitConditionNonIsolated { observedNotSyncing.current >= 1 }
+        XCTAssertGreaterThanOrEqual(
+            observedNotSyncing.current,
+            1,
+            "C-Gate P1-4: workspace notification on retry exhaustion must fire AFTER remotePoolBotsRefreshInFlight clears so isBotsSyncing == false"
+        )
+        XCTAssertFalse(client.buildWorkspaceSnapshot(shellCards: []).isBotsSyncing)
     }
 }
