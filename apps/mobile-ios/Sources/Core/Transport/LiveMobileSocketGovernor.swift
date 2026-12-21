@@ -542,10 +542,11 @@ extension LiveGoatCoreClient {
             bridge: bridge,
             store: machineStore
         )
-        let gen = lock.withLock { () -> UInt64 in
-            let next = (socketGenerationByEnv[machine.environmentID] ?? 0) + 1
+        let (previousGen, gen) = lock.withLock { () -> (UInt64, UInt64) in
+            let prev = socketGenerationByEnv[machine.environmentID] ?? 0
+            let next = prev + 1
             socketGenerationByEnv[machine.environmentID] = next
-            return next
+            return (prev, next)
         }
         let resolvedRelays = MobileWireRoutingBridge.resolvePenRelays(
             relays: machine.relays,
@@ -591,7 +592,11 @@ extension LiveGoatCoreClient {
             return previousPending == req.socketID ? nil : previousPending
         }
         if let replacedPendingSocket {
-            bridge.closeManagedSocket(socketID: replacedPendingSocket, reason: "superseded-pending")
+            _ = cancelSupersededPendingDial(
+                socketID: replacedPendingSocket,
+                generation: previousGen,
+                reason: "superseded-pending"
+            )
         }
         do {
             try bridge.openManagedSocket(environmentID: machine.environmentID, request: req)

@@ -295,6 +295,7 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
         }
         for entry in pendingDials {
             GoatCoreLog.info("Canceling pending Pen dial for fresh race reason=\(reason) env=\(entry.envID) socketId=\(entry.socketID) gen=\(entry.generation)")
+            socketGovernor.releaseSocket(environmentID: entry.envID, socketID: entry.socketID)
             _ = cancelSupersededPendingDial(
                 socketID: entry.socketID,
                 generation: entry.generation,
@@ -449,6 +450,8 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
             return true
         }
         guard removed else { return false }
+        socketGovernor.releaseSocket(environmentID: environmentID, socketID: socketID)
+        lock.withLock { _ = pushCoalesceSentSocketIDs.remove(socketID) }
         presenceAndPush.clearSocket(socketID)
         frames.memory.clear(environmentID, socketID: socketID)
         frames.livePreview.handleDisconnected(environmentID: environmentID)
