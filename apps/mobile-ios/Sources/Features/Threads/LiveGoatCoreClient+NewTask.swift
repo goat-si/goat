@@ -98,7 +98,15 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
             "canOperate": request.canOperate, "workspaceMode": request.workspaceMode == .worktree ? "worktree" : "local",
             "isGitRepository": request.isGitRepository, "hasEffectiveSelection": request.hasEffectiveSelection,
         ]
-        if let b = request.branch { payload["branch"] = b }; if let r = request.unavailableReason { payload["unavailableReason"] = r }
+        if let b = request.branch { payload["branch"] = b }
+        if let rawReason = request.unavailableReason?.trimmedNonEmpty {
+            let normalizedReason: String = switch rawReason {
+            case "disabledForProject", "disabled_for_project": "disabled_for_project"
+            case "antigravityUnavailable", "antigravity_unavailable": "antigravity_unavailable"
+            default: "disabled_for_project"
+            }
+            payload["unavailableReason"] = normalizedReason
+        }
         if let raw = try? newTaskFindHandle.resolveNewTaskSendGateJson(gateEnvelopeJson: LiveConversationFindEngine.encodeV1Envelope(payload)),
            let env = try? LiveConversationFindEngine.decodeV1Payload(raw) {
             return NewTaskSendGateDecision(allowed: (env["allowed"] as? Bool) ?? false, blockReason: env["blockReason"] as? String)
@@ -152,7 +160,7 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
     public func loadNewTaskBranches(environmentId: String, cwd: String, query: String, refKind: NewTaskRefKind, cursor: Int?, refresh: Bool) async throws -> NewTaskBranchPage {
         let (transportEnvID, remote) = try resolveNewTaskTransport(for: environmentId)
         var params: [String: Any] = ["cwd": cwd, "refKind": refKind.rawValue, "refresh": refresh]
-        if let q = query.nonEmptyFrameValue { params["query"] = q }; if let cursor, cursor >= 0 { params["cursor"] = cursor }
+        if let q = query.trimmedNonEmpty { params["query"] = q }; if let cursor, cursor >= 0 { params["cursor"] = cursor }
         if let remote { params["machine"] = remote.wireObject }
         return Self.parseBranchPage(from: try await performCanonicalRPC(environmentID: transportEnvID, method: "list_refs", paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params), clientRequestID: UUID().uuidString))
     }
@@ -209,7 +217,7 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
     public var projectsManagerClient: (any ProjectsManagerClient)? { LiveProjectsManagerClient(client: self) }
 
     public func fleetTarget(environmentId: String) -> NewTaskFleetTarget? {
-        guard let id = environmentId.nonEmptyFrameValue,
+        guard let id = environmentId.trimmedNonEmpty,
               let p = frames.catalog.fleetPeer(nodeID: id, connectedTransports: lock.withLock { Set(socketIDByEnv.keys) }) else { return nil }
         return NewTaskFleetTarget(environmentId: p.nodeID, machineLabel: p.label, transportEnvironmentId: p.transportEnvironmentID)
     }
@@ -226,15 +234,15 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
         let opts = (val["machineNewThreadOptions"] as? [String: Any]) ?? (root["machineNewThreadOptions"] as? [String: Any]) ?? val
         let wtIDs = Set((opts["worktreeProjectIds"] as? [String]) ?? [])
         let details: [LiveProjectDetail] = ((opts["projects"] as? [[String: Any]]) ?? []).compactMap { o in
-            guard let id = (o["id"] as? String)?.nonEmptyFrameValue, (o["archivedAt"] as? String)?.nonEmptyFrameValue == nil, (o["archived"] as? Bool) != true else { return nil }
+            guard let id = (o["id"] as? String)?.trimmedNonEmpty, (o["archivedAt"] as? String)?.trimmedNonEmpty == nil, (o["archived"] as? Bool) != true else { return nil }
             let path = ((o["workspaceRoot"] as? String) ?? (o["root"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let title = ((o["title"] as? String) ?? (o["name"] as? String))?.nonEmptyFrameValue ?? (path.isEmpty ? id : URL(fileURLWithPath: path).lastPathComponent)
+            let title = ((o["title"] as? String) ?? (o["name"] as? String))?.trimmedNonEmpty ?? (path.isEmpty ? id : URL(fileURLWithPath: path).lastPathComponent)
             return LiveProjectDetail(
                 id: id, environmentID: peer.nodeID, title: title, workspaceRoot: path,
-                repositoryIdentity: (((o["repositoryIdentity"] as? [String: Any])?["canonicalKey"] as? String) ?? (o["repositoryIdentity"] as? String))?.nonEmptyFrameValue,
-                isPinned: (o["pinnedAt"] as? String)?.nonEmptyFrameValue != nil || (o["pinned"] as? Bool) == true, isArchived: false,
+                repositoryIdentity: (((o["repositoryIdentity"] as? [String: Any])?["canonicalKey"] as? String) ?? (o["repositoryIdentity"] as? String))?.trimmedNonEmpty,
+                isPinned: (o["pinnedAt"] as? String)?.trimmedNonEmpty != nil || (o["pinned"] as? Bool) == true, isArchived: false,
                 isScratch: (o["isScratch"] as? Bool) ?? (id == newTaskNoProjectStartLocationID), isGitRepository: wtIDs.contains(id) || ((o["isGitRepository"] as? Bool) ?? false),
-                defaultModelID: ((o["defaultModelSelection"] as? [String: Any])?["model"] as? String)?.nonEmptyFrameValue, threadEnvMode: .local, submoduleMode: .inherit
+                defaultModelID: ((o["defaultModelSelection"] as? [String: Any])?["model"] as? String)?.trimmedNonEmpty, threadEnvMode: .local, submoduleMode: .inherit
             )
         }
         frames.catalog.recordOpenedFleetProjects(details, forNodeID: peer.nodeID)
@@ -247,7 +255,7 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
 
     public func startFleetThread(_ request: NewTaskFleetStartRequest) async throws -> GoatThreadRef {
         let transportEnvID = try requireExplicitEnvironmentID(request.transportEnvironmentId), remoteNodeID = try requireExplicitEnvironmentID(request.environmentId)
-        let remoteLabel = frames.catalog.fleetPeer(nodeID: remoteNodeID, connectedTransports: lock.withLock { Set(socketIDByEnv.keys) })?.label ?? request.machineLabel.nonEmptyFrameValue ?? remoteNodeID
+        let remoteLabel = frames.catalog.fleetPeer(nodeID: remoteNodeID, connectedTransports: lock.withLock { Set(socketIDByEnv.keys) })?.label ?? request.machineLabel.trimmedNonEmpty ?? remoteNodeID
         let remote = RemoteMachineWireTarget(nodeID: remoteNodeID, name: remoteLabel)
         let normalized = Self.normalizeNewTaskDraft(NewTaskDraftNormalizationRequest(draftID: request.threadId, text: request.text, attachmentIDs: request.uploadedAttachments.map(\.id)))
         let params = try buildStartThreadParams(environmentID: remoteNodeID, transportEnvironmentID: transportEnvID, remoteMachine: remote, projectId: request.projectId, cwd: request.cwd, workspace: request.workspace, configuration: request.configuration, text: normalized.trimmedText, uploadedAttachments: request.uploadedAttachments)
@@ -279,7 +287,7 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
     }
 
     func requireExplicitEnvironmentID(_ explicit: String) throws -> String {
-        guard let trimmed = explicit.nonEmptyFrameValue else { throw GoatCoreError.environmentOffline(environmentID: "") }
+        guard let trimmed = explicit.trimmedNonEmpty else { throw GoatCoreError.environmentOffline(environmentID: "") }
         return trimmed
     }
 
@@ -311,7 +319,7 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
         })
         if let remoteMachine { params["machine"] = remoteMachine.wireObject }
         if !projectId.isEmpty && projectId != newTaskNoProjectStartLocationID { params["projectId"] = projectId }
-        if let resolvedCwd = (workspace.worktreePath ?? cwd)?.nonEmptyFrameValue { params["cwd"] = resolvedCwd }
+        if let resolvedCwd = (workspace.worktreePath ?? cwd)?.trimmedNonEmpty { params["cwd"] = resolvedCwd }
         if !configuration.modelID.isEmpty, configuration.modelID != "default" {
             var sel: [String: Any] = ["instanceId": frames.catalog.providerInstanceID(forModelID: configuration.modelID, environmentID: remoteMachine?.nodeID ?? environmentID) ?? "default", "model": configuration.modelID]
             if !configuration.optionSelections.isEmpty {
@@ -319,12 +327,12 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
             }
             params["modelSelection"] = sel
         }
-        if let wtPath = workspace.worktreePath?.nonEmptyFrameValue {
-            var s: [String: Any] = ["type": "existing_worktree", "worktreePath": wtPath]; if let b = workspace.branch?.name.nonEmptyFrameValue { s["branch"] = b }; params["workspaceStrategy"] = s
+        if let wtPath = workspace.worktreePath?.trimmedNonEmpty {
+            var s: [String: Any] = ["type": "existing_worktree", "worktreePath": wtPath]; if let b = workspace.branch?.name.trimmedNonEmpty { s["branch"] = b }; params["workspaceStrategy"] = s
         } else if workspace.mode == .local {
-            var s: [String: Any] = ["type": "root"]; if remoteMachine == nil, let b = workspace.branch?.name.nonEmptyFrameValue { s["branch"] = b }; params["workspaceStrategy"] = s
+            var s: [String: Any] = ["type": "root"]; if remoteMachine == nil, let b = workspace.branch?.name.trimmedNonEmpty { s["branch"] = b }; params["workspaceStrategy"] = s
         } else {
-            var s: [String: Any] = ["type": "worktree"]; if let b = workspace.branch?.name.nonEmptyFrameValue { s["baseRef"] = b }; if workspace.startFromOrigin { s["startFromOrigin"] = true }; params["workspaceStrategy"] = s
+            var s: [String: Any] = ["type": "worktree"]; if let b = workspace.branch?.name.trimmedNonEmpty { s["baseRef"] = b }; if workspace.startFromOrigin { s["startFromOrigin"] = true }; params["workspaceStrategy"] = s
         }
         if !uploadedAttachments.isEmpty {
             params["attachments"] = try uploadedAttachments.map { att -> [String: Any] in
@@ -343,13 +351,13 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
     }
     private static func extractThreadID(from rawJSON: String?) -> String? {
         guard let r = LiveGoatCoreClientProjections.parseJSONObject(rawJSON) else { return nil }
-        return (r["threadId"] as? String)?.nonEmptyFrameValue ?? ((r["thread"] as? [String: Any])?["id"] as? String)?.nonEmptyFrameValue ?? (r["id"] as? String)?.nonEmptyFrameValue
+        return (r["threadId"] as? String)?.trimmedNonEmpty ?? ((r["thread"] as? [String: Any])?["id"] as? String)?.trimmedNonEmpty ?? (r["id"] as? String)?.trimmedNonEmpty
     }
     private static func parseBranchPage(from rawJSON: String?) -> NewTaskBranchPage {
         guard let r = LiveGoatCoreClientProjections.parseJSONObject(rawJSON) else { return NewTaskBranchPage(refs: [], nextCursor: nil, isAtRepositoryRoot: nil) }
         let c = (r["listRefs"] as? [String: Any]) ?? r
         let refs: [NewTaskBranchRef] = ((c["refs"] as? [[String: Any]]) ?? []).compactMap { o in
-            guard let name = (o["name"] as? String)?.nonEmptyFrameValue else { return nil }
+            guard let name = (o["name"] as? String)?.trimmedNonEmpty else { return nil }
             return NewTaskBranchRef(name: name, isRemote: (o["isRemote"] as? Bool) ?? false, remoteName: o["remoteName"] as? String, upstreamRef: o["upstreamRef"] as? String, current: (o["current"] as? Bool) ?? false, worktreePath: o["worktreePath"] as? String, isDefault: (o["isDefault"] as? Bool) ?? false)
         }
         return NewTaskBranchPage(refs: refs, nextCursor: (c["nextCursor"] as? Int) ?? (c["nextCursor"] as? NSNumber)?.intValue, isAtRepositoryRoot: c["isAtRepositoryRoot"] as? Bool)

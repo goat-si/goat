@@ -3,6 +3,14 @@ import Foundation
 import GoatClientCore
 #endif
 
+extension String {
+    /// Trims leading/trailing whitespace and newlines, returning `nil` when blank.
+    var trimmedNonEmpty: String? {
+        let trimmed = trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+}
+
 extension LiveGoatCoreClient {
     public var servesPendingNewThreadCreations: Bool { true }
     static func outboxNowMs() -> UInt64 { UInt64(max(0, Date().timeIntervalSince1970 * 1000.0)) }
@@ -10,16 +18,8 @@ extension LiveGoatCoreClient {
     #if canImport(GoatClientCore)
     var nativeComposerOutboxHandle: ComposerOutboxHandle? { (bridge as? UniFFINativeClientBridge)?.composerOutbox }
 
-    static func mapFfiOutboxStatus(_ status: FfiOutboxEntryStatus) -> String {
-        switch status { case .queued: "queued"; case .inFlight: "in_flight"; case .retryScheduled: "retry_scheduled"; case .failedPermanent: "failed_permanent"; case .delivered: "delivered" }
-    }
-
     static func mapFfiOutboxEntry(_ e: FfiOutboxEntry) -> NativeOutboxEntryRecord {
-        NativeOutboxEntryRecord(
-            entryID: e.entryId, clientRequestID: e.clientRequestId, environmentID: e.environmentId, scopeID: e.scopeId,
-            kind: e.kind == .offlineApproval ? .offlineApproval : .threadMessage, payloadJSON: e.payloadJson,
-            status: mapFfiOutboxStatus(e.status), lastError: e.lastError, createdAtMs: e.createdAtMs, attachmentPathCount: e.attachmentPaths.count
-        )
+        UniFFINativeClientBridge.mapOutboxEntry(e)
     }
 
     static func mapFfiComposerDraftState(_ s: FfiComposerDraftState) -> NativeComposerDraftRecord {
@@ -213,7 +213,7 @@ extension LiveGoatCoreClient {
 
 extension NativeOutboxEntryRecord {
     public var waitReason: OutboxMessageWaitReason? {
-        guard status != "sending", status != "in_flight", status != "delivered", let r = lastError?.nonEmptyFrameValue else { return nil }
+        guard status != "sending", status != "in_flight", status != "delivered", let r = lastError?.trimmedNonEmpty else { return nil }
         switch r {
         case "Attachment upload failed. Retry to send this message.": return .uploadRetryExhausted
         case "socket reconnected before delivery ack": return .deliveryUncertain

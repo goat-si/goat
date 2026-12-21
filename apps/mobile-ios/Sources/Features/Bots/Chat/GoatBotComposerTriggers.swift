@@ -74,7 +74,7 @@ private func machineSuggestion(_ m: GoatBotTriggerMachine) -> GoatBotSuggestion 
 }
 
 private func threadSuggestion(_ t: GoatBotTriggerThread) -> GoatBotSuggestion {
-    let label = t.title.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyFrameValue ?? t.id
+    let label = t.title.trimmedNonEmpty ?? t.id
     let link = goatBotThreadLink(id: t.id, title: label)
     return GoatBotSuggestion(
         id: "thread:\(t.id)", label: label, description: t.machine.map { "Thread · \($0)" } ?? "Thread",

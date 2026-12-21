@@ -462,5 +462,96 @@ final class Build16ComposerOutboxHistoryRustTests: XCTestCase {
         )
         XCTAssertEqual(replaced.clientRequestID, "new-req-2")
         XCTAssertEqual(replaced.status, "queued")
+
+        // Replacing a non-failed queued entry must fail closed (C-Gate R1 P2-6).
+        XCTAssertThrowsError(
+            try client.replaceFailedOutboxMessage(
+                entryID: "outbox-fail-1",
+                newClientRequestID: "new-req-3",
+                newPayloadJSON: #"{"threadId":"thr-1","text":"again"}"#,
+                newAttachmentPaths: []
+            )
+        )
+    }
+
+    func testCGateR1FixesTrimmingStaleOutboxCacheNegativeCursorAndPosixRebase() async throws {
+        let bridge = FakeNativeClientBridge()
+        let client = makeLiveClient(bridge: bridge, connected: true)
+
+        // P1-1: Whitespace-only environment ID fails closed; whitespace-only waitReason is nil; padded known reason matches.
+        XCTAssertThrowsError(try client.requireExplicitEnvironmentID("   \n\t "))
+        let blankErr = NativeOutboxEntryRecord(
+            entryID: "e1", clientRequestID: "c1", environmentID: Self.hostEnvID, scopeID: "t1",
+            kind: .threadMessage, payloadJSON: "{}", status: "queued", lastError: "   "
+        )
+        XCTAssertNil(blankErr.waitReason)
+        let paddedErr = NativeOutboxEntryRecord(
+            entryID: "e2", clientRequestID: "c2", environmentID: Self.hostEnvID, scopeID: "t1",
+            kind: .threadMessage, payloadJSON: "{}", status: "failed",
+            lastError: "  Attachment upload failed. Retry to send this message.  "
+        )
+        XCTAssertEqual(paddedErr.waitReason, .uploadRetryExhausted)
+
+        // P1-2: replaceFailedOutboxMessage refreshes outboxScopeByEntryID so retryOutboxMessage uses NEW clientRequestID & payload.
+        let scoped = HostScopedThreadID.format(environmentID: Self.hostEnvID, threadID: "thr-replace")
+        let queued = try await client.queueOutboxMessage(threadID: scoped, text: "stale text", attachments: [])
+        bridge.outboxEntries = bridge.outboxEntries.map { rec in
+            guard rec.entryID == queued.id else { return rec }
+            return NativeOutboxEntryRecord(
+                entryID: rec.entryID, clientRequestID: rec.clientRequestID, environmentID: rec.environmentID,
+                scopeID: rec.scopeID, kind: rec.kind, payloadJSON: rec.payloadJSON,
+                status: "failed_permanent", lastError: "rejected", createdAtMs: rec.createdAtMs
+            )
+        }
+        _ = try client.replaceFailedOutboxMessage(
+            entryID: queued.id,
+            newClientRequestID: "cid-replaced-99",
+            newPayloadJSON: #"{"threadId":"thr-replace","text":"fresh text","mode":"followup"}"#,
+            newAttachmentPaths: []
+        )
+        bridge.rpcResponder = { method, _ in
+            method == "send_input" ? (true, #"{"inputId":"inp-fresh-99"}"#, nil) : (true, "{}", nil)
+        }
+        let retried = try await client.retryOutboxMessage(entryID: queued.id)
+        XCTAssertEqual(retried.body, "fresh text")
+        let sendRPC = try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "send_input" }))
+        XCTAssertEqual(sendRPC.clientRequestID, "cid-replaced-99")
+        XCTAssertEqual(LiveGoatCoreClientProjections.parseJSONObject(sendRPC.paramsJSON)?["text"] as? String, "fresh text")
+
+        // P1-3: Negative cursor is omitted rather than forwarded as offset: -1; padded non-negative cursor parses cleanly.
+        bridge.rpcResponder = { _, _ in
+            (true, #"{"searchThreads":{"matches":[],"total":0,"hasMore":false}}"#, nil)
+        }
+        _ = await client.searchThreadsViaServerOutcome(query: ThreadSearchQuery(query: "hello", cursor: "-1"))
+        let negParams = try XCTUnwrap(
+            LiveGoatCoreClientProjections.parseJSONObject(bridge.recordedRPCs.last(where: { $0.method == "search_threads" })?.paramsJSON)
+        )
+        XCTAssertNil(negParams["offset"])
+        _ = await client.searchThreadsViaServerOutcome(query: ThreadSearchQuery(query: "hello", cursor: " 12 "))
+        let posParams = try XCTUnwrap(
+            LiveGoatCoreClientProjections.parseJSONObject(bridge.recordedRPCs.last(where: { $0.method == "search_threads" })?.paramsJSON)
+        )
+        XCTAssertEqual(posParams["offset"] as? Int, 12)
+
+        // P3-8: Plain POSIX currentDocumentsURI keeps leading `/`, and file: URI percent-encodes spaces.
+        let fileUUID = "55555555-5555-5555-5555-555555555555"
+        let oldUUID = "11111111-1111-1111-1111-111111111111"
+        let newUUID = "22222222-2222-2222-2222-222222222222"
+        let posixRebased = try ComposerDraftStore.rebaseAttachmentPathOrThrow(
+            "/var/mobile/Containers/Data/Application/\(oldUUID)/Documents/t3-composer-attachments/\(fileUUID)-clip.txt",
+            currentDocumentsURI: "/var/mobile/Containers/Data/Application/\(newUUID)/Documents/"
+        )
+        XCTAssertEqual(
+            posixRebased,
+            "/var/mobile/Containers/Data/Application/\(newUUID)/Documents/t3-composer-attachments/\(fileUUID)-clip.txt"
+        )
+        let spacedFileURI = try ComposerDraftStore.rebaseAttachmentPathOrThrow(
+            "file:///var/mobile/Containers/Data/Application/\(oldUUID)/Documents/t3-composer-attachments/\(fileUUID)-my%20clip.txt",
+            currentDocumentsURI: "file:///var/mobile/Containers/Data/Application/\(newUUID)/Documents"
+        )
+        XCTAssertEqual(
+            spacedFileURI,
+            "file:///var/mobile/Containers/Data/Application/\(newUUID)/Documents/t3-composer-attachments/\(fileUUID)-my%20clip.txt"
+        )
     }
 }

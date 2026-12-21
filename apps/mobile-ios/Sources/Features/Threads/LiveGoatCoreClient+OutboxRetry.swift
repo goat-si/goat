@@ -58,8 +58,18 @@ extension LiveGoatCoreClient {
         #if canImport(GoatClientCore)
         guard let h = nativeComposerOutboxHandle else { throw GoatCoreError.coreBindingNotAttached(operation: "ComposerOutboxHandle.commitEditingOutboxEntry") }
         let o = try h.commitEditingOutboxEntry(key: FfiComposerDraftKey(environmentId: environmentID, scopeId: scopeID), editSessionId: editSessionID, preserveModelSelection: preserveModelSelection, nowMs: nowMs ?? Self.outboxNowMs())
-        let mapped: NativeOutboxEntryRecord? = { switch o.enqueueOutcome { case .enqueued(let e): Self.mapFfiOutboxEntry(e); case .duplicateIgnored: nil } }()
-        if let mapped { invalidateOutboxEmptyCache(for: mapped.environmentID); notifyPendingOutboxChanged(environmentID: mapped.environmentID, threadID: mapped.scopeID, isNewThreadCreation: false) }
+        let (mapped, paths): (NativeOutboxEntryRecord?, [String]) = {
+            switch o.enqueueOutcome {
+            case .enqueued(let e): (Self.mapFfiOutboxEntry(e), e.attachmentPaths)
+            case .duplicateIgnored: (nil, [])
+            }
+        }()
+        if let mapped {
+            Self.recordLocalOutboxAttachmentPaths(paths, for: mapped.entryID)
+            recordTrackedOutboxEntry(mapped)
+            invalidateOutboxEmptyCache(for: mapped.environmentID)
+            notifyPendingOutboxChanged(environmentID: mapped.environmentID, threadID: mapped.scopeID, isNewThreadCreation: false)
+        }
         return (mapped, o.draftCleared)
         #else
         _ = (environmentID, scopeID, editSessionID, preserveModelSelection, nowMs); throw GoatCoreError.coreBindingNotAttached(operation: "ComposerOutboxHandle.commitEditingOutboxEntry")
@@ -79,16 +89,44 @@ extension LiveGoatCoreClient {
         #if canImport(GoatClientCore)
         if let h = nativeComposerOutboxHandle {
             let mapped = Self.mapFfiOutboxEntry(try h.replaceFailedOutboxEntry(entryId: entryID, newClientRequestId: newClientRequestID, newPayloadJson: newPayloadJSON, newAttachmentPaths: newAttachmentPaths, nowMs: nowMs ?? Self.outboxNowMs()))
-            Self.recordLocalOutboxAttachmentPaths(newAttachmentPaths, for: mapped.entryID); invalidateOutboxEmptyCache(for: mapped.environmentID)
+            Self.recordLocalOutboxAttachmentPaths(newAttachmentPaths, for: mapped.entryID)
+            recordTrackedOutboxEntry(mapped)
+            invalidateOutboxEmptyCache(for: mapped.environmentID)
             notifyPendingOutboxChanged(environmentID: mapped.environmentID, threadID: mapped.scopeID, isNewThreadCreation: false); return mapped
         }
         #endif
         _ = nowMs
-        guard let existing = try persistedOutboxRecord(entryID: entryID, preferredEnvironmentID: nil) else { throw GoatCoreError.rpcFailure(message: "Queued message '\(entryID)' could not be replaced.") }
+        guard let existing = try persistedOutboxRecord(entryID: entryID, preferredEnvironmentID: nil) else {
+            throw GoatCoreError.rpcFailure(message: "Queued message '\(entryID)' could not be replaced.")
+        }
+        let st = existing.status.lowercased()
+        guard st == "failed" || st == "failed_permanent" else {
+            throw GoatCoreError.rpcFailure(message: "Only failed outbox entries can be replaced.")
+        }
         _ = try bridge.cancelOutbox(entryID: entryID)
-        let rec = try bridge.enqueueOutbox(entryID: entryID, clientRequestID: newClientRequestID, environmentID: existing.environmentID, scopeID: existing.scopeID, kind: existing.kind, payloadJSON: newPayloadJSON, attachmentPaths: newAttachmentPaths)
-        Self.recordLocalOutboxAttachmentPaths(newAttachmentPaths, for: rec.entryID); invalidateOutboxEmptyCache(for: rec.environmentID)
+        let rec: NativeOutboxEntryRecord
+        do {
+            rec = try bridge.enqueueOutbox(entryID: entryID, clientRequestID: newClientRequestID, environmentID: existing.environmentID, scopeID: existing.scopeID, kind: existing.kind, payloadJSON: newPayloadJSON, attachmentPaths: newAttachmentPaths)
+        } catch {
+            _ = try? bridge.enqueueOutbox(entryID: existing.entryID, clientRequestID: existing.clientRequestID, environmentID: existing.environmentID, scopeID: existing.scopeID, kind: existing.kind, payloadJSON: existing.payloadJSON, attachmentPaths: Self.localOutboxAttachmentPaths(for: existing.entryID))
+            throw error
+        }
+        Self.recordLocalOutboxAttachmentPaths(newAttachmentPaths, for: rec.entryID)
+        recordTrackedOutboxEntry(rec)
+        invalidateOutboxEmptyCache(for: rec.environmentID)
         notifyPendingOutboxChanged(environmentID: rec.environmentID, threadID: rec.scopeID, isNewThreadCreation: false); return rec
+    }
+
+    private func recordTrackedOutboxEntry(_ record: NativeOutboxEntryRecord) {
+        guard record.kind == .threadMessage, Self.newThreadMessageID(entryID: record.entryID) == nil else { return }
+        lock.withLock {
+            outboxScopeByEntryID[record.entryID] = (record.environmentID, record.scopeID, record.clientRequestID, record.payloadJSON)
+            if outboxScopeByEntryID.count > Self.maxCachedScopedThreads {
+                for k in outboxScopeByEntryID.keys.prefix(outboxScopeByEntryID.count - Self.maxCachedScopedThreads) {
+                    outboxScopeByEntryID.removeValue(forKey: k)
+                }
+            }
+        }
     }
 
     public func queueOutboxMessage(threadID: String, text: String, attachments: [ComposerAttachmentItem]) async throws -> OutboxMessageEntry {
@@ -127,8 +165,8 @@ extension LiveGoatCoreClient {
         if st == "failed" || st == "failed_permanent" || persisted == nil {
             guard try bridge.retryOutbox(entryID: entryID) else { throw GoatCoreError.rpcFailure(message: "Queued message '\(entryID)' could not be retried.") }
         }
-        guard let envID = tracked?.environmentID ?? persisted?.environmentID, let tid = tracked?.threadID ?? persisted?.scopeID,
-              let cid = tracked?.clientRequestID ?? persisted?.clientRequestID, let pJSON = tracked?.payloadJSON ?? persisted?.payloadJSON else {
+        guard let envID = persisted?.environmentID ?? tracked?.environmentID, let tid = persisted?.scopeID ?? tracked?.threadID,
+              let cid = persisted?.clientRequestID ?? tracked?.clientRequestID, let pJSON = persisted?.payloadJSON ?? tracked?.payloadJSON else {
             throw GoatCoreError.rpcFailure(message: "Queued message '\(entryID)' could not be retried.")
         }
         invalidateOutboxEmptyCache(for: envID)
@@ -193,20 +231,20 @@ extension LiveGoatCoreClient {
                     localToUpload.append(ComposerAttachmentItem(id: dec.id, fileName: dec.fileName, mimeType: dec.mimeType, sizeLabel: dec.sizeLabel, localURI: rebase(dec.localURI)))
                 } else if !rawURI.isEmpty {
                     let uri = rebase(rawURI)
-                    let name = ((e["fileName"] as? String) ?? (e["name"] as? String))?.nonEmptyFrameValue ?? Self.resolveLocalAttachmentFileURL(from: uri).lastPathComponent.nonEmptyFrameValue ?? "attachment"
-                    localToUpload.append(ComposerAttachmentItem(id: (e["id"] as? String)?.nonEmptyFrameValue ?? UUID().uuidString, fileName: name, mimeType: (e["mimeType"] as? String)?.nonEmptyFrameValue ?? "application/octet-stream", sizeLabel: (e["sizeLabel"] as? String) ?? "", localURI: uri))
+                    let name = ((e["fileName"] as? String) ?? (e["name"] as? String))?.trimmedNonEmpty ?? Self.resolveLocalAttachmentFileURL(from: uri).lastPathComponent.trimmedNonEmpty ?? "attachment"
+                    localToUpload.append(ComposerAttachmentItem(id: (e["id"] as? String)?.trimmedNonEmpty ?? UUID().uuidString, fileName: name, mimeType: (e["mimeType"] as? String)?.trimmedNonEmpty ?? "application/octet-stream", sizeLabel: (e["sizeLabel"] as? String) ?? "", localURI: uri))
                 } else { throw GoatCoreError.rpcFailure(message: "Queued attachment metadata is invalid or missing its local file path.") }
             }
         } else if expectedAttachmentPathCount > 0 {
-            let paths = (entryID.map(Self.localOutboxAttachmentPaths) ?? []).compactMap(\.nonEmptyFrameValue).map(rebase)
+            let paths = (entryID.map(Self.localOutboxAttachmentPaths) ?? []).compactMap(\.trimmedNonEmpty).map(rebase)
             guard paths.count >= expectedAttachmentPathCount else { throw GoatCoreError.rpcFailure(message: "Queued message attachments could not be recovered after restart.") }
-            localToUpload = paths.map { ComposerAttachmentItem(id: UUID().uuidString, fileName: Self.resolveLocalAttachmentFileURL(from: $0).lastPathComponent.nonEmptyFrameValue ?? "attachment", mimeType: "application/octet-stream", sizeLabel: "", localURI: $0) }
+            localToUpload = paths.map { ComposerAttachmentItem(id: UUID().uuidString, fileName: Self.resolveLocalAttachmentFileURL(from: $0).lastPathComponent.trimmedNonEmpty ?? "attachment", mimeType: "application/octet-stream", sizeLabel: "", localURI: $0) }
         } else { return (fallbackPayloadJSON, []) }
 
         guard !localToUpload.isEmpty else { return (fallbackPayloadJSON, sent) }
         guard alreadyWire.count + localToUpload.count <= Self.maxAttachmentsPerInput else { throw GoatCoreError.rpcFailure(message: "Cannot attach more than \(Self.maxAttachmentsPerInput) files in a single message.") }
         try Self.prevalidateAttachmentsForInput(localToUpload)
-        let uploadTID: String? = payloadObj["machine"] == nil ? threadID?.nonEmptyFrameValue : nil
+        let uploadTID: String? = payloadObj["machine"] == nil ? threadID?.trimmedNonEmpty : nil
         var wireAttachments = alreadyWire
         for item in localToUpload {
             let up = try await uploadComposerAttachment(transportEnvironmentID: envID, threadID: uploadTID, attachment: item, progress: { _ in })

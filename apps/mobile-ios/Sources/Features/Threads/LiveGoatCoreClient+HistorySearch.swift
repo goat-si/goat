@@ -98,7 +98,7 @@ public final class LiveConversationFindEngine: @unchecked Sendable {
         var p: [String: Any] = ["reqId": reqID, "clientRequestId": clientRequestID, "query": query]
         if let scope { p["scope"] = scope.rawValue }
         if let threadID, !threadID.isEmpty { p["threadId"] = threadID }
-        if let limit { p["limit"] = limit }; if let offset { p["offset"] = offset }
+        if let limit { p["limit"] = limit }; if let offset, offset >= 0 { p["offset"] = offset }
         if let includeArchived { p["includeArchived"] = includeArchived }
         if let excludeSideChats { p["excludeSideChats"] = excludeSideChats }
         if let hosts, !hosts.isEmpty { p["hosts"] = hosts }
@@ -109,7 +109,8 @@ public final class LiveConversationFindEngine: @unchecked Sendable {
         let blocked = (scope == .thread || scope == .subtree) && ((threadID?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) || HistorySearchWire.decodeRemoteThreadID(threadID ?? "") != nil)
         let gen: Int64 = lock.withLock { historyGen += 1; historySearching = trimmed.utf16.count >= 2 && !blocked; return historyGen }
         guard trimmed.utf16.count >= 2, !blocked else { return (gen, false, nil) }
-        var params = scope.flatMap { HistorySearchWire.requestParams(query: trimmed, scope: $0, threadId: threadID.map(HostScopedThreadID.rawThreadID(from:))) } ?? ["query": LiveGoatCoreClient.clampUTF16Safely(trimmed, maxUnits: 200)]
+        let clamped = LiveGoatCoreClient.clampUTF16Safely(trimmed, maxUnits: 200)
+        var params = scope.flatMap { HistorySearchWire.requestParams(query: clamped, scope: $0, threadId: threadID.map(HostScopedThreadID.rawThreadID(from:))) } ?? ["query": clamped]
         params["limit"] = max(1, min(50, limit ?? HistorySearchWire.pageSize))
         if let offset, offset >= 0 { params["offset"] = offset }
         if let includeArchived { params["includeArchived"] = includeArchived }
@@ -123,9 +124,9 @@ public final class LiveConversationFindEngine: @unchecked Sendable {
         #if canImport(GoatClientCore)
         let fJSON: String? = filter.map { f in
             var o: [String: Any] = ["ownedAgentsOnly": f.ownedAgentsOnly, "waitingOnly": f.waitingOnly, "includeArchived": f.includeArchived]
-            if let m = f.machineID?.nonEmptyFrameValue { o["machineId"] = m }
-            if let p = f.projectID?.nonEmptyFrameValue { o["projectId"] = p }
-            if let d = f.defaultMachineID?.nonEmptyFrameValue { o["defaultMachineId"] = d }
+            if let m = f.machineID?.trimmedNonEmpty { o["machineId"] = m }
+            if let p = f.projectID?.trimmedNonEmpty { o["projectId"] = p }
+            if let d = f.defaultMachineID?.trimmedNonEmpty { o["defaultMachineId"] = d }
             return Self.encodeV1Envelope(o)
         }
         return try Self.decodeHistoryOutcome(try handle.applyHistorySearchResponseJson(generation: generation, rawHostJson: rawHostJSON, filterEnvelopeJson: fJSON))
@@ -241,9 +242,9 @@ public final class LiveConversationFindEngine: @unchecked Sendable {
         guard let body = LiveDevSurfacesCodec.unwrapObject(rawJSON, keys: ["searchThreads"]) ?? LiveGoatCoreClientProjections.parseJSONObject(rawJSON),
               let matches = body["matches"] as? [[String: Any]] else { throw GoatCoreError.rpcFailure(message: "Host did not return search results") }
         let all: [LiveProjectedHistoryHit] = matches.compactMap { h in
-            guard let rawTid = (h["threadId"] as? String)?.nonEmptyFrameValue else { return nil }
-            let host = (h["host"] as? String)?.nonEmptyFrameValue
-            let kind = (h["kind"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().nonEmptyFrameValue
+            guard let rawTid = (h["threadId"] as? String)?.trimmedNonEmpty else { return nil }
+            let host = (h["host"] as? String)?.trimmedNonEmpty
+            let kind = (h["kind"] as? String)?.trimmedNonEmpty?.lowercased()
             let status: String = switch ((h["status"] as? String) ?? "").lowercased() {
             case "running", "working", "starting": "working"; case "waiting", "queued": "waiting"
             case "needs_you", "approval": "approval"; case "input": "input"; case "request": "request"
@@ -253,9 +254,9 @@ public final class LiveConversationFindEngine: @unchecked Sendable {
                 threadId: host.map { "goat2-remote:\($0):\(rawTid)" } ?? rawTid, rawThreadId: rawTid,
                 title: (h["title"] as? String) ?? "", source: HistorySearchHitSource(rawValue: ((h["source"] as? String) ?? "assistant").lowercased()) ?? .assistant,
                 snippet: (h["snippet"] as? String) ?? "", statusRaw: status, isOwnedAgent: kind != "worker",
-                isArchived: (h["archived"] as? Bool) ?? false, kind: kind, projectId: (h["projectId"] as? String)?.nonEmptyFrameValue,
-                machineId: host ?? filter.defaultMachineID, hostName: (h["hostName"] as? String)?.nonEmptyFrameValue,
-                messageId: (h["messageId"] as? String)?.nonEmptyFrameValue, messageCreatedAt: h["messageCreatedAt"] as? String,
+                isArchived: (h["archived"] as? Bool) ?? false, kind: kind, projectId: (h["projectId"] as? String)?.trimmedNonEmpty,
+                machineId: host ?? filter.defaultMachineID, hostName: (h["hostName"] as? String)?.trimmedNonEmpty,
+                messageId: (h["messageId"] as? String)?.trimmedNonEmpty, messageCreatedAt: h["messageCreatedAt"] as? String,
                 updatedAtMs: LiveGoatCoreClientFrames.parseRFC3339Ms(h["updatedAt"] as? String)
             )
         }
@@ -263,8 +264,8 @@ public final class LiveConversationFindEngine: @unchecked Sendable {
             (!filter.ownedAgentsOnly || h.isOwnedAgent)
                 && (!filter.waitingOnly || h.statusRaw == "waiting")
                 && (filter.includeArchived || !h.isArchived)
-                && (filter.machineID?.nonEmptyFrameValue.map { h.machineId == $0 } ?? true)
-                && (filter.projectID?.nonEmptyFrameValue.map { h.projectId == $0 } ?? true)
+                && (filter.machineID?.trimmedNonEmpty.map { h.machineId == $0 } ?? true)
+                && (filter.projectID?.trimmedNonEmpty.map { h.projectId == $0 } ?? true)
         }
         let filtered = hits.count != all.count
         return LiveProjectedHistoryResult(
@@ -297,7 +298,7 @@ extension LiveGoatCoreClient: ThreadHistorySearchClient {
             }
             return HistorySearchResult(hits: hits, localOnly: false, truncated: found.truncated, indexComplete: !found.incomplete)
         }
-        guard let targetEnv = environmentID?.nonEmptyFrameValue ?? HostScopedThreadID.environmentID(from: threadID) ?? lock.withLock({ activeMachineID ?? machineOrder.first }) else {
+        guard let targetEnv = environmentID?.trimmedNonEmpty ?? HostScopedThreadID.environmentID(from: threadID) ?? lock.withLock({ activeMachineID ?? machineOrder.first }) else {
             throw GoatCoreError.environmentOffline(environmentID: "")
         }
         let lifecycle = frames.threadList.lifecycleRecord(forScopedID: HostScopedThreadID.format(environmentID: targetEnv, threadID: rawThreadID))
@@ -318,7 +319,7 @@ extension LiveGoatCoreClient: ThreadHistorySearchClient {
             let rawJSON = try await performCanonicalRPC(environmentID: transportEnvID, method: "search_threads", paramsJSON: paramsJSON, clientRequestID: reqID)
             guard case .applied(_, let projected) = try engine.applyHistorySearchResponse(generation: ticket.generation, rawHostJSON: rawJSON ?? "", filter: LiveHistorySearchFilter(includeArchived: true)) else { return .empty }
             for hit in projected.hits {
-                guard let hitHost = hit.machineId?.nonEmptyFrameValue else { continue }
+                guard let hitHost = hit.machineId?.trimmedNonEmpty else { continue }
                 let canonical = frames.catalog.transportEnvironmentID(forLocalNodeID: hitHost) ?? hitHost
                 if canonical != transportEnvID && lock.withLock({ pairedMachines[canonical] == nil }) {
                     seedFederatedHitLifecycle(transportEnvID: transportEnvID, hitHost: canonical, hostName: hit.hostName ?? canonical, rawThreadID: hit.rawThreadId, status: .ready, isQueued: false, updatedAtMs: hit.updatedAtMs ?? 0)
@@ -343,14 +344,14 @@ extension LiveGoatCoreClient: ThreadHistorySearchClient {
             transportEnvID = target.transportEnvironmentID; wireThreadID = target.wireThreadID
             remoteMachine = (target.remoteMachineWire?["nodeId"] as? String).map { RemoteMachineWireTarget(nodeID: $0, name: (target.remoteMachineWire?["name"] as? String) ?? $0) }
         } else if let decoded = HistorySearchWire.decodeRemoteThreadID(threadID) {
-            guard let envID = environmentID?.nonEmptyFrameValue ?? HostScopedThreadID.environmentID(from: threadID)
+            guard let envID = environmentID?.trimmedNonEmpty ?? HostScopedThreadID.environmentID(from: threadID)
                 ?? lock.withLock({ frames.catalog.fleetPeer(nodeID: decoded.nodeId, connectedTransports: Set(socketIDByEnv.keys))?.transportEnvironmentID ?? activeMachineID ?? machineOrder.first })
             else { throw GoatCoreError.environmentOffline(environmentID: "") }
             transportEnvID = envID; wireThreadID = decoded.rawThreadId
             let label = machineDisplayName(for: decoded.nodeId)
             remoteMachine = RemoteMachineWireTarget(nodeID: decoded.nodeId, name: label.isEmpty ? decoded.nodeId : label)
         } else {
-            guard let envID = environmentID?.nonEmptyFrameValue ?? HostScopedThreadID.environmentID(from: threadID) ?? lock.withLock({ activeMachineID ?? machineOrder.first })
+            guard let envID = environmentID?.trimmedNonEmpty ?? HostScopedThreadID.environmentID(from: threadID) ?? lock.withLock({ activeMachineID ?? machineOrder.first })
             else { throw GoatCoreError.environmentOffline(environmentID: "") }
             transportEnvID = envID; wireThreadID = HostScopedThreadID.rawThreadID(from: threadID); remoteMachine = nil
         }
@@ -380,7 +381,7 @@ extension LiveGoatCoreClient: ThreadHistorySearchClient {
         let targets: [(transportEnvID: String, remoteHostFilter: String?)] = lock.withLock {
             let connected = Set(socketIDByEnv.keys)
             guard !connected.isEmpty else { return [] }
-            if let explicit = query.machineID?.nonEmptyFrameValue {
+            if let explicit = query.machineID?.trimmedNonEmpty {
                 if connected.contains(explicit) { return [(explicit, nil)] }
                 if let p = frames.catalog.fleetPeer(nodeID: explicit, connectedTransports: connected), connected.contains(p.transportEnvironmentID) { return [(p.transportEnvironmentID, p.nodeID)] }
                 return []
@@ -392,7 +393,7 @@ extension LiveGoatCoreClient: ThreadHistorySearchClient {
         guard !targets.isEmpty else { return .unavailableFallback }
 
         struct HostBatch: Sendable { let index: Int; let transportEnvID: String; let projected: LiveProjectedHistoryResult?; let sideChatIDs: Set<String>; let error: (any Error)?; let notAvailable: Bool }
-        let isMultiHost = targets.count > 1, offsetVal = isMultiHost ? nil : query.cursor?.nonEmptyFrameValue.flatMap(Int.init)
+        let isMultiHost = targets.count > 1, offsetVal = isMultiHost ? nil : query.cursor?.trimmedNonEmpty.flatMap(UInt32.init).map(Int.init)
         var batches: [HostBatch] = []
         await withTaskGroup(of: HostBatch.self) { group in
             var nextIdx = 0
@@ -402,24 +403,26 @@ extension LiveGoatCoreClient: ThreadHistorySearchClient {
                 group.addTask { [weak self] in
                     guard let self else { return HostBatch(index: idx, transportEnvID: target.transportEnvID, projected: nil, sideChatIDs: [], error: nil, notAvailable: true) }
                     let engine = LiveConversationFindEngine(); let reqID = UUID().uuidString
+                    var issuedGen: Int64?
                     do {
                         let ticket = try engine.beginHistorySearch(
                             reqID: reqID, clientRequestID: reqID, query: trimmed, scope: nil, threadID: nil,
                             limit: max(1, min(50, query.limit)), offset: offsetVal, includeArchived: query.includeArchived ? true : nil,
                             excludeSideChats: true, hosts: target.remoteHostFilter.map { [$0] }, immediate: true
                         )
+                        issuedGen = ticket.generation
                         guard ticket.shouldDispatch, let paramsJSON = ticket.paramsJSON else {
                             return HostBatch(index: idx, transportEnvID: target.transportEnvID, projected: nil, sideChatIDs: [], error: nil, notAvailable: true)
                         }
                         let raw = try await self.performCanonicalRPCWithStructuredError(environmentID: target.transportEnvID, method: "search_threads", paramsJSON: paramsJSON, clientRequestID: reqID, timeoutMs: 8_000)
                         let sideChats = Set(((raw.flatMap { LiveDevSurfacesCodec.unwrapObject($0, keys: ["searchThreads"]) }?["matches"] as? [[String: Any]]) ?? [])
-                            .compactMap { ($0["sideChat"] as? Bool) == true ? ($0["threadId"] as? String)?.nonEmptyFrameValue : nil })
+                            .compactMap { ($0["sideChat"] as? Bool) == true ? ($0["threadId"] as? String)?.trimmedNonEmpty : nil })
                         if case .applied(_, let res) = try engine.applyHistorySearchResponse(generation: ticket.generation, rawHostJSON: raw ?? "", filter: LiveHistorySearchFilter(includeArchived: true, defaultMachineID: target.transportEnvID)) {
                             return HostBatch(index: idx, transportEnvID: target.transportEnvID, projected: res, sideChatIDs: sideChats, error: nil, notAvailable: false)
                         }
                         return HostBatch(index: idx, transportEnvID: target.transportEnvID, projected: nil, sideChatIDs: [], error: nil, notAvailable: false)
                     } catch is CancellationError {
-                        engine.applyHistorySearchError(generation: 1, message: "cancelled", cancelled: true)
+                        if let gen = issuedGen { engine.applyHistorySearchError(generation: gen, message: "cancelled", cancelled: true) }
                         return HostBatch(index: idx, transportEnvID: target.transportEnvID, projected: nil, sideChatIDs: [], error: CancellationError(), notAvailable: false)
                     } catch {
                         let s = ((error as? LiveStructuredRPCError).map { "\($0.reason) \($0.message)" } ?? error.localizedDescription).lowercased()
@@ -446,12 +449,12 @@ extension LiveGoatCoreClient: ThreadHistorySearchClient {
             succeeded += 1; if res.hasMore { anyHasMore = true }
             if !isMultiHost { singleCursor = res.nextOffset.map(String.init); singleTotal = res.totalCount }
             for hit in res.hits where !batch.sideChatIDs.contains(hit.rawThreadId) {
-                let rawHost = hit.machineId?.nonEmptyFrameValue
+                let rawHost = hit.machineId?.trimmedNonEmpty
                 let hitMachineID = rawHost.flatMap { frames.catalog.transportEnvironmentID(forLocalNodeID: $0) } ?? rawHost ?? batch.transportEnvID
                 let isDirect = hitMachineID == batch.transportEnvID
                 let scopedID = HostScopedThreadID.format(environmentID: hitMachineID, threadID: hit.rawThreadId)
                 let live = liveByScopedID[scopedID]
-                let machineName = hit.hostName?.nonEmptyFrameValue ?? live?.machineName ?? machineDisplayName(for: hitMachineID)
+                let machineName = hit.hostName?.trimmedNonEmpty ?? live?.machineName ?? machineDisplayName(for: hitMachineID)
                 let listStatus = Self.threadListStatus(from: hit.statusRaw, fallback: live?.status ?? .ready)
                 let updatedAt = hit.updatedAtMs.map { Date(timeIntervalSince1970: Double($0) / 1000.0) } ?? live?.updatedAt
                 let effectiveMs = hit.updatedAtMs ?? Int64((updatedAt?.timeIntervalSince1970 ?? 0) * 1000.0)
@@ -459,9 +462,9 @@ extension LiveGoatCoreClient: ThreadHistorySearchClient {
                     seedFederatedHitLifecycle(transportEnvID: batch.transportEnvID, hitHost: hitMachineID, hostName: machineName, rawThreadID: hit.rawThreadId, status: listStatus, isQueued: hit.statusRaw == "waiting", updatedAtMs: effectiveMs)
                 }
                 let summary = ThreadSummary(
-                    id: scopedID, title: hit.title.nonEmptyFrameValue ?? live?.title ?? "Untitled thread", projectName: live?.projectName ?? "",
+                    id: scopedID, title: hit.title.trimmedNonEmpty ?? live?.title ?? "Untitled thread", projectName: live?.projectName ?? "",
                     machineName: machineName, previewText: hit.snippet.isEmpty ? (live?.previewText ?? "") : hit.snippet, runState: listStatus.runState,
-                    unreadCount: live?.unreadCount ?? 0, isPinned: live?.isPinned ?? false, isArchived: hit.isArchived || (live?.isArchived ?? false),
+                    unreadCount: live?.unreadCount ?? 0, isPinned: live?.isPinned ?? false, isArchived: hit.isArchived,
                     isOwnedAgent: live?.isOwnedAgent ?? hit.isOwnedAgent, machineID: hitMachineID, status: listStatus,
                     projectID: hit.projectId ?? live?.projectID ?? "", projectTitle: live?.projectTitle, updatedAt: updatedAt,
                     botSession: hit.kind == "bot" ? true : live?.botSession
@@ -475,7 +478,7 @@ extension LiveGoatCoreClient: ThreadHistorySearchClient {
 
         var projected = bestByKey.values.sorted { isMultiHost && $0.updatedMs != $1.updatedMs ? $0.updatedMs > $1.updatedMs : $0.orderIndex < $1.orderIndex }.map(\.summary)
         let before = projected.count
-        if let m = query.machineID?.nonEmptyFrameValue { projected = projected.filter { $0.machineID == m } }
+        if let m = query.machineID?.trimmedNonEmpty { projected = projected.filter { $0.machineID == m } }
         if !query.includeArchived { projected = projected.filter { !$0.isArchived } }
         if query.ownedAgentsOnly { projected = projected.filter(\.isOwnedAgent) }
         if let states = query.runStates, !states.isEmpty { projected = projected.filter { states.contains($0.runState) } }

@@ -44,6 +44,7 @@ public final class ComposerDraftStore: @unchecked Sendable {
     private let ioQueue = DispatchQueue(label: "si.goat.composer-draft-store.io", qos: .utility)
     let notificationCenter: NotificationCenter
     private let lock = NSLock()
+    private let writeLock = NSLock()
     private var drafts: [String: ComposerDraftRecord] = [:]
     private var writeScheduled = false, needsWriteRetry = false, pendingFlushAfterHydration = false, isHydrated = false, _hydrationFailed = false
     private var touchedKeysBeforeHydration: Set<String> = []
@@ -253,28 +254,30 @@ public final class ComposerDraftStore: @unchecked Sendable {
 
     private func performFlush() {
         enum Snap { case deferHydration, failed, ready([String: ComposerDraftRecord]) }
-        let snap: Snap = lock.withLock {
-            writeScheduled = false
-            if backgroundIO && !isHydrated { pendingFlushAfterHydration = true; return .deferHydration }
-            if _hydrationFailed {
-                needsWriteRetry = false; _lastWriteError = "Composer drafts were not saved because the existing drafts file could not be read."
-                return .failed
+        writeLock.withLock {
+            let snap: Snap = lock.withLock {
+                writeScheduled = false
+                if backgroundIO && !isHydrated { pendingFlushAfterHydration = true; return .deferHydration }
+                if _hydrationFailed {
+                    needsWriteRetry = false; _lastWriteError = "Composer drafts were not saved because the existing drafts file could not be read."
+                    return .failed
+                }
+                return .ready(drafts)
             }
-            return .ready(drafts)
-        }
-        switch snap {
-        case .deferHydration: return
-        case .failed: postErrorChange()
-        case .ready(let payload):
-            do {
-                try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-                let enc = JSONEncoder(); enc.dateEncodingStrategy = .iso8601; enc.outputFormatting = [.sortedKeys]
-                try enc.encode(FileShape(version: Self.schemaVersion, drafts: payload)).write(to: fileURL, options: .atomic)
-                lock.withLock { needsWriteRetry = false; _lastWriteError = nil }
-            } catch {
-                lock.withLock { needsWriteRetry = true; _lastWriteError = "Composer drafts could not be saved: \(error.localizedDescription)" }
+            switch snap {
+            case .deferHydration: return
+            case .failed: postErrorChange()
+            case .ready(let payload):
+                do {
+                    try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    let enc = JSONEncoder(); enc.dateEncodingStrategy = .iso8601; enc.outputFormatting = [.sortedKeys]
+                    try enc.encode(FileShape(version: Self.schemaVersion, drafts: payload)).write(to: fileURL, options: .atomic)
+                    lock.withLock { needsWriteRetry = false; _lastWriteError = nil }
+                } catch {
+                    lock.withLock { needsWriteRetry = true; _lastWriteError = "Composer drafts could not be saved: \(error.localizedDescription)" }
+                }
+                postErrorChange()
             }
-            postErrorChange()
         }
     }
 
@@ -356,7 +359,14 @@ public final class ComposerDraftStore: @unchecked Sendable {
             let hasUUID = name.count > 37 && name[name.index(name.startIndex, offsetBy: 36)] == "-" && UUID(uuidString: String(name.prefix(36))) != nil
             guard let sp = prefix(srcDoc), sp == prefix(dst), hasUUID else { throw GoatCoreError.rpcFailure(message: "Attachment container mismatch.") }
         }
-        return "\(currentDocumentsURI.trimmingCharacters(in: CharacterSet(charactersIn: "/")))/t3-composer-attachments/\(name)"
+        var base = currentDocumentsURI.trimmingCharacters(in: .whitespacesAndNewlines)
+        while base.hasSuffix("/") { base.removeLast() }
+        if base.lowercased().hasPrefix("file:") {
+            let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_.~"))
+            let encoded = name.addingPercentEncoding(withAllowedCharacters: allowed) ?? name
+            return "\(base)/t3-composer-attachments/\(encoded)"
+        }
+        return "\(base)/t3-composer-attachments/\(name)"
     }
     #endif
 }
