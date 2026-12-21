@@ -69,7 +69,6 @@ public final class GoatMemoryPressureHandler: @unchecked Sendable {
     }
 
     public static func defaultTrimScrollbackCaches() {
-        RustRichMarkdownBridge.trimMemory()
         ConversationFindEngine.trimMemory()
         TerminalOutputBuffer.trimAllForMemoryWarning()
     }
@@ -139,13 +138,16 @@ public final class GoatMemoryPressureHandler: @unchecked Sendable {
         }
     }
 
-    /// Synchronous entry point for `UIApplicationDelegate.applicationDidReceiveMemoryWarning` and
-    /// `GoatAppBootstrap.handleMemoryWarning(urlCache:)`: trims synchronous caches + evicts inactive
-    /// thread sessions immediately, and dispatches actor-isolated avatar/attachment trims off `@MainActor`.
+    /// Synchronous entry point for direct callers and unit tests: trims synchronous caches + evicts
+    /// inactive thread sessions immediately, and dispatches actor-isolated avatar/attachment trims
+    /// off `@MainActor`.
     @discardableResult
     public func handleMemoryWarning(urlCache overrideURLCache: URLCache? = nil) -> GoatMemoryPressureReport {
         recordHandledTimestamp()
-        let syncResult = performSynchronousTrim(urlCache: overrideURLCache ?? urlCache)
+        let syncResult = performSynchronousTrim(
+            urlCache: overrideURLCache ?? urlCache,
+            asyncActorTrimsCompleted: false
+        )
         let avatarCache = self.botAvatarCache
         let attachmentCache = self.sentAttachmentCache
         Task.detached(priority: .utility) {
@@ -154,6 +156,42 @@ public final class GoatMemoryPressureHandler: @unchecked Sendable {
         }
         onHandled?(syncResult)
         return syncResult
+    }
+
+    /// Non-blocking entry point for `UIApplicationDelegate.applicationDidReceiveMemoryWarning` and
+    /// `UIApplication.didReceiveMemoryWarningNotification`: deduplicates back-to-back delegate +
+    /// notification delivery within 50ms and executes all Rust/SQLite/URLCache/avatar/attachment/
+    /// scrollback trims off `@MainActor` on `processingQueue`.
+    public func scheduleMemoryWarningTrim(urlCache overrideURLCache: URLCache? = nil) {
+        let shouldSkip: Bool = stateLock.withLock {
+            let now = ContinuousClock.now
+            if let last = lastHandledInstant, now - last < .milliseconds(50) {
+                return true
+            }
+            lastHandledInstant = now
+            return false
+        }
+        guard !shouldSkip else { return }
+        let targetURLCache = overrideURLCache ?? urlCache
+        processingQueue.async { [weak self] in
+            guard let self else { return }
+            let baseReport = self.performSynchronousTrim(
+                urlCache: targetURLCache,
+                asyncActorTrimsCompleted: false
+            )
+            let avatarCache = self.botAvatarCache
+            let attachmentCache = self.sentAttachmentCache
+            let callback = self.onHandled
+            let queue = self.processingQueue
+            Task.detached(priority: .utility) {
+                await avatarCache.clear()
+                await attachmentCache.trimMemory()
+                let completedReport = baseReport.withAsyncActorTrimsCompleted()
+                if let callback {
+                    queue.async { callback(completedReport) }
+                }
+            }
+        }
     }
 
     /// Fully async off-MainActor entry point awaiting actor-isolated avatar and attachment cache trims.
@@ -179,42 +217,23 @@ public final class GoatMemoryPressureHandler: @unchecked Sendable {
                     ))
                     return
                 }
-                continuation.resume(returning: self.performSynchronousTrim(urlCache: resolvedURLCache))
+                continuation.resume(
+                    returning: self.performSynchronousTrim(
+                        urlCache: resolvedURLCache,
+                        asyncActorTrimsCompleted: false
+                    )
+                )
             }
         }
         await botAvatarCache.clear()
         await sentAttachmentCache.trimMemory()
-        onHandled?(syncResult)
-        return syncResult
+        let completedReport = syncResult.withAsyncActorTrimsCompleted()
+        onHandled?(completedReport)
+        return completedReport
     }
 
     private func scheduleNotificationTrim() {
-        // Deduplicate back-to-back UIKit delegate + NotificationCenter delivery for the same warning
-        // within 50ms while never dropping explicit `handleMemoryWarning` calls.
-        let shouldSkip: Bool = stateLock.withLock {
-            let now = ContinuousClock.now
-            if let last = lastHandledInstant, now - last < .milliseconds(50) {
-                return true
-            }
-            lastHandledInstant = now
-            return false
-        }
-        guard !shouldSkip else { return }
-        processingQueue.async { [weak self] in
-            guard let self else { return }
-            let syncResult = self.performSynchronousTrim(urlCache: self.urlCache)
-            let avatarCache = self.botAvatarCache
-            let attachmentCache = self.sentAttachmentCache
-            let callback = self.onHandled
-            let queue = self.processingQueue
-            Task.detached(priority: .utility) {
-                await avatarCache.clear()
-                await attachmentCache.trimMemory()
-                if let callback {
-                    queue.async { callback(syncResult) }
-                }
-            }
-        }
+        scheduleMemoryWarningTrim()
     }
 
     private func recordHandledTimestamp() {
@@ -223,7 +242,10 @@ public final class GoatMemoryPressureHandler: @unchecked Sendable {
         }
     }
 
-    private func performSynchronousTrim(urlCache activeURLCache: URLCache) -> GoatMemoryPressureReport {
+    private func performSynchronousTrim(
+        urlCache activeURLCache: URLCache,
+        asyncActorTrimsCompleted: Bool
+    ) -> GoatMemoryPressureReport {
         let nativeReport = liveClientTrim()
         let sessionReport = (try? threadSessionBridge.evictSessionsOnMemoryWarning(keepActiveSurface: true))
             ?? ThreadSessionMemoryEvictionReport(
@@ -248,9 +270,27 @@ public final class GoatMemoryPressureHandler: @unchecked Sendable {
             didTrimImageCache: true,
             didTrimVideoPosterCache: true,
             didTrimParserCaches: true,
+            didTrimAvatarCache: asyncActorTrimsCompleted,
+            didTrimAttachmentCache: asyncActorTrimsCompleted,
+            didTrimScrollbackCaches: true
+        )
+    }
+}
+
+private extension GoatMemoryPressureReport {
+    func withAsyncActorTrimsCompleted() -> GoatMemoryPressureReport {
+        GoatMemoryPressureReport(
+            nativeTrimFreedBytes: nativeTrimFreedBytes,
+            evictedThreadIDs: evictedThreadIDs,
+            retainedSessionCount: retainedSessionCount,
+            freedSessionBufferedBytes: freedSessionBufferedBytes,
+            didTrimURLCache: didTrimURLCache,
+            didTrimImageCache: didTrimImageCache,
+            didTrimVideoPosterCache: didTrimVideoPosterCache,
+            didTrimParserCaches: didTrimParserCaches,
             didTrimAvatarCache: true,
             didTrimAttachmentCache: true,
-            didTrimScrollbackCaches: true
+            didTrimScrollbackCaches: didTrimScrollbackCaches
         )
     }
 }

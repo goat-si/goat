@@ -443,6 +443,11 @@ public final class GoatAppBootstrap: @unchecked Sendable {
         suspensionCoordinator.backgroundTimeExpiring()
     }
 
+    /// Schedules an off-`@MainActor`, deduplicated memory-warning trim for UIKit lifecycle callbacks.
+    public func scheduleMemoryWarningTrim(urlCache: URLCache = .shared) {
+        memoryPressureHandler.scheduleMemoryWarningTrim(urlCache: urlCache)
+    }
+
     /// Responds to iOS `applicationDidReceiveMemoryWarning` (Cat 7 P0):
     /// - Calls `bridge.trimMemory()` + attachment preview eviction ONLY if `LiveGoatCoreClient` is
     ///   already initialized (never opens SQLite pre-cutover).
@@ -457,10 +462,9 @@ public final class GoatAppBootstrap: @unchecked Sendable {
 
     /// Clears process-wide volatile markdown and attributed-string parser caches.
     public static func clearVolatileParserCaches() {
-        InlineMarkdownParser.resetCacheForTesting()
-        MarkdownBlockParser.resetCacheForTesting()
-        ThreadInlineMarkdownRenderer.resetAttributedCacheForTesting()
-        RustRichMarkdownBridge.trimMemory()
+        InlineMarkdownParser.trimMemory()
+        MarkdownBlockParser.trimMemory()
+        ThreadInlineMarkdownRenderer.trimMemory()
     }
 
     private func handleQuiesceMark(markMs: Int, lowPowerMode: Bool) {

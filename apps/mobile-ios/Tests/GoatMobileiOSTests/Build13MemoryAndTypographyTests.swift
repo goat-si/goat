@@ -205,6 +205,73 @@ final class Build13MemoryAndTypographyTests: XCTestCase {
         XCTAssertTrue(handlerSource.contains("#if canImport(UIKit)"))
         XCTAssertTrue(handlerSource.contains("UIApplication.didReceiveMemoryWarningNotification"))
         XCTAssertTrue(handlerSource.contains("evictSessionsOnMemoryWarning(keepActiveSurface: true)"))
+
+        let delegateSource = try readSource("App/GoatAppDelegate.swift")
+        XCTAssertTrue(
+            delegateSource.contains("bootstrap.scheduleMemoryWarningTrim()"),
+            "GoatAppDelegate.applicationDidReceiveMemoryWarning must schedule off-MainActor trim"
+        )
+    }
+
+    func testDelegateAndNotificationMemoryWarningDeduplicatesAndRunsOffMainActor() async throws {
+        let sessionBridge = RustThreadSessionBridge()
+        try sessionBridge.openThreadSession(environmentID: "env-a", threadID: "bot-shared", nowMs: 1_000)
+        try sessionBridge.openThreadSession(environmentID: "env-b", threadID: "bot-shared", nowMs: 1_000)
+        try sessionBridge.setActiveSurface(.bot(environmentID: "env-a", botID: "bot-shared"))
+        _ = try sessionBridge.enqueueSessionDelta(environmentID: "env-a", threadID: "bot-shared", delta: "active-bot", nowMs: 1_001)
+        _ = try sessionBridge.enqueueSessionDelta(environmentID: "env-b", threadID: "bot-shared", delta: "other-env-bot", nowMs: 1_001)
+
+        let center = NotificationCenter()
+        let testQueue = DispatchQueue(label: "Build13.TestDedupQueue")
+        let testNotification = Notification.Name("Build13.DedupMemoryWarning.\(UUID().uuidString)")
+        let trimExecutions = LockedCounter()
+        let ranOffMain = LockedBox<Bool>(false)
+        let firstTrimDone = expectation(description: "single deduplicated off-MainActor trim completed")
+
+        let handler = GoatMemoryPressureHandler(
+            threadSessionBridge: sessionBridge,
+            imageCache: GoatImageCache(countLimit: 8, totalCostLimit: 1024 * 1024, diskCache: nil),
+            botAvatarCache: BotAvatarImageCache(maxEntries: 4),
+            sentAttachmentCache: SentAttachmentByteCache(maxMemoryBytes: 64 * 1024, maxMemoryCount: 4, diskDirectory: nil),
+            urlCache: SpyURLCache(memoryCapacity: 1024, diskCapacity: 0, directory: nil),
+            clearParserCaches: {},
+            trimScrollbackCaches: {},
+            liveClientTrim: {
+                trimExecutions.increment()
+                return NativeTrimReport(freedBytes: 512)
+            },
+            notificationCenter: center,
+            memoryWarningNotificationName: testNotification,
+            processingQueue: testQueue,
+            onHandled: { _ in
+                ranOffMain.set(!Thread.isMainThread)
+                firstTrimDone.fulfill()
+            }
+        )
+
+        // Simulate UIKit calling applicationDidReceiveMemoryWarning on @MainActor immediately followed
+        // by posting UIApplication.didReceiveMemoryWarningNotification in the same tick.
+        await MainActor.run {
+            handler.scheduleMemoryWarningTrim()
+            center.post(name: testNotification, object: nil)
+        }
+        await fulfillment(of: [firstTrimDone], timeout: 5.0)
+        // Drain the serial processing queue deterministically (no fixed sleep) to confirm no duplicate ran.
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            testQueue.async { continuation.resume() }
+        }
+
+        withExtendedLifetime(handler) {}
+
+        XCTAssertTrue(ranOffMain.value, "Scheduled memory warning trim must run off @MainActor")
+        XCTAssertEqual(trimExecutions.value, 1, "Back-to-back delegate + notification warning must deduplicate to 1 trim pass")
+
+        // Active .bot session on env-a is retained; same-ID session on env-b was evicted.
+        _ = try sessionBridge.enqueueSessionDelta(environmentID: "env-a", threadID: "bot-shared", delta: "still-active", nowMs: 1_010)
+        XCTAssertThrowsError(
+            try sessionBridge.enqueueSessionDelta(environmentID: "env-b", threadID: "bot-shared", delta: "evicted", nowMs: 1_010),
+            "Inactive environment sharing the same bot/thread ID must be evicted while active .bot surface is preserved"
+        )
     }
 
     // MARK: - Task 2: Korean (Hangul) Typography & Tracking Audit
@@ -294,6 +361,7 @@ final class Build13MemoryAndTypographyTests: XCTestCase {
 
     @MainActor
     func testRustStreamingMarkdownBridgeIsWiredIntoThreadStreamingTailStore() throws {
+        RustRichMarkdownBridge.trimMemory()
         let store = ThreadStreamingTailStore(useRustStreamingBridge: true)
         store.reset(messageID: "msg-ko-stream", initialText: "먼저 ")
         store.appendChunk("**하느냐?**가 ")
@@ -305,23 +373,49 @@ final class Build13MemoryAndTypographyTests: XCTestCase {
         )
         XCTAssertFalse(doc.blocks.isEmpty)
 
-        let finalDoc = store.finish()
-        XCTAssertNotNil(finalDoc)
-        XCTAssertFalse(finalDoc?.blocks.isEmpty ?? true)
+        // Direct `text` mutation must invalidate cachedRustDocument & pending chunks so subsequent
+        // reads and appendChunk never return stale or corrupted text.
+        store.text = "초기 "
+        let afterDirectMutation = try XCTUnwrap(store.renderedDocument)
+        XCTAssertEqual(afterDirectMutation.blocks.count, 1)
+        if case .paragraph(_, let body) = afterDirectMutation.blocks[0] {
+            XCTAssertTrue(body.contains("초기"), "Direct text mutation must invalidate cachedRustDocument, got: \(body)")
+            XCTAssertFalse(body.contains("먼저"), "Stale pre-mutation text must not leak into renderedDocument")
+        } else {
+            XCTFail("Expected paragraph block after direct text mutation")
+        }
+        store.appendChunk("업데이트")
+        let afterAppend = try XCTUnwrap(store.renderedDocument)
+        if case .paragraph(_, let body) = afterAppend.blocks[0] {
+            XCTAssertEqual(body, "초기 업데이트")
+        } else {
+            XCTFail("Expected paragraph block after appendChunk following direct text mutation")
+        }
+
+        // Finalizing primes RustRichMarkdownBridge's cache for settled ThreadMarkdownRendererView.
+        let finalDoc = try XCTUnwrap(store.finish())
+        XCTAssertFalse(finalDoc.blocks.isEmpty)
+        XCTAssertNotNil(
+            RustRichMarkdownBridge.cachedDocumentForTesting("초기 업데이트", preserveSoftBreaks: true),
+            "ThreadStreamingTailStore.finish() must prime RustRichMarkdownBridge's document cache"
+        )
 
         store.reset(messageID: nil, initialText: "")
         XCTAssertNil(store.renderedDocument)
+        // Idempotent empty reset short-circuits safely.
+        store.reset(messageID: nil, initialText: "")
+        XCTAssertNil(store.renderedDocument)
 
-        // Verify production wiring in ThreadStreamingTailStore and StreamingMessageTailView.
+        // Verify production wiring in ThreadStreamingTailStore and ThreadDetailViewModel+Feed.
         let storeSource = try readSource("Features/Threads/Detail/ThreadStreamingTailStore.swift")
-        let componentsSource = try readSource("Features/Threads/Detail/ThreadMessageComponents.swift")
+        let feedSource = try readSource("Features/Threads/Detail/ThreadDetailViewModel+Feed.swift")
         XCTAssertTrue(
             storeSource.contains("RustStreamingMarkdownBridge"),
             "ThreadStreamingTailStore must wire RustStreamingMarkdownBridge"
         )
         XCTAssertTrue(
-            componentsSource.contains("streamingTail.renderedDocument"),
-            "StreamingMessageTailView must consume streamingTail.renderedDocument when available"
+            feedSource.contains("streamingTail.finish()"),
+            "ThreadDetailViewModel+Feed.finalizeStreamingTail must finalize streamingTail to prime the Rust AST cache"
         )
     }
 
@@ -330,6 +424,10 @@ final class Build13MemoryAndTypographyTests: XCTestCase {
         XCTAssertTrue(
             padShellSource.contains("GoatHardwareKeyboardCommandsHost"),
             "Navigation/WorkspacePadShell.swift must wire GoatHardwareKeyboardCommandsHost for iPad shortcuts"
+        )
+        XCTAssertTrue(
+            padShellSource.contains("isWorkspaceUnobstructed"),
+            "WorkspacePadShell must gate sidebar/newTask/cycleHost shortcuts when modal sheets or popovers are presented"
         )
     }
 

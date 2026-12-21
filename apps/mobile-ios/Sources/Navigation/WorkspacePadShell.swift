@@ -69,19 +69,27 @@ struct WorkspacePadShell: View {
         }
     }
 
+    private var isWorkspaceUnobstructed: Bool {
+        viewModel.navigator.presentations.isEmpty
+            && !viewModel.isMachinePickerPresented
+            && !viewModel.isAccountMenuPresented
+    }
+
     private var enabledPadKeyboardCommands: Set<GoatKeyboardCommand> {
         var commands: Set<GoatKeyboardCommand> = []
-        if !collapsed {
-            commands.insert(.toggleSidebar)
-        }
-        if viewModel.canStartNewTask {
-            commands.insert(.newTask)
+        if isWorkspaceUnobstructed {
+            if !collapsed {
+                commands.insert(.toggleSidebar)
+            }
+            if viewModel.canStartNewTask {
+                commands.insert(.newTask)
+            }
+            if viewModel.machines.count > 1 {
+                commands.insert(.cycleHost)
+            }
         }
         if canNavigateBack {
             commands.insert(.back)
-        }
-        if viewModel.machines.count > 1 {
-            commands.insert(.cycleHost)
         }
         return commands
     }
@@ -95,15 +103,15 @@ struct WorkspacePadShell: View {
 
     private func handlePadKeyboardCommand(_ command: GoatKeyboardCommand) {
         switch command {
-        case .toggleSidebar where !collapsed:
+        case .toggleSidebar where !collapsed && isWorkspaceUnobstructed:
             withAnimation {
                 columnVisibility = viewModel.toggledPadSidebar(from: columnVisibility)
             }
-        case .newTask where viewModel.canStartNewTask:
+        case .newTask where viewModel.canStartNewTask && isWorkspaceUnobstructed:
             viewModel.startNewTask()
         case .back where canNavigateBack:
             viewModel.navigator.goBack()
-        case .cycleHost where viewModel.machines.count > 1:
+        case .cycleHost where viewModel.machines.count > 1 && isWorkspaceUnobstructed:
             viewModel.isMachinePickerPresented = true
         default:
             break
