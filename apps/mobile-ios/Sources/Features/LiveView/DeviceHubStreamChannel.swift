@@ -13,9 +13,27 @@ public enum DeviceHubSocketEvent: Sendable, Equatable {
     case closed(code: UInt16, reason: String)
 }
 
-/// Transport seam for a live simulator/emulator device-hub WebSocket (`/api/device-hub/vendor/serve-sim/helper/ws`
-/// or `/api/device-hub/vendor/serve-emu/ws`). Implemented over `PenTransportManager` in production builds and
-/// faked deterministically in unit tests.
+/// Wire framing mode negotiated for a simulator/emulator WebSocket channel:
+/// - `iosServeSimBinary`: `serve-sim` tagged binary JSON (`0x03`/`0x04`/`0x06`/`0x07`, `0x82`/`0x83`);
+///   requires a binary-capable transport (post-`R-19D` `PenTransportManager` or direct hub bridge).
+/// - `androidServeEmuText`: `serve-emu` UTF-8 JSON text (`touch`/`home`/`back`/`recents`/`key`/`text`).
+/// - `unifiedJsonText`: UTF-8 JSON text protocol for `/ws/device-stream` — works on `PenTransportManager`
+///   text frames today without tripping the speech-only binary-frame guard (`manager.rs:633`, `client.rs:2525`).
+public enum DeviceHubWireEncoding: Sendable, Equatable {
+    case iosServeSimBinary
+    case androidServeEmuText
+    case unifiedJsonText
+
+    public static func forPath(_ wsPath: String, platform: DevicePreviewPlatform) -> DeviceHubWireEncoding {
+        if wsPath.hasPrefix("/ws/device-stream") {
+            return .unifiedJsonText
+        }
+        return platform == .ios ? .iosServeSimBinary : .androidServeEmuText
+    }
+}
+
+/// Transport seam for a live simulator/emulator device-hub WebSocket (`/ws/device-stream`,
+/// `/api/device-hub/vendor/serve-sim/helper/ws`, or `/api/device-hub/vendor/serve-emu/ws`).
 public protocol DeviceHubSocketChannel: AnyObject, Sendable {
     var events: AsyncStream<DeviceHubSocketEvent> { get }
     func sendText(_ text: String) async throws
@@ -84,6 +102,9 @@ public enum DeviceHubStreamCodec {
     public static let iosMsgOrientation: UInt8 = 0x07
     public static let iosTagScreenConfig: UInt8 = 0x82
     public static let iosTagInputAdmitted: UInt8 = 0x83
+    /// `stream.ts:152-154`: `serve-emu` limits text packets to 300 UTF-8 bytes and 64 chunks.
+    public static let androidMaxTextBytes = 300
+    public static let androidMaxTextChunks = 64
 
     /// Builds a `serve-sim` tagged binary JSON frame (`[tag] + UTF8(JSON)`).
     public static func taggedJSON(tag: UInt8, payload: [String: Any]) -> Data? {
@@ -105,16 +126,47 @@ public enum DeviceHubStreamCodec {
         return String(decoding: json, as: UTF8.self)
     }
 
+    /// Splits Android emulator text input into <= 300 UTF-8 byte chunks (capped at 64 chunks),
+    /// matching `packages/client-runtime/src/device/stream.ts:1601-1617`.
+    public static func androidTextChunks(_ text: String) -> [String] {
+        guard !text.isEmpty else { return [] }
+        var chunks: [String] = []
+        var current = ""
+        var currentBytes = 0
+        for scalar in text.unicodeScalars {
+            let scalarStr = String(scalar)
+            let scalarBytes = scalarStr.utf8.count
+            if currentBytes > 0 && currentBytes + scalarBytes > androidMaxTextBytes {
+                chunks.append(current)
+                if chunks.count >= androidMaxTextChunks { return chunks }
+                current = ""
+                currentBytes = 0
+            }
+            current.append(scalarStr)
+            currentBytes += scalarBytes
+        }
+        if !current.isEmpty, chunks.count < androidMaxTextChunks {
+            chunks.append(current)
+        }
+        return chunks
+    }
+
     /// Encodes one `DeviceInputCommand` into outbound hub WebSocket frame(s) matching RN `stream.ts`.
     public static func encodeOutbound(
         _ command: DeviceInputCommand,
         platform: DevicePreviewPlatform,
+        encoding: DeviceHubWireEncoding? = nil,
         screen: DeviceHubScreenConfig? = nil,
         nextOrientation: String? = nil
     ) -> [DeviceHubWireFrame] {
+        let resolvedEncoding = encoding ?? (platform == .ios ? .iosServeSimBinary : .androidServeEmuText)
         func mapped(_ pt: DeviceNormalizedPoint) -> DeviceNormalizedPoint {
             screen?.rawPoint(pt, platform: platform)
                 ?? DeviceNormalizedPoint(x: min(1, max(0, pt.x)), y: min(1, max(0, pt.y)))
+        }
+
+        if resolvedEncoding == .unifiedJsonText {
+            return encodeUnifiedJsonText(command, platform: platform, mapped: mapped, nextOrientation: nextOrientation)
         }
 
         func touchFrame(_ phase: DeviceTouchPhase, _ pt: DeviceNormalizedPoint) -> DeviceHubWireFrame? {
@@ -143,10 +195,7 @@ public enum DeviceHubStreamCodec {
             if let begin = touchFrame(.begin, from) { frames.append(begin) }
             for step in 1...steps {
                 let t = Double(step) / Double(steps)
-                let mid = DeviceNormalizedPoint(
-                    x: from.x + (to.x - from.x) * t,
-                    y: from.y + (to.y - from.y) * t
-                )
+                let mid = DeviceNormalizedPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t)
                 if let move = touchFrame(.move, mid) { frames.append(move) }
             }
             if let end = touchFrame(.end, to) { frames.append(end) }
@@ -179,7 +228,63 @@ public enum DeviceHubStreamCodec {
             case let .androidKey(keycode):
                 return jsonText(["type": "key", "keycode": keycode]).map { [.text($0)] } ?? []
             case let .androidText(text):
-                return jsonText(["type": "text", "text": text]).map { [.text($0)] } ?? []
+                return androidTextChunks(text).compactMap { chunk in
+                    jsonText(["type": "text", "text": chunk]).map(DeviceHubWireFrame.text)
+                }
+            case .iosTouch, .androidTouch:
+                return []
+            }
+        }
+    }
+
+    private static func encodeUnifiedJsonText(
+        _ command: DeviceInputCommand,
+        platform: DevicePreviewPlatform,
+        mapped: (DeviceNormalizedPoint) -> DeviceNormalizedPoint,
+        nextOrientation: String?
+    ) -> [DeviceHubWireFrame] {
+        func touchJSON(_ phase: DeviceTouchPhase, _ pt: DeviceNormalizedPoint) -> DeviceHubWireFrame? {
+            let p = mapped(pt)
+            return jsonText(["type": "touch", "phase": phase.rawValue, "x": p.x, "y": p.y]).map(DeviceHubWireFrame.text)
+        }
+        switch command {
+        case let .touch(phase, pt):
+            return touchJSON(phase, pt).map { [$0] } ?? []
+        case let .tap(pt):
+            let p = mapped(pt)
+            return jsonText(["type": "tap", "x": p.x, "y": p.y]).map { [.text($0)] } ?? []
+        case let .swipe(from, to, durationMs):
+            let p1 = mapped(from)
+            let p2 = mapped(to)
+            let clampedMs = min(5_000, max(50, durationMs))
+            return jsonText([
+                "type": "swipe",
+                "x1": p1.x,
+                "y1": p1.y,
+                "x2": p2.x,
+                "y2": p2.y,
+                "durationMs": clampedMs,
+            ]).map { [.text($0)] } ?? []
+        case let .button(button):
+            if button == .rotate {
+                guard platform == .ios, let orientation = nextOrientation, !orientation.isEmpty else { return [] }
+                return jsonText(["type": "orientation", "orientation": orientation]).map { [.text($0)] } ?? []
+            }
+            guard let name = DeviceHubWire.buttonMessage(button, platform: platform) else { return [] }
+            return jsonText(["type": "button", "button": name]).map { [.text($0)] } ?? []
+        case let .key(press, isDown):
+            guard let wire = DeviceHubWire.keyMessage(press, isDown: isDown, platform: platform) else { return [] }
+            switch wire {
+            case let .iosKey(type, usage):
+                return jsonText(["type": "key", "phase": type, "usage": usage]).map { [.text($0)] } ?? []
+            case .androidBack:
+                return jsonText(["type": "button", "button": "back"]).map { [.text($0)] } ?? []
+            case let .androidKey(keycode):
+                return jsonText(["type": "key", "keycode": keycode]).map { [.text($0)] } ?? []
+            case let .androidText(text):
+                return androidTextChunks(text).compactMap { chunk in
+                    jsonText(["type": "text", "text": chunk]).map(DeviceHubWireFrame.text)
+                }
             case .iosTouch, .androidTouch:
                 return []
             }
@@ -208,7 +313,7 @@ public enum DeviceHubStreamCodec {
         return nil
     }
 
-    /// Decodes an inbound text JSON frame from `serve-emu` or a unified device-stream socket.
+    /// Decodes an inbound text JSON frame from `serve-emu` or `/ws/device-stream`.
     public static func decodeInboundText(_ text: String) -> DeviceHubInboundEvent? {
         guard let data = text.data(using: .utf8),
               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
@@ -219,7 +324,7 @@ public enum DeviceHubStreamCodec {
         case "unauthorized":
             return .unauthorized
         case "input":
-            guard let connected = obj["connected"] as? Bool else { return nil }
+            guard let connected = strictBool(obj["connected"]) else { return nil }
             return .inputConnected(connected)
         case "status":
             guard let status = (obj["status"] as? String)?.lowercased() else { return nil }
@@ -240,21 +345,37 @@ public enum DeviceHubStreamCodec {
                 return nil
             }
             let dims = PhysicalIosDeviceEndpoints.imageDimensions(imageData)
-            let width = (obj["width"] as? NSNumber)?.intValue ?? dims?.width ?? 390
-            let height = (obj["height"] as? NSNumber)?.intValue ?? dims?.height ?? 844
+            let width = strictInt(obj["width"]) ?? dims?.width ?? 390
+            let height = strictInt(obj["height"]) ?? dims?.height ?? 844
             return .rawFrame(width: max(1, width), height: max(1, height), data: imageData)
         default:
             return nil
         }
     }
 
+    private static func strictBool(_ raw: Any?) -> Bool? {
+        guard let num = raw as? NSNumber, CFGetTypeID(num) == CFBooleanGetTypeID() else { return nil }
+        return num.boolValue
+    }
+
+    private static func strictDouble(_ raw: Any?) -> Double? {
+        guard let num = raw as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() else { return nil }
+        let value = num.doubleValue
+        return value.isFinite ? value : nil
+    }
+
+    private static func strictInt(_ raw: Any?) -> Int? {
+        guard let num = raw as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() else { return nil }
+        return num.intValue
+    }
+
     private static func parseScreenConfig(_ obj: [String: Any]) -> DeviceHubScreenConfig? {
-        guard let width = (obj["width"] as? NSNumber)?.doubleValue, width.isFinite, width > 0,
-              let height = (obj["height"] as? NSNumber)?.doubleValue, height.isFinite, height > 0,
+        guard let width = strictDouble(obj["width"]), width > 0,
+              let height = strictDouble(obj["height"]), height > 0,
               let orientation = obj["orientation"] as? String, !orientation.isEmpty else {
             return nil
         }
-        let inputUnavailable = (obj["inputUnavailable"] as? Bool) ?? false
+        let inputUnavailable = strictBool(obj["inputUnavailable"]) ?? false
         return DeviceHubScreenConfig(width: width, height: height, orientation: orientation, inputUnavailable: inputUnavailable)
     }
 }
@@ -265,6 +386,7 @@ public enum DeviceHubStreamCodec {
 final class DeviceHubActiveSession: @unchecked Sendable {
     let id = UUID()
     let platform: DevicePreviewPlatform
+    let encoding: DeviceHubWireEncoding
     private let channel: any DeviceHubSocketChannel
     private let lock = NSLock()
     private var open = true
@@ -273,8 +395,13 @@ final class DeviceHubActiveSession: @unchecked Sendable {
     private var wsFramesFlowing = false
     private var lastReportedInputConnected: Bool?
 
-    init(platform: DevicePreviewPlatform, channel: any DeviceHubSocketChannel) {
+    init(
+        platform: DevicePreviewPlatform,
+        encoding: DeviceHubWireEncoding,
+        channel: any DeviceHubSocketChannel
+    ) {
         self.platform = platform
+        self.encoding = encoding
         self.channel = channel
     }
 
@@ -282,10 +409,14 @@ final class DeviceHubActiveSession: @unchecked Sendable {
     var hasLiveVideoFrames: Bool { lock.withLock { open && wsFramesFlowing } }
     var currentScreen: DeviceHubScreenConfig? { lock.withLock { screenConfig } }
 
+    private var requiresIosBinaryAdmission: Bool {
+        platform == .ios && encoding == .iosServeSimBinary
+    }
+
     var isInputReady: Bool {
         lock.withLock {
             guard open else { return false }
-            if platform == .ios {
+            if requiresIosBinaryAdmission {
                 return iosInputAdmitted && !(screenConfig?.inputUnavailable ?? false)
             }
             return !(screenConfig?.inputUnavailable ?? false)
@@ -307,10 +438,20 @@ final class DeviceHubActiveSession: @unchecked Sendable {
         lock.withLock { wsFramesFlowing = true }
     }
 
-    /// Updates screen config and returns whether `.inputConnected(...)` changed.
+    /// Updates screen config and returns `.inputConnected(...)` ONLY on real state transitions
+    /// (avoiding a spurious `false` flicker when `0x82` arrives before `0x83` with `inputUnavailable == false`).
     func applyScreenConfig(_ config: DeviceHubScreenConfig) -> Bool? {
         lock.withLock {
             screenConfig = config
+            if config.inputUnavailable {
+                if lastReportedInputConnected == false { return nil }
+                lastReportedInputConnected = false
+                return false
+            }
+            // Wait for `0x83` before reporting `true` on binary `serve-sim`, without flickering `false`.
+            if requiresIosBinaryAdmission && !iosInputAdmitted {
+                return nil
+            }
             return recomputeInputConnectedLocked()
         }
     }
@@ -326,7 +467,7 @@ final class DeviceHubActiveSession: @unchecked Sendable {
     /// Records explicit `.inputConnected` from the server and returns the value if it changed.
     func applyExplicitInputConnected(_ connected: Bool) -> Bool? {
         lock.withLock {
-            if platform == .ios { iosInputAdmitted = connected }
+            if requiresIosBinaryAdmission { iosInputAdmitted = connected }
             if lastReportedInputConnected == connected { return nil }
             lastReportedInputConnected = connected
             return connected
@@ -337,7 +478,7 @@ final class DeviceHubActiveSession: @unchecked Sendable {
         let ready: Bool
         if !open {
             ready = false
-        } else if platform == .ios {
+        } else if requiresIosBinaryAdmission {
             ready = iosInputAdmitted && !(screenConfig?.inputUnavailable ?? false)
         } else {
             ready = !(screenConfig?.inputUnavailable ?? false)
@@ -352,7 +493,7 @@ final class DeviceHubActiveSession: @unchecked Sendable {
     func send(_ command: DeviceInputCommand, nextOrientation: String?) async throws -> Bool {
         let (ready, screen): (Bool, DeviceHubScreenConfig?) = lock.withLock {
             guard open else { return (false, nil) }
-            let isReady = (platform == .ios)
+            let isReady = requiresIosBinaryAdmission
                 ? (iosInputAdmitted && !(screenConfig?.inputUnavailable ?? false))
                 : !(screenConfig?.inputUnavailable ?? false)
             return (isReady, screenConfig)
@@ -362,11 +503,11 @@ final class DeviceHubActiveSession: @unchecked Sendable {
         let frames = DeviceHubStreamCodec.encodeOutbound(
             command,
             platform: platform,
+            encoding: encoding,
             screen: screen,
             nextOrientation: nextOrientation
         )
         if frames.isEmpty {
-            // Platform-defined no-op (e.g., iOS `.back` or Android key-up): handled cleanly without error.
             return true
         }
         let stepDelayMs: Int
@@ -460,9 +601,14 @@ final class PenDeviceHubSocketChannel: DeviceHubSocketChannel, PenSocketListener
     }
 
     func onClose(event: PenCloseEvent) throws {
-        let error = DevicePreviewError.transport(
-            event.reason.isEmpty ? "Device hub stream closed (\(event.code))." : event.reason
-        )
+        let error: DevicePreviewError
+        if event.code == 1008 || event.code == 4401 {
+            error = .unauthorized
+        } else {
+            error = .transport(
+                event.reason.isEmpty ? "Device hub stream closed (\(event.code))." : event.reason
+            )
+        }
         let (shouldFinish, pending, manager) = lock.withLock { () -> (Bool, CheckedContinuation<Void, any Error>?, PenTransportManager?) in
             guard !closed else { return (false, nil, nil) }
             closed = true

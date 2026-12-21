@@ -117,6 +117,12 @@ final class Build19DevicePreviewTests: XCTestCase {
         XCTAssertEqual(DevicePreviewScreenView.effectiveSafeAreaTop(safeAreaTop: 59, globalMinY: 59), 59)
         XCTAssertEqual(DevicePreviewScreenView.effectiveSafeAreaTop(safeAreaTop: 0, globalMinY: 0), 0)
         XCTAssertEqual(DevicePreviewScreenView.effectiveSafeAreaTop(safeAreaTop: -10, globalMinY: .nan), 0)
+
+        // When safeAreaTop > globalMinY (e.g. root originY=0 with safeAreaTop=59), padding lifts bar to y=59pt.
+        XCTAssertEqual(DevicePreviewScreenView.barSafeAreaTopPadding(safeAreaTop: 59, globalMinY: 0), 59)
+        XCTAssertEqual(DevicePreviewScreenView.barSafeAreaTopPadding(safeAreaTop: 0, globalMinY: 59), 0)
+        XCTAssertEqual(DevicePreviewScreenView.barSafeAreaTopPadding(safeAreaTop: 59, globalMinY: 59), 0)
+        XCTAssertEqual(DevicePreviewScreenView.barSafeAreaTopPadding(safeAreaTop: 0, globalMinY: 0), 12)
     }
 
     func testLiveViewScreensNeverPlaceIgnoresSafeAreaTopOutsideGeometryReader() throws {
@@ -153,6 +159,10 @@ final class Build19DevicePreviewTests: XCTestCase {
             devicePreviewSrc.contains("barSafeAreaTopPadding"),
             "DevicePreviewScreenView must compute top padding inside a safe-area-respecting GeometryReader"
         )
+        // VoiceOver sort priority: controls bar (1) must sort ahead of dim backdrop (0).
+        XCTAssertTrue(devicePreviewSrc.contains(".accessibilityIdentifier(\"device-preview-controls-bar\")\n                .accessibilitySortPriority(1)"))
+        XCTAssertTrue(devicePreviewSrc.contains(".accessibilityIdentifier(\"device-preview-controls-backdrop\")"))
+        XCTAssertTrue(devicePreviewSrc.contains(".accessibilitySortPriority(0)\n                        .zIndex(0)"))
 
         // Audit guard on RemoteBrowserScreenView and LiveBrowserFloatOverlay.
         XCTAssertFalse(remoteBrowserSrc.contains(".ignoresSafeArea(edges: .top)"))
@@ -332,7 +342,7 @@ final class Build19DevicePreviewTests: XCTestCase {
         XCTAssertEqual(DeviceHubStreamCodec.decodeInboundText(#"{"type":"unauthorized"}"#), .unauthorized)
     }
 
-    func testHubWebSocketPathBuilders() {
+    func testHubWebSocketPathBuildersAndUnifiedJsonCodec() throws {
         XCTAssertEqual(
             DeviceHubProxyEndpoints.hubWebSocketPath(platform: .ios, deviceId: "IOS-SIM-1", hostId: "local"),
             "/api/device-hub/vendor/serve-sim/helper/ws?device=IOS-SIM-1&hostId=local"
@@ -341,6 +351,157 @@ final class Build19DevicePreviewTests: XCTestCase {
             DeviceHubProxyEndpoints.hubWebSocketPath(platform: .android, deviceId: "emulator-5554", hostId: "local"),
             "/api/device-hub/vendor/serve-emu/ws?device=emulator-5554&hostId=local&video=0"
         )
+        XCTAssertEqual(
+            DeviceHubProxyEndpoints.unifiedDeviceStreamWebSocketPath(platform: .ios, deviceId: "IOS-SIM-1", hostId: "local"),
+            "/ws/device-stream?device=IOS-SIM-1&hostId=local&platform=ios"
+        )
+        XCTAssertEqual(
+            DeviceHubWireEncoding.forPath("/ws/device-stream?device=IOS-SIM-1&platform=ios", platform: .ios),
+            .unifiedJsonText
+        )
+
+        // Unified JSON text codec works purely over text frames (compatible with PenTransportManager.sendText).
+        let landscape = DeviceHubScreenConfig(width: 390, height: 844, orientation: "landscape_left")
+        guard case .text(let touchJSON) = try XCTUnwrap(DeviceHubStreamCodec.encodeOutbound(
+            .touch(.begin, DeviceNormalizedPoint(x: 0.2, y: 0.7)),
+            platform: .ios,
+            encoding: .unifiedJsonText,
+            screen: landscape
+        ).first) else { return XCTFail("Expected text frame for unifiedJsonText") }
+        let touchObj = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(touchJSON))
+        XCTAssertEqual(touchObj["type"] as? String, "touch")
+        XCTAssertEqual(touchObj["phase"] as? String, "begin")
+        XCTAssertEqual((touchObj["x"] as? NSNumber)?.doubleValue ?? -1, 0.7, accuracy: 0.0001)
+        XCTAssertEqual((touchObj["y"] as? NSNumber)?.doubleValue ?? -1, 0.8, accuracy: 0.0001)
+
+        // Strict JSON decoding rejects booleans for numeric width/height (P3 #11).
+        XCTAssertNil(DeviceHubStreamCodec.decodeInboundText(#"{"type":"screen","width":true,"height":844,"orientation":"portrait"}"#))
+        XCTAssertNil(DeviceHubStreamCodec.decodeInboundText(#"{"type":"input","connected":1}"#))
+
+        // Android UTF-8 text chunking respects 300-byte limit without splitting multi-byte scalars.
+        let korean = String(repeating: "가", count: 150) // 450 UTF-8 bytes
+        let chunks = DeviceHubStreamCodec.androidTextChunks(korean)
+        XCTAssertEqual(chunks.count, 2)
+        XCTAssertTrue(chunks.allSatisfy { $0.utf8.count <= DeviceHubStreamCodec.androidMaxTextBytes })
+        XCTAssertEqual(chunks.joined(), korean)
+
+        // Extended domKeyName coverage: Delete, Home, End, PageUp, PageDown, Keypad Enter.
+        for (usage, expected) in [(0x4C, "Delete"), (0x4A, "Home"), (0x4D, "End"), (0x4B, "PageUp"), (0x4E, "PageDown"), (0x58, "Enter")] {
+            let encoded = try XCTUnwrap(LiveGoatCoreClient.encodePhoneRelayInput(
+                .key(DeviceKeyPress(hidUsage: usage, characters: "", command: false, control: false), isDown: true)
+            ))
+            XCTAssertEqual(encoded["key"] as? String, expected)
+        }
+    }
+
+    func testRound1RegressionFixesCancellationCloseSessionIsolationInputUnavailableAndWsReconnect() async throws {
+        let (client, bridge, tempDir) = try await Self.makeConnectedClient()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let stateJSON = Self.deviceStateJSON(threadID: Self.threadID)
+        let httpInputCalls = Build19LockedBox<Int>(0)
+        bridge.penHttpRequestHandler = { req in
+            if req.path == "/api/device/state" {
+                return PenHttpUploadResponse(status: 200, body: stateJSON)
+            }
+            if req.path == DeviceHubProxyEndpoints.inputPath {
+                httpInputCalls.withLock { $0 += 1 }
+                return PenHttpUploadResponse(status: 200, body: "{}")
+            }
+            return PenHttpUploadResponse(status: 404, body: "{}")
+        }
+        bridge.penHttpFetchHandler = { _, _ in
+            // HTTP screenshots return 404 to verify WS-only stream is NOT killed by HTTP 404s (P2 #8).
+            PenHttpBinaryResponse(status: 404, contentType: "application/json", data: Data("{}".utf8))
+        }
+
+        let createdChannels = Build19LockedBox<[FakeDeviceHubSocketChannel]>([])
+        client.frames.livePreview.setDeviceHubSocketOpener { _, wsPath in
+            let fake = FakeDeviceHubSocketChannel(wsPath: wsPath)
+            createdChannels.withLock { $0.append(fake) }
+            return fake
+        }
+
+        _ = try await client.devicePreviewLoadSnapshot(environmentID: Self.hubEnvID, threadID: Self.threadID)
+        let iosKey = ThreadDevicePreviews.key(hostId: "local", deviceId: "IOS-SIM-1")
+
+        // Open stream #1.
+        let stream1 = try await client.devicePreviewOpenStream(environmentID: Self.hubEnvID, deviceKey: iosKey)
+        let events1 = Build19LockedBox<[DeviceStreamEvent]>([])
+        let consumer1 = Task {
+            for await ev in stream1 { events1.withLock { $0.append(ev) } }
+        }
+        await waitUntilPolled("stream #1 hub socket opened") { createdChannels.withLock { $0.count == 1 } }
+        let ch1 = try XCTUnwrap(createdChannels.withLock { $0[0] })
+
+        // P1 #5: 0x82 with inputUnavailable=false before 0x83 must NOT emit a spurious .inputConnected(false) flicker.
+        let cfgOk = try XCTUnwrap(DeviceHubStreamCodec.taggedJSON(
+            tag: DeviceHubStreamCodec.iosTagScreenConfig,
+            payload: ["width": 390, "height": 844, "orientation": "portrait", "inputUnavailable": false]
+        ))
+        ch1.emit(.binary(cfgOk))
+        ch1.emit(.binary(Data([DeviceHubStreamCodec.iosTagInputAdmitted])))
+        await waitUntilPolled("stream #1 input admitted") {
+            events1.withLock { $0.contains(.inputConnected(true)) }
+        }
+        XCTAssertFalse(
+            events1.withLock { $0.contains(.inputConnected(false)) },
+            "0x82 before 0x83 must not flicker inputConnected(false)"
+        )
+
+        // P2 #9: inputUnavailable=true fails closed immediately in devicePreviewSend without HTTP fallback.
+        let cfgRestricted = try XCTUnwrap(DeviceHubStreamCodec.taggedJSON(
+            tag: DeviceHubStreamCodec.iosTagScreenConfig,
+            payload: ["width": 390, "height": 844, "orientation": "portrait", "inputUnavailable": true]
+        ))
+        ch1.emit(.binary(cfgRestricted))
+        await waitUntilPolled("inputConnected(false) on inputUnavailable=true") {
+            events1.withLock { $0.contains(.inputConnected(false)) }
+        }
+        do {
+            try await client.devicePreviewSend(environmentID: Self.hubEnvID, command: .button(.home), deviceKey: iosKey)
+            XCTFail("Expected inputUnavailable=true to fail closed immediately")
+        } catch let err as DevicePreviewError {
+            XCTAssertTrue(err.localizedDescription.lowercased().contains("not available"))
+        }
+        XCTAssertEqual(httpInputCalls.withLock { $0 }, 0, "inputUnavailable=true must NOT fall through to HTTP /api/device/input")
+
+        // P1 #4: Opening replacement stream #2 and cancelling stream #1 must NOT clobber stream #2's hub session!
+        let stream2 = try await client.devicePreviewOpenStream(environmentID: Self.hubEnvID, deviceKey: iosKey)
+        let events2 = Build19LockedBox<[DeviceStreamEvent]>([])
+        let consumer2 = Task {
+            for await ev in stream2 { events2.withLock { $0.append(ev) } }
+        }
+        await waitUntilPolled("stream #2 hub socket opened") { createdChannels.withLock { $0.count == 2 } }
+        let ch2 = try XCTUnwrap(createdChannels.withLock { $0[1] })
+        consumer1.cancel()
+        await waitUntilPolled("stream #1 channel closed") { ch1.closedReason != nil }
+        XCTAssertNil(ch2.closedReason, "Cancelling stream #1 must NEVER close replacement stream #2's socket")
+        XCTAssertNotNil(client.frames.livePreview.activeHubSession(environmentID: Self.hubEnvID, deviceKey: iosKey))
+
+        // P2 #7: Transient non-auth close on ch2 emits inputConnected(false) and triggers reconnect (ch3).
+        ch2.emit(.binary(cfgOk))
+        ch2.emit(.binary(Data([DeviceHubStreamCodec.iosTagInputAdmitted])))
+        await waitUntilPolled("stream #2 admitted") { events2.withLock { $0.contains(.inputConnected(true)) } }
+        ch2.emit(.closed(code: 1006, reason: "network_drop"))
+        await waitUntilPolled("stream #2 reconnected with channel #3") {
+            createdChannels.withLock { $0.count >= 3 }
+        }
+        XCTAssertTrue(events2.withLock { $0.contains(.inputConnected(false)) })
+        consumer2.cancel()
+        let ch3 = try XCTUnwrap(createdChannels.withLock { $0.last })
+        await waitUntilPolled("reconnected channel closed on stream termination") { ch3.closedReason != nil }
+
+        // P2 #7: Handshake .unauthorized error propagates directly instead of being swallowed.
+        client.frames.livePreview.setDeviceHubSocketOpener { _, _ in
+            throw DevicePreviewError.unauthorized
+        }
+        let streamAuth = try await client.devicePreviewOpenStream(environmentID: Self.hubEnvID, deviceKey: iosKey)
+        let authEvents = Build19LockedBox<[DeviceStreamEvent]>([])
+        for await ev in streamAuth {
+            authEvents.withLock { $0.append(ev) }
+        }
+        XCTAssertTrue(authEvents.withLock { $0.contains(.unauthorized) })
     }
 
     // MARK: - 3. LiveGoatCoreClient End-to-End Simulator & Emulator Live Input

@@ -34,16 +34,16 @@ extension LiveGoatCoreClient {
         let platform = cached?.platform ?? .ios
 
         return AsyncStream(bufferingPolicy: .bufferingNewest(16)) { continuation in
-            let seqCounter = DeviceStreamSequenceBox()
+            let streamState = DeviceHubStreamStateBox()
             let hubTask: Task<Void, Never>? = isPhysicalIos ? nil : Task { [weak self] in
                 guard let self else { return }
-                await self.runDeviceHubSocketSession(
+                await self.runDeviceHubSocketLoop(
                     environmentID: envID,
                     hostID: hostID,
                     deviceID: deviceID,
                     deviceKey: deviceKey,
                     platform: platform,
-                    seqCounter: seqCounter,
+                    streamState: streamState,
                     continuation: continuation
                 )
             }
@@ -57,16 +57,14 @@ extension LiveGoatCoreClient {
                     : DeviceHubProxyEndpoints.hubScreenshotPollIntervalMs
                 while !Task.isCancelled {
                     // When the live hub WebSocket is delivering video frames directly, skip redundant HTTP polling.
-                    if !isPhysicalIos,
-                       let activeSession = self.frames.livePreview.activeHubSession(environmentID: envID, deviceKey: deviceKey),
-                       activeSession.hasLiveVideoFrames {
+                    if !isPhysicalIos, streamState.hasLiveVideoFrames {
                         hasReceivedFrame = true
                         consecutiveErrors = 0
                         try? await Task.sleep(for: .milliseconds(pollIntervalMs))
                         continue
                     }
                     do {
-                        let nextSeq = seqCounter.next()
+                        let nextSeq = streamState.nextSeq()
                         let frame: DevicePreviewFrame
                         if isPhysicalIos {
                             frame = try await self.fetchPhysicalIosFrame(environmentID: envID, deviceID: deviceID, nextSeq: nextSeq)
@@ -74,8 +72,9 @@ extension LiveGoatCoreClient {
                             environmentID: envID, hostID: hostID, deviceID: deviceID, platform: platform, nextSeq: nextSeq
                         ) {
                             frame = hubFrame
-                        } else if let activeSession = self.frames.livePreview.activeHubSession(environmentID: envID, deviceKey: deviceKey),
-                                  activeSession.hasLiveVideoFrames {
+                        } else if streamState.hasOpenHubSession || streamState.isHubProbePending {
+                            // Never let an HTTP 404 kill a live WS-only stream while the hub WS is open or connecting.
+                            try? await Task.sleep(for: .milliseconds(pollIntervalMs))
                             continue
                         } else {
                             throw DevicePreviewError.transport("Device streaming is not available on this paired phone connection.")
@@ -85,13 +84,9 @@ extension LiveGoatCoreClient {
                         if !hasReceivedFrame {
                             hasReceivedFrame = true
                             continuation.yield(.status(.streaming))
-                            let activeHub = isPhysicalIos
-                                ? nil
-                                : self.frames.livePreview.activeHubSession(environmentID: envID, deviceKey: deviceKey)
-                            let deferInputToHub = activeHub.map { session in
-                                session.hasExplicitInputRestriction || (session.isOpen && platform == .ios && !session.isInputReady)
-                            } ?? false
-                            if !deferInputToHub {
+                            if isPhysicalIos {
+                                continuation.yield(.inputConnected(true))
+                            } else if streamState.markHttpFrameReceivedAndClaimFallbackInput() {
                                 continuation.yield(.inputConnected(true))
                             }
                         }
@@ -103,6 +98,11 @@ extension LiveGoatCoreClient {
                         return
                     } catch {
                         if Task.isCancelled { break }
+                        // While a live hub WS session is open, HTTP screenshot errors must not terminate the WS stream.
+                        if !isPhysicalIos, streamState.hasOpenHubSession {
+                            try? await Task.sleep(for: .milliseconds(pollIntervalMs))
+                            continue
+                        }
                         consecutiveErrors += 1
                         let message = error.localizedDescription
                         if hasReceivedFrame {
@@ -121,9 +121,10 @@ extension LiveGoatCoreClient {
                 pollTask.cancel()
                 hubTask?.cancel()
                 guard let self, !isPhysicalIos else { return }
-                if let active = self.frames.livePreview.activeHubSession(environmentID: envID, deviceKey: deviceKey) {
-                    self.frames.livePreview.unregisterHubSession(environmentID: envID, deviceKey: deviceKey, sessionID: active.id)
-                    Task { await active.close(reason: "stream_terminated") }
+                // Unregister & close ONLY this stream's own hub session (never clobbering a replacement stream).
+                if let owned = streamState.takeOwnedSession() {
+                    self.frames.livePreview.unregisterHubSession(environmentID: envID, deviceKey: deviceKey, sessionID: owned.id)
+                    Task { await owned.close(reason: "stream_terminated") }
                 }
             }
         }
@@ -146,24 +147,28 @@ extension LiveGoatCoreClient {
             return
         }
 
-        // Priority 1: Live simulator/emulator hub WebSocket (`serve-sim/helper/ws` or `serve-emu/ws`),
-        // matching RN `device-stream.browser.ts` / `stream.ts` (live touches, keys, hardware buttons, rotate).
-        if let activeSession = frames.livePreview.activeHubSession(environmentID: envID, deviceKey: deviceKey),
-           activeSession.isInputReady {
-            let nextOrientation: String? = (command == .button(.rotate))
-                ? frames.livePreview.nextDeviceOrientation(environmentID: envID, deviceKey: deviceKey)
-                : nil
-            do {
-                if try await activeSession.send(command, nextOrientation: nextOrientation) {
-                    if let nextOrientation {
-                        frames.livePreview.recordDeviceOrientation(environmentID: envID, deviceKey: deviceKey, orientation: nextOrientation)
+        // Priority 1: Live simulator/emulator hub WebSocket (`serve-sim/helper/ws`, `serve-emu/ws`,
+        // or `/ws/device-stream`), matching RN `device-stream.browser.ts` / `stream.ts`.
+        if let activeSession = frames.livePreview.activeHubSession(environmentID: envID, deviceKey: deviceKey) {
+            if activeSession.hasExplicitInputRestriction {
+                throw DevicePreviewError.transport("The device's input is not available.")
+            }
+            if activeSession.isInputReady {
+                let nextOrientation: String? = (command == .button(.rotate) && platform == .ios)
+                    ? frames.livePreview.nextDeviceOrientation(environmentID: envID, deviceKey: deviceKey)
+                    : nil
+                do {
+                    if try await activeSession.send(command, nextOrientation: nextOrientation) {
+                        if let nextOrientation, platform == .ios {
+                            frames.livePreview.recordDeviceOrientation(environmentID: envID, deviceKey: deviceKey, orientation: nextOrientation)
+                        }
+                        return
                     }
-                    return
+                } catch {
+                    // Socket closed or rejected mid-send: detach stale session and fall through to HTTP fallback.
+                    frames.livePreview.unregisterHubSession(environmentID: envID, deviceKey: deviceKey, sessionID: activeSession.id)
+                    await activeSession.close(reason: "send_failed")
                 }
-            } catch {
-                // Socket closed mid-send: detach stale session and fall through to HTTP fallback.
-                frames.livePreview.unregisterHubSession(environmentID: envID, deviceKey: deviceKey, sessionID: activeSession.id)
-                await activeSession.close(reason: "send_failed")
             }
         }
 
@@ -217,67 +222,129 @@ extension LiveGoatCoreClient {
 
     // MARK: - Live Hub WebSocket Lifecycle
 
-    private func runDeviceHubSocketSession(
+    private func runDeviceHubSocketLoop(
         environmentID: String,
         hostID: String,
         deviceID: String,
         deviceKey: String,
         platform: DevicePreviewPlatform,
-        seqCounter: DeviceStreamSequenceBox,
+        streamState: DeviceHubStreamStateBox,
         continuation: AsyncStream<DeviceStreamEvent>.Continuation
     ) async {
-        let wsPath = DeviceHubProxyEndpoints.hubWebSocketPath(platform: platform, deviceId: deviceID, hostId: hostID)
-        guard let channel = try? await openDeviceHubSocket(environmentID: environmentID, wsPath: wsPath),
-              !Task.isCancelled else {
-            return
+        // Production `PenTransportManager` only permits binary frames on `/ws/speech/*`, so for iOS
+        // simulators on real Pen sockets we target the text-JSON `/ws/device-stream` route (and for
+        // Android emulators `serve-emu/ws`, which is already text-JSON). Custom/binary openers use
+        // the standard hub paths.
+        let hasCustomOpener = frames.livePreview.deviceHubSocketOpener() != nil
+        let wsPath: String = if !hasCustomOpener, platform == .ios {
+            DeviceHubProxyEndpoints.unifiedDeviceStreamWebSocketPath(platform: platform, deviceId: deviceID, hostId: hostID)
+        } else {
+            DeviceHubProxyEndpoints.hubWebSocketPath(platform: platform, deviceId: deviceID, hostId: hostID)
         }
-        let session = DeviceHubActiveSession(platform: platform, channel: channel)
-        let previous = frames.livePreview.registerHubSession(environmentID: environmentID, deviceKey: deviceKey, session: session)
-        if let previous { await previous.close(reason: "replaced_by_new_stream") }
-        defer {
-            frames.livePreview.unregisterHubSession(environmentID: environmentID, deviceKey: deviceKey, sessionID: session.id)
-            Task { await session.close(reason: "hub_loop_ended") }
-        }
-        if platform == .android, let connected = session.applyExplicitInputConnected(true) {
-            continuation.yield(.inputConnected(connected))
-        }
-        for await event in channel.events {
-            if Task.isCancelled { break }
-            switch event {
-            case .opened:
-                if platform == .android, let connected = session.applyExplicitInputConnected(true) {
-                    continuation.yield(.inputConnected(connected))
+        let encoding = DeviceHubWireEncoding.forPath(wsPath, platform: platform)
+
+        var everOpened = false
+        var retryAttempt = 0
+        let maxRetries = 4
+
+        while !Task.isCancelled {
+            let channel: any DeviceHubSocketChannel
+            do {
+                channel = try await openDeviceHubSocket(environmentID: environmentID, wsPath: wsPath)
+            } catch let err as DevicePreviewError where err == .unauthorized {
+                streamState.markHubProbeSettled()
+                continuation.yield(.unauthorized)
+                continuation.finish()
+                return
+            } catch {
+                streamState.markHubProbeSettled()
+                if !everOpened, streamState.claimFallbackInputIfHttpReady() {
+                    continuation.yield(.inputConnected(true))
                 }
-            case .binary(let data):
-                if let decoded = DeviceHubStreamCodec.decodeInboundBinary(data, platform: platform) {
-                    handleDeviceHubInbound(
-                        decoded,
-                        session: session,
-                        environmentID: environmentID,
-                        deviceKey: deviceKey,
-                        seqCounter: seqCounter,
-                        continuation: continuation
-                    )
-                }
-            case .text(let text):
-                if let decoded = DeviceHubStreamCodec.decodeInboundText(text) {
-                    handleDeviceHubInbound(
-                        decoded,
-                        session: session,
-                        environmentID: environmentID,
-                        deviceKey: deviceKey,
-                        seqCounter: seqCounter,
-                        continuation: continuation
-                    )
-                }
-            case .closed(let code, _):
-                session.markClosed()
-                if code == 1008 || code == 4401 {
-                    continuation.yield(.unauthorized)
-                    continuation.finish()
-                }
+                // Initial dial failure (e.g., 404 on a host without WS mounted): fall back cleanly to HTTP polling.
+                guard everOpened, retryAttempt < maxRetries, !Task.isCancelled else { return }
+                retryAttempt += 1
+                let delayMs = min(8_000, 1_000 * (1 << (retryAttempt - 1)))
+                try? await Task.sleep(for: .milliseconds(delayMs))
+                continue
+            }
+
+            if Task.isCancelled {
+                await channel.close(reason: "cancelled_after_open")
                 return
             }
+
+            everOpened = true
+            let session = DeviceHubActiveSession(platform: platform, encoding: encoding, channel: channel)
+            streamState.setOwnedSession(session)
+            streamState.markHubProbeSettled()
+            let previous = frames.livePreview.registerHubSession(environmentID: environmentID, deviceKey: deviceKey, session: session)
+            if let previous { await previous.close(reason: "replaced_by_new_stream") }
+
+            if encoding != .iosServeSimBinary, let connected = session.applyExplicitInputConnected(true) {
+                continuation.yield(.inputConnected(connected))
+            }
+
+            var closedUnauthorized = false
+            var sawHealthyInbound = false
+            eventLoop: for await event in channel.events {
+                if Task.isCancelled { break }
+                switch event {
+                case .opened:
+                    if encoding != .iosServeSimBinary, let connected = session.applyExplicitInputConnected(true) {
+                        continuation.yield(.inputConnected(connected))
+                    }
+                case .binary(let data):
+                    if let decoded = DeviceHubStreamCodec.decodeInboundBinary(data, platform: platform) {
+                        sawHealthyInbound = true
+                        handleDeviceHubInbound(
+                            decoded,
+                            session: session,
+                            environmentID: environmentID,
+                            deviceKey: deviceKey,
+                            streamState: streamState,
+                            continuation: continuation
+                        )
+                    }
+                case .text(let text):
+                    if let decoded = DeviceHubStreamCodec.decodeInboundText(text) {
+                        if case .unauthorized = decoded {
+                            closedUnauthorized = true
+                        } else {
+                            sawHealthyInbound = true
+                        }
+                        handleDeviceHubInbound(
+                            decoded,
+                            session: session,
+                            environmentID: environmentID,
+                            deviceKey: deviceKey,
+                            streamState: streamState,
+                            continuation: continuation
+                        )
+                        if closedUnauthorized { break eventLoop }
+                    }
+                case .closed(let code, _):
+                    session.markClosed()
+                    if code == 1008 || code == 4401 {
+                        closedUnauthorized = true
+                        continuation.yield(.unauthorized)
+                        continuation.finish()
+                    }
+                    break eventLoop
+                }
+            }
+
+            streamState.clearOwnedSession(ifMatches: session.id)
+            frames.livePreview.unregisterHubSession(environmentID: environmentID, deviceKey: deviceKey, sessionID: session.id)
+            await session.close(reason: "hub_loop_ended")
+
+            if Task.isCancelled || closedUnauthorized { return }
+            if sawHealthyInbound { retryAttempt = 0 }
+            continuation.yield(.inputConnected(false))
+            guard retryAttempt < maxRetries else { return }
+            retryAttempt += 1
+            let delayMs = min(8_000, 1_000 * (1 << (retryAttempt - 1)))
+            try? await Task.sleep(for: .milliseconds(delayMs))
         }
     }
 
@@ -286,7 +353,7 @@ extension LiveGoatCoreClient {
         session: DeviceHubActiveSession,
         environmentID: String,
         deviceKey: String,
-        seqCounter: DeviceStreamSequenceBox,
+        streamState: DeviceHubStreamStateBox,
         continuation: AsyncStream<DeviceStreamEvent>.Continuation
     ) {
         switch decoded {
@@ -311,7 +378,7 @@ extension LiveGoatCoreClient {
             if firstWsFrame {
                 continuation.yield(.status(.streaming))
             }
-            continuation.yield(.frame(DevicePreviewFrame(seq: seqCounter.next(), width: width, height: height, imageData: data)))
+            continuation.yield(.frame(DevicePreviewFrame(seq: streamState.nextSeq(), width: width, height: height, imageData: data)))
         case .unauthorized:
             continuation.yield(.unauthorized)
             continuation.finish()
@@ -470,9 +537,20 @@ extension LiveGoatCoreClient {
 
     private static func domKeyName(for press: DeviceKeyPress) -> String? {
         switch press.hidUsage {
-        case 0x28: return "Enter"; case 0x29: return "Escape"; case 0x2A: return "Backspace"
-        case 0x2B: return "Tab"; case 0x2C: return "Space"
-        case 0x4F: return "ArrowRight"; case 0x50: return "ArrowLeft"; case 0x51: return "ArrowDown"; case 0x52: return "ArrowUp"
+        case 0x28, 0x58: return "Enter"
+        case 0x29: return "Escape"
+        case 0x2A: return "Backspace"
+        case 0x2B: return "Tab"
+        case 0x2C: return "Space"
+        case 0x4A: return "Home"
+        case 0x4B: return "PageUp"
+        case 0x4C: return "Delete"
+        case 0x4D: return "End"
+        case 0x4E: return "PageDown"
+        case 0x4F: return "ArrowRight"
+        case 0x50: return "ArrowLeft"
+        case 0x51: return "ArrowDown"
+        case 0x52: return "ArrowUp"
         default:
             return (press.characters.count == 1 && (press.characters.unicodeScalars.first.map { $0.value >= 0x20 && $0.value <= 0x7E } == true))
                 ? press.characters : nil
@@ -541,14 +619,83 @@ extension LiveGoatCoreClient {
     }
 }
 
-private final class DeviceStreamSequenceBox: @unchecked Sendable {
+/// Per-stream state box keeping sequence generation, hub probe settlement, and owned session identity
+/// strictly scoped to one `openStream` invocation so `onTermination` never clobbers a replacement stream.
+private final class DeviceHubStreamStateBox: @unchecked Sendable {
     private let lock = NSLock()
     private var seq: UInt64 = 0
+    private var ownedSession: DeviceHubActiveSession?
+    private var hubProbePending = true
+    private var everOpenedHub = false
+    private var hasReceivedHttpFrame = false
+    private var emittedHttpFallbackInput = false
 
-    func next() -> UInt64 {
+    func nextSeq() -> UInt64 {
         lock.withLock {
             seq &+= 1
             return seq
         }
+    }
+
+    var isHubProbePending: Bool { lock.withLock { hubProbePending } }
+
+    func markHubProbeSettled() {
+        lock.withLock { hubProbePending = false }
+    }
+
+    func setOwnedSession(_ session: DeviceHubActiveSession) {
+        lock.withLock {
+            everOpenedHub = true
+            ownedSession = session
+        }
+    }
+
+    func markHttpFrameReceivedAndClaimFallbackInput() -> Bool {
+        lock.withLock {
+            hasReceivedHttpFrame = true
+            return claimFallbackInputLocked()
+        }
+    }
+
+    func claimFallbackInputIfHttpReady() -> Bool {
+        lock.withLock { claimFallbackInputLocked() }
+    }
+
+    private func claimFallbackInputLocked() -> Bool {
+        guard !emittedHttpFallbackInput,
+              hasReceivedHttpFrame,
+              !hubProbePending,
+              !everOpenedHub,
+              ownedSession == nil,
+              ownedSession?.hasExplicitInputRestriction != true else {
+            return false
+        }
+        emittedHttpFallbackInput = true
+        return true
+    }
+
+    func clearOwnedSession(ifMatches sessionID: UUID) {
+        lock.withLock {
+            if ownedSession?.id == sessionID { ownedSession = nil }
+        }
+    }
+
+    func takeOwnedSession() -> DeviceHubActiveSession? {
+        lock.withLock {
+            defer { ownedSession = nil }
+            return ownedSession
+        }
+    }
+
+    var hasOpenHubSession: Bool {
+        lock.withLock { ownedSession?.isOpen == true }
+    }
+
+    var hasLiveVideoFrames: Bool {
+        lock.withLock { ownedSession?.hasLiveVideoFrames == true }
+    }
+
+    var hasExplicitInputRestriction: Bool {
+        lock.withLock { ownedSession?.hasExplicitInputRestriction == true }
     }
 }
