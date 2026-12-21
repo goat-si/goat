@@ -346,14 +346,15 @@ extension LiveGoatCoreClient {
     }
 
     /// Resolves `modelSelection` via R-20A `modelSwitchPlan` so real catalog `providerInstanceId`
-    /// is preserved instead of silently downgrading to `"default"`.
+    /// is preserved instead of silently downgrading to `"default"` on hydrated hosts.
     private func noteStartWorkModelSelection(modelID: String?, targetEnvID: String) -> [String: Any]? {
         guard let modelID, !modelID.isEmpty, modelID != "default" else { return nil }
         if let plan = try? frames.catalog.planModelSwitch(targetModelID: modelID, environmentID: targetEnvID),
            let obj = LiveGoatCoreClientProjections.parseJSONObject(plan.modelSelectionJSON) {
             return obj
         }
-        return ["instanceId": frames.catalog.providerInstanceID(forModelID: modelID, environmentID: targetEnvID) ?? "default", "model": modelID]
+        guard frames.catalog.liveModelsByEnvironment()[targetEnvID]?.models.isEmpty ?? true else { return nil }
+        return ["instanceId": "default", "model": modelID]
     }
 
     public func startWorkFromNote(

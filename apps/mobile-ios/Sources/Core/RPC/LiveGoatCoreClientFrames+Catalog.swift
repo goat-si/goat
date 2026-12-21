@@ -20,7 +20,7 @@ final class LiveHostCatalogStore: @unchecked Sendable {
     private var botChatTabsSupportedByEnv: [String: Bool] = [:]
     private var composerConfigBaselineByScopedThread: [String: LiveThreadEngineConfig] = [:]
     private var remoteGateFlagsByEnv: [String: MobileWireRemoteCommandGateFlags] = [:]
-    private var explicitRemoteGateKeysByEnv: [String: Set<String>] = [:]
+    private var authoritativeGateStatusEnvs: Set<String> = []
     private var remoteSubCapsByEnv: [String: MobileWireRemoteSubscriptionCapabilities] = [:]
     let providerSlashStore = LiveProviderSlashCommandsStore()
 
@@ -47,7 +47,7 @@ final class LiveHostCatalogStore: @unchecked Sendable {
             poolOwnerByEnv.removeValue(forKey: environmentID)
             botChatTabsSupportedByEnv.removeValue(forKey: environmentID)
             remoteGateFlagsByEnv.removeValue(forKey: environmentID)
-            explicitRemoteGateKeysByEnv.removeValue(forKey: environmentID)
+            authoritativeGateStatusEnvs.remove(environmentID)
             remoteSubCapsByEnv.removeValue(forKey: environmentID)
             composerConfigBaselineByScopedThread = composerConfigBaselineByScopedThread.filter { !$0.key.hasPrefix(scopedPrefix) }
             let remaining = Set(fleetPeersByTransport.values.flatMap(\.keys))
@@ -104,10 +104,16 @@ final class LiveHostCatalogStore: @unchecked Sendable {
         let json = LiveGoatCoreClientProjections.encodeJSON(hostStatusObj)
         let parsedGates = try? MobileWireRoutingBridge.parseRemoteGateFlags(fromHostStatusJSON: json)
         let parsedSubCaps = try? MobileWireRoutingBridge.parseRemoteSubscriptionCapabilities(fromHostStatusJSON: json)
-        let explicitKeys = Set(Self.remoteGateWireKeys.filter { root[$0] is Bool })
+        // A full wire `HostFrame::HostStatus` carries required `pressure`/`disk`/`admission` fields
+        // (even on the oldest GOAT 2 hosts that omit all `remote*` booleans). Also honor any explicit
+        // `false` boolean on a `remote*` gate key. Partial synthetic stubs (e.g. `poolOwner`-only)
+        // stay unlatched until a full `host_status` arrives.
+        let isFullHostStatus = root["pressure"] != nil && root["disk"] != nil && root["admission"] != nil
+        let hasExplicitFalseGate = Self.remoteGateWireKeys.contains { MobileWireRoutingBridge.exactJSONBool(root[$0]) == false }
+        let isAuthoritative = isFullHostStatus || hasExplicitFalseGate
         lock.withLock {
             if let parsedGates { remoteGateFlagsByEnv[environmentID] = parsedGates }
-            explicitRemoteGateKeysByEnv[environmentID] = explicitKeys
+            if isAuthoritative { authoritativeGateStatusEnvs.insert(environmentID) }
             if let parsedSubCaps { remoteSubCapsByEnv[environmentID] = parsedSubCaps }
         }
     }
@@ -116,28 +122,13 @@ final class LiveHostCatalogStore: @unchecked Sendable {
         lock.withLock { remoteGateFlagsByEnv[environmentID] }
     }
 
-    /// Returns R-19A gate flags applying every boolean key explicitly advertised by the host's
-    /// `host_status` frame (leaving omitted keys permissive for backward-compatible fixtures).
+    /// Returns the unmodified fail-closed R-19A gate flags parsed from `host_status` whenever an
+    /// authoritative `host_status` has arrived (omitted `remote*` keys remain `false`, refusing
+    /// older hosts before sending).
     func effectiveRemoteCommandGateFlags(for environmentID: String) -> MobileWireRemoteCommandGateFlags? {
         lock.withLock {
-            guard let parsed = remoteGateFlagsByEnv[environmentID],
-                  let explicit = explicitRemoteGateKeysByEnv[environmentID], !explicit.isEmpty else { return nil }
-            var merged = MobileWireRoutingBridge.allSupportedRemoteCommandGateFlags()
-            if explicit.contains("remotePanels") { merged.remotePanels = parsed.remotePanels }
-            if explicit.contains("remoteSettings") { merged.remoteSettings = parsed.remoteSettings }
-            if explicit.contains("remoteStorage") { merged.remoteStorageSupported = parsed.remoteStorageSupported }
-            if explicit.contains("remoteProviderSetup") { merged.remoteProviderSetup = parsed.remoteProviderSetup }
-            if explicit.contains("remoteProviderFlows") { merged.remoteProviderFlowsSupported = parsed.remoteProviderFlowsSupported }
-            if explicit.contains("remoteMcpEdit") { merged.remoteMcpEdit = parsed.remoteMcpEdit }
-            if explicit.contains("remoteSourceControl") { merged.remoteSourceControl = parsed.remoteSourceControl }
-            if explicit.contains("remoteComputerUse") { merged.remoteComputerUse = parsed.remoteComputerUse }
-            if explicit.contains("remoteDevices") { merged.remoteDevices = parsed.remoteDevices }
-            if explicit.contains("remoteSecrets") { merged.remoteSecrets = parsed.remoteSecrets }
-            if explicit.contains("remoteMemory") { merged.remoteMemory = parsed.remoteMemory }
-            if explicit.contains("remoteFleetRouting") { merged.remoteFleetRouting = parsed.remoteFleetRouting }
-            if explicit.contains("remoteBots") { merged.remoteBots = parsed.remoteBots }
-            if explicit.contains("remoteSkillsMcp") { merged.remoteSkillsMcp = parsed.remoteSkillsMcp }
-            return merged
+            guard authoritativeGateStatusEnvs.contains(environmentID) else { return nil }
+            return remoteGateFlagsByEnv[environmentID]
         }
     }
 

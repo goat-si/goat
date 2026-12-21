@@ -127,8 +127,10 @@ extension LiveGoatCoreClient {
         }
         if isRevoked { throw GoatCoreError.environmentOffline(environmentID: trimmedEnv) }
         if let directSocket {
-            try enforceExplicitRemoteGateOnPreRoutedParams(method: method, paramsJSON: paramsJSON, transportEnvID: trimmedEnv)
-            return CanonicalRPCRoute(transportEnvironmentID: trimmedEnv, socketID: directSocket, paramsJSON: paramsJSON, isRelayed: false)
+            let validatedParams = try validateDirectSocketParamsWithR19A(
+                method: method, paramsJSON: paramsJSON, transportEnvID: trimmedEnv, clientRequestID: clientRequestID
+            )
+            return CanonicalRPCRoute(transportEnvironmentID: trimmedEnv, socketID: directSocket, paramsJSON: validatedParams, isRelayed: false)
         }
 
         guard Self.isPhoneAllowedRemoteMachineMethod(method, paramsJSON: paramsJSON) else {
@@ -172,20 +174,65 @@ extension LiveGoatCoreClient {
         }
     }
 
-    private func enforceExplicitRemoteGateOnPreRoutedParams(method: String, paramsJSON: String, transportEnvID: String) throws {
-        guard let gateFlags = frames.catalog.effectiveRemoteCommandGateFlags(for: transportEnvID),
-              let obj = LiveGoatCoreClientProjections.parseJSONObject(paramsJSON),
-              let machineObj = obj["machine"] as? [String: Any],
-              let nodeID = (machineObj["nodeId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !nodeID.isEmpty, nodeID != transportEnvID,
-              MobileWireRoutingBridge.isValidHostEnvironmentID(nodeID) else { return }
-        let name = (machineObj["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let target = RemoteMachineWireTarget(nodeID: nodeID, name: (name?.isEmpty == false) ? name! : nodeID)
-        if let block = try? MobileWireRoutingBridge.checkRemoteCommandGate(
-            method: method, paramsJSON: paramsJSON, machine: target, gateFlags: gateFlags
-        ) {
-            throw LiveStructuredRPCError(reason: block.reason, message: block.detailMessage)
+    /// Validates direct-socket RPC params through canonical R-19A Rust FFI:
+    /// - Strips redundant self-`machine` on local `OptionalMachineRef` frames.
+    /// - Rejects `LocalOnly` / `MachineScopedButRefused`, conflated Pen node IDs, `"machine": null`,
+    ///   and outdated-host remote gates on pre-routed remote `machine` frames (never swallowing errors).
+    private func validateDirectSocketParamsWithR19A(
+        method: String, paramsJSON: String, transportEnvID: String, clientRequestID: String?
+    ) throws -> String {
+        guard !method.hasPrefix("notes.") else { return paramsJSON }
+        let normalized = paramsJSON.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "{}" : paramsJSON
+        guard let obj = LiveGoatCoreClientProjections.parseJSONObject(normalized) else { return paramsJSON }
+        guard let rawMachine = obj["machine"] else { return paramsJSON }
+        if rawMachine is NSNull {
+            return try buildRelayedParamsWithR19A(
+                method: method, paramsJSON: normalized, targetNodeID: transportEnvID,
+                targetMachineName: machineDisplayName(for: transportEnvID),
+                transportEnvID: transportEnvID, clientRequestID: clientRequestID, offlineTargetEnv: transportEnvID
+            )
         }
+        guard let machineObj = rawMachine as? [String: Any],
+              let nodeID = (machineObj["nodeId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !nodeID.isEmpty else {
+            return try buildRelayedParamsWithR19A(
+                method: method, paramsJSON: normalized, targetNodeID: transportEnvID,
+                targetMachineName: machineDisplayName(for: transportEnvID),
+                transportEnvID: transportEnvID, clientRequestID: clientRequestID, offlineTargetEnv: transportEnvID
+            )
+        }
+        let name = (machineObj["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayName = (name?.isEmpty == false) ? name! : nodeID
+        if nodeID == transportEnvID {
+            guard MobileWireRoutingBridge.classifyClientFrameMachineSupport(method) != nil else { return paramsJSON }
+            return try buildRelayedParamsWithR19A(
+                method: method, paramsJSON: normalized, targetNodeID: transportEnvID, targetMachineName: displayName,
+                transportEnvID: transportEnvID, clientRequestID: clientRequestID, offlineTargetEnv: transportEnvID
+            )
+        }
+        // Pre-routed remote machine on a connected Hub socket: enforce R-19A remote method & gate rules.
+        if !MobileWireRoutingBridge.isValidHostEnvironmentID(nodeID) {
+            let isPairedPenNode = lock.withLock { pairedMachines.values.contains(where: { $0.nodeID == nodeID }) }
+            let isAdvertisedPeer = !isPairedPenNode && frames.catalog.fleetPeer(nodeID: nodeID) != nil
+            if isAdvertisedPeer {
+                guard MobileWireRoutingBridge.methodSupportsRemoteMachine(method) else {
+                    throw GoatCoreError.environmentOffline(environmentID: nodeID)
+                }
+                if let gateFlags = frames.catalog.effectiveRemoteCommandGateFlags(for: transportEnvID) {
+                    let probeTarget = RemoteMachineWireTarget(nodeID: "remote-peer-check", name: displayName)
+                    if let block = try MobileWireRoutingBridge.checkRemoteCommandGate(
+                        method: method, paramsJSON: normalized, machine: probeTarget, gateFlags: gateFlags
+                    ) {
+                        throw LiveStructuredRPCError(reason: block.reason, message: block.detailMessage)
+                    }
+                }
+                return paramsJSON
+            }
+        }
+        return try buildRelayedParamsWithR19A(
+            method: method, paramsJSON: normalized, targetNodeID: nodeID, targetMachineName: displayName,
+            transportEnvID: transportEnvID, clientRequestID: clientRequestID, offlineTargetEnv: nodeID
+        )
     }
 
     private func performCanonicalRPCInternal(

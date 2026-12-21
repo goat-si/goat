@@ -142,10 +142,157 @@ final class Build21FfiWire2RpcCatalogTests: XCTestCase {
             XCTAssertEqual(reason, "remote_outdated")
         }
 
-        // Non-host_status frame rejected by parseRemoteGateFlags.
+        // Non-host_status frame rejected by parseRemoteGateFlags; numeric 1/0 must not parse as Bool.
         XCTAssertThrowsError(try MobileWireRoutingBridge.parseRemoteGateFlags(
             fromHostStatusJSON: #"{"type":"error","message":"oops"}"#
         ))
+        let numericNotBool = try MobileWireRoutingBridge.parseRemoteGateFlags(
+            fromHostStatusJSON: #"{"type":"host_status","remotePanels":1,"remoteSettings":1}"#
+        )
+        XCTAssertFalse(numericNotBool.remotePanels)
+        XCTAssertFalse(numericNotBool.remoteSettings)
+
+        // P1-1: LocalUiOnly method with bad cwd must STILL fail closed (never bypassed by common-field error).
+        XCTAssertFalse(MobileWireRoutingBridge.isPhoneAllowedRemoteMachineMethod("browse_directory", paramsJSON: #"{"cwd":"relative/path"}"#))
+        XCTAssertFalse(MobileWireRoutingBridge.isPhoneAllowedRemoteMachineMethod("create_directory", paramsJSON: #"{"cwd":"~/bad"}"#))
+        XCTAssertTrue(MobileWireRoutingBridge.isPhoneAllowedRemoteMachineMethod("list_bots", paramsJSON: "{}"))
+        XCTAssertTrue(MobileWireRoutingBridge.isPhoneAllowedRemoteMachineMethod("query_usage", paramsJSON: "{}"))
+        XCTAssertFalse(MobileWireRoutingBridge.isPhoneAllowedRemoteMachineMethod("update_bot", paramsJSON: #"{"botId":"b1","name":"Renamed"}"#))
+        XCTAssertTrue(MobileWireRoutingBridge.isPhoneAllowedRemoteMachineMethod(
+            "update_bot",
+            paramsJSON: #"{"botId":"b1","expectedPoolOwner":{"clusterId":"c1","nodeId":"n1","generation":"1","rosterRevision":"1"},"defaultModelSelection":{"instanceId":"codex","model":"gpt-5"}}"#
+        ))
+
+        // P2-2: R-19A `"machine": null` rejected; `read_page` uses `request_no_client_request_id` header.
+        XCTAssertThrowsError(try MobileWireRoutingBridge.buildRoutedRpcEnvelope(
+            method: "git_status", paramsJSON: #"{"cwd":"/srv","machine":null}"#,
+            targetNodeID: Self.peerEnvID, transportEnvID: Self.hubEnvID, reqID: "req-null", clientRequestID: "cli-null"
+        ))
+        let readPageEnv = try MobileWireRoutingBridge.buildRoutedRpcEnvelope(
+            method: "read_page", paramsJSON: #"{"threadId":"thr-1"}"#,
+            targetNodeID: Self.peerEnvID, transportEnvID: Self.hubEnvID, reqID: "req-rp", clientRequestID: nil
+        )
+        XCTAssertEqual(readPageEnv.wireHeaderKind, "request_no_client_request_id")
+    }
+
+    func testCGateR1_RealOlderHostStatusOmittingRemoteFlagsAndDirectSocketValidationFailClosed() async throws {
+        let bridge = FakeNativeClientBridge()
+        let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
+        store.savePairedMachines([
+            PersistedPairedMachineRecord(
+                environmentID: Self.hubEnvID, nodeID: Self.penNodeID, displayName: "Home Hub",
+                remoteNoisePubB64: Data(repeating: 0x31, count: 32).base64EncodedString(),
+                relays: [], direct: ["127.0.0.1:4190"], hostAddress: "127.0.0.1:4190", routeKindRaw: "direct_lan"
+            ),
+        ])
+        let client = LiveGoatCoreClient(bridge: bridge, identity: .preview, machineStore: store, enableNetworkMonitor: false)
+        _ = try await client.loadWorkspaceSnapshot()
+        let socketID = try XCTUnwrap(bridge.openedSockets.first?.socketID)
+        bridge.emitInboundFrame(
+            environmentID: Self.hubEnvID, socketID: socketID,
+            rawJSON: #"{"type":"phone_hello","environmentId":"\#(Self.hubEnvID)","label":"Home Hub","scopes":["orchestration:read","orchestration:operate"]}"#
+        )
+        // P1-2: Real older host sends full `host_status` (`pressure`/`disk`/`admission`) omitting `remote*` keys!
+        bridge.emitInboundFrame(
+            environmentID: Self.hubEnvID, socketID: socketID,
+            rawJSON: #"{"type":"host_status","subId":"hs-1","pressure":{},"disk":{},"admission":{}}"#
+        )
+        bridge.emitInboundFrame(
+            environmentID: Self.hubEnvID, socketID: socketID,
+            rawJSON: #"{"type":"fleet_summary","seq":1,"homeNodeId":"\#(Self.hubEnvID)","machines":[{"machine":{"nodeId":"\#(Self.peerEnvID)","name":"Mac mini"},"state":"online","enabled":true,"hidden":false}]}"#
+        )
+
+        // Omitted `remotePanels` MUST fail closed with `remote_outdated` (never fail open).
+        bridge.recordedRPCs.removeAll()
+        do {
+            _ = try await client.performCanonicalRPCWithStructuredError(
+                environmentID: Self.peerEnvID, method: "git_status", paramsJSON: #"{"cwd":"/srv/goat"}"#, clientRequestID: "cli-old-1"
+            )
+            XCTFail("Expected remote_outdated on older host omitting remotePanels")
+        } catch let structured as LiveStructuredRPCError {
+            XCTAssertEqual(structured.reason, "remote_outdated")
+        }
+
+        // P1-3: Direct socket strips redundant self-`machine` on OptionalMachineRef.
+        bridge.rpcResponder = { _, _ in (true, #"{"ok":true}"#, nil) }
+        _ = try await client.performCanonicalRPC(
+            environmentID: Self.hubEnvID, method: "git_status",
+            paramsJSON: #"{"cwd":"/srv/goat","machine":{"nodeId":"\#(Self.hubEnvID)","name":"Home Hub"}}"#,
+            clientRequestID: "cli-self-1"
+        )
+        let selfCall = try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "git_status" }))
+        let selfParams = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(selfCall.paramsJSON))
+        XCTAssertNil(selfParams["machine"], "Direct socket must strip redundant self-machine")
+
+        // P1-3: Direct socket rejects pre-routed LocalOnly (`list_bot_notes`) and conflated Pen node ID.
+        bridge.recordedRPCs.removeAll()
+        do {
+            _ = try await client.performCanonicalRPC(
+                environmentID: Self.hubEnvID, method: "list_bot_notes",
+                paramsJSON: #"{"botId":"b1","machine":{"nodeId":"\#(Self.peerEnvID)","name":"Mac mini"}}"#,
+                clientRequestID: "cli-localonly-1"
+            )
+            XCTFail("Expected pre-routed list_bot_notes with remote machine to fail closed")
+        } catch {}
+        do {
+            _ = try await client.performCanonicalRPC(
+                environmentID: Self.hubEnvID, method: "git_status",
+                paramsJSON: #"{"cwd":"/srv","machine":{"nodeId":"\#(Self.penNodeID)","name":"Pen"}}"#,
+                clientRequestID: "cli-pen-1"
+            )
+            XCTFail("Expected pre-routed conflated Pen node ID to fail closed")
+        } catch {}
+        XCTAssertTrue(bridge.recordedRPCs.isEmpty)
+    }
+
+    func testCGateR1_P2_ModelSwitchDeferredRangesAndPeerSubsParity() throws {
+        // R-20A commandType, `"default"` rejection, and cross-provider option strip when descriptors omitted.
+        let samePlan = try MobileWireRoutingBridge.planModelSwitch(
+            targetModelID: "gemini-4-neon", targetProviderInstanceID: "antigravity", priorProviderInstanceID: "antigravity"
+        )
+        XCTAssertEqual(samePlan.commandType, "thread.model-selection.set")
+        let crossPlan = try MobileWireRoutingBridge.planModelSwitch(
+            targetModelID: "gpt-5", targetProviderInstanceID: "codex", priorProviderInstanceID: "antigravity",
+            requestedOptionsJSON: #"[{"id":"reasoningEffort","value":"high"}]"#, optionDescriptorsJSON: nil
+        )
+        XCTAssertEqual(crossPlan.commandType, "provider.switch")
+        XCTAssertEqual(crossPlan.strippedOptionIDs, ["reasoningEffort"])
+        XCTAssertThrowsError(try MobileWireRoutingBridge.planModelSwitch(
+            targetModelID: "gpt-5", targetProviderInstanceID: "default", priorProviderInstanceID: nil
+        ))
+
+        // R-20F empty JSON -> [], nested page.foldedTurns, filtering invalid seqs, and safe UInt32 overflow.
+        XCTAssertTrue(try MobileWireRoutingBridge.parseFoldedTurnRangesJSON("   ").isEmpty)
+        let nested = try MobileWireRoutingBridge.parseFoldedTurnRangesJSON(
+            #"{"page":{"foldedTurns":[{"runId":"","fromSeq":1,"toSeq":2},{"runId":"r0","fromSeq":0,"toSeq":2},{"runId":"rBad","fromSeq":5,"toSeq":3},{"runId":"rOk","fromSeq":2,"toSeq":9,"omittedItems":999999999999}]}}"#
+        )
+        XCTAssertEqual(nested.count, 1)
+        XCTAssertEqual(nested[0].runID, "rOk")
+        XCTAssertEqual(nested[0].omittedItems, 0)
+
+        // R-19B `rsub:<tag>:<nodeId>`, empty requestedTopics -> all 5, and nil-seq preservation in merge.
+        let directAll = try MobileWireRoutingBridge.planDirectPeerSubscriptions(
+            peerNodeID: Self.peerEnvID, displayName: "Mac mini", requestedTopics: []
+        )
+        XCTAssertEqual(directAll.count, 5)
+        XCTAssertEqual(directAll.first?.subID, "rsub:prov:\(Self.peerEnvID)")
+        let emptyMerged = MobileWireRoutingBridge.mergeHydratedMetadata(
+            current: MobileWireHydratedThreadMetadata(
+                machineNodeID: nil, machineDisplayName: nil, rawThreadID: "t1", title: nil, projectID: nil, parentThreadID: nil,
+                workspaceCwd: nil, workspaceRoot: nil, worktreePath: nil, branch: nil, providerInstanceID: nil, modelID: "m1",
+                modelOptions: [], interactionMode: "plan", runtimeMode: nil, titleSeq: nil, engineSeq: 2, modeSeq: 2,
+                workspaceSeq: nil, highestLineSeq: 2, hydratedFromReadPage: true, hasAuthoritativeCard: false
+            ),
+            incoming: MobileWireHydratedThreadMetadata(
+                machineNodeID: nil, machineDisplayName: nil, rawThreadID: "t1", title: nil, projectID: nil, parentThreadID: nil,
+                workspaceCwd: nil, workspaceRoot: nil, worktreePath: nil, branch: nil, providerInstanceID: "antigravity", modelID: nil,
+                modelOptions: [], interactionMode: "build", runtimeMode: "full-access", titleSeq: nil, engineSeq: 1, modeSeq: 5,
+                workspaceSeq: nil, highestLineSeq: 5, hydratedFromReadPage: true, hasAuthoritativeCard: false
+            )
+        )
+        XCTAssertNil(emptyMerged.titleSeq)
+        XCTAssertEqual(emptyMerged.providerInstanceID, "antigravity")
+        XCTAssertEqual(emptyMerged.interactionMode, "build")
     }
 
     func testR19A_LiveClientBlocksRemotePanelRPCWhenHostStatusExplicitlySetsRemotePanelsFalse() async throws {

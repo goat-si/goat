@@ -44,6 +44,9 @@ struct MobileWireHydratedThreadMetadata: Equatable, Sendable {
 enum MobileWireRemoteSubscriptionTopic: String, CaseIterable, Equatable, Sendable {
     case providers, settings, artifacts, memory, projects
     var frameType: String { "subscribe_\(rawValue)" }
+    var shortTag: String {
+        switch self { case .providers: "prov"; case .settings: "set"; case .artifacts: "art"; case .memory: "mem"; case .projects: "proj" }
+    }
 }
 
 enum MobileWireRemotePeerReachability: Equatable, Sendable { case unknown, reachable, unreachable, offline }
@@ -200,8 +203,18 @@ extension MobileWireRoutingBridge {
         #if canImport(GoatClientCore)
         return fromFfiHydrated(GoatClientCore.remoteCatalogMergeHydratedMetadata(current: toFfiHydrated(current), incoming: toFfiHydrated(incoming)))
         #else
+        func maxOptSeq(_ a: UInt64?, _ b: UInt64?) -> UInt64? {
+            switch (a, b) { case let (x?, y?): max(x, y); case (let x?, nil): x; case (nil, let y?): y; case (nil, nil): nil }
+        }
         let pickT = incoming.title != nil && ((incoming.titleSeq ?? 0) > (current.titleSeq ?? 0) || current.title == nil)
-        let pickE = (incoming.modelID != nil || incoming.providerInstanceID != nil) && ((incoming.engineSeq ?? 0) > (current.engineSeq ?? 0) || (current.modelID == nil && current.providerInstanceID == nil))
+        let engNewer = (incoming.engineSeq ?? 0) > (current.engineSeq ?? 0)
+        let pickProv = engNewer ? (incoming.providerInstanceID ?? current.providerInstanceID) : (current.providerInstanceID ?? incoming.providerInstanceID)
+        let pickModel = engNewer ? (incoming.modelID ?? current.modelID) : (current.modelID ?? incoming.modelID)
+        let pickOpts = (engNewer && (incoming.modelID != nil || incoming.providerInstanceID != nil)) ? incoming.modelOptions
+            : (current.modelOptions.isEmpty ? incoming.modelOptions : current.modelOptions)
+        let modeNewer = (incoming.modeSeq ?? 0) > (current.modeSeq ?? 0)
+        let pickIMode = modeNewer ? (incoming.interactionMode ?? current.interactionMode) : (current.interactionMode ?? incoming.interactionMode)
+        let pickRMode = modeNewer ? (incoming.runtimeMode ?? current.runtimeMode) : (current.runtimeMode ?? incoming.runtimeMode)
         let pickW = (incoming.workspaceCwd != nil || incoming.workspaceRoot != nil) && ((incoming.workspaceSeq ?? 0) > (current.workspaceSeq ?? 0) || current.workspaceCwd == nil)
         return MobileWireHydratedThreadMetadata(
             machineNodeID: current.machineNodeID ?? incoming.machineNodeID, machineDisplayName: current.machineDisplayName ?? incoming.machineDisplayName,
@@ -209,11 +222,10 @@ extension MobileWireRoutingBridge {
             title: pickT ? incoming.title : current.title, projectID: current.projectID ?? incoming.projectID, parentThreadID: current.parentThreadID ?? incoming.parentThreadID,
             workspaceCwd: pickW ? incoming.workspaceCwd : current.workspaceCwd, workspaceRoot: pickW ? incoming.workspaceRoot : current.workspaceRoot,
             worktreePath: pickW ? incoming.worktreePath : current.worktreePath, branch: pickW ? (incoming.branch ?? current.branch) : (current.branch ?? incoming.branch),
-            providerInstanceID: pickE ? incoming.providerInstanceID : current.providerInstanceID, modelID: pickE ? incoming.modelID : current.modelID,
-            modelOptions: pickE ? incoming.modelOptions : current.modelOptions, interactionMode: current.interactionMode ?? incoming.interactionMode,
-            runtimeMode: current.runtimeMode ?? incoming.runtimeMode, titleSeq: max(current.titleSeq ?? 0, incoming.titleSeq ?? 0),
-            engineSeq: max(current.engineSeq ?? 0, incoming.engineSeq ?? 0), modeSeq: max(current.modeSeq ?? 0, incoming.modeSeq ?? 0),
-            workspaceSeq: max(current.workspaceSeq ?? 0, incoming.workspaceSeq ?? 0), highestLineSeq: max(current.highestLineSeq ?? 0, incoming.highestLineSeq ?? 0),
+            providerInstanceID: pickProv, modelID: pickModel, modelOptions: pickOpts, interactionMode: pickIMode, runtimeMode: pickRMode,
+            titleSeq: maxOptSeq(current.titleSeq, incoming.titleSeq), engineSeq: maxOptSeq(current.engineSeq, incoming.engineSeq),
+            modeSeq: maxOptSeq(current.modeSeq, incoming.modeSeq), workspaceSeq: maxOptSeq(current.workspaceSeq, incoming.workspaceSeq),
+            highestLineSeq: maxOptSeq(current.highestLineSeq, incoming.highestLineSeq),
             hydratedFromReadPage: current.hydratedFromReadPage || incoming.hydratedFromReadPage, hasAuthoritativeCard: current.hasAuthoritativeCard || incoming.hasAuthoritativeCard
         )
         #endif
@@ -228,8 +240,8 @@ extension MobileWireRoutingBridge {
         #else
         guard let obj = LiveGoatCoreClientProjections.parseJSONObject(hostStatusJSON) else { throw MobileWireCatalogError.invalidJSON(reason: "malformed host_status JSON") }
         return MobileWireRemoteSubscriptionCapabilities(
-            remoteSettings: (obj["remoteSettings"] as? Bool) == true, remoteArtifacts: (obj["remoteArtifacts"] as? Bool) == true,
-            remoteMemory: (obj["remoteMemory"] as? Bool) == true, remoteProjects: (obj["remoteProjects"] as? Bool) == true
+            remoteSettings: exactJSONBool(obj["remoteSettings"]) == true, remoteArtifacts: exactJSONBool(obj["remoteArtifacts"]) == true,
+            remoteMemory: exactJSONBool(obj["remoteMemory"]) == true, remoteProjects: exactJSONBool(obj["remoteProjects"]) == true
         )
         #endif
     }
@@ -256,22 +268,35 @@ extension MobileWireRoutingBridge {
             )
         } catch let err as FfiRemoteCatalogError { throw mapCatalogError(err) }
         #else
+        let transportEnv = transportEnvironmentID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isValidHostEnvironmentID(transportEnv) else {
+            throw MobileWireCatalogError.invalidInput(field: "transport_environment_id", reason: isValidPenNodeID(transportEnv) ? "conflated pen node id" : "invalid host environment id")
+        }
+        let topics: [MobileWireRemoteSubscriptionTopic] = requestedTopics.isEmpty ? MobileWireRemoteSubscriptionTopic.allCases : {
+            var seen = Set<MobileWireRemoteSubscriptionTopic>(); return requestedTopics.filter { seen.insert($0).inserted }
+        }()
         var sub: [MobileWirePlannedRemoteSubscriptionFrame] = [], unsub: [MobileWirePlannedRemoteUnsubscribeFrame] = [], skip: [MobileWireSkippedRemoteSubscription] = []
         let activeKeys = Set(activeSubscriptions.map { "\($0.nodeID)::\($0.topic.rawValue)" })
         var desiredKeys = Set<String>()
         for peer in peers {
-            if peer.nodeID == transportEnvironmentID { skip.append(.init(nodeID: peer.nodeID, topic: nil, reason: .selfMachine)); continue }
-            if !peer.enabled { skip.append(.init(nodeID: peer.nodeID, topic: nil, reason: .disabled)); continue }
-            if peer.reachability != .reachable { skip.append(.init(nodeID: peer.nodeID, topic: nil, reason: .notReachable)); continue }
-            for topic in requestedTopics {
-                if transportMode == .pairedPhoneOneHop { skip.append(.init(nodeID: peer.nodeID, topic: topic, reason: .phoneOneHopRequired)); continue }
+            let node = peer.nodeID.trimmingCharacters(in: .whitespacesAndNewlines)
+            if isValidPenNodeID(node) { skip.append(.init(nodeID: node, topic: nil, reason: .conflatedPenNodeID)); continue }
+            guard isValidHostEnvironmentID(node) else { skip.append(.init(nodeID: node, topic: nil, reason: .invalidNodeID)); continue }
+            if node == transportEnv { skip.append(.init(nodeID: node, topic: nil, reason: .selfMachine)); continue }
+            if !peer.enabled { skip.append(.init(nodeID: node, topic: nil, reason: .disabled)); continue }
+            if peer.reachability != .reachable { skip.append(.init(nodeID: node, topic: nil, reason: .notReachable)); continue }
+            guard let cleanName = cleanWireMachineName(peer.displayName, fallback: node) else {
+                skip.append(.init(nodeID: node, topic: nil, reason: .invalidDisplayName)); continue
+            }
+            for topic in topics {
+                if transportMode == .pairedPhoneOneHop { skip.append(.init(nodeID: node, topic: topic, reason: .phoneOneHopRequired)); continue }
                 let ok = switch topic { case .providers, .settings: capabilities.remoteSettings; case .artifacts: capabilities.remoteArtifacts; case .memory: capabilities.remoteMemory; case .projects: capabilities.remoteProjects }
-                if !ok { skip.append(.init(nodeID: peer.nodeID, topic: topic, reason: .capabilityUnsupported)); continue }
-                let key = "\(peer.nodeID)::\(topic.rawValue)"; desiredKeys.insert(key)
+                if !ok { skip.append(.init(nodeID: node, topic: topic, reason: .capabilityUnsupported)); continue }
+                let key = "\(node)::\(topic.rawValue)"; desiredKeys.insert(key)
                 if !activeKeys.contains(key) {
-                    let subID = "sub-remote-\(topic.rawValue)-\(peer.nodeID)"
-                    let wire = LiveGoatCoreClientProjections.encodeJSON(["type": topic.frameType, "subId": subID, "machine": ["nodeId": peer.nodeID, "name": peer.displayName]])
-                    sub.append(.init(nodeID: peer.nodeID, displayName: peer.displayName, topic: topic, frameType: topic.frameType, subID: subID, wireJSON: wire))
+                    let subID = "rsub:\(topic.shortTag):\(node)"
+                    let wire = LiveGoatCoreClientProjections.encodeJSON(["type": topic.frameType, "subId": subID, "machine": ["nodeId": node, "name": cleanName]])
+                    sub.append(.init(nodeID: node, displayName: cleanName, topic: topic, frameType: topic.frameType, subID: subID, wireJSON: wire))
                 }
             }
         }
@@ -292,9 +317,19 @@ extension MobileWireRoutingBridge {
             ).map { .init(nodeID: $0.nodeId, displayName: $0.displayName, topic: fromFfiTopic($0.topic), frameType: $0.frameType, subID: $0.subId, wireJSON: $0.wireJson) }
         } catch let err as FfiRemoteCatalogError { throw mapCatalogError(err) }
         #else
-        return requestedTopics.map { topic in
-            let subID = "sub-direct-\(topic.rawValue)-\(peerNodeID)"
-            return .init(nodeID: peerNodeID, displayName: displayName, topic: topic, frameType: topic.frameType,
+        let node = peerNodeID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isValidHostEnvironmentID(node) else {
+            throw MobileWireCatalogError.invalidInput(field: "peer_node_id", reason: isValidPenNodeID(node) ? "conflated pen node id" : "invalid host environment id")
+        }
+        guard let cleanName = cleanWireMachineName(displayName, fallback: node) else {
+            throw MobileWireCatalogError.invalidInput(field: "display_name", reason: "invalid machine display name")
+        }
+        let topics: [MobileWireRemoteSubscriptionTopic] = requestedTopics.isEmpty ? MobileWireRemoteSubscriptionTopic.allCases : {
+            var seen = Set<MobileWireRemoteSubscriptionTopic>(); return requestedTopics.filter { seen.insert($0).inserted }
+        }()
+        return topics.map { topic in
+            let subID = "rsub:\(topic.shortTag):\(node)"
+            return .init(nodeID: node, displayName: cleanName, topic: topic, frameType: topic.frameType,
                          subID: subID, wireJSON: LiveGoatCoreClientProjections.encodeJSON(["type": topic.frameType, "subId": subID]))
         }
         #endif
@@ -324,17 +359,20 @@ extension MobileWireRoutingBridge {
         #else
         let model = targetModelID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !model.isEmpty else { throw MobileWireModelSwitchError.invalidInput(field: "target_model_id", reason: "empty") }
-        let targetProv = targetProviderInstanceID?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyFrameValue
-        let priorProv = priorProviderInstanceID?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyFrameValue
+        let realProvider: (String?) -> String? = { raw in
+            guard let t = raw?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyFrameValue, t.lowercased() != "default" else { return nil }
+            return t
+        }
+        let targetProv = realProvider(targetProviderInstanceID), priorProv = realProvider(priorProviderInstanceID)
         guard let resolved = targetProv ?? priorProv else { throw MobileWireModelSwitchError.missingProviderInstanceID }
         let kind: MobileWireModelSwitchKind = priorProv == nil ? .initial : (priorProv == resolved ? .sameProvider : .crossProvider)
-        let (kept, stripped) = fallbackSanitizeOptions(requestedJSON: requestedOptionsJSON, descriptorsJSON: optionDescriptorsJSON)
+        let (kept, stripped) = fallbackSanitizeOptions(requestedJSON: requestedOptionsJSON, descriptorsJSON: optionDescriptorsJSON, isCrossProvider: kind == .crossProvider)
         var sel: [String: Any] = ["instanceId": resolved, "model": model]
         if !kept.isEmpty { sel["options"] = kept }
         return MobileWireModelSwitchPlan(
             targetModelID: model, resolvedProviderInstanceID: resolved, priorProviderInstanceID: priorProv,
             preservedPriorProviderInstanceID: (targetProv == nil && priorProv != nil), switchKind: kind,
-            commandType: kind == .crossProvider ? "switch_provider" : "change_thread", requiresHandoff: kind == .crossProvider,
+            commandType: kind == .crossProvider ? "provider.switch" : "thread.model-selection.set", requiresHandoff: kind == .crossProvider,
             modelSelectionJSON: LiveGoatCoreClientProjections.encodeJSON(sel), strippedOptionIDs: stripped
         )
         #endif
@@ -386,21 +424,26 @@ extension MobileWireRoutingBridge {
 
     static func parseFoldedTurnRangesJSON(_ pageJSON: String) throws -> [MobileWireDeferredTurnRange] {
         #if canImport(GoatClientCore)
-        return try GoatClientCore.deferredParseFoldedTurnRangesJson(pageJson: pageJSON).map {
-            MobileWireDeferredTurnRange(runID: $0.runId, fromSeq: $0.fromSeq, toSeq: $0.toSeq, omittedItems: $0.omittedItems, durationMs: $0.durationMs, turnIndex: $0.turnIndex)
-        }
+        do {
+            return try GoatClientCore.deferredParseFoldedTurnRangesJson(pageJson: pageJSON).map {
+                MobileWireDeferredTurnRange(runID: $0.runId, fromSeq: $0.fromSeq, toSeq: $0.toSeq, omittedItems: $0.omittedItems, durationMs: $0.durationMs, turnIndex: $0.turnIndex)
+            }
+        } catch let err as FfiUsageOmittedError { throw mapUsageOmittedError(err) }
         #else
+        if pageJSON.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return [] }
         guard let root = LiveGoatCoreClientProjections.parseJSONObject(pageJSON) else { throw MobileWireRoutingError.invalidJSON(reason: "invalid read_page JSON") }
-        let list = (root["foldedTurns"] as? [[String: Any]]) ?? (root["folded_turns"] as? [[String: Any]]) ?? []
+        let pageObj = root["page"] as? [String: Any]
+        let list = (root["foldedTurns"] as? [[String: Any]]) ?? (root["folded_turns"] as? [[String: Any]])
+            ?? (pageObj?["foldedTurns"] as? [[String: Any]]) ?? (pageObj?["folded_turns"] as? [[String: Any]]) ?? []
         return list.compactMap { item in
-            guard let runID = (item["runId"] as? String) ?? (item["run_id"] as? String),
-                  let from = LiveGoatCoreClientProjections.uint64Value(item["fromSeq"] ?? item["from_seq"]),
-                  let to = LiveGoatCoreClientProjections.uint64Value(item["toSeq"] ?? item["to_seq"]) else { return nil }
+            guard let runID = ((item["runId"] as? String) ?? (item["run_id"] as? String))?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyFrameValue,
+                  let from = LiveGoatCoreClientProjections.uint64Value(item["fromSeq"] ?? item["from_seq"]), from >= 1,
+                  let to = LiveGoatCoreClientProjections.uint64Value(item["toSeq"] ?? item["to_seq"]), to >= from else { return nil }
+            let omitted = LiveGoatCoreClientProjections.uint64Value(item["omittedItems"] ?? item["omitted_items"]).flatMap(UInt32.init(exactly:)) ?? 0
+            let turnIdx = LiveGoatCoreClientProjections.uint64Value(item["turnIndex"] ?? item["turn_index"]).flatMap(UInt32.init(exactly:))
             return MobileWireDeferredTurnRange(
-                runID: runID, fromSeq: from, toSeq: to,
-                omittedItems: UInt32(LiveGoatCoreClientProjections.uint64Value(item["omittedItems"] ?? item["omitted_items"]) ?? 0),
-                durationMs: LiveGoatCoreClientProjections.uint64Value(item["durationMs"] ?? item["duration_ms"]),
-                turnIndex: LiveGoatCoreClientProjections.uint64Value(item["turnIndex"] ?? item["turn_index"]).map(UInt32.init)
+                runID: runID, fromSeq: from, toSeq: to, omittedItems: omitted,
+                durationMs: LiveGoatCoreClientProjections.uint64Value(item["durationMs"] ?? item["duration_ms"]), turnIndex: turnIdx
             )
         }
         #endif
@@ -444,11 +487,25 @@ extension MobileWireRoutingBridge {
         case .MissingProviderInstanceId: .missingProviderInstanceID; case .LimitExceeded(let f, let m): .limitExceeded(field: f, maxItems: m); case .InternalError: .internalError
         }
     }
+    private static func mapUsageOmittedError(_ e: FfiUsageOmittedError) -> MobileWireRoutingError {
+        switch e {
+        case .InvalidJson(let r): .invalidJSON(reason: r)
+        case .InvalidInput(let f, let r): .invalidJSON(reason: "\(f): \(r)")
+        case .PayloadTooLarge(let m): .invalidJSON(reason: "payload exceeds \(m) bytes")
+        case .InternalError: .invalidJSON(reason: "internal error")
+        }
+    }
     #else
+    private static func cleanWireMachineName(_ raw: String, fallback: String) -> String? {
+        let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if t.isEmpty { return fallback }
+        guard t.utf16.count <= 256, !t.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) || $0.value == 0x2028 || $0.value == 0x2029 }) else { return nil }
+        return t
+    }
     private static func parseFallbackOptions(_ raw: Any?) -> [MobileWireCardModelOption] {
         ((raw as? [[String: Any]]) ?? []).compactMap { item in
             guard let id = (item["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty, let v = item["value"] else { return nil }
-            if let num = v as? NSNumber, CFGetTypeID(num) == CFBooleanGetTypeID() { return .init(id: id, value: num.boolValue ? "true" : "false", isBool: true) }
+            if let b = exactJSONBool(v) { return .init(id: id, value: b ? "true" : "false", isBool: true) }
             return (v as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyFrameValue.map { .init(id: id, value: $0, isBool: false) }
         }
     }
@@ -501,9 +558,11 @@ extension MobileWireRoutingBridge {
             hydratedFromReadPage: true, hasAuthoritativeCard: false
         )
     }
-    private static func fallbackSanitizeOptions(requestedJSON: String?, descriptorsJSON: String?) -> ([[String: Any]], [String]) {
+    private static func fallbackSanitizeOptions(requestedJSON: String?, descriptorsJSON: String?, isCrossProvider: Bool) -> ([[String: Any]], [String]) {
         guard let reqStr = requestedJSON, let reqArr = (try? JSONSerialization.jsonObject(with: Data(reqStr.utf8))) as? [[String: Any]] else { return ([], []) }
-        guard let descStr = descriptorsJSON, let descArr = (try? JSONSerialization.jsonObject(with: Data(descStr.utf8))) as? [[String: Any]] else { return (reqArr, []) }
+        guard let descStr = descriptorsJSON, let descArr = (try? JSONSerialization.jsonObject(with: Data(descStr.utf8))) as? [[String: Any]] else {
+            return isCrossProvider ? ([], reqArr.compactMap { $0["id"] as? String }) : (reqArr, [])
+        }
         let allowed = Set(descArr.compactMap { $0["id"] as? String })
         var kept: [[String: Any]] = [], stripped: [String] = []
         for entry in reqArr { guard let id = entry["id"] as? String else { continue }; if allowed.contains(id) { kept.append(entry) } else { stripped.append(id) } }
@@ -540,13 +599,26 @@ extension LiveGoatCoreClient {
             let base = LiveGoatCoreClientProjections.projectThreadSummary(from: card, machineNameLookup: machineDisplayName(for:))
             return base.copying(isPinned: fallbackPinned ?? base.isPinned, isArchived: fallbackArchived ?? base.isArchived)
         }
+        let explicitName = remoteMachineName?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyFrameValue
+        let knownMachineName = explicitName ?? machineDisplayName(for: logicalEnv)
+        let machineNamesMap = [logicalEnv: knownMachineName]
         let indexedMeta = MobileWireRoutingBridge.lookupCardMetadata(
             bridge: bridge, nodeID: logicalEnv, rawThreadID: pureRawID,
-            transportEnvironmentID: environmentID, machineNames: [logicalEnv: machineDisplayName(for: logicalEnv)]
+            transportEnvironmentID: environmentID, machineNames: machineNamesMap
         )
-        let logMeta = parsedPageLines.flatMap { Self.extractThreadLogMetadata(from: $0, threadID: pureRawID, nodeID: logicalEnv, bridge: bridge) }
-        let resolvedMachineName = (remoteMachineName?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
-            ?? indexedMeta?.machineDisplayName ?? machineDisplayName(for: logicalEnv)
+        if let lines = parsedPageLines, !lines.isEmpty, !pureRawID.isEmpty {
+            let fullPageJSON = LiveGoatCoreClientProjections.encodeJSON([
+                "type": "page", "threadId": pureRawID,
+                "machine": ["nodeId": logicalEnv, "name": knownMachineName],
+                "lines": lines,
+            ])
+            _ = try? MobileWireRoutingBridge.hydrateReadPage(
+                readPageJSON: fullPageJSON, requestedNodeID: logicalEnv, requestedThreadID: pureRawID,
+                bridge: bridge, transportEnvironmentID: environmentID, machineNames: machineNamesMap
+            )
+        }
+        let logMeta = parsedPageLines.flatMap { Self.extractThreadLogMetadata(from: $0, threadID: pureRawID, nodeID: logicalEnv) }
+        let resolvedMachineName = explicitName ?? indexedMeta?.machineDisplayName ?? knownMachineName
         let resolvedProjectID = indexedMeta?.projectID ?? logMeta?.projectID
         let projectTitle = resolvedProjectID.flatMap { pid in frames.catalog.liveProjects(environmentID: logicalEnv).first(where: { $0.id == pid })?.title }
         return ThreadSummary(
@@ -636,12 +708,14 @@ extension LiveGoatCoreClient {
         }
     }
 
+    /// Pure stateless parser extracting canonical thread metadata from `read_page` log lines via
+    /// R-19B `remoteCatalogHydrateReadPage` (zero `CardIndexes` mutation side effects).
     static func extractThreadLogMetadata(
-        from lines: [[String: Any]], threadID: String = "thread", nodeID: String? = nil, bridge: (any NativeClientBridgeProtocol)? = nil
+        from lines: [[String: Any]], threadID: String = "thread", nodeID: String? = nil
     ) -> LiveThreadLogMetadata? {
         guard !lines.isEmpty else { return nil }
         let pageJSON = LiveGoatCoreClientProjections.encodeJSON(["type": "page", "threadId": threadID, "lines": lines])
-        let hydrated = try? MobileWireRoutingBridge.hydrateReadPage(readPageJSON: pageJSON, requestedNodeID: nodeID, requestedThreadID: threadID, bridge: bridge)
+        let hydrated = try? MobileWireRoutingBridge.hydrateReadPage(readPageJSON: pageJSON, requestedNodeID: nodeID, requestedThreadID: threadID, bridge: nil)
         var title = hydrated?.title, sideChatOf: String?, parentID = hydrated?.parentThreadID
         var lineageParent = hydrated?.parentThreadID, lineageRel: String?, isArchived: Bool?, firstPrompt: String?
         let clean: (Any?) -> String? = { ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyFrameValue }
