@@ -43,6 +43,59 @@ public final class SettingsMicrophonePageModel {
             : "Choose a connected computer to transcribe voice recordings remotely, or use this device's built-in voice input."
     }
 
+    public func localizedVoiceSectionTitle(locale: Locale) -> String {
+        SettingsL10n.pair(en: voiceSectionTitle, ko: "음성 인식", locale: locale)
+    }
+    public func localizedVoiceInputLabel(locale: Locale) -> String {
+        SettingsL10n.pair(en: voiceInputLabel, ko: "기존 음성 입력 사용", locale: locale)
+    }
+    public func localizedVoiceInputDetail(locale: Locale) -> String? {
+        selectedVoiceEnvironmentID == nil ? SettingsL10n.pair(en: "Selected", ko: "선택됨", locale: locale) : nil
+    }
+    public func localizedVoiceSectionFooter(locale: Locale) -> String? {
+        guard let enFooter = voiceSectionFooter else { return nil }
+        return SettingsL10n.pair(
+            en: enFooter,
+            ko: "연결된 컴퓨터에서 원격으로 음성을 텍스트로 변환하거나 이 기기의 기본 음성 입력을 사용하세요.",
+            locale: locale
+        )
+    }
+    public func localizedPreferredOrderFooter(locale: Locale) -> String {
+        SettingsL10n.pair(
+            en: preferredOrderFooter,
+            ko: "음성 입력은 이 목록에서 가장 먼저 연결된 마이크를 사용합니다. 유선 및 블루투스 기기는 연결된 상태에서 음성 입력을 사용하면 이름별로 추가되며, 그 전까지는 기타 항목 순서가 적용됩니다.",
+            locale: locale
+        )
+    }
+    public func localizedPermissionSectionTitle(locale: Locale) -> String? {
+        guard let title = permissionSectionTitle else { return nil }
+        return SettingsL10n.pair(en: title, ko: "마이크 접근 권한", locale: locale)
+    }
+    public func localizedPermissionActionLabel(locale: Locale) -> String? {
+        switch permission {
+        case .ask: SettingsL10n.pair(en: "Allow microphone access", ko: "마이크 접근 허용", locale: locale)
+        case .denied: SettingsL10n.pair(en: "Open Settings", ko: "설정 열기", locale: locale)
+        case .checking, .granted: nil
+        }
+    }
+    public func localizedPermissionFooter(locale: Locale) -> String? {
+        switch permission {
+        case .ask:
+            SettingsL10n.pair(
+                en: "Voice input needs microphone access before it can record or list your microphones.",
+                ko: "음성을 녹음하거나 마이크 목록을 불러오려면 마이크 접근 권한이 필요합니다.",
+                locale: locale
+            )
+        case .denied:
+            SettingsL10n.pair(
+                en: "Microphone access is off for GOAT. Turn it on in Settings to use voice input.",
+                ko: "GOAT의 마이크 접근 권한이 꺼져 있습니다. 음성 입력을 사용하려면 설정에서 켜 주세요.",
+                locale: locale
+            )
+        case .checking, .granted: nil
+        }
+    }
+
     public func selectVoiceEnvironment(_ id: String?) {
         preferences.update { $0.voiceTranscriptionEnvironmentId = id }
     }

@@ -12,26 +12,63 @@ public struct SettingsDiagnosticsPage: View {
         let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         List {
             Section {
-                crashBody
+                crashBody(locale: effectiveLocale)
             } header: {
-                sectionHeader(model.crashTitle)
+                sectionHeader(CrashLogCopy.crashTitle(locale: effectiveLocale))
+            }
+            if model.supportsCrashExportOptIn {
+                Section {
+                    Toggle(isOn: Binding(
+                        get: { model.isCrashExportOptedIn },
+                        set: { enabled in Task { await model.setCrashExportOptIn(enabled) } }
+                    )) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(CrashLogCopy.optInToggleTitle(locale: effectiveLocale))
+                                .font(.body)
+                                .foregroundStyle(palette.foreground.color)
+                            Text(CrashLogCopy.optInToggleSubtitle(locale: effectiveLocale))
+                                .font(.footnote)
+                                .foregroundStyle(palette.foregroundMuted.color)
+                        }
+                    }
+                    .listRowBackground(palette.card.color)
+                }
             }
             if model.showsThreadStreams {
                 Section {
-                    streamBody
+                    streamBody(locale: effectiveLocale)
                 } header: {
-                    sectionHeader(model.threadStreamTitle)
+                    sectionHeader(CrashLogCopy.threadStreamTitle(locale: effectiveLocale))
                 }
             }
             Section {
-                action(id: "copy-crash", title: model.crashCopyTitle, symbol: model.crashCopySymbol, enabled: model.crashCopyEnabled)
+                action(
+                    id: "copy-crash",
+                    title: CrashLogCopy.copyCrashTitle(copied: model.crashCopied, locale: effectiveLocale),
+                    symbol: model.crashCopySymbol,
+                    enabled: model.crashCopyEnabled
+                )
                 if model.showsStreamCopy {
-                    action(id: "copy-stream", title: model.streamCopyTitle, symbol: model.streamCopySymbol, enabled: true)
+                    action(
+                        id: "copy-stream",
+                        title: CrashLogCopy.copyStreamTitle(copied: model.streamCopied, locale: effectiveLocale),
+                        symbol: model.streamCopySymbol,
+                        enabled: true
+                    )
+                }
+                if model.canClearCrashReports {
+                    action(
+                        id: "clear-crashes",
+                        title: CrashLogCopy.clearReportsTitle(locale: effectiveLocale),
+                        symbol: "trash",
+                        enabled: true,
+                        isDestructive: true
+                    )
                 }
             } header: {
                 sectionHeader(GoatL10n.string(.prActions, locale: effectiveLocale))
             } footer: {
-                Text(model.footer)
+                Text(CrashLogCopy.footer(locale: effectiveLocale))
                     .font(.footnote)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
@@ -48,12 +85,12 @@ public struct SettingsDiagnosticsPage: View {
     }
 
     @ViewBuilder
-    private var crashBody: some View {
-        switch model.crashSection {
+    private func crashBody(locale: Locale) -> some View {
+        switch model.crashSection(locale: locale) {
         case .loading:
             VStack(spacing: 8) {
                 ProgressView()
-                Text(model.loadingText)
+                Text(CrashLogCopy.loading(locale: locale))
                     .font(.subheadline)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .multilineTextAlignment(.center)
@@ -89,9 +126,9 @@ public struct SettingsDiagnosticsPage: View {
     }
 
     @ViewBuilder
-    private var streamBody: some View {
+    private func streamBody(locale: Locale) -> some View {
         if model.threadStreamLines.isEmpty {
-            Text(model.threadStreamEmptyText)
+            Text(CrashLogCopy.threadStreamEmpty(locale: locale))
                 .font(.subheadline)
                 .foregroundStyle(palette.foregroundMuted.color)
                 .listRowBackground(palette.card.color)
@@ -132,15 +169,17 @@ public struct SettingsDiagnosticsPage: View {
         .listRowBackground(palette.card.color)
     }
 
-    private func action(id: String, title: String, symbol: String, enabled: Bool) -> some View {
-        Button { Task { await model.perform(id) } } label: {
+    private func action(id: String, title: String, symbol: String, enabled: Bool, isDestructive: Bool = false) -> some View {
+        let tint = isDestructive ? palette.danger.color : palette.foreground.color
+        let iconTint = isDestructive ? palette.danger.color : palette.icon.color
+        return Button { Task { await model.perform(id) } } label: {
             HStack(spacing: 12) {
                 Image(systemName: symbol)
-                    .foregroundStyle(palette.icon.color)
+                    .foregroundStyle(iconTint)
                     .frame(width: 24)
                 Text(title)
                     .font(.body)
-                    .foregroundStyle(palette.foreground.color)
+                    .foregroundStyle(tint)
                 Spacer()
             }
             .contentShape(Rectangle())

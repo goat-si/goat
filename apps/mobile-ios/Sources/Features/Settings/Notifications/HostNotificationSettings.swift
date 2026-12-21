@@ -24,11 +24,15 @@ public enum TurnCompleteNotificationMode: String, Equatable, Sendable, CaseItera
 
     /// HostNotificationSettingsSection.tsx:129-137.
     public var label: String {
+        localizedLabel()
+    }
+
+    public func localizedLabel(locale: Locale? = nil) -> String {
         switch self {
-        case .off: "Off"
-        case .unfocused: "When unfocused"
-        case .longOnly: "Long runs only (1m+)"
-        case .always: "Always"
+        case .off: SettingsL10n.string("notifications_turn_mode_off", en: "Off", ko: "끄기", locale: locale)
+        case .unfocused: SettingsL10n.string("notifications_turn_mode_unfocused", en: "When unfocused", ko: "포커스 없을 때", locale: locale)
+        case .longOnly: SettingsL10n.string("notifications_turn_mode_long_only", en: "Long runs only (1m+)", ko: "긴 작업만 (1분 이상)", locale: locale)
+        case .always: SettingsL10n.string("notifications_turn_mode_always", en: "Always", ko: "항상", locale: locale)
         }
     }
 }
@@ -50,6 +54,8 @@ public struct HostNotificationSettings: Equatable, Sendable {
     public var muteExemptNeedsYou: Bool
     /// Which agents may alert this account (goat2 #6446). Nil: the computer did not send it, which reads as all agents.
     public var agentScope: AgentNotificationScope?
+    /// When `true`, redact sensitive message snippets from outbound push and desktop notifications (goat2 #6886).
+    public var hidePreviews: Bool
 
     public init(
         quietHours: HostQuietHours? = nil,
@@ -58,7 +64,8 @@ public struct HostNotificationSettings: Equatable, Sendable {
         awayAfterSecs: Int = 60,
         heldEscalationSecs: Int = 30,
         muteExemptNeedsYou: Bool = true,
-        agentScope: AgentNotificationScope? = nil
+        agentScope: AgentNotificationScope? = nil,
+        hidePreviews: Bool = false
     ) {
         self.agentScope = agentScope
         self.quietHours = quietHours
@@ -67,6 +74,7 @@ public struct HostNotificationSettings: Equatable, Sendable {
         self.awayAfterSecs = awayAfterSecs
         self.heldEscalationSecs = heldEscalationSecs
         self.muteExemptNeedsYou = muteExemptNeedsYou
+        self.hidePreviews = hidePreviews
     }
 
     /// A missing window reads as off, 22:00-08:00 (HostNotificationSettingsSection.tsx:128).
