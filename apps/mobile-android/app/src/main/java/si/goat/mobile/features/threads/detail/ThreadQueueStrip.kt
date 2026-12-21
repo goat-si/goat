@@ -29,6 +29,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,14 +48,17 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.features.liveview.overlay.Wave11FComputerUseHistoryDialog
-import si.goat.mobile.features.threads.ThreadFeedItem
+import si.goat.mobile.features.liveview.overlay.Wave11FThreadSurfaces
+import si.goat.mobile.features.threads.ComposerModelOption
+import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.threads.ThreadFeedRunStatus
-import si.goat.mobile.features.threads.ThreadWorkspaceStrategy
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
+import si.goat.mobile.designsystem.components.GoatHeaderCircleButton
 import si.goat.mobile.designsystem.components.GoatPillButton
 import si.goat.mobile.designsystem.components.GoatPrimaryButton
 import si.goat.mobile.designsystem.components.GoatTextField
@@ -352,10 +356,7 @@ internal fun ThreadWorktreeSetupSlot(
     var detailsOpen by remember(snapshot?.threadId) { mutableStateOf(false) }
     val turnStarted = feed.rows.any { it is ThreadFeedRow.Working || it is ThreadFeedRow.Thinking }
     val onWorkLocally: (() -> Unit)? = if (controlCoordinator.isAvailable) {
-        {
-            controller.cancelWorktreeSetup()
-            controlCoordinator.changeThreadWorkspace(ThreadWorkspaceStrategy.Root())
-        }
+        { controller.cancelWorktreeSetupAndWorkLocally(controlCoordinator) }
     } else {
         null
     }
@@ -383,10 +384,11 @@ internal fun ThreadWorktreeSetupSlot(
     }
 }
 
-/** Renders the server-queued message strip above the composer when server-queued turns exist. */
+/** Renders the server-queued message / held-turn strip above the composer when active. */
 @Composable
 internal fun ThreadQueueStripSlot(
     outbox: List<OutboxMessageItem>,
+    heldTurnId: String? = null,
     canOperateThread: Boolean,
     controlCoordinator: ThreadControlCoordinator,
     onCancelOutbox: (String) -> Unit,
@@ -394,10 +396,11 @@ internal fun ThreadQueueStripSlot(
     val serverQueued = remember(outbox) {
         outbox.filter { ThreadControlCoordinator.isServerQueuedInputId(it.id) }
     }
-    if (serverQueued.isEmpty() || !controlCoordinator.isAvailable) return
+    if ((serverQueued.isEmpty() && heldTurnId.isNullOrBlank()) || !controlCoordinator.isAvailable) return
     val serverIds = remember(serverQueued) { serverQueued.map { it.id } }
     ThreadQueueStrip(
         queuedItems = serverQueued,
+        heldTurnId = heldTurnId,
         canOperateThread = canOperateThread,
         onEdit = { id, text -> controlCoordinator.editQueuedInput(id, text) },
         onMoveUp = { id -> controlCoordinator.moveQueuedInputUp(serverIds, id) },
@@ -409,15 +412,19 @@ internal fun ThreadQueueStripSlot(
     )
 }
 
-/** Resolves the thread's workspace root from [coreClient] for ProposedPlan "Save to workspace". */
-internal fun resolveThreadWorkspaceRoot(coreClient: GoatCoreClient, ref: GoatThreadRef): String? {
-    val summary = coreClient.workspace.value.threads.firstOrNull { s ->
+/** Resolves the thread's workspace root from [workspace] for ProposedPlan "Save to workspace". */
+internal fun resolveThreadWorkspaceRoot(workspace: WorkspaceSnapshot, ref: GoatThreadRef): String? {
+    val summary = workspace.threads.firstOrNull { s ->
         val parsed = HostScopedThreadId.parse(s.id, s.environmentId)
         parsed.threadId == ref.threadId && (ref.environmentId.isBlank() || parsed.environmentId == ref.environmentId)
     }
     return summary?.threadCwd?.takeIf { it.isNotBlank() }
         ?: summary?.workspaceRoot?.takeIf { it.isNotBlank() }
 }
+
+/** Resolves the thread's workspace root from [coreClient]'s current workspace snapshot. */
+internal fun resolveThreadWorkspaceRoot(coreClient: GoatCoreClient, ref: GoatThreadRef): String? =
+    resolveThreadWorkspaceRoot(coreClient.workspace.value, ref)
 
 /** Navigates to the Scheduled Tasks settings route when the person taps "Open automation". */
 internal fun openAutomationSettings(navigator: GoatNavigator): ((String) -> Unit)? =
@@ -461,5 +468,57 @@ internal fun ThreadComputerUseHistorySlot(
     Wave11FComputerUseHistoryDialog(
         entries = entries,
         onDismiss = onDismiss,
+    )
+}
+
+private data class ThreadModelPickerSlice(
+    val showSheet: Boolean,
+    val availableModels: List<ComposerModelOption>,
+    val selection: ComposerSelection,
+)
+
+@Composable
+internal fun ThreadBoardBindingSync(
+    viewModel: ThreadViewModel,
+    wave11f: Wave11FThreadSurfaces,
+) {
+    val boardBinding by wave11f.board.collectAsStateWithLifecycle()
+    LaunchedEffect(viewModel, boardBinding != null) {
+        viewModel.setHasBoard(boardBinding != null)
+    }
+}
+
+@Composable
+internal fun ThreadModelPickerSlot(viewModel: ThreadViewModel) {
+    val pickerFlow = remember(viewModel) {
+        viewModel.uiState
+            .map { ThreadModelPickerSlice(it.showModelPickerSheet, it.availableModels, it.composerSelection) }
+            .distinctUntilChanged()
+    }
+    val initial = remember(viewModel) {
+        val current = viewModel.uiState.value
+        ThreadModelPickerSlice(current.showModelPickerSheet, current.availableModels, current.composerSelection)
+    }
+    val picker by pickerFlow.collectAsStateWithLifecycle(initialValue = initial)
+    if (picker.showSheet) {
+        ComposerModelPickerSheet(
+            models = picker.availableModels,
+            selection = picker.selection,
+            onSelect = viewModel::updateComposerSelection,
+            onDismiss = viewModel::dismissModelPicker,
+        )
+    }
+}
+
+@Composable
+internal fun JumpToBottomPill(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    GoatHeaderCircleButton(
+        icon = Icons.Rounded.KeyboardArrowDown,
+        contentDescription = "Scroll to end",
+        onClick = onClick,
+        modifier = modifier,
     )
 }

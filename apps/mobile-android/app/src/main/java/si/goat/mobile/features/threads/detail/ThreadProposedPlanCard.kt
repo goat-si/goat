@@ -212,10 +212,11 @@ fun ThreadProposedPlanCard(
     canOperateThread: Boolean,
     workspaceRoot: String?,
     isStreaming: Boolean,
-    onApprove: () -> Unit,
-    onRevise: (feedback: String) -> Unit,
+    onApprove: suspend () -> CoreActionResult,
+    onRevise: suspend (feedback: String) -> CoreActionResult,
     onSaveToWorkspace: suspend (relativePath: String) -> CoreActionResult,
     onCopy: (String) -> Unit,
+    planKey: String = markdown,
     onOpenThreadLink: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -227,17 +228,19 @@ fun ThreadProposedPlanCard(
     val lineCount = remember(markdown) { markdown.lines().size }
     val canCollapse = markdown.length > 900 || lineCount > 20
 
-    var expanded by remember(markdown) { mutableStateOf(false) }
-    var showReviseEditor by remember { mutableStateOf(false) }
-    var revisionFeedback by remember { mutableStateOf("") }
-    var showSaveDialog by remember { mutableStateOf(false) }
-    var savePath by remember { mutableStateOf("plan.md") }
-    var saving by remember { mutableStateOf(false) }
-    var actionStatus by remember { mutableStateOf<String?>(null) }
-    var actionError by remember { mutableStateOf<String?>(null) }
-    var decided by remember { mutableStateOf(false) }
+    var expanded by remember(planKey) { mutableStateOf(false) }
+    var showReviseEditor by remember(planKey) { mutableStateOf(false) }
+    var revisionFeedback by remember(planKey) { mutableStateOf("") }
+    var showSaveDialog by remember(planKey) { mutableStateOf(false) }
+    var savePath by remember(planKey) { mutableStateOf("plan.md") }
+    var saving by remember(planKey) { mutableStateOf(false) }
+    var submittingDecision by remember(planKey) { mutableStateOf(false) }
+    var actionStatus by remember(planKey) { mutableStateOf<String?>(null) }
+    var actionError by remember(planKey) { mutableStateOf<String?>(null) }
+    var saveDialogError by remember(planKey) { mutableStateOf<String?>(null) }
+    var decided by remember(planKey) { mutableStateOf(false) }
 
-    val actionsEnabled = canOperateThread && !isStreaming && !saving
+    val actionsEnabled = canOperateThread && !isStreaming && !saving && !submittingDecision
     val canSave = actionsEnabled && !workspaceRoot.isNullOrBlank()
     val visibleMarkdown = if (canCollapse && !expanded) {
         bodyMarkdown.lineSequence().take(10).joinToString("\n")
@@ -316,14 +319,36 @@ fun ThreadProposedPlanCard(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 GoatPrimaryButton(
-                    text = if (decided) "Approved" else "Approve & Proceed",
+                    text = when {
+                        submittingDecision -> "Sending…"
+                        decided -> "Approved"
+                        else -> "Approve & Proceed"
+                    },
                     enabled = actionsEnabled && !decided,
                     onClick = {
-                        decided = true
+                        if (submittingDecision || decided) return@GoatPrimaryButton
+                        submittingDecision = true
                         showReviseEditor = false
                         actionError = null
-                        actionStatus = "Plan approved."
-                        onApprove()
+                        scope.launch {
+                            val result = try {
+                                onApprove()
+                            } finally {
+                                submittingDecision = false
+                            }
+                            when (result) {
+                                CoreActionResult.Accepted -> {
+                                    decided = true
+                                    actionStatus = "Plan approved."
+                                }
+                                is CoreActionResult.QueuedOffline -> {
+                                    decided = true
+                                    actionStatus = result.message
+                                }
+                                is CoreActionResult.Rejected -> actionError = result.message
+                                is CoreActionResult.Unavailable -> actionError = result.reason
+                            }
+                        }
                     },
                 )
                 GoatPillButton(
@@ -339,6 +364,7 @@ fun ThreadProposedPlanCard(
                     enabled = canSave,
                     onClick = {
                         actionError = null
+                        saveDialogError = null
                         showSaveDialog = true
                     },
                 )
@@ -362,11 +388,31 @@ fun ThreadProposedPlanCard(
                             text = if (revisionFeedback.isBlank()) "Reject plan" else "Send revision",
                             enabled = actionsEnabled,
                             onClick = {
+                                if (submittingDecision) return@GoatPrimaryButton
                                 val text = revisionFeedback.trim()
-                                revisionFeedback = ""
-                                showReviseEditor = false
-                                actionStatus = if (text.isEmpty()) "Plan rejected." else "Revision requested."
-                                onRevise(text)
+                                submittingDecision = true
+                                actionError = null
+                                scope.launch {
+                                    val result = try {
+                                        onRevise(text)
+                                    } finally {
+                                        submittingDecision = false
+                                    }
+                                    when (result) {
+                                        CoreActionResult.Accepted -> {
+                                            revisionFeedback = ""
+                                            showReviseEditor = false
+                                            actionStatus = if (text.isEmpty()) "Plan rejected." else "Revision requested."
+                                        }
+                                        is CoreActionResult.QueuedOffline -> {
+                                            revisionFeedback = ""
+                                            showReviseEditor = false
+                                            actionStatus = result.message
+                                        }
+                                        is CoreActionResult.Rejected -> actionError = result.message
+                                        is CoreActionResult.Unavailable -> actionError = result.reason
+                                    }
+                                }
                             },
                         )
                         GoatPillButton(
@@ -409,11 +455,22 @@ fun ThreadProposedPlanCard(
                     )
                     GoatTextField(
                         value = savePath,
-                        onValueChange = { savePath = it },
+                        onValueChange = {
+                            savePath = it
+                            saveDialogError = null
+                        },
                         placeholder = "plan.md",
                         enabled = !saving,
                         singleLine = true,
                     )
+                    saveDialogError?.let { err ->
+                        Text(
+                            text = err,
+                            style = PendingNoteStyle,
+                            color = colors.danger,
+                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                        )
+                    }
                 }
             },
             confirmButton = {
@@ -422,7 +479,7 @@ fun ThreadProposedPlanCard(
                     onClick = {
                         val targetPath = savePath.trim()
                         saving = true
-                        actionError = null
+                        saveDialogError = null
                         scope.launch {
                             val result = try {
                                 onSaveToWorkspace(targetPath)
@@ -434,8 +491,8 @@ fun ThreadProposedPlanCard(
                                     showSaveDialog = false
                                     actionStatus = "Plan saved to workspace ($targetPath)."
                                 }
-                                is CoreActionResult.Rejected -> actionError = result.message
-                                is CoreActionResult.Unavailable -> actionError = result.reason
+                                is CoreActionResult.Rejected -> saveDialogError = result.message
+                                is CoreActionResult.Unavailable -> saveDialogError = result.reason
                                 is CoreActionResult.QueuedOffline -> {
                                     showSaveDialog = false
                                     actionStatus = result.message
