@@ -32,6 +32,7 @@ internal class LiveGoatCoreClientOutboxSync(
     private val oldestLoadedSeqByThread: ConcurrentHashMap<String, Long>,
     private val frames: LiveGoatCoreClientFrames,
     private val isConnected: (String) -> Boolean,
+    private val isAttachedSocketCurrent: (String, String) -> Boolean = { envId, _ -> isConnected(envId) },
     private val resolveRouteTarget: (String?) -> LiveGoatCoreClientRuntime.ResolvedRouteTarget?,
     private val activeEnvironmentIdProvider: () -> String?,
     private val resolveTransportAndMachine: (String?) -> Pair<String?, JSONObject?>,
@@ -44,9 +45,11 @@ internal class LiveGoatCoreClientOutboxSync(
     private val loadingOlderThreads = ConcurrentHashMap.newKeySet<String>()
     private val baselineOnlyThreads = ConcurrentHashMap.newKeySet<String>()
 
-    /** Diagnostic counter for full `read_page` JSON parses performed by [loadThreadPage]. */
     internal val readPageFullParseCount = AtomicLong(0L)
     @Volatile internal var onEnsureRemoteProviders: ((String, JSONObject) -> Unit)? = null
+    @Volatile internal var attachmentUploader: ((String) -> si.goat.mobile.core.media.LiveAttachmentUpload)? = null
+    @Volatile internal var onAttachmentBoundToLogicalEnv: ((String, String, String, String) -> Unit)? = null
+    @Volatile internal var appStorageDirsProvider: () -> List<java.io.File> = { emptyList() }
 
     @Volatile private var baselineSurfacesOverride: LiveGoatCoreClientSurfaces? = null
     @Volatile private var cachedDirectBaselineStore: RustThreadBaselineStore? = null
@@ -213,20 +216,13 @@ internal class LiveGoatCoreClientOutboxSync(
             val label = ComposerModelOption.resolve(models, rawSelection.modelId, rawSelection.providerInstanceId)?.label
                 ?: rawSelection.modelLabel.ifBlank { rawSelection.modelId }
             rawSelection.copy(modelLabel = label)
-        } else {
-            rawSelection
-        }
+        } else rawSelection
         return ThreadDetailSnapshot(
-            threadId = scopedThreadId,
-            title = summary?.title?.takeIf { it.isNotBlank() } ?: "Thread",
-            environmentName = resolveEnvironmentName(scoped, summary),
-            modelLabel = selection.modelLabel,
-            composerSelection = selection,
-            availableModels = models,
-            isStreaming = false,
-            items = emptyList(),
-            isOffline = workspaceFlow.value.isOffline,
-            projectName = summary?.projectName.orEmpty(),
+            threadId = scopedThreadId, title = summary?.title?.takeIf { it.isNotBlank() } ?: "Thread",
+            environmentName = resolveEnvironmentName(scoped, summary), modelLabel = selection.modelLabel,
+            composerSelection = selection, availableModels = models, isStreaming = false, items = emptyList(),
+            isOffline = workspaceFlow.value.isOffline || !isConnected(scoped.environmentId),
+            projectName = summary?.projectName.orEmpty(), hasLoadedHistory = false,
         )
     }
 
@@ -267,47 +263,40 @@ internal class LiveGoatCoreClientOutboxSync(
         }
     }
 
+    suspend fun hydrateCachedBaselineOnly(scopedThreadId: String) {
+        val scoped = resolveScopedThreadId(scopedThreadId)
+        val cur = threadFlows[scoped.compositeId]?.value
+        if ((cur?.hasLoadedHistory == true && !cur.items.isEmpty()) || scoped.environmentId.isBlank() || scoped.threadId.isBlank()) return
+        loadCachedThreadBaseline(scoped.environmentId, scoped.threadId)?.let { (cachedPage, cachedRaw) ->
+            if (cachedPage.items.isNotEmpty()) applyLoadedThreadPage(scoped, null, cachedPage, cachedRaw, fromBaselineCache = true)
+        }
+    }
+
     suspend fun loadThreadPage(scopedThreadId: String) {
         val scoped = resolveScopedThreadId(scopedThreadId)
         val (transportEnv, machineRef) = resolveTransportAndMachine(scoped.environmentId.ifBlank { null })
-        if (transportEnv != null && machineRef != null) {
-            onEnsureRemoteProviders?.invoke(transportEnv, machineRef)
-        }
-        if (threadFlows[scoped.compositeId]?.value?.items.isNullOrEmpty() &&
-            scoped.environmentId.isNotBlank() &&
-            scoped.threadId.isNotBlank()
-        ) {
+        if (transportEnv != null && machineRef != null) onEnsureRemoteProviders?.invoke(transportEnv, machineRef)
+        if (threadFlows[scoped.compositeId]?.value?.items.isNullOrEmpty() && scoped.environmentId.isNotBlank() && scoped.threadId.isNotBlank()) {
             loadCachedThreadBaseline(scoped.environmentId, scoped.threadId)?.let { (cachedPage, cachedRaw) ->
-                if (cachedPage.items.isNotEmpty()) {
-                    applyLoadedThreadPage(
-                        scoped = scoped,
-                        transportEnv = transportEnv,
-                        page = cachedPage,
-                        rawJson = cachedRaw,
-                        fromBaselineCache = true,
-                    )
-                }
+                if (cachedPage.items.isNotEmpty()) applyLoadedThreadPage(scoped, transportEnv, cachedPage, cachedRaw, fromBaselineCache = true)
             }
         }
         val params = JSONObject().apply {
-            put("threadId", scoped.threadId)
-            put("before", MAX_SAFE_WIRE_INTEGER)
-            put("limit", DEFAULT_PAGE_LIMIT)
+            put("threadId", scoped.threadId); put("before", MAX_SAFE_WIRE_INTEGER); put("limit", DEFAULT_PAGE_LIMIT)
             machineRef?.let { put("machine", it) }
         }
-        val res = performCanonicalRpc(transportEnv, LiveGoatCoreClient.METHOD_READ_PAGE, params, null)
-        if (res is CoreValueResult.Success) {
-            readPageFullParseCount.incrementAndGet()
-            val page = LiveGoatCoreClientProjections.parseThreadPage(res.value)
-            applyLoadedThreadPage(
-                scoped = scoped,
-                transportEnv = transportEnv,
-                page = page,
-                rawJson = res.value,
-                fromBaselineCache = false,
-            )
-            val baselineSeq = page.maxSeq.takeIf { it > 0L } ?: latestSeqByThread[scoped.compositeId] ?: 0L
-            saveCachedThreadBaseline(scoped.environmentId, scoped.threadId, baselineSeq, res.value)
+        when (val res = performCanonicalRpc(transportEnv, LiveGoatCoreClient.METHOD_READ_PAGE, params, null)) {
+            is CoreValueResult.Success -> {
+                readPageFullParseCount.incrementAndGet()
+                val page = LiveGoatCoreClientProjections.parseThreadPage(res.value)
+                applyLoadedThreadPage(scoped, transportEnv, page, res.value, fromBaselineCache = false)
+                val baselineSeq = page.maxSeq.takeIf { it > 0L } ?: latestSeqByThread[scoped.compositeId] ?: 0L
+                saveCachedThreadBaseline(scoped.environmentId, scoped.threadId, baselineSeq, res.value)
+            }
+            is CoreValueResult.Failure -> threadFlows[scoped.compositeId]?.update { current ->
+                if (current == null || current.hasLoadedHistory || current.items.isNotEmpty()) current
+                else current.copy(isOffline = !isConnected(scoped.environmentId) || res.isUnavailable, loadError = if (res.isUnavailable) null else res.message)
+            }
         }
     }
 
@@ -385,11 +374,13 @@ internal class LiveGoatCoreClientOutboxSync(
             }
             hasMoreHistoryByThread[scoped.compositeId] = if (hadOlderPages) (hasMoreHistoryByThread[scoped.compositeId] ?: true) else pageHasMore
         }
-        val outbox = LiveGoatCoreClientProjections.projectOutboxItems(
-            bridge.listOutboxEntries(transportEnv),
-            scoped.environmentId,
-            scoped.threadId,
+        val serverQueueState = si.goat.mobile.features.threads.ServerQueueAndHoldStore.recordPage(scoped.compositeId, rawJson)
+        val rawOutboxEntries = bridge.listOutboxEntries(transportEnv)
+        val localOutbox = OutboxAttachmentUploadHelper.hydratePendingOutboxAttachments(
+            LiveGoatCoreClientProjections.projectOutboxItems(rawOutboxEntries, scoped.environmentId, scoped.threadId),
+            rawOutboxEntries,
         )
+        val outbox = si.goat.mobile.features.threads.ServerQueueAndHoldStore.mergeOutbox(serverQueueState.queuedInputs, localOutbox)
         val connected = isConnected(scoped.environmentId)
         val cardRunning = workspaceFlow.value.threads.firstOrNull { it.id == scoped.compositeId }?.isRunning == true
         val nextIsStreaming = if (fromBaselineCache && !connected) {
@@ -477,6 +468,8 @@ internal class LiveGoatCoreClientOutboxSync(
                 pendingResends = page.pendingResends,
                 pendingApprovals = page.foldApprovals,
                 pendingUserInputs = page.foldUserInputs,
+                hasLoadedHistory = true,
+                loadError = null,
             )
         }
         if (appliedBaseline) baselineOnlyThreads.add(scoped.compositeId)
@@ -587,15 +580,25 @@ internal class LiveGoatCoreClientOutboxSync(
                         "model-${entry.clientRequestId}")
                 }
             } else null
+            val rawRemote = params.optJSONObject("machine")?.optString("nodeId")?.takeIf { it.isNotBlank() }
+            val logicalEnv = rawRemote?.let {
+                LiveGoatCoreClientProjections.canonicalizeMachineNodeId(it, frames.localNodeIdToEnvironmentIdSnapshot()) ?: it
+            } ?: entry.environmentId
             if (sync is CoreValueResult.Success && config != null) {
-                val rawRemote = params.optJSONObject("machine")?.optString("nodeId")?.takeIf { it.isNotBlank() }
-                val logicalEnv = rawRemote?.let {
-                    LiveGoatCoreClientProjections.canonicalizeMachineNodeId(it, frames.localNodeIdToEnvironmentIdSnapshot()) ?: it
-                } ?: entry.environmentId
                 frames.threadModels.applyConfirmedOutboxSwitch(HostScopedThreadId.format(logicalEnv, entry.threadId), config)
             }
-            val result = if (sync is CoreValueResult.Failure) sync
-                else performCanonicalRpc(attached.environmentId, method, params, entry.clientRequestId)
+            val preparedSend = if (sync is CoreValueResult.Failure) null else if (method == LiveGoatCoreClient.METHOD_SEND_INPUT) {
+                OutboxAttachmentUploadHelper.prepareParamsForDispatch(
+                    parsed, params, attached.environmentId, logicalEnv, entry.threadId, attached.socketId,
+                    { isAttachedSocketCurrent(attached.environmentId, attached.socketId) },
+                    attachmentUploader, onAttachmentBoundToLogicalEnv, appStorageDirsProvider(),
+                )
+            } else CoreValueResult.Success(params)
+            val result = when {
+                sync is CoreValueResult.Failure -> sync
+                preparedSend is CoreValueResult.Failure -> preparedSend
+                else -> performCanonicalRpc(attached.environmentId, method, (preparedSend as CoreValueResult.Success).value, entry.clientRequestId)
+            }
             when (val res = result) {
                 is CoreValueResult.Success -> bridge.ackOutboxDelivered(entry.clientRequestId, clockMs())
                 is CoreValueResult.Failure -> {
@@ -625,7 +628,14 @@ internal class LiveGoatCoreClientOutboxSync(
         val activeEnv = activeEnvironmentIdProvider().orEmpty()
         for ((scopedId, flow) in threadFlows) {
             val parsed = HostScopedThreadId.parse(scopedId, activeEnv)
-            val items = LiveGoatCoreClientProjections.projectOutboxItems(entries, parsed.environmentId, parsed.threadId)
+            val localItems = OutboxAttachmentUploadHelper.hydratePendingOutboxAttachments(
+                LiveGoatCoreClientProjections.projectOutboxItems(entries, parsed.environmentId, parsed.threadId),
+                entries,
+            )
+            val items = si.goat.mobile.features.threads.ServerQueueAndHoldStore.mergeOutbox(
+                si.goat.mobile.features.threads.ServerQueueAndHoldStore.serverQueuedFor(scopedId),
+                localItems,
+            )
             flow.update { current -> current?.copy(outbox = items) }
         }
     }
@@ -645,32 +655,24 @@ internal class LiveGoatCoreClientOutboxSync(
         /** Single-pass scan for `"machine".name` and lifecycle `"lines"` without full double-parse. */
         internal fun extractPageThreadMetadata(rawJson: String, projectNames: Map<String, String> = emptyMap()): PageThreadMetadata {
             val (arrayStart, topMachineName) = scanPageEnvelope(rawJson)
-            if (arrayStart == null || LIFECYCLE_LINE_MARKERS.none { rawJson.contains(it) }) {
-                return PageThreadMetadata(environmentName = topMachineName)
-            }
+            if (arrayStart == null || LIFECYCLE_LINE_MARKERS.none { rawJson.contains(it) }) return PageThreadMetadata(environmentName = topMachineName)
             val extracted = ArrayList<JSONObject>(3)
-            val len = rawJson.length
-            var i = arrayStart + 1
+            val len = rawJson.length; var i = arrayStart + 1
             while (i < len) {
                 i = skipWhitespace(rawJson, i)
                 if (i >= len || rawJson[i] == ']') break
                 if (rawJson[i] == ',') { i++; continue }
-                val elemStart = i
-                val elemEnd = skipJsonValueEnd(rawJson, elemStart)
+                val elemStart = i; val elemEnd = skipJsonValueEnd(rawJson, elemStart)
                 if (elemEnd < 0) break
                 if (rawJson[elemStart] == '{' && containsAnyMarkerInRange(rawJson, elemStart, elemEnd)) {
                     val obj = runCatching { JSONObject(rawJson.substring(elemStart, elemEnd)) }.getOrNull()
                     val tag = obj?.optString("type", "")
-                    if (obj != null && (tag == "thread.created" || tag == "thread.changed" || tag == "provider.switched" || tag == "checkpoint")) {
-                        extracted.add(obj)
-                    }
+                    if (obj != null && (tag == "thread.created" || tag == "thread.changed" || tag == "provider.switched" || tag == "checkpoint")) extracted.add(obj)
                 }
                 i = elemEnd
             }
             extracted.sortBy { it.optLong("seq", 0L) }
-            var title: String? = null
-            var envName: String? = topMachineName
-            var projectName: String? = null
+            var title: String? = null; var envName: String? = topMachineName; var projectName: String? = null
             for (obj in extracted) {
                 when (obj.optString("type", "")) {
                     "checkpoint" -> {
@@ -752,31 +754,21 @@ internal class LiveGoatCoreClientOutboxSync(
             LIFECYCLE_LINE_MARKERS.any { m -> raw.indexOf(m, start) in start until (endExclusive - m.length + 1) }
 
         private fun skipWhitespace(raw: String, start: Int): Int {
-            var i = start
-            while (i < raw.length && raw[i] <= ' ') i++
-            return i
+            var i = start; while (i < raw.length && raw[i] <= ' ') i++; return i
         }
 
         private fun scanStringClosingQuote(raw: String, startAfterQuote: Int): Int {
             var i = startAfterQuote
-            while (i < raw.length) {
-                when (raw[i]) {
-                    '\\' -> i += 2
-                    '"' -> return i
-                    else -> i++
-                }
-            }
+            while (i < raw.length) { when (raw[i]) { '\\' -> i += 2; '"' -> return i; else -> i++ } }
             return -1
         }
 
         private fun skipJsonValueEnd(raw: String, start: Int): Int {
-            val len = raw.length
-            if (start >= len) return -1
+            val len = raw.length; if (start >= len) return -1
             return when (raw[start]) {
                 '"' -> scanStringClosingQuote(raw, start + 1).let { if (it < 0) -1 else it + 1 }
                 '{', '[' -> {
-                    var depth = 1
-                    var i = start + 1
+                    var depth = 1; var i = start + 1
                     while (i < len && depth > 0) {
                         when (raw[i]) {
                             '"' -> { val end = scanStringClosingQuote(raw, i + 1); if (end < 0) return -1; i = end + 1 }
@@ -788,8 +780,7 @@ internal class LiveGoatCoreClientOutboxSync(
                     if (depth == 0) i else -1
                 }
                 else -> {
-                    var i = start
-                    while (i < len && raw[i] != ',' && raw[i] != '}' && raw[i] != ']' && raw[i] > ' ') i++
+                    var i = start; while (i < len && raw[i] != ',' && raw[i] != '}' && raw[i] != ']' && raw[i] > ' ') i++
                     if (i == start) -1 else i
                 }
             }

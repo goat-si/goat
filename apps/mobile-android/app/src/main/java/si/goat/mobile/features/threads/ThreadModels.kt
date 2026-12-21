@@ -212,7 +212,8 @@ data class ComposerSelection(
     val effort: String = "",
     val mode: String = "",
     val providerInstanceId: String? = null,
-    val runtimeMode: String = "Full access",
+    val runtimeMode: String = ComposerRuntimeMode.DEFAULT.englishLabel,
+    val optionSelections: Map<String, ComposerOptionValue> = emptyMap(),
 )
 
 enum class SuggestionTrigger(val prefix: Char) {
@@ -314,4 +315,8 @@ data class ThreadDetailSnapshot(
     val localWorkspaceAvailable: Boolean = true,
     val projectName: String = "",
     val runBoundaries: List<ThreadRunBoundary> = emptyList(),
+    /** False on synthetic placeholder snapshots until cache or `read_page` hydrates history. */
+    val hasLoadedHistory: Boolean = true,
+    /** Non-null when `read_page` failed while uncached (distinct from offline). */
+    val loadError: String? = null,
 )

@@ -90,6 +90,10 @@ internal class LiveThreadModels(
 
     @Synchronized
     fun card(key: String, card: JSONObject) {
+        val queueState = ServerQueueAndHoldStore.recordCard(key, card)
+        if (queueState.queuedInputs.isNotEmpty() || card.has("queuedInputs")) {
+            syncServerQueueToThreadFlow(key, queueState.queuedInputs)
+        }
         val engine = card.optJSONObject("engine") ?: return
         val seq = card.optLong("appliedSeq", 0)
         val currentVersion = versions[key] ?: 0L
@@ -103,14 +107,30 @@ internal class LiveThreadModels(
     fun current(key: String): ComposerSelection = selected[key] ?: ComposerSelection()
 
     fun clearEnvironment(id: String) {
+        ServerQueueAndHoldStore.clearEnvironment(id)
         (selected.keys + versions.keys + pendingSwitches.keys).filter { it.startsWith("$id::") }.forEach(::remove)
         providers(id)
     }
 
     fun remove(key: String) {
+        ServerQueueAndHoldStore.remove(key)
         versions.remove(key)
         pendingSwitches.remove(key)
         update(key, ComposerSelection())
+    }
+
+    private fun syncServerQueueToThreadFlow(key: String, serverQueued: List<OutboxMessageItem>) {
+        threads[key]?.update { current ->
+            if (current == null) {
+                null
+            } else {
+                val localOnly = current.outbox.filterNot {
+                    si.goat.mobile.features.threads.detail.ThreadControlCoordinator.isServerQueuedInputId(it.id)
+                }
+                val merged = ServerQueueAndHoldStore.mergeOutbox(serverQueued, localOnly)
+                if (merged == current.outbox) current else current.copy(outbox = merged)
+            }
+        }
     }
 
     @Synchronized
@@ -162,6 +182,9 @@ internal class LiveThreadModels(
 
     @Synchronized
     fun line(key: String, line: JSONObject) {
+        if (ServerQueueAndHoldStore.applyLiveLine(key, line)) {
+            syncServerQueueToThreadFlow(key, ServerQueueAndHoldStore.serverQueuedFor(key))
+        }
         val seq = line.optLong("seq", 0)
         if (seq <= (versions[key] ?: 0L)) return
         val payload = when (line.string("type")) {
@@ -212,6 +235,10 @@ internal class LiveThreadModels(
         val ma = a.mode.trim()
         val mb = b.mode.trim()
         if (ma.isNotEmpty() && mb.isNotEmpty() && !ma.equals(mb, ignoreCase = true)) return false
+        val ra = ComposerRuntimeMode.fromRaw(a.runtimeMode)
+        val rb = ComposerRuntimeMode.fromRaw(b.runtimeMode)
+        if (ra != null && rb != null && ra != rb) return false
+        if (a.optionSelections != b.optionSelections) return false
         return true
     }
 
@@ -226,8 +253,16 @@ internal class LiveThreadModels(
             "default" -> "Code"
             else -> null
         }
+        val runtimeMode = ComposerRuntimeMode.canonicalLabel(engine.string("runtimeMode"))
         if (selection == null) {
-            return if (mode != null) fallback.copy(mode = mode) else null
+            return if (mode != null || runtimeMode != null) {
+                fallback.copy(
+                    mode = mode ?: fallback.mode,
+                    runtimeMode = runtimeMode ?: fallback.runtimeMode,
+                )
+            } else {
+                null
+            }
         }
         val instance = selection.string("instanceId")
             ?: engine.string("providerInstanceId")
@@ -244,16 +279,27 @@ internal class LiveThreadModels(
             providerInstanceId = instance,
         )
         val descriptors = catalog.descriptorsFor(env, instance, slug, fallbackEnvId = wireEnv)
+        val rawOptions = selection.optJSONArray("options")
         val effort = ModelSwitchOptionsSanitizer.extractReasoningEffortLabel(
-            options = selection.optJSONArray("options"),
+            options = rawOptions,
             descriptorRecord = descriptors,
         )
+        val allOptions = ModelSwitchOptionsSanitizer.extractAllOptionSelections(rawOptions)
+        val resolvedMode = when {
+            mode != null -> mode
+            (allOptions["fastMode"] as? ComposerOptionValue.Flag)?.value == true -> "Fast"
+            (allOptions["fastMode"] as? ComposerOptionValue.Flag)?.value == false ||
+                fallback.mode.equals("Fast", ignoreCase = true) -> "Standard"
+            else -> fallback.mode
+        }
         return ComposerSelection(
             modelId = slug,
             modelLabel = option?.label ?: slug,
             effort = effort,
-            mode = mode ?: fallback.mode,
+            mode = resolvedMode,
             providerInstanceId = instance,
+            runtimeMode = runtimeMode ?: fallback.runtimeMode,
+            optionSelections = allOptions,
         )
     }
 

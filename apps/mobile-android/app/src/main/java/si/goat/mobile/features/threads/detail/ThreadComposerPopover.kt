@@ -50,7 +50,9 @@ import si.goat.mobile.features.threads.agents.ComposerTriggerAction
 import si.goat.mobile.features.threads.agents.ComposerTriggerKind
 import si.goat.mobile.features.threads.agents.ComposerTriggerMenuLogic
 import si.goat.mobile.features.threads.agents.MentionKind
+import si.goat.mobile.features.threads.agents.ProviderSlashCommand
 import si.goat.mobile.features.threads.agents.SlashCommandContext
+import si.goat.mobile.features.threads.agents.TriggerCandidate
 import si.goat.mobile.designsystem.components.goatDropShadow
 import si.goat.mobile.designsystem.theme.GoatComposerStyle
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -81,6 +83,7 @@ data class ComposerPopoverRow(
     val action: ComposerTriggerAction? = null,
     val keepsMenuOpen: Boolean = false,
     val inactive: Boolean = false,
+    val contextRecord: ComposerContextWireRecord? = null,
 )
 
 data class ComposerPopoverSection(
@@ -116,7 +119,7 @@ private val DEFAULT_CAPABILITIES: List<ComposerCapabilitySpec> = listOf(
         id = "capability:computer",
         title = "Computer",
         description = "See and operate apps on the connected computer for this turn",
-        insertText = "@computer ",
+        insertText = "[@Computer](capability:computer-use) ",
         icon = ComposerPopoverIcon.COMPUTER,
         aliases = listOf("computer", "computer-use", "desktop", "cua", "screen"),
     ),
@@ -124,7 +127,7 @@ private val DEFAULT_CAPABILITIES: List<ComposerCapabilitySpec> = listOf(
         id = "capability:browser",
         title = "Browser",
         description = "Use the built-in browser for this turn",
-        insertText = "@browser ",
+        insertText = "[@Browser](capability:browser) ",
         icon = ComposerPopoverIcon.BROWSER,
         aliases = listOf("browser", "web", "preview"),
     ),
@@ -132,15 +135,15 @@ private val DEFAULT_CAPABILITIES: List<ComposerCapabilitySpec> = listOf(
         id = "capability:phone",
         title = "Phone",
         description = "See and operate a connected device or simulator for this turn",
-        insertText = "@phone ",
+        insertText = "[@Phone](capability:phone) ",
         icon = ComposerPopoverIcon.PHONE,
         aliases = listOf("phone", "phone-use", "device", "ios", "android", "simulator", "emulator", "mobile"),
     ),
 )
 
 /**
- * Builds the sectioned RN-parity `/` slash commands and `@` capabilities/categories popover state
- * from the active trigger, snapshot suggestions, and thread context (Screenshots 6 & 7).
+ * Builds the sectioned RN-parity `/`, `@`, `$`, and `#` popover state from the active trigger,
+ * live RPC candidates, provider slash catalog, and thread context.
  */
 internal fun buildComposerPopoverState(
     activeTrigger: ActiveTriggerQuery?,
@@ -150,9 +153,19 @@ internal fun buildComposerPopoverState(
     offersClear: Boolean = true,
     offersFork: Boolean = false,
     offersPlanMode: Boolean = false,
+    providerOffersPlan: Boolean = offersPlanMode,
+    reservesFork: Boolean = offersFork,
+    hasCompactableConversation: Boolean = true,
+    providerDriver: String? = null,
+    providerCommands: List<ProviderSlashCommand> = emptyList(),
+    skills: List<TriggerCandidate> = emptyList(),
+    appRecordsBySuggestionId: Map<String, ComposerContextWireRecord.App> = emptyMap(),
+    threadRecordsBySuggestionId: Map<String, ComposerContextWireRecord.Thread> = emptyMap(),
     computerUseUnavailableReason: String? = null,
+    isLoading: Boolean = false,
 ): ComposerPopoverState? {
     if (activeTrigger == null) return null
+    val mergedSkills = mergeSkillCandidatesWithSuggestions(skills, suggestions)
     return when (activeTrigger.trigger) {
         SuggestionTrigger.SLASH -> buildSlashPopoverState(
             trigger = activeTrigger,
@@ -162,42 +175,99 @@ internal fun buildComposerPopoverState(
             offersClear = offersClear,
             offersFork = offersFork,
             offersPlanMode = offersPlanMode,
+            providerOffersPlan = providerOffersPlan,
+            reservesFork = reservesFork,
+            hasCompactableConversation = hasCompactableConversation,
+            providerDriver = providerDriver,
+            providerCommands = providerCommands,
+            skills = mergedSkills,
         )
         SuggestionTrigger.MENTION -> buildMentionPopoverState(
             trigger = activeTrigger,
             suggestions = suggestions,
+            skills = mergedSkills,
+            appRecordsBySuggestionId = appRecordsBySuggestionId,
+            threadRecordsBySuggestionId = threadRecordsBySuggestionId,
             computerUseUnavailableReason = computerUseUnavailableReason,
+            isLoading = isLoading,
         )
-        SuggestionTrigger.SKILL -> buildSimpleTriggerPopoverState(
+        SuggestionTrigger.SKILL -> buildSkillPopoverState(
+            trigger = activeTrigger,
+            skills = mergedSkills,
+            isLoading = isLoading,
+        )
+        SuggestionTrigger.PULL_REQUEST -> buildPullRequestPopoverState(
             trigger = activeTrigger,
             suggestions = suggestions,
-            sectionTitle = "Skills",
-            icon = ComposerPopoverIcon.SKILL,
-            emptyFallback = "No matching skills.",
-        )
-        SuggestionTrigger.PULL_REQUEST -> buildSimpleTriggerPopoverState(
-            trigger = activeTrigger,
-            suggestions = suggestions,
-            sectionTitle = "Pull requests",
-            icon = ComposerPopoverIcon.THREAD,
-            emptyFallback = "No matching pull requests.",
+            isLoading = isLoading,
         )
     }
 }
 
-private fun buildSimpleTriggerPopoverState(
+private fun mergeSkillCandidatesWithSuggestions(
+    skills: List<TriggerCandidate>,
+    suggestions: List<ComposerSuggestion>,
+): List<TriggerCandidate> {
+    val byKey = LinkedHashMap<String, TriggerCandidate>()
+    for (s in skills) byKey.putIfAbsent(s.title.lowercase(Locale.ROOT), s)
+    for (item in suggestions) {
+        if (item.trigger != SuggestionTrigger.SKILL) continue
+        val key = item.title.lowercase(Locale.ROOT)
+        byKey.putIfAbsent(
+            key,
+            TriggerCandidate(
+                id = item.id,
+                kind = MentionKind.SKILL,
+                title = item.title,
+                description = item.subtitle.ifBlank { null },
+                insertText = item.insertText.ifBlank { "$${item.title} " },
+                sortKey = key,
+            ),
+        )
+    }
+    return byKey.values.toList()
+}
+
+private fun buildSkillPopoverState(
+    trigger: ActiveTriggerQuery,
+    skills: List<TriggerCandidate>,
+    isLoading: Boolean,
+): ComposerPopoverState {
+    val ranked = ComposerTriggerMenuLogic.rankSkills(trigger.query, skills)
+    val sections = ranked.map { section ->
+        ComposerPopoverSection(
+            title = section.label,
+            rows = section.rows.map { row ->
+                ComposerPopoverRow(
+                    id = row.id,
+                    title = row.title,
+                    description = row.description.orEmpty(),
+                    insertText = if (row.insertText.endsWith(" ")) row.insertText else "${row.insertText} ",
+                    icon = ComposerPopoverIcon.SKILL,
+                )
+            },
+        )
+    }
+    val empty = if (sections.isEmpty()) {
+        ComposerTriggerMenuLogic.emptyMessage(ComposerTriggerKind.SKILL, trigger.query, loading = isLoading)
+    } else {
+        null
+    }
+    return ComposerPopoverState(trigger = trigger, sections = sections, emptyMessage = empty)
+}
+
+private fun buildPullRequestPopoverState(
     trigger: ActiveTriggerQuery,
     suggestions: List<ComposerSuggestion>,
-    sectionTitle: String,
-    icon: ComposerPopoverIcon,
-    emptyFallback: String,
+    isLoading: Boolean,
 ): ComposerPopoverState {
+    val needle = trigger.query.trim().lowercase(Locale.ROOT)
     val rows = suggestions
-        .filter { it.trigger == trigger.trigger }
+        .filter { it.trigger == SuggestionTrigger.PULL_REQUEST }
         .filter { item ->
-            trigger.query.isEmpty() ||
-                item.title.lowercase(Locale.ROOT).contains(trigger.query) ||
-                item.subtitle.lowercase(Locale.ROOT).contains(trigger.query)
+            needle.isEmpty() ||
+                item.title.lowercase(Locale.ROOT).contains(needle) ||
+                item.subtitle.lowercase(Locale.ROOT).contains(needle)
         }
         .map { item ->
             ComposerPopoverRow(
@@ -205,13 +275,18 @@ private fun buildSimpleTriggerPopoverState(
                 title = item.title,
                 description = item.subtitle,
                 insertText = item.insertText,
-                icon = icon,
+                icon = ComposerPopoverIcon.THREAD,
             )
         }
+    val empty = if (rows.isEmpty()) {
+        ComposerTriggerMenuLogic.emptyMessage(ComposerTriggerKind.PULL_REQUEST, trigger.query, loading = isLoading)
+    } else {
+        null
+    }
     return ComposerPopoverState(
         trigger = trigger,
-        sections = if (rows.isEmpty()) emptyList() else listOf(ComposerPopoverSection(sectionTitle, rows)),
-        emptyMessage = if (rows.isEmpty()) emptyFallback else null,
+        sections = if (rows.isEmpty()) emptyList() else listOf(ComposerPopoverSection("Pull requests", rows)),
+        emptyMessage = empty,
     )
 }
 
@@ -223,6 +298,12 @@ private fun buildSlashPopoverState(
     offersClear: Boolean,
     offersFork: Boolean,
     offersPlanMode: Boolean,
+    providerOffersPlan: Boolean,
+    reservesFork: Boolean,
+    hasCompactableConversation: Boolean,
+    providerDriver: String?,
+    providerCommands: List<ProviderSlashCommand>,
+    skills: List<TriggerCandidate>,
 ): ComposerPopoverState {
     val context = SlashCommandContext(
         atMessageStart = trigger.startIndex == 0,
@@ -231,41 +312,55 @@ private fun buildSlashPopoverState(
         offersFork = offersFork,
         offersClear = offersClear,
         offersSideChat = offersSideChat,
+        providerCommands = providerCommands,
     )
-    val builtinRows = ComposerTriggerMenuLogic.slashCommands(trigger.query, context)
-        .flatMap { it.rows }
-        .map { row ->
-            ComposerPopoverRow(
-                id = row.id,
-                title = row.title,
-                description = row.description.orEmpty(),
-                insertText = row.insertText.ifEmpty { "${row.title} " },
-                icon = ComposerPopoverIcon.TERMINAL,
-                action = row.action,
+    val menuSections = ComposerTriggerMenuLogic.slashCommands(
+        query = trigger.query,
+        context = context,
+        skills = skills,
+        providerOffersPlan = providerOffersPlan,
+        reservesFork = reservesFork,
+        hasCompactableConversation = hasCompactableConversation,
+        offersUsageLimits = true,
+        hasThread = true,
+        providerDriver = providerDriver,
+    )
+    val seenTitles = HashSet<String>()
+    val allRows = ArrayList<ComposerPopoverRow>()
+    for (section in menuSections) {
+        for (row in section.rows) {
+            seenTitles.add(row.title.lowercase(Locale.ROOT))
+            val isSkillRow = row.title.startsWith("/skill:")
+            allRows.add(
+                ComposerPopoverRow(
+                    id = row.id,
+                    title = row.title,
+                    description = row.description.orEmpty(),
+                    insertText = row.insertText.ifEmpty { "${row.title} " },
+                    icon = if (isSkillRow) ComposerPopoverIcon.SKILL else ComposerPopoverIcon.TERMINAL,
+                    action = row.action,
+                ),
             )
         }
-    val seenTitles = builtinRows.mapTo(HashSet()) { it.title.lowercase(Locale.ROOT) }
-    val extraRows = suggestions
-        .filter { it.trigger == SuggestionTrigger.SLASH }
-        .filter { item ->
-            val normalized = item.title.lowercase(Locale.ROOT)
-            normalized !in seenTitles &&
-                (trigger.query.isEmpty() ||
-                    normalized.contains(trigger.query) ||
-                    item.subtitle.lowercase(Locale.ROOT).contains(trigger.query))
-        }
-        .map { item ->
+    }
+    val needle = trigger.query.trim().lowercase(Locale.ROOT)
+    for (item in suggestions) {
+        if (item.trigger != SuggestionTrigger.SLASH) continue
+        val normalized = item.title.lowercase(Locale.ROOT)
+        if (normalized in seenTitles) continue
+        if (needle.isNotEmpty() && !normalized.contains(needle) && !item.subtitle.lowercase(Locale.ROOT).contains(needle)) continue
+        allRows.add(
             ComposerPopoverRow(
                 id = item.id,
                 title = item.title,
                 description = item.subtitle,
                 insertText = item.insertText,
                 icon = ComposerPopoverIcon.TERMINAL,
-            )
-        }
-    val allRows = builtinRows + extraRows
+            ),
+        )
+    }
     val sections = if (allRows.isEmpty()) emptyList() else listOf(ComposerPopoverSection("Commands", allRows))
-    val empty = if (allRows.isEmpty()) {
+    val empty = if (sections.isEmpty()) {
         ComposerTriggerMenuLogic.emptyMessage(ComposerTriggerKind.SLASH_COMMAND, trigger.query, loading = false)
     } else {
         null
@@ -276,7 +371,11 @@ private fun buildSlashPopoverState(
 private fun buildMentionPopoverState(
     trigger: ActiveTriggerQuery,
     suggestions: List<ComposerSuggestion>,
+    skills: List<TriggerCandidate>,
+    appRecordsBySuggestionId: Map<String, ComposerContextWireRecord.App>,
+    threadRecordsBySuggestionId: Map<String, ComposerContextWireRecord.Thread>,
     computerUseUnavailableReason: String?,
+    isLoading: Boolean,
 ): ComposerPopoverState {
     val capabilities = DEFAULT_CAPABILITIES.map { spec ->
         if (spec.id == "capability:computer" && !computerUseUnavailableReason.isNullOrBlank()) {
@@ -306,7 +405,6 @@ private fun buildMentionPopoverState(
 
     val parsed = ComposerTriggerMenuLogic.parseMentionQuery(trigger.query)
     if (parsed.kind == null && parsed.text.isBlank()) {
-        // Bare '@' matches Screenshot 7: CAPABILITIES first, then CATEGORIES with right-aligned @prefix: hints.
         val capRows = capabilities.map { spec ->
             ComposerPopoverRow(
                 id = spec.id,
@@ -348,37 +446,83 @@ private fun buildMentionPopoverState(
         }
     }
 
+    var unprefixedCount = 0
+    if (parsed.kind == MentionKind.SKILL || (parsed.kind == null && needle.isNotEmpty())) {
+        val skillRows = ComposerTriggerMenuLogic.rankSkills(parsed.text, skills)
+            .flatMap { it.rows }
+            .let { if (parsed.kind == null) it.take(3) else it }
+            .map { row ->
+                ComposerPopoverRow(
+                    id = row.id,
+                    title = row.title,
+                    description = row.description.orEmpty(),
+                    insertText = if (row.insertText.endsWith(" ")) row.insertText else "${row.insertText} ",
+                    icon = ComposerPopoverIcon.SKILL,
+                )
+            }
+        if (skillRows.isNotEmpty()) {
+            sections.add(ComposerPopoverSection("Skills", skillRows))
+            if (parsed.kind == null) unprefixedCount += skillRows.size
+        }
+    }
+
     val mentionSuggestions = suggestions.filter { it.trigger == SuggestionTrigger.MENTION }.filter { item ->
         val titleLower = item.title.lowercase(Locale.ROOT)
         val subLower = item.subtitle.lowercase(Locale.ROOT)
         val kindMatch = when (parsed.kind) {
-            null -> true
-            MentionKind.FILE -> titleLower.contains('.') || subLower.contains('/') || item.id.contains("file")
-            MentionKind.SKILL -> item.id.contains("skill") || subLower.contains("skill")
-            MentionKind.APP -> item.id.contains("app") || subLower.contains("app")
-            MentionKind.THREAD -> item.id.contains("thread") || subLower.contains("thread")
+            null -> when {
+                item.id.startsWith("app:") -> false
+                item.id.startsWith("model:") -> needle.length >= 2
+                else -> true
+            }
+            MentionKind.FILE -> item.id.startsWith("file:")
+            MentionKind.SKILL -> false // Skills handled by ranked skill section above.
+            MentionKind.APP -> item.id.startsWith("app:")
+            MentionKind.THREAD -> item.id.startsWith("thread:")
             MentionKind.CAPABILITY -> false
-            MentionKind.MODEL -> item.id.contains("model")
+            MentionKind.MODEL -> item.id.startsWith("model:")
         }
         kindMatch && (needle.isEmpty() || titleLower.contains(needle) || subLower.contains(needle))
     }.map { item ->
+        val inferredKind = when {
+            item.id.startsWith("file:") -> MentionKind.FILE
+            item.id.startsWith("app:") -> MentionKind.APP
+            item.id.startsWith("thread:") -> MentionKind.THREAD
+            item.id.startsWith("model:") -> MentionKind.MODEL
+            else -> parsed.kind ?: MentionKind.FILE
+        }
         val icon = when {
-            item.title.contains('.') || item.subtitle.contains('/') -> ComposerPopoverIcon.FOLDER
-            parsed.kind == MentionKind.SKILL -> ComposerPopoverIcon.SKILL
-            parsed.kind == MentionKind.THREAD -> ComposerPopoverIcon.THREAD
+            item.id.startsWith("file:") -> ComposerPopoverIcon.FOLDER
+            item.id.startsWith("app:") -> ComposerPopoverIcon.COMPUTER
+            item.id.startsWith("thread:") -> ComposerPopoverIcon.THREAD
+            item.id.startsWith("skill:") -> ComposerPopoverIcon.SKILL
             else -> ComposerPopoverIcon.MENTION
         }
-        ComposerPopoverRow(
+        inferredKind to ComposerPopoverRow(
             id = item.id,
             title = item.title,
             description = item.subtitle,
             insertText = item.insertText,
             icon = icon,
+            contextRecord = appRecordsBySuggestionId[item.id] ?: threadRecordsBySuggestionId[item.id],
         )
     }
     if (mentionSuggestions.isNotEmpty()) {
-        val sectionTitle = parsed.kind?.sectionLabel ?: "Mentions"
-        sections.add(ComposerPopoverSection(sectionTitle, mentionSuggestions))
+        if (parsed.kind != null) {
+            sections.add(ComposerPopoverSection(parsed.kind.sectionLabel, mentionSuggestions.map { it.second }))
+        } else {
+            val buckets = LinkedHashMap<MentionKind, MutableList<ComposerPopoverRow>>()
+            for ((kind, row) in mentionSuggestions) {
+                if (unprefixedCount >= 8) break
+                val bucket = buckets.getOrPut(kind) { mutableListOf() }
+                if (bucket.size >= 3) continue
+                bucket.add(row)
+                unprefixedCount += 1
+            }
+            for ((kind, rows) in buckets) {
+                if (rows.isNotEmpty()) sections.add(ComposerPopoverSection(kind.sectionLabel, rows))
+            }
+        }
     }
 
     if (parsed.kind == null) {
@@ -392,7 +536,8 @@ private fun buildMentionPopoverState(
     }
 
     val empty = if (sections.isEmpty()) {
-        ComposerTriggerMenuLogic.emptyMessage(ComposerTriggerKind.PATH, trigger.query, loading = false)
+        val loadingMsg = if (isLoading && parsed.kind != MentionKind.FILE) "Loading…" else null
+        loadingMsg ?: ComposerTriggerMenuLogic.emptyMessage(ComposerTriggerKind.PATH, trigger.query, loading = isLoading)
     } else {
         null
     }

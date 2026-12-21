@@ -5,6 +5,8 @@ import java.util.Locale
 import kotlin.math.roundToInt
 import si.goat.mobile.designsystem.theme.GoatColorTokens
 import si.goat.mobile.features.threads.ComposerModelOption
+import si.goat.mobile.features.threads.ComposerOptionValue
+import si.goat.mobile.features.threads.ComposerRuntimeMode
 import si.goat.mobile.features.threads.ComposerSelection
 
 /** Identical model slugs on separate signed-in accounts remain distinct selections. */
@@ -266,21 +268,50 @@ internal data class ModelPickerState(
         } else {
             draft.mode
         }
-        return copy(draft = draft.copy(effort = effort, mode = mode))
+        val nextOptions = if (!ComposerModeSemantics.isPersistent(effort) &&
+            (draft.optionSelections["persistenceMode"] as? ComposerOptionValue.Flag)?.value == true
+        ) {
+            LinkedHashMap(draft.optionSelections).apply {
+                this["persistenceMode"] = ComposerOptionValue.Flag(false)
+            }
+        } else {
+            draft.optionSelections
+        }
+        return copy(draft = draft.copy(effort = effort, mode = mode, optionSelections = nextOptions))
     }
 
-    fun chooseMode(mode: String): ModelPickerState = copy(draft = draft.copy(mode = mode))
+    fun chooseMode(mode: String): ModelPickerState {
+        val nextOptions = LinkedHashMap(draft.optionSelections)
+        when (mode.trim().lowercase(Locale.US)) {
+            "fast", "ultrafast" -> nextOptions["fastMode"] = ComposerOptionValue.Flag(true)
+            "standard" -> nextOptions["fastMode"] = ComposerOptionValue.Flag(false)
+        }
+        if (!ComposerModeSemantics.isPersistent(mode) &&
+            (nextOptions["persistenceMode"] as? ComposerOptionValue.Flag)?.value == true
+        ) {
+            nextOptions["persistenceMode"] = ComposerOptionValue.Flag(false)
+        }
+        return copy(draft = draft.copy(mode = mode, optionSelections = nextOptions))
+    }
 
-    fun chooseRuntimeMode(runtimeMode: String): ModelPickerState =
-        copy(draft = draft.copy(runtimeMode = runtimeMode))
+    fun chooseRuntimeMode(runtimeMode: String): ModelPickerState {
+        val canonical = ComposerRuntimeMode.canonicalLabel(runtimeMode) ?: return this
+        return copy(draft = draft.copy(runtimeMode = canonical))
+    }
 
     /** Turns Persistent on or off in the field the model uses for it. */
     fun togglePersistent(model: ComposerModelOption?): ModelPickerState {
         val on = isPersistent(draft)
+        val nextOptions = LinkedHashMap(draft.optionSelections).apply {
+            this["persistenceMode"] = ComposerOptionValue.Flag(!on)
+        }
         return when (persistenceSource(model)) {
             PersistenceSource.NONE -> this
-            PersistenceSource.MODE -> chooseMode(
-                if (on) defaultMode(model) ?: draft.mode else persistentLabel(model?.modes),
+            PersistenceSource.MODE -> copy(
+                draft = draft.copy(
+                    mode = if (on) defaultMode(model) ?: draft.mode else persistentLabel(model?.modes),
+                    optionSelections = nextOptions,
+                ),
             )
             PersistenceSource.EFFORT -> if (on) {
                 val steps = effortSteps(model)
@@ -289,10 +320,16 @@ internal data class ModelPickerState(
                         effort = steps.firstOrNull { it.equals("High", ignoreCase = true) }
                             ?: steps.firstOrNull()
                             ?: draft.effort,
+                        optionSelections = nextOptions,
                     ),
                 )
             } else {
-                copy(draft = draft.copy(effort = persistentLabel(model?.efforts)))
+                copy(
+                    draft = draft.copy(
+                        effort = persistentLabel(model?.efforts),
+                        optionSelections = nextOptions,
+                    ),
+                )
             }
         }
     }
@@ -345,7 +382,8 @@ internal data class ModelPickerState(
 
         fun isPersistent(selection: ComposerSelection): Boolean =
             ComposerModeSemantics.isPersistent(selection.mode) ||
-                ComposerModeSemantics.isPersistent(selection.effort)
+                ComposerModeSemantics.isPersistent(selection.effort) ||
+                (selection.optionSelections["persistenceMode"] as? ComposerOptionValue.Flag)?.value == true
 
         private fun persistentLabel(values: List<String>?): String =
             values?.firstOrNull { ComposerModeSemantics.isPersistent(it) } ?: "Persistent"

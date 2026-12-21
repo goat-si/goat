@@ -1,6 +1,7 @@
 package si.goat.mobile.core.auth
 
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.media.LiveAttachmentUpload
@@ -403,39 +404,73 @@ internal class LiveCloudAndNewTaskCalls(
     override suspend fun getQuestionAttachmentsCapability(environmentId: String): CoreValueResult<Boolean> =
         CoreValueResult.Success(false)
 
-    override suspend fun getThreadPersistenceState(threadId: String): CoreValueResult<ThreadPersistenceState> =
-        CoreValueResult.Success(ThreadPersistenceState(supported = true, enabled = persistenceByThread[threadId] ?: false, disabled = false))
+    override suspend fun getThreadPersistenceState(threadId: String): CoreValueResult<ThreadPersistenceState> {
+        val scoped = runtime.resolveScopedThreadId(threadId)
+        val currentSel = runtime.frames.threadModels.current(scoped.compositeId)
+        val hydrated = if (currentSel.modelId.isNotBlank() || currentSel.optionSelections.isNotEmpty()) {
+            si.goat.mobile.features.threads.detail.ModelPickerState.isPersistent(currentSel)
+        } else {
+            persistenceByThread[scoped.compositeId] ?: persistenceByThread[threadId] ?: false
+        }
+        return CoreValueResult.Success(ThreadPersistenceState(supported = true, enabled = hydrated, disabled = false))
+    }
 
     override suspend fun setThreadPersistenceEnabled(threadId: String, enabled: Boolean): CoreValueResult<ThreadPersistenceState> {
         val scoped = runtime.resolveScopedThreadId(threadId)
         val envId = scoped.environmentId.ifBlank { runtime.activeEnvironmentId.orEmpty() }
-        val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(envId.ifBlank { null })
-        val currentSel = runtime.frames.threadModels.current(scoped.compositeId)
-        val modelId = currentSel.modelId.trim()
-        val instanceId = currentSel.providerInstanceId?.takeIf { it.isNotBlank() }
-            ?: modelId.takeIf { it.isNotEmpty() }?.let { runtime.frames.usageAndCatalog.providerInstanceId(envId, it) }
-            ?: runtime.frames.usageAndCatalog.availableModels(envId).firstOrNull()?.providerInstanceId
-        val resolvedModelId = modelId.ifEmpty { runtime.frames.usageAndCatalog.availableModels(envId).firstOrNull()?.id.orEmpty() }
-        // S2-01: Persistence mode is an option inside modelSelection.options; never send followUpMode="queue".
-        val options = JSONArray().apply {
-            LiveGoatCoreClientUsageAndCatalog.mapEffortToWire(currentSel.effort)?.let {
-                put(JSONObject().put("id", "reasoningEffort").put("value", it))
-            }
-            put(JSONObject().put("id", "persistenceMode").put("value", enabled))
+        if (envId.isEmpty() || !runtime.isConnected(envId)) {
+            return CoreValueResult.Failure("Connect this computer before updating persistence mode.", isUnavailable = true)
         }
-        val params = JSONObject().put("threadId", scoped.threadId).apply {
-            machineRef?.let { put("machine", it) }
-            if (!instanceId.isNullOrBlank() && resolvedModelId.isNotEmpty()) {
-                put("modelSelection", JSONObject().put("instanceId", instanceId).put("model", resolvedModelId).put("options", options))
-            } else {
-                put("followUpMode", if (enabled) "steer" else "followup")
+        val (resolvedTransport, machineRef) = runtime.resolveTransportAndMachine(envId)
+        val transportEnv = resolvedTransport ?: envId
+        val isRemotePeer = machineRef != null || envId != transportEnv
+        val wireNodeId = machineRef?.optString("nodeId", "")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: runtime.frames.remoteCardWireNodeId(envId)
+        val models = runtime.frames.threadModels
+        return models.delivery(transportEnv).withLock {
+            val currentSel = models.current(scoped.compositeId)
+            val fallbackModel = runtime.frames.usageAndCatalog.availableModels(envId).firstOrNull()
+            val resolvedModelId = currentSel.modelId.trim().ifEmpty { fallbackModel?.id.orEmpty() }
+            val resolvedInstanceId = currentSel.providerInstanceId?.takeIf { it.isNotBlank() }
+                ?: resolvedModelId.takeIf { it.isNotEmpty() }?.let { runtime.frames.usageAndCatalog.providerInstanceId(envId, it) }
+                ?: fallbackModel?.providerInstanceId
+            if (resolvedModelId.isEmpty() || resolvedInstanceId.isNullOrBlank()) {
+                return@withLock CoreValueResult.Failure("Choose an available model on this computer.")
             }
-        }
-        return when (val res = runtime.performCanonicalRpc(transportEnv, LiveGoatCoreClient.METHOD_CHANGE_THREAD, params, freshCid())) {
-            is CoreValueResult.Failure -> res
-            is CoreValueResult.Success -> {
-                persistenceByThread[threadId] = enabled
-                CoreValueResult.Success(ThreadPersistenceState(supported = true, enabled = enabled, disabled = false))
+            val nextOptions = LinkedHashMap(currentSel.optionSelections).apply {
+                this["persistenceMode"] = si.goat.mobile.features.threads.ComposerOptionValue.Flag(enabled)
+            }
+            val desired = currentSel.copy(
+                modelId = resolvedModelId,
+                providerInstanceId = resolvedInstanceId,
+                optionSelections = nextOptions,
+            )
+            val params = runtime.frames.usageAndCatalog.buildChangeThreadParams(
+                environmentId = envId,
+                rawThreadId = scoped.threadId,
+                selection = desired,
+                current = currentSel,
+                fallbackEnvId = if (isRemotePeer) wireNodeId else transportEnv,
+                explicitPersistence = enabled,
+            )?.apply {
+                machineRef?.let { put("machine", JSONObject(it.toString())) }
+            } ?: return@withLock CoreValueResult.Failure("Choose an available model on this computer.")
+            val token = models.beginLocalSwitch(scoped.compositeId, desired)
+            try {
+                when (val res = runtime.performCanonicalRpc(transportEnv, LiveGoatCoreClient.METHOD_CHANGE_THREAD, params, freshCid())) {
+                    is CoreValueResult.Failure -> {
+                        models.rollbackLocalSwitch(scoped.compositeId, token)
+                        res
+                    }
+                    is CoreValueResult.Success -> {
+                        models.confirmLocalSwitch(scoped.compositeId, token, params)
+                        persistenceByThread[scoped.compositeId] = enabled
+                        CoreValueResult.Success(ThreadPersistenceState(supported = true, enabled = enabled, disabled = false))
+                    }
+                }
+            } catch (error: Throwable) {
+                models.rollbackLocalSwitch(scoped.compositeId, token)
+                throw error
             }
         }
     }

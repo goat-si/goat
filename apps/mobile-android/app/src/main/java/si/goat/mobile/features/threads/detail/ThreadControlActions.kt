@@ -36,6 +36,9 @@ class ThreadControlCoordinator(
     val isAvailable: Boolean
         get() = ops != null
 
+    internal val resolvedThreadKey: String
+        get() = scopedThreadKey()
+
     fun goalControl(action: GoalControlAction) = launchAction("Could not update goal.") { client ->
         client.goalControl(threadKey, action)
     }
@@ -65,30 +68,32 @@ class ThreadControlCoordinator(
 
     fun editQueuedInput(inputId: String, text: String, expectedQueueRevision: Long? = null) =
         launchAction("Could not edit queued message.") { client ->
-            client.editQueuedInput(threadKey, inputId, text, expectedQueueRevision)
+            val rev = expectedQueueRevision ?: si.goat.mobile.features.threads.ServerQueueAndHoldStore.queueRevisionFor(resolvedThreadKey)
+            client.editQueuedInput(threadKey, inputId, text, rev)
         }
 
     fun reorderQueuedInputs(inputIds: List<String>, expectedQueueRevision: Long? = null) =
         launchAction("Could not reorder queued messages.") { client ->
-            client.reorderQueuedInputs(threadKey, inputIds, expectedQueueRevision)
+            val rev = expectedQueueRevision ?: si.goat.mobile.features.threads.ServerQueueAndHoldStore.queueRevisionFor(resolvedThreadKey)
+            client.reorderQueuedInputs(threadKey, inputIds, rev)
         }
 
-    fun moveQueuedInputUp(allQueuedIds: List<String>, inputId: String) {
+    fun moveQueuedInputUp(allQueuedIds: List<String>, inputId: String, expectedQueueRevision: Long? = null) {
         val idx = allQueuedIds.indexOf(inputId)
         if (idx <= 0) return
         val reordered = allQueuedIds.toMutableList()
         reordered[idx] = reordered[idx - 1]
         reordered[idx - 1] = inputId
-        reorderQueuedInputs(reordered)
+        reorderQueuedInputs(reordered, expectedQueueRevision)
     }
 
-    fun moveQueuedInputDown(allQueuedIds: List<String>, inputId: String) {
+    fun moveQueuedInputDown(allQueuedIds: List<String>, inputId: String, expectedQueueRevision: Long? = null) {
         val idx = allQueuedIds.indexOf(inputId)
         if (idx < 0 || idx >= allQueuedIds.lastIndex) return
         val reordered = allQueuedIds.toMutableList()
         reordered[idx] = reordered[idx + 1]
         reordered[idx + 1] = inputId
-        reorderQueuedInputs(reordered)
+        reorderQueuedInputs(reordered, expectedQueueRevision)
     }
 
     fun promoteQueuedToSteer(inputId: String) =
@@ -98,7 +103,8 @@ class ThreadControlCoordinator(
 
     fun resumeQueue(expectedQueueRevision: Long? = null) =
         launchAction("Could not resume queued messages.") { client ->
-            client.resumeQueue(threadKey, expectedQueueRevision)
+            val rev = expectedQueueRevision ?: si.goat.mobile.features.threads.ServerQueueAndHoldStore.queueRevisionFor(resolvedThreadKey)
+            client.resumeQueue(threadKey, rev)
         }
 
     fun stopHeldTurn(nativeTurnId: String) =
@@ -224,7 +230,7 @@ class ThreadControlCoordinator(
                     CoreActionResult.Accepted -> Unit
                     is CoreActionResult.QueuedOffline -> onFeedback(result.message)
                     is CoreActionResult.Unavailable -> onFeedback(result.reason)
-                    is CoreActionResult.Rejected -> onFeedback(result.message)
+                    is CoreActionResult.Rejected -> onFeedback(ComposerCopy.formatBlockerError(result.message, result.reason))
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled

@@ -113,6 +113,8 @@ internal class LiveGoatCoreClientThreadFrames(
                 pendingResends = emptyList(),
                 pendingApprovals = emptyList(),
                 pendingUserInputs = emptyList(),
+                hasLoadedHistory = false,
+                loadError = null,
             )
         }
         SettingsThreadStreamDiagnosticsRegistry.recordStreamEvent(
@@ -159,16 +161,25 @@ internal class LiveGoatCoreClientThreadFrames(
             val shouldStream = activeRunId.isNotEmpty()
             caughtUpStreaming = shouldStream
             val foldProj = si.goat.mobile.features.threads.detail.ThreadHeldInputsParser.parseFold(fold)
+            val serverQueueState = si.goat.mobile.features.threads.ServerQueueAndHoldStore.recordFold(scopedId, fold)
             threadFlows[scopedId]?.update { current ->
                 if (current == null) {
                     null
                 } else {
                     val nextApprovals = foldProj.pendingApprovals
                     val nextInputs = foldProj.pendingUserInputs
+                    val localOnly = current.outbox.filterNot {
+                        si.goat.mobile.features.threads.detail.ThreadControlCoordinator.isServerQueuedInputId(it.id)
+                    }
+                    val mergedOutbox = si.goat.mobile.features.threads.ServerQueueAndHoldStore.mergeOutbox(
+                        serverQueueState.queuedInputs,
+                        localOnly,
+                    )
                     if (current.isStreaming == shouldStream &&
                         current.pendingResends == foldProj.pendingResends &&
                         current.pendingApprovals == nextApprovals &&
-                        current.pendingUserInputs == nextInputs
+                        current.pendingUserInputs == nextInputs &&
+                        current.outbox == mergedOutbox
                     ) {
                         current
                     } else {
@@ -177,6 +188,7 @@ internal class LiveGoatCoreClientThreadFrames(
                             pendingResends = foldProj.pendingResends,
                             pendingApprovals = nextApprovals,
                             pendingUserInputs = nextInputs,
+                            outbox = mergedOutbox,
                         )
                     }
                 }
@@ -227,7 +239,13 @@ internal class LiveGoatCoreClientThreadFrames(
                 incomingChronological = listOf(runningItem),
                 evictStreamingPlaceholders = false,
             )
-            base.copy(items = merged, isStreaming = true, isOffline = !isConnected(transportEnvId))
+            base.copy(
+                items = merged,
+                isStreaming = true,
+                isOffline = !isConnected(transportEnvId),
+                hasLoadedHistory = true,
+                loadError = null,
+            )
         }
         SettingsThreadStreamDiagnosticsRegistry.recordStreamEvent(
             environmentId = scopedEnv,
@@ -395,11 +413,25 @@ internal class LiveGoatCoreClientThreadFrames(
         val resolutionObjects = ArrayList<JSONObject>()
         for ((index, line) in lines.withIndex()) {
             val seq = line.optLong("seq", 0L)
+            val lineTag = line.optNonNullString("type").lowercase()
             if (seq > maxSeq) {
                 threadModels.line(scopedId, line)
                 maxSeq = seq
+            } else if (si.goat.mobile.features.threads.ServerQueueAndHoldStore.isQueueLifecycleTag(lineTag)) {
+                // `card_changed` advances `latestSeqByThread` to `card.appliedSeq` even though cards
+                // omit `queuedInputs`; always apply queue/hold lines via ServerQueueAndHoldStore's own seq guard.
+                if (si.goat.mobile.features.threads.ServerQueueAndHoldStore.applyLiveLine(scopedId, line)) {
+                    val serverQueued = si.goat.mobile.features.threads.ServerQueueAndHoldStore.serverQueuedFor(scopedId)
+                    threadFlows[scopedId]?.update { cur ->
+                        if (cur == null) null else {
+                            val localOnly = cur.outbox.filterNot {
+                                si.goat.mobile.features.threads.detail.ThreadControlCoordinator.isServerQueuedInputId(it.id)
+                            }
+                            cur.copy(outbox = si.goat.mobile.features.threads.ServerQueueAndHoldStore.mergeOutbox(serverQueued, localOnly))
+                        }
+                    }
+                }
             }
-            val lineTag = line.optNonNullString("type").lowercase()
             if (lineTag == "input.accepted") {
                 val inputId = lineInputId(line)
                 if (inputId.isNotEmpty() && (inputId in coveredInputIds || inputId in suppressedInputIds)) continue
@@ -515,6 +547,8 @@ internal class LiveGoatCoreClientThreadFrames(
                 pendingResends = liveFold.pendingResends,
                 pendingApprovals = liveFold.pendingApprovals,
                 pendingUserInputs = liveFold.pendingUserInputs,
+                hasLoadedHistory = base.hasLoadedHistory || merged.isNotEmpty(),
+                loadError = if (merged.isNotEmpty()) null else base.loadError,
             )
         }
         if (settledActiveRun || startedActiveRun || latestAssistantExcerpt != null) {

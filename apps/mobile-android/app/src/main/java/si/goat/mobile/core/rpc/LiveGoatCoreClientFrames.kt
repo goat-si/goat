@@ -376,6 +376,7 @@ internal class LiveGoatCoreClientFrames(
         usageAndCatalog.clearEnvironment(environmentId)
         threadModels.clearEnvironment(environmentId)
         terminalState.clearEnvironment(environmentId)
+        PromptSuggestionFrameStore.clearEnvironment(environmentId)
         pushTargetsByEnv.remove(environmentId)
         phoneIdsByEnv.remove(environmentId)
         clearCardDigestsForEnv(environmentId)
@@ -463,7 +464,11 @@ internal class LiveGoatCoreClientFrames(
                 onTerminalFrame?.invoke(environmentId, root)
             }
             "inbox" -> handleInboxFrame(environmentId, root)
-            "thread_reset" -> threadFrames.handleThreadReset(resolveFrameScopeEnv(environmentId, root), root)
+            "prompt_suggestion" -> PromptSuggestionFrameStore.handlePromptSuggestionFrame(resolveFrameScopeEnv(environmentId, root), root)
+            "thread_reset" -> resolveFrameScopeEnv(environmentId, root).let { env ->
+                PromptSuggestionFrameStore.clearThread(env, root.optNullableString("threadId").orEmpty())
+                threadFrames.handleThreadReset(env, root)
+            }
             "thread_caught_up" -> threadFrames.handleThreadCaughtUp(environmentId, rawJson, root, resolveFrameScopeEnv(environmentId, root))
             "thread_event", "thread_event_batch" -> {
                 val rawThreadId = root.optNullableString("threadId")?.trim().orEmpty()
@@ -486,15 +491,10 @@ internal class LiveGoatCoreClientFrames(
             "computer_use_state" -> computerUseStateListeners.forEach { listener -> runCatching { listener(environmentId, root) } }
             "artifact_updated", "artifact_changed" -> {
                 val targetEnv = resolveFrameScopeEnv(environmentId, root)
-                val handler = onArtifactFrame
-                runCatching { handler?.invoke(targetEnv, root) ?: ArtifactInvalidationEpochStore.handleArtifactUpdatedFrame(targetEnv, root) }
+                runCatching { onArtifactFrame?.invoke(targetEnv, root) ?: ArtifactInvalidationEpochStore.handleArtifactUpdatedFrame(targetEnv, root) }
             }
             "notification_dismissed" -> handleNotificationDismissed(environmentId, root)
-            "error" -> GoatCoreLog.w(
-                "Host error frame env=$environmentId code=${root.optString("code", "unknown")} " +
-                    "reqId=${root.optString("reqId", "")} subId=${root.optString("subId", "")} " +
-                    "msg=${root.optString("message", "")}",
-            )
+            "error" -> GoatCoreLog.w("Host error frame env=$environmentId code=${root.optString("code", "unknown")} reqId=${root.optString("reqId", "")} subId=${root.optString("subId", "")} msg=${root.optString("message", "")}")
         }
         return type
     }
@@ -788,9 +788,9 @@ internal class LiveGoatCoreClientFrames(
             "projects", "usage", "settings", "memory_status", "fleet", "fleet_summary", "fleet_delta", "host_status",
             "card_changed", "cards_changed", "card_page", "card_removed", "terminal_status", "terminal_exited",
             "terminal_opened", "terminal_closed", "terminal_removed", "terminal_changed", "terminals",
-            "terminals_snapshot", "terminal_output", "terminal_resized", "inbox", "thread_reset", "thread_caught_up",
-            "thread_event", "thread_event_batch", "item_started", "text_append", "attention", "preview_frame",
-            "live_view_control_changed", "board_update", "browser_tab_owner", "computer_use_state",
+            "terminals_snapshot", "terminal_output", "terminal_resized", "inbox", "prompt_suggestion", "thread_reset",
+            "thread_caught_up", "thread_event", "thread_event_batch", "item_started", "text_append", "attention",
+            "preview_frame", "live_view_control_changed", "board_update", "browser_tab_owner", "computer_use_state",
             "artifact_updated", "artifact_changed", "notification_dismissed",
         )
     }

@@ -116,35 +116,111 @@ object ComposerTriggerMenuLogic {
         return buckets.map { (kind, rows) -> TriggerMenuSection(kind.sectionLabel, rows.map(::rowFor)) }
     }
 
-    /** use-composer-command-menu.ts:136-309. */
+    /** use-composer-command-menu.ts:136-309 & 685-745. */
     fun slashCommands(
         query: String,
         context: SlashCommandContext,
         skills: List<TriggerCandidate> = emptyList(),
+        providerOffersPlan: Boolean = context.offersPlanMode,
+        reservesFork: Boolean = context.offersFork,
+        hasCompactableConversation: Boolean = true,
+        offersUsageLimits: Boolean = false,
+        hasThread: Boolean = true,
+        providerDriver: String? = null,
     ): List<TriggerMenuSection> {
-        val seeds = buildSlashSeeds(context) + skills.map { skill ->
-            SlashSeed(
-                name = skill.title,
-                title = skill.title,
-                description = skill.description.orEmpty(),
-                insertText = skill.insertText,
-                action = null,
-                id = skill.id,
-            )
-        }
+        val commandSeeds = buildSlashSeeds(
+            context = context,
+            providerOffersPlan = providerOffersPlan,
+            reservesFork = reservesFork,
+            hasCompactableConversation = hasCompactableConversation,
+            offersUsageLimits = offersUsageLimits,
+            hasThread = hasThread,
+            providerDriver = providerDriver,
+        )
         val normalized = ComposerTriggerScoring.normalizeQuery(query, leadingSlashes)
-        val shown = if (normalized.isEmpty()) {
-            seeds
+        val shownCommands = if (normalized.isEmpty()) {
+            commandSeeds
         } else {
-            seeds.mapIndexedNotNull { index, seed ->
+            commandSeeds.mapIndexedNotNull { index, seed ->
                 val score = scoreSlashName(seed.name, seed.description, normalized) ?: return@mapIndexedNotNull null
                 IndexedSeed(seed, score, index)
             }.sortedWith(compareByDescending<IndexedSeed> { it.score }.thenBy { it.index })
                 .map { it.seed }
         }
-        if (shown.isEmpty()) return emptyList()
-        // ComposerCommandPopover.tsx:195
-        return listOf(TriggerMenuSection("Commands", shown.map { it.toRow() }))
+        val skillRows = rankSlashSkills(normalized, skills)
+        val combined = shownCommands.map { it.toRow() } + skillRows
+        if (combined.isEmpty()) return emptyList()
+        // ComposerCommandPopover.tsx:195 + use-composer-command-menu.ts:749
+        return listOf(TriggerMenuSection("Commands", combined))
+    }
+
+    /** Ranks `$` skills trigger candidates (composerTriggerParity.ts:656-736). */
+    fun rankSkills(
+        query: String,
+        skills: List<TriggerCandidate>,
+        nowMs: Long = 0L,
+    ): List<TriggerMenuSection> {
+        val trimmed = query.trim()
+        val scored = skills.mapNotNull { candidate ->
+            val textMatch = if (trimmed.isEmpty()) {
+                0.5
+            } else {
+                val secondary = candidate.description?.takeIf { it.isNotBlank() }?.let { listOf(it to 0.45) }.orEmpty()
+                ComposerTriggerScoring.scoreFields(trimmed, candidate.title, candidate.aliases, secondary, null)
+                    ?: return@mapNotNull null
+            }
+            val recencyBonus = candidate.recencyMs?.let { recency ->
+                val ageDays = max(0.0, (nowMs - recency) / 86_400_000.0)
+                5.0 * 0.5.pow(ageDays / 3.0)
+            } ?: 0.0
+            val priorBlock = min(30.0, MentionKind.SKILL.prior.toDouble() + recencyBonus + 20.0 * candidate.frecency)
+            candidate to (100.0 * textMatch + priorBlock)
+        }.sortedWith(compareByDescending<Pair<TriggerCandidate, Double>> { it.second }.thenBy { it.first.sortKey })
+            .take(30)
+        if (scored.isEmpty()) return emptyList()
+        return listOf(TriggerMenuSection("Skills", scored.map { rowFor(it.first) }))
+    }
+
+    private fun rankSlashSkills(normalizedQuery: String, skills: List<TriggerCandidate>): List<TriggerMenuRow> {
+        if (skills.isEmpty()) return emptyList()
+        val skillQuery = when {
+            normalizedQuery == "skill" -> ""
+            normalizedQuery.startsWith("skill:") -> normalizedQuery.removePrefix("skill:")
+            else -> normalizedQuery
+        }
+        fun toSlashSkillRow(skill: TriggerCandidate): TriggerMenuRow {
+            val cleanName = skill.title.removePrefix("/skill:").removePrefix("$").trim()
+            val insert = skill.insertText.ifBlank { "$$cleanName " }
+            return TriggerMenuRow(
+                id = skill.id,
+                title = "/skill:$cleanName",
+                description = skill.description,
+                insertText = if (insert.endsWith(" ")) insert else "$insert ",
+                action = null,
+            )
+        }
+        val matched = if (skillQuery.isEmpty()) {
+            skills.map(::toSlashSkillRow)
+        } else {
+            skills.mapNotNull { skill ->
+                val secondary = skill.description?.takeIf { it.isNotBlank() }?.let { listOf(it to 0.45) }.orEmpty()
+                val score = ComposerTriggerScoring.scoreFields(skillQuery, skill.title, skill.aliases, secondary, null)
+                    ?: return@mapNotNull null
+                skill to score
+            }.sortedWith(compareByDescending<Pair<TriggerCandidate, Double>> { it.second }.thenBy { it.first.sortKey })
+                .map { toSlashSkillRow(it.first) }
+        }
+        if (
+            normalizedQuery.isNotEmpty() &&
+            normalizedQuery != "skill" &&
+            !normalizedQuery.startsWith("skill:") &&
+            "skill".startsWith(normalizedQuery)
+        ) {
+            val seenIds = matched.mapTo(HashSet()) { it.id }
+            val extra = skills.map(::toSlashSkillRow).filter { it.id !in seenIds }
+            return matched + extra
+        }
+        return matched
     }
 
     /** composerTriggerParity.ts:764-783. */
@@ -213,7 +289,15 @@ object ComposerTriggerMenuLogic {
 
     private data class IndexedSeed(val seed: SlashSeed, val score: Double, val index: Int)
 
-    private fun buildSlashSeeds(context: SlashCommandContext): List<SlashSeed> {
+    private fun buildSlashSeeds(
+        context: SlashCommandContext,
+        providerOffersPlan: Boolean,
+        reservesFork: Boolean,
+        hasCompactableConversation: Boolean,
+        offersUsageLimits: Boolean,
+        hasThread: Boolean,
+        providerDriver: String?,
+    ): List<SlashSeed> {
         val seeds = ArrayList<SlashSeed>()
         fun add(
             name: String,
@@ -227,7 +311,7 @@ object ComposerTriggerMenuLogic {
         add("model", "Switch model", ComposerTriggerAction.OPEN_MODEL_PICKER)
         add("status", "Show session status", ComposerTriggerAction.OPEN_STATUS)
         if (context.offersBoard) add("board", "Open the board", ComposerTriggerAction.OPEN_BOARD)
-        if (context.offersPlanMode) {
+        if (context.offersPlanMode && providerOffersPlan) {
             add("plan", "Switch to plan mode", ComposerTriggerAction.SET_PLAN_MODE)
             add("default", "Switch to default mode", ComposerTriggerAction.SET_DEFAULT_MODE)
         }
@@ -241,12 +325,20 @@ object ComposerTriggerMenuLogic {
                 add("clear", "Clear context and start a fresh session", ComposerTriggerAction.CLEAR)
             }
             val reserved = buildSet {
-                if (context.offersFork) add("fork")
+                if (context.offersFork || reservesFork) add("fork")
                 if (context.offersClear) add("clear")
                 if (context.offersBoard) add("board")
+                add("model")
+                add("status")
+                if (context.offersSideChat) { add("side"); add("btw") }
+                if (context.offersPlanMode && providerOffersPlan) { add("plan"); add("default") }
             }
             for (command in context.providerCommands) {
-                if (command.name in reserved) continue
+                val lower = command.name.trim().lowercase(Locale.ROOT)
+                if (lower.isEmpty() || lower in reserved) continue
+                if (lower == "compact" && !hasCompactableConversation) continue
+                if (lower == "usage-limits" && offersUsageLimits && !hasThread) continue
+                if (!hasThread && providerDriver.equals("codex", ignoreCase = true) && lower == "feedback") continue
                 add(
                     name = command.name,
                     description = command.description,

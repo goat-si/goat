@@ -1,8 +1,17 @@
 package si.goat.mobile.designsystem.components
 
+import android.content.ClipData
+import android.net.Uri
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.content.MediaType
+import androidx.compose.foundation.content.ReceiveContentListener
+import androidx.compose.foundation.content.TransferableContent
+import androidx.compose.foundation.content.consume
+import androidx.compose.foundation.content.contentReceiver
+import androidx.compose.foundation.content.hasMediaType
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -371,6 +380,34 @@ fun GoatComposerSendButton(
  * SwiftUI `TextField(.plain)` and keeps the 8dp vertical padding inside `decorationBox` so the
  * entire padded area focuses the editor on tap, with a 48dp minimum height for the touch target.
  */
+/**
+ * Extracts pasted image URIs from Android [ClipData] without disturbing plain-text items.
+ */
+fun extractClipboardImageUris(clipData: ClipData?): List<Uri> {
+    if (clipData == null || clipData.itemCount <= 0) return emptyList()
+    val description = clipData.description
+    val descriptionHasImage = description != null && (0 until description.mimeTypeCount).any { idx ->
+        val mime = description.getMimeType(idx).orEmpty()
+        mime.startsWith("image/", ignoreCase = true) || mime == "image/*"
+    }
+    val out = ArrayList<Uri>(clipData.itemCount)
+    for (i in 0 until clipData.itemCount) {
+        val uri = clipData.getItemAt(i)?.uri ?: continue
+        val path = uri.toString().lowercase()
+        val looksLikeImage = descriptionHasImage ||
+            path.contains("/image") ||
+            path.endsWith(".png") ||
+            path.endsWith(".jpg") ||
+            path.endsWith(".jpeg") ||
+            path.endsWith(".webp") ||
+            path.endsWith(".gif") ||
+            path.endsWith(".heic")
+        if (looksLikeImage) out.add(uri)
+    }
+    return out
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun GoatComposerFieldText(
     value: String,
@@ -384,6 +421,8 @@ fun GoatComposerFieldText(
     onTextLayout: (TextLayoutResult) -> Unit = {},
     externalRevision: Long = 0L,
     resetKey: Any? = null,
+    onSelectionChange: ((Int) -> Unit)? = null,
+    onPasteImageUris: ((List<Uri>) -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     val textColor = if (enabled) colors.foreground else colors.iconMuted
@@ -406,13 +445,38 @@ fun GoatComposerFieldText(
         )
     }
 
+    val receiveModifier = if (onPasteImageUris != null) {
+        val listener = remember(onPasteImageUris) {
+            ReceiveContentListener { transferableContent: TransferableContent ->
+                if (!transferableContent.hasMediaType(MediaType.Image)) {
+                    return@ReceiveContentListener transferableContent
+                }
+                val uris = extractClipboardImageUris(transferableContent.clipEntry.clipData)
+                if (uris.isNotEmpty()) {
+                    onPasteImageUris(uris)
+                    transferableContent.consume { item -> item.uri != null && item.uri in uris }
+                } else {
+                    transferableContent
+                }
+            }
+        }
+        Modifier.contentReceiver(listener)
+    } else {
+        Modifier
+    }
+
     BasicTextField(
         value = currentValue,
         onValueChange = { next ->
+            val prevSelectionEnd = sync.value.selection.end
             val changedText = sync.onLocalChange(next)
             if (changedText != null) onValueChange(changedText)
+            if (changedText != null || next.selection.end != prevSelectionEnd) {
+                onSelectionChange?.invoke(next.selection.end)
+            }
         },
         modifier = modifier
+            .then(receiveModifier)
             .fillMaxWidth()
             .heightIn(min = GoatLayout.MinTouchTarget)
             .semantics { contentDescription = placeholder },

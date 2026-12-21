@@ -81,6 +81,7 @@ import si.goat.mobile.features.threads.OutboxStatus
 fun ThreadQueueStrip(
     queuedItems: List<OutboxMessageItem>,
     heldTurnId: String? = null,
+    heldTurnReason: String? = null,
     canOperateThread: Boolean = true,
     initialExpanded: Boolean = false,
     onEdit: (inputId: String, newText: String) -> Unit,
@@ -122,8 +123,8 @@ fun ThreadQueueStrip(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 val summary = when {
-                    queuedItems.isNotEmpty() -> "${queuedItems.size} queued"
-                    else -> "Held turn active"
+                    queuedItems.isNotEmpty() -> ComposerCopy.queueCountSummary(queuedItems.size)
+                    else -> ComposerCopy.heldTurnSummary(heldTurnReason)
                 }
                 Text(
                     text = summary,
@@ -133,7 +134,7 @@ fun ThreadQueueStrip(
                 )
                 if (queuedItems.isNotEmpty() && onResumeQueue != null) {
                     GoatPillButton(
-                        text = "Resume",
+                        text = ComposerCopy.resumeLabel(),
                         icon = Icons.Rounded.PlayArrow,
                         enabled = canOperateThread,
                         onClick = onResumeQueue,
@@ -141,7 +142,7 @@ fun ThreadQueueStrip(
                 }
                 if (!heldTurnId.isNullOrBlank() && onStopHeldTurn != null) {
                     GoatPillButton(
-                        text = "Stop held turn",
+                        text = ComposerCopy.stopHeldTurnLabel(),
                         icon = Icons.Rounded.Stop,
                         destructive = true,
                         enabled = canOperateThread,
@@ -174,14 +175,14 @@ fun ThreadQueueStrip(
                                 GoatTextField(
                                     value = editDraft,
                                     onValueChange = { editDraft = it },
-                                    placeholder = "Edit queued message",
+                                    placeholder = ComposerCopy.editQueuedPlaceholder(),
                                     enabled = isMutable,
                                     singleLine = false,
                                     minLines = 2,
                                 )
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     GoatPrimaryButton(
-                                        text = "Save",
+                                        text = ComposerCopy.saveLabel(),
                                         enabled = isMutable && editDraft.isNotBlank(),
                                         onClick = {
                                             val updated = editDraft.trim()
@@ -191,7 +192,7 @@ fun ThreadQueueStrip(
                                         },
                                     )
                                     GoatPillButton(
-                                        text = "Cancel",
+                                        text = ComposerCopy.cancelLabel(),
                                         onClick = {
                                             editingId = null
                                             editDraft = ""
@@ -218,14 +219,14 @@ fun ThreadQueueStrip(
                                 if (!item.intent.isSteer) {
                                     QueueStripIconAction(
                                         icon = Icons.Rounded.Bolt,
-                                        label = "Steer now",
+                                        label = ComposerCopy.steerNowA11y(),
                                         enabled = isMutable,
                                         onClick = { onPromoteToSteer(item.id) },
                                     )
                                 }
                                 QueueStripIconAction(
                                     icon = Icons.Outlined.Edit,
-                                    label = "Edit queued message",
+                                    label = ComposerCopy.editQueuedPlaceholder(),
                                     enabled = isMutable,
                                     onClick = {
                                         editingId = item.id
@@ -235,7 +236,7 @@ fun ThreadQueueStrip(
                                 if (index > 0) {
                                     QueueStripIconAction(
                                         icon = Icons.Rounded.KeyboardArrowUp,
-                                        label = "Move up",
+                                        label = ComposerCopy.moveUpA11y(),
                                         enabled = isMutable,
                                         onClick = { onMoveUp(item.id) },
                                     )
@@ -243,14 +244,14 @@ fun ThreadQueueStrip(
                                 if (index < queuedItems.lastIndex) {
                                     QueueStripIconAction(
                                         icon = Icons.Rounded.KeyboardArrowDown,
-                                        label = "Move down",
+                                        label = ComposerCopy.moveDownA11y(),
                                         enabled = isMutable,
                                         onClick = { onMoveDown(item.id) },
                                     )
                                 }
                                 QueueStripIconAction(
                                     icon = Icons.Outlined.Close,
-                                    label = "Remove queued message",
+                                    label = ComposerCopy.removeQueuedA11y(),
                                     enabled = isMutable,
                                     onClick = { onCancel(item.id) },
                                 )
@@ -384,7 +385,7 @@ internal fun ThreadWorktreeSetupSlot(
     }
 }
 
-/** Renders the server-queued message / held-turn strip above the composer when active. */
+/** Renders the server-queued message / held-turn strip above the composer when active (`S1-P0-9`). */
 @Composable
 internal fun ThreadQueueStripSlot(
     outbox: List<OutboxMessageItem>,
@@ -393,21 +394,28 @@ internal fun ThreadQueueStripSlot(
     controlCoordinator: ThreadControlCoordinator,
     onCancelOutbox: (String) -> Unit,
 ) {
-    val serverQueued = remember(outbox) {
-        outbox.filter { ThreadControlCoordinator.isServerQueuedInputId(it.id) }
+    val liveServerState by remember(controlCoordinator.resolvedThreadKey) {
+        si.goat.mobile.features.threads.ServerQueueAndHoldStore.observe(controlCoordinator.resolvedThreadKey)
+    }.collectAsStateWithLifecycle()
+    val serverQueued = remember(outbox, liveServerState.queuedInputs) {
+        val fromOutbox = outbox.filter { ThreadControlCoordinator.isServerQueuedInputId(it.id) }
+        si.goat.mobile.features.threads.ServerQueueAndHoldStore.mergeOutbox(liveServerState.queuedInputs, fromOutbox)
     }
-    if ((serverQueued.isEmpty() && heldTurnId.isNullOrBlank()) || !controlCoordinator.isAvailable) return
+    val effectiveHeldTurnId = liveServerState.startHold?.nativeTurnId ?: heldTurnId
+    val queueRevision = liveServerState.queueRevision
+    if ((serverQueued.isEmpty() && effectiveHeldTurnId.isNullOrBlank()) || !controlCoordinator.isAvailable) return
     val serverIds = remember(serverQueued) { serverQueued.map { it.id } }
     ThreadQueueStrip(
         queuedItems = serverQueued,
-        heldTurnId = heldTurnId,
+        heldTurnId = effectiveHeldTurnId,
+        heldTurnReason = liveServerState.startHold?.reason,
         canOperateThread = canOperateThread,
-        onEdit = { id, text -> controlCoordinator.editQueuedInput(id, text) },
-        onMoveUp = { id -> controlCoordinator.moveQueuedInputUp(serverIds, id) },
-        onMoveDown = { id -> controlCoordinator.moveQueuedInputDown(serverIds, id) },
+        onEdit = { id, text -> controlCoordinator.editQueuedInput(id, text, queueRevision) },
+        onMoveUp = { id -> controlCoordinator.moveQueuedInputUp(serverIds, id, queueRevision) },
+        onMoveDown = { id -> controlCoordinator.moveQueuedInputDown(serverIds, id, queueRevision) },
         onPromoteToSteer = { id -> controlCoordinator.promoteQueuedToSteer(id) },
         onCancel = onCancelOutbox,
-        onResumeQueue = { controlCoordinator.resumeQueue() },
+        onResumeQueue = { controlCoordinator.resumeQueue(queueRevision) },
         onStopHeldTurn = { nativeId -> controlCoordinator.stopHeldTurn(nativeId) },
     )
 }

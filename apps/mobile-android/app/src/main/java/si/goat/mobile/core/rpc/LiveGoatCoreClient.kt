@@ -412,6 +412,9 @@ class LiveGoatCoreClient private constructor(
             terminalsStore.onEnvironmentDisconnected(envId)
         }
         runtime.outboxSync.onEnsureRemoteProviders = ::ensureRemoteProvidersSubscribed
+        applicationContext?.applicationContext?.let { ctx ->
+            runtime.outboxSync.appStorageDirsProvider = { listOfNotNull(ctx.filesDir, ctx.cacheDir) }
+        }
         runtime.frames.onArtifactFrame = { envId, frame ->
             richContent.handleArtifactUpdatedFrame(envId, frame)
         }

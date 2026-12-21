@@ -2,6 +2,7 @@ package si.goat.mobile.features.threads.detail
 
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.CoreConnectionState
+import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSuggestion
@@ -9,6 +10,10 @@ import si.goat.mobile.features.threads.OutboxMessageItem
 import si.goat.mobile.features.threads.SuggestionTrigger
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ThreadFeedItem
+import si.goat.mobile.features.threads.agents.ComposerTrigger
+import si.goat.mobile.features.threads.agents.ComposerTriggerKind
+import si.goat.mobile.features.threads.agents.ComposerTriggerMenuLogic
+import si.goat.mobile.features.threads.agents.TriggerCandidate
 
 internal data class SubagentRevealTarget(
     val groupId: String,
@@ -23,34 +28,72 @@ internal fun mergeLiveComposerSuggestions(
     liveSuggestions: List<ComposerSuggestion>,
     workspaceThreads: List<ThreadSummary>,
     availableModels: List<ComposerModelOption>,
+    liveSkills: List<TriggerCandidate> = emptyList(),
+    excludedThreadIds: Set<String> = emptySet(),
+    currentEnvironmentId: String = HostScopedThreadId.parse(threadId).environmentId,
 ): List<ComposerSuggestion> {
     val out = LinkedHashMap<String, ComposerSuggestion>()
-    for (s in snapshotSuggestions) out[s.id] = s
-    for (s in liveSuggestions) out.putIfAbsent(s.id, s)
-    for (t in workspaceThreads.take(20)) {
-        if (t.id == threadId) continue
+    val seenPrNumbers = HashSet<Int>()
+    for (s in liveSuggestions) {
+        out[s.id] = s
+        if (s.trigger == SuggestionTrigger.PULL_REQUEST) {
+            s.insertText.trim().removePrefix("#").toIntOrNull()?.let(seenPrNumbers::add)
+        }
+    }
+    for (s in snapshotSuggestions) {
+        if (s.trigger == SuggestionTrigger.PULL_REQUEST) {
+            val prNum = s.insertText.trim().removePrefix("#").toIntOrNull()
+            if (prNum != null && !seenPrNumbers.add(prNum)) continue
+        }
+        out.putIfAbsent(s.id, s)
+    }
+    for (skill in liveSkills) {
+        out.putIfAbsent(
+            skill.id,
+            ComposerSuggestion(
+                id = skill.id,
+                trigger = SuggestionTrigger.SKILL,
+                insertText = skill.insertText,
+                title = skill.title,
+                subtitle = skill.description.orEmpty(),
+            ),
+        )
+    }
+    val currentRawId = HostScopedThreadId.parse(threadId).threadId
+    for (t in workspaceThreads.take(30)) {
+        val rawTid = HostScopedThreadId.parse(t.id).threadId
+        if (t.id == threadId || rawTid == currentRawId) continue
+        if (t.id in excludedThreadIds || rawTid in excludedThreadIds) continue
+        val tEnv = t.environmentId.ifBlank { HostScopedThreadId.parse(t.id).environmentId }
+        val isRemote = currentEnvironmentId.isNotBlank() && tEnv.isNotBlank() && tEnv != currentEnvironmentId
         out.putIfAbsent(
             "thread:${t.id}",
             ComposerSuggestion(
                 id = "thread:${t.id}",
                 trigger = SuggestionTrigger.MENTION,
-                insertText = "@thread:${t.id} ",
+                insertText = ComposerContextWireCodec.formatThreadMention(
+                    title = t.title,
+                    rawThreadId = rawTid,
+                    remoteHostNodeId = if (isRemote) tEnv else null,
+                ),
                 title = t.title,
                 subtitle = t.projectName.ifBlank { t.environmentName },
             ),
         )
         if (t.pullRequestNumber != null) {
             val prNum = t.pullRequestNumber
-            out.putIfAbsent(
-                "pr:$prNum",
-                ComposerSuggestion(
-                    id = "pr:$prNum",
-                    trigger = SuggestionTrigger.PULL_REQUEST,
-                    insertText = "#$prNum ",
-                    title = "#$prNum ${t.title}",
-                    subtitle = t.pullRequestUrl ?: t.projectName,
-                ),
-            )
+            if (seenPrNumbers.add(prNum)) {
+                out.putIfAbsent(
+                    "pr:$prNum",
+                    ComposerSuggestion(
+                        id = "pr:$prNum",
+                        trigger = SuggestionTrigger.PULL_REQUEST,
+                        insertText = "#$prNum ",
+                        title = "#$prNum ${t.title}",
+                        subtitle = t.pullRequestUrl ?: t.projectName,
+                    ),
+                )
+            }
         }
     }
     for (m in availableModels.take(10)) {
@@ -141,4 +184,34 @@ internal fun actionResultError(result: CoreActionResult): String? = when (result
     CoreActionResult.Accepted, is CoreActionResult.QueuedOffline -> null
     is CoreActionResult.Unavailable -> result.reason
     is CoreActionResult.Rejected -> result.message
+}
+
+internal fun replaceTriggerAtCursor(
+    draftText: String,
+    cursorOffset: Int?,
+    replacement: String,
+    trailingSpace: Boolean = false,
+): Pair<String, Int> {
+    val cursor = cursorOffset?.coerceIn(0, draftText.length) ?: draftText.length
+    val trigger = detectActiveComposerTrigger(draftText, cursor) ?: run {
+        val joined = draftText + replacement
+        return joined to joined.length
+    }
+    val kind = when (trigger.trigger) {
+        SuggestionTrigger.MENTION -> ComposerTriggerKind.PATH
+        SuggestionTrigger.SLASH -> ComposerTriggerKind.SLASH_COMMAND
+        SuggestionTrigger.SKILL -> ComposerTriggerKind.SKILL
+        SuggestionTrigger.PULL_REQUEST -> ComposerTriggerKind.PULL_REQUEST
+    }
+    val (insertBody, effectiveTrailingSpace) = if (!trailingSpace && replacement.endsWith(" ")) {
+        replacement.dropLast(1) to true
+    } else {
+        replacement to trailingSpace
+    }
+    return ComposerTriggerMenuLogic.replaceTrigger(
+        text = draftText,
+        trigger = ComposerTrigger(kind, trigger.query, trigger.startIndex, trigger.endIndex),
+        insert = insertBody,
+        trailingSpace = effectiveTrailingSpace,
+    )
 }

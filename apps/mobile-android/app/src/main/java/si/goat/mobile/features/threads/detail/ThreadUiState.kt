@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.rpc.ComposerPromptSuggestion
 import si.goat.mobile.features.richcontent.markdown.RichBlock
 import si.goat.mobile.features.richcontent.markdown.parseRichBlocks
 import si.goat.mobile.features.threads.AttachmentKind
@@ -23,6 +24,8 @@ import si.goat.mobile.features.threads.SuggestionTrigger
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadRunBoundary
+import si.goat.mobile.features.threads.agents.ComposerTriggerDetector
+import si.goat.mobile.features.threads.agents.ComposerTriggerKind
 import si.goat.mobile.features.threads.agents.SubagentPillSegment
 
 sealed interface MarkdownBlock {
@@ -47,6 +50,7 @@ data class ActiveTriggerQuery(
     val trigger: SuggestionTrigger,
     val startIndex: Int,
     val query: String,
+    val endIndex: Int = startIndex + 1 + query.length,
 )
 
 /**
@@ -605,6 +609,11 @@ data class ThreadUiState(
     val activeTrigger: ActiveTriggerQuery? = null,
     val autocompleteSuggestions: List<ComposerSuggestion> = emptyList(),
     val popoverState: ComposerPopoverState? = null,
+    val promptSuggestion: ComposerPromptSuggestion? = null,
+    val promptSuggestionEnvironmentId: String = "",
+    val promptSuggestionRawThreadId: String = "",
+    val isSideChat: Boolean = false,
+    val isPlanMode: Boolean = false,
     val expandedToolCallIds: Set<String> = emptySet(),
     val expandedRunFoldIds: Set<String> = emptySet(),
     val expandedWorkGroupIds: Set<String> = emptySet(),
@@ -633,6 +642,11 @@ data class ThreadUiState(
     val projectName: String = "",
     val inFlightActionIds: Set<String> = emptySet(),
     val actionErrors: Map<String, String> = emptyMap(),
+    val connectionPhase: ComposerConnectionPhase = ComposerConnectionPhase.CONNECTED,
+    val snapshotCapturedAtMs: Long? = null,
+    val liveReconnectStartedAtMs: Long? = null,
+    val enterBehavior: si.goat.mobile.features.settings.notifications.SettingsReturnKeyBehavior =
+        si.goat.mobile.features.settings.notifications.SettingsReturnKeyBehavior.SEND_MESSAGE,
     val feedLoadState: ThreadFeedLoadState =
         if (hasSnapshot) ThreadFeedLoadState.Ready else ThreadFeedLoadState.Loading,
 ) {
@@ -670,25 +684,26 @@ internal fun parseMarkdownBlocks(raw: String): List<MarkdownBlock> {
 }
 
 /**
- * Detects an active trailing `@mention`, `/slash`, `$skill`, or `#pr` token at the end of the draft text (`S2-05`).
+ * Detects an active `@mention`, `/slash`, `$skill`, or `#pr` token at [cursor] using
+ * [ComposerTriggerDetector] (currency guard for `$100`/`$5k`, markdown code-fence & inline
+ * backtick suppression, and mid-text caret awareness).
  */
-internal fun detectActiveComposerTrigger(draftText: String): ActiveTriggerQuery? {
-    if (draftText.isEmpty() || draftText.last().isWhitespace()) return null
-    val lastWhitespace = draftText.lastIndexOfAny(charArrayOf(' ', '\n', '\t'))
-    val tokenStart = lastWhitespace + 1
-    if (tokenStart >= draftText.length) return null
-    val token = draftText.substring(tokenStart)
-    val trigger = when (token.firstOrNull()) {
-        '@' -> SuggestionTrigger.MENTION
-        '/' -> if (tokenStart == 0) SuggestionTrigger.SLASH else null
-        '$' -> SuggestionTrigger.SKILL
-        '#' -> SuggestionTrigger.PULL_REQUEST
-        else -> null
-    } ?: return null
+internal fun detectActiveComposerTrigger(
+    draftText: String,
+    cursor: Int = draftText.length,
+): ActiveTriggerQuery? {
+    val detected = ComposerTriggerDetector.detect(draftText, cursor) ?: return null
+    val trigger = when (detected.kind) {
+        ComposerTriggerKind.PATH -> SuggestionTrigger.MENTION
+        ComposerTriggerKind.SLASH_COMMAND -> SuggestionTrigger.SLASH
+        ComposerTriggerKind.SKILL -> SuggestionTrigger.SKILL
+        ComposerTriggerKind.PULL_REQUEST -> SuggestionTrigger.PULL_REQUEST
+    }
     return ActiveTriggerQuery(
         trigger = trigger,
-        startIndex = tokenStart,
-        query = token.drop(1).lowercase(),
+        startIndex = detected.rangeStart,
+        query = detected.query,
+        endIndex = detected.rangeEnd,
     )
 }
 
@@ -697,11 +712,12 @@ internal fun filterComposerSuggestions(
     activeTrigger: ActiveTriggerQuery?,
 ): List<ComposerSuggestion> {
     if (activeTrigger == null) return emptyList()
+    val needle = activeTrigger.query.lowercase()
     return suggestions.filter { item ->
         item.trigger == activeTrigger.trigger &&
-            (activeTrigger.query.isEmpty() ||
-                item.title.lowercase().contains(activeTrigger.query) ||
-                item.subtitle.lowercase().contains(activeTrigger.query))
+            (needle.isEmpty() ||
+                item.title.lowercase().contains(needle) ||
+                item.subtitle.lowercase().contains(needle))
     }
 }
 
