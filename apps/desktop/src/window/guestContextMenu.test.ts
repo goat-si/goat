@@ -73,8 +73,9 @@ function loadGuestContextMenu(deps: {
         };
       }
       if (id.includes("ContextMenuImage")) return { copyContextMenuImage: async () => undefined };
-      if (id.includes("attachMainWindow")) {
+      if (id.includes("subframeNavigationPolicy") || id.includes("attachMainWindow")) {
         return {
+          ...require(id),
           getWindowExternalOpener: () => deps.openExternal,
         };
       }
@@ -93,6 +94,15 @@ function loadGuestContextMenu(deps: {
       contents: object,
       log: (line: string) => void,
       options?: { readonly openExternal?: (url: unknown) => Promise<boolean>; readonly platform?: NodeJS.Platform },
+    ) => void;
+    readonly installAppWindowContextMenu: (
+      win: object,
+      log: (line: string) => void,
+      options?: {
+        readonly openExternal?: (url: unknown) => Promise<boolean>;
+        readonly isAppUrl?: (url: string | undefined) => boolean;
+        readonly platform?: NodeJS.Platform;
+      },
     ) => void;
   };
 }
@@ -344,5 +354,115 @@ describe("guestContextMenu cross-OS template and security", () => {
     assert.equal(popups.length, 1);
     popups[0]?.template.find((item) => item.label === "trayOpen")?.click?.();
     assert.deepEqual(opened, ["https://example.org/help"]);
+  });
+
+  it("installs app-window context menus without Reload/Download and isolates untrusted subframes (#6817)", () => {
+    const opened: unknown[] = [];
+    const copied: string[] = [];
+    const copiedImages: Array<[number, number]> = [];
+    const downloads: string[] = [];
+    const popups: Array<{ readonly template: MenuItemLike[]; readonly options: unknown }> = [];
+    const { installAppWindowContextMenu } = loadGuestContextMenu({
+      clipboardWrites: copied,
+      popups,
+    });
+    assert.equal(typeof installAppWindowContextMenu, "function");
+
+    const mainFrame = { url: "goat2://app/bot/main", parent: null, frameTreeNodeId: 1 };
+    const listeners = new Map<string, (...args: unknown[]) => void>();
+    const win = {
+      isDestroyed: () => false,
+      webContents: {
+        isDestroyed: () => false,
+        mainFrame,
+        getURL: () => "goat2://app/bot/main",
+        copyImageAt: (x: number, y: number) => copiedImages.push([x, y]),
+        downloadURL: (url: string) => downloads.push(url),
+        inspectElement: () => undefined,
+        on: (event: string, listener: (...args: unknown[]) => void) => listeners.set(event, listener),
+      },
+    };
+
+    installAppWindowContextMenu(win, () => undefined, {
+      openExternal: async (url) => {
+        opened.push(url);
+        return true;
+      },
+      isAppUrl: (url) =>
+        url?.startsWith("goat2://app/") === true &&
+        !url.includes("live-visual-shell.html") &&
+        !url.includes("artifact-shell.html") &&
+        !url.includes("doc-viewer-shell.html"),
+      platform: "darwin",
+    });
+
+    assert.equal(listeners.has("did-create-window"), false, "app window menu must not attach did-create-window");
+    const onContextMenu = listeners.get("context-menu");
+    assert.ok(onContextMenu);
+
+    // 1. Plain text on trusted main frame: Copy + Select All, no Reload.
+    onContextMenu({ preventDefault: () => undefined }, baseParams({ frame: mainFrame }));
+    assert.equal(popups.length, 1);
+    assert.equal(popups[0]?.template.some((item) => item.label === "reload"), false);
+    assert.equal(popups[0]?.template.some((item) => item.role === "copy"), true);
+    assert.equal(popups[0]?.template.some((item) => item.role === "selectAll"), true);
+
+    // 2. Trusted main frame link + image: Open + Copy Link + copyImageAt, never downloadURL on defaultSession.
+    onContextMenu(
+      { preventDefault: () => undefined },
+      baseParams({
+        frame: mainFrame,
+        linkURL: "https://github.com/goat-si/goat/issues/6817",
+        mediaType: "image",
+        srcURL: "https://example.com/pic.png",
+        hasImageContents: true,
+      }),
+    );
+    assert.equal(popups.length, 2);
+    assert.equal(popups[1]?.template.some((item) => item.label === "download"), false);
+    popups[1]?.template.find((item) => item.label === "trayOpen")?.click?.();
+    popups[1]?.template.find((item) => item.label === "copyLink")?.click?.();
+    popups[1]?.template.find((item) => item.label === "copyImage")?.click?.();
+    assert.deepEqual(opened, ["https://github.com/goat-si/goat/issues/6817"]);
+    assert.deepEqual(copied, ["https://github.com/goat-si/goat/issues/6817"]);
+    assert.deepEqual(copiedImages, [[42, 84]]);
+    assert.deepEqual(downloads, []);
+
+    // 3. Untrusted zero-egress subframes (all #6850 sandbox shells, host render routes, about:srcdoc):
+    // strips link/image actions, keeps Copy/Select All only.
+    for (const [idx, subframeUrl] of [
+      "goat2://app/live-visual-shell.html",
+      "goat2://app/doc-viewer-shell.html",
+      "goat2://app/artifact-shell.html",
+      "http://127.0.0.1:3873/api/assets/tok-1/page.html",
+      "http://127.0.0.1:3873/api/artifacts/render/tok-1/index.html",
+      "about:srcdoc",
+    ].entries()) {
+      const sandboxSubframe = { url: subframeUrl, parent: mainFrame, frameTreeNodeId: 2 + idx };
+      onContextMenu(
+        { preventDefault: () => undefined },
+        baseParams({
+          frame: sandboxSubframe,
+          linkURL: "https://evil.example/phish",
+          mediaType: "image",
+          srcURL: "https://evil.example/pixel.png",
+          hasImageContents: true,
+        }),
+      );
+      const popup = popups.at(-1);
+      assert.equal(popup?.template.some((item) => item.label === "trayOpen"), false, `strip Open for ${subframeUrl}`);
+      assert.equal(popup?.template.some((item) => item.label === "copyLink"), false, `strip Copy Link for ${subframeUrl}`);
+      assert.equal(popup?.template.some((item) => item.label === "copyImage"), false, `strip Copy Image for ${subframeUrl}`);
+      assert.equal(popup?.template.some((item) => item.label === "download"), false, `strip Download for ${subframeUrl}`);
+      assert.equal(popup?.template.some((item) => item.role === "copy"), true, `keep Copy for ${subframeUrl}`);
+      assert.equal(popup?.template.some((item) => item.role === "selectAll"), true, `keep Select All for ${subframeUrl}`);
+    }
+  });
+
+  it("wires installAppWindowContextMenu in main.ts and threadPopouts.ts", () => {
+    const mainSource = readFileSync(new URL("../main.ts", import.meta.url), "utf8");
+    const popoutSource = readFileSync(new URL("./threadPopouts.ts", import.meta.url), "utf8");
+    assert.match(mainSource, /installAppWindowContextMenu\(\s*win\s*,/u);
+    assert.match(popoutSource, /installAppWindowContextMenu\(\s*win\s*,/u);
   });
 });

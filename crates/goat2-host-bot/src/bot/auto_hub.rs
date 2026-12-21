@@ -30,6 +30,7 @@ pub(crate) mod voters;
 
 pub(crate) use voters::set_voters;
 use voters::{finish_voters, promote, replace_voter};
+pub mod webhook_transfer;
 
 use formation::Assignment;
 use rank::{Rank, winner};

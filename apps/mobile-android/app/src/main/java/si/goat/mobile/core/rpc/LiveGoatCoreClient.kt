@@ -252,6 +252,11 @@ class LiveGoatCoreClient private constructor(
         reconnectHostCallback = { host -> hostConnector.dialHost(host) },
         ioDispatcher = ioDispatcher,
         clockMs = clockMs,
+        cardsCursorStore = applicationContext?.let { ctx ->
+            si.goat.mobile.core.transport.FleetPreferences(
+                ctx.applicationContext.getSharedPreferences(CARDS_CURSORS_PREFS_NAME, Context.MODE_PRIVATE),
+            )
+        },
     )
 
     private val penHttp = LiveGoatCoreClientHostConnector.createPenHttp(
@@ -629,6 +634,7 @@ class LiveGoatCoreClient private constructor(
     }
 
     companion object {
+        private const val CARDS_CURSORS_PREFS_NAME: String = "goat2_cards_cursors_v1"
         const val TOPIC_SUBSCRIBE_CARDS: String = "subscribe_cards"
         const val TOPIC_SUBSCRIBE_PROJECTS: String = "subscribe_projects"
         const val TOPIC_SUBSCRIBE_PROVIDERS: String = "subscribe_providers"

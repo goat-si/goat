@@ -87,6 +87,7 @@
   "settings.search.pageVoice.description": "Status der lokalen Spracherkennung, installierte Sprachmodelle, Diktiersprache und Push-to-Talk-Einstellungen.",
   "settings.search.panelAnimationSpeed.description": "Dauer der Übergangsanimation beim Öffnen und Schließen rechter Panels und Terminal-Schubladen.",
   "settings.search.prWatchStatus.description": "Live-Status der Forge-Funktionen des Hosts für PR-Chips und die Überwachung im Pull-Requests-Panel.",
+  "settings.search.privacyMask.description": "Blendet E-Mails, Home-Pfade, Token und interne Hosts bei der Bildschirmfreigabe visuell aus.",
   "settings.search.promptFont.description": "Schriftart und -größe für das Eingabefeld.",
   "settings.search.promptFont.title": "Schriftart für Prompts",
   "settings.search.providerHealthChecks.description": "Hintergrund-Aktualisierungsintervall für Anbieterverfügbarkeit, Anmeldestatus und Modelle.",

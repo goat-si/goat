@@ -25,7 +25,7 @@ import { unified } from "unified";
 import { capabilityRecordApp } from "./appContextId.ts";
 import { expandAssistantCitationsForProvider } from "./assistantCitations.ts";
 import { markdownLinksStartingBefore } from "./markdownLinkPrefix.ts";
-import { trimEndChars } from "@goat2/client/linear-text";
+import { trimEdgeChars, trimEndChars } from "@goat2/client/linear-text";
 
 /**
  * Canonical inline reference: `[label](goat-context://v1/<kind>/<contextId>)`, or the image
@@ -60,10 +60,7 @@ function fnv1a64(value: string): string {
 
 export function toComposerContextId(producerId: string): ComposerContextId {
   if (CONTEXT_ID_PATTERN.test(producerId)) return producerId as ComposerContextId;
-  const slug = producerId
-    .replace(/[^a-z0-9_-]+/gi, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 48);
+  const slug = trimEdgeChars(producerId.replace(/[^a-z0-9_-]+/gi, "-"), "-").slice(0, 48);
   return `${slug || "ctx"}-${fnv1a64(producerId)}` as ComposerContextId;
 }
 

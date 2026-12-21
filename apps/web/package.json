@@ -43,6 +43,7 @@
     "@goat2/motion": "workspace:*",
     "@goat2/provider-icons": "workspace:*",
     "@goat2/runtime-stamp": "workspace:*",
+    "@goat2/secret-redaction": "workspace:*",
     "@goat2/shared": "workspace:*",
     "@goat2/usage-model": "workspace:*",
     "@legendapp/list": "3.3.5",

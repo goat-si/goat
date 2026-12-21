@@ -87,6 +87,7 @@
   "settings.search.pageVoice.description": "Local speech engine status, installed speech models, dictation language, and push-to-talk preferences.",
   "settings.search.panelAnimationSpeed.description": "Transition duration for opening and closing right panels and terminal drawers.",
   "settings.search.prWatchStatus.description": "Live host Forge capability status for PR chips and Pull Requests panel watching.",
+  "settings.search.privacyMask.description": "Mask emails, home paths, tokens, and internal hosts visually during screen sharing.",
   "settings.search.promptFont.description": "Font family and size for the message composer.",
   "settings.search.promptFont.title": "Prompt font",
   "settings.search.providerHealthChecks.description": "Background refresh interval for provider availability, auth state, and models.",

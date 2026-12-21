@@ -92,6 +92,15 @@ impl WebhookEndpointSync for GatewayRoutineSync {
         task: Option<&TaskRecord>,
         new_secret: Option<&str>,
     ) -> Result<(), String> {
+        // An Auto-Hub transfer importing this webhook owns its endpoint until it promotes (B-02): the inert
+        // imported task must not get an endpoint from a routine write or the boot reconcile.
+        if self
+            .db
+            .webhook_import_in_progress(task_id)
+            .map_err(|e| e.kind().to_owned())?
+        {
+            return Ok(());
+        }
         let Some(task) = task.filter(|t| t.schedule.is_webhook()) else {
             return self
                 .webhooks
