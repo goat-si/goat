@@ -51,6 +51,9 @@ public final class ThreadChromeViewModel {
         kinds.insert(.copyThread)
         kinds.insert(.findInThread)
         kinds.insert(.closeTerminals)
+        if client is any GoatThreadOpsControlClientProtocol {
+            kinds.insert(.revertCheckpoint)
+        }
         if boardService != nil { kinds.insert(.openBoard) }
         return kinds
     }

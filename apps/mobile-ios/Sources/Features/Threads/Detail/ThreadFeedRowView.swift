@@ -244,39 +244,113 @@ public struct ThreadFeedRowView: View {
         }
     }
 
+    private func promoteQueuedAction(for message: ThreadMessageItem) -> (@MainActor @Sendable () -> Void)? {
+        guard case .queued(let entry) = message.localTime,
+              !entry.id.hasPrefix("outbox-"),
+              viewModel.canUseThreadOpsControl,
+              !viewModel.isMachineOffline,
+              !viewModel.isQueueMutating,
+              viewModel.hostQueuedInputs.contains(where: { $0.inputID == entry.id }) else { return nil }
+        let vm = viewModel
+        let entryID = entry.id
+        return {
+            Task { @MainActor in
+                _ = await vm.promoteQueuedMessageToSteer(id: entryID)
+            }
+        }
+    }
+
+    private func moveQueuedUpAction(for message: ThreadMessageItem) -> (@MainActor @Sendable () -> Void)? {
+        guard case .queued(let entry) = message.localTime,
+              !entry.id.hasPrefix("outbox-"),
+              viewModel.canUseThreadOpsControl,
+              !viewModel.isMachineOffline,
+              let idx = viewModel.hostQueuedInputs.firstIndex(where: { $0.inputID == entry.id }),
+              idx > 0 else { return nil }
+        let vm = viewModel
+        let entryID = entry.id
+        return {
+            Task { @MainActor in
+                _ = await vm.moveQueuedMessageUp(id: entryID)
+            }
+        }
+    }
+
+    private func moveQueuedDownAction(for message: ThreadMessageItem) -> (@MainActor @Sendable () -> Void)? {
+        guard case .queued(let entry) = message.localTime,
+              !entry.id.hasPrefix("outbox-"),
+              viewModel.canUseThreadOpsControl,
+              !viewModel.isMachineOffline,
+              let idx = viewModel.hostQueuedInputs.firstIndex(where: { $0.inputID == entry.id }),
+              idx < viewModel.hostQueuedInputs.count - 1 else { return nil }
+        let vm = viewModel
+        let entryID = entry.id
+        return {
+            Task { @MainActor in
+                _ = await vm.moveQueuedMessageDown(id: entryID)
+            }
+        }
+    }
+
     @ViewBuilder
     private func messageRow(_ model: ThreadFeedMessageRow) -> some View {
         let message = model.message.item
         let askDecisionID = message.askRequest?.decisionID ?? message.id
         let isForkBusy = model.message.runID != nil && viewModel.forkingRunID == model.message.runID
         VStack(alignment: .leading, spacing: 0) {
-            ThreadMessageCardView(
-                message: message,
-                streamingTail: message.isStreaming ? viewModel.streamingTail : nil,
-                askDraftText: Binding(
-                    get: { viewModel.inlineAskDrafts[askDecisionID] ?? "" },
-                    set: { viewModel.inlineAskDrafts[askDecisionID] = $0 }
-                ),
-                showsAssistantMeta: model.showsAssistantMeta,
-                canReadResponse: model.canReadResponse,
-                onResolveApproval: { decisionID, action in
-                    Task { await viewModel.resolveInlineApproval(decisionID: decisionID, action: action) }
-                },
-                onAnswerAsk: { decisionID, answer in
-                    Task { await viewModel.answerInlineAsk(decisionID: decisionID, answer: answer) }
-                },
-                onRetryQueued: { outboxID in
-                    Task { await viewModel.retryOutboxEntry(id: outboxID) }
-                }
-            )
-            .equatable()
-            .environment(\.threadMessageForkAction, forkAction(for: model))
-            .environment(\.threadMessageForkBusy, isForkBusy)
-            .environment(\.threadMessageEditQueuedAction, editQueuedAction(for: message))
-            .environment(\.threadMessageCancelQueuedAction, cancelQueuedAction(for: message))
-            // Role-qualified identity prevents LazyVStack from reusing trailing user-bubble layout state
-            // for a leading assistant/system message (or vice versa) during scroll recycling.
-            .id("\(message.id)::\(message.role.rawValue)")
+            if let proposedPlan = message.proposedPlan {
+                let isActionable = viewModel.actionableProposedPlan?.planID == proposedPlan.planID
+                let canSave = viewModel.feedDetail?.workspaceRoot?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+                    && !viewModel.isMachineOffline
+                    && (viewModel.client is any GoatGitAndWorkspaceOpsClientProtocol)
+                ThreadProposedPlanCardView(
+                    plan: proposedPlan,
+                    isActionable: isActionable,
+                    canSaveToWorkspace: canSave,
+                    isBusy: viewModel.isDecisionBusy(proposedPlan.planID) || viewModel.isDecisionBusy("save-plan-\(proposedPlan.planID)"),
+                    onApprove: {
+                        Task { _ = await viewModel.approveProposedPlan(proposedPlan) }
+                    },
+                    onRevise: { feedback in
+                        await viewModel.rejectOrReviseProposedPlan(proposedPlan, feedback: feedback)
+                    },
+                    onSaveToWorkspace: { path in
+                        Task { _ = await viewModel.saveProposedPlanToWorkspace(proposedPlan, relativePath: path) }
+                    }
+                )
+                .id("\(message.id)::proposed-plan")
+            } else {
+                ThreadMessageCardView(
+                    message: message,
+                    streamingTail: message.isStreaming ? viewModel.streamingTail : nil,
+                    askDraftText: Binding(
+                        get: { viewModel.inlineAskDrafts[askDecisionID] ?? "" },
+                        set: { viewModel.inlineAskDrafts[askDecisionID] = $0 }
+                    ),
+                    showsAssistantMeta: model.showsAssistantMeta,
+                    canReadResponse: model.canReadResponse,
+                    onResolveApproval: { decisionID, action in
+                        Task { await viewModel.resolveInlineApproval(decisionID: decisionID, action: action) }
+                    },
+                    onAnswerAsk: { decisionID, answer in
+                        Task { await viewModel.answerInlineAsk(decisionID: decisionID, answer: answer) }
+                    },
+                    onRetryQueued: { outboxID in
+                        Task { await viewModel.retryOutboxEntry(id: outboxID) }
+                    }
+                )
+                .equatable()
+                .environment(\.threadMessageForkAction, forkAction(for: model))
+                .environment(\.threadMessageForkBusy, isForkBusy)
+                .environment(\.threadMessageEditQueuedAction, editQueuedAction(for: message))
+                .environment(\.threadMessageCancelQueuedAction, cancelQueuedAction(for: message))
+                .environment(\.threadMessagePromoteQueuedAction, promoteQueuedAction(for: message))
+                .environment(\.threadMessageMoveQueuedUpAction, moveQueuedUpAction(for: message))
+                .environment(\.threadMessageMoveQueuedDownAction, moveQueuedDownAction(for: message))
+                // Role-qualified identity prevents LazyVStack from reusing trailing user-bubble layout state
+                // for a leading assistant/system message (or vice versa) during scroll recycling.
+                .id("\(message.id)::\(message.role.rawValue)")
+            }
             if model.showsAssistantMeta, let checkpoint = model.checkpoint {
                 ThreadTurnDiffStatView(checkpoint: checkpoint, onOpen: onOpenTurnDiff)
             }

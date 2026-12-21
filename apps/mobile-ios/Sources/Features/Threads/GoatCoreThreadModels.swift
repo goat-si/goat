@@ -280,6 +280,10 @@ public struct ThreadMessageItem: Identifiable, Sendable, Equatable, Hashable {
     public let diffPreview: ThreadDiffPreview?
     public let inlineApproval: ThreadInlineApprovalCard?
     public let askRequest: ThreadAskRequestCard?
+    public let secretRequest: ThreadSecretRequestCard?
+    public let humanHandoff: ThreadHumanHandoffCard?
+    public let usageLimitRecovery: ThreadUsageLimitRecoveryCard?
+    public let proposedPlan: ThreadProposedPlanCard?
     /// Sent attachments on the message (RN `ChatAttachment[]`, `packages/contracts/src/chatAttachment.ts:148-206`).
     public let attachments: [ThreadMessageAttachment]
     public let inlineAttachmentIDs: Set<String>
@@ -304,6 +308,10 @@ public struct ThreadMessageItem: Identifiable, Sendable, Equatable, Hashable {
         diffPreview: ThreadDiffPreview? = nil,
         inlineApproval: ThreadInlineApprovalCard? = nil,
         askRequest: ThreadAskRequestCard? = nil,
+        secretRequest: ThreadSecretRequestCard? = nil,
+        humanHandoff: ThreadHumanHandoffCard? = nil,
+        usageLimitRecovery: ThreadUsageLimitRecoveryCard? = nil,
+        proposedPlan: ThreadProposedPlanCard? = nil,
         attachments: [ThreadMessageAttachment] = [],
         inlineAttachmentIDs: Set<String> = []
     ) {
@@ -317,6 +325,10 @@ public struct ThreadMessageItem: Identifiable, Sendable, Equatable, Hashable {
         self.diffPreview = diffPreview
         self.inlineApproval = inlineApproval
         self.askRequest = askRequest
+        self.secretRequest = secretRequest
+        self.humanHandoff = humanHandoff
+        self.usageLimitRecovery = usageLimitRecovery
+        self.proposedPlan = proposedPlan
         self.attachments = attachments
         self.inlineAttachmentIDs = inlineAttachmentIDs
         self.createdAt = createdAt
@@ -329,13 +341,22 @@ public struct ThreadMessageItem: Identifiable, Sendable, Equatable, Hashable {
         body: String? = nil,
         isStreaming: Bool? = nil,
         inlineApproval: ThreadInlineApprovalCard?? = nil,
-        askRequest: ThreadAskRequestCard?? = nil
+        askRequest: ThreadAskRequestCard?? = nil,
+        secretRequest: ThreadSecretRequestCard?? = nil,
+        humanHandoff: ThreadHumanHandoffCard?? = nil,
+        usageLimitRecovery: ThreadUsageLimitRecoveryCard?? = nil,
+        proposedPlan: ThreadProposedPlanCard?? = nil
     ) -> ThreadMessageItem {
         ThreadMessageItem(
             id: id, role: role, authorLabel: authorLabel, body: body ?? self.body, timestampLabel: timestampLabel,
             isStreaming: isStreaming ?? self.isStreaming, createdAt: createdAt, updatedAt: updatedAt, localTime: localTime,
             toolCalls: toolCalls, diffPreview: diffPreview,
-            inlineApproval: inlineApproval ?? self.inlineApproval, askRequest: askRequest ?? self.askRequest,
+            inlineApproval: inlineApproval ?? self.inlineApproval,
+            askRequest: askRequest ?? self.askRequest,
+            secretRequest: secretRequest ?? self.secretRequest,
+            humanHandoff: humanHandoff ?? self.humanHandoff,
+            usageLimitRecovery: usageLimitRecovery ?? self.usageLimitRecovery,
+            proposedPlan: proposedPlan ?? self.proposedPlan,
             attachments: attachments, inlineAttachmentIDs: inlineAttachmentIDs
         )
     }
@@ -443,6 +464,12 @@ public struct ThreadDetailSnapshot: Sendable, Equatable {
     public let hasMoreHistory: Bool
     /// Lowest `seq` currently loaded into this snapshot; passed as `before` to `read_page` when scrolling up.
     public let oldestHistorySeq: UInt64?
+    /// Host-queued inputs from `checkpoint.fold.queuedInputs` eligible for `reorder_queued` / `promote_to_steer`.
+    public let hostQueuedInputs: [ThreadQueuedInputSummary]
+    /// Monotonic host queue revision from `checkpoint.card.queueRevision` used for CAS `expectedQueueRevision`.
+    public let hostQueueRevision: UInt64?
+    /// Active unowned Codex native turn ID holding a queued start (`checkpoint.card.startHold.nativeTurnId`).
+    public let heldNativeTurnID: String?
 
     public init(
         summary: ThreadSummary,
@@ -463,7 +490,10 @@ public struct ThreadDetailSnapshot: Sendable, Equatable {
         feed: ThreadFeedSource? = nil,
         workspaceRoot: String? = nil,
         hasMoreHistory: Bool = false,
-        oldestHistorySeq: UInt64? = nil
+        oldestHistorySeq: UInt64? = nil,
+        hostQueuedInputs: [ThreadQueuedInputSummary] = [],
+        hostQueueRevision: UInt64? = nil,
+        heldNativeTurnID: String? = nil
     ) {
         self.summary = summary
         self.messages = messages
@@ -484,5 +514,8 @@ public struct ThreadDetailSnapshot: Sendable, Equatable {
         self.workspaceRoot = workspaceRoot
         self.hasMoreHistory = hasMoreHistory
         self.oldestHistorySeq = oldestHistorySeq
+        self.hostQueuedInputs = hostQueuedInputs
+        self.hostQueueRevision = hostQueueRevision
+        self.heldNativeTurnID = heldNativeTurnID
     }
 }

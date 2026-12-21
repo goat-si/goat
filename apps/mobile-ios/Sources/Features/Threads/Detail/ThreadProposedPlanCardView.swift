@@ -1,0 +1,153 @@
+import SwiftUI
+
+/// RN-parity `ProposedPlanCard` (`ProposedPlanCard.tsx` + S2-14 Approve/Proceed & Revise/Reject actions).
+struct ThreadProposedPlanCardView: View {
+    @Environment(\.goatPalette) private var palette
+    @Environment(\.goatOpenFeedFile) private var openFeedFile
+    @Environment(\.goatHaptics) private var haptics
+
+    let plan: ThreadProposedPlanCard
+    let isActionable: Bool
+    let canSaveToWorkspace: Bool
+    let isBusy: Bool
+    let onApprove: () -> Void
+    let onRevise: (String) async -> Bool
+    let onSaveToWorkspace: (String) -> Void
+
+    @State private var didCopy = false
+    @State private var isRevising = false
+    @State private var revisionFeedback = ""
+    @State private var isSavePromptPresented = false
+    @State private var savePath = "plan.md"
+
+    private var strippedMarkdown: String {
+        ThreadProposedPlanText.stripDisplayedMarkdown(plan.markdown)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center, spacing: 8) {
+                Text(plan.title)
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(palette.foreground.color)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityAddTraits(.isHeader)
+
+                if plan.status != .pending {
+                    Text(plan.status == .approved ? "Approved" : "Revised")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(palette.screen.color))
+                }
+
+                Button {
+                    ThreadFeedClipboard.copy(ThreadProposedPlanText.trimTrailingWhitespaceAndNewlines(plan.markdown) + "\n")
+                    haptics?.selectionTick()
+                    didCopy = true
+                } label: {
+                    Image(systemName: didCopy ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(ThreadRNFeedStyle.footerIconSubtle(for: palette).color)
+                        .frame(width: 32, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Copy plan")
+                .task(id: didCopy) {
+                    guard didCopy else { return }
+                    try? await Task.sleep(for: .seconds(2))
+                    if !Task.isCancelled { didCopy = false }
+                }
+            }
+
+            if !strippedMarkdown.isEmpty {
+                ThreadMarkdownRendererView(
+                    blocks: MarkdownBlockParser.parseCached(strippedMarkdown),
+                    isMutedProse: false
+                )
+                .environment(\.genUiHost, GenUiHostActions(openFile: openFeedFile))
+            }
+
+            if isRevising && isActionable {
+                VStack(alignment: .leading, spacing: 8) {
+                    TextField("Describe changes to the plan…", text: $revisionFeedback, axis: .vertical)
+                        .textFieldStyle(.plain)
+                        .lineLimit(2...5)
+                        .font(.system(size: 15))
+                        .foregroundStyle(palette.foreground.color)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(palette.screen.color))
+                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
+                        .disabled(isBusy)
+
+                    ThreadWrappingButtons {
+                        let trimmed = revisionFeedback.trimmingCharacters(in: .whitespacesAndNewlines)
+                        pillButton("Send revision", primary: true, disabled: isBusy || trimmed.isEmpty) {
+                            let feedback = trimmed
+                            Task {
+                                let succeeded = await onRevise(feedback)
+                                if succeeded {
+                                    revisionFeedback = ""
+                                    isRevising = false
+                                }
+                            }
+                        }
+                        pillButton("Cancel", primary: false, disabled: isBusy) {
+                            isRevising = false
+                        }
+                    }
+                }
+            } else {
+                ThreadWrappingButtons {
+                    if isActionable {
+                        pillButton("Approve & Proceed", primary: true, disabled: isBusy) {
+                            haptics?.selectionTick()
+                            onApprove()
+                        }
+                        pillButton("Revise", primary: false, disabled: isBusy) {
+                            isRevising = true
+                        }
+                    }
+                    if canSaveToWorkspace {
+                        pillButton("Save to workspace", primary: false, disabled: isBusy) {
+                            isSavePromptPresented = true
+                        }
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(ThreadRNFeedStyle.cardAlt(for: palette).color))
+        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
+        .alert("Save plan to workspace", isPresented: $isSavePromptPresented) {
+            TextField("plan.md", text: $savePath)
+            Button("Save") {
+                onSaveToWorkspace(savePath)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Enter a path relative to the thread's workspace. A file already at that path is replaced.")
+        }
+    }
+
+    private func pillButton(_ title: String, primary: Bool, disabled: Bool, action: @escaping () -> Void) -> some View {
+        let colors = primary
+            ? ThreadMessageCardView.primaryActionColors(palette: palette, isDisabled: disabled)
+            : ThreadMessageCardView.secondaryActionColors(palette: palette, isDisabled: disabled)
+        return Button(action: action) {
+            Text(title)
+                .font(.system(size: 14, weight: primary ? .semibold : .medium))
+                .foregroundStyle(colors.foreground.color)
+                .lineLimit(1)
+                .padding(.horizontal, 14)
+                .frame(minHeight: 40)
+                .background(Capsule().fill(colors.background.color))
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+    }
+}

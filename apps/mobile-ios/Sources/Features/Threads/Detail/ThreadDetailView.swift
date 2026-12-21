@@ -120,8 +120,10 @@ public struct ThreadDetailView: View {
                     onStop: stopBackgroundWork
                 )
             }
-            // Pending approvals and questions hook (lane s7 owns ThreadPendingRequestsView). Queued messages are in the
-            // feed (ThreadQueuedMessages), so many long ones never take this capped slot from the feed.
+            // Pending approvals, questions, secret requests, human handoffs, usage-limit recovery, and queue/revert strips.
+            ThreadHeldTurnStopBannerView(viewModel: viewModel)
+            ThreadCheckpointRevertUndoBannerView(viewModel: viewModel)
+            ThreadQueueStripView(viewModel: viewModel)
             ThreadPendingRequestsView(viewModel: viewModel)
         } composer: {
             // A question alone takes input on its card. An approval keeps the feedback editor mounted and visible.
@@ -235,6 +237,10 @@ public struct ThreadDetailView: View {
                 ThreadBoardSheet(viewModel: board, window: windowMetrics) { chrome.closeBoard() }
                     .environment(\.goatPalette, palette)
             }
+        }
+        .sheet(isPresented: $viewModel.isCheckpointRevertSheetPresented) {
+            ThreadCheckpointRevertSheetView(viewModel: viewModel)
+                .environment(\.goatPalette, palette)
         }
         .sheet(isPresented: historySearchPresented) {
             if let history = historySearchViewModel {
@@ -584,7 +590,12 @@ public struct ThreadDetailView: View {
 
     @ToolbarContentBuilder
     private var headerToolbar: some ToolbarContent {
-        let available = chrome.available(with: resolvedDestinations)
+        let available: Set<ThreadChromeActionKind> = {
+            var kinds = chrome.available(with: resolvedDestinations)
+            if !viewModel.canRevertCheckpoint { kinds.remove(.revertCheckpoint) }
+            if viewModel.canUndoLastCheckpointRevert { kinds.insert(.undoCheckpointRevert) }
+            return kinds
+        }()
         let snapshot = chrome.snapshot
         let layout = headerLayout
         let items = ThreadHeaderLogic.items(snapshot: snapshot, layout: layout, available: available)
@@ -606,6 +617,14 @@ public struct ThreadDetailView: View {
             showsNewTask: ThreadHeaderLogic.showsNewTask(snapshot: snapshot, layout: layout, available: available),
             usesSplitView: layout.usesSplitView,
             onAction: { action in
+                if action == .revertCheckpoint {
+                    viewModel.isCheckpointRevertSheetPresented = true
+                    return
+                }
+                if action == .undoCheckpointRevert {
+                    Task { _ = await viewModel.undoLastCheckpointRevert() }
+                    return
+                }
                 chrome.perform(
                     action,
                     destinations: resolvedDestinations,

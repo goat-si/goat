@@ -285,6 +285,18 @@ extension ThreadDetailViewModel {
         }
     }
 
+    /// Tracks a server-uploaded draft attachment ID so removing the staged attachment triggers `delete_attachment_upload`.
+    public func registerUploadedAttachment(
+        localID: String,
+        transportEnvironmentID: String,
+        uploadedAttachmentID: String
+    ) {
+        uploadedAttachmentIDsByLocalID[localID] = (
+            transportEnvironmentID: transportEnvironmentID,
+            uploadedAttachmentID: uploadedAttachmentID
+        )
+    }
+
     public func removeStagedAttachment(id: String) {
         let matching = stagedAttachments.filter { $0.id == id }
         stagedAttachments.removeAll { $0.id == id }
@@ -292,6 +304,17 @@ extension ThreadDetailViewModel {
             deleteOwnedStagedFiles(for: matching)
         } else if let ownedURL = ownedStagedFileURLsByID.removeValue(forKey: id) {
             enqueueBackgroundUnlink([ownedURL])
+        }
+        if let uploaded = uploadedAttachmentIDsByLocalID.removeValue(forKey: id),
+           let fleetClient = client as? any GoatCoreNewTaskFleetClient {
+            let transportEnvID = uploaded.transportEnvironmentID
+            let uploadedAttachmentID = uploaded.uploadedAttachmentID
+            Task.detached(priority: .utility) {
+                try? await fleetClient.deleteAttachmentUpload(
+                    transportEnvironmentId: transportEnvID,
+                    attachmentId: uploadedAttachmentID
+                )
+            }
         }
     }
 }

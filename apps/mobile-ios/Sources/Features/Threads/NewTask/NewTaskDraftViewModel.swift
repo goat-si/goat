@@ -235,12 +235,21 @@ public final class NewTaskDraftViewModel {
     }
 
     public func removeAttachment(id: String) {
+        let removedUpload: NewTaskUploadedAttachment?
+        if case .uploaded(let uploaded) = attachmentUploadStates[id] {
+            removedUpload = uploaded
+        } else {
+            removedUpload = nil
+        }
         uploadTaskBag.remove(for: id)
         uploadGenerations[id] = (uploadGenerations[id] ?? 0) &+ 1
         attachmentUploadStates.removeValue(forKey: id)
         var next = attachments
         next.removeAll { $0.id == id }
         attachments = next
+        if let removedUpload {
+            scheduleDeleteUploadedAttachment(removedUpload)
+        }
     }
 
     public var workspace: NewTaskWorkspaceSelection {
@@ -284,6 +293,22 @@ public final class NewTaskDraftViewModel {
     }
 
     public var isFleetDraft: Bool { fleetTarget != nil }
+
+    /// PR #6872 `#6591`: fleet machine New Task drafts send immediately on that machine rather than
+    /// deferring to the local outbox; local drafts defer when offline or while attachments are uploading.
+    public var isDeliveryDeferred: Bool {
+        let hasUploading = attachmentUploadStates.values.contains { state in
+            if case .uploading = state { return true }
+            return false
+        }
+        return ComposerSendPresentation.deliveryDeferred(
+            phase: isEnvironmentConnected ? .connected : .offline,
+            queueCount: 0,
+            attachmentUploading: hasUploading,
+            isDraft: true,
+            isRemoteMachineTarget: isFleetDraft
+        )
+    }
 
     /// A draft that could not be read or saved (RN shows the persistence failure; nothing claims it was saved).
     public var persistenceError: String? {

@@ -29,6 +29,68 @@ struct LiveThreadCardLifecycleRecord: Sendable {
     let remoteMachineName: String?
     let autoSettleDisabled: Bool
     let providerInstanceID: String?
+    let queueRevision: UInt64?
+    let heldNativeTurnID: String?
+
+    init(
+        transportEnvironmentID: String,
+        rawThreadID: String,
+        appliedSeq: UInt64,
+        settled: Bool,
+        snoozedUntil: Date?,
+        snoozedAtMs: Int64?,
+        wokeAt: Date?,
+        wokeAtMs: Int64?,
+        unread: Bool,
+        openAsks: Int,
+        isWorking: Bool,
+        isWaiting: Bool,
+        needsInput: Bool,
+        hasOpenApprovalOrOtherRequest: Bool,
+        hasChildAttention: Bool,
+        isQueuedOnHost: Bool,
+        needsYouAtMs: Int64?,
+        latestFailedAtMs: Int64?,
+        latestUserMessageAtMs: Int64?,
+        latestRunCompletedAtMs: Int64?,
+        updatedAtMs: Int64,
+        branch: String?,
+        remoteMachineNodeID: String?,
+        remoteMachineName: String?,
+        autoSettleDisabled: Bool,
+        providerInstanceID: String?,
+        queueRevision: UInt64? = nil,
+        heldNativeTurnID: String? = nil
+    ) {
+        self.transportEnvironmentID = transportEnvironmentID
+        self.rawThreadID = rawThreadID
+        self.appliedSeq = appliedSeq
+        self.settled = settled
+        self.snoozedUntil = snoozedUntil
+        self.snoozedAtMs = snoozedAtMs
+        self.wokeAt = wokeAt
+        self.wokeAtMs = wokeAtMs
+        self.unread = unread
+        self.openAsks = openAsks
+        self.isWorking = isWorking
+        self.isWaiting = isWaiting
+        self.needsInput = needsInput
+        self.hasOpenApprovalOrOtherRequest = hasOpenApprovalOrOtherRequest
+        self.hasChildAttention = hasChildAttention
+        self.isQueuedOnHost = isQueuedOnHost
+        self.needsYouAtMs = needsYouAtMs
+        self.latestFailedAtMs = latestFailedAtMs
+        self.latestUserMessageAtMs = latestUserMessageAtMs
+        self.latestRunCompletedAtMs = latestRunCompletedAtMs
+        self.updatedAtMs = updatedAtMs
+        self.branch = branch
+        self.remoteMachineNodeID = remoteMachineNodeID
+        self.remoteMachineName = remoteMachineName
+        self.autoSettleDisabled = autoSettleDisabled
+        self.providerInstanceID = providerInstanceID
+        self.queueRevision = queueRevision
+        self.heldNativeTurnID = heldNativeTurnID
+    }
 }
 
 /// Host capability flags advertised on `HostFrame::HostStatus` (`host_frame_status.rs:173-290`).
@@ -265,7 +327,9 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
                     remoteMachineNodeID: rec.remoteMachineNodeID,
                     remoteMachineName: rec.remoteMachineName,
                     autoSettleDisabled: rec.autoSettleDisabled,
-                    providerInstanceID: rec.providerInstanceID
+                    providerInstanceID: rec.providerInstanceID,
+                    queueRevision: rec.queueRevision,
+                    heldNativeTurnID: rec.heldNativeTurnID
                 )
             }
         }
@@ -513,6 +577,22 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
         let remoteNodeID = nonEmpty(remoteMachineObj?["nodeId"])
         let remoteName = nonEmpty(remoteMachineObj?["name"])
         let isRelayedRemote = remoteNodeID != nil && remoteNodeID != transportEnvironmentID
+        // Live ephemeral overlays served on ThreadCard frames (`card_overlay.rs:56-77`, never in checkpoint).
+        let queueRevision: UInt64? = {
+            if let v = obj["queueRevision"] as? UInt64 { return v }
+            if let v = obj["queueRevision"] as? Int, v >= 0 { return UInt64(v) }
+            if let v = obj["queueRevision"] as? NSNumber {
+                let raw = v.int64Value
+                return raw >= 0 ? UInt64(raw) : nil
+            }
+            return nil
+        }()
+        let heldNativeTurnID: String? = {
+            guard !fenced, let startHold = obj["startHold"] as? [String: Any] else { return nil }
+            let reason = nonEmpty(startHold["reason"])?.lowercased() ?? ""
+            guard reason.isEmpty || reason == "unowned_turn" else { return nil }
+            return nonEmpty(startHold["nativeTurnId"])
+        }()
 
         return LiveThreadCardLifecycleRecord(
             transportEnvironmentID: transportEnvironmentID,
@@ -540,7 +620,9 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
             remoteMachineNodeID: isRelayedRemote ? remoteNodeID : nil,
             remoteMachineName: isRelayedRemote ? (remoteName ?? remoteNodeID) : nil,
             autoSettleDisabled: nonEmpty(obj["autoSettleDisabledAt"]) != nil,
-            providerInstanceID: providerInstanceID
+            providerInstanceID: providerInstanceID,
+            queueRevision: queueRevision,
+            heldNativeTurnID: heldNativeTurnID
         )
     }
 

@@ -142,6 +142,12 @@ extension LiveGoatCoreClientProjections {
                 if let ask = parseAskRequest(entry, typeTag: typeTag) {
                     attachAskRequest(ask, createdAt: entryCreatedAt, updatedAt: entryUpdatedAt, into: &messages)
                 }
+                if let secret = parseSecretRequestCard(entry, typeTag: typeTag) {
+                    attachSecretRequest(secret, createdAt: entryCreatedAt, updatedAt: entryUpdatedAt, into: &messages)
+                }
+                if let handoff = parseHumanHandoffCard(entry, typeTag: typeTag) {
+                    attachHumanHandoff(handoff, createdAt: entryCreatedAt, updatedAt: entryUpdatedAt, into: &messages)
+                }
                 continue
             }
 
@@ -198,6 +204,10 @@ extension LiveGoatCoreClientProjections {
                     contextRecords: entry["contextRecords"]
                 )
             ))
+        }
+
+        if let usageLimit = projectUsageLimitRecovery(from: rawEntries) {
+            attachUsageLimitRecovery(usageLimit, createdAt: nil, updatedAt: nil, into: &messages)
         }
 
         let hasOpenRun = activeRunID != nil
@@ -320,10 +330,22 @@ extension LiveGoatCoreClientProjections {
         case "proposed_plan":
             let md = (item["markdown"] as? String) ?? ""
             guard !md.isEmpty else { return }
+            let plan = ThreadProposedPlanCard(planID: id, markdown: md, status: .pending)
             messages.append(ThreadMessageItem(
                 id: id, role: .assistant, authorLabel: "Plan", body: md, timestampLabel: "",
-                isStreaming: false, createdAt: createdAt, updatedAt: updatedAt ?? createdAt
+                isStreaming: false, createdAt: createdAt, updatedAt: updatedAt ?? createdAt,
+                proposedPlan: plan
             ))
+
+        case "secret_request":
+            if let card = parseSecretRequestCard(item, typeTag: bodyType, resolvedRequestID: resolveHostRequestID()) {
+                attachSecretRequest(card, createdAt: createdAt, updatedAt: updatedAt, into: &messages)
+            }
+
+        case "human_handoff":
+            if let card = parseHumanHandoffCard(item, typeTag: bodyType, resolvedRequestID: resolveHostRequestID()) {
+                attachHumanHandoff(card, createdAt: createdAt, updatedAt: updatedAt, into: &messages)
+            }
 
         case "command_execution":
             // L9-04: when `feed` is populated, command executions live only in `feed` work rows.
@@ -477,6 +499,7 @@ extension LiveGoatCoreClientProjections {
                 messages[idx] = messages[idx].replacing(askRequest: ask.answered(answeredSummary))
             }
         }
+        applyParityCardResolution(requestID: reqID, outcome: outcome, into: &messages)
     }
 
 }

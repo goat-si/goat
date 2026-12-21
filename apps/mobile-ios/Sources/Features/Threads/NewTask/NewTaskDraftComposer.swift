@@ -256,7 +256,8 @@ struct NewTaskDraftComposer: View {
         let style = capsuleStyle
         let enabled = viewModel.canSend
         let a11yLabel = NewTaskDraftPresentation.sendButtonAccessibilityLabel(
-            sendBlockReason: viewModel.sendBlockReason
+            sendBlockReason: viewModel.sendBlockReason,
+            isDeliveryDeferred: viewModel.isDeliveryDeferred
         )
 
         return Button {
@@ -269,7 +270,7 @@ struct NewTaskDraftComposer: View {
                         width: ComposerCapsuleStyle.actionCircleSize,
                         height: ComposerCapsuleStyle.actionCircleSize
                     )
-                Image(systemName: "arrow.up")
+                Image(systemName: viewModel.isDeliveryDeferred ? ComposerSendIcon.trayAndArrowUp.rawValue : ComposerSendIcon.arrowUp.rawValue)
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle((enabled ? style.sendEnabledForeground : style.sendDisabledForeground).color)
             }

@@ -24,6 +24,8 @@ public enum ThreadChromeAction: Sendable, Equatable, Hashable {
     case followThread
     case stopFollowing
     case startNewTask
+    case revertCheckpoint
+    case undoCheckpointRevert
 
     public var kind: ThreadChromeActionKind {
         switch self {
@@ -46,6 +48,8 @@ public enum ThreadChromeAction: Sendable, Equatable, Hashable {
         case .followThread: return .followThread
         case .stopFollowing: return .stopFollowing
         case .startNewTask: return .startNewTask
+        case .revertCheckpoint: return .revertCheckpoint
+        case .undoCheckpointRevert: return .undoCheckpointRevert
         }
     }
 }
@@ -59,6 +63,7 @@ public enum ThreadChromeActionKind: Sendable, Equatable, Hashable, CaseIterable 
     case openSideChat, backToMainThread, archiveSideChat
     case openComputerUseHistory, followThread, stopFollowing
     case startNewTask, openHistorySearch
+    case revertCheckpoint, undoCheckpointRevert
 }
 
 /// One row of a header menu: a title, an optional quiet second line (iOS menu description), an optional SF Symbol.
@@ -302,6 +307,18 @@ public enum ThreadHeaderLogic {
         if !snapshot.isDraft {
             add(.copyThread, ThreadMenuEntry(id: "copy-thread", title: "Copy thread", action: .copyThread))
             add(.findInThread, ThreadMenuEntry(id: "find-in-thread", title: "Find in thread", action: .findInThread))
+            add(.revertCheckpoint, ThreadMenuEntry(
+                id: "revert-checkpoint",
+                title: "Revert to checkpoint…",
+                symbol: "clock.arrow.circlepath",
+                action: .revertCheckpoint
+            ))
+            add(.undoCheckpointRevert, ThreadMenuEntry(
+                id: "undo-checkpoint-revert",
+                title: "Undo last revert",
+                symbol: "arrow.uturn.backward",
+                action: .undoCheckpointRevert
+            ))
         }
         if layout.oneTapTerminal && snapshot.canOperateTerminal {
             for script in snapshot.projectScripts {
