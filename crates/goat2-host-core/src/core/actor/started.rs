@@ -790,15 +790,11 @@ impl Actor {
             match &unavailable {
                 // The bot model policy refused the model: say so, not that the engine failed.
                 Some(_) => model_refused_hold(&run_id),
-                None => start_failed_hold(
-                    &run_id,
-                    restore_failure.map(|why| {
-                        goat2_contracts::text::clamp_chars(
-                            &format!("GOAT could not restore the missing worktree: {why}"),
-                            goat2_contracts::limits::REQUEST_CONTEXT_MAX_CHARS,
-                        )
-                    }),
-                ),
+                None => {
+                    let ctx = restore_failure
+                        .map(|why| format!("GOAT could not restore the missing worktree: {why}"));
+                    start_failed_hold(&run_id, Some(ctx.as_deref().unwrap_or(&reason)))
+                }
             },
             LogEvent::RunFinished(RunFinished {
                 stopped_by: None,

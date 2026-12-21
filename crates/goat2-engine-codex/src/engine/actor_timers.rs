@@ -121,10 +121,17 @@ impl Actor {
                 reason: SEND_REFUSED_MEMORY_WITHDRAWN.into(),
             }),
             Err(CallError::Rpc(error)) => {
-                let reason = crate::retry::active_writer_message(error.code, &error.message)
+                let active_writer = crate::retry::is_active_writer_conflict(&error);
+                let reason = crate::retry::active_writer_message(&error)
                     .map(str::to_owned)
                     .unwrap_or(error.message);
-                self.finish_dispatch(TurnStartResult::Declined { reason });
+                self.finish_dispatch(TurnStartResult::Declined {
+                    reason: reason.clone(),
+                });
+                if active_writer {
+                    self.exit(&reason, false).await;
+                    return;
+                }
             }
             Err(error) => self.finish_dispatch(TurnStartResult::Unknown {
                 reason: error.to_string(),

@@ -202,8 +202,11 @@ pub(super) fn model_refused_hold(run_id: &RunId) -> LogEvent {
     hold
 }
 
-/// `context` says why when the start failed after its missing worktree could not be restored.
-pub(super) fn start_failed_hold(run_id: &RunId, context: Option<String>) -> LogEvent {
+/// `context` says why the start failed (missing worktree restore error or engine start failure).
+pub(super) fn start_failed_hold(run_id: &RunId, context: Option<&str>) -> LogEvent {
+    let context = context.map(str::trim).filter(|c| !c.is_empty()).map(|c| {
+        goat2_contracts::text::clamp_chars(c, goat2_contracts::limits::REQUEST_CONTEXT_MAX_CHARS)
+    });
     LogEvent::RequestOpened(RequestOpened {
         response_mode: None,
         restart_questions: None,

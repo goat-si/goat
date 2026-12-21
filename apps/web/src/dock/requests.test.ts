@@ -413,6 +413,39 @@ describe("dockRequests", () => {
     expect(resolveBody("signin:codex", { [SIGNIN_QUESTION_ID]: "sk-test-token" }, d)).toBeNull();
   });
 
+  it("displays non-empty failure context in resend dock questions and omits blank context", () => {
+    const d = dockRequests(
+      [
+        {
+          requestId: "resend:r-ctx",
+          runId: "r-ctx",
+          itemId: null,
+          kind: "resend",
+          summary: "The engine could not start. Retry or drop?",
+          context: "  This Codex thread is already open in another client (active writer conflict).  ",
+          at: T,
+        },
+        {
+          requestId: "resend:r-blank",
+          runId: "r-blank",
+          itemId: null,
+          kind: "resend",
+          summary: "The engine could not start. Retry or drop?",
+          context: "   ",
+          at: T,
+        },
+      ],
+      {},
+    );
+    expect(d.userInputs.map((u) => [u.requestId, u.questions[0]!.question])).toEqual([
+      [
+        "resend:r-ctx",
+        "The engine could not start. Retry or drop?\n\nThis Codex thread is already open in another client (active writer conflict).",
+      ],
+      ["resend:r-blank", "The engine could not start. Retry or drop?"],
+    ]);
+  });
+
   it("classifies all 4 Computer Use approval categories and permission-needed dock cards", () => {
     const appItem = item("t", "r1", "it-cua-app", T, {
       type: "approval_request",

@@ -571,6 +571,7 @@ export function dockRequests(
       });
     } else if (r.kind === "resend") {
       resendRequests.add(r.requestId);
+      const context = r.context?.trim();
       userInputs.push({
         requestId,
         createdAt,
@@ -578,7 +579,7 @@ export function dockRequests(
           question({
             id: RESEND_QUESTION_ID,
             header: webT("dock.resend.header"),
-            question: r.summary,
+            question: context ? `${r.summary}\n\n${context}` : r.summary,
             options: [
               { label: webT("dock.resend.resend"), value: RESEND_LABEL, description: webT("dock.resend.resendDescription") },
               { label: webT("dock.resend.drop"), value: DROP_LABEL, description: webT("dock.resend.dropDescription") },

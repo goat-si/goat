@@ -803,8 +803,14 @@ async fn open_initialized_thread(
     let opened = match open_thread_rpc(conn, options, spec, &thread).await {
         Ok(opened) => opened,
         Err((_, OpenRpcError::Call(CallError::Rpc(rpc))))
-            if !thread.async_compaction_config.is_empty()
-                && crate::compaction::is_rejection_error(&rpc.message) =>
+        | Err((
+            _,
+            OpenRpcError::ActiveWriterForkFailed {
+                cause: CallError::Rpc(rpc),
+                ..
+            },
+        )) if !thread.async_compaction_config.is_empty()
+            && crate::compaction::is_rejection_error(&rpc.message) =>
         {
             if let Some(ctx) = compaction {
                 ctx.latch.latch_off(ctx.instance_key);
@@ -826,6 +832,10 @@ async fn open_initialized_thread(
 
 enum OpenRpcError {
     Call(CallError),
+    ActiveWriterForkFailed {
+        message: &'static str,
+        cause: CallError,
+    },
     Message(String),
 }
 
@@ -844,26 +854,42 @@ async fn open_thread_rpc(
             .await
         {
             Ok(resumed) => Ok(resumed),
-            Err(CallError::Rpc(rpc)) if crate::retry::is_model_provider_mismatch(&rpc) => {
+            Err(CallError::Rpc(rpc))
+                if crate::retry::is_model_provider_mismatch(&rpc)
+                    || crate::retry::is_active_writer_conflict(&rpc) =>
+            {
+                let active_writer_msg = crate::retry::active_writer_message(&rpc);
                 if let Some(sink) = &options.diagnostics {
+                    let text = if active_writer_msg.is_some() {
+                        "Codex thread/resume returned an active writer conflict (-32600); falling back to thread/fork to preserve conversation history in a separate writer"
+                    } else {
+                        "Codex thread/resume returned modelProviderMismatch; falling back to thread/fork to preserve conversation history on the requested model/provider"
+                    };
                     let _ = sink(CodexDiagnostic {
                         id: diagnostic_id(),
                         thread_id: spec.thread_id.to_string(),
                         what: "resume_fallback",
-                        text: "Codex thread/resume returned modelProviderMismatch; falling back to thread/fork to preserve conversation history on the requested model/provider".to_string(),
+                        text: text.to_string(),
                     });
                 }
                 let forked: ThreadOpenResponse = conn
                     .request(methods::THREAD_FORK, &thread.fork_params(&engine_ref.id))
                     .await
-                    .map_err(|e| ("thread/fork", OpenRpcError::Call(e)))?;
-                if forked.thread.id.trim().is_empty() {
-                    return Err((
-                        "thread/fork",
-                        OpenRpcError::Message(
-                            "Codex answered thread/fork without a thread id".to_string(),
+                    .map_err(|e| match active_writer_msg {
+                        Some(message) => (
+                            "thread/fork",
+                            OpenRpcError::ActiveWriterForkFailed { message, cause: e },
                         ),
-                    ));
+                        None => ("thread/fork", OpenRpcError::Call(e)),
+                    })?;
+                if forked.thread.id.trim().is_empty() {
+                    let msg = match active_writer_msg {
+                        Some(message) => format!(
+                            "{message} (automatic fork fallback failed: Codex answered thread/fork without a thread id)"
+                        ),
+                        None => "Codex answered thread/fork without a thread id".to_string(),
+                    };
+                    return Err(("thread/fork", OpenRpcError::Message(msg)));
                 }
                 Ok(forked)
             }
@@ -879,9 +905,18 @@ async fn open_thread_rpc(
 fn format_open_error(stage: &'static str, error: OpenRpcError) -> (&'static str, String) {
     match error {
         OpenRpcError::Message(msg) => (stage, msg),
+        OpenRpcError::ActiveWriterForkFailed { message, cause } => {
+            let text = match &cause {
+                CallError::Rpc(rpc) if crate::retry::is_active_writer_conflict(rpc) => {
+                    message.to_owned()
+                }
+                _ => format!("{message} (automatic fork fallback failed: {cause})"),
+            };
+            (stage, text)
+        }
         OpenRpcError::Call(err) if stage == "thread/resume" || stage == "thread/fork" => {
             let msg = match &err {
-                CallError::Rpc(rpc) => crate::retry::active_writer_message(rpc.code, &rpc.message)
+                CallError::Rpc(rpc) => crate::retry::active_writer_message(rpc)
                     .map(str::to_owned)
                     .unwrap_or_else(|| err.to_string()),
                 _ => err.to_string(),

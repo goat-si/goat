@@ -825,7 +825,7 @@ impl Actor {
                     let mut events = if reached {
                         actor.unknown_deliveries(&run_id)
                     } else {
-                        vec![start_failed_hold(&run_id, None)]
+                        vec![start_failed_hold(&run_id, Some(&reason))]
                     };
                     events.push(failed(&reason));
                     events

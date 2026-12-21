@@ -710,13 +710,19 @@ impl Actor {
                         }
                     }
                     Err(CallError::Rpc(error)) => {
-                        let reason =
-                            crate::retry::active_writer_message(error.code, &error.message)
-                                .map(str::to_owned)
-                                .unwrap_or(error.message);
-                        self.finish_dispatch(TurnStartResult::Declined { reason });
-                        for inbound in std::mem::take(&mut self.early) {
-                            Box::pin(self.handle_inbound(inbound)).await;
+                        let active_writer = crate::retry::is_active_writer_conflict(&error);
+                        let reason = crate::retry::active_writer_message(&error)
+                            .map(str::to_owned)
+                            .unwrap_or(error.message);
+                        self.finish_dispatch(TurnStartResult::Declined {
+                            reason: reason.clone(),
+                        });
+                        if active_writer {
+                            self.exit(&reason, false).await;
+                        } else {
+                            for inbound in std::mem::take(&mut self.early) {
+                                Box::pin(self.handle_inbound(inbound)).await;
+                            }
                         }
                     }
                     Err(error) => {

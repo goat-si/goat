@@ -51,14 +51,22 @@ const KNOWN_CODES: &[&str] = &[
 
 /// Actionable single-writer conflict message when Codex rejects a thread operation with JSON-RPC
 /// `-32600` because another client already holds the writer lock on the thread.
-pub(crate) fn active_writer_message(code: i64, message: &str) -> Option<&'static str> {
-    (code == -32600
-        && message
+const ACTIVE_WRITER_CONFLICT_MESSAGE: &str = "This Codex thread is already open in another client (active writer conflict). Close it in the other client or start a new thread before continuing.";
+
+/// True when a Codex JSON-RPC error is `-32600` reporting an active writer lock conflict on the
+/// thread.
+pub(crate) fn is_active_writer_conflict(rpc: &crate::protocol::RpcError) -> bool {
+    rpc.code == -32600
+        && rpc
+            .message
             .to_ascii_lowercase()
-            .contains("already has an active writer"))
-    .then_some(
-        "This Codex thread is already open in another client (active writer conflict). Close it in the other client or start a new thread before continuing.",
-    )
+            .contains("already has an active writer")
+}
+
+/// Actionable single-writer conflict message when Codex rejects a thread operation with JSON-RPC
+/// `-32600` because another client already holds the writer lock on the thread.
+pub(crate) fn active_writer_message(rpc: &crate::protocol::RpcError) -> Option<&'static str> {
+    is_active_writer_conflict(rpc).then_some(ACTIVE_WRITER_CONFLICT_MESSAGE)
 }
 
 /// True when a `thread/resume` JSON-RPC error represents `ModelProviderError::modelProviderMismatch`
@@ -87,7 +95,9 @@ pub(crate) fn is_model_provider_mismatch(rpc: &crate::protocol::RpcError) -> boo
                     return true;
                 }
                 if map.contains_key("modelProviderNotConfigured")
+                    || map.contains_key("model_provider_not_configured")
                     || map.contains_key("modelProviderPolicyConflict")
+                    || map.contains_key("model_provider_policy_conflict")
                 {
                     return false;
                 }
@@ -97,9 +107,17 @@ pub(crate) fn is_model_provider_mismatch(rpc: &crate::protocol::RpcError) -> boo
         }
     }
     let lower = rpc.message.to_ascii_lowercase();
+    if lower.contains("modelproviderpolicyconflict")
+        || lower.contains("model_provider_policy_conflict")
+        || lower.contains("modelprovidernotconfigured")
+        || lower.contains("model_provider_not_configured")
+    {
+        return false;
+    }
     lower.contains("modelprovidermismatch")
         || lower.contains("model_provider_mismatch")
         || lower.contains("model provider mismatch")
+        || lower.contains("provider mismatch")
 }
 
 /// CodexErrorInfo's code: a string, or the one key of a tagged object
@@ -447,5 +465,64 @@ mod tests {
         assert_eq!(progress("v1.2/3x"), None);
         assert_eq!(progress("0/5"), None);
         assert_eq!(progress("no count"), None);
+    }
+
+    #[test]
+    fn active_writer_conflict_matches_only_32600_active_writer_errors() {
+        let hit = crate::protocol::RpcError {
+            code: -32600,
+            message: "thread thr-1 Already Has An Active Writer".into(),
+            data: None,
+        };
+        assert!(is_active_writer_conflict(&hit));
+        let msg = active_writer_message(&hit).expect("actionable conflict message");
+        assert!(msg.contains("another client") && msg.contains("active writer"));
+
+        let wrong_code = crate::protocol::RpcError {
+            code: -32602,
+            message: "thread thr-1 already has an active writer".into(),
+            data: None,
+        };
+        assert!(!is_active_writer_conflict(&wrong_code));
+        assert!(active_writer_message(&wrong_code).is_none());
+
+        let other_32600 = crate::protocol::RpcError {
+            code: -32600,
+            message: "invalid params".into(),
+            data: None,
+        };
+        assert!(!is_active_writer_conflict(&other_32600));
+        assert!(active_writer_message(&other_32600).is_none());
+    }
+
+    #[test]
+    fn model_provider_mismatch_matches_unstructured_provider_mismatch_unless_excluded() {
+        let unstructured = crate::protocol::RpcError {
+            code: -32600,
+            message: "Cannot resume rollout: provider mismatch (openai vs azure)".into(),
+            data: None,
+        };
+        assert!(is_model_provider_mismatch(&unstructured));
+
+        let structured_policy = crate::protocol::RpcError {
+            code: -32600,
+            message: "provider mismatch".into(),
+            data: Some(json!({ "type": "modelProviderPolicyConflict" })),
+        };
+        assert!(!is_model_provider_mismatch(&structured_policy));
+
+        let tagged_policy = crate::protocol::RpcError {
+            code: -32600,
+            message: "provider mismatch".into(),
+            data: Some(json!({ "model_provider_policy_conflict": {} })),
+        };
+        assert!(!is_model_provider_mismatch(&tagged_policy));
+
+        let unstructured_policy = crate::protocol::RpcError {
+            code: -32600,
+            message: "modelProviderPolicyConflict: provider mismatch".into(),
+            data: None,
+        };
+        assert!(!is_model_provider_mismatch(&unstructured_policy));
     }
 }

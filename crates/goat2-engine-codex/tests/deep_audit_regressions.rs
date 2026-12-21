@@ -423,9 +423,40 @@ async fn session_allowance_never_auto_accepts_network_or_human_or_restricted_com
 
 #[tokio::test]
 async fn active_writer_rpc_error_maps_to_actionable_conflict_guidance() {
-    // 1) thread/resume active writer conflict
-    let resume_t = transcript(
-        "codex-active-writer-resume",
+    // 1a) thread/resume active writer conflict auto-forks to a fresh writer thread.
+    let resume_fork_ok = transcript(
+        "codex-active-writer-resume-auto-fork",
+        vec![
+            out_req(1, "initialize"),
+            in_frame(json!({"id": 1, "result": {"userAgent": "fake"}})),
+            out_notif("initialized"),
+            out_req(2, "thread/resume"),
+            in_frame(
+                json!({"id": 2, "error": {"code": -32600, "message": "thread existing-thr already has an active writer"}}),
+            ),
+            out_req(3, "thread/fork"),
+            in_frame(
+                json!({"id": 3, "result": {"thread": {"id": "forked-thr", "status": {"type": "idle"}}}}),
+            ),
+        ],
+    );
+    let forked_handle = start_with(
+        &resume_fork_ok,
+        RuntimeMode::FullAccess,
+        Some(EngineRef {
+            driver: EngineDriver::Codex,
+            id: "existing-thr".into(),
+        }),
+    )
+    .await
+    .expect("resume active-writer conflict should auto-fork");
+    assert_eq!(forked_handle.engine_ref.id, "forked-thr");
+    forked_handle.session.shutdown().await;
+
+    // 1b) thread/resume active writer conflict whose thread/fork fallback fails maps to
+    // actionable single-writer conflict guidance.
+    let resume_fork_err = transcript(
+        "codex-active-writer-resume-fork-fail",
         vec![
             out_req(1, "initialize"),
             in_frame(json!({"id": 1, "result": {"userAgent": "fake"}})),
@@ -434,10 +465,12 @@ async fn active_writer_rpc_error_maps_to_actionable_conflict_guidance() {
             in_frame(
                 json!({"id": 2, "error": {"code": -32600, "message": "thread already has an active writer"}}),
             ),
+            out_req(3, "thread/fork"),
+            in_frame(json!({"id": 3, "error": {"code": -32601, "message": "method not found"}})),
         ],
     );
     let err = match start_with(
-        &resume_t,
+        &resume_fork_err,
         RuntimeMode::FullAccess,
         Some(EngineRef {
             driver: EngineDriver::Codex,
@@ -446,7 +479,7 @@ async fn active_writer_rpc_error_maps_to_actionable_conflict_guidance() {
     )
     .await
     {
-        Ok(_) => panic!("resume should fail on active writer"),
+        Ok(_) => panic!("resume should fail when thread/fork fallback fails"),
         Err(e) => e,
     };
     let msg = err.to_string().to_ascii_lowercase();
@@ -455,7 +488,7 @@ async fn active_writer_rpc_error_maps_to_actionable_conflict_guidance() {
         "expected actionable single-writer conflict message, got: {msg}"
     );
 
-    // 2) turn/start active writer conflict
+    // 2) turn/start active writer conflict declines with guidance AND retires the stale session.
     let (mut start_t, _, _) = base_through_turn_started("codex-active-writer-turn");
     // Truncate right after expect_outbound turn/start and emit -32600 active writer error.
     let ts_pos = start_t
@@ -475,7 +508,7 @@ async fn active_writer_rpc_error_maps_to_actionable_conflict_guidance() {
         frame: json!({"id": ts_id, "error": {"code": -32600, "message": "thread already has an active writer"}}),
         after_ms: None,
     });
-    let h = start_with(&start_t, RuntimeMode::FullAccess, None)
+    let mut h = start_with(&start_t, RuntimeMode::FullAccess, None)
         .await
         .expect("start");
     let res = h
@@ -492,6 +525,21 @@ async fn active_writer_rpc_error_maps_to_actionable_conflict_guidance() {
         }
         other => panic!("expected Declined, got {other:?}"),
     }
+    let exited = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match h.events.recv().await {
+                Some(EngineEvent::Exited { reason }) => return reason,
+                Some(_) => continue,
+                None => panic!("event stream closed without Exited after active writer decline"),
+            }
+        }
+    })
+    .await
+    .expect("stale live session must exit on turn/start active writer conflict");
+    assert!(
+        exited.to_ascii_lowercase().contains("active writer"),
+        "expected active writer exit reason, got: {exited}"
+    );
     h.session.shutdown().await;
 }
 
