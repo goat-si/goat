@@ -242,11 +242,15 @@ struct GoatBotBotReplyView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    static func visualReplyActionText(rowText: String) -> String {
+        rowText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     @ViewBuilder
     private var content: some View {
         let ink = row.isFailure ? palette.danger.color : palette.foreground.color
         if let parts = viewModel.cardReplies[row.id] {
-            // Keep controls independently accessible. RN omits the message menu for visual replies.
+            // Keep inner card controls independently tappable while long-press exposes Copy / Select text / Share.
             GoatBotAssistantBubbleCard(
                 position: position,
                 isFailure: row.isFailure,
@@ -262,6 +266,7 @@ struct GoatBotBotReplyView: View {
                 )
                 .id(viewModel.generation)
             }
+            .goatBotMessageActions(Self.visualReplyActionText(rowText: row.text))
         } else {
             let colors = GoatBotAssistantMessageColors(palette: palette, isFailure: row.isFailure)
             GoatBotAssistantBubbleCard(

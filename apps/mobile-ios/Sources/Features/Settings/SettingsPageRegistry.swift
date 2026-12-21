@@ -178,6 +178,14 @@ extension SettingsPageDestinations {
         ]
         for route in environmentControlRoutes {
             builders[route] = { request, open in
+                if route == .settingsEnvironmentAgentBehavior,
+                   request.params["section"] == "computerUse"
+                       || (request.params["threadId"]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false),
+                   let opsModel = makeComputerUseAndSkillsViewModel(context: context, request: request) {
+                    return AnyView(SettingsStatefulPage(opsModel) {
+                        SettingsComputerUseAndSkillsView(viewModel: $0)
+                    })
+                }
                 let localOpenable: Set<SettingsRouteName> = [
                     .settingsThreads,
                     .settingsProjectGrouping,
@@ -273,6 +281,44 @@ extension SettingsPageDestinations {
         )) { SettingsNotificationsPage(model: $0) }) }
         #endif
         return SettingsPageDestinations(builders: builders)
+    }
+
+    /// Builds `SettingsSecondaryOpsViewModel` for `SettingsComputerUseAndSkillsView` when the client
+    /// exposes `GoatSecondarySettingsClientProtocol` (mounted via `.settingsEnvironmentAgentBehavior`
+    /// with `section=computerUse` or `threadId` from Thread Header `...` → Computer use history).
+    @MainActor
+    public static func makeComputerUseAndSkillsViewModel(
+        context: SettingsPageContext,
+        request: SettingsRouteRequest
+    ) -> SettingsSecondaryOpsViewModel? {
+        guard let secClient = context.client as? any GoatSecondarySettingsClientProtocol else {
+            return nil
+        }
+        let requestedEnv = request.params["environmentId"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let currentMachines = context.machines()
+        let envID = (requestedEnv?.isEmpty == false ? requestedEnv : nil)
+            ?? currentMachines.first(where: \.isOnline)?.id
+            ?? currentMachines.first?.id
+            ?? ""
+        let rawThread = request.params["threadId"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let threadID = (rawThread?.isEmpty == false) ? rawThread : nil
+        return SettingsSecondaryOpsViewModel(
+            environmentID: envID,
+            threadID: threadID,
+            client: secClient
+        )
+    }
+
+    @MainActor
+    public static func computerUseAndSkillsBuilder(_ context: SettingsPageContext) -> Builder {
+        { (request: SettingsRouteRequest, _: @escaping @MainActor (SettingsRouteRequest) -> Void) -> AnyView in
+            if let model = makeComputerUseAndSkillsViewModel(context: context, request: request) {
+                return AnyView(SettingsStatefulPage(model) {
+                    SettingsComputerUseAndSkillsView(viewModel: $0)
+                })
+            }
+            return AnyView(EmptyView())
+        }
     }
 
     /// Paired hosts ("Machines") with its fleet sheet presenter.

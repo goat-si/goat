@@ -254,6 +254,13 @@ struct ThreadMessageFooterView: View {
     }
 
     private func copyToClipboard(_ value: String) {
+        ThreadMessageClipboard.copy(value)
+    }
+}
+
+/// Shared pasteboard helper for thread message footers and bubble `.contextMenu` actions.
+enum ThreadMessageClipboard {
+    static func copy(_ value: String) {
         #if canImport(UIKit)
         UIPasteboard.general.string = value
         #elseif canImport(AppKit)

@@ -115,10 +115,15 @@ public final class SettingsSecondaryOpsViewModel {
 /// Recessed-precision Computer Use apps & Global Skills rescan subview inside `SettingsSuite`.
 public struct SettingsComputerUseAndSkillsView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable public var viewModel: SettingsSecondaryOpsViewModel
 
     public init(viewModel: SettingsSecondaryOpsViewModel) {
         self.viewModel = viewModel
+    }
+
+    private var isKorean: Bool {
+        GoatL10n.isKoreanLocale(GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
     }
 
     public var body: some View {
@@ -132,19 +137,24 @@ public struct SettingsComputerUseAndSkillsView: View {
 
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Text("COMPUTER USE APPS")
+                        Text(isKorean ? "컴퓨터 조작 앱" : "COMPUTER USE APPS")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(palette.foregroundMuted.color)
                         Spacer()
-                        Button("Resume") {
+                        Button(isKorean ? "재개" : "Resume") {
                             Task { await viewModel.resumeComputerUse() }
                         }
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(palette.foreground.color)
+                        .frame(minHeight: GoatTokens.Layout.minTouchTarget)
                         .disabled(viewModel.isBusy)
                     }
-                    if viewModel.computerUseApps.isEmpty {
-                        Text("No admitted desktop apps for this thread.")
+                    if viewModel.threadID == nil {
+                        Text(isKorean ? "스레드별 허용 앱은 스레드 메뉴에서 확인할 수 있습니다." : "Open Computer use history from a thread to review admitted apps.")
+                            .font(.subheadline)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                    } else if viewModel.computerUseApps.isEmpty {
+                        Text(isKorean ? "이 스레드에 허용된 데스크톱 앱이 없습니다." : "No admitted desktop apps for this thread.")
                             .font(.subheadline)
                             .foregroundStyle(palette.foregroundMuted.color)
                     } else {
@@ -154,7 +164,7 @@ public struct SettingsComputerUseAndSkillsView: View {
                                     .font(.subheadline.weight(.medium))
                                     .foregroundStyle(palette.foreground.color)
                                 Spacer()
-                                Button("Revoke", role: .destructive) {
+                                Button(isKorean ? "해제" : "Revoke", role: .destructive) {
                                     Task { await viewModel.revokeComputerUseApp(app) }
                                 }
                                 .font(.footnote.weight(.medium))
@@ -174,19 +184,20 @@ public struct SettingsComputerUseAndSkillsView: View {
 
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Text("GLOBAL SKILLS")
+                        Text(isKorean ? "전역 스킬" : "GLOBAL SKILLS")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(palette.foregroundMuted.color)
                         Spacer()
-                        Button("Rescan") {
+                        Button(isKorean ? "다시 스캔" : "Rescan") {
                             Task { await viewModel.rescanGlobalSkills() }
                         }
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(palette.foreground.color)
+                        .frame(minHeight: GoatTokens.Layout.minTouchTarget)
                         .disabled(viewModel.isBusy)
                     }
                     if viewModel.globalSkills.isEmpty {
-                        Text("Tap Rescan to load global skills from this host.")
+                        Text(isKorean ? "다시 스캔을 눌러 호스트의 전역 스킬을 불러오세요." : "Tap Rescan to load global skills from this host.")
                             .font(.subheadline)
                             .foregroundStyle(palette.foregroundMuted.color)
                     } else {
@@ -217,9 +228,10 @@ public struct SettingsComputerUseAndSkillsView: View {
             .padding(16)
         }
         .background(palette.screen.color.ignoresSafeArea())
-        .navigationTitle("Apps & skills")
-        .task(id: viewModel.threadID) {
+        .navigationTitle(isKorean ? "앱 및 스킬" : "Apps & skills")
+        .task(id: "\(viewModel.environmentID)|\(viewModel.threadID ?? "")") {
             await viewModel.loadComputerUseApps()
+            await viewModel.rescanGlobalSkills()
         }
     }
 }

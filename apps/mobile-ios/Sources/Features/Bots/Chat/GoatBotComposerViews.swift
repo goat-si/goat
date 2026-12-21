@@ -43,6 +43,11 @@ struct GoatBotComposerBar: View {
     @State private var voice: VoiceInputViewModel = ComposerDictationEngine.makeVoiceInput()
     @FocusState private var isComposerFocused: Bool
 
+    /// Matches RN & `NewTaskDraftComposer`: allows videos alongside photos whenever attachments are accepted.
+    static func allowsVideoSelection(for viewModel: GoatBotFullViewModel) -> Bool {
+        viewModel.bot?.acceptsAttachments == true
+    }
+
     private var title: String { viewModel.bot?.name ?? "" }
 
     private var layoutMode: GoatBotComposerLayoutMode {
@@ -57,6 +62,12 @@ struct GoatBotComposerBar: View {
         VStack(spacing: 6) {
             suggestionMenu
             if !staticLayout {
+                GoatBotTargetChipView(
+                    target: viewModel.addressedBotTarget,
+                    unknownHandle: viewModel.unknownBotHandle,
+                    onClear: { viewModel.clearAddressedBotTarget() }
+                )
+                .padding(.horizontal, 12)
                 ComposerDictationStatusRow(voice: voice)
                     .padding(.horizontal, 12)
             }
@@ -86,13 +97,18 @@ struct GoatBotComposerBar: View {
         }
     }
 
-    /// RN GoatBotSuggestTray: the / and @ rows right above the box, shown only while something matches.
+    /// RN GoatBotSuggestTray: `$`, `@`, and `/` rows right above the box, shown while something matches.
     @ViewBuilder
     private var suggestionMenu: some View {
         let items = viewModel.composerSuggestions
         if !items.isEmpty {
-            GoatBotSuggestTray(items: items) { viewModel.pickSuggestion($0) }
-                .padding(.horizontal, 12)
+            GoatBotSuggestTray(
+                items: items,
+                loadAvatar: viewModel.loadAvatar,
+                onSelect: { viewModel.pickSuggestion($0) },
+                onDismiss: { viewModel.dismissSuggestions() }
+            )
+            .padding(.horizontal, 12)
         }
     }
 
@@ -128,8 +144,6 @@ struct GoatBotComposerBar: View {
         }
         .padding(.horizontal, ComposerCapsuleStyle.horizontalScreenInset)
         .padding(.bottom, 8)
-        .photosPicker(isPresented: $showsPhotos, selection: $photoSelection, matching: .images)
-        .onChange(of: photoSelection) { _, items in stagePhotos(items) }
         .fileImporter(isPresented: $showsFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             switch result {
             case .success(let urls): viewModel.stageFiles(urls)
@@ -137,6 +151,17 @@ struct GoatBotComposerBar: View {
             }
         }
         #if os(iOS)
+        .sheet(isPresented: $showsPhotos) {
+            ComposerPhotoLibraryPicker(
+                selectionLimit: max(1, GoatBotAttachmentLimits.maxCount - viewModel.attachments.count),
+                includesVideos: Self.allowsVideoSelection(for: viewModel)
+            ) { results in
+                showsPhotos = false
+                guard !results.isEmpty else { return }
+                stagePickerResults(results)
+            }
+            .ignoresSafeArea()
+        }
         .fullScreenCover(isPresented: $showsCamera) {
             GoatBotCameraPicker { data in
                 if let data {
@@ -151,6 +176,13 @@ struct GoatBotComposerBar: View {
             }
             .ignoresSafeArea()
         }
+        #else
+        .photosPicker(
+            isPresented: $showsPhotos,
+            selection: $photoSelection,
+            matching: Self.allowsVideoSelection(for: viewModel) ? .any(of: [.images, .videos]) : .images
+        )
+        .onChange(of: photoSelection) { _, items in stagePhotos(items) }
         #endif
     }
 
@@ -233,7 +265,11 @@ struct GoatBotComposerBar: View {
 
     private func perform(_ item: GoatBotComposerMenuItem) {
         switch item {
-        case .photoLibrary: showsPhotos = true
+        case .photoLibrary:
+            Task { @MainActor in
+                await Task.yield()
+                showsPhotos = true
+            }
         case .takePhoto: openCamera()
         case .chooseFiles: showsFiles = true
         case .newRoutine: viewModel.newRoutine()
@@ -256,6 +292,37 @@ struct GoatBotComposerBar: View {
         #endif
     }
 
+    #if os(iOS)
+    private func stagePickerResults(_ results: [PHPickerResult]) {
+        let generation = viewModel.generation
+        let limit = max(0, GoatBotAttachmentLimits.maxCount - viewModel.attachments.count)
+        let capped = Array(results.prefix(limit))
+        Task {
+            for result in capped {
+                do {
+                    guard let url = try await ComposerAttachmentPickers.copyPickerItemToTemp(result.itemProvider) else { continue }
+                    defer { try? FileManager.default.removeItem(at: url) }
+                    let data = try Data(contentsOf: url)
+                    let mime = GoatBotFullViewModel.mimeType(for: url)
+                    viewModel.stageData(
+                        data,
+                        fileName: url.lastPathComponent,
+                        mimeType: mime,
+                        failureTitle: GoatBotChatCopy.attachFailed,
+                        expectedGeneration: generation
+                    )
+                } catch {
+                    viewModel.reportAttachmentFailure(
+                        title: GoatBotChatCopy.attachFailed,
+                        message: error.localizedDescription,
+                        expectedGeneration: generation
+                    )
+                }
+            }
+        }
+    }
+    #endif
+
     private func stagePhotos(_ items: [PhotosPickerItem]) {
         guard !items.isEmpty else { return }
         photoSelection = []
@@ -263,13 +330,21 @@ struct GoatBotComposerBar: View {
         Task {
             for (index, item) in items.enumerated() {
                 let type = item.supportedContentTypes.first
-                let name = "photo-\(index + 1).\(type?.preferredFilenameExtension ?? "jpg")"
+                let isVideo = DraftAttachmentMediaMIME.isPickedVideoContentTypes(item.supportedContentTypes)
+                let ext = DraftAttachmentMediaMIME.preferredFileExtension(
+                    forMimeType: type?.preferredMIMEType,
+                    isVideoHint: isVideo,
+                    existingExtension: type?.preferredFilenameExtension ?? ""
+                )
+                let prefix = isVideo ? "video" : "photo"
+                let name = "\(prefix)-\(index + 1).\(ext)"
+                let fallbackMime = isVideo ? "video/mp4" : "image/jpeg"
                 do {
                     guard let data = try await item.loadTransferable(type: Data.self) else { continue }
                     viewModel.stageData(
                         data,
                         fileName: name,
-                        mimeType: type?.preferredMIMEType ?? "image/jpeg",
+                        mimeType: type?.preferredMIMEType ?? fallbackMime,
                         failureTitle: GoatBotChatCopy.attachFailed,
                         expectedGeneration: generation
                     )
@@ -410,7 +485,7 @@ struct GoatBotComposerBar: View {
                         phaseAfter: voice.state.phase,
                         canSend: viewModel.canSubmit
                     ) else { return }
-                    viewModel.send()
+                    viewModel.sendWithComposerTriggers()
                 }
             } label: {
                 Image(systemName: "arrow.up")
@@ -444,7 +519,7 @@ struct GoatBotComposerBar: View {
             .accessibilityLabel(viewModel.isLiveVoicePresented ? "Open live voice" : "Start live voice")
         case .send(let enabled):
             Button {
-                viewModel.send()
+                viewModel.sendWithComposerTriggers()
             } label: {
                 Image(systemName: "arrow.up")
                     .font(.system(size: 15, weight: .semibold))
@@ -513,6 +588,20 @@ struct GoatBotAttachmentStrip: View {
                 .frame(width: GoatBotFullMetrics.attachmentTile, height: GoatBotFullMetrics.attachmentTile)
                 .clipShape(shape)
                 .accessibilityLabel("Open \(item.fileName)")
+        } else if DraftAttachmentMediaMIME.isVideo(mimeType: item.mimeType, fileName: item.fileName, localURI: item.localURI) {
+            VStack(spacing: 4) {
+                Image(systemName: "play.rectangle.fill")
+                    .font(.system(size: 22))
+                    .foregroundStyle(palette.iconMuted.color)
+                Text(item.fileName)
+                    .font(.caption2)
+                    .foregroundStyle(palette.foreground.color)
+                    .lineLimit(1)
+                    .padding(.horizontal, 4)
+            }
+            .frame(width: GoatBotFullMetrics.attachmentTile, height: GoatBotFullMetrics.attachmentTile)
+            .background(palette.groupedCard.color, in: shape)
+            .accessibilityLabel("Open \(item.fileName)")
         } else {
             VStack(spacing: 4) {
                 Image(systemName: "doc")
