@@ -244,6 +244,18 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ uiView: GoatSelectableProseUITextView, coordinator: Coordinator) {
+        resetForReuse(uiView, coordinator: coordinator)
+        // Defer pooling to the next main-runloop turn so an outgoing LazyVStack PlatformViewHost
+        // finishes detaching `uiView` before another row can dequeue and reparent it (C-Gate P1-2).
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                guard uiView.superview == nil else { return }
+                GoatSelectableProseUITextViewPool.shared.recycle(uiView)
+            }
+        }
+    }
+
+    static func resetForReuse(_ uiView: GoatSelectableProseUITextView, coordinator: Coordinator) {
         if uiView.isFirstResponder {
             uiView.resignFirstResponder()
         }
@@ -253,12 +265,17 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
         uiView.quoteFillColor = .clear
         uiView.quoteBorderColor = .clear
         uiView.contentOffset = .zero
+        // Resetting frame to .zero forces SwiftUI placement to transition bounds.size on reuse
+        // so UIKit's `widthTracksTextView` always syncs `textContainer.size.width` (C-Gate P1-1).
+        uiView.frame = .zero
         uiView.textContainer.size = CGSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
         uiView.invalidateIntrinsicContentSize()
+        uiView.setNeedsLayout()
         coordinator.lastAppliedCacheKey = nil
         coordinator.menusByKey = [:]
         coordinator.menuOnlyLinks = []
-        GoatSelectableProseUITextViewPool.shared.recycle(uiView)
+        coordinator.onOpenURL = { _ in }
+        coordinator.onPerformMenuAction = { _ in }
     }
 
     func updateUIView(_ view: GoatSelectableProseUITextView, context: Context) {
@@ -278,6 +295,9 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
         if context.coordinator.lastAppliedCacheKey != result.cacheKey {
             view.attributedText = result.attributedString
             context.coordinator.lastAppliedCacheKey = result.cacheKey
+            if view.textContainer.size.width <= 0, view.bounds.width > 0 {
+                view.textContainer.size = CGSize(width: view.bounds.width, height: .greatestFiniteMagnitude)
+            }
             view.invalidateIntrinsicContentSize()
             view.setNeedsDisplay()
         }
@@ -325,7 +345,14 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
             {
                 height += 6
             }
-            uiView.textContainer.size = savedSize
+            // Never restore a zero container width (TextKit 2 treats width == 0 as unconstrained/unwrapped, C-Gate P1-1).
+            if savedSize.width > 0 {
+                uiView.textContainer.size = savedSize
+            } else if uiView.bounds.width > 0 {
+                uiView.textContainer.size = CGSize(width: uiView.bounds.width, height: .greatestFiniteMagnitude)
+            } else {
+                uiView.textContainer.size = CGSize(width: measureWidth, height: .greatestFiniteMagnitude)
+            }
             return CGSize(width: measuredWidth, height: height)
         }
     }

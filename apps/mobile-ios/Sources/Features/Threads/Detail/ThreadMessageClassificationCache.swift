@@ -123,7 +123,7 @@ final class ThreadMessageClassificationCache {
                 return .boardWake(boardWake)
             }
             if mayBeInternalDelivery(body),
-               let delivery = ThreadInternalDeliveryClassifier.classify(message: message)
+               let delivery = ThreadInternalDeliveryClassifier.classify(message: message, locale: locale)
             {
                 return .internalDelivery(delivery)
             }

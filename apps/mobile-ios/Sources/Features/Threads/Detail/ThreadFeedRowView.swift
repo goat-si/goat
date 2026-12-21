@@ -338,21 +338,25 @@ public struct ThreadFeedRowView: View {
 
 }
 
-/// Scopes `threadMcpAppFeed` and `threadMcpAppFeedGeneration` strictly to `.item` rows so
-/// background `feedUpdateGeneration` ticks never invalidate visible markdown prose rows while scrolling.
+/// Scopes `threadMcpAppFeed` and `threadMcpAppFeedGeneration` strictly to `.mcpApp` retained items
+/// so background `feedUpdateGeneration` ticks never invalidate prose, `.sentMessage`, or `.htmlRender` rows.
 private struct ThreadFeedMcpItemRowView: View {
     let item: ThreadFeedRetainedItem
     let viewModel: ThreadDetailViewModel
 
     var body: some View {
-        let feed: ThreadFeedSource? = {
-            if case .loaded(let detail) = viewModel.loadState {
-                return detail.feed
-            }
-            return nil
-        }()
-        ThreadFeedRetainedItemView(item: item)
-            .environment(\.threadMcpAppFeed, feed)
-            .environment(\.threadMcpAppFeedGeneration, viewModel.feedUpdateGeneration)
+        if case .mcpApp = item.content {
+            let feed: ThreadFeedSource? = {
+                if case .loaded(let detail) = viewModel.loadState {
+                    return detail.feed
+                }
+                return nil
+            }()
+            ThreadFeedRetainedItemView(item: item)
+                .environment(\.threadMcpAppFeed, feed)
+                .environment(\.threadMcpAppFeedGeneration, viewModel.feedUpdateGeneration)
+        } else {
+            ThreadFeedRetainedItemView(item: item)
+        }
     }
 }

@@ -531,12 +531,19 @@ public enum ThreadInternalDeliveryClassifier {
     /// Classifies a `.system` thread message for RN-parity wrapped delivery card rendering.
     /// Genuine `.user` messages (including human-pasted `[GOAT: ...]` text) return nil here;
     /// `<remote_reports>` on any role is handled separately by `ThreadRemoteReportsParser.parse`.
-    public static func classify(message: ThreadMessageItem) -> ThreadInternalDeliveryPresentation? {
+    public static func classify(
+        message: ThreadMessageItem,
+        locale: Locale = GoatL10n.activeLocale
+    ) -> ThreadInternalDeliveryPresentation? {
         guard message.role == .system else { return nil }
-        return classify(rawText: message.body, isSystemRole: true)
+        return classify(rawText: message.body, isSystemRole: true, locale: locale)
     }
 
-    public static func classify(rawText: String, isSystemRole: Bool) -> ThreadInternalDeliveryPresentation? {
+    public static func classify(
+        rawText: String,
+        isSystemRole: Bool,
+        locale: Locale = GoatL10n.activeLocale
+    ) -> ThreadInternalDeliveryPresentation? {
         let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
 
@@ -583,11 +590,11 @@ public enum ThreadInternalDeliveryClassifier {
         if isSystemRole, let prWatch = ThreadPrWatchParser.parse(afterRuntime) {
             return ThreadInternalDeliveryPresentation(
                 kind: .prWatch,
-                summary: ThreadPrWatchParser.summaryLabel(for: prWatch, locale: GoatL10n.activeLocale),
-                body: ThreadPrWatchParser.cleanDetailBody(for: prWatch, locale: GoatL10n.activeLocale)
+                summary: ThreadPrWatchParser.summaryLabel(for: prWatch, locale: locale),
+                body: ThreadPrWatchParser.cleanDetailBody(for: prWatch, locale: locale)
             )
         }
-        if isSystemRole, let boardWake = ThreadBoardWakeParser.parse(afterRuntime) {
+        if isSystemRole, let boardWake = ThreadBoardWakeParser.parse(afterRuntime, locale: locale) {
             return ThreadInternalDeliveryPresentation(
                 kind: .boardWake,
                 summary: boardWake.summary,

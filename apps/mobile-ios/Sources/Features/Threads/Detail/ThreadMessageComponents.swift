@@ -104,6 +104,7 @@ public struct StreamingMessageTailView: View {
 ///   leading footer below when not streaming.
 public struct ThreadMessageCardView: View, Equatable {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Environment(\.goatOpenFeedFile) private var openFeedFile
     @Environment(\.goatActiveThreadRef) private var activeThreadRef
     public let message: ThreadMessageItem
@@ -158,7 +159,8 @@ public struct ThreadMessageCardView: View, Equatable {
     public var body: some View {
         // RN `renderMessageEntry.tsx:178-280`: `<remote_reports>` and internal/cross-thread/bot
         // delivery notices render as neutral collapsible recessed cards, NEVER raw tags or bare text.
-        switch ThreadMessageClassificationCache.shared.classify(message: message) {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        switch ThreadMessageClassificationCache.shared.classify(message: message, locale: effectiveLocale) {
         case .remoteReports(let remoteReports):
             ThreadRemoteReportsCardView(parsed: remoteReports)
         case .prWatch(let prWatch):

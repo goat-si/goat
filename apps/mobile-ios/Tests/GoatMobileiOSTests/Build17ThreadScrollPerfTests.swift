@@ -66,6 +66,12 @@ final class Build17ThreadScrollPerfTests: XCTestCase {
             snapshotObserved.value,
             "resolveDeliveryThread MUST NOT read @Observable WorkspaceViewModel.snapshot during View.body"
         )
+        // Index must rebuild on snapshot updates so newly updated titles resolve immediately.
+        XCTAssertEqual(
+            detailVM.resolveDeliveryThread?("thr_coordinator", "mbp-hub")?.title,
+            "Coordinator tick 1",
+            "deliveryThreadIndex must reflect refreshed thread titles after snapshot update"
+        )
     }
 
     func testDeliveryIndexMatchesArrayResolverAcrossDisambiguationAndRemoteCases() {
@@ -208,7 +214,7 @@ final class Build17ThreadScrollPerfTests: XCTestCase {
         sizeCache.trimMemory()
         XCTAssertEqual(sizeCache.stats().count, 0, "trimMemory() must clear SelectableMarkdownSizeCache")
 
-        // Verify shared cache also trims via GoatAppBootstrap.clearVolatileParserCaches().
+        // Verify shared cache also trims via GoatAppBootstrap.clearVolatileParserCaches() and notification.
         _ = SelectableMarkdownSizing.resolveSizeCached(
             cacheKey: built.cacheKey,
             proposal: ProposedViewSize(width: 361, height: nil),
@@ -219,6 +225,31 @@ final class Build17ThreadScrollPerfTests: XCTestCase {
         XCTAssertEqual(SelectableMarkdownSizeCache.shared.stats().count, 1)
         GoatAppBootstrap.clearVolatileParserCaches()
         XCTAssertEqual(SelectableMarkdownSizeCache.shared.stats().count, 0)
+
+        // Notification-based trim clears SelectableMarkdownSizeCache.
+        _ = SelectableMarkdownSizing.resolveSizeCached(
+            cacheKey: built.cacheKey,
+            proposal: ProposedViewSize(width: 361, height: nil),
+            shrinkWrapsWidth: false,
+            cache: sizeCache,
+            measure: measure
+        )
+        XCTAssertEqual(sizeCache.stats().count, 1)
+        NotificationCenter.default.post(name: .goatVolatileCachesShouldTrim, object: nil)
+        XCTAssertEqual(sizeCache.stats().count, 0)
+
+        // Capacity eviction holds bounded cap cleanly.
+        let smallCache = SelectableMarkdownSizeCache(capacity: 32)
+        for width in 100..<150 {
+            _ = SelectableMarkdownSizing.resolveSizeCached(
+                cacheKey: built.cacheKey,
+                proposal: ProposedViewSize(width: CGFloat(width), height: nil),
+                shrinkWrapsWidth: false,
+                cache: smallCache,
+                measure: measure
+            )
+        }
+        XCTAssertLessThanOrEqual(smallCache.stats().count, 32, "SelectableMarkdownSizeCache must enforce its capacity cap")
     }
 
     // MARK: - Fix 3: ThreadFeedScrollTracker Steady-Scroll Content Height Changes Produce 0 @State Mutations
@@ -376,6 +407,96 @@ final class Build17ThreadScrollPerfTests: XCTestCase {
         XCTAssertEqual(cache.stats().hits, 2)
         XCTAssertEqual(cache.stats().misses, 4)
 
+        // Cover `.prWatch`, `.internalDelivery` (cross-thread, watchdog, runtime note, bot-route `→`),
+        // and verify `.user` messages with leaked protocol tags stay unsanitized.
+        let prWatchMsg = ThreadMessageItem(
+            id: "msg-pr",
+            role: .system,
+            authorLabel: "System",
+            body: "Pull request #6937 (https://github.com/goat-si/goat/pull/6937) was merged, so GOAT stopped watching it.",
+            timestampLabel: "10:03",
+            isStreaming: false
+        )
+        if case .prWatch(let wake) = cache.classify(message: prWatchMsg, locale: Locale(identifier: "en")) {
+            XCTAssertEqual(wake.items.first?.number, 6937)
+            XCTAssertEqual(wake.items.first?.status, .merged)
+        } else {
+            XCTFail("Expected .prWatch classification")
+        }
+
+        let crossThreadMsg = ThreadMessageItem(
+            id: "msg-cross",
+            role: .system,
+            authorLabel: "System",
+            body: "[GOAT: the agent in GOAT thread \"thr_1\" on linked environment \"mbp-hub\" sent this message, not the user.]\n\nDone.",
+            timestampLabel: "10:04",
+            isStreaming: false
+        )
+        if case .internalDelivery(let d) = cache.classify(message: crossThreadMsg, locale: Locale(identifier: "en")) {
+            XCTAssertEqual(d.kind, .crossThread)
+            XCTAssertEqual(d.senderThreadID, "thr_1")
+        } else {
+            XCTFail("Expected .internalDelivery(.crossThread)")
+        }
+
+        let watchdogMsg = ThreadMessageItem(
+            id: "msg-watchdog",
+            role: .system,
+            authorLabel: "System",
+            body: "[GOAT watchdog: STALLED]\nCheck worker.",
+            timestampLabel: "10:05",
+            isStreaming: false
+        )
+        if case .internalDelivery(let d) = cache.classify(message: watchdogMsg, locale: Locale(identifier: "en")) {
+            XCTAssertEqual(d.kind, .watchdog)
+            XCTAssertEqual(d.watchdogCode, "STALLED")
+        } else {
+            XCTFail("Expected .internalDelivery(.watchdog)")
+        }
+
+        let runtimeNoteMsg = ThreadMessageItem(
+            id: "msg-runtime",
+            role: .system,
+            authorLabel: "System",
+            body: "[GOAT runtime note: resumed]\nContinuing work.",
+            timestampLabel: "10:06",
+            isStreaming: false
+        )
+        if case .internalDelivery(let d) = cache.classify(message: runtimeNoteMsg, locale: Locale(identifier: "en")) {
+            XCTAssertEqual(d.kind, .runtimeNote)
+        } else {
+            XCTFail("Expected .internalDelivery(.runtimeNote)")
+        }
+
+        let botRouteMsg = ThreadMessageItem(
+            id: "msg-bot-route",
+            role: .system,
+            authorLabel: "System",
+            body: "[OpsBot → Coordinator]\nDeploy ready.",
+            timestampLabel: "10:07",
+            isStreaming: false
+        )
+        if case .internalDelivery(let d) = cache.classify(message: botRouteMsg, locale: Locale(identifier: "en")) {
+            XCTAssertEqual(d.kind, .crossThread)
+            XCTAssertEqual(d.senderLabel, "OpsBot")
+        } else {
+            XCTFail("Expected .internalDelivery(.crossThread) for bot-route header")
+        }
+
+        let userWithTagMsg = ThreadMessageItem(
+            id: "msg-user-tag",
+            role: .user,
+            authorLabel: "You",
+            body: "User pasted raw </remote_reports> tag",
+            timestampLabel: "10:08",
+            isStreaming: false
+        )
+        XCTAssertEqual(
+            cache.classify(message: userWithTagMsg, locale: Locale(identifier: "en")),
+            .standard(sanitizedBody: "User pasted raw </remote_reports> tag"),
+            "User messages must stay unsanitized"
+        )
+
         GoatAppBootstrap.clearVolatileParserCaches()
         XCTAssertEqual(cache.stats().count, 0, "clearVolatileParserCaches() must clear ThreadMessageClassificationCache")
     }
@@ -427,6 +548,82 @@ final class Build17ThreadScrollPerfTests: XCTestCase {
             observed.value,
             "Non-interactive message rows MUST NOT subscribe to inlineAskDrafts, inFlightOutboxIDs, forkingRunID, or feedUpdateGeneration"
         )
+    }
+
+    func testThreadFeedRowViewResolvesInteractiveForkQueuedAndAskStateWhenEligible() async {
+        let vm = ThreadDetailViewModel(
+            threadID: "thr-ios-scaffold",
+            machineID: nil,
+            client: PreviewGoatCoreClient()
+        )
+        await vm.load()
+
+        // 1. Eligible settled assistant meta row resolves fork action & reflects forkingRunID.
+        let assistantMsg = ThreadMessageItem(
+            id: "msg-ast-1",
+            role: .assistant,
+            authorLabel: "Assistant",
+            body: "Settled response.",
+            timestampLabel: "10:06",
+            isStreaming: false
+        )
+        let assistantRow = ThreadFeedMessageRow(
+            message: ThreadFeedMessage(item: assistantMsg, runID: "run-42", createdAt: Date()),
+            showsAssistantMeta: true,
+            checkpoint: nil,
+            artifacts: [],
+            canReadResponse: false
+        )
+        vm.forkingRunID = "run-42"
+        let busyFork = ThreadFeedRowView.resolveForkState(for: assistantRow, viewModel: vm)
+        XCTAssertTrue(busyFork.isBusy)
+        vm.forkingRunID = nil
+        let idleFork = ThreadFeedRowView.resolveForkState(for: assistantRow, viewModel: vm)
+        XCTAssertFalse(idleFork.isBusy)
+        if vm.canForkThread {
+            XCTAssertNotNil(idleFork.action)
+        }
+
+        // 2. Queued message resolves edit action when not sending / in-flight, and nil when in-flight.
+        let queuedEntry = OutboxMessageEntry(
+            id: "outbox-1",
+            threadID: "thr-ios-scaffold",
+            text: "Offline prompt",
+            attachments: [],
+            createdAt: Date(),
+            status: .queued
+        )
+        let queuedMsg = ThreadMessageItem(
+            id: "msg-queued-1",
+            role: .user,
+            authorLabel: "You",
+            body: "Offline prompt",
+            timestampLabel: "10:07",
+            isStreaming: false,
+            localTime: .queued(queuedEntry)
+        )
+        XCTAssertNotNil(ThreadFeedRowView.resolveEditQueuedAction(for: queuedMsg, viewModel: vm))
+        vm.inFlightOutboxIDs.insert("outbox-1")
+        XCTAssertNil(ThreadFeedRowView.resolveEditQueuedAction(for: queuedMsg, viewModel: vm))
+
+        // 3. Message with askRequest reads & writes viewModel.inlineAskDrafts via returned Binding.
+        let askMsg = ThreadMessageItem(
+            id: "msg-ask-1",
+            role: .assistant,
+            authorLabel: "Assistant",
+            body: "Choose branch?",
+            timestampLabel: "10:08",
+            isStreaming: false,
+            askRequest: ThreadAskRequestCard(
+                decisionID: "dec-ask-1",
+                questions: []
+            )
+        )
+        let askBinding = ThreadFeedRowView.resolveAskDraftBinding(for: askMsg, viewModel: vm)
+        XCTAssertEqual(askBinding.wrappedValue, "")
+        askBinding.wrappedValue = "goat2"
+        XCTAssertEqual(vm.inlineAskDrafts["dec-ask-1"], "goat2")
+        XCTAssertEqual(askBinding.wrappedValue, "goat2")
     }
 
     // MARK: - Bonus Addendum: GoatSelectableProseUITextViewPool Dequeue / Recycle / Cap / trimMemory
@@ -482,6 +679,38 @@ final class Build17ThreadScrollPerfTests: XCTestCase {
         NotificationCenter.default.post(name: .goatVolatileCachesShouldTrim, object: nil)
         XCTAssertEqual(pool.count, 0, ".goatVolatileCachesShouldTrim notification must clear pooled views")
     }
+
+    #if canImport(UIKit)
+    func testSelectableMarkdownResetForReuseClearsViewStateAndPreventsZeroWidthStuckContainer() {
+        let view = GoatSelectableProseUITextView()
+        let coordinator = SelectableMarkdownTextView.Coordinator()
+        view.frame = CGRect(x: 0, y: 0, width: 361, height: 46)
+        view.attributedText = NSAttributedString(string: "Sample prose line that wraps across multiple lines on iPhone.")
+        view.quoteFillColor = .systemGray6
+        view.quoteBorderColor = .separator
+        view.delegate = coordinator
+        let entries: [ThreadMarkdownProseEntry] = [.block(.paragraph(id: 0, text: "Sample"))]
+        let built = ThreadMarkdownProseGroupBuilder.buildProseResult(
+            entries: entries,
+            rustDoc: nil,
+            palette: .light,
+            isMutedProse: false,
+            insideBorderedSurface: false
+        )
+        coordinator.lastAppliedCacheKey = built.cacheKey
+
+        SelectableMarkdownTextView.resetForReuse(view, coordinator: coordinator)
+
+        XCTAssertEqual(view.frame, .zero)
+        XCTAssertNil(view.delegate)
+        XCTAssertEqual(view.attributedText?.length ?? 0, 0)
+        XCTAssertEqual(view.quoteFillColor, .clear)
+        XCTAssertEqual(view.quoteBorderColor, .clear)
+        XCTAssertNil(coordinator.lastAppliedCacheKey)
+        XCTAssertTrue(coordinator.menusByKey.isEmpty)
+        XCTAssertTrue(coordinator.menuOnlyLinks.isEmpty)
+    }
+    #endif
 }
 
 // MARK: - Test Doubles
