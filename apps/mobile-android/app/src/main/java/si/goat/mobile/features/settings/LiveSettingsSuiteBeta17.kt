@@ -10,6 +10,7 @@ import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.features.settings.notifications.SettingsPreviewSuppression
+import si.goat.mobile.features.settings.provideraccounts.ProviderAuthClientRegistry
 import si.goat.mobile.features.threads.detail.ModelPickerFavoritesStore
 import java.lang.ref.WeakReference
 import java.util.Locale
@@ -45,6 +46,7 @@ internal object LiveSettingsBeta17Registry {
     }
 
     fun onClientAttached(client: GoatCoreClient) {
+        ProviderAuthClientRegistry.onClientAttached(client)
         cutoverWrapperRef = if (client is CutoverGatedGoatCoreClient) {
             WeakReference(client.settingsSuite)
         } else {
@@ -75,6 +77,7 @@ internal object LiveSettingsBeta17Registry {
 
 internal fun LiveSettingsSuiteService.registerLiveBeta17Service() {
     LiveSettingsBeta17Registry.registerLiveService(this)
+    ProviderAuthClientRegistry.registerLiveService(this)
     attachComposerModelFavoritesSyncBridge()
 }
 

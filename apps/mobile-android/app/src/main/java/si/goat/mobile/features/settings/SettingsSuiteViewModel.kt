@@ -69,6 +69,8 @@ class SettingsSuiteViewModel(
         }
     }
     val modelFavorites = SettingsModelFavoritesController(service, viewModelScope)
+    internal fun resolveProviderAuthClient(): si.goat.mobile.features.settings.provideraccounts.ProviderAuthClient? =
+        si.goat.mobile.features.settings.provideraccounts.ProviderAuthClientRegistry.resolve(service)
     private var loadGeneration = 0
     private var memoryFilesGeneration = 0
     private var memoryEditorGeneration = 0

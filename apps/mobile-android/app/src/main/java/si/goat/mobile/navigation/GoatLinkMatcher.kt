@@ -67,6 +67,15 @@ internal object GoatLinkMatcher {
             GoatFilesScope(it.environmentId, it.threadId, query["projectId"], query["cwd"], query["projectName"], query["machineId"])
         }
         return when (match.name) {
+            GoatRouteName.ArtifactViewer -> {
+                val environmentId = p["environmentId"]?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+                val artifactId = p["artifactId"]?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+                val values = LinkedHashMap<String, String>(query)
+                values["environmentId"] = environmentId
+                values["artifactId"] = artifactId
+                values.putIfAbsent("machineLabel", query["machineLabel"]?.takeIf { it.isNotBlank() } ?: environmentId)
+                GoatRoute.ArtifactViewer(GoatRouteParams(values))
+            }
             GoatRouteName.MediaStudio -> p["environmentId"]?.let { GoatRoute.MediaStudio(it) }
             GoatRouteName.Notes -> GoatRoute.Notes
             GoatRouteName.Note -> {
@@ -85,7 +94,17 @@ internal object GoatLinkMatcher {
                 )
             }
             // RN passes the link's query as the route params (BotsTabScreen.tsx:500-509 names them).
-            GoatRouteName.GoatBot -> GoatRoute.GoatBot(query["botId"], query["rosterEnvironmentId"])
+            GoatRouteName.GoatBot -> GoatRoute.GoatBot(
+                botId = p["botId"] ?: query["botId"] ?: query["bot_id"],
+                rosterEnvironmentId = p["rosterEnvironmentId"]
+                    ?: query["rosterEnvironmentId"]
+                    ?: query["environmentId"]
+                    ?: query["environment_id"]
+                    ?: query["machineId"]
+                    ?: query["machine_id"]
+                    ?: query["nodeId"]
+                    ?: query["node_id"],
+            )
             // `new/draft` links are rebuilt by GoatDeepLink before matching.
             GoatRouteName.Thread -> ref()?.let { GoatRoute.Thread(GoatThreadTarget.Existing(it)) }
             // The link's other params (prompt, repo, pr, provider, model, ...) ride along (NewTaskRouteScreen.tsx:56-70).
