@@ -167,12 +167,30 @@ struct ThreadMediaViewer: View {
                 }
             } else if let url = loader.url(for: item), item.kind == .video {
                 #if canImport(AVKit)
-                ThreadVideoPage(url: url, title: item.title)
+                ThreadVideoPage(
+                    url: url,
+                    title: item.title,
+                    isRetrying: loader.isRetrying(item),
+                    onRetry: { Task { await loader.retry(item) } }
+                )
                 #endif
             } else if let url = loader.url(for: item) {
                 ThreadZoomableImage(url: url, title: item.title, zoomed: $zoomed, onLoaded: { loader.markLoaded(item) })
             } else if loader.hasFailed(item) {
-                Text("Image unavailable").foregroundStyle(.white.opacity(0.7))
+                if item.kind == .video {
+                    VStack(spacing: 12) {
+                        Text("Video unavailable")
+                            .foregroundStyle(.white.opacity(0.8))
+                        Button("Retry") {
+                            Task { await loader.retry(item) }
+                        }
+                        .foregroundStyle(.white)
+                        .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                        .accessibilityLabel("Retry video")
+                    }
+                } else {
+                    Text("Image unavailable").foregroundStyle(.white.opacity(0.7))
+                }
             } else {
                 ProgressView().tint(.white)
             }
@@ -194,10 +212,14 @@ struct ThreadMediaViewerHeader: View {
 
     private var current: ThreadMediaItem? { items.first { $0.id == index } }
 
+    private var defaultMediaTitle: String {
+        current?.kind == .video ? "Video" : "Image"
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
-                Text(current.map { $0.title.isEmpty ? "Image" : $0.title } ?? "Image")
+                Text(current.map { $0.title.isEmpty ? defaultMediaTitle : $0.title } ?? defaultMediaTitle)
                     .font(.body)
                     .foregroundStyle(.white)
                     .lineLimit(2)
@@ -210,7 +232,7 @@ struct ThreadMediaViewerHeader: View {
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4)
                         .background(Capsule().fill(.black.opacity(0.6)))
-                        .accessibilityLabel("Image \(position + 1) of \(items.count)")
+                        .accessibilityLabel("\(defaultMediaTitle) \(position + 1) of \(items.count)")
                 }
                 if let current {
                     ThreadMediaActionsMenu(item: current, url: url, context: context, onOpenFile: onClose)
@@ -220,7 +242,7 @@ struct ThreadMediaViewerHeader: View {
                     Image(systemName: "xmark").font(.system(size: 20)).foregroundStyle(.white).frame(width: 44, height: 44)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Close image")
+                .accessibilityLabel(current?.kind == .video ? "Close video" : "Close image")
             }
             .padding(.horizontal, 12)
             if let caption = current?.caption(workspaceRoot: context.workspaceRoot) {
@@ -240,20 +262,72 @@ struct ThreadMediaViewerHeader: View {
 }
 
 #if canImport(AVKit)
-/// A video page; the player lives in state so a re-render (a drag, a page change) does not restart playback.
+/// A video page; keeps `AVPlayer` in state across drag/page re-renders, replaces the item cleanly
+/// when retry refreshes the authenticated URL, and surfaces a retryable error state on failure.
 private struct ThreadVideoPage: View {
+    let url: URL
     let title: String
-    @State private var player: AVPlayer
-
-    init(url: URL, title: String) {
-        self.title = title
-        self._player = State(initialValue: AVPlayer(url: url))
-    }
+    let isRetrying: Bool
+    let onRetry: () -> Void
+    @State private var player: AVPlayer?
+    @State private var loadedURL: URL?
+    @State private var playbackFailed = false
+    @State private var statusObservation: NSKeyValueObservation?
 
     var body: some View {
-        VideoPlayer(player: player)
-            .accessibilityLabel(title.isEmpty ? "Video" : title)
-            .onDisappear { player.pause() }
+        Group {
+            if playbackFailed {
+                VStack(spacing: 12) {
+                    Text("Video unavailable")
+                        .foregroundStyle(.white.opacity(0.8))
+                    Button(isRetrying ? "Retrying…" : "Retry") {
+                        playbackFailed = false
+                        loadedURL = nil
+                        onRetry()
+                    }
+                    .foregroundStyle(.white)
+                    .disabled(isRetrying)
+                    .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                    .accessibilityLabel("Retry video")
+                }
+            } else if let player {
+                VideoPlayer(player: player)
+                    .accessibilityLabel(title.isEmpty ? "Video" : title)
+            } else {
+                ProgressView().tint(.white)
+            }
+        }
+        .task(id: url) {
+            guard loadedURL != url || player == nil else { return }
+            loadPlayer(for: url)
+        }
+        .onDisappear {
+            statusObservation?.invalidate()
+            statusObservation = nil
+            player?.pause()
+        }
+    }
+
+    private func loadPlayer(for targetURL: URL) {
+        statusObservation?.invalidate()
+        statusObservation = nil
+        player?.pause()
+        playbackFailed = false
+        let item = AVPlayerItem(url: targetURL)
+        let activePlayer = player ?? AVPlayer()
+        activePlayer.replaceCurrentItem(with: item)
+        statusObservation = item.observe(\.status, options: [.new]) { observedItem, _ in
+            let status = observedItem.status
+            Task { @MainActor in
+                if status == .failed {
+                    playbackFailed = true
+                    activePlayer.pause()
+                }
+            }
+        }
+        player = activePlayer
+        loadedURL = targetURL
+        activePlayer.play()
     }
 }
 #endif

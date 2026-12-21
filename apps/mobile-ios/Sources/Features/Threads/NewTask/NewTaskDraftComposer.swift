@@ -19,7 +19,13 @@ struct NewTaskDraftComposer: View {
     @State private var cameraRefusal: ComposerCameraRefusal?
     @State private var measuredEditorHeight: CGFloat = 0
     @State private var wrappedCompactLatchLength: Int?
+    @State private var externalMutationRevision: UInt64 = 0
     @State private var voice: VoiceInputViewModel = ComposerDictationEngine.makeVoiceInput()
+
+    /// Matches RN `NewTaskDraftScreen`: allows videos alongside photos whenever attachment import is enabled.
+    static func allowsVideoSelection(for viewModel: NewTaskDraftViewModel) -> Bool {
+        viewModel.supportsAttachmentImport
+    }
 
     private var capsuleStyle: ComposerCapsuleStyle {
         ComposerCapsuleStyle.resolved(for: palette)
@@ -123,6 +129,7 @@ struct NewTaskDraftComposer: View {
             placeholderColor: UIColor(palette.iconMuted.color),
             tintColor: UIColor(palette.focus.color),
             enterBehavior: ComposerPreferences.load().enterBehavior,
+            externalMutationRevision: externalMutationRevision,
             onSubmit: { _ in
                 guard viewModel.canSend else { return }
                 Task { await viewModel.send() }
@@ -207,6 +214,7 @@ struct NewTaskDraftComposer: View {
 
     private func commitTranscript(_ text: String, _ cursor: Int) {
         viewModel.text = text
+        externalMutationRevision &+= 1
     }
 
     private func startDictation() {
@@ -331,19 +339,12 @@ private struct NewTaskDraftAttachmentPickers: ViewModifier {
         max(0, viewModel.maxAttachments - viewModel.attachments.count)
     }
 
+    private var allowsVideos: Bool {
+        NewTaskDraftComposer.allowsVideoSelection(for: viewModel)
+    }
+
     func body(content: Content) -> some View {
-        content
-            .photosPicker(
-                isPresented: $isPhotoPickerPresented,
-                selection: $photoSelection,
-                maxSelectionCount: max(1, remainingSlots),
-                matching: .images
-            )
-            .onChange(of: photoSelection) { _, picked in
-                guard !picked.isEmpty else { return }
-                photoSelection = []
-                Task { await importPhotos(picked) }
-            }
+        let base = content
             .fileImporter(
                 isPresented: $isFileImporterPresented,
                 allowedContentTypes: [.item],
@@ -373,7 +374,20 @@ private struct NewTaskDraftAttachmentPickers: ViewModifier {
             } message: { refusal in
                 Text(refusal.message)
             }
-            #if os(iOS)
+
+        #if os(iOS)
+        base
+            .sheet(isPresented: $isPhotoPickerPresented) {
+                ComposerPhotoLibraryPicker(
+                    selectionLimit: max(1, remainingSlots),
+                    includesVideos: allowsVideos
+                ) { results in
+                    isPhotoPickerPresented = false
+                    guard !results.isEmpty else { return }
+                    Task { await importPickerResults(results) }
+                }
+                .ignoresSafeArea()
+            }
             .fullScreenCover(isPresented: $isCameraPresented) {
                 ComposerCameraPicker { data in
                     isCameraPresented = false
@@ -382,14 +396,57 @@ private struct NewTaskDraftAttachmentPickers: ViewModifier {
                 }
                 .ignoresSafeArea()
             }
-            #endif
+        #else
+        base
+            .photosPicker(
+                isPresented: $isPhotoPickerPresented,
+                selection: $photoSelection,
+                maxSelectionCount: max(1, remainingSlots),
+                matching: allowsVideos ? .any(of: [.images, .videos]) : .images
+            )
+            .onChange(of: photoSelection) { _, picked in
+                guard !picked.isEmpty else { return }
+                photoSelection = []
+                Task { await importPhotos(picked) }
+            }
+        #endif
     }
+
+    #if os(iOS)
+    private func importPickerResults(_ results: [PHPickerResult]) async {
+        let capped = Array(results.prefix(max(0, remainingSlots)))
+        var pickedURLs: [URL] = []
+        for result in capped {
+            do {
+                if let url = try await ComposerAttachmentPickers.copyPickerItemToTemp(result.itemProvider) {
+                    pickedURLs.append(url)
+                }
+            } catch {
+                viewModel.alert = NewTaskDraftAlert(
+                    title: "Could not attach file",
+                    message: error.localizedDescription
+                )
+            }
+        }
+        if !pickedURLs.isEmpty {
+            viewModel.importPickedFileURLs(pickedURLs)
+        }
+    }
+    #endif
 
     private func importPhotos(_ items: [PhotosPickerItem]) async {
         for item in items {
             do {
                 guard let data = try await item.loadTransferable(type: Data.self) else { continue }
-                let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
+                let contentType = item.supportedContentTypes.first
+                let isVideo = item.supportedContentTypes.contains(where: {
+                    $0.conforms(to: .movie) || $0.conforms(to: .video) || $0.identifier.lowercased().contains("webm")
+                })
+                let ext = DraftAttachmentMediaMIME.preferredFileExtension(
+                    forMimeType: contentType?.preferredMIMEType,
+                    isVideoHint: isVideo,
+                    existingExtension: contentType?.preferredFilenameExtension ?? ""
+                )
                 viewModel.importPickedData(data, fileExtension: ext)
             } catch {
                 viewModel.alert = NewTaskDraftAlert(

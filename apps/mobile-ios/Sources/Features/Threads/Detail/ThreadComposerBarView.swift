@@ -28,6 +28,7 @@ public struct ThreadComposerBarView: View {
     @State private var measuredEditorHeight: CGFloat = 0
     @State private var cursorUTF16: Int = 0
     @State private var cursorRequest: Int?
+    @State private var externalMutationRevision: UInt64 = 0
     @State private var voice: VoiceInputViewModel
     @State private var wrappedCompactLatchLength: Int?
     #if !os(iOS)
@@ -158,6 +159,26 @@ public struct ThreadComposerBarView: View {
         .onChange(of: viewModel.draftText) { _, newDraft in
             updateWrapLatch(draftLength: newDraft.count, editorHeight: measuredEditorHeight)
         }
+        .onChange(of: viewModel.isSending) { _, isSending in
+            // Send clears `draftText = ""` synchronously before suspending; bump external revision so
+            // active IME text clears immediately without bumping during subsequent typing.
+            if isSending {
+                externalMutationRevision &+= 1
+            }
+        }
+        .onChange(of: viewModel.sendErrorMessage) { _, error in
+            if error != nil {
+                externalMutationRevision &+= 1
+            }
+        }
+        .onChange(of: viewModel.editingQueuedEntry?.id) { _, _ in
+            externalMutationRevision &+= 1
+        }
+        .onChange(of: viewModel.composerFocusRequest?.id) { _, requestID in
+            if requestID != nil {
+                externalMutationRevision &+= 1
+            }
+        }
         .modifier(
             ComposerAttachmentPickers(
                 viewModel: viewModel,
@@ -258,6 +279,7 @@ public struct ThreadComposerBarView: View {
                     Spacer(minLength: 0)
                     Button("Cancel") {
                         viewModel.cancelEditingQueuedMessage()
+                        externalMutationRevision &+= 1
                     }
                     .font(GoatTokens.Typography.caption.weight(.medium))
                     .foregroundStyle(palette.foreground.color)
@@ -285,6 +307,7 @@ public struct ThreadComposerBarView: View {
         .composerFloatingMenus {
             ComposerMentionMenu(viewModel: viewModel, cursorUTF16: composerCursor) { text, cursor in
                 viewModel.draftText = text
+                externalMutationRevision &+= 1
                 cursorUTF16 = cursor
                 cursorRequest = cursor
             }
@@ -297,6 +320,7 @@ public struct ThreadComposerBarView: View {
                 onFork: onFork,
                 onClear: onClear
             ) { cursor in
+                externalMutationRevision &+= 1
                 cursorUTF16 = cursor
                 cursorRequest = cursor
             }
@@ -371,12 +395,15 @@ public struct ThreadComposerBarView: View {
             placeholderColor: UIColor(palette.iconMuted.color),
             tintColor: UIColor(palette.focus.color),
             enterBehavior: viewModel.preferences.enterBehavior,
-            onSelectionChange: { cursorUTF16 = $0 },
+            onSelectionChange: { offset in
+                if cursorUTF16 != offset { cursorUTF16 = offset }
+            },
             cursorRequest: cursorRequest,
             onCursorApplied: { cursorRequest = nil },
             focusRequest: viewModel.composerFocusRequest,
             onFocusApplied: { viewModel.consumeComposerFocusRequest(id: $0) },
             blurRequests: viewModel.composerBlurRequests,
+            externalMutationRevision: externalMutationRevision,
             acceptsInput: !viewModel.isComposerSlotHidden,
             onSubmit: { alternate in
                 guard viewModel.canSendDraft else { return }
@@ -387,6 +414,7 @@ public struct ThreadComposerBarView: View {
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.size.height
         } action: { _, newHeight in
+            guard abs(measuredEditorHeight - newHeight) > 0.5 else { return }
             measuredEditorHeight = newHeight
             updateWrapLatch(draftLength: viewModel.draftText.count, editorHeight: newHeight)
         }
@@ -433,6 +461,7 @@ public struct ThreadComposerBarView: View {
 
     private func commitTranscript(_ text: String, _ cursor: Int) {
         viewModel.draftText = text
+        externalMutationRevision &+= 1
     }
 
     private func startDictation() {
@@ -580,9 +609,19 @@ public struct ThreadComposerBarView: View {
         .contentShape(Rectangle())
     }
 
+    @ViewBuilder
     private var stagedAttachmentsStrip: some View {
-        ComposerAttachmentStripView(attachments: viewModel.stagedAttachments) { id in
-            viewModel.removeStagedAttachment(id: id)
+        let hasVideo = viewModel.stagedAttachments.contains {
+            DraftAttachmentMediaMIME.isVideo(mimeType: $0.mimeType, fileName: $0.fileName, localURI: $0.localURI)
+        }
+        if hasVideo {
+            ComposerMediaAwareAttachmentStripView(attachments: viewModel.stagedAttachments) { id in
+                viewModel.removeStagedAttachment(id: id)
+            }
+        } else {
+            ComposerAttachmentStripView(attachments: viewModel.stagedAttachments) { id in
+                viewModel.removeStagedAttachment(id: id)
+            }
         }
     }
 }
