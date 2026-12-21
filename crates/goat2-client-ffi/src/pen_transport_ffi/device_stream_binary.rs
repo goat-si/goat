@@ -664,12 +664,9 @@ impl PenTransportManager {
         let slot = self
             .lookup_active_slot(socket_id)
             .expect("test active slot");
-        let count = slot.outbound.queued_frames();
-        let mut out = Vec::with_capacity(count);
-        for _ in 0..count {
-            if let Some(Some(frame)) = slot.outbound.pop().now_or_never() {
-                out.push(frame);
-            }
+        let mut out = Vec::new();
+        while let Some(Some(frame)) = slot.outbound.pop().now_or_never() {
+            out.push(frame);
         }
         out
     }

@@ -305,11 +305,12 @@ fn live_voice_v2_transport_handle_streams_pcm_gates_barge_in_and_flushes_control
 fn live_voice_v2_transport_adapter_fences_open_resyncs_gaps_fails_bad_pcm_and_closes_pending() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use crate::pen_transport_ffi::{PenOpenOptions, PenPathKind};
+    use crate::pen_transport_ffi::{PenCloseEvent, PenOpenOptions, PenPathKind};
 
     struct CountingVoiceListener {
         opens: AtomicUsize,
         events: AtomicUsize,
+        closes: AtomicUsize,
     }
     impl LiveVoiceV2TransportListener for CountingVoiceListener {
         fn on_open(&self, _: PenPathKind) -> Result<(), FfiLiveVoiceListenerError> {
@@ -330,6 +331,7 @@ fn live_voice_v2_transport_adapter_fences_open_resyncs_gaps_fails_bad_pcm_and_cl
             Ok(())
         }
         fn on_close(&self, _: FfiLiveVoiceTransportClose) -> Result<(), FfiLiveVoiceListenerError> {
+            self.closes.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
     }
@@ -340,6 +342,7 @@ fn live_voice_v2_transport_adapter_fences_open_resyncs_gaps_fails_bad_pcm_and_cl
     let listener = Arc::new(CountingVoiceListener {
         opens: AtomicUsize::new(0),
         events: AtomicUsize::new(0),
+        closes: AtomicUsize::new(0),
     });
 
     // 1. open_session rejects ws_path session_id mismatch with started_json.
@@ -448,5 +451,184 @@ fn live_voice_v2_transport_adapter_fences_open_resyncs_gaps_fails_bad_pcm_and_cl
         adapter
             .on_binary_frame("lv-adapter-1".into(), 1, vec![1, 2, 3])
             .is_err()
+    );
+
+    // 5. Stale-generation on_close fencing (R2 P1): closing gen-1 and immediately opening gen-2
+    //    must suppress delayed gen-1 on_close, while local close with no newer session delivers
+    //    on_close exactly once.
+    let close_listener = Arc::new(CountingVoiceListener {
+        opens: AtomicUsize::new(0),
+        events: AtomicUsize::new(0),
+        closes: AtomicUsize::new(0),
+    });
+    let handle_fenced =
+        LiveVoiceV2TransportHandle::new(Arc::clone(&mgr), "env-1".into(), 16_000).expect("fenced");
+    mgr.insert_test_active_slot("lv-gen-1", true);
+    handle_fenced
+        .attach_test_open_session_gen("lv-gen-1", 1, "thread:thr_1", &sample_started_json())
+        .expect("attach gen1");
+    let adapter1 = handle_fenced
+        .test_adapter(Arc::clone(&close_listener) as Arc<dyn LiveVoiceV2TransportListener>);
+    handle_fenced.end_session(None).expect("end gen1");
+    // Start gen-2 before gen-1's async on_close drains.
+    mgr.insert_test_active_slot("lv-gen-2", true);
+    handle_fenced
+        .attach_test_open_session_gen("lv-gen-2", 2, "thread:thr_1", &sample_started_json())
+        .expect("attach gen2");
+    adapter1
+        .on_close(PenCloseEvent {
+            socket_id: "lv-gen-1".into(),
+            generation: 1,
+            code: 1000,
+            reason: "stale_gen1".into(),
+            clean: true,
+            refusal_reason: None,
+            error: None,
+        })
+        .expect("stale gen1 close suppressed");
+    assert_eq!(close_listener.closes.load(Ordering::SeqCst), 0);
+    assert!(handle_fenced.stats().unwrap().socket_open);
+    // Locally close gen-2 with no successor -> matching on_close fires once, duplicate ignored.
+    let adapter2 = handle_fenced
+        .test_adapter(Arc::clone(&close_listener) as Arc<dyn LiveVoiceV2TransportListener>);
+    handle_fenced.end_session(None).expect("end gen2");
+    adapter2
+        .on_close(PenCloseEvent {
+            socket_id: "lv-gen-2".into(),
+            generation: 2,
+            code: 1000,
+            reason: "session_ended".into(),
+            clean: true,
+            refusal_reason: None,
+            error: None,
+        })
+        .expect("gen2 close delivered");
+    adapter2
+        .on_close(PenCloseEvent {
+            socket_id: "lv-gen-2".into(),
+            generation: 2,
+            code: 1000,
+            reason: "duplicate".into(),
+            clean: true,
+            refusal_reason: None,
+            error: None,
+        })
+        .expect("duplicate gen2 close suppressed");
+    assert_eq!(close_listener.closes.load(Ordering::SeqCst), 1);
+
+    // 6. Server-initiated CloseTransport in on_text_frame (R2 P2): clears socket_open and
+    //    active_socket_id before invoking listener.on_event, closes the Pen socket, rejects
+    //    send_control_json immediately, and allows re-entrant reconnect without InvalidTransition.
+    struct ReentrantReconnectListener {
+        handle: Arc<LiveVoiceV2TransportHandle>,
+        events: AtomicUsize,
+        send_rejected: AtomicUsize,
+        reconnected: AtomicUsize,
+    }
+    impl LiveVoiceV2TransportListener for ReentrantReconnectListener {
+        fn on_open(&self, _: PenPathKind) -> Result<(), FfiLiveVoiceListenerError> {
+            Ok(())
+        }
+        fn on_audio_downlink(
+            &self,
+            _: FfiLiveVoiceAudioChunk,
+        ) -> Result<(), FfiLiveVoiceListenerError> {
+            Ok(())
+        }
+        fn on_event(&self, env: FfiLiveVoiceEnvelope) -> Result<(), FfiLiveVoiceListenerError> {
+            self.events.fetch_add(1, Ordering::SeqCst);
+            if env.state == FfiLiveVoiceState::Ended {
+                if self
+                    .handle
+                    .send_control_json(r#"{"kind":"ping"}"#.into())
+                    .is_err()
+                {
+                    self.send_rejected.fetch_add(1, Ordering::SeqCst);
+                }
+                // Re-entrant reconnect check: open_session must NOT fail with
+                // InvalidTransition("a live voice transport socket is already open").
+                let err = self
+                    .handle
+                    .open_session(
+                        PenOpenOptions {
+                            socket_id: "lv-srv-close-2".into(),
+                            generation: 2,
+                            node_id: "node-1".into(),
+                            remote_noise_pub_b64: "invalid".into(),
+                            local_noise_key_b64: "invalid".into(),
+                            local_sign_key_b64: String::new(),
+                            relays: vec![],
+                            fallback_relays: vec![],
+                            direct: vec![],
+                            service: "goat".into(),
+                            ws_path: "/ws/speech/live/v2/sess-ffi-1".into(),
+                            timeout_ms: 1000,
+                        },
+                        "thread:thr_1".into(),
+                        sample_started_json(),
+                        Arc::new(CountingVoiceListener {
+                            opens: AtomicUsize::new(0),
+                            events: AtomicUsize::new(0),
+                            closes: AtomicUsize::new(0),
+                        }),
+                    )
+                    .expect_err("invalid noise key fails at Pen layer, not InvalidTransition");
+                if matches!(err, FfiLiveVoiceError::ProtocolError { ref code, .. } if code == "open_failed")
+                {
+                    self.reconnected.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+            Ok(())
+        }
+        fn on_barge_in_cut(&self, _: Option<String>) -> Result<(), FfiLiveVoiceListenerError> {
+            Ok(())
+        }
+        fn on_close(&self, _: FfiLiveVoiceTransportClose) -> Result<(), FfiLiveVoiceListenerError> {
+            Ok(())
+        }
+    }
+
+    let handle_srv_close =
+        LiveVoiceV2TransportHandle::new(Arc::clone(&mgr), "env-1".into(), 16_000)
+            .expect("srv close");
+    mgr.insert_test_active_slot("lv-srv-close-1", true);
+    handle_srv_close
+        .attach_test_open_session_gen("lv-srv-close-1", 1, "thread:thr_1", &sample_started_json())
+        .expect("attach srv close");
+    let reentrant = Arc::new(ReentrantReconnectListener {
+        handle: Arc::clone(&handle_srv_close),
+        events: AtomicUsize::new(0),
+        send_rejected: AtomicUsize::new(0),
+        reconnected: AtomicUsize::new(0),
+    });
+    let srv_adapter = handle_srv_close
+        .test_adapter(Arc::clone(&reentrant) as Arc<dyn LiveVoiceV2TransportListener>);
+    srv_adapter
+        .on_text_frame(
+            "lv-srv-close-1".into(),
+            1,
+            json!({
+                "v": 2,
+                "sessionId": "sess-ffi-1",
+                "epoch": "ep-ffi-1",
+                "seq": 1,
+                "scopeRevision": 1,
+                "payload": {
+                    "kind": "closed",
+                    "code": "user_end",
+                    "recoverable": false
+                }
+            })
+            .to_string(),
+        )
+        .expect("server ended frame handled");
+    assert_eq!(reentrant.events.load(Ordering::SeqCst), 1);
+    assert_eq!(reentrant.send_rejected.load(Ordering::SeqCst), 1);
+    assert_eq!(reentrant.reconnected.load(Ordering::SeqCst), 1);
+    let close_frames = mgr.drain_test_outbound_frames("lv-srv-close-1");
+    assert!(
+        close_frames
+            .iter()
+            .any(|f| matches!(f, OutboundWsFrame::Close { code: 1000, .. }))
     );
 }

@@ -293,6 +293,7 @@ struct DeviceStreamSessionInner {
     access_mode: FfiLiveViewAccessMode,
     state: FfiDeviceStreamSessionState,
     active_socket_id: Option<String>,
+    last_socket_id: Option<String>,
     active_generation: u64,
     frames_received: u64,
     bytes_received: u64,
@@ -525,19 +526,32 @@ impl PenSocketListener for DeviceStreamSocketAdapter {
     }
 
     fn on_close(&self, event: PenCloseEvent) -> Result<(), PenListenerError> {
-        {
+        let should_notify = {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if guard.active_socket_id.as_deref() == Some(event.socket_id.as_str())
-                && guard.active_generation == event.generation
-            {
+            let is_current = guard.active_socket_id.as_deref() == Some(event.socket_id.as_str())
+                && guard.active_generation == event.generation;
+            if is_current {
                 guard.active_socket_id = None;
+                guard.last_socket_id = None;
                 guard.input_ready = false;
                 guard.state = if event.clean {
                     FfiDeviceStreamSessionState::Closed
                 } else {
                     FfiDeviceStreamSessionState::Error
                 };
+                true
+            } else if guard.active_socket_id.is_none()
+                && guard.last_socket_id.as_deref() == Some(event.socket_id.as_str())
+                && guard.active_generation == event.generation
+            {
+                guard.last_socket_id = None;
+                true
+            } else {
+                false
             }
+        };
+        if !should_notify {
+            return Ok(());
         }
         invoke_device_listener(|| self.listener.on_close(event))
     }
@@ -584,6 +598,7 @@ impl DeviceStreamSessionHandle {
                 access_mode: config.access_mode,
                 state: FfiDeviceStreamSessionState::Idle,
                 active_socket_id: None,
+                last_socket_id: None,
                 active_generation: 0,
                 frames_received: 0,
                 bytes_received: 0,
@@ -664,6 +679,7 @@ impl DeviceStreamSessionHandle {
                 }
                 guard.state = FfiDeviceStreamSessionState::Connecting;
                 guard.active_socket_id = Some(socket_id.clone());
+                guard.last_socket_id = Some(socket_id.clone());
                 guard.active_generation = generation;
                 guard.input_ready = false;
             }
@@ -677,6 +693,7 @@ impl DeviceStreamSessionHandle {
                     && guard.active_generation == generation
                 {
                     guard.active_socket_id = None;
+                    guard.last_socket_id = None;
                     guard.state = FfiDeviceStreamSessionState::Idle;
                 }
                 return Err(FfiParityStoreError::Internal {
@@ -843,6 +860,7 @@ impl DeviceStreamSessionHandle {
     pub(crate) fn attach_test_socket_gen(&self, socket_id: &str, generation: u64) {
         let mut guard = self.inner.lock().unwrap();
         guard.active_socket_id = Some(socket_id.to_owned());
+        guard.last_socket_id = Some(socket_id.to_owned());
         guard.active_generation = generation;
         guard.state = FfiDeviceStreamSessionState::Streaming;
         guard.input_ready = true;

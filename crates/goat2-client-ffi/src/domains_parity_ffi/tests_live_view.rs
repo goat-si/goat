@@ -112,6 +112,7 @@ fn device_stream_adapter_fences_stale_generations_contains_panics_and_rolls_back
     struct RecordingListener {
         opens: AtomicUsize,
         frames: AtomicUsize,
+        closes: AtomicUsize,
         controls: Mutex<Vec<String>>,
         panic_on_control: bool,
     }
@@ -138,6 +139,7 @@ fn device_stream_adapter_fences_stale_generations_contains_panics_and_rolls_back
             Ok(())
         }
         fn on_close(&self, _: PenCloseEvent) -> Result<(), FfiDeviceStreamListenerError> {
+            self.closes.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
     }
@@ -158,6 +160,7 @@ fn device_stream_adapter_fences_stale_generations_contains_panics_and_rolls_back
     let listener = Arc::new(RecordingListener {
         opens: AtomicUsize::new(0),
         frames: AtomicUsize::new(0),
+        closes: AtomicUsize::new(0),
         controls: Mutex::new(Vec::new()),
         panic_on_control: false,
     });
@@ -230,17 +233,65 @@ fn device_stream_adapter_fences_stale_generations_contains_panics_and_rolls_back
         .expect("gen2 binary");
     assert_eq!(listener.frames.load(Ordering::SeqCst), 1);
 
+    // Stale generation 1 on_close MUST NOT invoke listener.on_close while generation 2 is active.
+    adapter
+        .on_close(PenCloseEvent {
+            socket_id: "ds-gen1".into(),
+            generation: 1,
+            code: 1000,
+            reason: "stale_close".into(),
+            clean: true,
+            refusal_reason: None,
+            error: None,
+        })
+        .expect("stale close suppressed");
+    assert_eq!(listener.closes.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        handle.stats().unwrap().state,
+        FfiDeviceStreamSessionState::Streaming
+    );
+
+    // Local close() followed by matching generation 2 on_close delivers exactly once (and
+    // duplicate on_close for the same generation is suppressed).
+    mgr.insert_test_active_slot("ds-gen2", false);
+    handle.close("user_closed".into()).expect("local close");
+    adapter
+        .on_close(PenCloseEvent {
+            socket_id: "ds-gen2".into(),
+            generation: 2,
+            code: 1000,
+            reason: "user_closed".into(),
+            clean: true,
+            refusal_reason: None,
+            error: None,
+        })
+        .expect("matching close delivered");
+    adapter
+        .on_close(PenCloseEvent {
+            socket_id: "ds-gen2".into(),
+            generation: 2,
+            code: 1000,
+            reason: "duplicate_close".into(),
+            clean: true,
+            refusal_reason: None,
+            error: None,
+        })
+        .expect("duplicate close suppressed");
+    assert_eq!(listener.closes.load(Ordering::SeqCst), 1);
+
     // Listener panic is contained as Err(PenListenerError::Failed) without unwinding.
+    handle.attach_test_socket_gen("ds-gen3", 3);
     let panicking = Arc::new(RecordingListener {
         opens: AtomicUsize::new(0),
         frames: AtomicUsize::new(0),
+        closes: AtomicUsize::new(0),
         controls: Mutex::new(Vec::new()),
         panic_on_control: true,
     });
     let panic_adapter = handle.test_adapter(panicking);
     assert!(
         panic_adapter
-            .on_text_frame("ds-gen2".into(), 2, r#"{"inputReady":true}"#.into())
+            .on_text_frame("ds-gen3".into(), 3, r#"{"inputReady":true}"#.into())
             .is_err()
     );
 }

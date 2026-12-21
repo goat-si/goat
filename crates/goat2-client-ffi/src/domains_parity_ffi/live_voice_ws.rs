@@ -97,6 +97,7 @@ struct LiveVoiceTransportState {
     session: LiveVoiceSession,
     sample_rate_hz: i32,
     active_socket_id: Option<String>,
+    last_socket_id: Option<String>,
     active_generation: u64,
     socket_open: bool,
     uplink_frames_sent: i64,
@@ -272,10 +273,14 @@ impl PenSocketListener for LiveVoiceV2SocketAdapter {
                     _ => {}
                 }
             }
-            let Ok(payload_json) = to_json_string(&transition) else {
-                return Ok(());
-            };
-            (guard.envelope(payload_json), controls, cuts, close_now)
+            if close_now {
+                guard.socket_open = false;
+                guard.active_socket_id = None;
+            }
+            let envelope = to_json_string(&transition)
+                .ok()
+                .map(|payload_json| guard.envelope(payload_json));
+            (envelope, controls, cuts, close_now)
         };
         for raw in outbound_controls {
             if self
@@ -287,14 +292,16 @@ impl PenSocketListener for LiveVoiceV2SocketAdapter {
                 guard.controls_sent = guard.controls_sent.saturating_add(1);
             }
         }
-        for cut_gen in cut_gens {
-            invoke_voice_listener(|| self.listener.on_barge_in_cut(cut_gen))?;
-        }
-        invoke_voice_listener(|| self.listener.on_event(envelope))?;
         if should_close {
             let _ = self
                 .transport
                 .close_socket(socket_id, 1000, "session_ended".to_owned());
+        }
+        for cut_gen in cut_gens {
+            invoke_voice_listener(|| self.listener.on_barge_in_cut(cut_gen))?;
+        }
+        if let Some(envelope) = envelope {
+            invoke_voice_listener(|| self.listener.on_event(envelope))?;
         }
         Ok(())
     }
@@ -324,13 +331,14 @@ impl PenSocketListener for LiveVoiceV2SocketAdapter {
     }
 
     fn on_close(&self, event: PenCloseEvent) -> Result<(), PenListenerError> {
-        {
+        let should_notify = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if guard.active_socket_id.as_deref() == Some(event.socket_id.as_str())
-                && guard.active_generation == event.generation
-            {
+            let is_current = guard.active_socket_id.as_deref() == Some(event.socket_id.as_str())
+                && guard.active_generation == event.generation;
+            if is_current {
                 guard.socket_open = false;
                 guard.active_socket_id = None;
+                guard.last_socket_id = None;
                 if guard.session.state().is_active() {
                     let _ = if event.clean {
                         guard.session.apply(LiveVoiceEvent::EndSession {
@@ -348,7 +356,19 @@ impl PenSocketListener for LiveVoiceV2SocketAdapter {
                         })
                     };
                 }
+                true
+            } else if guard.active_socket_id.is_none()
+                && guard.last_socket_id.as_deref() == Some(event.socket_id.as_str())
+                && guard.active_generation == event.generation
+            {
+                guard.last_socket_id = None;
+                true
+            } else {
+                false
             }
+        };
+        if !should_notify {
+            return Ok(());
         }
         let close_ev = FfiLiveVoiceTransportClose {
             code: i32::from(event.code),
@@ -391,6 +411,7 @@ impl LiveVoiceV2TransportHandle {
                 session: LiveVoiceSession::new(environment_id),
                 sample_rate_hz,
                 active_socket_id: None,
+                last_socket_id: None,
                 active_generation: 0,
                 socket_open: false,
                 uplink_frames_sent: 0,
@@ -547,6 +568,7 @@ impl LiveVoiceV2TransportHandle {
                     .session
                     .apply(LiveVoiceEvent::SessionStarted { started })?;
                 guard.active_socket_id = Some(socket_id.clone());
+                guard.last_socket_id = Some(socket_id.clone());
                 guard.active_generation = generation;
                 guard.socket_open = false;
                 let payload_json = to_json_string(&tr)?;
@@ -563,6 +585,7 @@ impl LiveVoiceV2TransportHandle {
                     && guard.active_generation == generation
                 {
                     guard.active_socket_id = None;
+                    guard.last_socket_id = None;
                     guard.socket_open = false;
                     let _ = guard.session.apply(LiveVoiceEvent::FailSession {
                         code: "open_failed".to_owned(),
@@ -794,7 +817,34 @@ impl LiveVoiceV2TransportHandle {
             .apply(LiveVoiceEvent::SessionStarted { started })?;
         guard.session.apply(LiveVoiceEvent::MediaConnected)?;
         guard.active_socket_id = Some(socket_id.to_owned());
+        guard.last_socket_id = Some(socket_id.to_owned());
         guard.active_generation = 1;
+        guard.socket_open = true;
+        Ok(())
+    }
+
+    pub(crate) fn attach_test_open_session_gen(
+        &self,
+        socket_id: &str,
+        generation: u64,
+        target_ref: &str,
+        started_json: &str,
+    ) -> Result<(), FfiLiveVoiceError> {
+        let started = parse_live_v2_started(200, started_json)?;
+        let mut guard = self.lock_state()?;
+        guard.session.apply(LiveVoiceEvent::BeginConnect {
+            target_ref: target_ref.to_owned(),
+            provider: None,
+            voice: None,
+            model: None,
+        })?;
+        guard
+            .session
+            .apply(LiveVoiceEvent::SessionStarted { started })?;
+        guard.session.apply(LiveVoiceEvent::MediaConnected)?;
+        guard.active_socket_id = Some(socket_id.to_owned());
+        guard.last_socket_id = Some(socket_id.to_owned());
+        guard.active_generation = generation;
         guard.socket_open = true;
         Ok(())
     }
@@ -818,6 +868,7 @@ impl LiveVoiceV2TransportHandle {
             .session
             .apply(LiveVoiceEvent::SessionStarted { started })?;
         guard.active_socket_id = Some(socket_id.to_owned());
+        guard.last_socket_id = Some(socket_id.to_owned());
         guard.active_generation = generation;
         guard.socket_open = false;
         Ok(())
