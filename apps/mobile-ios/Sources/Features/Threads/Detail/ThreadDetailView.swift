@@ -583,6 +583,7 @@ public struct ThreadDetailView: View {
     private var headerToolbar: some ToolbarContent {
         let available: Set<ThreadChromeActionKind> = {
             var kinds = chrome.available(with: resolvedDestinations)
+            if !viewModel.canRevertCheckpoint { kinds.remove(.revertCheckpoint) }
             if viewModel.canUndoLastCheckpointRevert { kinds.insert(.undoCheckpointRevert) }
             return kinds
         }()
@@ -629,11 +630,7 @@ public struct ThreadDetailView: View {
     @ViewBuilder
     private var findBar: some View {
         if let find = chrome.findViewModel {
-            let available: Set<ThreadChromeActionKind> = {
-            var kinds = chrome.available(with: resolvedDestinations)
-            if viewModel.canUndoLastCheckpointRevert { kinds.insert(.undoCheckpointRevert) }
-            return kinds
-        }()
+            let available = chrome.available(with: resolvedDestinations)
             let searchHistoryAction: ((String) -> Void)? = if ThreadHeaderLogic.showsSearchHistory(snapshot: chrome.snapshot, available: available) {
                 destinations.openHistorySearch
             } else if !chrome.snapshot.isRemoteMachineThread,

@@ -6,6 +6,8 @@ public struct ThreadPendingRequestsView: View {
     @Bindable public var viewModel: ThreadDetailViewModel
     @State private var approvalIndex = 0
     @State private var questionIndex = 0
+    @State private var secretIndex = 0
+    @State private var handoffIndex = 0
     @State private var questionCollapsed = false
 
     public init(viewModel: ThreadDetailViewModel) {
@@ -18,45 +20,52 @@ public struct ThreadPendingRequestsView: View {
         let secrets = ThreadPendingRequests.secretRequests(in: viewModel.messages)
         let handoffs = ThreadPendingRequests.humanHandoffs(in: viewModel.messages)
         let usageLimits = ThreadPendingRequests.usageLimitRecoveries(in: viewModel.messages)
-        if !approvals.isEmpty || !questions.isEmpty || !secrets.isEmpty || !handoffs.isEmpty || !usageLimits.isEmpty {
-            VStack(spacing: 12) {
-                if let usage = usageLimits.first {
-                    ThreadUsageLimitRecoveryCardView(
-                        card: usage,
-                        isBusy: viewModel.isDecisionBusy(usage.requestID),
-                        onRetry: usage.runID != nil ? {
-                            Task { _ = await viewModel.retryUsageLimit(requestID: usage.requestID, runID: usage.runID) }
-                        } : nil,
-                        onSwitchModel: { viewModel.openModelPickerForUsageLimitRecovery() },
-                        onDismiss: {
-                            Task { _ = await viewModel.dismissUsageLimit(requestID: usage.requestID) }
+        Group {
+            if !approvals.isEmpty || !questions.isEmpty || !secrets.isEmpty || !handoffs.isEmpty || !usageLimits.isEmpty {
+                VStack(spacing: 12) {
+                    if let usage = usageLimits.first {
+                        ThreadUsageLimitRecoveryCardView(
+                            card: usage,
+                            isBusy: viewModel.isDecisionBusy(usage.id),
+                            onRetry: usage.runID != nil ? {
+                                Task { _ = await viewModel.retryUsageLimit(cardID: usage.id, runID: usage.runID) }
+                            } : nil,
+                            onSwitchModel: { viewModel.openModelPickerForUsageLimitRecovery() },
+                            onDismiss: {
+                                Task { _ = await viewModel.dismissUsageLimit(card: usage) }
+                            }
+                        )
+                        .threadFeedTapExcluded()
+                    }
+                    if let secret = secrets[safe: min(secretIndex, secrets.count - 1)] {
+                        VStack(spacing: 8) {
+                            ThreadPendingPagerBar(label: "Pending secrets", index: $secretIndex, count: secrets.count)
+                            ThreadSecretRequestCardView(
+                                card: secret,
+                                isSubmitting: viewModel.isDecisionBusy(secret.decisionID),
+                                onSubmit: { submission in
+                                    await viewModel.submitSecretRequest(decisionID: secret.decisionID, submission: submission)
+                                },
+                                onDecline: {
+                                    await viewModel.declineSecretRequest(decisionID: secret.decisionID)
+                                }
+                            )
                         }
-                    )
-                    .threadFeedTapExcluded()
-                }
-                if let secret = secrets.first {
-                    ThreadSecretRequestCardView(
-                        card: secret,
-                        isSubmitting: viewModel.isDecisionBusy(secret.decisionID),
-                        onSubmit: { submission in
-                            Task { _ = await viewModel.submitSecretRequest(decisionID: secret.decisionID, submission: submission) }
-                        },
-                        onDecline: {
-                            Task { _ = await viewModel.declineSecretRequest(decisionID: secret.decisionID) }
+                        .threadFeedTapExcluded()
+                    }
+                    if let handoff = handoffs[safe: min(handoffIndex, handoffs.count - 1)] {
+                        VStack(spacing: 8) {
+                            ThreadPendingPagerBar(label: "Pending handoffs", index: $handoffIndex, count: handoffs.count)
+                            ThreadHumanHandoffCardView(
+                                card: handoff,
+                                isResponding: viewModel.isDecisionBusy(handoff.decisionID),
+                                onAction: { action in
+                                    Task { _ = await viewModel.respondToHumanHandoff(decisionID: handoff.decisionID, action: action) }
+                                }
+                            )
                         }
-                    )
-                    .threadFeedTapExcluded()
-                }
-                if let handoff = handoffs.first {
-                    ThreadHumanHandoffCardView(
-                        card: handoff,
-                        isResponding: viewModel.isDecisionBusy(handoff.decisionID),
-                        onAction: { action in
-                            Task { _ = await viewModel.respondToHumanHandoff(decisionID: handoff.decisionID, action: action) }
-                        }
-                    )
-                    .threadFeedTapExcluded()
-                }
+                        .threadFeedTapExcluded()
+                    }
                 if let approval = approvals[safe: min(approvalIndex, approvals.count - 1)] {
                     VStack(spacing: 8) {
                         ThreadPendingPagerBar(label: "Pending approvals", index: $approvalIndex, count: approvals.count)
@@ -109,19 +118,22 @@ public struct ThreadPendingRequestsView: View {
             // Requests that go away pull the pager back into range.
             .onChange(of: approvals.count) { _, count in approvalIndex = min(approvalIndex, max(0, count - 1)) }
             .onChange(of: questions.count) { _, count in questionIndex = min(questionIndex, max(0, count - 1)) }
-            // RN `Dialog.alert("Could not send answer", …)` (`use-selected-thread-requests.ts:476-483`).
-            .alert(
-                viewModel.pendingRequestError?.title ?? "",
-                isPresented: Binding(
-                    get: { viewModel.pendingRequestError != nil },
-                    set: { if !$0 { viewModel.pendingRequestError = nil } }
-                ),
-                presenting: viewModel.pendingRequestError
-            ) { _ in
-                Button("OK", role: .cancel) { viewModel.pendingRequestError = nil }
-            } message: { error in
-                Text(error.message)
+            .onChange(of: secrets.count) { _, count in secretIndex = min(secretIndex, max(0, count - 1)) }
+            .onChange(of: handoffs.count) { _, count in handoffIndex = min(handoffIndex, max(0, count - 1)) }
             }
+        }
+        // Hoisted outside the conditional card slot so errors surface even if the last pending card closes (P1-3).
+        .alert(
+            viewModel.pendingRequestError?.title ?? "",
+            isPresented: Binding(
+                get: { viewModel.pendingRequestError != nil },
+                set: { if !$0 { viewModel.pendingRequestError = nil } }
+            ),
+            presenting: viewModel.pendingRequestError
+        ) { _ in
+            Button("OK", role: .cancel) { viewModel.pendingRequestError = nil }
+        } message: { error in
+            Text(error.message)
         }
     }
 }
@@ -147,7 +159,7 @@ enum ThreadPendingRequests {
     }
 
     static func usageLimitRecoveries(in messages: [ThreadMessageItem]) -> [ThreadUsageLimitRecoveryCard] {
-        pending(messages.compactMap(\.usageLimitRecovery), id: \.requestID) { !$0.isPending }
+        pending(messages.compactMap(\.usageLimitRecovery), id: \.id) { !$0.isPending }
     }
 
     private static func pending<Card>(_ cards: [Card], id: KeyPath<Card, String>, settled: (Card) -> Bool) -> [Card] {

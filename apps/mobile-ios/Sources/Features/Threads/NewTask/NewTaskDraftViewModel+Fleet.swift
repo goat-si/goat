@@ -189,6 +189,22 @@ extension NewTaskDraftViewModel {
         }
     }
 
+    /// Cancels in-flight uploads and deletes all uploaded server draft attachments when a draft is discarded (P1-7).
+    public func cleanupUploadedAttachmentsOnDiscard() {
+        uploadTaskBag.cancelAll()
+        let uploadedItems = attachmentUploadStates.values.compactMap { state -> NewTaskUploadedAttachment? in
+            if case .uploaded(let uploaded) = state { return uploaded }
+            return nil
+        }
+        for id in Array(attachmentUploadStates.keys) {
+            uploadGenerations[id] = (uploadGenerations[id] ?? 0) &+ 1
+        }
+        attachmentUploadStates.removeAll()
+        for uploaded in uploadedItems {
+            scheduleDeleteUploadedAttachment(uploaded)
+        }
+    }
+
     /// Deletes an unused pending draft upload on the paired host (`delete_attachment_upload`, PR #6872 `#6592`).
     func scheduleDeleteUploadedAttachment(_ uploaded: NewTaskUploadedAttachment) {
         guard let fleetClient else { return }

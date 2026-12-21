@@ -11,7 +11,7 @@ struct ThreadProposedPlanCardView: View {
     let canSaveToWorkspace: Bool
     let isBusy: Bool
     let onApprove: () -> Void
-    let onRevise: (String) -> Void
+    let onRevise: (String) async -> Bool
     let onSaveToWorkspace: (String) -> Void
 
     @State private var didCopy = false
@@ -43,7 +43,7 @@ struct ThreadProposedPlanCardView: View {
                 }
 
                 Button {
-                    ThreadFeedClipboard.copy(plan.markdown.trimmingCharacters(in: .whitespacesAndNewlines) + "\n")
+                    ThreadFeedClipboard.copy(ThreadProposedPlanText.trimTrailingWhitespaceAndNewlines(plan.markdown) + "\n")
                     haptics?.selectionTick()
                     didCopy = true
                 } label: {
@@ -55,6 +55,11 @@ struct ThreadProposedPlanCardView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Copy plan")
+                .task(id: didCopy) {
+                    guard didCopy else { return }
+                    try? await Task.sleep(for: .seconds(2))
+                    if !Task.isCancelled { didCopy = false }
+                }
             }
 
             if !strippedMarkdown.isEmpty {
@@ -82,9 +87,13 @@ struct ThreadProposedPlanCardView: View {
                         let trimmed = revisionFeedback.trimmingCharacters(in: .whitespacesAndNewlines)
                         pillButton("Send revision", primary: true, disabled: isBusy || trimmed.isEmpty) {
                             let feedback = trimmed
-                            revisionFeedback = ""
-                            isRevising = false
-                            onRevise(feedback)
+                            Task {
+                                let succeeded = await onRevise(feedback)
+                                if succeeded {
+                                    revisionFeedback = ""
+                                    isRevising = false
+                                }
+                            }
                         }
                         pillButton("Cancel", primary: false, disabled: isBusy) {
                             isRevising = false

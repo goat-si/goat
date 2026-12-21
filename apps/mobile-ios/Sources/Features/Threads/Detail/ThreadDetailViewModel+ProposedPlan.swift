@@ -34,7 +34,25 @@ extension ThreadDetailViewModel {
         var nextConfig = composerConfig
         if nextConfig.interactionMode == .plan {
             nextConfig.interactionMode = .build
-            await updateComposerConfiguration(nextConfig)
+            do {
+                let saved = try await client.updateComposerConfiguration(threadID: threadID, configuration: nextConfig)
+                guard saved.interactionMode == .build else {
+                    sessionActionAlert = ComposerAlert(
+                        title: "Could not switch out of Plan mode",
+                        message: "The host kept this thread in Plan mode. Switch to Build and try again."
+                    )
+                    return false
+                }
+                confirmedComposerConfig = saved
+                composerConfig = saved
+                nextConfig = saved
+            } catch {
+                sessionActionAlert = ComposerAlert(
+                    title: "Could not switch out of Plan mode",
+                    message: error.localizedDescription
+                )
+                return false
+            }
         }
 
         do {
@@ -131,10 +149,12 @@ extension ThreadDetailViewModel {
         inFlightDecisionIDs.insert(saveKey)
         defer { inFlightDecisionIDs.remove(saveKey) }
 
-        let contents = plan.markdown.trimmingCharacters(in: .whitespacesAndNewlines) + "\n"
+        let contents = ThreadProposedPlanText.trimTrailingWhitespaceAndNewlines(plan.markdown) + "\n"
+        let resolvedEnvID = (machineID?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+            ?? (detail.summary.machineID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : detail.summary.machineID)
         do {
             let written = try await workspaceOps.writeWorkspaceFile(
-                environmentID: machineID,
+                environmentID: resolvedEnvID,
                 cwd: cwd,
                 threadID: threadID,
                 relativePath: trimmedPath,

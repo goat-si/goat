@@ -1,13 +1,17 @@
 import Foundation
 
-/// In-thread secret request card projected from `request.opened(kind: "secret")` or
-/// `item.completed(type: "secret_request")` (RN `SecretRequestCard.tsx`).
+/// In-thread secret request card projected from canonical `request.opened(kind: "secret")` (`entry["secret"]`)
+/// or `item.completed(type: "secret_request")` (RN `SecretRequestCard.tsx`, `secretRequest.ts:18-30`).
 public struct ThreadSecretRequestCard: Sendable, Equatable, Hashable {
     public let decisionID: String
     public let label: String
     public let reason: String
     public let placeholder: String?
     public let requestKind: InboxSecretRequestKind
+    /// Canonical `RequestSecret.delivery` (`"file"` lets the agent's commands read the value for 24h).
+    public let delivery: String?
+    /// Canonical `RequestSecret.siteOrigin` (`http(s)` origin for login/card/password fill).
+    public let siteOrigin: String?
     public let canRespond: Bool
     public let resolutionLabel: String?
 
@@ -17,6 +21,8 @@ public struct ThreadSecretRequestCard: Sendable, Equatable, Hashable {
         reason: String = "",
         placeholder: String? = nil,
         requestKind: InboxSecretRequestKind = .value,
+        delivery: String? = nil,
+        siteOrigin: String? = nil,
         canRespond: Bool = true,
         resolutionLabel: String? = nil
     ) {
@@ -25,23 +31,54 @@ public struct ThreadSecretRequestCard: Sendable, Equatable, Hashable {
         self.reason = reason
         self.placeholder = placeholder
         self.requestKind = requestKind
+        self.delivery = delivery
+        self.siteOrigin = siteOrigin
         self.canRespond = canRespond
         self.resolutionLabel = resolutionLabel
     }
 
     public var isPending: Bool { resolutionLabel == nil }
 
-    public func resolved(_ label: String) -> ThreadSecretRequestCard {
+    /// Exact port of `secretRequestPrivacyNote` (`packages/goat2-client/runtime/secretRequest.ts:18-30`).
+    /// A `file` request lets the agent's commands read the value for 24 hours, so the card never promises more.
+    public var privacyNote: String {
+        if let origin = siteOrigin, !origin.isEmpty {
+            switch requestKind {
+            case .card:
+                return "The agent gets only a reference. GOAT fills this card on \(origin)"
+            case .login:
+                return "The agent gets only a reference. GOAT fills this login on \(origin)"
+            case .value:
+                return "The agent gets only a reference. GOAT types it into a password field on \(origin)"
+            }
+        }
+        if delivery?.lowercased() == "file" {
+            return "Kept out of chat, in a private file this agent's commands can read for 24 hours"
+        }
+        return "Stored securely, never shown to the agent"
+    }
+
+    public func resolved(_ outcomeLabel: String) -> ThreadSecretRequestCard {
         ThreadSecretRequestCard(
             decisionID: decisionID,
             label: self.label,
             reason: reason,
             placeholder: placeholder,
             requestKind: requestKind,
+            delivery: delivery,
+            siteOrigin: siteOrigin,
             canRespond: canRespond,
-            resolutionLabel: label
+            resolutionLabel: outcomeLabel
         )
     }
+}
+
+/// Target surface of an in-thread human handoff (`crates/goat2-contracts/src/handoff_request.rs:140-156`).
+public enum ThreadHumanHandoffTarget: String, Sendable, Equatable, Hashable, Codable {
+    case desktop
+    case browser
+    case phone
+    case other
 }
 
 /// Lifecycle state of an in-thread human handoff request (RN `Handoff["state"]`, `HumanHandoffCard.tsx:48-65`).
@@ -75,8 +112,10 @@ public struct ThreadHumanHandoffCard: Sendable, Equatable, Hashable {
     public let decisionID: String
     public let title: String
     public let reason: String
+    /// Canonical `RequestHandoff.location` (where the person finds the step; never a URL).
+    public let location: String?
     public let kindLabel: String
-    public let target: InboxHandoffTarget
+    public let target: ThreadHumanHandoffTarget
     public let state: ThreadHumanHandoffState
     public let canCancel: Bool
     public let canRespond: Bool
@@ -86,8 +125,9 @@ public struct ThreadHumanHandoffCard: Sendable, Equatable, Hashable {
         decisionID: String,
         title: String,
         reason: String = "",
+        location: String? = nil,
         kindLabel: String = "Handoff",
-        target: InboxHandoffTarget = .other,
+        target: ThreadHumanHandoffTarget = .other,
         state: ThreadHumanHandoffState = .pending,
         canCancel: Bool = true,
         canRespond: Bool = true,
@@ -96,6 +136,7 @@ public struct ThreadHumanHandoffCard: Sendable, Equatable, Hashable {
         self.decisionID = decisionID
         self.title = title
         self.reason = reason
+        self.location = location
         self.kindLabel = kindLabel
         self.target = target
         self.state = state
@@ -110,6 +151,7 @@ public struct ThreadHumanHandoffCard: Sendable, Equatable, Hashable {
         switch target {
         case .desktop: return "Desktop · \(state.displayLabel)"
         case .browser: return "Browser · \(state.displayLabel)"
+        case .phone: return "Phone · \(state.displayLabel)"
         case .other: return "\(kindLabel) · \(state.displayLabel)"
         }
     }
@@ -119,6 +161,7 @@ public struct ThreadHumanHandoffCard: Sendable, Equatable, Hashable {
             decisionID: decisionID,
             title: title,
             reason: reason,
+            location: location,
             kindLabel: kindLabel,
             target: target,
             state: next,
@@ -129,10 +172,12 @@ public struct ThreadHumanHandoffCard: Sendable, Equatable, Hashable {
     }
 }
 
-/// In-thread usage limit recovery card projected from `request.opened(kind: "usage_limit")` or
-/// a usage-limit provider error (RN `UsageLimitRecoveryCard.tsx`).
-public struct ThreadUsageLimitRecoveryCard: Sendable, Equatable, Hashable {
-    public let requestID: String
+/// In-thread usage limit recovery card projected from `request.opened(kind: "usage_limit")` or a
+/// post-failure provider-switch withdrawal (`packages/goat2-client/src/usageLimitRecovery.ts:15-42`).
+public struct ThreadUsageLimitRecoveryCard: Identifiable, Sendable, Equatable, Hashable {
+    /// Host `requestId`, or `nil` when the host withdrew the request after a provider switch on a failed run
+    /// (still retryable locally; dismissing hides locally without sending `resolve_request`).
+    public let requestID: String?
     public let runID: String?
     public let summary: String
     public let resetAt: String?
@@ -140,8 +185,14 @@ public struct ThreadUsageLimitRecoveryCard: Sendable, Equatable, Hashable {
     public let errorCode: String?
     public let resolutionLabel: String?
 
+    public var id: String {
+        if let requestID, !requestID.isEmpty { return requestID }
+        if let runID, !runID.isEmpty { return "withdrawn:\(runID)" }
+        return "usage-limit:\(summary)"
+    }
+
     public init(
-        requestID: String,
+        requestID: String?,
         runID: String? = nil,
         summary: String,
         resetAt: String? = nil,

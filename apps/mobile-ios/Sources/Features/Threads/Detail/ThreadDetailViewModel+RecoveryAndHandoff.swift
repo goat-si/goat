@@ -11,11 +11,12 @@ public enum ThreadHumanHandoffAction: String, Sendable, Equatable {
 /// In-thread actions for `SecretRequestCard`, `HumanHandoffCard`, and `UsageLimitRecoveryCard` (S2-13).
 @MainActor
 extension ThreadDetailViewModel {
-    /// Submits a secret value, login, or payment card to the host (`answer_secret_request`) without echoing
-    /// secret contents into errors or logs.
+    /// Submits a secret value, login, or payment card to the host (`answer_secret_request`) via thread-scoped
+    /// routing (P0-2) without echoing secret contents into errors or logs.
     @discardableResult
     public func submitSecretRequest(decisionID: String, submission: InboxSecretSubmission) async -> Bool {
         guard !isDecisionBusy(decisionID) else { return false }
+        let expectedKind = messages.compactMap(\.secretRequest).first(where: { $0.decisionID == decisionID })?.requestKind ?? .value
         requestKeyboardDismissal()
         sendErrorMessage = nil
         let scopeKey = loadTaskKey
@@ -26,11 +27,21 @@ extension ThreadDetailViewModel {
             ThreadDecisionInFlightBridge.shared.end(decisionID, scopeKey: scopeKey)
         }
         do {
-            try await client.answerSecretRequest(decisionID: decisionID, submission: submission)
+            if let parityClient = client as? any ThreadDetailParityActionsClient {
+                try await parityClient.answerThreadSecretRequest(
+                    threadID: threadID,
+                    requestID: decisionID,
+                    submission: submission,
+                    expectedKind: expectedKind
+                )
+            } else {
+                try await client.answerSecretRequest(decisionID: decisionID, submission: submission)
+            }
             patchSecretRequestResolution(decisionID: decisionID, label: submission.declined ? "Declined" : "Saved")
             await refreshSilently()
             return true
         } catch {
+            // Never echo raw error strings that could include secret input values.
             pendingRequestError = ThreadPendingRequestError(
                 title: "Could not save secret",
                 message: "Check the connection and try again."
@@ -45,7 +56,7 @@ extension ThreadDetailViewModel {
     }
 
     /// Drives an in-thread human handoff: `.review` (`handoff_take_over`), `.complete` (`resolve_request accept`),
-    /// or `.decline`/`.cancel` (`resolve_request cancel`).
+    /// or `.decline`/`.cancel` (`resolve_request cancel`), persisting local `.opened` state across refreshes (P1-2).
     @discardableResult
     public func respondToHumanHandoff(decisionID: String, action: ThreadHumanHandoffAction) async -> Bool {
         guard !isDecisionBusy(decisionID) else { return false }
@@ -61,7 +72,14 @@ extension ThreadDetailViewModel {
         do {
             switch action {
             case .review:
-                try await client.respondHandoff(decisionID: decisionID, response: .review)
+                if let parityClient = client as? any ThreadDetailParityActionsClient {
+                    try await parityClient.respondThreadHumanHandoff(
+                        threadID: threadID, requestID: decisionID, response: .review
+                    )
+                } else {
+                    try await client.respondHandoff(decisionID: decisionID, response: .review)
+                }
+                openedHumanHandoffIDs.insert(decisionID)
                 patchHumanHandoffState(decisionID: decisionID, state: .opened)
             case .complete:
                 if let parityClient = client as? any ThreadDetailParityActionsClient {
@@ -69,12 +87,27 @@ extension ThreadDetailViewModel {
                 } else {
                     try await client.resolveDecision(decisionID: decisionID, action: .approve)
                 }
+                openedHumanHandoffIDs.remove(decisionID)
                 patchHumanHandoffState(decisionID: decisionID, state: .completed)
             case .decline:
-                try await client.respondHandoff(decisionID: decisionID, response: .decline)
+                if let parityClient = client as? any ThreadDetailParityActionsClient {
+                    try await parityClient.respondThreadHumanHandoff(
+                        threadID: threadID, requestID: decisionID, response: .decline
+                    )
+                } else {
+                    try await client.respondHandoff(decisionID: decisionID, response: .decline)
+                }
+                openedHumanHandoffIDs.remove(decisionID)
                 patchHumanHandoffState(decisionID: decisionID, state: .declined)
             case .cancel:
-                try await client.respondHandoff(decisionID: decisionID, response: .cancel)
+                if let parityClient = client as? any ThreadDetailParityActionsClient {
+                    try await parityClient.respondThreadHumanHandoff(
+                        threadID: threadID, requestID: decisionID, response: .cancel
+                    )
+                } else {
+                    try await client.respondHandoff(decisionID: decisionID, response: .cancel)
+                }
+                openedHumanHandoffIDs.remove(decisionID)
                 patchHumanHandoffState(decisionID: decisionID, state: .cancelled)
             }
             await refreshSilently()
@@ -90,8 +123,8 @@ extension ThreadDetailViewModel {
 
     /// Retries a thread paused on a usage limit via `retry_thread` (`GoatThreadOpsControlClientProtocol`).
     @discardableResult
-    public func retryUsageLimit(requestID: String, runID: String?) async -> Bool {
-        guard !isDecisionBusy(requestID) else { return false }
+    public func retryUsageLimit(cardID: String, runID: String?) async -> Bool {
+        guard !isDecisionBusy(cardID) else { return false }
         guard let ops = client as? any GoatThreadOpsControlClientProtocol else {
             pendingRequestError = ThreadPendingRequestError(
                 title: "Could not retry thread",
@@ -99,12 +132,12 @@ extension ThreadDetailViewModel {
             )
             return false
         }
-        inFlightDecisionIDs.insert(requestID)
-        defer { inFlightDecisionIDs.remove(requestID) }
+        inFlightDecisionIDs.insert(cardID)
+        defer { inFlightDecisionIDs.remove(cardID) }
         do {
             _ = try await ops.retryThread(threadID: threadID, skipSetup: nil, expectedRunID: runID)
-            dismissedUsageLimitIDs.insert(requestID)
-            patchUsageLimitResolution(requestID: requestID, label: "Retried")
+            dismissedUsageLimitIDs.insert(cardID)
+            patchUsageLimitResolution(cardID: cardID, label: "Retried")
             await refreshSilently()
             return true
         } catch {
@@ -116,19 +149,23 @@ extension ThreadDetailViewModel {
         }
     }
 
-    /// Dismisses an open usage-limit recovery request (`resolve_request { outcome: "cancel" }`).
+    /// Dismisses a usage-limit recovery card: sends `resolve_request { outcome: "cancel" }` when the host
+    /// still holds an open `requestID`, or hides locally for a post-failure withdrawn recovery (`requestID == nil`).
     @discardableResult
-    public func dismissUsageLimit(requestID: String) async -> Bool {
-        guard !isDecisionBusy(requestID) else { return false }
-        inFlightDecisionIDs.insert(requestID)
-        defer { inFlightDecisionIDs.remove(requestID) }
+    public func dismissUsageLimit(card: ThreadUsageLimitRecoveryCard) async -> Bool {
+        guard !isDecisionBusy(card.id) else { return false }
+        inFlightDecisionIDs.insert(card.id)
+        defer { inFlightDecisionIDs.remove(card.id) }
         do {
-            if let parityClient = client as? any ThreadDetailParityActionsClient {
+            if let requestID = card.requestID,
+               let parityClient = client as? any ThreadDetailParityActionsClient {
                 try await parityClient.dismissUsageLimitRecovery(threadID: threadID, requestID: requestID)
             }
-            dismissedUsageLimitIDs.insert(requestID)
-            patchUsageLimitResolution(requestID: requestID, label: "Dismissed")
-            await refreshSilently()
+            dismissedUsageLimitIDs.insert(card.id)
+            patchUsageLimitResolution(cardID: card.id, label: "Dismissed")
+            if card.requestID != nil {
+                await refreshSilently()
+            }
             return true
         } catch {
             pendingRequestError = ThreadPendingRequestError(
@@ -137,6 +174,14 @@ extension ThreadDetailViewModel {
             )
             return false
         }
+    }
+
+    /// Convenience overload for callers with a host `requestID`.
+    @discardableResult
+    public func dismissUsageLimit(requestID: String) async -> Bool {
+        let card = messages.compactMap(\.usageLimitRecovery).first(where: { $0.requestID == requestID })
+            ?? ThreadUsageLimitRecoveryCard(requestID: requestID, summary: "")
+        return await dismissUsageLimit(card: card)
     }
 
     /// Opens the composer model/provider picker so the user can switch model or account after a usage limit.
@@ -183,10 +228,10 @@ extension ThreadDetailViewModel {
         )
     }
 
-    func patchUsageLimitResolution(requestID: String, label: String) {
+    func patchUsageLimitResolution(cardID: String, label: String) {
         guard case .loaded(let existing) = loadState else { return }
         let updatedMessages = existing.messages.map { msg -> ThreadMessageItem in
-            guard let card = msg.usageLimitRecovery, card.requestID == requestID else { return msg }
+            guard let card = msg.usageLimitRecovery, card.id == cardID else { return msg }
             return msg.replacing(usageLimitRecovery: card.resolved(label))
         }
         loadState = .loaded(

@@ -464,6 +464,12 @@ public struct ThreadDetailSnapshot: Sendable, Equatable {
     public let hasMoreHistory: Bool
     /// Lowest `seq` currently loaded into this snapshot; passed as `before` to `read_page` when scrolling up.
     public let oldestHistorySeq: UInt64?
+    /// Host-queued inputs from `checkpoint.fold.queuedInputs` eligible for `reorder_queued` / `promote_to_steer`.
+    public let hostQueuedInputs: [ThreadQueuedInputSummary]
+    /// Monotonic host queue revision from `checkpoint.card.queueRevision` used for CAS `expectedQueueRevision`.
+    public let hostQueueRevision: UInt64?
+    /// Active unowned Codex native turn ID holding a queued start (`checkpoint.card.startHold.nativeTurnId`).
+    public let heldNativeTurnID: String?
 
     public init(
         summary: ThreadSummary,
@@ -484,7 +490,10 @@ public struct ThreadDetailSnapshot: Sendable, Equatable {
         feed: ThreadFeedSource? = nil,
         workspaceRoot: String? = nil,
         hasMoreHistory: Bool = false,
-        oldestHistorySeq: UInt64? = nil
+        oldestHistorySeq: UInt64? = nil,
+        hostQueuedInputs: [ThreadQueuedInputSummary] = [],
+        hostQueueRevision: UInt64? = nil,
+        heldNativeTurnID: String? = nil
     ) {
         self.summary = summary
         self.messages = messages
@@ -505,5 +514,8 @@ public struct ThreadDetailSnapshot: Sendable, Equatable {
         self.workspaceRoot = workspaceRoot
         self.hasMoreHistory = hasMoreHistory
         self.oldestHistorySeq = oldestHistorySeq
+        self.hostQueuedInputs = hostQueuedInputs
+        self.hostQueueRevision = hostQueueRevision
+        self.heldNativeTurnID = heldNativeTurnID
     }
 }

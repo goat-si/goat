@@ -92,7 +92,8 @@ public enum ThreadProposedPlanText {
         text.hasPrefix("\u{FEFF}") ? String(text.dropFirst()) : text
     }
 
-    private static func trimTrailingWhitespaceAndNewlines(_ text: String) -> String {
+    /// Trims only trailing whitespace and newlines, preserving leading indentation (RN `trimEnd()`).
+    public static func trimTrailingWhitespaceAndNewlines(_ text: String) -> String {
         var result = text
         while let last = result.last, last.isWhitespace || last.isNewline {
             result.removeLast()
@@ -151,24 +152,16 @@ public enum ThreadProposedPlanText {
         if idx < line.endIndex && line[idx] != " " && line[idx] != "\t" {
             return nil
         }
-        var rest = String(line[idx...]).trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
-        while rest.hasSuffix("#") {
-            let withoutTrailingHashes = rest.drop(while: { _ in false })
-            var trimmed = String(withoutTrailingHashes)
-            while trimmed.hasSuffix("#") { trimmed.removeLast() }
-            if trimmed.isEmpty || trimmed.hasSuffix(" ") || trimmed.hasSuffix("\t") {
-                rest = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
-            } else {
-                break
-            }
-        }
-        return rest
+        // Single-pass CommonMark closing `#` strip matching `proposedPlanText.ts:6` (`/[ \t]#+[ \t]*$/`).
+        let raw = String(line[idx...])
+        let trimmedRight = raw.replacingOccurrences(of: #"[ \t]#+[ \t]*$"#, with: "", options: .regularExpression)
+        return trimmedRight.trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
     }
 }
 
 /// Detects whether a thread currently has an actionable proposed plan awaiting approval or revision (`S2-14`).
 public enum ThreadProposedPlanDetector {
-    /// Returns the newest pending proposed plan that has not been superseded by a later user turn.
+    /// Returns the newest settled, pending proposed plan that has not been superseded by a later user turn.
     public static func actionableProposedPlan(
         in messages: [ThreadMessageItem],
         isRunSettled: Bool = true
@@ -182,6 +175,7 @@ public enum ThreadProposedPlanDetector {
                 return nil
             }
             if let plan = message.proposedPlan {
+                guard !message.isStreaming else { return nil }
                 return plan.isPending ? plan : nil
             }
         }

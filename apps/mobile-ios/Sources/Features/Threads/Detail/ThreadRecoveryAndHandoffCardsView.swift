@@ -1,23 +1,60 @@
 import SwiftUI
 
+/// Cached ISO-8601 date parsing for fractional and whole-second RFC 3339 timestamps (P2-1).
+enum ThreadParityTimestampFormatter {
+    nonisolated(unsafe) private static let fractional: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter
+    }()
+
+    nonisolated(unsafe) private static let wholeSeconds: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter
+    }()
+
+    static func parse(_ raw: String) -> Date? {
+        fractional.date(from: raw) ?? wholeSeconds.date(from: raw)
+    }
+
+    static func displayString(for raw: String) -> String {
+        guard let date = parse(raw) else { return raw }
+        return DateFormatter.localizedString(from: date, dateStyle: .short, timeStyle: .short)
+    }
+}
+
 /// In-thread `SecretRequestCard` (RN `SecretRequestCard.tsx`): value / login / card secret entry
-/// with privacy note, reveal toggle, double-submit guard, and Decline action.
+/// with canonical privacy note (P0-1), isolated TOTP reveal toggle, `InboxViewModel.cardIsValid` validation,
+/// and clearing credentials ONLY after confirmed success (P1-1).
 struct ThreadSecretRequestCardView: View {
     @Environment(\.goatPalette) private var palette
     let card: ThreadSecretRequestCard
     let isSubmitting: Bool
-    let onSubmit: (InboxSecretSubmission) -> Void
-    let onDecline: () -> Void
+    let onSubmit: (InboxSecretSubmission) async -> Bool
+    let onDecline: () async -> Bool
 
     @State private var secretValue = ""
     @State private var showSecret = false
     @State private var username = ""
     @State private var setupKey = ""
+    @State private var showSetupKey = false
     @State private var cardNumber = ""
     @State private var cardExpiryMonth = ""
     @State private var cardExpiryYear = ""
     @State private var cardCVC = ""
+    @State private var showCardCVC = false
     @State private var cardName = ""
+
+    private var cardDictionary: [String: String] {
+        [
+            "number": cardNumber,
+            "expiryMonth": cardExpiryMonth,
+            "expiryYear": cardExpiryYear,
+            "cvc": cardCVC,
+            "name": cardName,
+        ]
+    }
 
     private var canSubmit: Bool {
         guard card.canRespond && !isSubmitting else { return false }
@@ -28,10 +65,7 @@ struct ThreadSecretRequestCardView: View {
             return !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 && !secretValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         case .card:
-            return !cardNumber.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                && !cardExpiryMonth.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                && !cardExpiryYear.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                && !cardCVC.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            return InboxViewModel.cardIsValid(cardDictionary)
         }
     }
 
@@ -60,10 +94,11 @@ struct ThreadSecretRequestCardView: View {
 
             inputFields
 
-            HStack(spacing: 6) {
+            HStack(alignment: .top, spacing: 6) {
                 Image(systemName: "checkmark.shield")
                     .font(.system(size: 12, weight: .medium))
-                Text("Stored encrypted on your host; never written to the thread transcript.")
+                    .padding(.top, 1)
+                Text(card.privacyNote)
                     .font(.caption)
             }
             .foregroundStyle(palette.foregroundMuted.color)
@@ -71,12 +106,16 @@ struct ThreadSecretRequestCardView: View {
             ThreadWrappingButtons {
                 actionButton("Save securely", primary: true, disabled: !canSubmit) {
                     let submission = makeSubmission()
-                    clearInputs()
-                    onSubmit(submission)
+                    Task {
+                        let succeeded = await onSubmit(submission)
+                        if succeeded { clearInputs() }
+                    }
                 }
                 actionButton("Decline", primary: false, disabled: isSubmitting || !card.canRespond) {
-                    clearInputs()
-                    onDecline()
+                    Task {
+                        let succeeded = await onDecline()
+                        if succeeded { clearInputs() }
+                    }
                 }
             }
         }
@@ -90,12 +129,22 @@ struct ThreadSecretRequestCardView: View {
     private var inputFields: some View {
         switch card.requestKind {
         case .value:
-            secretField(placeholder: card.placeholder ?? "Enter secret", text: $secretValue, label: card.label)
+            secretField(
+                placeholder: card.placeholder ?? "Paste the secret",
+                text: $secretValue,
+                isRevealed: $showSecret,
+                label: card.label
+            )
         case .login:
             VStack(spacing: 8) {
                 plainField(placeholder: "Username", text: $username, label: "Username")
-                secretField(placeholder: "Password", text: $secretValue, label: "Password")
-                secretField(placeholder: "Authenticator setup key (optional)", text: $setupKey, label: "Authenticator setup key")
+                secretField(placeholder: "Password", text: $secretValue, isRevealed: $showSecret, label: "Password")
+                secretField(
+                    placeholder: "Authenticator setup key (optional)",
+                    text: $setupKey,
+                    isRevealed: $showSetupKey,
+                    label: "Authenticator setup key"
+                )
             }
         case .card:
             VStack(spacing: 8) {
@@ -103,7 +152,7 @@ struct ThreadSecretRequestCardView: View {
                 HStack(spacing: 8) {
                     plainField(placeholder: "MM", text: $cardExpiryMonth, label: "Expiry month")
                     plainField(placeholder: "YYYY", text: $cardExpiryYear, label: "Expiry year")
-                    secretField(placeholder: "CVC", text: $cardCVC, label: "CVC")
+                    secretField(placeholder: "CVC", text: $cardCVC, isRevealed: $showCardCVC, label: "CVC")
                 }
                 plainField(placeholder: "Name on card", text: $cardName, label: "Name on card")
             }
@@ -127,10 +176,15 @@ struct ThreadSecretRequestCardView: View {
             .disabled(isSubmitting || !card.canRespond)
     }
 
-    private func secretField(placeholder: String, text: Binding<String>, label: String) -> some View {
+    private func secretField(
+        placeholder: String,
+        text: Binding<String>,
+        isRevealed: Binding<Bool>,
+        label: String
+    ) -> some View {
         HStack(spacing: 8) {
             Group {
-                if showSecret {
+                if isRevealed.wrappedValue {
                     TextField(placeholder, text: text)
                 } else {
                     SecureField(placeholder, text: text)
@@ -147,15 +201,15 @@ struct ThreadSecretRequestCardView: View {
             .disabled(isSubmitting || !card.canRespond)
 
             Button {
-                showSecret.toggle()
+                isRevealed.wrappedValue.toggle()
             } label: {
-                Image(systemName: showSecret ? "eye.slash" : "eye")
+                Image(systemName: isRevealed.wrappedValue ? "eye.slash" : "eye")
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(palette.foregroundMuted.color)
                     .frame(minWidth: 32, minHeight: 32)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(showSecret ? "Hide secret" : "Show secret")
+            .accessibilityLabel(isRevealed.wrappedValue ? "Hide \(label)" : "Show \(label)")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
@@ -174,24 +228,21 @@ struct ThreadSecretRequestCardView: View {
                 authenticatorKey: setupKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : setupKey
             )
         case .card:
-            return InboxSecretSubmission(card: [
-                "number": cardNumber,
-                "expiryMonth": cardExpiryMonth,
-                "expiryYear": cardExpiryYear,
-                "cvc": cardCVC,
-                "name": cardName,
-            ])
+            return InboxSecretSubmission(card: cardDictionary)
         }
     }
 
     private func clearInputs() {
         secretValue = ""
+        showSecret = false
         username = ""
         setupKey = ""
+        showSetupKey = false
         cardNumber = ""
         cardExpiryMonth = ""
         cardExpiryYear = ""
         cardCVC = ""
+        showCardCVC = false
         cardName = ""
     }
 
@@ -213,18 +264,28 @@ struct ThreadSecretRequestCardView: View {
     }
 }
 
-/// In-thread `HumanHandoffCard` (RN `HumanHandoffCard.tsx`): review/takeover, mark completed, decline, cancel.
+/// In-thread `HumanHandoffCard` (RN `HumanHandoffCard.tsx`): displays location & expiry, supports
+/// browser/desktop/phone targets, and gates "Mark completed" on `.opened` after review (P1-2).
 struct ThreadHumanHandoffCardView: View {
     @Environment(\.goatPalette) private var palette
     let card: ThreadHumanHandoffCard
     let isResponding: Bool
     let onAction: (ThreadHumanHandoffAction) -> Void
 
+    private var targetSymbol: String {
+        switch card.target {
+        case .browser: return "safari"
+        case .desktop: return "desktopcomputer"
+        case .phone: return "iphone"
+        case .other: return "hand.raised"
+        }
+    }
+
     var body: some View {
         let disabled = isResponding || !card.canRespond
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 6) {
-                Image(systemName: card.target == .browser ? "safari" : (card.target == .desktop ? "desktopcomputer" : "hand.raised"))
+                Image(systemName: targetSymbol)
                     .font(.system(size: 13, weight: .medium))
                 Text(card.targetMetaLabel)
                     .font(.system(size: 13, weight: .medium))
@@ -242,12 +303,21 @@ struct ThreadHumanHandoffCardView: View {
                         .foregroundStyle(palette.foregroundMuted.color)
                         .textSelection(.enabled)
                 }
+                if let location = card.location, !location.isEmpty, location != card.reason {
+                    Text(location)
+                        .font(.caption)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                }
+                if let expiresAt = card.expiresAt, !expiresAt.isEmpty {
+                    Text("Expires \(ThreadParityTimestampFormatter.displayString(for: expiresAt))")
+                        .font(.caption)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                }
             }
 
             if card.state == .pending {
                 ThreadWrappingButtons {
                     actionButton("Review request", primary: true, disabled: disabled) { onAction(.review) }
-                    actionButton("Mark completed", primary: false, disabled: disabled) { onAction(.complete) }
                     actionButton("Decline", primary: false, disabled: disabled) { onAction(.decline) }
                     if card.canCancel {
                         actionButton("Cancel request", primary: false, disabled: disabled) { onAction(.cancel) }
@@ -303,14 +373,13 @@ struct ThreadUsageLimitRecoveryCardView: View {
     let onDismiss: () -> Void
 
     private var resetLabel: String {
-        if card.resetUnknown || card.resetAt == nil {
+        if card.resetUnknown {
             return "The provider did not say when this limit resets."
         }
-        if let raw = card.resetAt, let parsed = ISO8601DateFormatter().date(from: raw) {
-            let formatted = DateFormatter.localizedString(from: parsed, dateStyle: .short, timeStyle: .short)
-            return "Usage limit resets \(formatted)."
+        if let raw = card.resetAt, !raw.isEmpty {
+            return "Usage limit resets \(ThreadParityTimestampFormatter.displayString(for: raw))."
         }
-        return "Usage limit resets \(card.resetAt ?? "")."
+        return "The provider did not report a reset time. Retry manually when your limit is available."
     }
 
     var body: some View {

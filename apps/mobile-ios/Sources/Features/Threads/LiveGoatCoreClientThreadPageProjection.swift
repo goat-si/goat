@@ -148,9 +148,6 @@ extension LiveGoatCoreClientProjections {
                 if let handoff = parseHumanHandoffCard(entry, typeTag: typeTag) {
                     attachHumanHandoff(handoff, createdAt: entryCreatedAt, updatedAt: entryUpdatedAt, into: &messages)
                 }
-                if let usageLimit = parseUsageLimitRecoveryCard(entry, typeTag: typeTag) {
-                    attachUsageLimitRecovery(usageLimit, createdAt: entryCreatedAt, updatedAt: entryUpdatedAt, into: &messages)
-                }
                 continue
             }
 
@@ -207,6 +204,10 @@ extension LiveGoatCoreClientProjections {
                     contextRecords: entry["contextRecords"]
                 )
             ))
+        }
+
+        if let usageLimit = projectUsageLimitRecovery(from: rawEntries) {
+            attachUsageLimitRecovery(usageLimit, createdAt: nil, updatedAt: nil, into: &messages)
         }
 
         let hasOpenRun = activeRunID != nil
@@ -337,12 +338,12 @@ extension LiveGoatCoreClientProjections {
             ))
 
         case "secret_request":
-            if let card = parseSecretRequestCard(item, typeTag: bodyType) {
+            if let card = parseSecretRequestCard(item, typeTag: bodyType, resolvedRequestID: resolveHostRequestID()) {
                 attachSecretRequest(card, createdAt: createdAt, updatedAt: updatedAt, into: &messages)
             }
 
         case "human_handoff":
-            if let card = parseHumanHandoffCard(item, typeTag: bodyType) {
+            if let card = parseHumanHandoffCard(item, typeTag: bodyType, resolvedRequestID: resolveHostRequestID()) {
                 attachHumanHandoff(card, createdAt: createdAt, updatedAt: updatedAt, into: &messages)
             }
 

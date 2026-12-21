@@ -308,9 +308,16 @@ extension ThreadDetailViewModel {
                 hydrated = hydrated.replacing(proposedPlan: plan.withStatus(localStatus))
             }
             if let usage = hydrated.usageLimitRecovery,
-               dismissedUsageLimitIDs.contains(usage.requestID),
+               dismissedUsageLimitIDs.contains(usage.id),
                usage.isPending {
                 hydrated = hydrated.replacing(usageLimitRecovery: usage.resolved("Dismissed"))
+            }
+            if let handoff = hydrated.humanHandoff {
+                if !handoff.isPending {
+                    openedHumanHandoffIDs.remove(handoff.decisionID)
+                } else if handoff.state == .pending, openedHumanHandoffIDs.contains(handoff.decisionID) {
+                    hydrated = hydrated.replacing(humanHandoff: handoff.withState(.opened))
+                }
             }
             // Cache any newly matched server attachment IDs (e.g. remote-forwarded `att_*` IDs) so
             // subsequent refreshes hit O(1) by ID even after `recentlyConfirmedMessages` is pruned.
@@ -386,6 +393,9 @@ extension ThreadDetailViewModel {
         composerConfig = detail.composerConfig
         confirmedComposerConfig = detail.composerConfig
         outboxEntries = mergedOutbox
+        hostQueuedInputs = detail.hostQueuedInputs
+        queueRevision = detail.hostQueueRevision
+        heldNativeTurnID = detail.heldNativeTurnID
         if let editing = editingQueuedEntry, !mergedOutbox.contains(where: { $0.id == editing.id }) {
             editingQueuedEntry = nil
             let stashed = stashedDraftBeforeQueuedEdit

@@ -345,17 +345,41 @@ public final class RustThreadSessionBridge: @unchecked Sendable {
         #endif
     }
 
-    public func setActionableProposedPlan(_ actionable: Bool, environmentID: String, threadID: String) {
-        let key = SessionKey(
-            environmentID: Self.normalizedEnvironmentID(environmentID),
-            threadID: HostScopedThreadID.rawThreadID(from: threadID)
-        )
+    public func setActionableProposedPlan(
+        _ actionable: Bool,
+        environmentID: String,
+        threadID: String,
+        title: String = "Proposed plan",
+        nowMs: UInt64 = UInt64(max(0, (Date().timeIntervalSince1970 * 1000.0).rounded()))
+    ) {
+        let envID = Self.normalizedEnvironmentID(environmentID)
+        let rawThreadID = HostScopedThreadID.rawThreadID(from: threadID)
+        let key = SessionKey(environmentID: envID, threadID: rawThreadID)
         lock.withLock {
             if actionable {
                 actionableProposedPlanKeys.insert(key)
             } else {
                 actionableProposedPlanKeys.remove(key)
             }
+            #if canImport(GoatClientCore)
+            let planItemKey = FfiActivityItemKey(environmentId: envID, itemId: "plan:\(rawThreadID)")
+            if actionable {
+                let input = FfiActivityItemInput(
+                    key: planItemKey,
+                    kind: .thread, tab: .threads, title: title, ownedByCurrentUser: true,
+                    hasPendingApprovals: false, hasPendingUserInput: false,
+                    pendingUserInputAtMs: nil, hasPendingSubagentRequest: false,
+                    pendingGuestMessageCount: 0, hasActionableProposedPlan: true,
+                    isRunning: false, isFailed: false, failedAtMs: nil, hasRuntimeError: false,
+                    isSettled: false, isArchived: false, isPinned: false,
+                    snoozedAtMs: nil, snoozedUntilMs: nil,
+                    lastActivityAtMs: nowMs, lastReadAtMs: nil
+                )
+                _ = try? handle.upsertActivityItem(input: input, nowMs: nowMs)
+            } else {
+                _ = try? handle.removeActivityItem(key: planItemKey, nowMs: nowMs)
+            }
+            #endif
         }
     }
 

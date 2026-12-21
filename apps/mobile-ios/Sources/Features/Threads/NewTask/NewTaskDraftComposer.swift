@@ -256,7 +256,8 @@ struct NewTaskDraftComposer: View {
         let style = capsuleStyle
         let enabled = viewModel.canSend
         let a11yLabel = NewTaskDraftPresentation.sendButtonAccessibilityLabel(
-            sendBlockReason: viewModel.sendBlockReason
+            sendBlockReason: viewModel.sendBlockReason,
+            isDeliveryDeferred: viewModel.isDeliveryDeferred
         )
 
         return Button {

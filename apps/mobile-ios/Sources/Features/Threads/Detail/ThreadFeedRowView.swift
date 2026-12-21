@@ -246,8 +246,11 @@ public struct ThreadFeedRowView: View {
 
     private func promoteQueuedAction(for message: ThreadMessageItem) -> (@MainActor @Sendable () -> Void)? {
         guard case .queued(let entry) = message.localTime,
+              !entry.id.hasPrefix("outbox-"),
               viewModel.canUseThreadOpsControl,
-              !viewModel.isQueueMutating else { return nil }
+              !viewModel.isMachineOffline,
+              !viewModel.isQueueMutating,
+              viewModel.hostQueuedInputs.contains(where: { $0.inputID == entry.id }) else { return nil }
         let vm = viewModel
         let entryID = entry.id
         return {
@@ -259,8 +262,10 @@ public struct ThreadFeedRowView: View {
 
     private func moveQueuedUpAction(for message: ThreadMessageItem) -> (@MainActor @Sendable () -> Void)? {
         guard case .queued(let entry) = message.localTime,
+              !entry.id.hasPrefix("outbox-"),
               viewModel.canUseThreadOpsControl,
-              let idx = viewModel.outboxEntries.firstIndex(where: { $0.id == entry.id }),
+              !viewModel.isMachineOffline,
+              let idx = viewModel.hostQueuedInputs.firstIndex(where: { $0.inputID == entry.id }),
               idx > 0 else { return nil }
         let vm = viewModel
         let entryID = entry.id
@@ -273,9 +278,11 @@ public struct ThreadFeedRowView: View {
 
     private func moveQueuedDownAction(for message: ThreadMessageItem) -> (@MainActor @Sendable () -> Void)? {
         guard case .queued(let entry) = message.localTime,
+              !entry.id.hasPrefix("outbox-"),
               viewModel.canUseThreadOpsControl,
-              let idx = viewModel.outboxEntries.firstIndex(where: { $0.id == entry.id }),
-              idx < viewModel.outboxEntries.count - 1 else { return nil }
+              !viewModel.isMachineOffline,
+              let idx = viewModel.hostQueuedInputs.firstIndex(where: { $0.inputID == entry.id }),
+              idx < viewModel.hostQueuedInputs.count - 1 else { return nil }
         let vm = viewModel
         let entryID = entry.id
         return {
@@ -294,6 +301,8 @@ public struct ThreadFeedRowView: View {
             if let proposedPlan = message.proposedPlan {
                 let isActionable = viewModel.actionableProposedPlan?.planID == proposedPlan.planID
                 let canSave = viewModel.feedDetail?.workspaceRoot?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+                    && !viewModel.isMachineOffline
+                    && (viewModel.client is any GoatGitAndWorkspaceOpsClientProtocol)
                 ThreadProposedPlanCardView(
                     plan: proposedPlan,
                     isActionable: isActionable,
@@ -303,7 +312,7 @@ public struct ThreadFeedRowView: View {
                         Task { _ = await viewModel.approveProposedPlan(proposedPlan) }
                     },
                     onRevise: { feedback in
-                        Task { _ = await viewModel.rejectOrReviseProposedPlan(proposedPlan, feedback: feedback) }
+                        await viewModel.rejectOrReviseProposedPlan(proposedPlan, feedback: feedback)
                     },
                     onSaveToWorkspace: { path in
                         Task { _ = await viewModel.saveProposedPlanToWorkspace(proposedPlan, relativePath: path) }

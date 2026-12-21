@@ -53,17 +53,20 @@ public enum ThreadQueueControlLogic {
         return next
     }
 
-    public static func applyingOrder(_ orderedIDs: [String], to entries: [OutboxMessageEntry]) -> [OutboxMessageEntry] {
-        let byID = Dictionary(entries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        var ordered: [OutboxMessageEntry] = []
-        ordered.reserveCapacity(entries.count)
+    public static func applyingOrder(
+        _ orderedIDs: [String],
+        to inputs: [ThreadQueuedInputSummary]
+    ) -> [ThreadQueuedInputSummary] {
+        let byID = Dictionary(inputs.map { ($0.inputID, $0) }, uniquingKeysWith: { first, _ in first })
+        var ordered: [ThreadQueuedInputSummary] = []
+        ordered.reserveCapacity(inputs.count)
         var seen: Set<String> = []
         for id in orderedIDs {
             if let entry = byID[id], seen.insert(id).inserted {
                 ordered.append(entry)
             }
         }
-        for entry in entries where seen.insert(entry.id).inserted {
+        for entry in inputs where seen.insert(entry.inputID).inserted {
             ordered.append(entry)
         }
         return ordered
@@ -72,20 +75,25 @@ public enum ThreadQueueControlLogic {
 
 /// Wires the 4 existing `GoatThreadOpsControlClientProtocol` queue & revert RPCs into `ThreadDetailViewModel` (S2-10):
 /// `reorderQueuedMessages`, `promoteQueuedToSteer`, `stopHeldTurn`, and `revertThreadCheckpoint`.
+/// Host queue RPCs strictly operate on server `hostQueuedInputs` (`inputId`s), never local offline `outbox-*` IDs (P1-8).
 @MainActor
 extension ThreadDetailViewModel {
     public var canUseThreadOpsControl: Bool {
         client is any GoatThreadOpsControlClientProtocol
     }
 
+    public var canRevertCheckpoint: Bool {
+        canUseThreadOpsControl && !isMachineOffline && !isStreamingActive
+    }
+
     public var canUndoLastCheckpointRevert: Bool {
-        lastCheckpointRevertResult?.undoAvailable == true
+        lastCheckpointRevertResult?.undoAvailable == true && !isMachineOffline
     }
 
     @discardableResult
     public func moveQueuedMessageUp(id: String) async -> Bool {
         guard let nextIDs = ThreadQueueControlLogic.reorderedIDs(
-            from: outboxEntries.map(\.id),
+            from: hostQueuedInputs.map(\.inputID),
             movingID: id,
             direction: .up
         ) else { return false }
@@ -95,7 +103,7 @@ extension ThreadDetailViewModel {
     @discardableResult
     public func moveQueuedMessageDown(id: String) async -> Bool {
         guard let nextIDs = ThreadQueueControlLogic.reorderedIDs(
-            from: outboxEntries.map(\.id),
+            from: hostQueuedInputs.map(\.inputID),
             movingID: id,
             direction: .down
         ) else { return false }
@@ -105,6 +113,8 @@ extension ThreadDetailViewModel {
     @discardableResult
     public func reorderQueuedMessages(inputIDs: [String]) async -> Bool {
         guard !isQueueMutating, !inputIDs.isEmpty else { return false }
+        // Never send local offline `outbox-*` IDs to host `reorder_queued` (P1-8).
+        guard inputIDs.allSatisfy({ !$0.hasPrefix("outbox-") }) else { return false }
         guard let ops = client as? any GoatThreadOpsControlClientProtocol else {
             sessionActionAlert = ComposerAlert(
                 title: "Could not reorder queue",
@@ -121,8 +131,11 @@ extension ThreadDetailViewModel {
                 expectedQueueRevision: queueRevision
             )
             queueRevision = snap.queueRevision
-            let confirmedOrder = snap.queuedInputs.isEmpty ? inputIDs : snap.queuedInputs.map(\.inputID)
-            outboxEntries = ThreadQueueControlLogic.applyingOrder(confirmedOrder, to: outboxEntries)
+            if !snap.queuedInputs.isEmpty {
+                hostQueuedInputs = snap.queuedInputs
+            } else {
+                hostQueuedInputs = ThreadQueueControlLogic.applyingOrder(inputIDs, to: hostQueuedInputs)
+            }
             return true
         } catch {
             sessionActionAlert = ComposerAlert(
@@ -135,7 +148,7 @@ extension ThreadDetailViewModel {
 
     @discardableResult
     public func promoteQueuedMessageToSteer(id: String) async -> Bool {
-        guard !isQueueMutating else { return false }
+        guard !isQueueMutating, !id.isEmpty, !id.hasPrefix("outbox-") else { return false }
         guard let ops = client as? any GoatThreadOpsControlClientProtocol else {
             sessionActionAlert = ComposerAlert(
                 title: "Could not steer queued message",
@@ -153,16 +166,9 @@ extension ThreadDetailViewModel {
             let result = try await ops.promoteQueuedToSteer(threadID: threadID, inputID: id)
             if let snap = result.queueState {
                 queueRevision = snap.queueRevision
-                let remainingIDs = Set(snap.queuedInputs.map(\.inputID))
-                outboxEntries = ThreadQueueControlLogic.applyingOrder(
-                    snap.queuedInputs.map(\.inputID),
-                    to: outboxEntries.filter { remainingIDs.contains($0.id) }
-                )
+                hostQueuedInputs = snap.queuedInputs
             } else if result.accepted {
-                outboxEntries.removeAll { $0.id == id }
-            }
-            if editingQueuedEntry?.id == id {
-                cancelEditingQueuedMessage()
+                hostQueuedInputs.removeAll { $0.inputID == id }
             }
             await refreshSilently()
             return result.accepted
@@ -223,11 +229,11 @@ extension ThreadDetailViewModel {
         undo: Bool? = false
     ) async -> ThreadCheckpointRevertResult? {
         guard !isRevertingCheckpoint else { return nil }
+        lastCheckpointRevertError = nil
         guard let ops = client as? any GoatThreadOpsControlClientProtocol else {
-            sessionActionAlert = ComposerAlert(
-                title: "Could not revert checkpoint",
-                message: "Checkpoint revert is unavailable on this host."
-            )
+            let message = "Checkpoint revert is unavailable on this host."
+            lastCheckpointRevertError = message
+            sessionActionAlert = ComposerAlert(title: "Could not revert checkpoint", message: message)
             return nil
         }
         isRevertingCheckpoint = true
@@ -240,13 +246,15 @@ extension ThreadDetailViewModel {
                 undo: undo
             )
             lastCheckpointRevertResult = result
+            lastCheckpointRevertError = nil
             await refreshSilently()
             return result
         } catch {
-            sessionActionAlert = ComposerAlert(
-                title: "Could not revert checkpoint",
-                message: error.localizedDescription
-            )
+            let message = error.localizedDescription
+            lastCheckpointRevertError = message
+            if !isCheckpointRevertSheetPresented {
+                sessionActionAlert = ComposerAlert(title: "Could not revert checkpoint", message: message)
+            }
             return nil
         }
     }

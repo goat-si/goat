@@ -1,16 +1,22 @@
 import SwiftUI
 
-/// Compact, expandable queued-messages strip rendered in Thread Detail above the composer (S2-10),
-/// exposing RN-parity queue controls: Steer now, Move up, Move down, Edit, and Remove.
+/// Compact, expandable queued-messages strip rendered in Thread Detail above the composer (S2-10).
+/// Host-queued inputs (`hostQueuedInputs`) expose Steer now / Move up / Move down wired to
+/// `promoteQueuedToSteer` and `reorderQueuedMessages`; local offline outbox entries expose Edit / Remove.
 struct ThreadQueueStripView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.goatHaptics) private var haptics
     @Bindable var viewModel: ThreadDetailViewModel
     @State private var isExpanded = false
 
+    private var totalQueuedCount: Int {
+        viewModel.hostQueuedInputs.count + viewModel.outboxEntries.count
+    }
+
     var body: some View {
-        let entries = viewModel.outboxEntries
-        if !entries.isEmpty {
+        let hostQueued = viewModel.hostQueuedInputs
+        let localOutbox = viewModel.outboxEntries
+        if totalQueuedCount > 0 {
             VStack(alignment: .leading, spacing: 8) {
                 Button {
                     haptics?.selectionTick()
@@ -20,7 +26,7 @@ struct ThreadQueueStripView: View {
                         Image(systemName: "list.number")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(palette.foregroundMuted.color)
-                        Text(entries.count == 1 ? "1 queued message" : "\(entries.count) queued messages")
+                        Text(totalQueuedCount == 1 ? "1 queued message" : "\(totalQueuedCount) queued messages")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(palette.foreground.color)
                         Spacer(minLength: 8)
@@ -33,12 +39,15 @@ struct ThreadQueueStripView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(entries.count == 1 ? "1 queued message" : "\(entries.count) queued messages")
+                .accessibilityLabel(totalQueuedCount == 1 ? "1 queued message" : "\(totalQueuedCount) queued messages")
 
                 if isExpanded {
                     VStack(spacing: 6) {
-                        ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
-                            queuedRow(entry: entry, index: index, count: entries.count)
+                        ForEach(Array(hostQueued.enumerated()), id: \.element.id) { index, input in
+                            hostQueuedRow(input: input, index: index, count: hostQueued.count)
+                        }
+                        ForEach(localOutbox) { entry in
+                            localOutboxRow(entry: entry)
                         }
                     }
                     .padding(.horizontal, 10)
@@ -53,17 +62,17 @@ struct ThreadQueueStripView: View {
         }
     }
 
-    private func queuedRow(entry: OutboxMessageEntry, index: Int, count: Int) -> some View {
+    private func hostQueuedRow(input: ThreadQueuedInputSummary, index: Int, count: Int) -> some View {
         let controls = ThreadQueueControlLogic.rowControls(
             index: index,
             count: count,
-            busy: viewModel.isQueueMutating || viewModel.inFlightOutboxIDs.contains(entry.id),
-            isEditing: viewModel.editingQueuedEntry?.id == entry.id,
-            canReorder: viewModel.canUseThreadOpsControl && count > 1,
-            canPromoteToSteer: viewModel.canUseThreadOpsControl
+            busy: viewModel.isQueueMutating || viewModel.inFlightOutboxIDs.contains(input.inputID),
+            isEditing: false,
+            canReorder: viewModel.canUseThreadOpsControl && count > 1 && !viewModel.isMachineOffline,
+            canPromoteToSteer: viewModel.canUseThreadOpsControl && !viewModel.isMachineOffline
         )
         return HStack(alignment: .center, spacing: 8) {
-            Text(entry.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Queued attachment" : entry.text)
+            Text(input.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Queued message" : input.text)
                 .font(.system(size: 14))
                 .foregroundStyle(palette.foreground.color)
                 .lineLimit(2)
@@ -72,21 +81,45 @@ struct ThreadQueueStripView: View {
             HStack(spacing: 2) {
                 if controls.canPromoteToSteer {
                     iconButton("arrow.turn.left.up", label: "Steer now", disabled: false) {
-                        Task { _ = await viewModel.promoteQueuedMessageToSteer(id: entry.id) }
+                        Task { _ = await viewModel.promoteQueuedMessageToSteer(id: input.inputID) }
                     }
                 }
                 if count > 1 {
                     iconButton("chevron.up", label: "Move queued message up", disabled: !controls.canMoveUp) {
-                        Task { _ = await viewModel.moveQueuedMessageUp(id: entry.id) }
+                        Task { _ = await viewModel.moveQueuedMessageUp(id: input.inputID) }
                     }
                     iconButton("chevron.down", label: "Move queued message down", disabled: !controls.canMoveDown) {
-                        Task { _ = await viewModel.moveQueuedMessageDown(id: entry.id) }
+                        Task { _ = await viewModel.moveQueuedMessageDown(id: input.inputID) }
                     }
                 }
-                iconButton("pencil", label: "Edit queued message", disabled: !controls.canEdit) {
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(palette.screen.color))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
+    }
+
+    private func localOutboxRow(entry: OutboxMessageEntry) -> some View {
+        let busy = viewModel.inFlightOutboxIDs.contains(entry.id)
+        let isEditing = viewModel.editingQueuedEntry?.id == entry.id
+        return HStack(alignment: .center, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(entry.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Queued attachment" : entry.text)
+                    .font(.system(size: 14))
+                    .foregroundStyle(palette.foreground.color)
+                    .lineLimit(2)
+                Text("Waiting in outbox")
+                    .font(.caption2)
+                    .foregroundStyle(palette.foregroundMuted.color)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            HStack(spacing: 2) {
+                iconButton("pencil", label: "Edit queued message", disabled: busy || isEditing) {
                     viewModel.beginEditingQueuedMessage(entry)
                 }
-                iconButton("trash", label: "Remove queued message", disabled: !controls.canRemove, destructive: true) {
+                iconButton("trash", label: "Remove queued message", disabled: busy, destructive: true) {
                     Task { await viewModel.cancelOutboxEntry(id: entry.id) }
                 }
             }
@@ -199,6 +232,7 @@ struct ThreadHeldTurnStopBannerView: View {
 }
 
 /// Confirmation sheet for reverting the thread workspace to an earlier checkpoint (`revert_checkpoint`, S2-10).
+/// Displays failures inline inside the sheet so errors are never hidden behind the sheet presentation (P1-8).
 struct ThreadCheckpointRevertSheetView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.dismiss) private var dismiss
@@ -231,6 +265,14 @@ struct ThreadCheckpointRevertSheetView: View {
                     Text("Reverts the conversation checkpoint and optionally restores workspace files. You can undo immediately after.")
                 }
 
+                if let errorMessage = viewModel.lastCheckpointRevertError, !errorMessage.isEmpty {
+                    Section {
+                        Text(errorMessage)
+                            .font(.subheadline)
+                            .foregroundStyle(palette.danger.color)
+                    }
+                }
+
                 Section {
                     Button(role: .destructive) {
                         Task {
@@ -254,8 +296,14 @@ struct ThreadCheckpointRevertSheetView: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button("Cancel") {
+                        viewModel.lastCheckpointRevertError = nil
+                        dismiss()
+                    }
                 }
+            }
+            .onAppear {
+                viewModel.lastCheckpointRevertError = nil
             }
         }
         .background(palette.screen.color.ignoresSafeArea())

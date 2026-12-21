@@ -266,7 +266,9 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
             )
         } catch let err as LiveStructuredRPCError {
             let reason = err.reason.lowercased()
-            if reason == "attachment_not_found" || reason == "not_found" {
+            let message = err.message.lowercased()
+            if reason == "attachment_not_found" || reason == "not_found"
+                || message.contains("attachment_not_found") || message.contains("not_found") {
                 return
             }
             throw GoatCoreError.rpcFailure(message: err.message)

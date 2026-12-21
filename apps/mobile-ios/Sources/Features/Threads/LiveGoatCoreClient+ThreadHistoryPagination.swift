@@ -395,6 +395,12 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
             if let askID = message.askRequest?.decisionID {
                 frames.recordThreadRequestTarget(requestID: askID, environmentID: envID, threadID: rawThreadID)
             }
+            if let secretID = message.secretRequest?.decisionID {
+                frames.recordThreadRequestTarget(requestID: secretID, environmentID: envID, threadID: rawThreadID)
+            }
+            if let handoffID = message.humanHandoff?.decisionID {
+                frames.recordThreadRequestTarget(requestID: handoffID, environmentID: envID, threadID: rawThreadID)
+            }
         }
         if projected.maxSeq > 0 {
             lock.withLock {
@@ -453,6 +459,7 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
         let feedSource = hydrateCachedAttachmentPreviews(environmentID: envID, feed: rawFeedSource)
         let isSideChat = (cardMeta?.sideChatOfThreadID ?? summary.sideChatOfThreadID) != nil
         let sideChatAllowed = !isOffline && !isSideChat
+        let queueAndHold = LiveGoatCoreClientProjections.extractQueueAndHoldState(from: parsedPage.lines)
         return ThreadDetailSnapshot(
             summary: summary,
             messages: hydratedMessages,
@@ -468,7 +475,10 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
             feed: feedSource,
             workspaceRoot: workspaceRoot,
             hasMoreHistory: parsedPage.hasMore,
-            oldestHistorySeq: parsedPage.oldestSeq
+            oldestHistorySeq: parsedPage.oldestSeq,
+            hostQueuedInputs: queueAndHold.queuedInputs,
+            hostQueueRevision: queueAndHold.queueRevision,
+            heldNativeTurnID: queueAndHold.heldNativeTurnID
         )
     }
 }

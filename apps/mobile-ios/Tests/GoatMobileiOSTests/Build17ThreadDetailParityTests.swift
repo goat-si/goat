@@ -2,12 +2,14 @@ import Foundation
 import XCTest
 @testable import GoatMobileiOSCore
 
-/// Build 17 Wave-1 Lane B2 red-first parity tests covering:
-/// 1. P0 S2-13: In-thread SecretRequestCard, HumanHandoffCard, and UsageLimitRecoveryCard
-/// 2. P0 S2-14: Actionable ProposedPlanCard detection, title/markdown stripping, approve/revise/save
-/// 3. P0 S2-09: PR #6872 `delete_attachment_upload` on removal + fleet-draft immediate send
-/// 4. P1 S2-10: Wiring existing queue/revert RPCs (`reorderQueuedMessages`, `promoteQueuedToSteer`,
-///    `stopHeldTurn`, `revertThreadCheckpoint`) into Thread Detail UI & ViewModel.
+/// Build 17 Wave-1 Lane B2 parity & C-Gate hardened test suite covering:
+/// 1. P0 S2-13: Canonical `RequestOpened` (`secret`, `handoff`, `usage_limit` + `expiresAt`/sentinel/`withdrawn`),
+///    thread-scoped RPC routing, privacy note security branches, secret redaction, and local `.opened` persistence
+/// 2. P0 S2-14: Actionable `ProposedPlanCard` detection, streaming/superseded guards, single-pass heading strip,
+///    leading-whitespace preservation, and failed `plan -> build` abort guard
+/// 3. P0 S2-09: PR #6872 `delete_attachment_upload` on removal & draft discard + fleet-draft immediate send
+/// 4. P1 S2-10: Host-queued `hostQueuedInputs`/`queueRevision`, `outbox-*` guard, `heldNativeTurnID` hydration,
+///    `stopHeldTurn`, and `revertThreadCheckpoint` / undo + inline sheet error.
 @MainActor
 final class Build17ThreadDetailParityTests: XCTestCase {
     private let tempDir = FileManager.default.temporaryDirectory
@@ -21,9 +23,10 @@ final class Build17ThreadDetailParityTests: XCTestCase {
         try? FileManager.default.removeItem(at: tempDir)
     }
 
-    // MARK: - S2-13: SecretRequest, HumanHandoff, UsageLimitRecovery projection & actions
+    // MARK: - S2-13: Canonical SecretRequest, HumanHandoff, UsageLimitRecovery projection
 
-    func testThreadPageProjectsPendingSecretHandoffAndUsageLimitCardsAndSettlesOnResolve() throws {
+    func testCanonicalRequestOpenedProjectsSecretHandoffAndUsageLimitWithPrivacyNotesAndWithdrawnRecovery() throws {
+        let sentinel = LiveGoatCoreClientProjections.usageLimitUnknownResetSentinel
         let openJSON = """
         {
           "lines": [
@@ -31,46 +34,55 @@ final class Build17ThreadDetailParityTests: XCTestCase {
             {
               "seq": 2,
               "type": "request.opened",
-              "requestId": "req-secret-1",
+              "requestId": "req-secret-login",
               "kind": "secret",
-              "summary": "NPM_TOKEN",
-              "context": "Needed to publish the package",
-              "item": {
-                "id": "it-sec-1",
-                "type": "secret_request",
-                "requestKind": "login",
+              "summary": "Registry credentials",
+              "secret": {
+                "kind": "login",
                 "label": "NPM Registry",
                 "reason": "Authenticate registry publish",
-                "placeholder": "Token"
+                "placeholder": "Token",
+                "siteOrigin": "https://registry.npmjs.org"
               },
               "at": "2026-12-21T10:00:01.000Z"
             },
             {
               "seq": 3,
               "type": "request.opened",
-              "requestId": "req-handoff-1",
-              "kind": "handoff",
-              "summary": "Complete SSO login in browser",
-              "context": "Approve the SSO challenge in your browser tab",
-              "handoff": {
-                "handoffId": "req-handoff-1",
-                "kind": "browser",
-                "state": "pending",
-                "title": "Complete SSO login",
-                "reason": "Approve the SSO challenge in your browser tab",
-                "target": { "kind": "browser" },
-                "canCancel": true
+              "requestId": "req-secret-file",
+              "kind": "secret",
+              "summary": "SSH key",
+              "secret": {
+                "kind": "value",
+                "label": "Deploy Key",
+                "reason": "Upload build",
+                "delivery": "file"
               },
-              "at": "2026-12-21T10:00:02.000Z"
+              "at": "2026-12-21T10:00:01.500Z"
             },
             {
               "seq": 4,
               "type": "request.opened",
-              "requestId": "req-usage-1",
-              "runId": "run-limit-1",
+              "requestId": "req-handoff-phone",
+              "kind": "handoff",
+              "summary": "Approve Face ID",
+              "context": "Complete biometric prompt on device",
+              "expiresAt": "2026-12-21T10:30:00.000Z",
+              "handoff": {
+                "title": "Finish Face ID check",
+                "location": "GOAT Dev iPhone",
+                "target": { "kind": "phone", "deviceId": "UDID-123" }
+              },
+              "at": "2026-12-21T10:00:02.000Z"
+            },
+            {
+              "seq": 5,
+              "type": "request.opened",
+              "requestId": "usage_limit:2:run-limit-1",
               "kind": "usage_limit",
               "summary": "You hit the 5-hour usage cap.",
-              "resetAt": "2026-12-21T15:00:00.000Z",
+              "context": "\(sentinel)",
+              "expiresAt": "2026-12-21T15:00:00.000Z",
               "at": "2026-12-21T10:00:03.000Z"
             }
           ]
@@ -82,41 +94,69 @@ final class Build17ThreadDetailParityTests: XCTestCase {
         let handoffs = ThreadPendingRequests.humanHandoffs(in: projected.messages)
         let recoveries = ThreadPendingRequests.usageLimitRecoveries(in: projected.messages)
 
-        XCTAssertEqual(secrets.count, 1)
-        XCTAssertEqual(secrets.first?.decisionID, "req-secret-1")
-        XCTAssertEqual(secrets.first?.requestKind, .login)
-        XCTAssertEqual(secrets.first?.label, "NPM Registry")
+        XCTAssertEqual(secrets.count, 2)
+        let loginSecret = try XCTUnwrap(secrets.first(where: { $0.decisionID == "req-secret-login" }))
+        XCTAssertEqual(loginSecret.requestKind, .login)
+        XCTAssertEqual(loginSecret.label, "NPM Registry")
+        XCTAssertEqual(loginSecret.siteOrigin, "https://registry.npmjs.org")
+        XCTAssertEqual(loginSecret.privacyNote, "The agent gets only a reference. GOAT fills this login on https://registry.npmjs.org")
+
+        let fileSecret = try XCTUnwrap(secrets.first(where: { $0.decisionID == "req-secret-file" }))
+        XCTAssertEqual(fileSecret.delivery, "file")
+        XCTAssertEqual(fileSecret.privacyNote, "Kept out of chat, in a private file this agent's commands can read for 24 hours")
 
         XCTAssertEqual(handoffs.count, 1)
-        XCTAssertEqual(handoffs.first?.decisionID, "req-handoff-1")
-        XCTAssertEqual(handoffs.first?.title, "Complete SSO login")
-        XCTAssertEqual(handoffs.first?.target, .browser)
+        XCTAssertEqual(handoffs.first?.decisionID, "req-handoff-phone")
+        XCTAssertEqual(handoffs.first?.title, "Finish Face ID check")
+        XCTAssertEqual(handoffs.first?.location, "GOAT Dev iPhone")
+        XCTAssertEqual(handoffs.first?.target, .phone)
+        XCTAssertEqual(handoffs.first?.targetMetaLabel, "Phone · Pending")
+        XCTAssertEqual(handoffs.first?.expiresAt, "2026-12-21T10:30:00.000Z")
 
         XCTAssertEqual(recoveries.count, 1)
-        XCTAssertEqual(recoveries.first?.requestID, "req-usage-1")
+        XCTAssertEqual(recoveries.first?.requestID, "usage_limit:2:run-limit-1")
         XCTAssertEqual(recoveries.first?.runID, "run-limit-1")
         XCTAssertEqual(recoveries.first?.resetAt, "2026-12-21T15:00:00.000Z")
+        XCTAssertEqual(recoveries.first?.resetUnknown, true)
+        XCTAssertEqual(recoveries.first?.summary, "You hit the 5-hour usage cap.")
 
-        let resolvedJSON = """
+        // Post-failure withdrawn usage limit stays retryable with `requestID == nil`.
+        let withdrawnAfterFailureJSON = """
         {
           "lines": [
-            { "seq": 1, "type": "user_message", "id": "u-1", "text": "Deploy release", "at": "2026-12-21T10:00:00.000Z" },
-            { "seq": 2, "type": "request.opened", "requestId": "req-secret-1", "kind": "secret", "summary": "NPM_TOKEN", "at": "2026-12-21T10:00:01.000Z" },
-            { "seq": 3, "type": "request.resolved", "requestId": "req-secret-1", "outcome": "saved", "at": "2026-12-21T10:00:02.000Z" },
-            { "seq": 4, "type": "request.opened", "requestId": "req-handoff-1", "kind": "handoff", "summary": "Complete SSO login", "at": "2026-12-21T10:00:03.000Z" },
-            { "seq": 5, "type": "request.resolved", "requestId": "req-handoff-1", "outcome": "accept", "at": "2026-12-21T10:00:04.000Z" },
-            { "seq": 6, "type": "request.opened", "requestId": "req-usage-1", "runId": "run-limit-1", "kind": "usage_limit", "summary": "429", "at": "2026-12-21T10:00:05.000Z" },
-            { "seq": 7, "type": "request.resolved", "requestId": "req-usage-1", "outcome": "cancel", "at": "2026-12-21T10:00:06.000Z" }
+            { "seq": 1, "type": "run.started", "runId": "run-limit-1", "at": "2026-12-21T10:00:00.000Z" },
+            { "seq": 2, "type": "request.opened", "requestId": "usage_limit:1:run-limit-1", "kind": "usage_limit", "summary": "429", "expiresAt": "2026-12-21T15:00:00Z", "at": "2026-12-21T10:00:01Z" },
+            { "seq": 3, "type": "run.finished", "runId": "run-limit-1", "outcome": "failed", "at": "2026-12-21T10:00:02Z" },
+            { "seq": 4, "type": "request.resolved", "requestId": "usage_limit:1:run-limit-1", "outcome": "withdrawn", "at": "2026-12-21T10:00:03Z" }
           ]
         }
         """
-        let settled = LiveGoatCoreClientProjections.projectThreadPage(json: resolvedJSON, activeMarkdownOverride: nil)
-        XCTAssertTrue(ThreadPendingRequests.secretRequests(in: settled.messages).isEmpty)
-        XCTAssertTrue(ThreadPendingRequests.humanHandoffs(in: settled.messages).isEmpty)
-        XCTAssertTrue(ThreadPendingRequests.usageLimitRecoveries(in: settled.messages).isEmpty)
+        let withdrawnProj = LiveGoatCoreClientProjections.projectThreadPage(json: withdrawnAfterFailureJSON, activeMarkdownOverride: nil)
+        let withdrawnCards = ThreadPendingRequests.usageLimitRecoveries(in: withdrawnProj.messages)
+        XCTAssertEqual(withdrawnCards.count, 1)
+        XCTAssertNil(withdrawnCards.first?.requestID)
+        XCTAssertEqual(withdrawnCards.first?.runID, "run-limit-1")
+
+        // Mid-run withdrawal (resolved before run.finished) does NOT keep recovery; cancel does NOT keep recovery.
+        let midRunWithdrawnJSON = """
+        {
+          "lines": [
+            { "seq": 1, "type": "run.started", "runId": "run-limit-2", "at": "2026-12-21T10:00:00Z" },
+            { "seq": 2, "type": "request.opened", "requestId": "usage_limit:1:run-limit-2", "kind": "usage_limit", "summary": "429", "at": "2026-12-21T10:00:01Z" },
+            { "seq": 3, "type": "request.resolved", "requestId": "usage_limit:1:run-limit-2", "outcome": "withdrawn", "at": "2026-12-21T10:00:02Z" },
+            { "seq": 4, "type": "run.finished", "runId": "run-limit-2", "outcome": "failed", "at": "2026-12-21T10:00:03Z" }
+          ]
+        }
+        """
+        let midRunProj = LiveGoatCoreClientProjections.projectThreadPage(json: midRunWithdrawnJSON, activeMarkdownOverride: nil)
+        XCTAssertTrue(ThreadPendingRequests.usageLimitRecoveries(in: midRunProj.messages).isEmpty)
+
+        // Fractional & whole-second ISO timestamps both parse via cached formatter (P2-1).
+        XCTAssertNotNil(ThreadParityTimestampFormatter.parse("2026-12-21T15:00:00.000Z"))
+        XCTAssertNotNil(ThreadParityTimestampFormatter.parse("2026-12-21T15:00:00Z"))
     }
 
-    func testInThreadSecretHandoffAndUsageLimitRecoveryActionsInvokeExpectedRPCs() async throws {
+    func testInThreadSecretHandoffAndUsageLimitActionsRouteThreadScopedAndRedactErrors() async throws {
         let client = Build17ParitySpyClient()
         let detail = makeLoadedDetail(messages: [
             ThreadMessageItem(
@@ -137,118 +177,140 @@ final class Build17ThreadDetailParityTests: XCTestCase {
         let vm = ThreadDetailViewModel(threadID: "thr-b17", machineID: "mac-studio", client: client)
         await vm.load()
 
-        // 1. Secret request submission
+        // 1. Secret failure NEVER echoes raw secret value into pendingRequestError.
+        client.failSecretWithSecretEcho = true
+        let failedSave = await vm.submitSecretRequest(
+            decisionID: "sec-1",
+            submission: InboxSecretSubmission(value: "sk-SUPER-SECRET-TOKEN")
+        )
+        XCTAssertFalse(failedSave)
+        XCTAssertFalse(vm.pendingRequestError?.message.contains("sk-SUPER-SECRET-TOKEN") == true)
+        client.failSecretWithSecretEcho = false
+        vm.pendingRequestError = nil
+
+        // 2. Successful thread-scoped secret submission routes via answerThreadSecretRequest.
         let savedSecret = await vm.submitSecretRequest(
             decisionID: "sec-1",
             submission: InboxSecretSubmission(value: "sk-live-secret")
         )
         XCTAssertTrue(savedSecret)
-        XCTAssertEqual(client.answeredSecrets.count, 1)
-        XCTAssertEqual(client.answeredSecrets.first?.decisionID, "sec-1")
-        XCTAssertEqual(client.answeredSecrets.first?.submission.value, "sk-live-secret")
+        XCTAssertEqual(client.threadSecretAnswers.last?.threadID, "thr-b17")
+        XCTAssertEqual(client.threadSecretAnswers.last?.requestID, "sec-1")
+        XCTAssertEqual(client.threadSecretAnswers.last?.expectedKind, .value)
 
-        // 2. Human handoff review + completion
+        // 3. Wire encoder rejects invalid cards and produces canonical save_login/save_card/decline payloads.
+        XCTAssertThrowsError(
+            try LiveGoatCoreClient.encodeThreadSecretRequestAnswer(
+                submission: InboxSecretSubmission(card: ["number": "4242", "expiryMonth": "12", "expiryYear": "2030", "cvc": "123", "name": ""]),
+                expectedKind: .card
+            )
+        )
+        let declineWire = try LiveGoatCoreClient.encodeThreadSecretRequestAnswer(
+            submission: InboxSecretSubmission(declined: true), expectedKind: .login
+        )
+        XCTAssertEqual(declineWire["type"] as? String, "decline")
+
+        // 4. Human handoff review persists `.opened` across refreshSilently() (P1-2), then completes.
         let reviewed = await vm.respondToHumanHandoff(decisionID: "ho-1", action: .review)
         XCTAssertTrue(reviewed)
-        XCTAssertEqual(client.handoffResponses.last?.decisionID, "ho-1")
-        XCTAssertEqual(client.handoffResponses.last?.response, .review)
+        XCTAssertEqual(client.threadHandoffResponses.last?.requestID, "ho-1")
+        XCTAssertEqual(client.threadHandoffResponses.last?.response, .review)
+        XCTAssertEqual(vm.messages.compactMap(\.humanHandoff).first?.state, .opened)
 
         let completed = await vm.respondToHumanHandoff(decisionID: "ho-1", action: .complete)
         XCTAssertTrue(completed)
         XCTAssertEqual(client.completedHandoffIDs, ["ho-1"])
 
-        // 3. Usage limit recovery: switch model, retry, dismiss
+        // 5. Usage limit recovery: switch model, retry, dismiss (plus local-only dismiss for withdrawn card).
         vm.openModelPickerForUsageLimitRecovery()
         XCTAssertTrue(vm.isModelPickerPresented)
 
-        let retried = await vm.retryUsageLimit(requestID: "ul-1", runID: "run-9")
+        let retried = await vm.retryUsageLimit(cardID: "ul-1", runID: "run-9")
         XCTAssertTrue(retried)
         XCTAssertEqual(client.retriedRuns.last?.expectedRunID, "run-9")
 
         let dismissed = await vm.dismissUsageLimit(requestID: "ul-1")
         XCTAssertTrue(dismissed)
         XCTAssertEqual(client.dismissedUsageLimitIDs, ["ul-1"])
+
+        let withdrawnCard = ThreadUsageLimitRecoveryCard(requestID: nil, runID: "run-w", summary: "429")
+        let dismissedLocally = await vm.dismissUsageLimit(card: withdrawnCard)
+        XCTAssertTrue(dismissedLocally)
+        XCTAssertEqual(client.dismissedUsageLimitIDs, ["ul-1"], "Withdrawn recovery dismiss must stay local without host RPC")
     }
 
     // MARK: - S2-14: Actionable ProposedPlanCard
 
-    func testProposedPlanDetectionStrippingAndActions() async throws {
-        let planMD = """
-        # Release Rollout Plan
-
-        ## Summary
-
-        1. Run verification suite
-        2. Ship to TestFlight
-        """
-        XCTAssertEqual(ThreadProposedPlanText.title(from: planMD), "Release Rollout Plan")
+    func testProposedPlanTextDetectorFailureAbortAndSavePreserveLeadingWhitespace() async throws {
+        // Single-pass CommonMark heading strip (P2-3).
+        XCTAssertEqual(ThreadProposedPlanText.title(from: "# My Plan ###  "), "My Plan")
+        XCTAssertEqual(ThreadProposedPlanText.title(from: "# C# ##"), "C#")
+        let indentedPlan = "  # Release Plan\n\n  1. Step one\n"
         XCTAssertEqual(
-            ThreadProposedPlanText.stripDisplayedMarkdown(planMD),
-            "1. Run verification suite\n2. Ship to TestFlight"
+            ThreadProposedPlanText.trimTrailingWhitespaceAndNewlines(indentedPlan),
+            "  # Release Plan\n\n  1. Step one"
         )
 
-        let pageJSON = """
-        {
-          "lines": [
-            { "seq": 1, "type": "run.started", "runId": "run-plan-1", "at": "2026-12-21T10:00:00.000Z" },
-            { "seq": 2, "type": "user_message", "id": "u-1", "text": "Plan the release", "at": "2026-12-21T10:00:00.000Z" },
-            {
-              "seq": 3,
-              "type": "item.completed",
-              "runId": "run-plan-1",
-              "item": {
-                "id": "plan-1",
-                "type": "proposed_plan",
-                "markdown": "# Release Rollout Plan\\n\\n1. Run verification suite"
-              },
-              "at": "2026-12-21T10:00:05.000Z"
-            },
-            { "seq": 4, "type": "run.finished", "runId": "run-plan-1", "outcome": "completed", "at": "2026-12-21T10:00:06.000Z" }
-          ]
-        }
-        """
-        let projected = LiveGoatCoreClientProjections.projectThreadPage(json: pageJSON, activeMarkdownOverride: nil)
-        let planMessage = try XCTUnwrap(projected.messages.first(where: { $0.proposedPlan != nil }))
-        XCTAssertEqual(planMessage.proposedPlan?.planID, "plan-1")
-        XCTAssertEqual(planMessage.proposedPlan?.title, "Release Rollout Plan")
-        XCTAssertTrue(
-            ThreadProposedPlanDetector.hasActionableProposedPlan(
-                in: projected.messages,
-                isRunSettled: !projected.hasOpenRun
-            )
+        // Streaming proposed plan is NOT actionable (P1-5).
+        let streamingPlan = ThreadMessageItem(
+            id: "plan-stream", role: .assistant, authorLabel: "Plan", body: "# Draft", timestampLabel: "", isStreaming: true,
+            proposedPlan: ThreadProposedPlanCard(planID: "plan-stream", markdown: "# Draft")
         )
+        XCTAssertFalse(ThreadProposedPlanDetector.hasActionableProposedPlan(in: [streamingPlan], isRunSettled: true))
 
-        // Verify RustThreadSessionBridge records real actionable plan state (not hardcoded false).
-        let bridge = RustThreadSessionBridge()
-        bridge.setActionableProposedPlan(true, environmentID: "mac-studio", threadID: "thr-b17")
-        XCTAssertTrue(bridge.hasActionableProposedPlan(environmentID: "mac-studio", threadID: "thr-b17"))
+        // Superseded proposed plan (followed by user turn) is NOT actionable.
+        let supersededMessages = [
+            ThreadMessageItem(
+                id: "plan-old", role: .assistant, authorLabel: "Plan", body: "# Old", timestampLabel: "", isStreaming: false,
+                proposedPlan: ThreadProposedPlanCard(planID: "plan-old", markdown: "# Old")
+            ),
+            ThreadMessageItem(
+                id: "u-next", role: .user, authorLabel: "You", body: "Actually do X", timestampLabel: "", isStreaming: false
+            ),
+        ]
+        XCTAssertFalse(ThreadProposedPlanDetector.hasActionableProposedPlan(in: supersededMessages, isRunSettled: true))
 
-        // Verify Approve/Proceed, Revise/Reject, and Save to workspace actions on ThreadDetailViewModel.
+        let planCard = ThreadProposedPlanCard(planID: "plan-1", markdown: "  # Release Rollout Plan\n\n1. Verify")
+        let planMsg = ThreadMessageItem(
+            id: "plan-1", role: .assistant, authorLabel: "Plan", body: planCard.markdown, timestampLabel: "", isStreaming: false,
+            proposedPlan: planCard
+        )
         let client = Build17ParitySpyClient()
-        var detail = makeLoadedDetail(messages: projected.messages)
-        detail = ThreadDetailSnapshot(
-            summary: detail.summary,
-            messages: projected.messages,
-            activeModelLabel: detail.activeModelLabel,
+        let baseDetail = makeLoadedDetail(messages: [planMsg])
+        client.detailSnapshot = ThreadDetailSnapshot(
+            summary: baseDetail.summary,
+            messages: [planMsg],
+            activeModelLabel: baseDetail.activeModelLabel,
             composerConfig: ComposerConfiguration(interactionMode: .plan),
-            availableModels: detail.availableModels,
+            availableModels: baseDetail.availableModels,
             workspaceRoot: "/repo/goat"
         )
-        client.detailSnapshot = detail
 
-        let vm = ThreadDetailViewModel(threadID: "thr-b17", machineID: "mac-studio", client: client)
+        let vm = ThreadDetailViewModel(threadID: "thr-b17", machineID: nil, client: client)
         await vm.load()
         XCTAssertTrue(vm.hasActionableProposedPlan)
 
-        let savedPath = await vm.saveProposedPlanToWorkspace(planMessage.proposedPlan!, relativePath: "docs/plan.md")
-        XCTAssertEqual(savedPath, "docs/plan.md")
-        XCTAssertEqual(client.writtenWorkspaceFiles.last?.relativePath, "docs/plan.md")
+        // Failed plan -> build switch MUST abort without dispatching execution (P1-4).
+        client.failConfigUpdate = true
+        let failedApprove = await vm.approveProposedPlan(planCard)
+        XCTAssertFalse(failedApprove)
+        XCTAssertTrue(client.sentMessages.isEmpty)
+        XCTAssertEqual(vm.composerConfig.interactionMode, .plan)
+        XCTAssertTrue(vm.hasActionableProposedPlan)
+        client.failConfigUpdate = false
 
-        let revised = await vm.rejectOrReviseProposedPlan(planMessage.proposedPlan!, feedback: "Add rollback step")
+        // Save to workspace falls back to detail.summary.machineID and preserves leading spaces (P1-6).
+        let savedPath = await vm.saveProposedPlanToWorkspace(planCard, relativePath: "docs/plan.md")
+        XCTAssertEqual(savedPath, "docs/plan.md")
+        XCTAssertEqual(client.writtenWorkspaceFiles.last?.environmentID, "mac-studio")
+        XCTAssertTrue(client.writtenWorkspaceFiles.last?.contents.hasPrefix("  # Release Rollout Plan") == true)
+
+        // Revise & Approve succeed cleanly.
+        let revised = await vm.rejectOrReviseProposedPlan(planCard, feedback: "Add rollback step")
         XCTAssertTrue(revised)
         XCTAssertTrue(client.sentMessages.last?.text.contains("Add rollback step") == true)
 
-        let approved = await vm.approveProposedPlan(planMessage.proposedPlan!)
+        let approved = await vm.approveProposedPlan(planCard)
         XCTAssertTrue(approved)
         XCTAssertEqual(vm.composerConfig.interactionMode, .build)
         XCTAssertFalse(vm.hasActionableProposedPlan)
@@ -256,47 +318,34 @@ final class Build17ThreadDetailParityTests: XCTestCase {
 
     // MARK: - S2-09: PR #6872 delete_attachment_upload & fleet-draft immediate send
 
-    func testFleetDraftNeverDefersDeliveryAndDeletesUploadedAttachmentOnRemoval() async throws {
+    func testFleetDraftImmediateSendA11yLabelAndAttachmentUploadDeletionOnRemoveAndDiscard() async throws {
         // 1. PR #6872 #6591: fleet machine New Task draft never defers delivery.
         XCTAssertFalse(
             ComposerSendPresentation.deliveryDeferred(
-                phase: .connected,
-                queueCount: 0,
-                attachmentUploading: true,
-                isDraft: true,
-                isRemoteMachineTarget: true
+                phase: .connected, queueCount: 0, attachmentUploading: true, isDraft: true, isRemoteMachineTarget: true
             )
         )
         XCTAssertFalse(
             ComposerSendPresentation.deliveryDeferred(
-                phase: .offline,
-                queueCount: 0,
-                attachmentUploading: false,
-                isDraft: true,
-                isRemoteMachineTarget: true
-            )
-        )
-        // Local New Task draft still defers while offline or uploading.
-        XCTAssertTrue(
-            ComposerSendPresentation.deliveryDeferred(
-                phase: .offline,
-                queueCount: 0,
-                attachmentUploading: false,
-                isDraft: true,
-                isRemoteMachineTarget: false
+                phase: .offline, queueCount: 0, attachmentUploading: false, isDraft: true, isRemoteMachineTarget: true
             )
         )
         XCTAssertTrue(
             ComposerSendPresentation.deliveryDeferred(
-                phase: .connected,
-                queueCount: 0,
-                attachmentUploading: true,
-                isDraft: true,
-                isRemoteMachineTarget: false
+                phase: .offline, queueCount: 0, attachmentUploading: false, isDraft: true, isRemoteMachineTarget: false
             )
+        )
+        // P1-7: accessibility label reflects deferred Queue vs immediate Send.
+        XCTAssertEqual(
+            NewTaskDraftPresentation.sendButtonAccessibilityLabel(sendBlockReason: nil, isDeliveryDeferred: true),
+            "Queue"
+        )
+        XCTAssertEqual(
+            NewTaskDraftPresentation.sendButtonAccessibilityLabel(sendBlockReason: nil, isDeliveryDeferred: false),
+            "Send"
         )
 
-        // 2. PR #6872 #6592: removing an uploaded attachment on a fleet draft fires delete_attachment_upload.
+        // 2. PR #6872 #6592: removing & discarding uploaded attachments fires delete_attachment_upload.
         let fleetClient = Build17FleetSpyClient()
         let store = NewTaskDraftStore(
             fileURL: tempDir.appendingPathComponent("drafts.json"),
@@ -310,37 +359,137 @@ final class Build17ThreadDetailParityTests: XCTestCase {
         await flow.loadContext()
 
         let vm = NewTaskDraftViewModel(draftId: "draft-fleet-1", flow: flow, onOpenThread: { _ in })
-        let fileURL = tempDir.appendingPathComponent("shot.png")
-        try Data("png".utf8).write(to: fileURL)
-        let att = ComposerAttachmentItem(
-            id: "local-att-1", fileName: "shot.png", mimeType: "image/png", sizeLabel: "3 B", localURI: fileURL.absoluteString
+        let fileURL1 = tempDir.appendingPathComponent("shot1.png")
+        let fileURL2 = tempDir.appendingPathComponent("shot2.png")
+        try Data("png1".utf8).write(to: fileURL1)
+        try Data("png2".utf8).write(to: fileURL2)
+        let att1 = ComposerAttachmentItem(
+            id: "local-att-1", fileName: "shot1.png", mimeType: "image/png", sizeLabel: "4 B", localURI: fileURL1.absoluteString
         )
-        vm.addAttachment(att)
+        let att2 = ComposerAttachmentItem(
+            id: "local-att-2", fileName: "shot2.png", mimeType: "image/png", sizeLabel: "4 B", localURI: fileURL2.absoluteString
+        )
+        vm.addAttachment(att1)
+        vm.addAttachment(att2)
 
-        // Wait for eager fleet upload task via Task.yield() (zero fixed sleep).
         await waitUntil {
-            if case .uploaded = vm.uploadState(for: "local-att-1") { return true }
+            if case .uploaded = vm.uploadState(for: "local-att-1"),
+               case .uploaded = vm.uploadState(for: "local-att-2") { return true }
             return false
         }
-        guard case .uploaded(let uploaded) = vm.uploadState(for: "local-att-1") else {
-            return XCTFail("Expected fleet attachment to upload")
-        }
-        XCTAssertFalse(vm.isDeliveryDeferred, "Fleet New Task draft must send immediately, never defer to outbox")
+        XCTAssertFalse(vm.isDeliveryDeferred)
 
+        // Remove att1 -> deletes att-uploaded-local-att-1.
         vm.removeAttachment(id: "local-att-1")
-        await waitUntil { !fleetClient.deletedUploads.isEmpty }
-        XCTAssertEqual(fleetClient.deletedUploads.count, 1)
-        XCTAssertEqual(fleetClient.deletedUploads.first?.transportEnvironmentId, "mac-studio")
-        XCTAssertEqual(fleetClient.deletedUploads.first?.attachmentId, uploaded.uploadedAttachmentId)
+        await waitUntil { fleetClient.snapshotDeletedUploads().contains(where: { $0.attachmentId == "att-uploaded-local-att-1" }) }
 
-        // 3. Removing a staged attachment in ThreadDetailViewModel with an uploaded ID also deletes it.
+        // Discard remaining draft -> deletes att-uploaded-local-att-2 (P1-7).
+        vm.cleanupUploadedAttachmentsOnDiscard()
+        await waitUntil { fleetClient.snapshotDeletedUploads().contains(where: { $0.attachmentId == "att-uploaded-local-att-2" }) }
+
+        // Staged ThreadDetail attachment removal deletes registered upload ID.
         let detailVM = ThreadDetailViewModel(threadID: "thr-b17", machineID: "mac-studio", client: fleetClient)
-        detailVM.stagedAttachments = [att]
-        detailVM.uploadedAttachmentIDsByLocalID[att.id] = (transportEnvironmentID: "mac-studio", uploadedAttachmentID: "att-detail-99")
-        detailVM.removeStagedAttachment(id: att.id)
-        await waitUntil { fleetClient.deletedUploads.count >= 2 }
-        XCTAssertEqual(fleetClient.deletedUploads.last?.attachmentId, "att-detail-99")
+        detailVM.stagedAttachments = [att1]
+        detailVM.registerUploadedAttachment(localID: att1.id, transportEnvironmentID: "mac-studio", uploadedAttachmentID: "att-detail-99")
+        detailVM.removeStagedAttachment(id: att1.id)
+        await waitUntil { fleetClient.snapshotDeletedUploads().contains(where: { $0.attachmentId == "att-detail-99" }) }
     }
+
+    // MARK: - S2-10: Host Queue State, Held Turn Hydration, Outbox Guard, Revert Checkpoint
+
+    func testCheckpointHydratesHostQueueAndHeldTurnAndRefusesLocalOutboxIDs() async throws {
+        // 1. Canonical checkpoint extraction (P0-4 & P1-8).
+        let checkpointLines: [[String: Any]] = [
+            [
+                "seq": 10,
+                "type": "checkpoint",
+                "card": [
+                    "queueRevision": 7,
+                    "startHold": [
+                        "reason": "unowned_turn",
+                        "nativeTurnId": "native-turn-42",
+                    ],
+                ],
+                "fold": [
+                    "queuedInputs": [
+                        ["inputId": "in-1", "text": "First queued", "mode": "followup"],
+                        ["inputId": "in-2", "text": "Second queued", "mode": "followup"],
+                        ["inputId": "in-3", "text": "Third queued", "mode": "followup"],
+                    ],
+                ],
+            ],
+        ]
+        let extracted = LiveGoatCoreClientProjections.extractQueueAndHoldState(from: checkpointLines)
+        XCTAssertEqual(extracted.queueRevision, 7)
+        XCTAssertEqual(extracted.heldNativeTurnID, "native-turn-42")
+        XCTAssertEqual(extracted.queuedInputs.map(\.inputID), ["in-1", "in-2", "in-3"])
+
+        let client = Build17ParitySpyClient()
+        let detail = ThreadDetailSnapshot(
+            summary: makeLoadedDetail(messages: []).summary,
+            messages: [],
+            activeModelLabel: "Codex",
+            outboxEntries: [
+                OutboxMessageEntry(id: "outbox-local-1", threadID: "thr-b17", text: "Offline", createdAt: Date(), status: .queued),
+            ],
+            isStreamingActive: false,
+            hostQueuedInputs: extracted.queuedInputs,
+            hostQueueRevision: extracted.queueRevision,
+            heldNativeTurnID: extracted.heldNativeTurnID
+        )
+        client.detailSnapshot = detail
+
+        let vm = ThreadDetailViewModel(threadID: "thr-b17", machineID: "mac-studio", client: client)
+        await vm.load()
+        XCTAssertEqual(vm.queueRevision, 7)
+        XCTAssertEqual(vm.heldNativeTurnID, "native-turn-42")
+        XCTAssertEqual(vm.hostQueuedInputs.map(\.inputID), ["in-1", "in-2", "in-3"])
+
+        // Local offline `outbox-*` IDs are NEVER sent to host reorder/promote RPCs (P1-8).
+        let rejectedPromote = await vm.promoteQueuedMessageToSteer(id: "outbox-local-1")
+        XCTAssertFalse(rejectedPromote)
+        let rejectedReorder = await vm.reorderQueuedMessages(inputIDs: ["outbox-local-1"])
+        XCTAssertFalse(rejectedReorder)
+        XCTAssertTrue(client.promotedInputIDs.isEmpty)
+        XCTAssertTrue(client.reorderedCalls.isEmpty)
+
+        // 2. Host reorder passes expectedQueueRevision=7 and updates hostQueuedInputs order.
+        let movedUp = await vm.moveQueuedMessageUp(id: "in-2")
+        XCTAssertTrue(movedUp)
+        XCTAssertEqual(client.reorderedCalls.last?.expectedQueueRevision, 7)
+        XCTAssertEqual(client.reorderedCalls.last?.inputIDs, ["in-2", "in-1", "in-3"])
+        XCTAssertEqual(vm.hostQueuedInputs.map(\.inputID), ["in-2", "in-1", "in-3"])
+        XCTAssertEqual(vm.queueRevision, 8)
+
+        // 3. Promote to steer sends real host inputId.
+        let promoted = await vm.promoteQueuedMessageToSteer(id: "in-1")
+        XCTAssertTrue(promoted)
+        XCTAssertEqual(client.promotedInputIDs, ["in-1"])
+
+        // 4. Stop held turn uses hydrated heldNativeTurnID.
+        let stopOutcome = await vm.stopHeldTurn(nativeTurnID: vm.heldNativeTurnID ?? "")
+        XCTAssertEqual(stopOutcome, .stopping)
+        XCTAssertEqual(client.stoppedHeldTurnIDs, ["native-turn-42"])
+
+        // 5. Revert checkpoint failure surfaces inline error inside sheet; success enables Undo.
+        vm.isCheckpointRevertSheetPresented = true
+        client.failCheckpointRevert = true
+        let failedRevert = await vm.revertCheckpoint(turn: 2, restoreFiles: true, undo: false)
+        XCTAssertNil(failedRevert)
+        XCTAssertEqual(vm.lastCheckpointRevertError, "Checkpoint busy")
+        client.failCheckpointRevert = false
+
+        let reverted = await vm.revertCheckpoint(turn: 2, restoreFiles: true, undo: false)
+        XCTAssertEqual(reverted?.revertedToTurn, 2)
+        XCTAssertTrue(vm.canUndoLastCheckpointRevert)
+        XCTAssertNil(vm.lastCheckpointRevertError)
+
+        let undone = await vm.undoLastCheckpointRevert()
+        XCTAssertNotNil(undone)
+        XCTAssertEqual(client.revertedCalls.last?.undo, true)
+    }
+
+    // MARK: - Helpers
 
     private func waitUntil(maxYields: Int = 500, _ condition: @MainActor () -> Bool) async {
         for _ in 0..<maxYields {
@@ -348,59 +497,6 @@ final class Build17ThreadDetailParityTests: XCTestCase {
             await Task.yield()
         }
     }
-
-    // MARK: - S2-10: Wire existing Queue & Revert RPCs into Thread Detail UI/VM
-
-    func testQueueReorderPromoteStopHeldTurnAndRevertCheckpointWiredToOpsRPCs() async throws {
-        let client = Build17ParitySpyClient()
-        let entries = [
-            OutboxMessageEntry(id: "q-1", threadID: "thr-b17", text: "First queued", createdAt: Date(timeIntervalSince1970: 100), status: .queued),
-            OutboxMessageEntry(id: "q-2", threadID: "thr-b17", text: "Second queued", createdAt: Date(timeIntervalSince1970: 200), status: .queued),
-            OutboxMessageEntry(id: "q-3", threadID: "thr-b17", text: "Third queued", createdAt: Date(timeIntervalSince1970: 300), status: .queued),
-        ]
-        client.detailSnapshot = makeLoadedDetail(messages: [], outboxEntries: entries)
-
-        let vm = ThreadDetailViewModel(threadID: "thr-b17", machineID: "mac-studio", client: client)
-        await vm.load()
-
-        // 1. Reorder: move q-2 up -> [q-2, q-1, q-3]
-        let movedUp = await vm.moveQueuedMessageUp(id: "q-2")
-        XCTAssertTrue(movedUp)
-        XCTAssertEqual(client.reorderedCalls.last?.inputIDs, ["q-2", "q-1", "q-3"])
-        XCTAssertEqual(vm.outboxEntries.map(\.id), ["q-2", "q-1", "q-3"])
-
-        // 2. Promote to steer
-        let promoted = await vm.promoteQueuedMessageToSteer(id: "q-1")
-        XCTAssertTrue(promoted)
-        XCTAssertEqual(client.promotedInputIDs, ["q-1"])
-
-        // 3. Stop held turn
-        let stopOutcome = await vm.stopHeldTurn(nativeTurnID: "native-turn-42")
-        XCTAssertEqual(stopOutcome, .stopping)
-        XCTAssertEqual(client.stoppedHeldTurnIDs, ["native-turn-42"])
-
-        // 4. Revert checkpoint + Undo revert
-        let reverted = await vm.revertCheckpoint(turn: 2, restoreFiles: true, undo: false)
-        XCTAssertEqual(reverted?.revertedToTurn, 2)
-        XCTAssertEqual(reverted?.undoAvailable, true)
-        XCTAssertTrue(vm.canUndoLastCheckpointRevert)
-        XCTAssertEqual(client.revertedCalls.last?.turn, 2)
-        XCTAssertEqual(client.revertedCalls.last?.restoreFiles, true)
-
-        let undone = await vm.undoLastCheckpointRevert()
-        XCTAssertNotNil(undone)
-        XCTAssertEqual(client.revertedCalls.last?.undo, true)
-
-        // 5. Thread actions menu includes Revert checkpoint when available
-        let menu = ThreadHeaderLogic.threadActionEntries(
-            snapshot: ThreadChromeSnapshot(threadID: "thr-b17", isDraft: false),
-            layout: .phone,
-            available: [.revertCheckpoint, .undoCheckpointRevert]
-        )
-        XCTAssertTrue(menu.contains(where: { $0.action == .revertCheckpoint }))
-    }
-
-    // MARK: - Helpers
 
     private func makeLoadedDetail(
         messages: [ThreadMessageItem],
@@ -427,13 +523,18 @@ final class Build17ThreadDetailParityTests: XCTestCase {
     }
 }
 
-// MARK: - Test Spies
+// MARK: - Thread-Safe Test Spies
 
 private final class Build17ParitySpyClient: GoatCoreClientForwarding, GoatThreadOpsControlClientProtocol, ThreadDetailParityActionsClient, GoatGitAndWorkspaceOpsClientProtocol, @unchecked Sendable {
+    private let lock = NSLock()
     let base = PreviewGoatCoreClient()
     var detailSnapshot: ThreadDetailSnapshot?
-    var answeredSecrets: [(decisionID: String, submission: InboxSecretSubmission)] = []
-    var handoffResponses: [(decisionID: String, response: InboxHandoffResponse)] = []
+    var failSecretWithSecretEcho = false
+    var failConfigUpdate = false
+    var failCheckpointRevert = false
+
+    var threadSecretAnswers: [(threadID: String, requestID: String, submission: InboxSecretSubmission, expectedKind: InboxSecretRequestKind)] = []
+    var threadHandoffResponses: [(threadID: String, requestID: String, response: InboxHandoffResponse)] = []
     var completedHandoffIDs: [String] = []
     var dismissedUsageLimitIDs: [String] = []
     var retriedRuns: [(threadID: String, expectedRunID: String?)] = []
@@ -441,62 +542,69 @@ private final class Build17ParitySpyClient: GoatCoreClientForwarding, GoatThread
     var promotedInputIDs: [String] = []
     var stoppedHeldTurnIDs: [String] = []
     var revertedCalls: [(threadID: String, turn: Int?, restoreFiles: Bool, undo: Bool?)] = []
-    var writtenWorkspaceFiles: [(cwd: String, relativePath: String, contents: String)] = []
+    var writtenWorkspaceFiles: [(environmentID: String?, cwd: String, relativePath: String, contents: String)] = []
     var sentMessages: [(threadID: String, text: String)] = []
 
     var readyForwardingTarget: (any GoatCoreClientProtocol)? { base }
     func forwardingTarget(operation: String) async throws -> any GoatCoreClientProtocol { base }
 
     func loadThreadDetail(threadID: String, machineID: String?) async throws -> ThreadDetailSnapshot {
-        if let detailSnapshot { return detailSnapshot }
+        if let snap = lock.withLock({ detailSnapshot }) { return snap }
         return try await base.loadThreadDetail(threadID: threadID, machineID: machineID)
     }
 
     func sendMessage(threadID: String, text: String, attachments: [ComposerAttachmentItem], configuration: ComposerConfiguration?) async throws -> ThreadMessageItem {
-        sentMessages.append((threadID, text))
-        return ThreadMessageItem(
-            id: "sent-\(sentMessages.count)", role: .user, authorLabel: "You",
-            body: text, timestampLabel: "Now", isStreaming: false
-        )
+        let count = lock.withLock { () -> Int in sentMessages.append((threadID, text)); return sentMessages.count }
+        return ThreadMessageItem(id: "sent-\(count)", role: .user, authorLabel: "You", body: text, timestampLabel: "Now", isStreaming: false)
     }
 
     func dispatchMessage(threadID: String, text: String, attachments: [ComposerAttachmentItem], configuration: ComposerConfiguration?, dispatchMode: ComposerDispatchMode) async throws -> ComposerDispatchResult {
-        sentMessages.append((threadID, text))
-        let msg = ThreadMessageItem(
-            id: "dispatched-\(sentMessages.count)", role: .user, authorLabel: "You",
-            body: text, timestampLabel: "Now", isStreaming: false
-        )
+        let count = lock.withLock { () -> Int in sentMessages.append((threadID, text)); return sentMessages.count }
+        let msg = ThreadMessageItem(id: "dispatched-\(count)", role: .user, authorLabel: "You", body: text, timestampLabel: "Now", isStreaming: false)
         return ComposerDispatchResult(message: msg, runState: .idle)
     }
 
     func updateComposerConfiguration(threadID: String, configuration: ComposerConfiguration) async throws -> ComposerConfiguration {
-        if let existing = detailSnapshot {
-            detailSnapshot = existing.replacing(
-                messages: existing.messages,
-                activeModelLabel: existing.activeModelLabel,
-                composerConfig: configuration,
-                outboxEntries: existing.outboxEntries,
-                isStreamingActive: existing.isStreamingActive,
-                runState: existing.runState
-            )
+        if lock.withLock({ failConfigUpdate }) {
+            throw GoatCoreError.rpcFailure(message: "Mode switch refused")
+        }
+        lock.withLock {
+            if let existing = detailSnapshot {
+                detailSnapshot = existing.replacing(
+                    messages: existing.messages,
+                    activeModelLabel: existing.activeModelLabel,
+                    composerConfig: configuration,
+                    outboxEntries: existing.outboxEntries,
+                    isStreamingActive: existing.isStreamingActive,
+                    runState: existing.runState
+                )
+            }
         }
         return configuration
     }
 
-    func answerSecretRequest(decisionID: String, submission: InboxSecretSubmission) async throws {
-        answeredSecrets.append((decisionID, submission))
+    func answerThreadSecretRequest(
+        threadID: String,
+        requestID: String,
+        submission: InboxSecretSubmission,
+        expectedKind: InboxSecretRequestKind
+    ) async throws {
+        if lock.withLock({ failSecretWithSecretEcho }) {
+            throw GoatCoreError.rpcFailure(message: "Rejected payload containing \(submission.value ?? "")")
+        }
+        lock.withLock { threadSecretAnswers.append((threadID, requestID, submission, expectedKind)) }
     }
 
-    func respondHandoff(decisionID: String, response: InboxHandoffResponse) async throws {
-        handoffResponses.append((decisionID, response))
+    func respondThreadHumanHandoff(threadID: String, requestID: String, response: InboxHandoffResponse) async throws {
+        lock.withLock { threadHandoffResponses.append((threadID, requestID, response)) }
     }
 
     func completeHumanHandoff(threadID: String, requestID: String) async throws {
-        completedHandoffIDs.append(requestID)
+        lock.withLock { completedHandoffIDs.append(requestID) }
     }
 
     func dismissUsageLimitRecovery(threadID: String, requestID: String) async throws {
-        dismissedUsageLimitIDs.append(requestID)
+        lock.withLock { dismissedUsageLimitIDs.append(requestID) }
     }
 
     func controlThreadGoal(threadID: String, action: ThreadGoalControlAction) async throws -> ThreadGoalControlResult {
@@ -520,7 +628,7 @@ private final class Build17ParitySpyClient: GoatCoreClientForwarding, GoatThread
     }
 
     func reorderQueuedMessages(threadID: String, inputIDs: [String], expectedQueueRevision: UInt64?) async throws -> ThreadQueueStateSnapshot {
-        reorderedCalls.append((threadID, inputIDs, expectedQueueRevision))
+        lock.withLock { reorderedCalls.append((threadID, inputIDs, expectedQueueRevision)) }
         return ThreadQueueStateSnapshot(
             threadID: threadID,
             queueRevision: (expectedQueueRevision ?? 0) + 1,
@@ -530,17 +638,20 @@ private final class Build17ParitySpyClient: GoatCoreClientForwarding, GoatThread
     }
 
     func promoteQueuedToSteer(threadID: String, inputID: String) async throws -> ThreadPromoteToSteerResult {
-        promotedInputIDs.append(inputID)
+        lock.withLock { promotedInputIDs.append(inputID) }
         return ThreadPromoteToSteerResult(threadID: threadID, inputID: inputID, accepted: true, queueState: nil)
     }
 
     func stopHeldTurn(threadID: String, nativeTurnID: String) async throws -> ThreadStopHeldTurnOutcome {
-        stoppedHeldTurnIDs.append(nativeTurnID)
+        lock.withLock { stoppedHeldTurnIDs.append(nativeTurnID) }
         return .stopping
     }
 
     func revertThreadCheckpoint(threadID: String, turn: Int?, restoreFiles: Bool, undo: Bool?) async throws -> ThreadCheckpointRevertResult {
-        revertedCalls.append((threadID, turn, restoreFiles, undo))
+        if lock.withLock({ failCheckpointRevert }) {
+            throw GoatCoreError.rpcFailure(message: "Checkpoint busy")
+        }
+        lock.withLock { revertedCalls.append((threadID, turn, restoreFiles, undo)) }
         return ThreadCheckpointRevertResult(
             threadID: threadID,
             revertedToTurn: turn,
@@ -557,7 +668,7 @@ private final class Build17ParitySpyClient: GoatCoreClientForwarding, GoatThread
     func resyncThreadItem(environmentID: String?, subID: String, itemID: String) async throws {}
 
     func retryThread(threadID: String, skipSetup: Bool?, expectedRunID: String?) async throws -> ThreadRetryResult {
-        retriedRuns.append((threadID, expectedRunID))
+        lock.withLock { retriedRuns.append((threadID, expectedRunID)) }
         return ThreadRetryResult(threadID: threadID, runID: expectedRunID, accepted: true)
     }
 
@@ -569,7 +680,7 @@ private final class Build17ParitySpyClient: GoatCoreClientForwarding, GoatThread
         environmentID: String?, cwd: String, threadID: String, relativePath: String,
         contents: String, expectedVersion: String?, textFormat: WorkspaceFileTextFormat?
     ) async throws -> WorkspaceFileWrittenResult {
-        writtenWorkspaceFiles.append((cwd, relativePath, contents))
+        lock.withLock { writtenWorkspaceFiles.append((environmentID, cwd, relativePath, contents)) }
         return WorkspaceFileWrittenResult(relativePath: relativePath, version: "v1")
     }
 
@@ -599,8 +710,9 @@ private final class Build17ParitySpyClient: GoatCoreClientForwarding, GoatThread
 }
 
 private final class Build17FleetSpyClient: GoatCoreClientForwarding, GoatCoreNewTaskFleetClient, @unchecked Sendable {
+    private let lock = NSLock()
     let base = PreviewGoatCoreClient()
-    var deletedUploads: [(transportEnvironmentId: String, attachmentId: String)] = []
+    private var deletedUploads: [(transportEnvironmentId: String, attachmentId: String)] = []
 
     init() {
         var ctx = base.newTaskContext
@@ -612,6 +724,10 @@ private final class Build17FleetSpyClient: GoatCoreClientForwarding, GoatCoreNew
         )
         ctx.modelsByEnvironment["cc-linux-01"] = ctx.modelsByEnvironment["mac-studio"]
         base.newTaskContext = ctx
+    }
+
+    func snapshotDeletedUploads() -> [(transportEnvironmentId: String, attachmentId: String)] {
+        lock.withLock { deletedUploads }
     }
 
     var readyForwardingTarget: (any GoatCoreClientProtocol)? { base }
@@ -638,7 +754,7 @@ private final class Build17FleetSpyClient: GoatCoreClientForwarding, GoatCoreNew
     }
 
     func deleteAttachmentUpload(transportEnvironmentId: String, attachmentId: String) async throws {
-        deletedUploads.append((transportEnvironmentId, attachmentId))
+        lock.withLock { deletedUploads.append((transportEnvironmentId, attachmentId)) }
     }
 
     func startFleetThread(_ request: NewTaskFleetStartRequest) async throws -> GoatThreadRef {

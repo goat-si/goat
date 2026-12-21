@@ -285,6 +285,18 @@ extension ThreadDetailViewModel {
         }
     }
 
+    /// Tracks a server-uploaded draft attachment ID so removing the staged attachment triggers `delete_attachment_upload`.
+    public func registerUploadedAttachment(
+        localID: String,
+        transportEnvironmentID: String,
+        uploadedAttachmentID: String
+    ) {
+        uploadedAttachmentIDsByLocalID[localID] = (
+            transportEnvironmentID: transportEnvironmentID,
+            uploadedAttachmentID: uploadedAttachmentID
+        )
+    }
+
     public func removeStagedAttachment(id: String) {
         let matching = stagedAttachments.filter { $0.id == id }
         stagedAttachments.removeAll { $0.id == id }
