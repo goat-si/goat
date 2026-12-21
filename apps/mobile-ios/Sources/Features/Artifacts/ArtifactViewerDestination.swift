@@ -43,20 +43,39 @@ public enum ArtifactViewerDestination {
 }
 
 /// Records the phone has listed, so the Artifact screen opens at once from a list row, as RN reads them from its
-/// list cache (`ArtifactViewerScreen.tsx:82-85`). In memory only: the persistent cache is a missing core call.
+/// list cache (`ArtifactViewerScreen.tsx:82-85`). Backed by `GoatArtifactRustStore` (`CacheShellHandle` KV in
+/// `shell-store.sqlite`) so offline records survive cold restarts.
 @MainActor
 public final class ArtifactRecordCache {
     public static let shared = ArtifactRecordCache()
     private var records: [String: ArtifactRecord] = [:]
+    private let store: GoatArtifactRustStore
 
-    public init() {}
+    public init(store: GoatArtifactRustStore = .shared) {
+        self.store = store
+    }
 
     public func remember(_ record: ArtifactRecord, machineID: String) {
         records[machineID + "/" + record.artifactId] = record
+        store.upsertCachedRecord(
+            environmentID: machineID,
+            record: record,
+            nowMs: Int64(Date().timeIntervalSince1970 * 1000)
+        )
     }
 
     public func record(machineID: String, artifactID: String) -> ArtifactRecord? {
-        records[machineID + "/" + artifactID]
+        let key = machineID + "/" + artifactID
+        if let inMemory = records[key] { return inMemory }
+        if let persisted = store.cachedRecord(
+            environmentID: machineID,
+            artifactID: artifactID,
+            nowMs: Int64(Date().timeIntervalSince1970 * 1000)
+        ) {
+            records[key] = persisted
+            return persisted
+        }
+        return nil
     }
 }
 

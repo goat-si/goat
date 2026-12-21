@@ -1,6 +1,55 @@
 import Foundation
+import ObjectiveC
+
+/// Optional Pen roaming and pending-dial cancellation bridge hooks backed by Rust
+/// `pen_forget_paths`, `pen_retire_tunnels`, `PenDirectHintCache.note_network_changed`,
+/// `PenTransportManager.cancel_open`, and `PenTransportManager.socket_path`.
+public protocol PenRoamingBridgeProtocol: AnyObject, Sendable {
+    func penForgetPaths()
+    @discardableResult func penRetireTunnels() -> UInt32
+    func noteDirectHintNetworkChanged()
+    @discardableResult func cancelPendingSocketOpen(socketID: String, generation: UInt64) -> Bool
+    func isSocketOnRelay(socketID: String) -> Bool
+}
+
+public extension PenRoamingBridgeProtocol {
+    func isSocketOnRelay(socketID: String) -> Bool {
+        _ = socketID
+        return false
+    }
+}
+
 #if canImport(GoatClientCore)
 import GoatClientCore
+
+private final class PendingSocketGenerationTracker: @unchecked Sendable {
+    private let lock = NSLock()
+    private var generationBySocketID: [String: UInt64] = [:]
+
+    func record(socketID: String, generation: UInt64) {
+        lock.withLock { generationBySocketID[socketID] = generation }
+    }
+
+    @discardableResult
+    func remove(socketID: String) -> UInt64? {
+        lock.withLock { generationBySocketID.removeValue(forKey: socketID) }
+    }
+}
+
+private enum PendingSocketGenerationAssociation {
+    nonisolated(unsafe) static var key: UInt8 = 0
+
+    static func tracker(for bridge: UniFFINativeClientBridge) -> PendingSocketGenerationTracker {
+        bridge.lock.withLock {
+            if let existing = objc_getAssociatedObject(bridge, &key) as? PendingSocketGenerationTracker {
+                return existing
+            }
+            let created = PendingSocketGenerationTracker()
+            objc_setAssociatedObject(bridge, &key, created, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+            return created
+        }
+    }
+}
 
 extension UniFFINativeClientBridge {
     private final class ManagedPenSocketListener: PenSocketListener, @unchecked Sendable {
@@ -16,6 +65,7 @@ extension UniFFINativeClientBridge {
 
         func onOpen(socketId: String, generation: UInt64, path: PenPathKind) throws {
             guard let bridge else { return }
+            PendingSocketGenerationAssociation.tracker(for: bridge).remove(socketID: socketId)
             let now = UniFFINativeClientBridge.nowMs()
             do {
                 // Serialize `attachSocket` + `recordAttachmentEpoch` under `ffiLifecycleLock` so
@@ -51,6 +101,7 @@ extension UniFFINativeClientBridge {
 
         func onClose(event: PenCloseEvent) throws {
             guard let bridge else { return }
+            PendingSocketGenerationAssociation.tracker(for: bridge).remove(socketID: event.socketId)
             let epoch = lock.withLock { attachmentEpoch }
             GoatCoreLog.warning(
                 "Pen socket closed env=\(environmentID) socketId=\(event.socketId) code=\(event.code) " +
@@ -138,11 +189,26 @@ extension UniFFINativeClientBridge {
             timeoutMs: UInt64(request.timeoutMs)
         )
         let listener = ManagedPenSocketListener(environmentID: environmentID, bridge: self)
+        PendingSocketGenerationAssociation.tracker(for: self).record(
+            socketID: request.socketID,
+            generation: request.generation
+        )
         GoatCoreLog.info("Opening Pen socket via PenTransportManager env=\(environmentID) socketId=\(request.socketID) nodeId=\(request.nodeID)")
-        try handle.penTransport().openSocket(options: options, listener: listener)
+        do {
+            try handle.penTransport().openSocket(options: options, listener: listener)
+        } catch {
+            PendingSocketGenerationAssociation.tracker(for: self).remove(socketID: request.socketID)
+            throw error
+        }
     }
 
     public func closeManagedSocket(socketID: String, reason: String) {
+        let pendingGen = PendingSocketGenerationAssociation.tracker(for: self).remove(socketID: socketID)
+        if reason == "superseded-pending" {
+            if cancelPendingSocketOpen(socketID: socketID, generation: pendingGen ?? 0) {
+                return
+            }
+        }
         ffiLifecycleLock.withLock {
             lock.withLock {
                 socketFence.markClosed(environmentID: nil, socketID: socketID)
@@ -284,6 +350,56 @@ extension UniFFINativeClientBridge {
 
     public func pairClose(handleID: String) {
         pairingService.pairClose(pairingId: handleID)
+    }
+}
+
+extension UniFFINativeClientBridge: PenRoamingBridgeProtocol {
+    public func penForgetPaths() {
+        GoatClientCore.penForgetPaths()
+    }
+
+    @discardableResult
+    public func penRetireTunnels() -> UInt32 {
+        GoatClientCore.penRetireTunnels()
+    }
+
+    public func noteDirectHintNetworkChanged() {
+        handle.penTransport().directHintCache()?.noteNetworkChanged()
+    }
+
+    @discardableResult
+    public func cancelPendingSocketOpen(socketID: String, generation: UInt64) -> Bool {
+        PendingSocketGenerationAssociation.tracker(for: self).remove(socketID: socketID)
+        ffiLifecycleLock.withLock {
+            lock.withLock {
+                socketFence.markClosed(environmentID: nil, socketID: socketID)
+            }
+        }
+        return (try? handle.penTransport().cancelOpen(socketId: socketID, generation: generation)) ?? false
+    }
+
+    public func isSocketOnRelay(socketID: String) -> Bool {
+        handle.penTransport().socketPath(socketId: socketID) == .relay
+    }
+}
+#else
+extension UniFFINativeClientBridge: PenRoamingBridgeProtocol {
+    public func penForgetPaths() {}
+
+    @discardableResult
+    public func penRetireTunnels() -> UInt32 { 0 }
+
+    public func noteDirectHintNetworkChanged() {}
+
+    @discardableResult
+    public func cancelPendingSocketOpen(socketID: String, generation: UInt64) -> Bool {
+        _ = (socketID, generation)
+        return false
+    }
+
+    public func isSocketOnRelay(socketID: String) -> Bool {
+        _ = socketID
+        return false
     }
 }
 #endif

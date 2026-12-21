@@ -161,10 +161,25 @@ public func inboxKindID(_ kind: InboxDecisionKind) -> String {
     }
 }
 
-/// Count line from `InboxTabScreen.tsx`: partial queue, then person-routed waiting, then parent-routed agents.
-public func inboxCountLine(isPartial: Bool, queueCount: Int, waitingCount: Int) -> String? {
+/// Waiting count for Priority Inbox badges (RN `inboxQueueWaitingCount`, `inboxBadge.ts:22-31`):
+/// counts person-routed items (`!routedToParent`) plus any clamped/unlisted approvals.
+public func inboxQueueWaitingCount(items: [InboxDecisionItem], unlistedApprovals: Int = 0) -> Int {
+    let personRouted = items.reduce(into: 0) { count, item in
+        if !item.routedToParent { count += 1 }
+    }
+    return personRouted + max(0, unlistedApprovals)
+}
+
+/// Count line from `InboxTabScreen.tsx`: partial queue, then person-routed waiting (plus unlisted approvals), then parent-routed agents.
+public func inboxCountLine(
+    isPartial: Bool,
+    queueCount: Int,
+    waitingCount: Int,
+    unlistedApprovals: Int = 0
+) -> String? {
+    let totalWaiting = max(0, waitingCount) + max(0, unlistedApprovals)
     if isPartial && queueCount > 0 { return "\(queueCount) loaded" }
-    if waitingCount > 0 { return "\(waitingCount) need you" }
+    if totalWaiting > 0 { return "\(totalWaiting) need you" }
     if queueCount > 0 { return "\(queueCount) with agents" }
     return nil
 }

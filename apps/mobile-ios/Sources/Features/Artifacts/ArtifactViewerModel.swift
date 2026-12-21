@@ -123,6 +123,19 @@ public final class ArtifactViewerModel {
             await open(record)
             return
         }
+        if let cachedDetail = await client.cachedArtifactDetail(machineID: route.machineID, artifactID: route.artifactID) {
+            guard generation == startGeneration else { return }
+            artifact = cachedDetail.detail.artifact
+            await open(cachedDetail.detail.artifact)
+            return
+        }
+        if let cachedList = await client.cachedArtifactsList(machineID: route.machineID),
+           let listed = cachedList.records.first(where: { $0.artifactId == route.artifactID }) {
+            guard generation == startGeneration else { return }
+            artifact = listed
+            await open(listed)
+            return
+        }
         guard connected else {
             gateStatus = connecting ? .waiting : .failed
             return
@@ -154,7 +167,7 @@ public final class ArtifactViewerModel {
         }
     }
 
-    /// RN `openArtifact` (`ArtifactsBrowser.tsx:400-439`) without the detail cache.
+    /// RN `openArtifact` (`ArtifactsBrowser.tsx:400-439`) backed by persistent offline detail cache.
     func open(_ record: ArtifactRecord) async {
         openGeneration &+= 1
         let generation = openGeneration
@@ -166,7 +179,15 @@ public final class ArtifactViewerModel {
         text = .loading
         pinMessage = nil
         pinBusy = false
+        let cachedDetail = await client.cachedArtifactDetail(machineID: route.machineID, artifactID: record.artifactId)
+        guard generation == openGeneration else { return }
         var loaded: ArtifactDetail?
+        if let cachedDetail {
+            loaded = cachedDetail.detail
+            detail = cachedDetail.detail
+            detailSource = .cached(savedAt: cachedDetail.savedAt)
+            artifact = cachedDetail.detail.artifact
+        }
         if connected {
             do {
                 let value = try await client.getArtifact(machineID: route.machineID, artifactID: record.artifactId)
@@ -185,7 +206,7 @@ public final class ArtifactViewerModel {
         if reading == readGeneration { await showVersion(loaded, wanted: selectedVersion) }
     }
 
-    /// RN `showVersion` (`ArtifactsBrowser.tsx:355-398`) without the text cache.
+    /// RN `showVersion` (`ArtifactsBrowser.tsx:355-398`) backed by persistent offline text cache.
     public func showVersion(_ shownDetail: ArtifactDetail?, wanted: Int?) async {
         readGeneration &+= 1
         let generation = readGeneration
@@ -198,7 +219,21 @@ public final class ArtifactViewerModel {
         detail = shownDetail ?? detail
         version = picked?.version
         if !sameReady { text = .loading }
-        var next: TextState = .unavailable(message: nil)
+        var cachedText: (text: String, savedAt: Date)?
+        if let picked, let artifact {
+            cachedText = await client.cachedArtifactText(
+                machineID: route.machineID,
+                artifactID: artifact.artifactId,
+                versionID: picked.versionId,
+                contentSha256: picked.contentSha256
+            )
+            guard generation == readGeneration else { return }
+            if let cachedText {
+                text = .ready(text: cachedText.text, source: .cached(savedAt: cachedText.savedAt))
+            }
+        }
+        var next: TextState = cachedText.map { .ready(text: $0.text, source: .cached(savedAt: $0.savedAt)) }
+            ?? .unavailable(message: nil)
         if connected, let picked, let artifact {
             do {
                 let value = try await client.readArtifactText(
@@ -212,7 +247,9 @@ public final class ArtifactViewerModel {
                 guard generation == readGeneration else { return }
                 let classified = ArtifactsClientError.classify(error)
                 if stop(after: classified) { return }
-                next = .unavailable(message: classified.hostMessage)
+                if cachedText == nil {
+                    next = .unavailable(message: classified.hostMessage)
+                }
             }
         }
         guard generation == readGeneration else { return }
