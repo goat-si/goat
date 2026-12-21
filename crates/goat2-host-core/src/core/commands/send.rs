@@ -1,8 +1,19 @@
 //! Sending input: attachment uploads and resolution, draft bindings and sends with attachments.
 
 use super::*;
+use goat2_host_ports::core::attachment_uploads as upload_cmds;
 
-/// [create_attachment_upload] built in its own frame and boxed: built inline, its temporaries
+impl From<upload_cmds::UploadCommandError> for Refused {
+    fn from(err: upload_cmds::UploadCommandError) -> Self {
+        if err.passing {
+            Self::passing_error(err.error)
+        } else {
+            Self::from(err.error)
+        }
+    }
+}
+
+/// `create_attachment_upload_url` built in its own frame and boxed: built inline, its temporaries
 /// would sit in [execute]'s poll frame, which debug builds keep for every arm at once (a merge
 /// test overflowed its 2 MiB stack).
 #[inline(never)]
@@ -13,55 +24,32 @@ pub(super) fn create_attachment_upload_boxed(
     attachment: goat2_contracts::AttachmentUploadRequest,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<CommandValue, Refused>> + Send + '_>>
 {
-    Box::pin(create_attachment_upload(
-        host,
-        client_request_id,
-        thread_id,
-        attachment,
-    ))
+    Box::pin(async move {
+        upload_cmds::create_attachment_upload(
+            host.inner.store.as_ref(),
+            host.inner.files.uploads().clone(),
+            client_request_id,
+            thread_id,
+            attachment,
+        )
+        .await
+        .map_err(Into::into)
+    })
 }
 
-/// create_attachment_upload_url (C5-36). The thread's upload record (the draft area's, without a
-/// thread) keeps the answer, so the same key replays it after a restart or once the command cache
-/// let it go, also after the URL expired; other arguments under it are a conflict.
-pub(super) async fn create_attachment_upload(
+/// `delete_attachment_upload` (`attachments.delete`, #6592), boxed to keep `execute` stack bounded.
+#[inline(never)]
+pub(super) fn delete_attachment_upload_boxed(
     host: &Host,
-    client_request_id: String,
-    thread_id: Option<ThreadId>,
-    attachment: goat2_contracts::AttachmentUploadRequest,
-) -> Result<CommandValue, Refused> {
-    use crate::assets::uploads::CreateError;
-    // Without a thread: a new-thread draft, bound by the first input that names it.
-    if let Some(thread_id) = &thread_id
-        && host.inner.store.card(thread_id).is_none()
-    {
-        return Err(command_error(Reason::ThreadNotFound, "thread not found").into());
-    }
+    attachment_id: String,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<CommandValue, Refused>> + Send + '_>>
+{
     let uploads = host.inner.files.uploads().clone();
-    let made = tokio::task::spawn_blocking(move || {
-        uploads.create(thread_id.as_ref(), &client_request_id, attachment)
+    Box::pin(async move {
+        upload_cmds::delete_attachment_upload(uploads, attachment_id)
+            .await
+            .map_err(Into::into)
     })
-    .await
-    .map_err(|_| command_error(Reason::Internal, "the upload could not be prepared"))?;
-    match made {
-        Ok(url) => Ok(CommandValue {
-            attachment_upload: Some(Box::new(url)),
-            ..Default::default()
-        }),
-        Err(CreateError::ThreadNotFound) => {
-            Err(command_error(Reason::ThreadNotFound, "thread not found").into())
-        }
-        Err(CreateError::Conflict) => Err(command_error(
-            Reason::IdempotencyConflict,
-            "clientRequestId was already used with different arguments",
-        )
-        .into()),
-        // Nothing was kept: a resend runs again.
-        Err(CreateError::Storage) => Err(Refused::passing(
-            Reason::Internal,
-            "the upload could not be prepared",
-        )),
-    }
 }
 
 /// [resolve_attachments] for send_input, marking them sent, in its own frame (\`#[inline(never)]\`,
@@ -76,13 +64,16 @@ pub(super) fn resolve_attachments_in_place(
     marked: &mut (Vec<String>, u64),
     key: &str,
 ) -> Option<Box<Refused>> {
-    match resolve_attachments(
-        host,
+    match upload_cmds::resolve_attachments(
+        host.inner.store.as_ref(),
+        host.inner.files.uploads(),
         Some(thread_id),
         std::mem::take(attachments),
         true,
         Some(key),
-    ) {
+    )
+    .map_err(Refused::from)
+    {
         Ok(resolved) => {
             *attachments = resolved.attachments;
             *bound = (resolved.bound, resolved.attempt);
@@ -202,50 +193,16 @@ pub(super) fn check_draft_attachments(
     host: &Host,
     attachments: &[ChatAttachment],
 ) -> Result<Vec<ChatAttachment>, Box<Refused>> {
-    resolve_attachments(host, None, attachments.to_vec(), false, None)
-        .map(|resolved| resolved.attachments)
-        .map_err(Box::new)
-}
-
-/// An input's attachments resolved from the host's upload records (C5-36, assets/uploads.rs):
-/// `invalid_request` for the per-input limits, an attachment other than its upload or a draft
-/// another thread bound; `not_found` / `attachment_not_uploaded` for an id with no finished
-/// upload there. With `mark`, each is recorded as sent and each draft bound to the thread.
-/// Synchronous, as this arm's other store reads are: one small record read and, with `mark`,
-/// one synced write. An await here grew [execute]'s debug future past a merge test's 2 MiB stack.
-#[allow(clippy::result_large_err)] // reason: large error type kept as is, moved unchanged from core/commands.rs
-pub(super) fn resolve_attachments(
-    host: &Host,
-    thread_id: Option<&ThreadId>,
-    sent: Vec<ChatAttachment>,
-    mark: bool,
-    key: Option<&str>,
-) -> Result<crate::assets::uploads::Resolved, Refused> {
-    use crate::assets::uploads::ResolveError;
-    if sent.is_empty() {
-        return Ok(Default::default());
-    }
-    if let Some(thread_id) = thread_id
-        && host.inner.store.card(thread_id).is_none()
-    {
-        return Err(command_error(Reason::ThreadNotFound, "thread not found").into());
-    }
-    let resolved = host
-        .inner
-        .files
-        .uploads()
-        .resolve_for_send(thread_id, &sent, mark, key);
-    resolved.map_err(|e| match e {
-        ResolveError::NotUploaded => {
-            command_error(Reason::AttachmentNotUploaded, e.to_string()).into()
-        }
-        ResolveError::Storage => Refused::passing(Reason::Internal, e.to_string()),
-        ResolveError::TooMany
-        | ResolveError::ImagesTooLarge
-        | ResolveError::Duplicate
-        | ResolveError::Mismatch
-        | ResolveError::OtherThread => command_error(Reason::InvalidRequest, e.to_string()).into(),
-    })
+    upload_cmds::resolve_attachments(
+        host.inner.store.as_ref(),
+        host.inner.files.uploads(),
+        None,
+        attachments.to_vec(),
+        false,
+        None,
+    )
+    .map(|resolved| resolved.attachments)
+    .map_err(|err| Box::new(Refused::from(err)))
 }
 
 pub(super) async fn send_input(

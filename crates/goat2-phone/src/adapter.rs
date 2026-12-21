@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub use crate::adapter::idempotency::{command_payload_fingerprint, idempotency_key};
@@ -75,6 +76,57 @@ pub(super) struct AdapterTaint {
     pub pending_releases: Vec<PendingContactRelease>,
 }
 
+/// Provenance of a per-device pause so ephemeral teardown recovery can clear only
+/// `SidecarTransition` latches and never override an operator pause, human takeover, or
+/// emergency stop (#6793).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PauseSource {
+    Operator,
+    HumanTakeover,
+    EmergencyStop,
+    SidecarTransition,
+}
+
+impl PauseSource {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Operator => "operator",
+            Self::HumanTakeover => "human_takeover",
+            Self::EmergencyStop => "emergency_stop",
+            Self::SidecarTransition => "sidecar_transition",
+        }
+    }
+
+    pub const fn priority(self) -> u8 {
+        match self {
+            Self::SidecarTransition => 1,
+            Self::HumanTakeover => 2,
+            Self::Operator => 3,
+            Self::EmergencyStop => 4,
+        }
+    }
+
+    pub fn from_reason(code: Option<&str>, reason: Option<&str>) -> Self {
+        if code.is_some_and(|c| c.eq_ignore_ascii_case("emergency_stopped")) {
+            return Self::EmergencyStop;
+        }
+        if let Some(text) = reason {
+            let lower = text.to_ascii_lowercase();
+            if lower.contains("emergency") || lower.contains("e-stop") {
+                return Self::EmergencyStop;
+            }
+            if lower.contains("operator") {
+                return Self::Operator;
+            }
+            if lower.contains("human") || lower.contains("takeover") || lower.contains("user") {
+                return Self::HumanTakeover;
+            }
+        }
+        Self::SidecarTransition
+    }
+}
+
 /// Alias matching the GOAT 2 Tier-1 runtime naming in PR-11 specs.
 pub type Goat2PhoneRuntime = Goat2PhoneAdapter;
 
@@ -107,8 +159,11 @@ pub struct Goat2PhoneAdapter {
     /// Sidecar device IDs currently stopped via `emergency_stop_device` or `emergency_stop_all`.
     sidecar_stopped_devices: StdMutex<BTreeSet<String>>,
     /// Sidecar device IDs observed or explicitly placed in `paused` state (lowercase normalized)
-    /// so `is_device_stopped` and host UI overlays never disagree with the sidecar control lock.
-    sidecar_paused_devices: StdMutex<BTreeSet<String>>,
+    /// along with the highest-priority pause provenance so `is_device_stopped` and host UI overlays
+    /// never disagree with the sidecar control lock (#6793).
+    sidecar_paused_devices: StdMutex<BTreeMap<String, PauseSource>>,
+    /// Highest-priority pause provenance recorded for local engine devices (lowercase normalized).
+    engine_pause_sources: StdMutex<BTreeMap<String, PauseSource>>,
     /// Optional host listener invoked when a device's pause/stop visibility changes so SSE
     /// subscribers (such as `DeviceWorkspace`) refresh immediately without polling.
     pause_state_listener: StdMutex<Option<Arc<dyn Fn() + Send + Sync>>>,
@@ -186,7 +241,8 @@ impl Goat2PhoneAdapter {
             known_device_platforms: StdMutex::new(BTreeMap::new()),
             known_sidecar_devices: StdMutex::new(BTreeSet::new()),
             sidecar_stopped_devices: StdMutex::new(BTreeSet::new()),
-            sidecar_paused_devices: StdMutex::new(BTreeSet::new()),
+            sidecar_paused_devices: StdMutex::new(BTreeMap::new()),
+            engine_pause_sources: StdMutex::new(BTreeMap::new()),
             pause_state_listener: StdMutex::new(None),
             sidecar_wait_auth: StdMutex::new(BTreeMap::new()),
             sidecar_caps: StdMutex::new(None),
@@ -216,23 +272,84 @@ impl Goat2PhoneAdapter {
         }
     }
 
-    /// Monotonically latches a sidecar-observed pause onto `sidecar_paused_devices` so UI overlays
-    /// and `describe()` agree with the sidecar lock. Read-only observations must NEVER clear an
-    /// active pause; only explicit resume paths (`resume`, `clear_device_stopped_state`,
-    /// `resume_all`) may clear pause state.
-    pub(crate) fn latch_sidecar_paused(&self, device_id: &str) {
+    /// Monotonically latches a sidecar-observed pause onto `sidecar_paused_devices` with explicit
+    /// provenance so UI overlays and `describe()` agree with the sidecar lock. Higher-priority
+    /// provenance (`EmergencyStop > Operator > HumanTakeover > SidecarTransition`) is never
+    /// downgraded. Read-only observations must NEVER clear an active pause.
+    pub(crate) fn latch_sidecar_paused_with_source(&self, device_id: &str, source: PauseSource) {
         let key = device_id.trim().to_ascii_lowercase();
         if key.is_empty() {
             return;
         }
         let was_stopped = self.is_device_stopped(device_id);
-        self.sidecar_paused_devices
+        let mut paused = self
+            .sidecar_paused_devices
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(key);
+            .unwrap_or_else(|e| e.into_inner());
+        match paused.get_mut(&key) {
+            Some(existing) if existing.priority() >= source.priority() => {}
+            Some(existing) => *existing = source,
+            None => {
+                paused.insert(key, source);
+            }
+        }
+        drop(paused);
         if !was_stopped && self.is_device_stopped(device_id) {
             self.notify_pause_state_changed();
         }
+    }
+
+    pub(crate) fn latch_sidecar_paused(&self, device_id: &str) {
+        self.latch_sidecar_paused_with_source(device_id, PauseSource::SidecarTransition);
+    }
+
+    /// Records an explicit operator pause synchronously without spawning or probing any sidecar,
+    /// upgrading any weaker `SidecarTransition` latch to `PauseSource::Operator` (#6793).
+    pub fn record_operator_pause(&self, device_id: &str) {
+        self.latch_sidecar_paused_with_source(device_id, PauseSource::Operator);
+    }
+
+    /// Returns the highest-priority pause provenance currently known for `device_id`, if paused.
+    pub fn pause_source(&self, device_id: &str) -> Option<PauseSource> {
+        if self.privacy_curtain.is_global_curtain() {
+            return Some(PauseSource::EmergencyStop);
+        }
+        if self
+            .sidecar_stopped_devices
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|id| id.eq_ignore_ascii_case(device_id))
+        {
+            return Some(PauseSource::EmergencyStop);
+        }
+        let key = device_id.trim().to_ascii_lowercase();
+        let sidecar = self
+            .sidecar_paused_devices
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .copied();
+        let engine = self
+            .engine_pause_sources
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .copied();
+        let best = match (sidecar, engine) {
+            (Some(a), Some(b)) => Some(if a.priority() >= b.priority() { a } else { b }),
+            (a, b) => a.or(b),
+        };
+        if best.is_some() {
+            return best;
+        }
+        if self.privacy_curtain.is_active(device_id) {
+            return Some(PauseSource::EmergencyStop);
+        }
+        if self.engine.is_device_paused(device_id) {
+            return Some(PauseSource::Operator);
+        }
+        None
     }
 
     pub(super) fn latch_sidecar_pause_receipt(&self, device_id: &str, receipt: &CommandReceipt) {
@@ -242,7 +359,13 @@ impl Goat2PhoneAdapter {
                 Some("control_paused" | "device_paused" | "emergency_stopped")
             )
         {
-            self.latch_sidecar_paused(device_id);
+            let reason = receipt
+                .detail
+                .get("reason")
+                .or_else(|| receipt.detail.get("error"))
+                .and_then(Value::as_str);
+            let source = PauseSource::from_reason(receipt.error_code.as_deref(), reason);
+            self.latch_sidecar_paused_with_source(device_id, source);
         }
     }
 
@@ -336,7 +459,8 @@ impl Goat2PhoneAdapter {
             known_device_platforms: StdMutex::new(BTreeMap::new()),
             known_sidecar_devices: StdMutex::new(BTreeSet::new()),
             sidecar_stopped_devices: StdMutex::new(BTreeSet::new()),
-            sidecar_paused_devices: StdMutex::new(BTreeSet::new()),
+            sidecar_paused_devices: StdMutex::new(BTreeMap::new()),
+            engine_pause_sources: StdMutex::new(BTreeMap::new()),
             pause_state_listener: StdMutex::new(None),
             sidecar_wait_auth: StdMutex::new(BTreeMap::new()),
             sidecar_caps: StdMutex::new(None),

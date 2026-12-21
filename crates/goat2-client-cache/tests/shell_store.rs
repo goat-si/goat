@@ -9,8 +9,11 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use goat2_client_cache::{
-    CacheConfig, CacheWrite, CardQueryCursor, CardQueryFilter, ClientCache, QuiesceOutcome,
-    ReadClass, ShellCardKey, ShellCardRecord, WriteClass,
+    CacheConfig, CacheWrite, CardQueryCursor, CardQueryFilter, ClientCache,
+    PRIORITY_FLAG_ACTIVE_OVERRIDE, PRIORITY_FLAG_NEEDS_YOU, PRIORITY_FLAG_PINNED,
+    PRIORITY_FLAG_PROVIDER_WAIT, PRIORITY_FLAG_REMOTE_DELEGATED, PRIORITY_FLAG_RUNNING,
+    PRIORITY_FLAG_UNREAD, PRIORITY_FLAG_WOKE, QuiesceOutcome, ReadClass, ShellCardKey,
+    ShellCardRecord, WriteClass, card_child_sort_rank, effective_priority_flags,
 };
 
 const SMALL_WAL_LIMIT: i64 = 64 * 1024;
@@ -72,6 +75,9 @@ fn sample_card(machine_idx: usize, card_idx: usize) -> ShellCardRecord {
         updated_at_ms: 1_700_000_000_000 + (card_idx as i64) * 1_000,
         card_seq: card_idx as u64 + 1,
         payload: format!(r#"{{"seq":{card_idx}}}"#).into_bytes(),
+        launcher_key: None,
+        is_root: true,
+        priority_flags: 0,
     }
 }
 
@@ -1024,7 +1030,7 @@ fn cjk_two_char_queries_use_conditional_fts5_bigram_index_with_zero_ascii_overhe
 }
 
 #[test]
-fn schema_v2_migrates_to_v3_and_backfills_cjk_bigrams_leaving_ascii_null() {
+fn schema_v2_migrates_to_v4_and_backfills_cjk_bigrams_leaving_ascii_null() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db_path = dir.path().join("legacy_v2.sqlite");
     {
@@ -1093,7 +1099,7 @@ fn schema_v2_migrates_to_v3_and_backfills_cjk_bigrams_leaving_ascii_null() {
     }
 
     let cache =
-        ClientCache::open(&db_path, 1, CacheConfig::default()).expect("open migrates v2->v3");
+        ClientCache::open(&db_path, 1, CacheConfig::default()).expect("open migrates v2->v4");
     let page = cache
         .query_cards(
             1,
@@ -1120,7 +1126,7 @@ fn schema_v2_migrates_to_v3_and_backfills_cjk_bigrams_leaving_ascii_null() {
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .expect("user_version");
-    assert_eq!(version, 3);
+    assert_eq!(version, 4);
     let en_bigrams: Option<String> = conn
         .query_row(
             "SELECT cjk_bigrams FROM shell_cards WHERE thread_id = 't-en'",
@@ -1137,4 +1143,893 @@ fn schema_v2_migrates_to_v3_and_backfills_cjk_bigrams_leaving_ascii_null() {
         )
         .expect("count bigram fts docs");
     assert_eq!(fts_docs, 1);
+}
+
+#[test]
+fn goat2goat_launcher_1000_children_and_500_roots_across_20_machines() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("goat2goat.sqlite");
+    let cache = ClientCache::open(&db, 1, CacheConfig::default()).expect("open");
+
+    let launcher_key = "env-hub:thr-goat2goat".to_owned();
+    let machines: Vec<String> = (0..20)
+        .map(|i| {
+            if i == 0 {
+                "env-hub".to_owned()
+            } else {
+                format!("env-worker-{i:02}")
+            }
+        })
+        .collect();
+
+    let mut all_cards: Vec<ShellCardRecord> = Vec::with_capacity(1_501);
+
+    // 1. Quiet launcher root card on `env-hub` (old timestamp so it won't appear on root page 1).
+    let quiet_launcher_root = ShellCardRecord {
+        machine_id: "env-hub".into(),
+        thread_id: "thr-goat2goat".into(),
+        project_id: "proj-orch".into(),
+        parent_thread_id: None,
+        title: "GOAT2GOAT fleet coordinator".into(),
+        status: "idle".into(),
+        running: false,
+        needs_you: false,
+        archived: false,
+        updated_at_ms: 1_600_000_000_000,
+        card_seq: 1,
+        payload: br#"{"launcher":true}"#.to_vec(),
+        launcher_key: None,
+        is_root: true,
+        priority_flags: 0,
+    };
+    all_cards.push(quiet_launcher_root.clone());
+
+    // 2. 500 top-level root cards across all 20 machines covering every priority bit + idle roots.
+    let mut expected_priority_roots: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut expected_machine_roots: BTreeMap<String, u64> = BTreeMap::new();
+    let mut expected_project_roots: BTreeMap<(String, String), u64> = BTreeMap::new();
+    *expected_machine_roots.entry("env-hub".into()).or_default() += 1;
+    *expected_project_roots
+        .entry(("env-hub".into(), "proj-orch".into()))
+        .or_default() += 1;
+
+    for i in 0..500usize {
+        let machine_id = machines[i % 20].clone();
+        let project_id = format!("proj-{:02}", i % 5);
+        let thread_id = format!("thr-root-{i:04}");
+        let (running, needs_you, priority_flags) = match i % 10 {
+            0 => (false, true, PRIORITY_FLAG_NEEDS_YOU),
+            1 => (true, false, PRIORITY_FLAG_RUNNING),
+            2 => (false, false, PRIORITY_FLAG_UNREAD),
+            3 => (false, false, PRIORITY_FLAG_PINNED),
+            4 => (false, false, PRIORITY_FLAG_ACTIVE_OVERRIDE),
+            5 => (false, false, PRIORITY_FLAG_PROVIDER_WAIT),
+            6 => (false, false, PRIORITY_FLAG_WOKE),
+            // Needs-you via boolean only (priority_flags = 0) still rescues via effective_priority_flags.
+            7 if i < 100 => (false, true, 0),
+            // Remote-delegated bit alone is NOT in PRIORITY_RESCUE_MASK (0x7F).
+            8 => (false, false, PRIORITY_FLAG_REMOTE_DELEGATED),
+            _ => (false, false, 0),
+        };
+        let eff = effective_priority_flags(priority_flags, needs_you, running);
+        if (eff & 0x7F) != 0 {
+            expected_priority_roots.insert((machine_id.clone(), thread_id.clone()));
+        }
+        *expected_machine_roots
+            .entry(machine_id.clone())
+            .or_default() += 1;
+        *expected_project_roots
+            .entry((machine_id.clone(), project_id.clone()))
+            .or_default() += 1;
+        all_cards.push(ShellCardRecord {
+            machine_id,
+            thread_id,
+            project_id,
+            parent_thread_id: None,
+            title: format!("Root task #{i}"),
+            status: if running {
+                "running".into()
+            } else if needs_you {
+                "waiting".into()
+            } else {
+                "idle".into()
+            },
+            running,
+            needs_you,
+            archived: false,
+            updated_at_ms: 1_700_000_000_000 + (i as i64) * 1_000,
+            card_seq: (i as u64) + 10,
+            payload: Vec::new(),
+            launcher_key: None,
+            is_root: true,
+            priority_flags,
+        });
+    }
+
+    // 3. 1,000 folded children of `GOAT2GOAT` spread across local (`env-hub`) + 4 remote machines
+    //    (`env-worker-01..=04`), with NEWER timestamps than all roots so broken non-root queries
+    //    would drown out the entire root feed!
+    let mut expected_launcher_running = 0u64;
+    let mut expected_launcher_needs_you = 0u64;
+    let mut expected_launcher_unread = 0u64;
+    let mut expected_launcher_lift_running = 0u64;
+    let mut expected_launcher_latest = i64::MIN;
+    let mut worker1_children = 0u64;
+    let mut worker1_running = 0u64;
+    let mut worker1_needs_you = 0u64;
+    let mut worker1_unread = 0u64;
+    let mut worker1_lift_running = 0u64;
+
+    for i in 0..1_000usize {
+        let machine_idx = i % 5; // 0 = env-hub (local), 1..=4 = env-worker-01..=04 (remote)
+        let machine_id = machines[machine_idx].clone();
+        let is_remote = machine_idx != 0;
+        let remote_bit = if is_remote {
+            PRIORITY_FLAG_REMOTE_DELEGATED
+        } else {
+            0
+        };
+        let (running, needs_you, base_flags) = match i % 8 {
+            0 => (false, true, PRIORITY_FLAG_NEEDS_YOU),
+            1 => (true, false, PRIORITY_FLAG_RUNNING),
+            2 => (false, false, PRIORITY_FLAG_PROVIDER_WAIT),
+            3 => (false, false, PRIORITY_FLAG_UNREAD),
+            4 => (false, false, PRIORITY_FLAG_WOKE),
+            // Dual-state (needs_you && running) must count in needs_you ONLY (exclusive of running/lift_running).
+            5 => (true, true, PRIORITY_FLAG_NEEDS_YOU | PRIORITY_FLAG_RUNNING),
+            _ => (false, false, 0),
+        };
+        let priority_flags = base_flags | remote_bit;
+        let eff = effective_priority_flags(priority_flags, needs_you, running);
+        let is_ny = (eff & PRIORITY_FLAG_NEEDS_YOU) != 0;
+        let is_run = !is_ny && (eff & (PRIORITY_FLAG_RUNNING | PRIORITY_FLAG_PROVIDER_WAIT)) != 0;
+        let is_unr = (eff & (PRIORITY_FLAG_UNREAD | PRIORITY_FLAG_WOKE)) != 0 && !is_remote;
+        let is_lift = is_run && !is_remote;
+        if is_run {
+            expected_launcher_running += 1;
+        }
+        if is_ny {
+            expected_launcher_needs_you += 1;
+        }
+        if is_unr {
+            expected_launcher_unread += 1;
+        }
+        if is_lift {
+            expected_launcher_lift_running += 1;
+        }
+        if machine_idx == 1 {
+            worker1_children += 1;
+            if is_run {
+                worker1_running += 1;
+            }
+            if is_ny {
+                worker1_needs_you += 1;
+            }
+            if is_unr {
+                worker1_unread += 1;
+            }
+            if is_lift {
+                worker1_lift_running += 1;
+            }
+        }
+        let ts = 1_800_000_000_000 + (i as i64) * 1_000;
+        expected_launcher_latest = expected_launcher_latest.max(ts);
+        all_cards.push(ShellCardRecord {
+            machine_id,
+            thread_id: format!("thr-child-{i:04}"),
+            project_id: "proj-orch".into(),
+            parent_thread_id: if !is_remote {
+                Some("thr-goat2goat".into())
+            } else {
+                None
+            },
+            title: format!("GOAT2GOAT child #{i}"),
+            status: if running {
+                "running".into()
+            } else if needs_you {
+                "waiting".into()
+            } else {
+                "completed".into()
+            },
+            running,
+            needs_you,
+            archived: false,
+            updated_at_ms: ts,
+            card_seq: (i as u64) + 1_000,
+            payload: Vec::new(),
+            launcher_key: Some(launcher_key.clone()),
+            is_root: false,
+            priority_flags,
+        });
+    }
+
+    for chunk in all_cards.chunks(500) {
+        cache
+            .write(
+                1,
+                WriteClass::Essential,
+                CacheWrite::UpsertShellCards {
+                    cards: chunk.to_vec(),
+                },
+            )
+            .expect("seed chunk");
+    }
+    assert!(cache.verify_consistency(1).expect("verify").is_empty());
+
+    // Unchanged upsert must write 0 WAL frames.
+    let wal_before = wal_bytes(&db);
+    cache
+        .write(
+            1,
+            WriteClass::Optional,
+            CacheWrite::UpsertShellCards {
+                cards: all_cards[..300].to_vec(),
+            },
+        )
+        .expect("unchanged upsert");
+    assert_eq!(
+        wal_bytes(&db),
+        wal_before,
+        "unchanged v4 upsert must write 0 WAL bytes"
+    );
+
+    // A. `root_only: Some(true), limit: 60` returns 60 top-level roots, ZERO folded children!
+    let root_page1 = cache
+        .query_cards(
+            1,
+            ReadClass::Required,
+            &CardQueryFilter {
+                archived: Some(false),
+                root_only: Some(true),
+                ..CardQueryFilter::default()
+            },
+            None,
+            60,
+        )
+        .expect("root page 1")
+        .value;
+    assert_eq!(root_page1.cards.len(), 60);
+    assert!(root_page1.has_more);
+    assert!(
+        root_page1
+            .cards
+            .iter()
+            .all(|c| c.is_root && c.launcher_key.is_none()),
+        "root_only page must contain zero folded children"
+    );
+    assert_eq!(
+        root_page1.next_cursor.as_ref().and_then(|c| c.sort_rank),
+        None,
+        "non-launcher cursor must omit sort_rank"
+    );
+
+    // B. `root_only: Some(true), priority_only: Some(true)` returns EVERY priority root (0 omissions, 0 children).
+    let mut got_priority_roots: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut cur: Option<CardQueryCursor> = None;
+    loop {
+        let page = cache
+            .query_cards(
+                1,
+                ReadClass::Required,
+                &CardQueryFilter {
+                    archived: Some(false),
+                    root_only: Some(true),
+                    priority_only: Some(true),
+                    ..CardQueryFilter::default()
+                },
+                cur.as_ref(),
+                50,
+            )
+            .expect("priority roots page")
+            .value;
+        for c in &page.cards {
+            assert!(c.is_root && c.launcher_key.is_none());
+            assert!(got_priority_roots.insert((c.machine_id.clone(), c.thread_id.clone())));
+        }
+        cur = page.next_cursor;
+        if !page.has_more {
+            break;
+        }
+    }
+    assert_eq!(got_priority_roots, expected_priority_roots);
+
+    // C. `shell_summary()` returns exact total_roots, per-machine root_cards, per-project root_cards,
+    //    and GOAT2GOAT launcher counts.
+    let summary = cache
+        .shell_summary(1, ReadClass::Required)
+        .expect("summary")
+        .value;
+    assert_eq!(summary.total_cards, 1_501);
+    assert_eq!(summary.total_roots, 501);
+    assert_eq!(summary.machines.len(), 20);
+    for m in &summary.machines {
+        assert_eq!(
+            m.root_cards, expected_machine_roots[&m.machine_id],
+            "machine root_cards mismatch for {}",
+            m.machine_id
+        );
+    }
+    let summary_projects: BTreeMap<(String, String), u64> = summary
+        .projects
+        .iter()
+        .map(|p| ((p.machine_id.clone(), p.project_id.clone()), p.root_cards))
+        .collect();
+    assert_eq!(summary_projects, expected_project_roots);
+    assert_eq!(summary.launchers.len(), 1);
+    let goat_launcher = &summary.launchers[0];
+    assert_eq!(goat_launcher.launcher_key, launcher_key);
+    assert_eq!(goat_launcher.total_cards, 1_000);
+    assert_eq!(goat_launcher.running_cards, expected_launcher_running);
+    assert_eq!(goat_launcher.needs_you_cards, expected_launcher_needs_you);
+    assert_eq!(goat_launcher.unread_cards, expected_launcher_unread);
+    assert_eq!(
+        goat_launcher.lift_running_cards,
+        expected_launcher_lift_running
+    );
+    assert_eq!(goat_launcher.latest_updated_at_ms, expected_launcher_latest);
+
+    // D. Page all 1,000 launcher children 25 at a time with active-first order (0 dups, 0 misses).
+    let mut paged_children: Vec<ShellCardRecord> = Vec::with_capacity(1_000);
+    let mut child_cursor: Option<CardQueryCursor> = None;
+    let mut child_pages = 0usize;
+    loop {
+        let page = cache
+            .query_cards(
+                1,
+                ReadClass::Required,
+                &CardQueryFilter {
+                    archived: Some(false),
+                    launcher_key: Some(launcher_key.clone()),
+                    ..CardQueryFilter::default()
+                },
+                child_cursor.as_ref(),
+                25,
+            )
+            .expect("launcher child page")
+            .value;
+        assert!(page.cards.len() <= 25);
+        child_pages += 1;
+        if page.has_more {
+            let next = page.next_cursor.as_ref().expect("next cursor");
+            assert!(
+                next.sort_rank.is_some(),
+                "launcher cursor must include sort_rank"
+            );
+        } else {
+            assert!(page.next_cursor.is_none());
+        }
+        paged_children.extend(page.cards);
+        child_cursor = page.next_cursor;
+        if !page.has_more {
+            break;
+        }
+    }
+    assert_eq!(child_pages, 40);
+    assert_eq!(paged_children.len(), 1_000);
+    let unique_children: BTreeSet<(String, String)> = paged_children
+        .iter()
+        .map(|c| (c.machine_id.clone(), c.thread_id.clone()))
+        .collect();
+    assert_eq!(unique_children.len(), 1_000);
+    for pair in paged_children.windows(2) {
+        let a = &pair[0];
+        let b = &pair[1];
+        let rank_a = card_child_sort_rank(effective_priority_flags(
+            a.priority_flags,
+            a.needs_you,
+            a.running,
+        ));
+        let rank_b = card_child_sort_rank(effective_priority_flags(
+            b.priority_flags,
+            b.needs_you,
+            b.running,
+        ));
+        assert!(
+            (
+                rank_a,
+                std::cmp::Reverse(a.updated_at_ms),
+                &a.thread_id,
+                &a.machine_id
+            ) < (
+                rank_b,
+                std::cmp::Reverse(b.updated_at_ms),
+                &b.thread_id,
+                &b.machine_id
+            ),
+            "launcher children must be strictly ordered by active-first rank then recency"
+        );
+    }
+
+    // E. `get_shell_cards` fetches quiet launcher root + dedups + skips missing keys.
+    let fetched = cache
+        .get_shell_cards(
+            1,
+            ReadClass::Required,
+            &[
+                ShellCardKey {
+                    machine_id: "env-hub".into(),
+                    thread_id: "thr-goat2goat".into(),
+                },
+                ShellCardKey {
+                    machine_id: "env-hub".into(),
+                    thread_id: "thr-does-not-exist".into(),
+                },
+                ShellCardKey {
+                    machine_id: "env-hub".into(),
+                    thread_id: "thr-goat2goat".into(),
+                },
+            ],
+        )
+        .expect("get_shell_cards")
+        .value;
+    assert_eq!(fetched, vec![quiet_launcher_root]);
+
+    // F. `EXPLAIN QUERY PLAN` for ALL 9 new query shapes (including launcher_key with cursor = None & Some)
+    //    must use `SEARCH ... USING INDEX` and ZERO `SCAN shell_cards`!
+    let launcher_cursor = CardQueryCursor {
+        updated_at_ms: 1_800_000_500_000,
+        thread_id: "thr-child-0500".into(),
+        machine_id: "env-hub".into(),
+        sort_rank: Some(1),
+    };
+    let plan_shapes: [(&str, CardQueryFilter, Option<&CardQueryCursor>); 10] = [
+        (
+            "root_order",
+            CardQueryFilter {
+                archived: Some(false),
+                root_only: Some(true),
+                ..CardQueryFilter::default()
+            },
+            None,
+        ),
+        (
+            "machine_root_order",
+            CardQueryFilter {
+                machine_id: Some("env-hub".into()),
+                archived: Some(false),
+                root_only: Some(true),
+                ..CardQueryFilter::default()
+            },
+            None,
+        ),
+        (
+            "machine_project_root_order",
+            CardQueryFilter {
+                machine_id: Some("env-hub".into()),
+                project_id: Some("proj-00".into()),
+                archived: Some(false),
+                root_only: Some(true),
+                ..CardQueryFilter::default()
+            },
+            None,
+        ),
+        (
+            "project_root_order",
+            CardQueryFilter {
+                project_id: Some("proj-00".into()),
+                archived: Some(false),
+                root_only: Some(true),
+                ..CardQueryFilter::default()
+            },
+            None,
+        ),
+        (
+            "root_priority",
+            CardQueryFilter {
+                archived: Some(false),
+                root_only: Some(true),
+                priority_only: Some(true),
+                ..CardQueryFilter::default()
+            },
+            None,
+        ),
+        (
+            "machine_root_priority",
+            CardQueryFilter {
+                machine_id: Some("env-hub".into()),
+                archived: Some(false),
+                root_only: Some(true),
+                priority_only: Some(true),
+                ..CardQueryFilter::default()
+            },
+            None,
+        ),
+        (
+            "priority",
+            CardQueryFilter {
+                archived: Some(false),
+                priority_only: Some(true),
+                ..CardQueryFilter::default()
+            },
+            None,
+        ),
+        (
+            "machine_priority",
+            CardQueryFilter {
+                machine_id: Some("env-hub".into()),
+                archived: Some(false),
+                priority_only: Some(true),
+                ..CardQueryFilter::default()
+            },
+            None,
+        ),
+        (
+            "launcher_children (cursor=None)",
+            CardQueryFilter {
+                archived: Some(false),
+                launcher_key: Some(launcher_key.clone()),
+                ..CardQueryFilter::default()
+            },
+            None,
+        ),
+        (
+            "launcher_children (cursor=Some)",
+            CardQueryFilter {
+                archived: Some(false),
+                launcher_key: Some(launcher_key.clone()),
+                ..CardQueryFilter::default()
+            },
+            Some(&launcher_cursor),
+        ),
+    ];
+    for (label, filter, cursor) in &plan_shapes {
+        let plan = cache
+            .explain_query_plan(1, ReadClass::Required, filter, *cursor, 60)
+            .expect("explain")
+            .value;
+        let joined = plan.join(" | ");
+        assert!(
+            plan.iter()
+                .any(|line| line.contains("SEARCH c USING INDEX")),
+            "{label} must use SEARCH ... USING INDEX: {joined}"
+        );
+        assert!(
+            !plan.iter().any(|line| {
+                (line.starts_with("SCAN c") || line.starts_with("SCAN shell_cards"))
+                    && !line.contains("USING INDEX")
+            }),
+            "{label} fell back to full-table SCAN: {joined}"
+        );
+    }
+
+    // G. Cross-machine `clear_shell_machine` on `env-worker-01` (which hosts 200 folded children
+    //    belonging to `env-hub:thr-goat2goat`!) keeps all 3 count tables 100% consistent.
+    cache
+        .write(
+            1,
+            WriteClass::Essential,
+            CacheWrite::ClearShellMachine {
+                machine_id: "env-worker-01".into(),
+            },
+        )
+        .expect("clear worker 1");
+    assert!(
+        cache
+            .verify_consistency(1)
+            .expect("verify after clear")
+            .is_empty()
+    );
+    let after_clear = cache
+        .shell_summary(1, ReadClass::Required)
+        .expect("summary after clear")
+        .value;
+    assert_eq!(after_clear.machines.len(), 19);
+    assert!(
+        after_clear
+            .projects
+            .iter()
+            .all(|p| p.machine_id != "env-worker-01")
+    );
+    assert_eq!(after_clear.launchers.len(), 1);
+    let after_launcher = &after_clear.launchers[0];
+    assert_eq!(after_launcher.total_cards, 1_000 - worker1_children);
+    assert_eq!(
+        after_launcher.running_cards,
+        expected_launcher_running - worker1_running
+    );
+    assert_eq!(
+        after_launcher.needs_you_cards,
+        expected_launcher_needs_you - worker1_needs_you
+    );
+    assert_eq!(
+        after_launcher.unread_cards,
+        expected_launcher_unread - worker1_unread
+    );
+    assert_eq!(
+        after_launcher.lift_running_cards,
+        expected_launcher_lift_running - worker1_lift_running
+    );
+}
+
+#[test]
+fn schema_v2_migrates_cleanly_to_v4_with_backfilled_counts_and_indexes() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("v2-migrate.sqlite");
+
+    // Seed a genuine v2 SQLite database (pre-v3/v4 schema with active, archived, running, needs_you cards).
+    {
+        let conn = rusqlite::Connection::open(&db).expect("open v2");
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             CREATE TABLE scopes (
+                 scope TEXT PRIMARY KEY NOT NULL,
+                 baseline_seq INTEGER NOT NULL,
+                 baseline BLOB NOT NULL,
+                 cursor_seq INTEGER NOT NULL,
+                 generation INTEGER NOT NULL
+             );
+             CREATE TABLE deltas (
+                 scope TEXT NOT NULL,
+                 seq INTEGER NOT NULL,
+                 payload BLOB NOT NULL,
+                 generation INTEGER NOT NULL,
+                 PRIMARY KEY (scope, seq)
+             ) WITHOUT ROWID;
+             CREATE TABLE kv_entries (
+                 key TEXT PRIMARY KEY NOT NULL,
+                 value BLOB NOT NULL,
+                 version INTEGER NOT NULL,
+                 updated_at_ms INTEGER NOT NULL,
+                 expires_at_ms INTEGER
+             ) WITHOUT ROWID;
+             CREATE TABLE shell_cards (
+                 machine_id TEXT NOT NULL,
+                 thread_id TEXT NOT NULL,
+                 project_id TEXT NOT NULL,
+                 parent_thread_id TEXT,
+                 title TEXT NOT NULL,
+                 title_folded TEXT NOT NULL,
+                 status TEXT NOT NULL,
+                 running INTEGER NOT NULL DEFAULT 0,
+                 needs_you INTEGER NOT NULL DEFAULT 0,
+                 archived INTEGER NOT NULL DEFAULT 0,
+                 updated_at_ms INTEGER NOT NULL,
+                 card_seq INTEGER NOT NULL DEFAULT 0,
+                 payload BLOB NOT NULL DEFAULT X'',
+                 generation INTEGER NOT NULL,
+                 UNIQUE (machine_id, thread_id)
+             );
+             CREATE VIRTUAL TABLE shell_cards_fts USING fts5(
+                 title,
+                 content='shell_cards',
+                 content_rowid='rowid',
+                 tokenize='trigram remove_diacritics 1'
+             );
+             CREATE TRIGGER shell_cards_fts_ai AFTER INSERT ON shell_cards BEGIN
+                 INSERT INTO shell_cards_fts(rowid, title) VALUES (new.rowid, new.title);
+             END;
+             CREATE TRIGGER shell_cards_fts_ad AFTER DELETE ON shell_cards BEGIN
+                 INSERT INTO shell_cards_fts(shell_cards_fts, rowid, title) VALUES ('delete', old.rowid, old.title);
+             END;
+             CREATE TRIGGER shell_cards_fts_au AFTER UPDATE OF title ON shell_cards
+             WHEN old.title IS NOT new.title BEGIN
+                 INSERT INTO shell_cards_fts(shell_cards_fts, rowid, title) VALUES ('delete', old.rowid, old.title);
+                 INSERT INTO shell_cards_fts(rowid, title) VALUES (new.rowid, new.title);
+             END;
+             CREATE TABLE shell_machine_counts (
+                 machine_id TEXT PRIMARY KEY NOT NULL,
+                 total_count INTEGER NOT NULL DEFAULT 0,
+                 archived_count INTEGER NOT NULL DEFAULT 0,
+                 running_count INTEGER NOT NULL DEFAULT 0,
+                 needs_you_count INTEGER NOT NULL DEFAULT 0,
+                 latest_updated_at_ms INTEGER NOT NULL DEFAULT 0
+             ) WITHOUT ROWID;
+
+             INSERT INTO shell_cards
+                 (machine_id, thread_id, project_id, parent_thread_id, title, title_folded, status, running, needs_you, archived, updated_at_ms, card_seq, payload, generation)
+             VALUES
+                 ('m1', 't-ny', 'p1', NULL, 'Needs attention', 'needs attention', 'waiting', 0, 1, 0, 1000, 1, X'', 1),
+                 ('m1', 't-run', 'p1', NULL, 'Running build', 'running build', 'running', 1, 0, 0, 2000, 2, X'', 1),
+                 ('m1', 't-idle', 'p2', NULL, 'Idle thread', 'idle thread', 'idle', 0, 0, 0, 3000, 3, X'', 1),
+                 ('m1', 't-arch', 'p2', NULL, 'Archived thread', 'archived thread', 'idle', 0, 1, 1, 4000, 4, X'', 1),
+                 ('m2', 't-arch-only', 'p9', NULL, 'Archived only', 'archived only', 'idle', 0, 0, 1, 5000, 5, X'', 1);
+
+             INSERT INTO shell_machine_counts
+                 (machine_id, total_count, archived_count, running_count, needs_you_count, latest_updated_at_ms)
+             VALUES
+                 ('m1', 3, 1, 1, 1, 4000),
+                 ('m2', 0, 1, 0, 0, 5000);
+
+             PRAGMA user_version = 2;",
+        )
+        .expect("seed v2");
+    }
+
+    let cache = ClientCache::open(&db, 1, CacheConfig::default()).expect("open & migrate v2->v4");
+    assert!(
+        cache
+            .verify_consistency(1)
+            .expect("verify migrated")
+            .is_empty()
+    );
+
+    let summary = cache
+        .shell_summary(1, ReadClass::Required)
+        .expect("summary")
+        .value;
+    assert_eq!(summary.total_cards, 3);
+    assert_eq!(summary.archived_cards, 2);
+    assert_eq!(summary.total_roots, 3);
+    assert_eq!(summary.machines.len(), 2);
+    assert_eq!(summary.machines[0].machine_id, "m1");
+    assert_eq!(summary.machines[0].root_cards, 3);
+    assert_eq!(summary.machines[1].machine_id, "m2");
+    assert_eq!(summary.machines[1].root_cards, 0);
+    assert!(summary.launchers.is_empty());
+    assert_eq!(summary.projects.len(), 2);
+    assert_eq!(summary.projects[0].project_id, "p1");
+    assert_eq!(summary.projects[0].root_cards, 2);
+    assert_eq!(summary.projects[1].project_id, "p2");
+    assert_eq!(summary.projects[1].root_cards, 1);
+
+    // Priority backfill works immediately with indexed query plan.
+    let priority = cache
+        .query_cards(
+            1,
+            ReadClass::Required,
+            &CardQueryFilter {
+                archived: Some(false),
+                root_only: Some(true),
+                priority_only: Some(true),
+                ..CardQueryFilter::default()
+            },
+            None,
+            10,
+        )
+        .expect("priority query")
+        .value;
+    let ids: Vec<&str> = priority
+        .cards
+        .iter()
+        .map(|c| c.thread_id.as_str())
+        .collect();
+    assert_eq!(ids, vec!["t-run", "t-ny"]);
+
+    let plan = cache
+        .explain_query_plan(
+            1,
+            ReadClass::Required,
+            &CardQueryFilter {
+                archived: Some(false),
+                root_only: Some(true),
+                priority_only: Some(true),
+                ..CardQueryFilter::default()
+            },
+            None,
+            10,
+        )
+        .expect("explain migrated")
+        .value;
+    assert!(
+        plan.iter().any(|l| l.contains("SEARCH c USING INDEX")),
+        "migrated db must use new v4 partial index: {plan:?}"
+    );
+}
+
+#[test]
+fn schema_v3_cjk_migrates_cleanly_to_v4_preserving_bigrams_and_backfilling_counts() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("v3-cjk-migrate.sqlite");
+
+    // Seed a genuine #6893 v3 database (with cjk_bigrams + bigram FTS5, without v4 root/launcher columns).
+    {
+        let conn = rusqlite::Connection::open(&db).expect("open v3");
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             CREATE TABLE scopes (
+                 scope TEXT PRIMARY KEY NOT NULL,
+                 baseline_seq INTEGER NOT NULL,
+                 baseline BLOB NOT NULL,
+                 cursor_seq INTEGER NOT NULL,
+                 generation INTEGER NOT NULL
+             );
+             CREATE TABLE deltas (
+                 scope TEXT NOT NULL,
+                 seq INTEGER NOT NULL,
+                 payload BLOB NOT NULL,
+                 generation INTEGER NOT NULL,
+                 PRIMARY KEY (scope, seq)
+             ) WITHOUT ROWID;
+             CREATE TABLE kv_entries (
+                 key TEXT PRIMARY KEY NOT NULL,
+                 value BLOB NOT NULL,
+                 version INTEGER NOT NULL,
+                 updated_at_ms INTEGER NOT NULL,
+                 expires_at_ms INTEGER
+             ) WITHOUT ROWID;
+             CREATE TABLE shell_cards (
+                 machine_id TEXT NOT NULL,
+                 thread_id TEXT NOT NULL,
+                 project_id TEXT NOT NULL,
+                 parent_thread_id TEXT,
+                 title TEXT NOT NULL,
+                 title_folded TEXT NOT NULL,
+                 cjk_bigrams TEXT,
+                 status TEXT NOT NULL,
+                 running INTEGER NOT NULL DEFAULT 0,
+                 needs_you INTEGER NOT NULL DEFAULT 0,
+                 archived INTEGER NOT NULL DEFAULT 0,
+                 updated_at_ms INTEGER NOT NULL,
+                 card_seq INTEGER NOT NULL DEFAULT 0,
+                 payload BLOB NOT NULL DEFAULT X'',
+                 generation INTEGER NOT NULL,
+                 UNIQUE (machine_id, thread_id)
+             );
+             CREATE VIRTUAL TABLE shell_cards_fts USING fts5(
+                 title, content='shell_cards', content_rowid='rowid', tokenize='trigram remove_diacritics 1'
+             );
+             CREATE VIRTUAL TABLE shell_cards_cjk_bigram_fts USING fts5(
+                 cjk_bigrams, content='shell_cards', content_rowid='rowid', tokenize='unicode61'
+             );
+             CREATE TRIGGER shell_cards_cjk_bigram_ai AFTER INSERT ON shell_cards
+             WHEN new.cjk_bigrams IS NOT NULL BEGIN
+                 INSERT INTO shell_cards_cjk_bigram_fts(rowid, cjk_bigrams)
+                 VALUES (new.rowid, new.cjk_bigrams);
+             END;
+             CREATE TABLE shell_machine_counts (
+                 machine_id TEXT PRIMARY KEY NOT NULL,
+                 total_count INTEGER NOT NULL DEFAULT 0,
+                 archived_count INTEGER NOT NULL DEFAULT 0,
+                 running_count INTEGER NOT NULL DEFAULT 0,
+                 needs_you_count INTEGER NOT NULL DEFAULT 0,
+                 latest_updated_at_ms INTEGER NOT NULL DEFAULT 0
+             ) WITHOUT ROWID;
+
+             INSERT INTO shell_cards
+                 (machine_id, thread_id, project_id, title, title_folded, cjk_bigrams, status, running, needs_you, archived, updated_at_ms, generation)
+             VALUES
+                 ('m1', 't-cjk-run', 'p1', '배포 작업', '배포 작업', 'b00bc3000d3ec b00c79100c5c5', 'running', 1, 0, 0, 2000, 1),
+                 ('m1', 't-en-idle', 'p2', 'English idle', 'english idle', NULL, 'idle', 0, 0, 0, 1000, 1);
+
+             INSERT INTO shell_machine_counts
+                 (machine_id, total_count, archived_count, running_count, needs_you_count, latest_updated_at_ms)
+             VALUES
+                 ('m1', 2, 0, 1, 0, 2000);
+
+             PRAGMA user_version = 3;",
+        )
+        .expect("seed v3");
+    }
+
+    let cache = ClientCache::open(&db, 1, CacheConfig::default()).expect("open & migrate v3->v4");
+    assert!(cache.verify_consistency(1).expect("verify").is_empty());
+
+    // 2-char CJK search still hits bigram index after v3->v4 upgrade.
+    let cjk = cache
+        .query_cards(
+            1,
+            ReadClass::Required,
+            &CardQueryFilter {
+                archived: Some(false),
+                root_only: Some(true),
+                search_query: Some("배포".into()),
+                ..CardQueryFilter::default()
+            },
+            None,
+            10,
+        )
+        .expect("query CJK after v3->v4")
+        .value;
+    assert_eq!(
+        cjk.cards
+            .iter()
+            .map(|c| c.thread_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["t-cjk-run"]
+    );
+
+    // Root + priority backfill also succeeded.
+    let summary = cache
+        .shell_summary(1, ReadClass::Required)
+        .expect("summary")
+        .value;
+    assert_eq!(summary.total_roots, 2);
+    assert_eq!(summary.machines[0].root_cards, 2);
+    assert_eq!(summary.projects.len(), 2);
+
+    let conn = rusqlite::Connection::open(&db).expect("inspect v4");
+    let version: i64 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .expect("user_version");
+    assert_eq!(version, 4);
 }

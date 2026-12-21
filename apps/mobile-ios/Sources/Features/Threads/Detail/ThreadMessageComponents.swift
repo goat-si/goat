@@ -79,9 +79,17 @@ public struct StreamingMessageTailView: View {
         // Keep the same view identity as the snapshot gives way to the incremental tail.
         // The first snapshot can already contain valid JSON inside an unfinished fence.
         if usesLiveTail || !fallbackText.isEmpty {
-            let blocks = usesLiveTail ? streamingTail.renderedBlocks : MarkdownBlockParser.parseCached(fallbackText)
-            let open = usesLiveTail ? streamingTail.isInsideOpenFence : ThreadRichFenceRoute.endsInsideOpenFence(fallbackText)
-            ThreadMarkdownRendererView(blocks: blocks, trailingFenceOpen: isStreaming && open)
+            let rawText = usesLiveTail ? streamingTail.text : fallbackText
+            let sanitized = ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(rawText)
+            let blocks: [MarkdownBlock] = (usesLiveTail && sanitized == rawText)
+                ? streamingTail.renderedBlocks
+                : MarkdownBlockParser.parseCached(sanitized)
+            let open = (usesLiveTail && sanitized == rawText)
+                ? streamingTail.isInsideOpenFence
+                : ThreadRichFenceRoute.endsInsideOpenFence(sanitized)
+            if !sanitized.isEmpty {
+                ThreadMarkdownRendererView(blocks: blocks, trailingFenceOpen: isStreaming && open)
+            }
         }
     }
 }
@@ -148,11 +156,27 @@ public struct ThreadMessageCardView: View, Equatable {
     }
 
     public var body: some View {
-        switch ThreadMessageSurfaceTier.tier(for: message.role) {
-        case .l2UserBubble:
-            userBubbleBody
-        case .l1FlatCanvas:
-            flatCanvasBody
+        // RN `renderMessageEntry.tsx:178-280`: `<remote_reports>` and internal/cross-thread/bot
+        // delivery notices render as neutral collapsible recessed cards, NEVER raw tags or bare text.
+        if (message.role == .system || message.role == .user),
+           let remoteReports = ThreadRemoteReportsParser.parse(message.body) {
+            ThreadRemoteReportsCardView(parsed: remoteReports)
+        } else if message.role == .system,
+                  let delivery = ThreadInternalDeliveryClassifier.classify(message: message) {
+            ThreadInternalDeliveryCardView(
+                presentation: delivery,
+                timestampLabel: ThreadMessageTimestamp.label(for: message),
+                attachments: message.attachments,
+                inlineAttachmentIDs: message.inlineAttachmentIDs,
+                threadRef: activeThreadRef
+            )
+        } else {
+            switch ThreadMessageSurfaceTier.tier(for: message.role) {
+            case .l2UserBubble:
+                userBubbleBody
+            case .l1FlatCanvas:
+                flatCanvasBody
+            }
         }
     }
 
@@ -192,7 +216,10 @@ public struct ThreadMessageCardView: View, Equatable {
     }
 
     private var flatCanvasBody: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let copyableBody = (message.role == .assistant || message.role == .system)
+            ? ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(message.body)
+            : message.body
+        return VStack(alignment: .leading, spacing: 10) {
             messageBodyContent(
                 isMutedProse: message.role == .system,
                 insideBorderedSurface: false
@@ -208,9 +235,9 @@ public struct ThreadMessageCardView: View, Equatable {
             if !message.isStreaming, showsAssistantMeta {
                 ThreadMessageFooterView(
                     alignment: .leading,
-                    copyText: message.body,
+                    copyText: copyableBody,
                     timestampLabel: ThreadMessageTimestamp.label(for: message),
-                    readText: canReadResponse ? message.body : nil
+                    readText: canReadResponse ? copyableBody : nil
                 )
             }
         }
@@ -229,20 +256,23 @@ public struct ThreadMessageCardView: View, Equatable {
 
     @ViewBuilder
     private func messageBodyContent(isMutedProse: Bool, insideBorderedSurface: Bool) -> some View {
+        let displayBody = (message.role == .assistant || message.role == .system)
+            ? ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(message.body)
+            : message.body
         Group {
             if let streamingTail {
                 StreamingMessageTailView(
                     messageID: message.id,
-                    fallbackText: message.body,
+                    fallbackText: displayBody,
                     streamingTail: streamingTail,
                     isStreaming: message.isStreaming
                 )
             } else if message.isStreaming, message.role == .assistant {
-                ThreadMarkdownRendererView(blocks: MarkdownBlockParser.parseCached(message.body),
-                                           trailingFenceOpen: ThreadRichFenceRoute.endsInsideOpenFence(message.body))
-            } else if !message.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                ThreadMarkdownRendererView(blocks: MarkdownBlockParser.parseCached(displayBody),
+                                           trailingFenceOpen: ThreadRichFenceRoute.endsInsideOpenFence(displayBody))
+            } else if !displayBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 ThreadMarkdownRendererView(
-                    markdown: message.body,
+                    markdown: displayBody,
                     isMutedProse: isMutedProse,
                     insideBorderedSurface: insideBorderedSurface
                 )
@@ -251,7 +281,7 @@ public struct ThreadMessageCardView: View, Equatable {
         // RN pages every image of the message in the viewer (MessageImageGalleryScope.tsx:17-40).
         .environment(
             \.threadMessageImageGroup,
-            (message.isStreaming || !message.body.contains("![")) ? [] : ThreadMarkdownImage.all(in: message.body)
+            (message.isStreaming || !displayBody.contains("![")) ? [] : ThreadMarkdownImage.all(in: displayBody)
         )
         // GenUI cards in replies only, never in user bubbles (RN UserMessageContent.tsx:167,198). A thread reply wires only
         // open_file (AssistantMarkdownBlocks.tsx:260), so send, submit and command buttons render disabled here.

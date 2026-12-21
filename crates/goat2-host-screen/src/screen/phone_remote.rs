@@ -317,6 +317,12 @@ impl PhoneEngine for RoutingPhoneEngine {
         }
     }
 
+    async fn clear_ephemeral_pause(&self, device_id: &str) {
+        if let Some(local) = self.local.as_ref() {
+            local.clear_ephemeral_pause(device_id).await;
+        }
+    }
+
     async fn control_lease(&self, device_id: &str) -> Option<super::PhoneControlLease> {
         match self.local.as_ref() {
             Some(local) => local.control_lease(device_id).await,

@@ -134,15 +134,17 @@ class AndroidPerfBTransportRpcTest {
 
         val immediateCount = dialTimes.count { it.second == 0L }
         assertTrue(
-            "21-host reconnect must stagger waves instead of dialing all 21 at t=0 (immediate=$immediateCount)",
-            immediateCount in 1..12,
+            "21-host reconnect must enforce 1-hop <=${LiveGoatCoreClientReconnect.MAX_ACTIVE_MOBILE_SOCKETS} governor instead of dialing all 21 (immediate=$immediateCount)",
+            immediateCount in 1..LiveGoatCoreClientReconnect.MAX_ACTIVE_MOBILE_SOCKETS,
         )
         advanceTimeBy(2_000L)
         runCurrent()
-        assertEquals("All 21 hosts must eventually dial after stagger waves", 21, dialTimes.size)
-        assertTrue("Later wave hosts must dial strictly after t=0", dialTimes.any { it.second > 0L })
+        assertTrue(
+            "21-host reconnect must stay within 1-hop MAX_ACTIVE_MOBILE_SOCKETS cap (got ${dialTimes.size})",
+            dialTimes.size in 1..LiveGoatCoreClientReconnect.MAX_ACTIVE_MOBILE_SOCKETS,
+        )
 
-        // Verify backoff jitter spreads simultaneous drops across distinct timestamps
+        // Verify AWS Full Jitter (300ms..30s) spreads simultaneous drops across distinct timestamps
         dialTimes.clear()
         val dropStart = testScheduler.currentTime
         for (i in 1..6) {
@@ -152,10 +154,13 @@ class AndroidPerfBTransportRpcTest {
         runCurrent()
         val offsets = dialTimes.map { it.second - dropStart }.toSet()
         assertTrue(
-            "Backoff jitter must spread 6 dropped hosts across multiple timestamps (offsets=$offsets)",
+            "Backoff Full Jitter must spread 6 dropped hosts across multiple timestamps (offsets=$offsets)",
             offsets.size >= 4,
         )
-        assertTrue("All jittered delays must stay >= baseDelayMs", offsets.all { it >= 1_000L })
+        assertTrue(
+            "All Full Jitter attempt-0 delays must stay within [0, ${LiveGoatCoreClientReconnect.SUPERVISOR_BASE_DELAY_MS}ms] (offsets=$offsets)",
+            offsets.all { it in 0L..LiveGoatCoreClientReconnect.SUPERVISOR_BASE_DELAY_MS },
+        )
     }
 
     @Test

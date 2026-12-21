@@ -246,6 +246,10 @@ class GoatConversationCacheModule : Module() {
       startedHost().queryShellCards(decodeFilter(filter), cursor?.let(::decodeCursor), boundedLimit(limit, 256))
     }.runOnQueue(moduleScope)
 
+    AsyncFunction("getShellCards") { keys: List<Map<String, Any?>> ->
+      startedHost().getShellCards(keys.map(::decodeCardKey))
+    }.runOnQueue(moduleScope)
+
     AsyncFunction("shellSummary") {
       startedHost().shellSummary()
     }.runOnQueue(moduleScope)
@@ -265,6 +269,11 @@ class GoatConversationCacheModule : Module() {
     val updatedAtMs = signedTimestamp((raw["updatedAtMs"] as? Number)?.toDouble() ?: 0.0)
     val cardSeq = seq((raw["cardSeq"] as? Number)?.toDouble() ?: 0.0)
     val payload = (raw["payload"] as? String)?.toByteArray(Charsets.UTF_8) ?: ByteArray(0)
+    val priorityFlags = (raw["priorityFlags"] as? Number)?.toDouble()
+      ?.takeIf { it.isFinite() && it >= 0.0 && it <= UInt.MAX_VALUE.toDouble() }
+      ?.toLong()
+      ?.toUInt()
+      ?: 0u
     return FfiShellCardRecord(
       machineId = machineId,
       threadId = threadId,
@@ -278,6 +287,9 @@ class GoatConversationCacheModule : Module() {
       updatedAtMs = updatedAtMs,
       cardSeq = cardSeq,
       payload = payload,
+      launcherKey = raw["launcherKey"] as? String,
+      isRoot = (raw["isRoot"] as? Boolean) ?: true,
+      priorityFlags = priorityFlags,
     )
   }
 
@@ -304,12 +316,19 @@ class GoatConversationCacheModule : Module() {
     running = raw["running"] as? Boolean,
     searchQuery = raw["searchQuery"] as? String,
     archived = raw["archived"] as? Boolean,
+    rootOnly = raw["rootOnly"] as? Boolean,
+    priorityOnly = raw["priorityOnly"] as? Boolean,
+    launcherKey = raw["launcherKey"] as? String,
   )
 
   private fun decodeCursor(raw: Map<String, Any?>): FfiCardQueryCursor? {
     val threadId = raw["threadId"] as? String ?: return null
     val machineId = raw["machineId"] as? String ?: return null
     val updatedAtMs = signedTimestamp((raw["updatedAtMs"] as? Number)?.toDouble() ?: 0.0)
-    return FfiCardQueryCursor(updatedAtMs, threadId, machineId)
+    val sortRank = (raw["sortRank"] as? Number)?.toDouble()
+      ?.takeIf { it.isFinite() && it >= 0.0 && it <= UByte.MAX_VALUE.toDouble() }
+      ?.toInt()
+      ?.toUByte()
+    return FfiCardQueryCursor(updatedAtMs, threadId, machineId, sortRank)
   }
 }

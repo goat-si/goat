@@ -29,3 +29,21 @@ export function parseRemoteMachineKey(key: EnvironmentId): { environmentId: stri
     return null;
   }
 }
+
+export function threadMachineKey(thread: {
+  readonly environmentId: EnvironmentId;
+  readonly id: string;
+  readonly source?: { readonly remoteMachine?: { readonly nodeId: string } };
+}): EnvironmentId {
+  const machine = thread.source?.remoteMachine;
+  if (machine) return remoteMachineKey(thread.environmentId, machine.nodeId);
+  const match = /^goat2-remote:([^:]+):.+$/.exec(thread.id);
+  if (match) {
+    try {
+      return remoteMachineKey(thread.environmentId, decodeURIComponent(match[1]!));
+    } catch {
+      // Malformed IDs remain attributable to their transport.
+    }
+  }
+  return thread.environmentId;
+}

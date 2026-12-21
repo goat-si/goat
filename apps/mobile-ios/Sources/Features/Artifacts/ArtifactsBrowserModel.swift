@@ -2,8 +2,8 @@ import Foundation
 import Observation
 
 /// The Library Artifacts list (RN `ArtifactsBrowser.tsx` list half: `ScopedArtifacts` `loadList` and the
-/// list render at `:815-939`). The app has no artifact cache yet, so a disconnected machine has nothing
-/// to show and every shown list is live.
+/// list render at `:815-939`), backed by Rust `CacheShellHandle` offline persistence so cached lists stay
+/// browsable across cold restarts.
 @Observable
 @MainActor
 public final class ArtifactsBrowserModel {
@@ -34,20 +34,34 @@ public final class ArtifactsBrowserModel {
         self.machineLabel = machineLabel
     }
 
-    /// RN `loadList` (`ArtifactsBrowser.tsx:315-347`) without the cache: disconnected shows the connect card,
-    /// a denial or failure shows the error card, a newer load always wins over an older one.
+    /// RN `loadList` (`ArtifactsBrowser.tsx:315-347`) with Rust `CacheShellHandle` offline cache fallback:
+    /// disconnected machines serve cached lists with a `.cached` badge (or the connect card when uncached),
+    /// a denial clears stale data and shows the error card, and a newer load always wins over an older one.
     public func loadList(connected: Bool) async {
         listGeneration &+= 1
         let generation = listGeneration
+        let cached = await client.cachedArtifactsList(machineID: machineID)
+        guard generation == listGeneration else { return }
+        if let cached {
+            pinnedIDs = await client.cachedPinnedArtifactIDs(machineID: machineID, records: cached.records)
+            guard generation == listGeneration else { return }
+            listState = .ready(records: cached.records, source: .cached(savedAt: cached.savedAt))
+        }
         guard connected else {
-            listState = .error(message: "")
+            if cached == nil {
+                listState = .error(message: "")
+            }
             return
         }
-        listState = .loading
+        if cached == nil {
+            listState = .loading
+        }
         do {
             let records = try await client.listArtifacts(machineID: machineID)
             guard generation == listGeneration else { return }
             cacheEpoch = client.artifactCacheEpoch(machineID: machineID)
+            pinnedIDs = await client.cachedPinnedArtifactIDs(machineID: machineID, records: records)
+            guard generation == listGeneration else { return }
             listState = .ready(records: records, source: .live)
         } catch is CancellationError {
             return
@@ -55,8 +69,12 @@ public final class ArtifactsBrowserModel {
             guard generation == listGeneration else { return }
             let classified = ArtifactsClientError.classify(error)
             if case .denied = classified {
+                pinnedIDs = []
+                ArtifactRecordCache.shared.clear(machineID: machineID)
+                await client.clearCachedArtifacts(machineID: machineID)
+                guard generation == listGeneration else { return }
                 listState = .error(message: "")
-            } else {
+            } else if cached == nil {
                 listState = .error(message: classified.hostMessage ?? "")
             }
         }

@@ -14,7 +14,12 @@
 // subscribe. Nothing here throws. The hash is a JS loop (about 12 ms per 650 KB without a JIT), which is why the
 // caller keeps baselines that fit the legacy 512 KiB string in that format and uses this index only past it.
 // Hermes-safe: JSON, Map, Set, Array, Math.imul, Math.random and Date.now only.
-import { utf8ByteLength } from "@goat2/client";
+import {
+  encodeRemoteMachineThreadId,
+  makeLauncherOwnerIndex,
+  utf8ByteLength,
+  type LauncherOwnerIndex,
+} from "@goat2/client";
 
 export const SHELL_COLD_INDEX_VERSION = 2 as const;
 export const SHELL_COLD_INDEX_CHUNK_CARDS = 128;
@@ -500,11 +505,19 @@ function readShellColdIndexUnchecked(
   }
 }
 
-import type {
-  ActiveRustShellStore,
-  RustCardQueryCursor,
-  RustShellCardRecord,
-  RustShellSaveOutcome,
+import {
+  RUST_PRIORITY_FLAG_ACTIVE_OVERRIDE,
+  RUST_PRIORITY_FLAG_NEEDS_YOU,
+  RUST_PRIORITY_FLAG_PINNED,
+  RUST_PRIORITY_FLAG_PROVIDER_WAIT,
+  RUST_PRIORITY_FLAG_REMOTE_DELEGATED,
+  RUST_PRIORITY_FLAG_RUNNING,
+  RUST_PRIORITY_FLAG_UNREAD,
+  RUST_PRIORITY_FLAG_WOKE,
+  type ActiveRustShellStore,
+  type RustCardQueryCursor,
+  type RustShellCardRecord,
+  type RustShellSaveOutcome,
 } from "./rustShellStore";
 
 const RUST_SHELL_BASELINE_MANIFEST_PREFIX = "goat2:shell-rust-baseline:";
@@ -546,34 +559,139 @@ function parseCardTimestampMs(raw: unknown): number {
   return 0;
 }
 
-function mapRawCardToRustRecord(
+const RAW_CARD_ACTIVE_STATUSES: ReadonlySet<string> = new Set([
+  "running",
+  "queued",
+  "starting",
+  "preparing",
+  "waiting",
+  "retrying",
+]);
+
+export function mapRawCardToRustRecord(
   environmentId: string,
   raw: Record<string, unknown>,
+  options?: {
+    readonly launchers?: LauncherOwnerIndex;
+    readonly hostNodeId?: string;
+  },
 ): RustShellCardRecord | null {
   if (typeof raw.id !== "string" || raw.id.length === 0) return null;
-  const rawNode =
-    isPlainObject(raw.machine) && typeof raw.machine.nodeId === "string" && raw.machine.nodeId.length > 0
-      ? raw.machine.nodeId
-      : environmentId;
+  const isRemoteCard =
+    isPlainObject(raw.machine) && typeof raw.machine.nodeId === "string" && raw.machine.nodeId.length > 0;
+  const rawNode = isRemoteCard ? (raw.machine as { readonly nodeId: string }).nodeId : environmentId;
   const machineNode = rustShellScopedMachineId(environmentId, rawNode);
-  const parentThreadId =
-    isPlainObject(raw.parent) && typeof raw.parent.threadId === "string"
-      ? raw.parent.threadId
-      : typeof raw.parentThreadId === "string"
-        ? raw.parentThreadId
-        : null;
+  const isSubagent = isPlainObject(raw.parent) && typeof raw.parent.threadId === "string";
+  const parentThreadId = isSubagent
+    ? (raw.parent as { readonly threadId: string }).threadId
+    : typeof raw.parentThreadId === "string"
+      ? raw.parentThreadId
+      : null;
   const status = typeof raw.status === "string" ? raw.status : "idle";
   const archived = raw.archivedAt != null && raw.archivedAt !== "";
   // Mirror CardIndexes::is_running / shellProjection: `ThreadFence` is an object `{ at, reason }`
   // (or `true` in compact fixtures); any non-null/non-false fence stops running & attention counts.
   const fenced = raw.fenced !== undefined && raw.fenced !== null && raw.fenced !== false;
-  const running = !fenced && !archived && (typeof raw.activeRunId === "string" || status === "running");
+  const pinned = raw.pinnedAt != null && raw.pinnedAt !== "";
+  const isCodingBot = raw.botWorkKind === "coding";
+  const isSideChat = raw.sideChatOf != null && raw.sideChatOf !== "";
+
+  const launchedBy = isPlainObject(raw.launchedBy) ? raw.launchedBy : null;
+  const launchedByKind = launchedBy && typeof launchedBy.kind === "string" ? launchedBy.kind : undefined;
+  const launchedByVia = launchedBy && typeof launchedBy.via === "string" ? launchedBy.via : undefined;
+  const launchedByThreadId =
+    launchedBy && typeof launchedBy.threadId === "string" && launchedBy.threadId.length > 0
+      ? launchedBy.threadId
+      : null;
+  const launchedByEnvId =
+    launchedBy && typeof launchedBy.environmentId === "string" && launchedBy.environmentId.trim().length > 0
+      ? launchedBy.environmentId.trim()
+      : null;
+  const isRemoteDelegated =
+    !isSubagent &&
+    launchedByKind === "launch" &&
+    launchedByVia === "delegate_task" &&
+    (launchedByEnvId !== null || isRemoteCard);
+  const foldsUnder =
+    !isSubagent &&
+    !pinned &&
+    launchedByKind === "launch" &&
+    launchedByThreadId !== null &&
+    (launchedByVia !== "delegate_task" || launchedByEnvId !== null || isRemoteCard);
+
+  let launcherKey: string | null = null;
+  const organizedParent = raw.organizedParentThreadId;
+  if (organizedParent !== undefined) {
+    if (typeof organizedParent === "string" && organizedParent.length > 0 && !pinned && !isSubagent) {
+      const targetThreadId =
+        isRemoteCard && !organizedParent.startsWith("goat2-remote:")
+          ? encodeRemoteMachineThreadId(rawNode, organizedParent)
+          : organizedParent;
+      launcherKey = `${environmentId}:${targetThreadId}`;
+    }
+  } else if (foldsUnder && launchedByThreadId !== null) {
+    if (isRemoteCard) {
+      if (launchedByThreadId.startsWith("goat2-remote:")) {
+        launcherKey = `${environmentId}:${launchedByThreadId}`;
+      } else {
+        // Mirror `mapRemoteLaunchedBy` in `packages/client-runtime/src/goat2/shellMethod.ts`:
+        // relayed remote cards always resolve their launcher under the relay `environmentId`,
+        // encoding non-local owners with `encodeRemoteMachineThreadId(ownerNode, threadId)`.
+        const owner = options?.launchers
+          ? options.launchers.ownerOf(
+              { threadId: launchedByThreadId, environmentId: launchedByEnvId },
+              { machine: { nodeId: rawNode } },
+            )
+          : launchedByEnvId === null
+            ? rawNode
+            : launchedByEnvId === "local" ||
+                launchedByEnvId === environmentId ||
+                (options?.hostNodeId !== undefined && launchedByEnvId === options.hostNodeId)
+              ? null
+              : undefined;
+        const ownerNode = owner === undefined ? launchedByEnvId || rawNode : owner;
+        const mappedThreadId =
+          ownerNode === null
+            ? launchedByThreadId
+            : encodeRemoteMachineThreadId(ownerNode, launchedByThreadId);
+        launcherKey = `${environmentId}:${mappedThreadId}`;
+      }
+    } else {
+      launcherKey = `${launchedByEnvId ?? environmentId}:${launchedByThreadId}`;
+    }
+  }
+  const isRoot = launcherKey === null && !(isSubagent && !isCodingBot) && !isSideChat;
+
+  const running =
+    !fenced &&
+    !archived &&
+    (typeof raw.activeRunId === "string" || RAW_CARD_ACTIVE_STATUSES.has(status));
   const needsYou =
     !fenced &&
     !archived &&
     ((isPlainObject(raw.needsYou) && typeof raw.needsYou.kind === "string") ||
       raw.needsYou === true ||
-      (typeof raw.openAsks === "number" && raw.openAsks > 0));
+      (typeof raw.openAsks === "number" && raw.openAsks > 0) ||
+      (typeof raw.openResends === "number" && raw.openResends > 0));
+
+  let priorityFlags = 0;
+  if (!archived) {
+    if (pinned) priorityFlags |= RUST_PRIORITY_FLAG_PINNED;
+    if (raw.unread === true) priorityFlags |= RUST_PRIORITY_FLAG_UNREAD;
+    if (raw.settledOverride === "active") priorityFlags |= RUST_PRIORITY_FLAG_ACTIVE_OVERRIDE;
+    if (isRemoteDelegated) priorityFlags |= RUST_PRIORITY_FLAG_REMOTE_DELEGATED;
+    if (!fenced) {
+      if (needsYou) priorityFlags |= RUST_PRIORITY_FLAG_NEEDS_YOU;
+      if (running) priorityFlags |= RUST_PRIORITY_FLAG_RUNNING;
+      if (raw.providerWait != null || raw.queueHeld === true) {
+        priorityFlags |= RUST_PRIORITY_FLAG_PROVIDER_WAIT;
+      }
+      if (raw.wokeAt != null && raw.wokeAt !== "" && raw.settledOverride !== "settled") {
+        priorityFlags |= RUST_PRIORITY_FLAG_WOKE;
+      }
+    }
+  }
+
   const updatedAtMs = Math.max(
     parseCardTimestampMs(raw.updatedAtMs),
     parseCardTimestampMs(raw.updatedAt),
@@ -586,6 +704,9 @@ function mapRawCardToRustRecord(
     threadId: raw.id,
     projectId: typeof raw.projectId === "string" ? raw.projectId : "",
     parentThreadId,
+    launcherKey,
+    isRoot,
+    priorityFlags,
     title: typeof raw.title === "string" ? raw.title : "",
     status,
     running,
@@ -612,15 +733,40 @@ export async function writeShellColdIndexOrRustDelta(
   baseline: ShellColdIndexBaseline,
   memo: ShellColdIndexMemo,
   rustStore?: Pick<ActiveRustShellStore, "cardSync"> | null,
-  options?: { readonly essential?: boolean; readonly nowMs?: number },
+  options?: {
+    readonly essential?: boolean;
+    readonly nowMs?: number;
+    readonly hostNodeId?: string;
+  },
 ): Promise<ShellColdPersistResult> {
   if (rustStore != null) {
     const nowMs = options?.nowMs ?? Date.now();
+    const rawObjects: Array<Record<string, unknown>> = [];
+    const heldCards: Array<{
+      readonly id: string;
+      readonly machine?: { readonly nodeId: string } | null;
+    }> = [];
+    for (const raw of baseline.cards) {
+      if (isPlainObject(raw) && typeof raw.id === "string" && raw.id.length > 0) {
+        rawObjects.push(raw);
+        const machine =
+          isPlainObject(raw.machine) && typeof raw.machine.nodeId === "string" && raw.machine.nodeId.length > 0
+            ? { nodeId: raw.machine.nodeId }
+            : null;
+        heldCards.push({ id: raw.id, machine });
+      }
+    }
+    const launchers = makeLauncherOwnerIndex(heldCards, {
+      environmentId,
+      ...(options?.hostNodeId !== undefined ? { hostNodeId: options.hostNodeId } : {}),
+    });
     const mapped: Array<RustShellCardRecord> = [];
     const machineSet = new Set<string>();
-    for (const raw of baseline.cards) {
-      if (!isPlainObject(raw)) continue;
-      const record = mapRawCardToRustRecord(environmentId, raw);
+    for (const raw of rawObjects) {
+      const record = mapRawCardToRustRecord(environmentId, raw, {
+        launchers,
+        ...(options?.hostNodeId !== undefined ? { hostNodeId: options.hostNodeId } : {}),
+      });
       if (record === null) continue;
       mapped.push(record);
       machineSet.add(record.machineId);

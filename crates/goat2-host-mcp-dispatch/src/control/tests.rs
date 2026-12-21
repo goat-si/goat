@@ -2161,7 +2161,8 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     // + enableComputerScreenCapture (Part 90 G-01, person only).
     // + modelFavorites (#6330, person only).
     // + penImpl (Pen Rust Phase 4a-1 Labs, person only).
-    assert_eq!(descriptors.len(), 58);
+    // + keepAwakeDisplay (display sleep inhibition toggle, person only).
+    assert_eq!(descriptors.len(), 59);
 
     let descriptor_keys: BTreeSet<&str> = descriptors.iter().map(|d| d.key).collect();
     assert_eq!(
@@ -2202,6 +2203,8 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
         }],
         // Left out of the JSON while true (its default).
         enable_computer_screen_capture: false,
+        // Left out of the JSON while false (its default).
+        keep_awake_display: true,
         ..HostSettings::default()
     };
     let populated_val = serde_json::to_value(populated).unwrap();
@@ -2245,8 +2248,8 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     assert_eq!(agent_count, 21);
     // memoryDreamAuthorizedProviders, memoryDreamModel, and allowedModelProviders made 33 person-only;
     // enableComputerScreenCapture (Part 90 G-01) made 34 and defaultExecutionMachine (#6216) made 35.
-    // modelFavorites (#6330) made 36 and penImpl (Phase 4a-1) 37.
-    assert_eq!(person_count, 37);
+    // modelFavorites (#6330) made 36, penImpl (Phase 4a-1) 37, and keepAwakeDisplay 38.
+    assert_eq!(person_count, 38);
 }
 
 #[test]
@@ -2310,6 +2313,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
     patch.insert("sidebarAutoSettleKeepPullRequests".to_owned(), json!(true));
     patch.insert("goatBotAlerts".to_owned(), json!("needs_you_and_results"));
     patch.insert("keepAwakeWhileAgentsWork".to_owned(), json!(false));
+    patch.insert("keepAwakeDisplay".to_owned(), json!(true));
     patch.insert("enableAgentThemeWrites".to_owned(), json!(true));
     patch.insert("showAgentCursor".to_owned(), json!(false));
     patch.insert("cursorNameLabel".to_owned(), json!("always"));
@@ -2350,6 +2354,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             sidebar_auto_settle_on_merge,
             sidebar_auto_settle_keep_pull_requests,
             keep_awake_while_agents_work,
+            keep_awake_display,
             lan_connections,
             direct_mode,
             pen_impl,
@@ -2420,6 +2425,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             assert_eq!(sidebar_auto_settle_on_merge, Some(false));
             assert_eq!(sidebar_auto_settle_keep_pull_requests, Some(true));
             assert_eq!(keep_awake_while_agents_work, Some(false));
+            assert_eq!(keep_awake_display, Some(true));
             assert_eq!(lan_connections, Some(true));
             assert_eq!(direct_mode, Some(goat2_contracts::DirectMode::Tailnet));
             assert_eq!(pen_impl, Some(goat2_contracts::PenImplChoice::Rust));

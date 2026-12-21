@@ -49,6 +49,12 @@ internal object RichMarkdownBlockCache {
         return parsed
     }
 
+    fun clear() {
+        synchronized(lock) {
+            lru.clear()
+        }
+    }
+
     internal fun cachedEntryCountForTests(): Int = synchronized(lock) { lru.size }
 
     internal fun clearForTests() {
@@ -70,6 +76,7 @@ private val STREAM_DETAILS_TAG_AT = Regex("""^<(/?)details(?:\s|>|/|$)""", Regex
  */
 internal class StreamingRichMarkdownParser(
     private val initialBudget: GenUiBudget = GENUI_MESSAGE_BUDGET,
+    private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
     private var lastMarkdown: String = ""
     private var frozenLength: Int = 0
@@ -80,11 +87,56 @@ internal class StreamingRichMarkdownParser(
     private var rustSession: RustStreamingMarkdownSession? = null
     private var rustSessionAttempted: Boolean = false
     private var rustSessionMarkdown: String = ""
+    private var lastReprojectedAtMs: Long = Long.MIN_VALUE
+    private var pendingMarkdown: String? = null
 
     internal var totalParsedCharsForTests: Long = 0L
         private set
+    internal var reprojectCountForTests: Long = 0L
+        private set
     internal val frozenLengthForTests: Int
         get() = frozenLength
+    internal val hasPendingProjection: Boolean
+        get() = pendingMarkdown != null
+
+    /**
+     * Coalesces high-frequency (120Hz) streaming markdown deltas to at most one AST re-projection
+     * per [minIntervalMs] (48ms default). The first non-empty update and any non-prefix reset
+     * project immediately; intermediate deltas within the window buffer in [pendingMarkdown] until
+     * the window elapses or [flushPending] is called.
+     */
+    fun updateThrottled(
+        markdown: String,
+        nowMs: Long = clockMs(),
+        minIntervalMs: Long = STREAMING_REPROJECT_THROTTLE_MS,
+        force: Boolean = false,
+    ): ParsedRichDocument {
+        if (markdown == lastMarkdown && pendingMarkdown == null) return lastDocument
+        if (markdown.isEmpty()) {
+            pendingMarkdown = null
+            lastReprojectedAtMs = Long.MIN_VALUE
+            return update("")
+        }
+        val withinWindow = !force &&
+            minIntervalMs > 0L &&
+            lastReprojectedAtMs != Long.MIN_VALUE &&
+            markdown.startsWith(lastMarkdown) &&
+            (nowMs - lastReprojectedAtMs) in 0L until minIntervalMs
+        if (withinWindow) {
+            pendingMarkdown = markdown
+            return lastDocument
+        }
+        pendingMarkdown = null
+        lastReprojectedAtMs = nowMs
+        return update(markdown)
+    }
+
+    fun flushPending(nowMs: Long = clockMs()): ParsedRichDocument {
+        val pending = pendingMarkdown ?: return lastDocument
+        pendingMarkdown = null
+        lastReprojectedAtMs = nowMs
+        return update(pending)
+    }
 
     fun update(markdown: String): ParsedRichDocument {
         if (markdown == lastMarkdown) return lastDocument
@@ -92,6 +144,7 @@ internal class StreamingRichMarkdownParser(
             reset()
             return lastDocument
         }
+        reprojectCountForTests += 1L
         if (!markdown.contains("::artifact-template")) {
             val session = acquireRustSession()
             if (session != null) {
@@ -169,6 +222,8 @@ internal class StreamingRichMarkdownParser(
         rustSession = null
         rustSessionAttempted = false
         rustSessionMarkdown = ""
+        pendingMarkdown = null
+        lastReprojectedAtMs = Long.MIN_VALUE
     }
 
     private fun acquireRustSession(): RustStreamingMarkdownSession? {
@@ -183,11 +238,17 @@ internal class StreamingRichMarkdownParser(
         rustSession?.let { runCatching { it.reset("") } }
         rustSessionMarkdown = ""
         lastMarkdown = ""
+        pendingMarkdown = null
+        lastReprojectedAtMs = Long.MIN_VALUE
         frozenLength = 0
         frozenBlocks.clear()
         frozenImages.clear()
         remainingBudget = initialBudget
         lastDocument = ParsedRichDocument(emptyList(), emptyList())
+    }
+
+    companion object {
+        internal const val STREAMING_REPROJECT_THROTTLE_MS: Long = 48L
     }
 }
 

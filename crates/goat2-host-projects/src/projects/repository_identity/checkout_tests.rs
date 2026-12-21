@@ -223,8 +223,120 @@ fn jj_workspace_pointer_is_not_followed_and_symlinks_are_ignored() {
     std::fs::create_dir(repo.join(".jj")).unwrap();
     let marker = repo.join(".jj/repo");
     std::os::unix::fs::symlink(repo, &marker).unwrap();
-    assert!(matches!(workspace(repo).unwrap(), Workspace::GitOrPlain));
+    assert!(matches!(
+        workspace(repo).unwrap(),
+        Workspace::GitOrPlain { .. }
+    ));
     std::fs::remove_file(&marker).unwrap();
     std::fs::write(&marker, "../other/.jj/repo").unwrap();
     assert!(matches!(workspace(repo).unwrap(), Workspace::Jujutsu(_)));
+}
+
+#[tokio::test]
+async fn bare_repository_resolves_checkout_and_identity_under_explicit_hardening() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bare = tmp.path().join("goat--daba010135ed.git");
+    std::fs::create_dir(&bare).unwrap();
+    git(&bare, &["init", "--bare", "-q"]);
+    git(
+        &bare,
+        &[
+            "--git-dir=.",
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/goat-si/goat.git",
+        ],
+    );
+    let client = Git::default();
+    let checkout = resolve_main_checkout(&client, &bare)
+        .await
+        .unwrap()
+        .expect("bare dir exists");
+    let expected_root =
+        goat2_engine_api::verbatim::plain_path(&std::fs::canonicalize(&bare).unwrap())
+            .to_str()
+            .unwrap()
+            .to_owned();
+    assert_eq!(checkout.main_root.as_deref(), Some(expected_root.as_str()));
+    let id = resolve_repository_identity(&client, &bare)
+        .await
+        .unwrap()
+        .expect("bare identity");
+    assert_eq!(id.canonical_key.as_str(), "github.com/goat-si/goat");
+    assert_eq!(id.grouping_key(), "github.com/goat-si/goat");
+
+    // Managed bare repo whose origin is a local fixture falls back to goat2.managedCanonicalUrl.
+    let managed = tmp.path().join("managed--0123456789ab.git");
+    std::fs::create_dir(&managed).unwrap();
+    git(&managed, &["init", "--bare", "-q"]);
+    git(
+        &managed,
+        &["--git-dir=.", "remote", "add", "origin", "../local-fixture"],
+    );
+    git(
+        &managed,
+        &[
+            "--git-dir=.",
+            "config",
+            "goat2.managedCanonicalUrl",
+            "https://x-access-token:SEKRET@github.com/Goat-SI/Goat.git",
+        ],
+    );
+    let managed_id = resolve_repository_identity(&client, &managed)
+        .await
+        .unwrap()
+        .expect("managed canonical url identity");
+    assert_eq!(managed_id.canonical_key.as_str(), "github.com/goat-si/goat");
+    let wire = serde_json::to_string(&managed_id).unwrap();
+    assert!(!wire.contains("SEKRET") && !wire.contains("x-access-token"));
+
+    // A normal non-bare repo with goat2.managedCanonicalUrl (e.g. from local or global config)
+    // and no network remote MUST NOT inherit an identity from managedCanonicalUrl.
+    let non_bare_no_remote = tmp.path().join("plain-repo");
+    std::fs::create_dir(&non_bare_no_remote).unwrap();
+    git(&non_bare_no_remote, &["init", "-q"]);
+    git(
+        &non_bare_no_remote,
+        &[
+            "config",
+            "goat2.managedCanonicalUrl",
+            "https://github.com/goat-si/goat.git",
+        ],
+    );
+    assert!(
+        resolve_repository_identity(&client, &non_bare_no_remote)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // A normal repo's .git directory is NOT a bare repo and yields no bare identity/checkout.
+    let normal = tmp.path().join("normal");
+    std::fs::create_dir(&normal).unwrap();
+    git(&normal, &["init", "-q"]);
+    git(
+        &normal,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/goat-si/goat.git",
+        ],
+    );
+    let dot_git = normal.join(".git");
+    assert_eq!(
+        resolve_main_checkout(&client, &dot_git)
+            .await
+            .unwrap()
+            .unwrap()
+            .main_root,
+        None
+    );
+    assert!(
+        resolve_repository_identity(&client, &dot_git)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }

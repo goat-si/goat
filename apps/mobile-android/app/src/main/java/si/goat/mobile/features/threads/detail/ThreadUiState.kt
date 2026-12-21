@@ -308,7 +308,10 @@ internal fun parseMarkdownBlocks(raw: String): List<MarkdownBlock> {
                 is RichBlock.Fence -> add(MarkdownBlock.CodeBlock(block.info.ifBlank { null }, block.code))
                 else -> {
                     val end = blocks.getOrNull(index + 1)?.sourceOffset ?: raw.length
-                    add(MarkdownBlock.Paragraph(raw.substring(block.sourceOffset, end).trimEnd()))
+                    val start = block.sourceOffset.coerceIn(0, raw.length)
+                    val clampedEnd = end.coerceIn(start, raw.length)
+                    val fallbackText = raw.substring(start, clampedEnd).trimEnd()
+                    if (fallbackText.isNotEmpty()) add(MarkdownBlock.Paragraph(fallbackText))
                 }
             }
         }

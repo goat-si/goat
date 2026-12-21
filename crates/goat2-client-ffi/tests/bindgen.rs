@@ -145,8 +145,11 @@ fn swift_and_kotlin_bindings_generate_deterministically() {
         "public struct FfiCardQueryFilter",
         "public struct FfiCardQueryCursor",
         "public struct FfiShellCardsPage",
+        "public struct FfiLauncherCardSummary",
+        "public struct FfiProjectRootSummary",
         "public struct FfiShellSummary",
         "func queryCards(filter: FfiCardQueryFilter, cursor: FfiCardQueryCursor?, limit: UInt32) throws  -> FfiShellCardsPage",
+        "func getShellCards(keys: [FfiCacheShellCardKey]) throws  -> [FfiShellCardRecord]",
         "func shellSummary() throws  -> FfiShellSummary",
         "func syncShellDelta(",
         // M1-INT: Unified Megazord coordinator, all 10 M1 domains, consolidated DTOs, sync calls only.
@@ -271,8 +274,11 @@ fn swift_and_kotlin_bindings_generate_deterministically() {
         "data class FfiCardQueryFilter",
         "data class FfiCardQueryCursor",
         "data class FfiShellCardsPage",
+        "data class FfiLauncherCardSummary",
+        "data class FfiProjectRootSummary",
         "data class FfiShellSummary",
         "fun `queryCards`(`filter`: FfiCardQueryFilter, `cursor`: FfiCardQueryCursor?, `limit`: kotlin.UInt): FfiShellCardsPage",
+        "fun `getShellCards`(`keys`: List<FfiCacheShellCardKey>): List<FfiShellCardRecord>",
         "fun `shellSummary`(): FfiShellSummary",
         "fun `syncShellDelta`(",
         // M1-INT: Unified Megazord coordinator, all 10 M1 domains, consolidated DTOs, sync calls only.

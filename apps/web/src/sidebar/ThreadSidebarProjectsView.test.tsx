@@ -493,24 +493,23 @@ describe("ThreadSidebarProjectsView threads on other machines (lane goat2_remote
         [],
       );
       expect(groupsOf(host)).toEqual([
-        { key: "folder:@node-cc01:repo:github.com/lidge-jun/goat", name: "goat", path: null, machine: "cc-01", rows: ["clone", "main", "older", "unkeyed"] },
+        { key: "folder:repo:github.com/lidge-jun/goat", name: "goat", path: null, machine: "cc-01", rows: ["clone", "main", "older", "unkeyed"] },
       ]);
     });
 
-    it("names the parent folders of two repositories of one machine that share a folder name", () => {
+    it("unifies the same repository across machines while disambiguating distinct repositories sharing a folder name", () => {
       const host = render(
         [
           folderCard("ours", "/home/ubuntu/Developer/goat", { mainRoot: "/home/ubuntu/Developer/goat", repositoryKey: "github.com/lidge-jun/goat" }),
           folderCard("fork", "/home/ubuntu/forks/goat", { mainRoot: "/home/ubuntu/forks/goat", repositoryKey: "github.com/someone/goat" }),
-          // Another machine's goat keeps its plain name: the machine tells it apart.
+          // Another machine's checkout of the same repository merges into the unified cross-machine bucket.
           folderCard("lidge", "/home/ubuntu/Developer/goat", { mainRoot: "/home/ubuntu/Developer/goat", repositoryKey: "github.com/lidge-jun/goat", machine: { nodeId: "node-lidge", name: "lidge" } }),
         ],
         [],
       );
       expect(groupsOf(host)).toEqual([
-        { key: "folder:@node-cc01:repo:github.com/lidge-jun/goat", name: "goat", path: "Developer", machine: "cc-01", rows: ["ours"] },
-        { key: "folder:@node-cc01:repo:github.com/someone/goat", name: "goat", path: "forks", machine: "cc-01", rows: ["fork"] },
-        { key: "folder:@node-lidge:repo:github.com/lidge-jun/goat", name: "goat", path: null, machine: "lidge", rows: ["lidge"] },
+        { key: "folder:repo:github.com/lidge-jun/goat", name: "goat", path: "Developer", machine: null, rows: ["lidge", "ours"] },
+        { key: "folder:repo:github.com/someone/goat", name: "goat", path: "forks", machine: "cc-01", rows: ["fork"] },
       ]);
     });
 
@@ -520,7 +519,7 @@ describe("ThreadSidebarProjectsView threads on other machines (lane goat2_remote
         folderCard("older", "/home/ubuntu/.goat2/worktrees/goat/goat_lane-1a2b", { repositoryKey: "github.com/lidge-jun/goat" }),
         folderCard("other", "/home/ubuntu/Developer/beta", { mainRoot: "/home/ubuntu/Developer/beta" }),
       ];
-      const merged = "folder:@node-cc01:repo:github.com/lidge-jun/goat";
+      const merged = "folder:repo:github.com/lidge-jun/goat";
       const first = render(cards, []);
       act(() => first.querySelector<HTMLButtonElement>(`[data-project-group-toggle="${merged}"]`)!.click());
       expect(rowsOf(first, merged)).toEqual([]);
@@ -535,10 +534,11 @@ describe("ThreadSidebarProjectsView threads on other machines (lane goat2_remote
       expect(window.localStorage.getItem("goat2:sidebar:collapsed-projects")).toBeNull();
     });
 
-    it("keeps a folder collapsed under its earlier key once its bucket merges by repository, until it is opened", () => {
-      const legacy = "folder:@node-cc01:/home/ubuntu/Developer/goat";
-      window.localStorage.setItem("goat2:sidebar:collapsed-projects", JSON.stringify([legacy]));
-      const merged = "folder:@node-cc01:repo:github.com/lidge-jun/goat";
+    it("keeps a folder collapsed under its earlier per-folder or per-machine repo key once merged, until opened", () => {
+      const legacyFolder = "folder:@node-cc01:/home/ubuntu/Developer/goat";
+      const legacyScopedRepo = "folder:@node-cc01:repo:github.com/lidge-jun/goat";
+      window.localStorage.setItem("goat2:sidebar:collapsed-projects", JSON.stringify([legacyFolder, legacyScopedRepo]));
+      const merged = "folder:repo:github.com/lidge-jun/goat";
       const host = render(
         [
           folderCard("main", "/home/ubuntu/Developer/goat", { mainRoot: "/home/ubuntu/Developer/goat", repositoryKey: "github.com/lidge-jun/goat" }),

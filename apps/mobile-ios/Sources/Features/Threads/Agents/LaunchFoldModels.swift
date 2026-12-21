@@ -12,11 +12,43 @@ public struct LaunchGroupSummary: Sendable, Equatable { public var count: Int; p
 public struct LaunchGroupLayout<Child: Sendable>: Sendable { public var shown: [Child]; public var hiddenCount: Int }
 extension LaunchGroupLayout: Equatable where Child: Equatable {}
 
-public func summarizeLaunchGroup(_ states: [LaunchChildState], unsent: Int = 0) -> LaunchGroupSummary {
-    let running = states.filter { $0 == .working }.count
-    let attention = states.filter { $0 == .attention }.count
-    let count = states.count + max(unsent, 0)
-    return buildLaunchGroupSummary(count: count, running: running, attention: attention, states: states)
+public func summarizeLaunchGroup(
+    _ states: [LaunchChildState],
+    unsent: Int = 0,
+    totalCount: Int? = nil,
+    runningCount: Int? = nil,
+    attentionCount: Int? = nil,
+    unloadedCount: Int = 0
+) -> LaunchGroupSummary {
+    let loadedRunning = states.filter { $0 == .working }.count
+    let loadedAttention = states.filter { $0 == .attention }.count
+    let inferredCount = states.count + max(max(unsent, 0), max(unloadedCount, 0))
+    let count = max(max(totalCount ?? 0, 0), inferredCount)
+    let attention = min(max(loadedAttention, max(attentionCount ?? 0, 0)), count)
+    let running = min(max(loadedRunning, max(runningCount ?? 0, 0)), max(0, count - attention))
+    var parts = ["\(count) \(count == 1 ? "thread" : "threads")"]
+    if running > 0 { parts.append("\(running) running") }
+    if attention > 0 { parts.append("\(attention) \(attention == 1 ? "needs" : "need") you") }
+    let dots: [LaunchChildState]
+    if !states.isEmpty {
+        dots = Array(states.prefix(LaunchFoldConstants.maxDots))
+    } else {
+        let dotCount = min(LaunchFoldConstants.maxDots, count)
+        let attentionDots = min(attention, dotCount)
+        let workingDots = min(running, max(0, dotCount - attentionDots))
+        let finishedDots = max(0, dotCount - attentionDots - workingDots)
+        dots = Array(repeating: .attention, count: attentionDots)
+            + Array(repeating: .working, count: workingDots)
+            + Array(repeating: .finished, count: finishedDots)
+    }
+    return LaunchGroupSummary(
+        count: count,
+        running: running,
+        attention: attention,
+        states: states,
+        text: parts.joined(separator: " · "),
+        dots: dots
+    )
 }
 
 /// Summarizes loaded child states while rolling up host-authoritative `ThreadChildCounts` when larger
@@ -121,12 +153,27 @@ public func staysFoldedUnderLauncher(childLift: LaunchLift?, childSettled: Bool,
     let finished = childLift == nil || childLift == .unseen
     return !(finished && launcherSettled && !childSettled)
 }
-public func layoutLaunchGroup<Child: Sendable>(_ children: [Child], expanded: Bool, limit: Int = 25, routeIndex: Int? = nil, unsent: Int = 0) -> LaunchGroupLayout<Child> {
+public func layoutLaunchGroup<Child: Sendable>(
+    _ children: [Child],
+    expanded: Bool,
+    limit: Int = 25,
+    routeIndex: Int? = nil,
+    unsent: Int = 0,
+    totalCount: Int? = nil,
+    unloadedCount: Int = 0
+) -> LaunchGroupLayout<Child> {
     guard expanded else { return LaunchGroupLayout(shown: [], hiddenCount: 0) }
     let bounded = max(limit, 0)
     var shown = Array(children.prefix(min(bounded, children.count)))
     if let routeIndex, routeIndex >= bounded, children.indices.contains(routeIndex) { shown.append(children[routeIndex]) }
-    return LaunchGroupLayout(shown: shown, hiddenCount: children.count - shown.count + unsent)
+    let loadedHidden = max(0, children.count - shown.count)
+    let remainingUnloaded: Int
+    if let totalCount {
+        remainingUnloaded = max(0, totalCount - children.count)
+    } else {
+        remainingUnloaded = max(max(unsent, 0), max(unloadedCount, 0))
+    }
+    return LaunchGroupLayout(shown: shown, hiddenCount: loadedHidden + remainingUnloaded)
 }
 public func launchMoreLabel(hidden: Int) -> (text: String, accessibility: String) {
     let next = min(LaunchFoldConstants.page, max(hidden, 0))

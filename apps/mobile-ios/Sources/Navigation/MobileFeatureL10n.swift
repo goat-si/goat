@@ -42,6 +42,23 @@ public enum MobileFeatureL10n {
         case settingsChecklistCollapsed = "settings_checklist_collapsed"
         case settingsChecklistExpanded = "settings_checklist_expanded"
         case machinesChangeMachine = "machines_change_machine"
+        case botReceiptRead = "bot_receipt_read"
+        case remoteReportCompleted = "remote_report_completed"
+        case remoteReportInProgress = "remote_report_in_progress"
+        case remoteReportNeedsInput = "remote_report_needs_input"
+        case remoteReportFailed = "remote_report_failed"
+        case remoteReportFallback = "remote_report_fallback"
+        case remoteReportObservedByGoat = "remote_report_observed_by_goat"
+        case threadDeliverySentBy = "thread_delivery_sent_by"
+        case threadDeliveryCrossThread = "thread_delivery_cross_thread"
+        case threadDeliveryWatchdog = "thread_delivery_watchdog"
+        case threadDeliveryRuntimeNote = "thread_delivery_runtime_note"
+        case threadDeliveryReport = "thread_delivery_report"
+        case threadDeliveryDecision = "thread_delivery_decision"
+        case threadDeliverySystem = "thread_delivery_system"
+        case botLoadEarlierMessages = "bot_load_earlier_messages"
+        case botLoadingEarlierMessages = "bot_loading_earlier_messages"
+        case botOlderHistoryRetry = "bot_older_history_retry"
 
         public var englishValue: String {
             switch self {
@@ -80,6 +97,23 @@ public enum MobileFeatureL10n {
             case .settingsChecklistCollapsed: return "Collapsed"
             case .settingsChecklistExpanded: return "Expanded"
             case .machinesChangeMachine: return "Change machine"
+            case .botReceiptRead: return "Read · %@"
+            case .remoteReportCompleted: return "Completed"
+            case .remoteReportInProgress: return "In progress"
+            case .remoteReportNeedsInput: return "Needs input"
+            case .remoteReportFailed: return "Failed"
+            case .remoteReportFallback: return "Report"
+            case .remoteReportObservedByGoat: return "Observed by GOAT"
+            case .threadDeliverySentBy: return "Sent by %@"
+            case .threadDeliveryCrossThread: return "Update from another thread"
+            case .threadDeliveryWatchdog: return "Watchdog notice"
+            case .threadDeliveryRuntimeNote: return "Runtime note"
+            case .threadDeliveryReport: return "Thread report"
+            case .threadDeliveryDecision: return "Decision update"
+            case .threadDeliverySystem: return "System update"
+            case .botLoadEarlierMessages: return "Load earlier messages"
+            case .botLoadingEarlierMessages: return "Loading earlier messages…"
+            case .botOlderHistoryRetry: return "Couldn't load earlier messages · Tap to retry"
             }
         }
 
@@ -120,6 +154,23 @@ public enum MobileFeatureL10n {
             case .settingsChecklistCollapsed: return "접힘"
             case .settingsChecklistExpanded: return "펼쳐짐"
             case .machinesChangeMachine: return "기기 변경"
+            case .botReceiptRead: return "읽음 · %@"
+            case .remoteReportCompleted: return "완료"
+            case .remoteReportInProgress: return "진행 중"
+            case .remoteReportNeedsInput: return "입력 필요"
+            case .remoteReportFailed: return "실패"
+            case .remoteReportFallback: return "보고서"
+            case .remoteReportObservedByGoat: return "GOAT가 감지함"
+            case .threadDeliverySentBy: return "%@에서 보냄"
+            case .threadDeliveryCrossThread: return "다른 스레드에서 온 업데이트"
+            case .threadDeliveryWatchdog: return "워치독 알림"
+            case .threadDeliveryRuntimeNote: return "런타임 메모"
+            case .threadDeliveryReport: return "스레드 보고"
+            case .threadDeliveryDecision: return "결정 업데이트"
+            case .threadDeliverySystem: return "시스템 업데이트"
+            case .botLoadEarlierMessages: return "이전 메시지 불러오기"
+            case .botLoadingEarlierMessages: return "이전 메시지 불러오는 중…"
+            case .botOlderHistoryRetry: return "이전 메시지를 불러오지 못했어요 · 탭하여 다시 시도"
             }
         }
     }
@@ -137,5 +188,10 @@ public enum MobileFeatureL10n {
     public static func format(_ key: Key, locale: Locale = GoatL10n.activeLocale, _ first: Int, _ second: Int) -> String {
         let template = string(key, locale: locale)
         return String(format: template, locale: locale, Int64(first), Int64(second))
+    }
+
+    public static func formatString(_ key: Key, locale: Locale = GoatL10n.activeLocale, _ arg: String) -> String {
+        let template = string(key, locale: locale)
+        return String(format: template, locale: locale, arg)
     }
 }

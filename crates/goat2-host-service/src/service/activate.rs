@@ -137,7 +137,7 @@ fn restore_launchers_with(
 ) -> Vec<String> {
     let mut notes = Vec::new();
     let versions = prefix.join("versions");
-    for name in ["goat2-host", "goat2", "goat2-pen"] {
+    for name in ["goat2-host", "goat2", "goat2-pen", "goat2-pen-rust"] {
         let slot = bin.join(name);
         let failed_file = std::fs::canonicalize(versions.join(failed).join(name)).ok();
         let names_failed = |path: &Path| {
@@ -298,7 +298,7 @@ mod tests {
         for version in versions {
             let dir = prefix.join("versions").join(version);
             std::fs::create_dir_all(&dir).unwrap();
-            for name in ["goat2-host", "goat2", "goat2-pen"] {
+            for name in ["goat2-host", "goat2", "goat2-pen", "goat2-pen-rust"] {
                 std::fs::write(dir.join(name), version).unwrap();
             }
         }

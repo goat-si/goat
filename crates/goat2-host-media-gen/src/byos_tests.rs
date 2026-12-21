@@ -626,7 +626,11 @@ async fn grok_cli_enforces_sandbox_scrubs_ocx_env_reads_confined_output_and_bloc
             .iter()
             .find(|s| s.program == "grok" && s.args.contains(&"-p".to_owned()))
             .expect("grok -p spec recorded");
-        assert!(exec_spec.args.windows(2).any(|w| w == ["-m", "auto"]));
+        assert!(
+            exec_spec.args.windows(2).any(|w| w == ["-m", "grok-build"]),
+            "expected discovered default model from `grok models`, got {:?}",
+            exec_spec.args
+        );
         assert!(
             exec_spec
                 .args

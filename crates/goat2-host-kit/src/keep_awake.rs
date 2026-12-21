@@ -2,7 +2,7 @@
 //! and `KeepAwake.test.ts:25-115,246-285` at 916b5ccc1b2. Activity integration is GOAT 2-specific.
 #[cfg(not(windows))]
 use std::process::Stdio;
-use std::{io, process::ExitStatus, time::Duration};
+use std::{io, process::ExitStatus, sync::Arc, time::Duration};
 #[cfg(not(windows))]
 use tokio::process::{Child, Command};
 use tokio::{
@@ -10,12 +10,23 @@ use tokio::{
     time::{Instant, sleep_until},
 };
 
+pub mod lease;
+pub use lease::{
+    ActivityLease, ActivityLeaseRegistry, DEFAULT_ACTIVITY_LEASE_TTL, DEFAULT_MAX_ACTIVITY_LEASES,
+    MAX_ACTIVITY_LEASE_TTL, watch_combined_activity,
+};
+
+use crate::power::{PowerState, PowerStateProvider, SystemPowerStateProvider};
+
 #[cfg(any(windows, test))]
 mod power;
 #[cfg(windows)]
 use power::acquire;
 #[cfg(windows)]
 type Inhibitor = power::Request<std::os::windows::io::OwnedHandle>;
+
+/// Default interval between battery-level safety checks while a hold is active or battery-blocked.
+pub const DEFAULT_POWER_POLL_INTERVAL: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Level {
@@ -205,9 +216,23 @@ pub async fn run(
 
 /// A desktop-control assertion upgrades the inhibitor to display, independent of run activity.
 pub async fn run_with_display(
+    enabled: watch::Receiver<bool>,
+    active: watch::Receiver<bool>,
+    display: watch::Receiver<bool>,
+    shutdown: watch::Receiver<bool>,
+) {
+    let (_display_setting_tx, display_setting) = watch::channel(false);
+    run_with_display_setting(enabled, active, display_setting, display, shutdown).await;
+}
+
+/// Runs keep-awake with both the user's `keep_awake_display` setting (which upgrades active holds
+/// to [`Level::Display`] without keeping the screen awake while idle) and an optional independent
+/// desktop-control `display_override`.
+pub async fn run_with_display_setting(
     mut enabled: watch::Receiver<bool>,
     mut active: watch::Receiver<bool>,
-    mut display: watch::Receiver<bool>,
+    mut display_setting: watch::Receiver<bool>,
+    mut display_override: watch::Receiver<bool>,
     mut shutdown: watch::Receiver<bool>,
 ) {
     if !supports_keep_awake(std::env::consts::OS) {
@@ -216,11 +241,14 @@ pub async fn run_with_display(
     let _sleep_monitor = crate::sleep_monitor::start_platform_sleep_monitor(
         crate::sleep_monitor::global_sleep_event_bus(),
     );
-    run_with(
+    run_with_power(
         &mut enabled,
         &mut active,
-        &mut display,
+        &mut display_setting,
+        &mut display_override,
         &mut shutdown,
+        Arc::new(SystemPowerStateProvider),
+        DEFAULT_POWER_POLL_INTERVAL,
         acquire,
         Duration::from_secs(60),
         Duration::from_secs(5),
@@ -228,11 +256,76 @@ pub async fn run_with_display(
     .await;
 }
 
+/// Spawns the host keep-awake coordinator combining active agent runs, remote-client
+/// [`ActivityLeaseRegistry`] leases, `keep_awake_while_agents_work` / `keep_awake_display`
+/// settings, and the low-battery `< 20%` safety guard.
+pub fn spawn_host_keep_awake(
+    runs: watch::Receiver<usize>,
+    leases: Arc<ActivityLeaseRegistry>,
+    settings: watch::Receiver<goat2_contracts::HostSettings>,
+    production: bool,
+) -> (watch::Sender<bool>, tokio::task::JoinHandle<()>) {
+    let (activity_rx, activity_bridge) = watch_combined_activity(runs, leases);
+    let (enabled_rx, display_rx, settings_bridge) = keep_awake_settings_watch(settings, production);
+    let (_override_tx, override_rx) = watch::channel(false);
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let task = tokio::spawn(async move {
+        let _keep_override_open = _override_tx;
+        run_with_display_setting(enabled_rx, activity_rx, display_rx, override_rx, stop_rx).await;
+        settings_bridge.abort();
+        let _ = settings_bridge.await;
+        activity_bridge.abort();
+        let _ = activity_bridge.await;
+    });
+    (stop_tx, task)
+}
+
+#[cfg(all(test, unix))]
 async fn run_with<F>(
     enabled: &mut watch::Receiver<bool>,
     active: &mut watch::Receiver<bool>,
     display: &mut watch::Receiver<bool>,
     shutdown: &mut watch::Receiver<bool>,
+    acquire: F,
+    grace: Duration,
+    initial_backoff: Duration,
+) where
+    F: Fn(Level) -> io::Result<Inhibitor>,
+{
+    struct NeverLowBattery;
+    impl PowerStateProvider for NeverLowBattery {
+        fn power_state(&self) -> PowerState {
+            PowerState {
+                on_battery: Some(false),
+                battery_percent: Some(100),
+            }
+        }
+    }
+    let (_display_setting_tx, mut display_setting) = watch::channel(false);
+    run_with_power(
+        enabled,
+        active,
+        &mut display_setting,
+        display,
+        shutdown,
+        Arc::new(NeverLowBattery),
+        DEFAULT_POWER_POLL_INTERVAL,
+        acquire,
+        grace,
+        initial_backoff,
+    )
+    .await;
+}
+
+#[allow(clippy::too_many_arguments)] // discipline-allow: suppression-reason explicit channels and injectable power/acquire dependencies for deterministic unit testing
+async fn run_with_power<F>(
+    enabled: &mut watch::Receiver<bool>,
+    active: &mut watch::Receiver<bool>,
+    display_setting: &mut watch::Receiver<bool>,
+    display_override: &mut watch::Receiver<bool>,
+    shutdown: &mut watch::Receiver<bool>,
+    power: Arc<dyn PowerStateProvider>,
+    power_poll_interval: Duration,
     acquire: F,
     grace: Duration,
     initial_backoff: Duration,
@@ -245,18 +338,58 @@ async fn run_with<F>(
     let mut backoff = initial_backoff;
     let mut level: Option<Level> = None;
     let mut degraded = None;
+    let mut low_battery_blocked = false;
     loop {
         if *shutdown.borrow() {
             break;
         }
-        let wanted = if *display.borrow() {
+        let is_enabled = *enabled.borrow();
+        let wanted = if *display_override.borrow() {
             Some(Level::Display)
         } else if *active.borrow() {
-            Some(Level::Idle)
+            Some(if *display_setting.borrow() {
+                Level::Display
+            } else {
+                Level::Idle
+            })
         } else {
             None
         };
-        let next = if !*enabled.borrow() {
+        let needs_power_check = is_enabled && (wanted.is_some() || level.is_some());
+        let low_battery = if needs_power_check {
+            let state = power.power_state();
+            if state.is_low_battery() {
+                if held.is_some() {
+                    tracing::warn!(
+                        battery_percent = ?state.battery_percent,
+                        threshold = PowerState::LOW_BATTERY_THRESHOLD_PERCENT,
+                        "releasing keep-awake assertion due to low battery"
+                    );
+                } else if !low_battery_blocked && wanted.is_some() {
+                    tracing::info!(
+                        battery_percent = ?state.battery_percent,
+                        threshold = PowerState::LOW_BATTERY_THRESHOLD_PERCENT,
+                        "declining keep-awake assertion while on low battery"
+                    );
+                }
+                low_battery_blocked = true;
+                true
+            } else {
+                if low_battery_blocked {
+                    tracing::info!(
+                        on_battery = ?state.on_battery,
+                        battery_percent = ?state.battery_percent,
+                        "power state recovered; keep-awake assertions re-enabled"
+                    );
+                    low_battery_blocked = false;
+                }
+                false
+            }
+        } else {
+            low_battery_blocked = false;
+            false
+        };
+        let next = if !is_enabled || low_battery {
             None
         } else if wanted.is_none() && level.is_some() {
             let deadline = grace_until.get_or_insert_with(|| Instant::now() + grace);
@@ -264,7 +397,7 @@ async fn run_with<F>(
         } else {
             wanted
         };
-        if wanted.is_some() || next.is_none() {
+        if low_battery || wanted.is_some() || next.is_none() {
             grace_until = None;
         }
         if next != level {
@@ -302,13 +435,30 @@ async fn run_with<F>(
                 }
             }
         }
+        let power_check_at =
+            (is_enabled && (wanted.is_some() || level.is_some()) && !power_poll_interval.is_zero())
+                .then(|| Instant::now() + power_poll_interval);
         tokio::select! {
             changed = enabled.changed() => if changed.is_err() { break; },
             changed = active.changed() => if changed.is_err() { break; },
-            changed = display.changed() => if changed.is_err() { break; },
+            changed = display_setting.changed() => if changed.is_err() { break; },
+            changed = display_override.changed() => if changed.is_err() { break; },
             changed = shutdown.changed() => if changed.is_err() { break; },
-            _ = async { sleep_until(grace_until.unwrap()).await }, if grace_until.is_some() => {},
-            _ = async { sleep_until(retry_at.unwrap()).await }, if retry_at.is_some() => { retry_at = None; },
+            _ = async {
+                if let Some(deadline) = grace_until {
+                    sleep_until(deadline).await;
+                }
+            }, if grace_until.is_some() => {},
+            _ = async {
+                if let Some(deadline) = retry_at {
+                    sleep_until(deadline).await;
+                }
+            }, if retry_at.is_some() => { retry_at = None; },
+            _ = async {
+                if let Some(deadline) = power_check_at {
+                    sleep_until(deadline).await;
+                }
+            }, if power_check_at.is_some() => {},
             result = async { exited(held.as_mut().unwrap()).await }, if held.is_some() => {
                 let hold = held.take().expect("observed inhibitor");
                 degraded = match result {
@@ -343,40 +493,62 @@ fn report_degraded(reason: Degraded, level: Level) {
     );
 }
 
+/// Watches both `keep_awake_while_agents_work` and `keep_awake_display` from `HostSettings`.
+pub fn keep_awake_settings_watch(
+    mut settings: tokio::sync::watch::Receiver<goat2_contracts::HostSettings>,
+    production: bool,
+) -> (
+    tokio::sync::watch::Receiver<bool>,
+    tokio::sync::watch::Receiver<bool>,
+    tokio::task::JoinHandle<()>,
+) {
+    let initial = settings.borrow().clone();
+    let mut enabled = production && initial.keep_awake_while_agents_work;
+    let mut keep_display = production && initial.keep_awake_display;
+    tracing::info!(
+        enabled,
+        keep_display,
+        "keep-awake {} by setting",
+        if enabled { "enabled" } else { "disabled" }
+    );
+    let (enabled_tx, enabled_rx) = tokio::sync::watch::channel(enabled);
+    let (display_tx, display_rx) = tokio::sync::watch::channel(keep_display);
+    let task = tokio::spawn(async move {
+        while settings.changed().await.is_ok() {
+            let current = settings.borrow_and_update().clone();
+            let next_enabled = production && current.keep_awake_while_agents_work;
+            let next_display = production && current.keep_awake_display;
+            if next_enabled != enabled || next_display != keep_display {
+                enabled = next_enabled;
+                keep_display = next_display;
+                tracing::info!(
+                    enabled,
+                    keep_display,
+                    "keep-awake {} by setting",
+                    if enabled { "enabled" } else { "disabled" }
+                );
+            }
+            enabled_tx.send_replace(enabled);
+            display_tx.send_replace(keep_display);
+        }
+    });
+    (enabled_rx, display_rx, task)
+}
+
 // v1 KeepAwake.ts:189-199: settings changes take effect during a run.
 pub fn keep_awake_setting_watch(
-    mut settings: tokio::sync::watch::Receiver<goat2_contracts::HostSettings>,
+    settings: tokio::sync::watch::Receiver<goat2_contracts::HostSettings>,
     production: bool,
 ) -> (
     tokio::sync::watch::Receiver<bool>,
     tokio::task::JoinHandle<()>,
 ) {
-    let mut enabled = production && settings.borrow().keep_awake_while_agents_work;
-    tracing::info!(
-        enabled,
-        "keep-awake {} by setting",
-        if enabled { "enabled" } else { "disabled" }
-    );
-    let (tx, rx) = tokio::sync::watch::channel(enabled);
-    let task = tokio::spawn(async move {
-        while settings.changed().await.is_ok() {
-            let setting = settings.borrow_and_update().keep_awake_while_agents_work;
-            let new = production && setting;
-            if new != enabled {
-                enabled = new;
-                tracing::info!(
-                    enabled,
-                    "keep-awake {} by setting",
-                    if enabled { "enabled" } else { "disabled" }
-                );
-            }
-            tx.send_replace(enabled);
-        }
-        // If the settings store drops while the host runs (currently only at teardown), this
-        // bridge ends and drops the enabled sender; keep_awake::run then ends, stopping keep-awake.
-    });
-    (rx, task)
+    let (enabled_rx, _display_rx, task) = keep_awake_settings_watch(settings, production);
+    (enabled_rx, task)
 }
+
+#[cfg(test)]
+mod extra_tests;
 
 #[cfg(test)]
 mod tests {

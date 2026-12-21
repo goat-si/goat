@@ -131,6 +131,13 @@ autoResumeLimitedThreads: boolean,
  */
 keepAwakeWhileAgentsWork: boolean,
 /**
+ * Also prevent display sleep (`Level::Display`) while keep-awake assertions are active
+ * (default false; persisted in settings.json). Left out of the JSON while false so the
+ * default costs no settings bytes. A person's setting: only the local UI's `update_settings`
+ * changes it.
+ */
+keepAwakeDisplay?: boolean,
+/**
  * Connections on this network (docs/design/pen-lan-off.md, owner decision 2026-12-07): Pen's direct LAN listener
  * and LAN discovery. Absent until the first start after the update decides it once from Pen's advice (rule 5);
  * a person's setting from then on, changed only by the local UI's `update_settings`. Never on on Windows.

@@ -14,6 +14,9 @@ public struct GoatBotChatView: View {
     @State private var approvalsHeight: CGFloat = 0
     @State private var isFindOpen = false
     @State private var findViewModel = ConversationFindViewModel()
+    @State private var anchorState = GoatBotFeedAnchorState()
+
+    static let bottomAnchorID = "goat-bot-feed-bottom"
 
     public init(viewModel: GoatBotFullViewModel) {
         self.init(viewModel: viewModel, staticLayout: false)
@@ -267,22 +270,189 @@ public struct GoatBotChatView: View {
                 .foregroundStyle(palette.danger.color)
                 .buttonStyle(.plain)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-        case .loading where viewModel.rows.isEmpty:
+        case .idle where viewModel.rows.isEmpty, .loading where viewModel.rows.isEmpty:
             ProgressView()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         default:
             if staticLayout {
                 feedStack(width: feedWidth)
             } else {
-                ScrollView {
-                    feedStack(width: feedWidth)
+                liveScrollFeed
+            }
+        }
+    }
+
+    private var initialScrollAnchorKey: String {
+        let chatKey = viewModel.chatID ?? "main"
+        let hasItems = !viewModel.feedItems.isEmpty
+        return "\(chatKey)|\(hasItems)"
+    }
+
+    private func anchorToBottom(proxy: ScrollViewProxy) {
+        if let lastItemID = viewModel.feedItems.last?.id {
+            proxy.scrollTo(lastItemID, anchor: .bottom)
+        }
+        proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
+    }
+
+    private func loadOlderHistoryPreservingAnchor(proxy: ScrollViewProxy) async {
+        // Anchor on the first stable message row ID (NOT `feedItems.first?.id`, which is an
+        // ephemeral `.dayStamp` that disappears when prepended messages fall within `stampGap`).
+        let anchorID = viewModel.rows.first?.id
+        await viewModel.loadOlderHistory()
+        if let anchorID, !viewModel.rows.isEmpty {
+            proxy.scrollTo(anchorID, anchor: .top)
+        }
+    }
+
+    @ViewBuilder
+    private func olderHistoryHeader(proxy: ScrollViewProxy) -> some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        HStack {
+            Spacer(minLength: 0)
+            if viewModel.isLoadingOlderHistory {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text(MobileFeatureL10n.string(.botLoadingEarlierMessages, locale: effectiveLocale))
+                        .font(.caption)
+                        .foregroundStyle(palette.foregroundMuted.color)
                 }
-                .defaultScrollAnchor(.bottom)
-                .scrollDismissesKeyboard(.interactively)
-                .refreshable {
+                .padding(.vertical, 10)
+            } else if viewModel.olderHistoryError != nil {
+                Button {
+                    Task { await loadOlderHistoryPreservingAnchor(proxy: proxy) }
+                } label: {
+                    Text(MobileFeatureL10n.string(.botOlderHistoryRetry, locale: effectiveLocale))
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(palette.danger.color)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                }
+                .buttonStyle(.plain)
+            } else {
+                Button {
+                    Task { await loadOlderHistoryPreservingAnchor(proxy: proxy) }
+                } label: {
+                    Text(MobileFeatureL10n.string(.botLoadEarlierMessages, locale: effectiveLocale))
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                }
+                .buttonStyle(.plain)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.bottom, 6)
+        .id("goat-bot-older-history-header")
+        .onAppear {
+            guard !anchorState.isFollowingBottom,
+                  viewModel.hasOlderHistory,
+                  !viewModel.isLoadingOlderHistory,
+                  viewModel.olderHistoryError == nil else {
+                return
+            }
+            Task { await loadOlderHistoryPreservingAnchor(proxy: proxy) }
+        }
+    }
+
+    private var liveScrollFeed: some View {
+        let chatID = viewModel.chatID ?? "main"
+        let contentWidth = max(0, feedWidth - 2 * GoatBotFullMetrics.feedGutter)
+        return ScrollViewReader { proxy in
+            ScrollView {
+                // Place `LazyVStack` DIRECTLY inside `ScrollView` (matching `ThreadFeedScrollView.swift:90`)
+                // so iOS never miscomputes lazy viewport bounds on 15-page main-bot histories.
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if !viewModel.rows.isEmpty,
+                       viewModel.hasOlderHistory || viewModel.isLoadingOlderHistory || viewModel.olderHistoryError != nil {
+                        olderHistoryHeader(proxy: proxy)
+                    }
+                    if viewModel.rows.isEmpty, viewModel.loadPhase == .loaded, let bot = viewModel.bot {
+                        GoatBotEmptyChatView(
+                            botName: bot.name,
+                            isConnected: bot.isConnected,
+                            isMember: !bot.isMain,
+                            canSend: viewModel.chatCanSend
+                        ) { draft in
+                            viewModel.applyStarterDraft(draft)
+                        }
+                    } else {
+                        GoatBotChatFeedRows(
+                            viewModel: viewModel,
+                            width: contentWidth
+                        )
+                    }
+                    if let phase = viewModel.liveStatus {
+                        GoatBotLiveStatusFooter(phase: phase)
+                            .padding(.top, 8)
+                    }
+                    Color.clear
+                        .frame(height: 1)
+                        .id(Self.bottomAnchorID)
+                        .accessibilityHidden(true)
+                }
+                .scrollTargetLayout()
+                .padding(.horizontal, GoatBotFullMetrics.feedGutter)
+                .padding(.bottom, 12)
+            }
+            .id(chatID)
+            .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .defaultScrollAnchor(.bottom, for: .alignment)
+            .defaultScrollAnchor(anchorState.isFollowingBottom ? .bottom : .top, for: .sizeChanges)
+            .scrollDismissesKeyboard(.interactively)
+            .refreshable {
+                if viewModel.hasOlderHistory {
+                    await loadOlderHistoryPreservingAnchor(proxy: proxy)
+                } else {
                     await viewModel.refreshCurrentChat()
                 }
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { feedWidth = $0 }
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { newWidth in
+                let changed = abs(feedWidth - newWidth) > 0.5
+                feedWidth = newWidth
+                if changed, anchorState.isFollowingBottom, !anchorState.userScrolling, !viewModel.feedItems.isEmpty {
+                    anchorToBottom(proxy: proxy)
+                }
+            }
+            .onScrollPhaseChange { _, phase in
+                anchorState.handleScrollPhase(
+                    interacting: phase == .interacting,
+                    decelerating: phase == .decelerating
+                )
+            }
+            .onScrollGeometryChange(for: GoatBotFeedScrollGeometry.self) { geometry in
+                GoatBotFeedScrollGeometry.measure(
+                    offsetY: geometry.contentOffset.y,
+                    containerHeight: geometry.containerSize.height,
+                    contentHeight: geometry.contentSize.height,
+                    insetBottom: geometry.contentInsets.bottom
+                )
+            } action: { old, new in
+                if anchorState.handleGeometryChange(old: old, new: new), !viewModel.feedItems.isEmpty {
+                    anchorToBottom(proxy: proxy)
+                }
+            }
+            .onChange(of: initialScrollAnchorKey, initial: true) { _, key in
+                guard !viewModel.feedItems.isEmpty else { return }
+                guard anchorState.beginLanding(key: key) else { return }
+                anchorToBottom(proxy: proxy)
+            }
+            .task(id: initialScrollAnchorKey) {
+                guard !viewModel.feedItems.isEmpty else { return }
+                anchorToBottom(proxy: proxy)
+                await Task.yield()
+                if !Task.isCancelled && anchorState.isFollowingBottom && !anchorState.userScrolling && !viewModel.feedItems.isEmpty {
+                    anchorToBottom(proxy: proxy)
+                }
+            }
+            .onChange(of: viewModel.rows.last?.id) { _, lastID in
+                guard lastID != nil, anchorState.isFollowingBottom, !anchorState.userScrolling else { return }
+                anchorToBottom(proxy: proxy)
+            }
+            .onChange(of: viewModel.chatID) { _, _ in
+                anchorState.resetForChatSwitch()
             }
         }
     }
@@ -302,7 +472,7 @@ public struct GoatBotChatView: View {
                 GoatBotChatFeedContent(
                     viewModel: viewModel,
                     width: width - 2 * GoatBotFullMetrics.feedGutter,
-                    isLazy: !staticLayout
+                    isLazy: false
                 )
             }
             if let phase = viewModel.liveStatus {
@@ -517,6 +687,8 @@ struct GoatBotChatTabs: View {
                         LazyHStack(spacing: 4) { chipItems }
                             .padding(.horizontal, 12)
                     }
+                    .frame(height: GoatTokens.Layout.minTouchTarget)
+                    .fixedSize(horizontal: false, vertical: true)
                     .onChange(of: viewModel.chatID) { _, selectedID in
                         guard let selectedID else { return }
                         withAnimation(.easeOut(duration: 0.18)) {
@@ -526,6 +698,8 @@ struct GoatBotChatTabs: View {
                 }
             }
         }
+        .padding(.vertical, 4)
+        .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Chats")
     }
