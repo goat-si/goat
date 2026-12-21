@@ -69,15 +69,51 @@ public final class LiveRefreshCoalescer {
     }
 }
 
+/// Lazy root state holder created strictly once per mounted `GoatAppRootView` via `@StateObject`'s
+/// `@autoclosure`, preventing SwiftUI `WindowGroup` re-evaluations from eagerly allocating and leaking
+/// throwaway `WorkspaceViewModel` + `GoatNavigator` + destination registries on every frame.
+@MainActor
+private final class GoatAppRootContainer: ObservableObject {
+    let workspaceViewModel: WorkspaceViewModel
+    let draftLifecycleObserver: ComposerDraftLifecycleObserver
+
+    init(
+        client: any GoatCoreClientProtocol,
+        identity: GoatAppIdentity,
+        protectedDataGate: ProtectedDataGate?,
+        cutoverGate: BootstrapCutoverGate?,
+        migrator: LegacyExpoSecureStoreMigrator?,
+        draftStore: ComposerDraftStore
+    ) {
+        GoatAppRootView.rootContainerCreationCountForTesting &+= 1
+        let resolvedGate = cutoverGate ?? migrator.map { BootstrapCutoverGate(migrator: $0) }
+        let workspace = WorkspaceViewModel(
+            client: client,
+            identity: identity,
+            protectedDataGate: protectedDataGate,
+            cutoverGate: resolvedGate
+        )
+        GoatAppDestinations.register(into: workspace.navigator.registry, workspace: workspace)
+        self.workspaceViewModel = workspace
+        self.draftLifecycleObserver = ComposerDraftLifecycleObserver(store: draftStore)
+    }
+}
+
 /// Root SwiftUI container connecting `GoatAppIdentity`, `ProtectedDataGate`, shared `BootstrapCutoverGate`,
 /// `GoatCoreClientProtocol`, and `WorkspaceShellView`.
 public struct GoatAppRootView: View {
+    @MainActor
+    internal static var rootContainerCreationCountForTesting: Int = 0
+
     @Environment(\.colorScheme) private var systemColorScheme
     @Environment(\.scenePhase) private var scenePhase
-    @State private var workspaceViewModel: WorkspaceViewModel
-    @State private var draftLifecycleObserver: ComposerDraftLifecycleObserver
+    @StateObject private var container: GoatAppRootContainer
     private let draftStore: ComposerDraftStore
     private let memoryPressureHandler: GoatMemoryPressureHandler?
+
+    private var workspaceViewModel: WorkspaceViewModel {
+        container.workspaceViewModel
+    }
 
     public init(
         client: any GoatCoreClientProtocol = UnconfiguredGoatCoreClient(),
@@ -88,18 +124,16 @@ public struct GoatAppRootView: View {
         draftStore: ComposerDraftStore = .live,
         memoryPressureHandler: GoatMemoryPressureHandler? = nil
     ) {
-        let resolvedGate = cutoverGate ?? migrator.map { BootstrapCutoverGate(migrator: $0) }
-        let workspace = WorkspaceViewModel(
+        self.draftStore = draftStore
+        self.memoryPressureHandler = memoryPressureHandler
+        _container = StateObject(wrappedValue: GoatAppRootContainer(
             client: client,
             identity: identity,
             protectedDataGate: protectedDataGate,
-            cutoverGate: resolvedGate
-        )
-        GoatAppDestinations.register(into: workspace.navigator.registry, workspace: workspace)
-        _workspaceViewModel = State(initialValue: workspace)
-        self.draftStore = draftStore
-        self.memoryPressureHandler = memoryPressureHandler
-        _draftLifecycleObserver = State(initialValue: ComposerDraftLifecycleObserver(store: draftStore))
+            cutoverGate: cutoverGate,
+            migrator: migrator,
+            draftStore: draftStore
+        ))
     }
 
     public var body: some View {

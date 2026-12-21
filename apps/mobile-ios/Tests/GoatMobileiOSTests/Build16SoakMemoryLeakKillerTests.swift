@@ -877,4 +877,35 @@ final class Build16SoakMemoryLeakKillerTests: XCTestCase {
         XCTAssertTrue(hasEarlyRPC, "Memory trim must never drop active earlyRPCResponses")
         XCTAssertTrue(hasUpload, "Memory trim must preserve active uploadedAttachmentsByKey when count <= 64")
     }
+
+    @MainActor
+    func testLiveSoakP0_GoatAppRootViewInitIsLazyAndDoesNotLeakThrowawayWorkspaces() {
+        let before = GoatAppRootView.rootContainerCreationCountForTesting
+        for _ in 0..<50 {
+            _ = GoatAppRootView(client: PreviewGoatCoreClient(), identity: .preview)
+        }
+        XCTAssertEqual(
+            GoatAppRootView.rootContainerCreationCountForTesting,
+            before,
+            "GoatAppRootView.init must use lazy @StateObject autoclosure so WindowGroup re-evaluations allocate 0 throwaway WorkspaceViewModels"
+        )
+    }
+
+    @MainActor
+    func testLiveSoakP0_LiveSurfaceDestinationsRegisterDoesNotCreateNavigatorRetainCycle() {
+        weak var weakNavigator: GoatNavigator?
+        do {
+            let navigator = GoatNavigator(registry: GoatDestinationRegistry())
+            weakNavigator = navigator
+            LiveSurfaceDestinations.register(
+                into: navigator.registry,
+                navigator: navigator,
+                clients: LiveSurfaceClients.previewDemo
+            )
+            XCTAssertTrue(navigator.canOpen(.threadDevicePreview))
+            XCTAssertTrue(navigator.canOpen(.threadBrowserPreview))
+            XCTAssertNotNil(weakNavigator)
+        }
+        XCTAssertNil(weakNavigator, "LiveSurfaceDestinations.register must capture navigator weakly so GoatNavigator deallocates cleanly")
+    }
 }
