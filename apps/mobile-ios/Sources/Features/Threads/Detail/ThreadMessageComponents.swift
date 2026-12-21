@@ -158,23 +158,20 @@ public struct ThreadMessageCardView: View, Equatable {
     public var body: some View {
         // RN `renderMessageEntry.tsx:178-280`: `<remote_reports>` and internal/cross-thread/bot
         // delivery notices render as neutral collapsible recessed cards, NEVER raw tags or bare text.
-        if (message.role == .system || message.role == .user),
-           let remoteReports = ThreadRemoteReportsParser.parse(message.body) {
+        switch ThreadMessageClassificationCache.shared.classify(message: message) {
+        case .remoteReports(let remoteReports):
             ThreadRemoteReportsCardView(parsed: remoteReports)
-        } else if message.role == .system,
-                  let prWatch = ThreadPrWatchParser.parse(message.body) {
+        case .prWatch(let prWatch):
             ThreadPrWatchEventRowView(
                 wake: prWatch,
                 timestampLabel: ThreadMessageTimestamp.label(for: message)
             )
-        } else if message.role == .system,
-                  let boardWake = ThreadBoardWakeParser.parse(message.body) {
+        case .boardWake(let boardWake):
             ThreadBoardWakeEventRowView(
                 wake: boardWake,
                 timestampLabel: ThreadMessageTimestamp.label(for: message)
             )
-        } else if message.role == .system,
-                  let delivery = ThreadInternalDeliveryClassifier.classify(message: message) {
+        case .internalDelivery(let delivery):
             ThreadInternalDeliveryCardView(
                 presentation: delivery,
                 timestampLabel: ThreadMessageTimestamp.label(for: message),
@@ -182,23 +179,23 @@ public struct ThreadMessageCardView: View, Equatable {
                 inlineAttachmentIDs: message.inlineAttachmentIDs,
                 threadRef: activeThreadRef
             )
-        } else {
+        case .standard(let sanitizedBody):
             switch ThreadMessageSurfaceTier.tier(for: message.role) {
             case .l2UserBubble:
-                userBubbleBody
+                userBubbleBody(displayBody: sanitizedBody)
             case .l1FlatCanvas:
-                flatCanvasBody
+                flatCanvasBody(sanitizedBody: sanitizedBody)
             }
         }
     }
 
-    private var userBubbleBody: some View {
+    private func userBubbleBody(displayBody: String) -> some View {
         VStack(alignment: .trailing, spacing: 2) {
             UserBubbleShrinkWrapLayout(
                 maxWidthFraction: ThreadRNFeedStyle.userBubbleMaxWidthFraction,
                 fallbackMaxWidth: ThreadRNFeedStyle.userBubbleFallbackMaxWidth
             ) {
-                messageBodyContent(isMutedProse: false, insideBorderedSurface: true)
+                messageBodyContent(displayBody: displayBody, isMutedProse: false, insideBorderedSurface: true)
                     .threadMessageAttachments(
                         message.attachments,
                         threadRef: activeThreadRef,
@@ -227,12 +224,10 @@ public struct ThreadMessageCardView: View, Equatable {
         .frame(maxWidth: .infinity, alignment: .trailing)
     }
 
-    private var flatCanvasBody: some View {
-        let copyableBody = (message.role == .assistant || message.role == .system)
-            ? ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(message.body)
-            : message.body
-        return VStack(alignment: .leading, spacing: 10) {
+    private func flatCanvasBody(sanitizedBody: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
             messageBodyContent(
+                displayBody: sanitizedBody,
                 isMutedProse: message.role == .system,
                 insideBorderedSurface: false
             )
@@ -247,9 +242,9 @@ public struct ThreadMessageCardView: View, Equatable {
             if !message.isStreaming, showsAssistantMeta {
                 ThreadMessageFooterView(
                     alignment: .leading,
-                    copyText: copyableBody,
+                    copyText: sanitizedBody,
                     timestampLabel: ThreadMessageTimestamp.label(for: message),
-                    readText: canReadResponse ? copyableBody : nil
+                    readText: canReadResponse ? sanitizedBody : nil
                 )
             }
         }
@@ -267,10 +262,7 @@ public struct ThreadMessageCardView: View, Equatable {
     }
 
     @ViewBuilder
-    private func messageBodyContent(isMutedProse: Bool, insideBorderedSurface: Bool) -> some View {
-        let displayBody = (message.role == .assistant || message.role == .system)
-            ? ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(message.body)
-            : message.body
+    private func messageBodyContent(displayBody: String, isMutedProse: Bool, insideBorderedSurface: Bool) -> some View {
         Group {
             if let streamingTail {
                 StreamingMessageTailView(

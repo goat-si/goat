@@ -37,6 +37,7 @@ public struct ThreadRemoteReport: Sendable, Equatable, Identifiable {
     public let statusText: String
     public let observedByGoat: Bool
     public let body: String
+    public let preview: String
 
     public init(
         id: String,
@@ -56,10 +57,7 @@ public struct ThreadRemoteReport: Sendable, Equatable, Identifiable {
         self.statusText = statusText
         self.observedByGoat = observedByGoat
         self.body = body
-    }
-
-    public var preview: String {
-        ThreadRemoteReportsParser.previewText(for: body)
+        self.preview = ThreadRemoteReportsParser.previewText(for: body)
     }
 }
 
@@ -141,12 +139,11 @@ public enum ThreadRemoteReportsParser {
     /// lines, and `<USER_REQUEST>` / `<ADDITIONAL_METADATA>` protocol blocks outside fenced code blocks so raw closing
     /// tags NEVER leak into thread feed prose.
     public static func sanitizeLeakedProtocolTags(_ text: String) -> String {
-        let lower = text.lowercased()
-        guard lower.contains("remote_reports")
-            || lower.contains("<user_request")
-            || lower.contains("</user_request")
-            || lower.contains("<additional_metadata")
-            || lower.contains("</additional_metadata") else {
+        guard text.range(of: "remote_reports", options: .caseInsensitive) != nil
+            || text.range(of: "<user_request", options: .caseInsensitive) != nil
+            || text.range(of: "</user_request", options: .caseInsensitive) != nil
+            || text.range(of: "<additional_metadata", options: .caseInsensitive) != nil
+            || text.range(of: "</additional_metadata", options: .caseInsensitive) != nil else {
             return text
         }
 
