@@ -814,6 +814,41 @@ class Beta18LiveVoiceV2Test {
     }
 
     @Test
+    fun p0c9_concurrentCutPlaybackConfigureAndReleaseNeverDeadlock() = runBlocking {
+        val focus = FakeAudioFocus()
+        val engine = AndroidLiveVoiceAudioEngine(
+            permissionChecker = object : LiveVoicePermissionChecker {
+                override suspend fun requestRecordAudioPermission(): Boolean = true
+            },
+            captureFactory = { FakeCaptureHardware(chunks = emptyList()) },
+            echoCancelerFactory = { null },
+            playbackFactory = { rate -> FakePlaybackHardware(sampleRateHz = rate) },
+            audioFocus = focus,
+            ioDispatcher = Dispatchers.IO,
+        )
+        val chunk = pcmToneBytes(amplitude = 1_500, sampleCount = 160)
+        val done = CountDownLatch(2)
+        val t1 = Thread {
+            repeat(50) {
+                engine.playAudioChunk(chunk)
+                engine.cutPlayback()
+            }
+            done.countDown()
+        }
+        val t2 = Thread {
+            repeat(50) { i ->
+                engine.configurePlayback(if (i % 2 == 0) 16_000 else 24_000)
+                engine.releaseAll()
+            }
+            done.countDown()
+        }
+        t1.start()
+        t2.start()
+        assertTrue("Concurrent cutPlayback/configurePlayback/releaseAll must never deadlock", done.await(5, TimeUnit.SECONDS))
+        engine.releaseAll()
+    }
+
+    @Test
     fun p0c9_permissionDenialFailsWithMicDeniedWithoutOpeningHardwareOrSession() = runTest {
         val captureOpened = AtomicBoolean(false)
         val httpCalled = AtomicBoolean(false)

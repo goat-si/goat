@@ -507,11 +507,12 @@ class AndroidLiveVoiceAudioEngine(
 
     private fun configurePlaybackInternal(sampleRateHz: Int) {
         val targetRate = sampleRateHz.takeIf { it in 8_000..48_000 } ?: LIVE_VOICE_DEFAULT_PLAYBACK_SAMPLE_RATE_HZ
-        synchronized(lock) {
+        val detached = synchronized(lock) {
             if (playbackSampleRateHz == targetRate && playbackHardware != null) return
             playbackSampleRateHz = targetRate
-            stopPlaybackLocked()
+            detachPlaybackLocked()
         }
+        finishStopPlayback(detached)
     }
 
     override fun playAudioChunk(pcm16Bytes: ByteArray) {
@@ -537,10 +538,9 @@ class AndroidLiveVoiceAudioEngine(
     }
 
     override fun cutPlayback() {
-        val channelToDrain: Channel<QueuedPcmChunk>?
+        val channelToDrain = synchronized(lock) { playbackChannel }
         synchronized(playbackControlLock) {
             playbackEpoch.incrementAndGet()
-            channelToDrain = synchronized(lock) { playbackChannel }
         }
         if (channelToDrain != null) {
             while (channelToDrain.tryReceive().isSuccess) {
@@ -552,10 +552,10 @@ class AndroidLiveVoiceAudioEngine(
         }
     }
 
-    /** Executes serialized pause+flush immediately (used by barge-in and focus loss). */
+    /** Executes serialized pause+flush immediately without nesting [lock] and [playbackControlLock]. */
     internal fun flushPlaybackHardware() {
+        val hw = synchronized(lock) { playbackHardware }
         synchronized(playbackControlLock) {
-            val hw = synchronized(lock) { playbackHardware }
             hw?.pauseAndFlush()
         }
     }
@@ -564,18 +564,19 @@ class AndroidLiveVoiceAudioEngine(
         playbackEpoch.incrementAndGet()
         capturing.set(false)
         controlScope.launch {
-            val prevScope: CoroutineScope
-            synchronized(lock) {
+            val (prevScope, detachedPlayback) = synchronized(lock) {
                 stopCaptureLocked()
-                stopPlaybackLocked()
+                val pb = detachPlaybackLocked()
                 if (focusHeld) {
                     audioFocus.abandonFocus()
                     focusHeld = false
                 }
                 focusSuppressed.set(false)
-                prevScope = workerScope
+                val prev = workerScope
                 workerScope = CoroutineScope(SupervisorJob() + ioDispatcher)
+                prev to pb
             }
+            finishStopPlayback(detachedPlayback)
             prevScope.cancel()
         }
     }
@@ -672,12 +673,20 @@ class AndroidLiveVoiceAudioEngine(
         }
     }
 
-    private fun stopPlaybackLocked() {
+    private fun detachPlaybackLocked(): Pair<LiveVoicePlaybackHardware?, Job?> {
         playbackChannel?.close()
         playbackChannel = null
         val job = playbackJob
         playbackJob = null
         val hw = playbackHardware
+        if (job == null) {
+            playbackHardware = null
+        }
+        return hw to job
+    }
+
+    private fun finishStopPlayback(detached: Pair<LiveVoicePlaybackHardware?, Job?>) {
+        val (hw, job) = detached
         synchronized(playbackControlLock) {
             // Unblock JNI writePcm16 first; worker finally handles native release().
             hw?.pauseAndFlush()
@@ -687,7 +696,6 @@ class AndroidLiveVoiceAudioEngine(
             synchronized(playbackControlLock) {
                 runCatching { hw?.release() }
             }
-            playbackHardware = null
         }
     }
 }
