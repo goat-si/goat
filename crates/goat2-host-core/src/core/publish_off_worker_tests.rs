@@ -84,49 +84,70 @@ fn appends_waiting_for_a_publish_order_leave_the_async_workers_free() {
     assert_eq!(host.inner.store.card(&id).unwrap().applied_seq, 3);
 }
 
-/// An append held inside the store's sync barrier (after its redaction) no longer holds the approval
-/// values' publication guard: a registration goes through, and the append still returns only after
-/// its sync.
+/// An append held inside its disk sync is a publication in flight. A registration of a new value is
+/// live for redaction at once but returns only after that append was published; meanwhile another
+/// thread's append is redacted and written (it reaches the sync barrier) instead of queueing behind
+/// the pending registration on the publication guard, as it did while appends held it across sync.
 #[test]
-fn a_registration_does_not_wait_for_an_append_held_in_its_disk_sync() {
+fn a_pending_registration_holds_up_no_other_append() {
     let dir = tempfile::tempdir().unwrap();
     let (host, lane_a) = host_over(dir.path());
-    let id = ThreadId::from("t");
-    host.create(&id, created()).unwrap();
+    let (a, b) = (ThreadId::from("a"), ThreadId::from("b"));
+    host.create(&a, created()).unwrap();
+    host.create(&b, created()).unwrap();
+    let (mut live, _) = host.watch(&a);
     let hold = goat2_thread_store::testing::hold_log_syncs(lane_a.raw_store());
-    let appending = {
+    let append = |id: &ThreadId| {
         let (host, id) = (host.clone(), id.clone());
         std::thread::spawn(move || host.append(&id, filler(1)))
     };
+    let appending_a = append(&a);
     assert!(
         hold.wait_for_waiters(1, Duration::from_secs(10)),
         "the append never reached its sync"
     );
     let (started_tx, started_rx) = std::sync::mpsc::channel();
-    let (tx, rx) = std::sync::mpsc::channel();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
     let registering = {
         let host = host.clone();
         std::thread::spawn(move || {
             started_tx.send(()).unwrap();
             let registration = host.register_approval_value("L3_REGISTRATION_CANARY");
-            tx.send(()).unwrap();
-            registration.is_some()
+            done_tx.send(()).unwrap();
+            registration
         })
     };
-    // The deadline starts once the registering thread runs.
     started_rx.recv_timeout(Duration::from_secs(10)).unwrap();
-    let registered = rx.recv_timeout(Duration::from_secs(5));
+    let values = host.inner.secrets.approval_values();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while values.redact("L3_REGISTRATION_CANARY") != "[REDACTED]" {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the registration never became live"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let appending_b = append(&b);
     assert!(
-        !appending.is_finished(),
-        "the append returned before its sync"
+        hold.wait_for_waiters(2, Duration::from_secs(10)),
+        "another thread's append queued behind the pending registration"
+    );
+    assert!(
+        done_rx.recv_timeout(Duration::from_millis(50)).is_err(),
+        "the registration returned before the held append was published"
     );
     drop(hold);
-    assert_eq!(appending.join().unwrap().unwrap().card.applied_seq, 2);
-    assert!(registering.join().unwrap());
+    done_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    // It returned after the held batch went out: the line is already in the live stream.
+    let published = std::iter::from_fn(|| live.try_recv().ok())
+        .any(|update| matches!(update, ThreadLive::Line(line) if line.seq == 2));
     assert!(
-        registered.is_ok(),
-        "the registration waited for another append's disk sync"
+        published,
+        "the registration returned before the held batch was published"
     );
+    assert_eq!(appending_a.join().unwrap().unwrap().card.applied_seq, 2);
+    assert_eq!(appending_b.join().unwrap().unwrap().card.applied_seq, 2);
+    assert!(registering.join().unwrap().is_some());
 }
 
 /// Many tasks appending to one thread on a 2-worker runtime: every line is published once, in seq

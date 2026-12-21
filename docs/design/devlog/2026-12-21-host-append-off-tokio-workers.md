@@ -56,8 +56,9 @@ Class C4 (durability path, lock order, new dependency edge `goat2-thread-store -
      take it before the store call (lock order unchanged: publish order -> publication -> store
      write lock -> slot) and release it inside the build closure once the events are redacted, before
      the store writes and syncs them.
-   - `wait_publish_order(order)`: `try_lock` first, else wait inside `off_async_workers`. Used by the
-     reader and admin waits listed above.
+   - `goat2_thread_store::lock_off_async_workers(mutex)`: `try_lock` first, else wait inside
+     `off_async_workers`. Used by the reader and admin waits listed above and by
+     `commit_display_parent`'s move and destination locks (kept in the store crate for the line budget).
 4. Ordering and durability proof (unchanged mechanisms): the publish order is still held from the
    redaction through the store write, the sync and the publish, so a thread's batches are written,
    synced and published in lock order. The store still syncs a batch before `append_locked_at`
@@ -93,6 +94,31 @@ Verifiers: `cargo test --locked -p goat2-thread-store`, targeted `cargo test --l
 - The guard is released inside the decided build closure instead of being taken there, because taking
   it under the store's slot lock would add a slot -> publication edge, and `commit_display_parent`'s
   build reads other threads' cards (other slots) under it.
+- Plan audit (Codex `gpt-6.1-terra` xhigh, 2026-12-21) returned FAIL with two P1s; resolution:
+  1. "A registration can return while a batch redacted before it is still written and published."
+     First rebutted (the persisted bytes are the same as on the baseline). Code review round 2 named a
+     live exposure that is new: a subscriber attached after `register()` returned would receive the
+     held batch live, which the baseline ordering ruled out. Fixed in `goat2-host-secrets`
+     (`approval_values.rs` `ApprovalValues::publishing`): every `Host::ordered` write holds a
+     publication ticket, counted by the registration generation it started under, from before its
+     redaction until its publish ends. `register()` takes the write guard only to make the value live
+     and bump the generation, releases it, then waits (off the async workers) until every ticket of an
+     older generation has ended. A registration still returns only after every publication redacted
+     without its value was written, synced and published (the baseline guarantee), while the
+     publication `RwLock` is never held across a sync and a pending registration no longer queues
+     other threads' appends behind it (writer preference). The registering caller still waits for the
+     in-flight syncs it must follow, as on the baseline.
+  2. "`block_in_place` panics in a `LocalSet` on a multi-thread runtime, or with a multi-thread handle
+     entered inside a current-thread executor." Valid in general; Tokio offers no public check for that
+     state. No production code in the repository uses `LocalSet`/`spawn_local` (`rg` 2026-12-21), and
+     the `Handle::enter` sites (`goat2-host-kit/src/net.rs:165`, `goat2-pen-cli/src/verbs/up.rs:437`,
+     `goat2-pen-node/src/services/gate.rs:91`) enter runtimes that write no thread store. Documented on
+     `off_async_workers`; current-thread runtimes, blocking-pool threads, nested calls and the
+     runtime's `block_on` thread are covered by `blocking::tests`.
+- `goat2-host-core/src` production lines: +8 by the ratchet's own counter
+  (`rustProductionLineCount`), after inlining the write bodies into `Host::ordered` closures, moving
+  the lock-wait helper into `goat2-thread-store` and reading the approval values once in
+  `redact_approval_events`. `host-core-src-lines` passes at its ceiling.
 
 ## Active Branches/SHAs
 

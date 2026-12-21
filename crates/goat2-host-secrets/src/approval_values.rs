@@ -1,7 +1,7 @@
 //! Exact values that must be removed from approval text while their registrations live.
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard, Weak};
 
 #[derive(Default)]
 pub struct ApprovalValues {
@@ -10,6 +10,46 @@ pub struct ApprovalValues {
     /// Counts registrations, so work redacted before the publication guard can tell whether a
     /// value became live since.
     generation: AtomicU64,
+    /// Publications in flight ([Self::publishing]), counted by the generation they started under.
+    in_flight: Mutex<BTreeMap<u64, usize>>,
+    published: Condvar,
+}
+
+/// A publication in flight, from before its redaction until it is published (its durable write
+/// included). A registration returns only once every publication that started before it ended, so
+/// nothing redacted without a value is published after that value's registration returned; the
+/// publication guard itself is held only for the redaction, never across the write.
+pub struct Publishing<'a> {
+    owner: &'a ApprovalValues,
+    generation: u64,
+}
+
+impl Drop for Publishing<'_> {
+    fn drop(&mut self) {
+        let mut in_flight = lock(&self.owner.in_flight);
+        if let Some(count) = in_flight.get_mut(&self.generation) {
+            *count -= 1;
+            if *count == 0 {
+                in_flight.remove(&self.generation);
+            }
+        }
+        self.owner.published.notify_all();
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Blocking waits leave the Tokio async workers ([tokio::task::block_in_place] on a multi-thread
+/// runtime; as goat2_thread_store::off_async_workers).
+fn off_async_workers<R>(work: impl FnOnce() -> R) -> R {
+    use tokio::runtime::{Handle, RuntimeFlavor};
+    if Handle::try_current().is_ok_and(|h| h.runtime_flavor() == RuntimeFlavor::MultiThread) {
+        tokio::task::block_in_place(work)
+    } else {
+        work()
+    }
 }
 
 /// Dropping the registration removes one reference to the value. Debug never prints the value.
@@ -55,14 +95,38 @@ impl ApprovalValues {
         if value.is_empty() {
             return None;
         }
-        let _registration = self.publication.write().unwrap_or_else(|p| p.into_inner());
-        let mut values = self.values.lock().unwrap_or_else(|p| p.into_inner());
-        *values.entry(value.to_owned()).or_default() += 1;
-        self.generation.fetch_add(1, Ordering::SeqCst);
+        let live = {
+            let _registration = self.publication.write().unwrap_or_else(|p| p.into_inner());
+            let mut values = self.values.lock().unwrap_or_else(|p| p.into_inner());
+            *values.entry(value.to_owned()).or_default() += 1;
+            self.generation.fetch_add(1, Ordering::SeqCst) + 1
+        };
+        // Publications that started before the value was live may carry it unredacted: they end
+        // (written, synced, published) first. Later publications go on meanwhile.
+        off_async_workers(|| {
+            let mut in_flight = lock(&self.in_flight);
+            while in_flight.range(..live).next().is_some() {
+                in_flight = self
+                    .published
+                    .wait(in_flight)
+                    .unwrap_or_else(|p| p.into_inner());
+            }
+        });
         Some(ApprovalValueRegistration {
             owner: Arc::downgrade(self),
             value: value.to_owned(),
         })
+    }
+
+    /// Start a publication ([Publishing]): hold it from before the redaction until the publish.
+    pub fn publishing(&self) -> Publishing<'_> {
+        let _publication = self.publication();
+        let generation = self.generation();
+        *lock(&self.in_flight).entry(generation).or_default() += 1;
+        Publishing {
+            owner: self,
+            generation,
+        }
     }
 
     /// Registrations so far. Read before redacting outside the publication guard and again under
@@ -162,6 +226,40 @@ mod tests {
         assert_eq!(registry.redact("secret-long"), "secret-long");
         let _short = registry.register("E").unwrap();
         assert_eq!(registry.redact("E"), "[hidden]");
+    }
+
+    /// A registration is live for redaction at once, returns only after the publications that
+    /// started before it ended, and holds up neither later publications nor their redaction.
+    #[test]
+    fn a_registration_waits_for_earlier_publications_only() {
+        use std::time::{Duration, Instant};
+        let registry = Arc::new(ApprovalValues::default());
+        let earlier = registry.publishing();
+        let other = Arc::clone(&registry);
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            let registration = other.register("LATE_CANARY").unwrap();
+            done_tx.send(()).unwrap();
+            registration
+        });
+        started_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while registry.redact("LATE_CANARY") != "[REDACTED]" {
+            assert!(Instant::now() < deadline, "the value never became live");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let later = registry.publishing();
+        drop(registry.publication());
+        assert!(
+            done_rx.recv_timeout(Duration::from_millis(50)).is_err(),
+            "the registration returned before an earlier publication ended"
+        );
+        drop(earlier);
+        done_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        drop(later);
+        drop(worker.join().unwrap());
     }
 
     #[test]

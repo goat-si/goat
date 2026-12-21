@@ -349,8 +349,8 @@ impl Host {
                     )
             });
             let appended = if let Some(expected) = pause_selection {
-                // A model change can race the engine's interruption. Decide the marker on the
-                // same locked card that receives the finish, retaining all normal publication effects.
+                // A model change can race the engine's interruption. Decide the marker on the same
+                // locked card that receives the finish, retaining all normal publication effects.
                 self.inner
                     .store
                     .append_decided(id, &mut |card| {
@@ -379,12 +379,13 @@ impl Host {
         })
     }
 
-    /// Runs `write` under the thread's publish order, held across the store's sync and the publish
-    /// (one thread's batches stay in order), off the async workers: no Tokio worker waits on either.
+    /// Runs `write` off the async workers under the thread's publish order (held across the sync
+    /// and the publish: batches stay in order) and a ticket (`ApprovalValues::publishing`).
     pub(super) fn ordered<R>(&self, id: &ThreadId, write: impl FnOnce() -> R) -> R {
         goat2_thread_store::off_async_workers(|| {
             let order = self.publish_order(id);
             let _ordered = order.lock().expect("publish order");
+            let _publishing = self.inner.secrets.approval_values().publishing();
             write()
         })
     }
