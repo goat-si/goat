@@ -40,13 +40,16 @@ import si.goat.mobile.navigation.LocalGoatNavigator
 /** Capture the selected machine once, searching all paired and fleet threads by raw id before falling back. */
 internal fun resolveThreadRef(id: String, routeEnvironment: String?, workspace: WorkspaceSnapshot): GoatThreadRef {
     val scoped = HostScopedThreadId.parse(id)
-    val rawId = scoped.threadId
+    val remote = si.goat.mobile.core.rpc.MobileWireFfi.parseRemoteThreadId(scoped.threadId)
+        ?: si.goat.mobile.core.rpc.MobileWireFfi.parseRemoteThreadId(id.trim())
+    val rawId = remote?.rawThreadId ?: scoped.threadId
     val matchingSummaryEnv = workspace.threads
         .filter { HostScopedThreadId.parse(it.id, it.environmentId).threadId == rawId }
         .singleOrNull()
         ?.environmentId
         ?.takeIf(String::isNotBlank)
-    val env = routeEnvironment?.takeIf(String::isNotBlank)
+    val env = remote?.machineNodeId?.takeIf(String::isNotBlank)
+        ?: routeEnvironment?.takeIf(String::isNotBlank)
         ?: scoped.environmentId.takeIf(String::isNotBlank)
         ?: matchingSummaryEnv
         ?: (workspace.connectionState as? CoreConnectionState.Connected)?.environmentId.orEmpty()

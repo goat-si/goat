@@ -249,24 +249,30 @@ internal object ThreadHeldInputsParser {
         )
     }
 
-    /** Applies live `thread_event` / `thread_event_batch` lines onto the thread's open resend holds. */
-    fun applyLiveLines(
-        existing: List<ThreadPendingResendRequest>,
+    /** Applies live `thread_event` / `thread_event_batch` lines onto pending resend, approval, and question holds. */
+    fun applyLiveFoldLines(
+        existingResends: List<ThreadPendingResendRequest>,
+        existingApprovals: List<PendingApproval>,
+        existingUserInputs: List<PendingUserInput>,
         lines: List<JSONObject>,
         replace: Boolean,
-    ): List<ThreadPendingResendRequest> {
+    ): ThreadFoldProjection {
         val resendsById = LinkedHashMap<String, ThreadPendingResendRequest>()
+        val approvalsById = LinkedHashMap<String, PendingApproval>()
+        val questionsById = LinkedHashMap<String, PendingUserInput>()
         if (!replace) {
-            existing.forEach { resendsById[it.requestId] = it }
+            existingResends.forEach { resendsById[it.requestId] = it }
+            existingApprovals.forEach { approvalsById[it.requestId] = it }
+            existingUserInputs.forEach { questionsById[it.requestId] = it }
         }
-        val dummyApprovals = LinkedHashMap<String, PendingApproval>()
-        val dummyQuestions = LinkedHashMap<String, PendingUserInput>()
         for (line in lines) {
             when (line.optNonNull("type").trim().lowercase()) {
                 "checkpoint" -> {
                     val fold = line.optJSONObject("fold") ?: continue
                     resendsById.clear()
-                    hydrateFromFold(fold, resendsById, dummyApprovals, dummyQuestions)
+                    approvalsById.clear()
+                    questionsById.clear()
+                    hydrateFromFold(fold, resendsById, approvalsById, questionsById)
                 }
                 "request.opened" -> {
                     if (line.optNonNull("kind").trim().equals("resend", ignoreCase = true)) {
@@ -275,11 +281,19 @@ internal object ThreadHeldInputsParser {
                 }
                 "request.resolved" -> {
                     val reqId = line.optNonNull("requestId").trim()
-                    if (reqId.isNotEmpty()) resendsById.remove(reqId)
+                    if (reqId.isNotEmpty()) {
+                        resendsById.remove(reqId)
+                        approvalsById.remove(reqId)
+                        questionsById.remove(reqId)
+                    }
                 }
             }
         }
-        return resendsById.values.toList()
+        return ThreadFoldProjection(
+            pendingResends = resendsById.values.toList(),
+            pendingApprovals = approvalsById.values.toList(),
+            pendingUserInputs = questionsById.values.toList(),
+        )
     }
 
     /** Dispatches canonical `resolve_request` (`outcome = "resend"` or `"dropped"`) with remote machine routing. */
@@ -370,11 +384,17 @@ internal object ThreadHeldInputsParser {
                 val req = openReqs.optJSONObject(i) ?: continue
                 val reqId = req.optNonNull("requestId").trim()
                 if (reqId.isEmpty()) continue
+                if (req.optNonNull("origin").trim().equals("agent", ignoreCase = true)) continue
                 val kind = req.optNonNull("kind").trim().lowercase()
                 val nestedItem = req.optJSONObject("item")
+                val isInRunWithoutPayload = req.optNonNull("runId").trim().isNotEmpty() &&
+                    nestedItem == null &&
+                    req.optJSONArray("questions") == null &&
+                    req.optJSONArray("options") == null
                 when (kind) {
                     "resend" -> upsertResendFromRequest(req, resendsById)
                     "question", "decision" -> {
+                        if (isInRunWithoutPayload) continue
                         val details = nestedItem?.questionDetails().orEmpty().ifEmpty { req.questionDetails() }
                         val summary = req.optNonNull("summary").trim().ifEmpty { req.optNonNull("context").trim() }
                         val fallbackOptions = buildList {
@@ -412,6 +432,7 @@ internal object ThreadHeldInputsParser {
                         )
                     }
                     "approval", "permission", "" -> {
+                        if (isInRunWithoutPayload) continue
                         val providerKind = (nestedItem ?: req).optNonNull("requestKind").trim().lowercase()
                         if (providerKind == "codex-hooks") continue
                         val summary = req.optNonNull("summary").trim()

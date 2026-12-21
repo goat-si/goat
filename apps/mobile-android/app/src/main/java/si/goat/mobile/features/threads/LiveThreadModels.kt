@@ -40,14 +40,15 @@ internal class LiveThreadModels(
     @Synchronized
     fun beginLocalSwitch(key: String, desired: ComposerSelection): Long {
         val token = nextSwitchToken.incrementAndGet()
-        val prev = pendingSwitches[key]?.lastHostSelection ?: current(key)
+        val prev = current(key)
+        val rollbackTarget = pendingSwitches[key]?.lastHostSelection ?: prev
         val baseline = versions[key] ?: 0L
         val resolvedDesired = resolveDisplayLabel(key, desired)
         pendingSwitches[key] = PendingLocalSwitch(
             token = token,
             desired = resolvedDesired,
             previous = prev,
-            lastHostSelection = prev,
+            lastHostSelection = rollbackTarget,
             baselineSeq = baseline,
             inFlight = true,
             confirmedAtMs = 0L,
@@ -134,6 +135,25 @@ internal class LiveThreadModels(
         threads[key]?.update { it?.copy(composerSelection = selection, modelLabel = selection.modelLabel) }
     }
 
+    /** Applies an outbox-dispatched `change_thread` commit while keeping pending-switch guards consistent. */
+    @Synchronized
+    fun applyConfirmedOutboxSwitch(key: String, appliedParams: JSONObject) {
+        val token = nextSwitchToken.incrementAndGet()
+        val prev = current(key)
+        val next = parseEngineSelection(key, appliedParams, fallback = prev) ?: return
+        val baseline = versions[key] ?: 0L
+        pendingSwitches[key] = PendingLocalSwitch(
+            token = token,
+            desired = next,
+            previous = prev,
+            lastHostSelection = pendingSwitches[key]?.lastHostSelection ?: prev,
+            baselineSeq = baseline,
+            inFlight = false,
+            confirmedAtMs = clockMs(),
+        )
+        update(key, next)
+    }
+
     @Synchronized
     fun apply(key: String, engine: JSONObject) {
         val parsed = parseEngineSelection(key, engine, fallback = current(key)) ?: return
@@ -162,7 +182,13 @@ internal class LiveThreadModels(
     ): Boolean {
         val pending = pendingSwitches[key] ?: return true
         if (pending.inFlight) {
-            pendingSwitches[key] = pending.copy(lastHostSelection = incoming)
+            if (seq > 0L || (versions[key] ?: 0L) == 0L) {
+                pendingSwitches[key] = pending.copy(lastHostSelection = incoming)
+            }
+            return false
+        }
+        // Any committed `change_thread` advances seq > baselineSeq; never clear pending or snap back on pre-write frames.
+        if (seq == 0L || seq <= pending.baselineSeq) {
             return false
         }
         if (matchesSelectionIdentity(incoming, pending.desired)) {
@@ -170,9 +196,6 @@ internal class LiveThreadModels(
             return true
         }
         val withinGrace = (clockMs() - pending.confirmedAtMs) in 0L..CONFIRM_ECHO_GRACE_MS
-        if (seq == 0L || seq <= pending.baselineSeq) {
-            return false
-        }
         if (withinGrace && matchesSelectionIdentity(incoming, pending.previous)) {
             return false
         }
@@ -185,9 +208,10 @@ internal class LiveThreadModels(
         val pa = a.providerInstanceId?.trim().orEmpty()
         val pb = b.providerInstanceId?.trim().orEmpty()
         if (pa.isNotEmpty() && pb.isNotEmpty() && pa != pb) return false
-        val ea = a.effort.trim()
-        val eb = b.effort.trim()
-        if (ea.isNotEmpty() && eb.isNotEmpty() && !ea.equals(eb, ignoreCase = true)) return false
+        if (!a.effort.trim().equals(b.effort.trim(), ignoreCase = true)) return false
+        val ma = a.mode.trim()
+        val mb = b.mode.trim()
+        if (ma.isNotEmpty() && mb.isNotEmpty() && !ma.equals(mb, ignoreCase = true)) return false
         return true
     }
 

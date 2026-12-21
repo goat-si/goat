@@ -85,49 +85,14 @@ internal class LiveGoatCoreClientUsageAndCatalog(
                     val previous = instanceMap[slug]
                     instanceMap[slug] = if (previous == null || previous == instanceId) instanceId else ""
                     instancesMap.getOrPut(slug) { LinkedHashSet() }.add(instanceId)
-                    descriptorMap[instanceId to slug] = ModelSwitchOptionsSanitizer.parseModelDescriptors(rawModel)
+                    val parsedDescriptors = ModelSwitchOptionsSanitizer.parseModelDescriptors(rawModel)
+                    descriptorMap[instanceId to slug] = parsedDescriptors
                     if (seenModels.add("$instanceId\u0000$slug")) {
                         val displayName = rawModel.optNonNullString("name").trim()
                             .ifEmpty { rawModel.optNonNullString("displayName").trim() }
                             .ifEmpty { rawModel.optNonNullString("label").trim() }
                             .ifEmpty { slug }
-                        val capsObj = rawModel.optJSONObject("capabilities")
-                        val descriptorArrays = listOfNotNull(
-                            capsObj?.optJSONArray("optionDescriptors"),
-                            rawModel.optJSONArray("options"),
-                        )
-                        val reasoningOpt = descriptorArrays.firstNotNullOfOrNull { arr ->
-                            (0 until arr.length()).firstNotNullOfOrNull { idx ->
-                                arr.optJSONObject(idx)?.takeIf { o ->
-                                    val role = o.optNonNullString("role")
-                                    val optId = o.optNonNullString("id")
-                                    role == "reasoning" || optId == "reasoningEffort" || optId == "effort"
-                                }
-                            }
-                        }
-                        val rawChoices = reasoningOpt?.optJSONArray("options") ?: reasoningOpt?.optJSONArray("values")
-                        val optionEfforts = rawChoices?.let { vals ->
-                            buildList(vals.length()) {
-                                for (v in 0 until vals.length()) {
-                                    val obj = vals.optJSONObject(v)
-                                    val label = if (obj != null) {
-                                        obj.optNonNullString("label").trim()
-                                            .ifEmpty { obj.optNonNullString("id").trim().replaceFirstChar { it.uppercaseChar() } }
-                                    } else {
-                                        (if (vals.isNull(v)) "" else vals.optString(v, "").trim())
-                                            .replaceFirstChar { it.uppercaseChar() }
-                                    }
-                                    if (label.isNotEmpty()) add(label)
-                                }
-                            }
-                        }.orEmpty()
-                        val supportsReasoning = capsObj?.optBoolean("supportsReasoning", false)
-                            ?: rawModel.optBoolean("supportsReasoningEffort", false)
-                        val efforts = when {
-                            optionEfforts.isNotEmpty() -> optionEfforts
-                            supportsReasoning -> listOf("Low", "Medium", "High")
-                            else -> emptyList()
-                        }
+                        val efforts = parsedDescriptors.uiEffortLabels()
                         modelOptions.add(
                             ComposerModelOption(
                                 id = slug, label = displayName, provider = providerLabel,

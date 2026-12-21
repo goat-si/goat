@@ -70,6 +70,9 @@ internal const val RESEND_BANNER_TEST_TAG = "thread_unconfirmed_resend_banner"
 internal const val RESEND_BUTTON_TEST_TAG = "thread_unconfirmed_resend_btn"
 internal const val DROP_BUTTON_TEST_TAG = "thread_unconfirmed_drop_btn"
 
+/** Which action button on [ThreadUnconfirmedResendBanner] is currently in-flight. */
+enum class ThreadResendInFlightAction { RESEND, DROP }
+
 /**
  * Light/Dark Recessed Precision card rendered right above the composer whenever a thread has
  * `heldInputs` or an open `RequestKind::Resend` hold, unblocking provider switching.
@@ -80,6 +83,7 @@ fun ThreadUnconfirmedResendBanner(
     request: ThreadPendingResendRequest,
     canOperateThread: Boolean,
     responding: Boolean,
+    inFlightAction: ThreadResendInFlightAction? = null,
     onResend: () -> Unit,
     onDrop: () -> Unit,
     errorMessage: String? = null,
@@ -161,18 +165,20 @@ fun ThreadUnconfirmedResendBanner(
                 }
             }
 
+            val resending = responding && (inFlightAction == ThreadResendInFlightAction.RESEND || inFlightAction == null)
+            val dropping = responding && inFlightAction == ThreadResendInFlightAction.DROP
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 GoatPrimaryButton(
-                    text = if (responding) copy.resendingLabel else copy.resendLabel,
+                    text = if (resending) copy.resendingLabel else copy.resendLabel,
                     enabled = enabled,
                     onClick = onResend,
                     modifier = Modifier.testTag(RESEND_BUTTON_TEST_TAG),
                 )
                 GoatPillButton(
-                    text = if (responding) copy.droppingLabel else copy.dropLabel,
+                    text = if (dropping) copy.droppingLabel else copy.dropLabel,
                     enabled = enabled,
                     onClick = onDrop,
                     modifier = Modifier.testTag(DROP_BUTTON_TEST_TAG),

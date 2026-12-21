@@ -175,10 +175,16 @@ internal fun ThreadPendingRequestSlot(
             }
         }
         if (pendingResend != null) {
+            val resendInFlight = when (feed.respondingRequestId) {
+                "${pendingResend.requestId}:resend" -> ThreadResendInFlightAction.RESEND
+                "${pendingResend.requestId}:dropped" -> ThreadResendInFlightAction.DROP
+                else -> null
+            }
             ThreadUnconfirmedResendBanner(
                 request = pendingResend,
                 canOperateThread = feed.canOperateThread,
-                responding = feed.respondingRequestId == pendingResend.requestId,
+                responding = resendInFlight != null || feed.respondingRequestId == pendingResend.requestId,
+                inFlightAction = resendInFlight,
                 onResend = { controller.respondToResend(pendingResend.requestId, resend = true, onResolved = onResendResolved) },
                 onDrop = { controller.respondToResend(pendingResend.requestId, resend = false, onResolved = onResendResolved) },
             )

@@ -630,7 +630,8 @@ class ThreadFeedController(
 
     fun respondToResend(requestId: String, resend: Boolean, onResolved: () -> Unit = {}) {
         if (uiState.value.pendingResend?.requestId != requestId || local.value.respondingRequestId != null) return
-        respond(requestId, onAccepted = { bump { it.copy(closedRequestIds = it.closedRequestIds + requestId, errorMessage = null) }; onResolved() }) {
+        val opKey = "$requestId:${if (resend) "resend" else "dropped"}"
+        respond(opKey, onAccepted = { bump { it.copy(closedRequestIds = it.closedRequestIds + requestId, errorMessage = null) }; onResolved() }) {
             ThreadHeldInputsParser.resolveResendRequestRpc(coreClient, threadId, requestId, resend)
         }
     }

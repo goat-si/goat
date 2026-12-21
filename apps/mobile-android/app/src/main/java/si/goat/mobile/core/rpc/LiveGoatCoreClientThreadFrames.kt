@@ -106,18 +106,30 @@ internal class LiveGoatCoreClientThreadFrames(
         evictThread(scopedId)
         onThreadReset(scopedId)
         threadFlows[scopedId]?.update { current ->
-            (current ?: defaultThreadSnapshot(scopedId)).copy(items = emptyList(), runBoundaries = emptyList())
+            (current ?: defaultThreadSnapshot(scopedId)).copy(
+                items = emptyList(),
+                runBoundaries = emptyList(),
+                pendingResends = emptyList(),
+                pendingApprovals = emptyList(),
+                pendingUserInputs = emptyList(),
+            )
         }
     }
 
-    fun handleThreadCaughtUp(environmentId: String, rawJson: String, root: JSONObject) {
+    fun handleThreadCaughtUp(
+        environmentId: String,
+        rawJson: String,
+        root: JSONObject,
+        canonicalScopeEnv: String? = null,
+    ) {
         val projectedRoot = MobileWireFfi.projectThreadCaughtUpJson(rawJson)
             ?.let { runCatching { JSONObject(it) }.getOrNull() }
         val rawThreadId = projectedRoot?.optNonNullString("threadId")?.trim().orEmpty()
             .ifEmpty { root.optNonNullString("threadId").trim() }
         if (rawThreadId.isEmpty()) return
-        val machineNodeId = projectedRoot?.optJSONObject("machine")?.optNonNullString("nodeId")?.trim().orEmpty()
-            .ifEmpty { resolveFrameScopeEnv(environmentId, root) }
+        val machineNodeId = canonicalScopeEnv?.trim()?.takeIf { it.isNotEmpty() }
+            ?: projectedRoot?.optJSONObject("machine")?.optNonNullString("nodeId")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: resolveFrameScopeEnv(environmentId, root)
         val scopedId = HostScopedThreadId.format(machineNodeId, rawThreadId)
         val cursorJson = root.optJSONObject("cursor")?.toString() ?: projectedRoot?.let { proj ->
             val epoch = proj.optNonNullString("cursorEpoch").ifEmpty { proj.optNonNullString("cursor_epoch") }
@@ -141,8 +153,8 @@ internal class LiveGoatCoreClientThreadFrames(
                 if (current == null) {
                     null
                 } else {
-                    val nextApprovals = (foldProj.pendingApprovals + current.pendingApprovals).distinctBy { it.requestId }
-                    val nextInputs = (foldProj.pendingUserInputs + current.pendingUserInputs).distinctBy { it.requestId }
+                    val nextApprovals = foldProj.pendingApprovals
+                    val nextInputs = foldProj.pendingUserInputs
                     if (current.isStreaming == shouldStream &&
                         current.pendingResends == foldProj.pendingResends &&
                         current.pendingApprovals == nextApprovals &&
@@ -445,32 +457,21 @@ internal class LiveGoatCoreClientThreadFrames(
                 streamingDeltaFlows[scopedId]?.value = ""
                 clearRawStreamBuffer(scopedId)
             }
-            val nextPendingResends = si.goat.mobile.features.threads.detail.ThreadHeldInputsParser.applyLiveLines(
-                existing = base.pendingResends,
+            val liveFold = si.goat.mobile.features.threads.detail.ThreadHeldInputsParser.applyLiveFoldLines(
+                existingResends = base.pendingResends,
+                existingApprovals = base.pendingApprovals,
+                existingUserInputs = base.pendingUserInputs,
                 lines = lines,
                 replace = replace,
             )
-            val resolvedReqIds = resolutionObjects.mapNotNullTo(HashSet()) {
-                it.optNonNullString("requestId").trim().takeIf { id -> id.isNotEmpty() }
-            }
-            val nextPendingApprovals = if (resolvedReqIds.isEmpty()) {
-                base.pendingApprovals
-            } else {
-                base.pendingApprovals.filterNot { it.requestId in resolvedReqIds }
-            }
-            val nextPendingUserInputs = if (resolvedReqIds.isEmpty()) {
-                base.pendingUserInputs
-            } else {
-                base.pendingUserInputs.filterNot { it.requestId in resolvedReqIds }
-            }
             base.copy(
                 items = merged,
                 runBoundaries = nextBoundaries,
                 isStreaming = nextStreaming,
                 isOffline = !isConnected(transportEnvId),
-                pendingResends = nextPendingResends,
-                pendingApprovals = nextPendingApprovals,
-                pendingUserInputs = nextPendingUserInputs,
+                pendingResends = liveFold.pendingResends,
+                pendingApprovals = liveFold.pendingApprovals,
+                pendingUserInputs = liveFold.pendingUserInputs,
             )
         }
         if (settledActiveRun || startedActiveRun || latestAssistantExcerpt != null) {

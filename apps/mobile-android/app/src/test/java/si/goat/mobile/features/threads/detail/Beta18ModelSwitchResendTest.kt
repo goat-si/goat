@@ -686,6 +686,283 @@ class Beta18ModelSwitchResendTest {
     }
 
     @Test
+    fun cgateP0AndP1_foldOpenRequestsNeverShadowRichItemsAndClearAuthoritatively() {
+        val pageJson = JSONObject().put(
+            "lines",
+            JSONArray()
+                .put(
+                    JSONObject()
+                        .put("seq", 10L)
+                        .put("type", "checkpoint")
+                        .put(
+                            "fold",
+                            JSONObject()
+                                .put("heldInputs", JSONArray())
+                                .put(
+                                    "openRequests",
+                                    JSONArray()
+                                        // In-run question stub (runId set, no item/questions) must not shadow rich item
+                                        .put(
+                                            JSONObject()
+                                                .put("requestId", "req-q-rich")
+                                                .put("runId", "run-1")
+                                                .put("kind", "question")
+                                                .put("summary", "Stub summary"),
+                                        )
+                                        // Agent-origin request must be ignored
+                                        .put(
+                                            JSONObject()
+                                                .put("requestId", "req-agent-only")
+                                                .put("kind", "approval")
+                                                .put("origin", "agent")
+                                                .put("summary", "Internal agent check"),
+                                        )
+                                        // Runless approval must be hydrated
+                                        .put(
+                                            JSONObject()
+                                                .put("requestId", "req-runless-ok")
+                                                .put("kind", "approval")
+                                                .put("summary", "Runless approval"),
+                                        ),
+                                ),
+                        ),
+                )
+                .put(
+                    JSONObject()
+                        .put("seq", 11L)
+                        .put("type", "request.opened")
+                        .put("requestId", "req-q-rich")
+                        .put("runId", "run-1")
+                        .put("kind", "question")
+                        .put(
+                            "questions",
+                            JSONArray().put(
+                                JSONObject()
+                                    .put("id", "real-q-id")
+                                    .put("question", "Pick target")
+                                    .put(
+                                        "options",
+                                        JSONArray()
+                                            .put(JSONObject().put("value", "a").put("label", "Option A"))
+                                            .put(JSONObject().put("value", "b").put("label", "Option B")),
+                                    ),
+                            ),
+                        ),
+                ),
+        ).toString()
+
+        val parsed = LiveGoatCoreClientFeedParser.parseThreadPage(pageJson)
+        val snap = ThreadDetailSnapshot(
+            threadId = "thr_fold_rich",
+            title = "Test",
+            environmentName = HUB_NAME,
+            modelLabel = "",
+            isStreaming = false,
+            items = parsed.items,
+            pendingApprovals = parsed.foldApprovals,
+            pendingUserInputs = parsed.foldUserInputs,
+            pendingResends = parsed.pendingResends,
+        )
+        val richQuestion = snap.openQuestions().single { it.requestId == "req-q-rich" }
+        assertEquals("real-q-id", richQuestion.questions.single().id)
+        assertEquals(listOf("Option A", "Option B"), richQuestion.questions.single().options.map { it.label })
+        assertTrue("origin=agent must not be hydrated", snap.openApprovals().none { it.requestId == "req-agent-only" })
+        assertTrue("runless approval must be hydrated", snap.openApprovals().any { it.requestId == "req-runless-ok" })
+
+        // Live checkpoint with empty openRequests must clear fold-hydrated approvals authoritatively.
+        val afterCheckpoint = ThreadHeldInputsParser.applyLiveFoldLines(
+            existingResends = parsed.pendingResends,
+            existingApprovals = parsed.foldApprovals,
+            existingUserInputs = parsed.foldUserInputs,
+            lines = listOf(
+                JSONObject()
+                    .put("type", "checkpoint")
+                    .put("fold", JSONObject().put("heldInputs", JSONArray()).put("openRequests", JSONArray())),
+            ),
+            replace = false,
+        )
+        assertTrue(afterCheckpoint.pendingApprovals.isEmpty())
+        assertTrue(afterCheckpoint.pendingUserInputs.isEmpty())
+    }
+
+    @Test
+    fun cgateP1_effortModeAndRapidABASwitchesNeverSnapBack() {
+        val catalog = LiveGoatCoreClientUsageAndCatalog { 1_000L }
+        val flows = ConcurrentHashMap<String, MutableStateFlow<ThreadDetailSnapshot?>>()
+        val models = LiveThreadModels(catalog, flows, clockMs = { 5_000L })
+        val key = "$HUB_ENV::thr_aba"
+        flows[key] = MutableStateFlow(ThreadDetailSnapshot(key, "ABA", HUB_NAME, "", false, emptyList()))
+
+        val cardA = JSONObject()
+            .put("appliedSeq", 30L)
+            .put(
+                "engine",
+                JSONObject()
+                    .put("interactionMode", "default")
+                    .put(
+                        "modelSelection",
+                        JSONObject()
+                            .put("instanceId", "claude")
+                            .put("model", "claude-opus-4-6")
+                            .put("options", JSONArray()),
+                    ),
+            )
+        models.card(key, cardA)
+        assertEquals("", models.current(key).effort)
+        assertEquals("Code", models.current(key).mode)
+
+        // Effort-add ("" -> "High") and mode-only ("Code" -> "Plan") must NOT snap back on stale seq=30 card.
+        val t1 = models.beginLocalSwitch(key, ComposerSelection("claude-opus-4-6", "Claude Opus 4.6", effort = "High", mode = "Plan", providerInstanceId = "claude"))
+        models.confirmLocalSwitch(
+            key,
+            t1,
+            JSONObject()
+                .put("interactionMode", "plan")
+                .put(
+                    "modelSelection",
+                    JSONObject()
+                        .put("instanceId", "claude")
+                        .put("model", "claude-opus-4-6")
+                        .put("options", JSONArray().put(JSONObject().put("id", "effort").put("value", "high"))),
+                ),
+        )
+        models.card(key, cardA)
+        assertEquals("High", models.current(key).effort)
+        assertEquals("Plan", models.current(key).mode)
+
+        // Rapid A -> B -> A switch before B echo arrives: delayed B echo at seq=31 must NOT overwrite A!
+        val tB = models.beginLocalSwitch(key, ComposerSelection("claude-sonnet-4-6", "Claude Sonnet 4.6", effort = "High", mode = "Plan", providerInstanceId = "claude"))
+        models.confirmLocalSwitch(
+            key,
+            tB,
+            JSONObject()
+                .put("interactionMode", "plan")
+                .put(
+                    "modelSelection",
+                    JSONObject()
+                        .put("instanceId", "claude")
+                        .put("model", "claude-sonnet-4-6")
+                        .put("options", JSONArray().put(JSONObject().put("id", "effort").put("value", "high"))),
+                ),
+        )
+        val tA2 = models.beginLocalSwitch(key, ComposerSelection("claude-opus-4-6", "Claude Opus 4.6", effort = "High", mode = "Plan", providerInstanceId = "claude"))
+        models.confirmLocalSwitch(
+            key,
+            tA2,
+            JSONObject()
+                .put("interactionMode", "plan")
+                .put(
+                    "modelSelection",
+                    JSONObject()
+                        .put("instanceId", "claude")
+                        .put("model", "claude-opus-4-6")
+                        .put("options", JSONArray().put(JSONObject().put("id", "effort").put("value", "high"))),
+                ),
+        )
+        val delayedCardB = JSONObject()
+            .put("appliedSeq", 31L)
+            .put(
+                "engine",
+                JSONObject()
+                    .put("interactionMode", "plan")
+                    .put(
+                        "modelSelection",
+                        JSONObject()
+                            .put("instanceId", "claude")
+                            .put("model", "claude-sonnet-4-6")
+                            .put("options", JSONArray().put(JSONObject().put("id", "effort").put("value", "high"))),
+                    ),
+            )
+        models.card(key, delayedCardB)
+        assertEquals("Delayed B echo must not overwrite rapid A->B->A target A", "claude-opus-4-6", models.current(key).modelId)
+    }
+
+    @Test
+    fun cgateP1_providerEffortsMatchSanitizerAndMultiAccountNeverSilentlySwitchesAccounts() {
+        val catalog = LiveGoatCoreClientUsageAndCatalog { 1_000L }
+        catalog.handleProvidersFrame(
+            HUB_ENV,
+            JSONObject().put(
+                "providers",
+                JSONArray()
+                    .put(
+                        JSONObject()
+                            .put("instanceId", "antigravity")
+                            .put("driver", "antigravity")
+                            .put("displayName", "Antigravity")
+                            .put(
+                                "models",
+                                JSONArray()
+                                    .put(
+                                        JSONObject()
+                                            .put("slug", "gemini-4-neon")
+                                            .put("name", "Gemini 4 Neon")
+                                            .put(
+                                                "options",
+                                                JSONArray().put(
+                                                    JSONObject()
+                                                        .put("id", "thought_level")
+                                                        .put("values", JSONArray().put("low").put("high").put("xhigh")),
+                                                ),
+                                            ),
+                                    )
+                                    .put(
+                                        JSONObject()
+                                            .put("slug", "gemini-no-desc")
+                                            .put("name", "Gemini No Desc")
+                                            .put("supportsReasoningEffort", true)
+                                            .put("capabilities", JSONObject().put("optionDescriptors", JSONArray())),
+                                    ),
+                            ),
+                    )
+                    .put(
+                        JSONObject()
+                            .put("instanceId", "claude-work")
+                            .put("driver", "claude")
+                            .put("models", JSONArray().put(JSONObject().put("slug", "claude-opus-4-6"))),
+                    )
+                    .put(
+                        JSONObject()
+                            .put("instanceId", "claude-personal")
+                            .put("driver", "claude")
+                            .put("models", JSONArray().put(JSONObject().put("slug", "claude-sonnet-4-6"))),
+                    ),
+            ),
+        )
+
+        val models = catalog.availableModels(HUB_ENV).associateBy { it.id }
+        assertEquals(listOf("Low", "High", "Xhigh"), models["gemini-4-neon"]?.efforts)
+        assertEquals("Explicit empty optionDescriptors must not fabricate efforts", emptyList<String>(), models["gemini-no-desc"]?.efforts)
+
+        // Explicit claude-work requesting a model only on claude-personal must NOT silently switch accounts.
+        val crossAccount = catalog.buildChangeThreadParams(
+            environmentId = HUB_ENV,
+            rawThreadId = "thr_acct",
+            selection = ComposerSelection(modelId = "claude-sonnet-4-6", providerInstanceId = "claude-work"),
+            current = ComposerSelection(modelId = "claude-opus-4-6", providerInstanceId = "claude-work"),
+        )
+        assertEquals("Must fail closed instead of silently switching from claude-work to claude-personal", null, crossAccount)
+
+        // resolveThreadRef must decode goat2-remote:<nodeId>:<rawThreadId> cleanly.
+        val ref = resolveThreadRef(
+            id = "goat2-remote:$REMOTE_NODE:thr_remote_7",
+            routeEnvironment = null,
+            workspace = si.goat.mobile.core.models.WorkspaceSnapshot(
+                connectionState = si.goat.mobile.core.models.CoreConnectionState.Connected(HUB_ENV, HUB_NAME, "Relay"),
+                activeEnvironmentName = HUB_NAME,
+                accountInitial = "J",
+                needsYouCount = 0,
+                bots = emptyList(),
+                threads = emptyList(),
+                inboxItems = emptyList(),
+                librarySections = emptyList(),
+            ),
+        )
+        assertEquals(REMOTE_NODE, ref.environmentId)
+        assertEquals("thr_remote_7", ref.threadId)
+    }
+
+    @Test
     fun mode4_confirmedModelSwitchDoesNotSnapBackOnStaleCardChanged() = runTest {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         val bridge = FakeNativeClientBridge()

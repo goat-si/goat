@@ -449,8 +449,17 @@ class LiveGoatCoreClient private constructor(
 
     // ---- Thread Observation ----
 
-    override fun threadKey(environmentId: String, threadId: String): String =
-        HostScopedThreadId.format(environmentId, HostScopedThreadId.parse(threadId).threadId)
+    override fun threadKey(environmentId: String, threadId: String): String {
+        val parsed = HostScopedThreadId.parse(threadId)
+        val remote = MobileWireFfi.parseRemoteThreadId(parsed.threadId) ?: MobileWireFfi.parseRemoteThreadId(threadId.trim())
+        return if (remote != null) {
+            val env = LiveGoatCoreClientProjections.canonicalizeMachineNodeId(remote.machineNodeId, runtime.frames.localNodeIdToEnvironmentIdSnapshot())
+                ?: remote.machineNodeId
+            HostScopedThreadId.format(env, remote.rawThreadId)
+        } else {
+            HostScopedThreadId.format(environmentId, parsed.threadId)
+        }
+    }
 
     override fun observeThread(threadId: String): StateFlow<ThreadDetailSnapshot?> {
         val scoped = runtime.resolveScopedThreadId(threadId)

@@ -464,7 +464,7 @@ internal class LiveGoatCoreClientFrames(
             }
             "inbox" -> handleInboxFrame(environmentId, root)
             "thread_reset" -> threadFrames.handleThreadReset(resolveFrameScopeEnv(environmentId, root), root)
-            "thread_caught_up" -> threadFrames.handleThreadCaughtUp(environmentId, rawJson, root)
+            "thread_caught_up" -> threadFrames.handleThreadCaughtUp(environmentId, rawJson, root, resolveFrameScopeEnv(environmentId, root))
             "thread_event", "thread_event_batch" -> {
                 val rawThreadId = root.optNullableString("threadId")?.trim().orEmpty()
                 if (rawThreadId.isEmpty()) return type

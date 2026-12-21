@@ -120,9 +120,14 @@ internal class LiveGoatCoreClientOutboxSync(
     }
 
     fun resolveScopedThreadId(rawThreadId: String): HostScopedThreadId {
-        MobileWireFfi.parseRemoteThreadId(rawThreadId.trim())?.let { return HostScopedThreadId(it.machineNodeId, it.rawThreadId) }
+        fun canonicalizeRemote(remote: MobileWireFfi.ParsedRemoteThreadId): HostScopedThreadId {
+            val env = LiveGoatCoreClientProjections.canonicalizeMachineNodeId(remote.machineNodeId, frames.localNodeIdToEnvironmentIdSnapshot())
+                ?: remote.machineNodeId
+            return HostScopedThreadId(env, remote.rawThreadId)
+        }
+        MobileWireFfi.parseRemoteThreadId(rawThreadId.trim())?.let { return canonicalizeRemote(it) }
         val parsed = HostScopedThreadId.parse(rawThreadId)
-        MobileWireFfi.parseRemoteThreadId(parsed.threadId)?.let { return HostScopedThreadId(it.machineNodeId, it.rawThreadId) }
+        MobileWireFfi.parseRemoteThreadId(parsed.threadId)?.let { return canonicalizeRemote(it) }
         if (parsed.environmentId.isNotEmpty()) return parsed
         val raw = parsed.threadId
         if (raw.isNotEmpty()) {
@@ -456,8 +461,6 @@ internal class LiveGoatCoreClientOutboxSync(
             } else {
                 hydratedEnvName
             }
-            val mergedApprovals = (page.foldApprovals + base.pendingApprovals).distinctBy { it.requestId }
-            val mergedUserInputs = (page.foldUserInputs + base.pendingUserInputs).distinctBy { it.requestId }
             base.copy(
                 title = hydratedTitle ?: base.title,
                 environmentName = nextEnvName,
@@ -472,8 +475,8 @@ internal class LiveGoatCoreClientOutboxSync(
                 isOffline = !connected,
                 hasMoreHistory = nextHasMore,
                 pendingResends = page.pendingResends,
-                pendingApprovals = mergedApprovals,
-                pendingUserInputs = mergedUserInputs,
+                pendingApprovals = page.foldApprovals,
+                pendingUserInputs = page.foldUserInputs,
             )
         }
         if (appliedBaseline) baselineOnlyThreads.add(scoped.compositeId)
@@ -585,9 +588,11 @@ internal class LiveGoatCoreClientOutboxSync(
                 }
             } else null
             if (sync is CoreValueResult.Success && config != null) {
-                val logicalEnv = params.optJSONObject("machine")?.optString("nodeId")?.takeIf { it.isNotBlank() }
-                    ?: entry.environmentId
-                frames.threadModels.apply(HostScopedThreadId.format(logicalEnv, entry.threadId), config)
+                val rawRemote = params.optJSONObject("machine")?.optString("nodeId")?.takeIf { it.isNotBlank() }
+                val logicalEnv = rawRemote?.let {
+                    LiveGoatCoreClientProjections.canonicalizeMachineNodeId(it, frames.localNodeIdToEnvironmentIdSnapshot()) ?: it
+                } ?: entry.environmentId
+                frames.threadModels.applyConfirmedOutboxSwitch(HostScopedThreadId.format(logicalEnv, entry.threadId), config)
             }
             val result = if (sync is CoreValueResult.Failure) sync
                 else performCanonicalRpc(attached.environmentId, method, params, entry.clientRequestId)

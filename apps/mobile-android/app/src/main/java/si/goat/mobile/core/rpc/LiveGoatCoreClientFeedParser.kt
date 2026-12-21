@@ -551,7 +551,7 @@ internal object LiveGoatCoreClientFeedParser {
                     val q0 = nestedItem?.optJSONArray("questions")?.optJSONObject(0)
                         ?: obj.optJSONArray("questions")?.optJSONObject(0)
                     val questionId = q0?.optNonNullString("id")?.trim()?.ifEmpty { null } ?: reqId
-                    val allowCustom = if (reqKind == "resend") false else (q0?.optBoolean("allowCustomAnswer", true) ?: true)
+                    val allowCustom = q0?.optBoolean("allowCustomAnswer", true) ?: true
                     val dismissible = obj.optBoolean("dismissible", nestedItem?.optBoolean("dismissible", false) ?: false)
                     val rawOptsArr = obj.optJSONArray("options") ?: q0?.optJSONArray("options")
                     val idToLabel = LinkedHashMap<String, String>()
@@ -563,13 +563,7 @@ internal object LiveGoatCoreClientFeedParser {
                             if (oid.isNotEmpty() && olabel.isNotEmpty()) idToLabel[oid] = olabel
                         }
                     }
-                    val opts = if (reqKind == "resend" && rawOptsArr == null) {
-                        idToLabel["resend"] = "Resend"
-                        idToLabel["dropped"] = "Drop"
-                        listOf("Resend", "Drop")
-                    } else {
-                        LiveGoatCoreClientItemParser.extractAskOptions(rawOptsArr)
-                    }
+                    val opts = LiveGoatCoreClientItemParser.extractAskOptions(rawOptsArr)
                     ThreadFeedItem(
                         id = reqId, kind = ThreadMessageKind.ASK, authorLabel = "Assistant",
                         body = summary.ifEmpty { context }, timestampLabel = timestampLabel,

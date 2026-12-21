@@ -25,13 +25,24 @@ internal data class ModelDescriptorsRecord(
     fun reasoningDescriptor(): ModelOptionDescriptorSpec? =
         descriptors.firstOrNull { d ->
             d.role.equals("reasoning", ignoreCase = true) ||
-                d.id == "reasoningEffort" ||
-                d.id == "thought_level" ||
-                d.id == "effort"
+                d.id in ModelSwitchOptionsSanitizer.REASONING_WIRE_OPTION_IDS
         }
 
     fun persistenceDescriptor(): ModelOptionDescriptorSpec? =
         descriptors.firstOrNull { it.id == "persistenceMode" }
+
+    /** Canonical UI effort step labels matching [ModelSwitchOptionsSanitizer.buildSanitizedOptions]. */
+    fun uiEffortLabels(): List<String> {
+        val reasoning = reasoningDescriptor()
+        if (reasoning != null) {
+            return reasoning.allowedValues.map { wireVal ->
+                reasoning.wireValueToLabel[wireVal.lowercase(Locale.US)]
+                    ?: ModelSwitchOptionsSanitizer.formatDisplayLabel(wireVal)
+            }.filter { it.isNotEmpty() }
+        }
+        if (hasExplicitDescriptors) return emptyList()
+        return if (supportsReasoningLegacy) listOf("Low", "Medium", "High") else emptyList()
+    }
 }
 
 /**
@@ -44,7 +55,14 @@ internal data class ModelDescriptorsRecord(
  */
 internal object ModelSwitchOptionsSanitizer {
 
-    private val REASONING_WIRE_OPTION_IDS = setOf("reasoningEffort", "thought_level", "effort")
+    internal val REASONING_WIRE_OPTION_IDS = setOf(
+        "reasoningEffort",
+        "effort",
+        "thought_level",
+        "thinkingLevel",
+        "reasoning_effort",
+        "thinking",
+    )
 
     private val EFFORT_WIRE_ALIASES: Map<String, String> = mapOf(
         "minimal" to "minimal",
@@ -58,15 +76,6 @@ internal object ModelSwitchOptionsSanitizer {
         "extra_high" to "xhigh",
         "extra-high" to "xhigh",
         "max" to "max",
-    )
-
-    private val WIRE_TO_DISPLAY_FALLBACK: Map<String, String> = mapOf(
-        "minimal" to "Minimal",
-        "low" to "Low",
-        "medium" to "Medium",
-        "high" to "High",
-        "xhigh" to "Extra High",
-        "max" to "Max",
     )
 
     fun isDefaultPlaceholder(instanceId: String?): Boolean =
@@ -173,13 +182,6 @@ internal object ModelSwitchOptionsSanitizer {
             return when {
                 allowedInstancesForModel != null && explicit in allowedInstancesForModel -> explicit
                 currentSelection.modelId == modelId && currentInst == explicit -> explicit
-                explicit == currentInst && modelId != currentSelection.modelId -> {
-                    when {
-                        allowedInstancesForModel == null -> explicit
-                        currentInst in allowedInstancesForModel -> currentInst
-                        else -> uniqueCatalogInstance ?: allowedInstancesForModel.firstOrNull()
-                    }
-                }
                 allowedInstancesForModel == null -> explicit
                 !catalogLoadedForEnv -> explicit
                 else -> null
@@ -306,11 +308,10 @@ internal object ModelSwitchOptionsSanitizer {
     private fun mapLegacyEffortToWire(rawEffort: String): String? =
         EFFORT_WIRE_ALIASES[rawEffort.trim().lowercase(Locale.US)]
 
-    private fun formatDisplayLabel(wireVal: String): String {
+    internal fun formatDisplayLabel(wireVal: String): String {
         val trimmed = wireVal.trim()
         if (trimmed.isEmpty()) return ""
-        return WIRE_TO_DISPLAY_FALLBACK[trimmed.lowercase(Locale.US)]
-            ?: trimmed.replaceFirstChar { it.uppercaseChar() }
+        return trimmed.replaceFirstChar { it.uppercaseChar() }
     }
 
     private fun JSONObject.optNonNull(key: String): String =
