@@ -6,9 +6,12 @@ public enum SettingsDiagnosticsPreviewFixtures {
     public static func populated() -> SettingsDiagnosticsViewModel {
         let record = StartupCrashRecord(
             timestamp: Date(timeIntervalSince1970: 1_700_000_000),
-            description: "Unhandled JS Exception: boom",
-            frames: ["start (main.js)", "render (App.js)"],
-            detail: "Description: Unhandled JS Exception: boom"
+            description: "FatalError (SIGTRAP): Unexpected nil state in thread feed",
+            frames: [
+                "0  GoatMobileiOSCore  ThreadFeedViewModel.applyDelta(_:) + 148",
+                "1  GoatMobileiOSCore  LiveGoatCoreClient.drainChanges() + 92",
+            ],
+            detail: "Title: FatalError\nSignal: SIGTRAP\nMessage: Unexpected nil state in thread feed"
         )
         let streamBlock = """
         Thread thr_519119e35ede42d69c7e3f793bc7acf6 (environment f42ae25a-ef21-4616-8161-135aa70276b1), closed 01:39:48 UTC

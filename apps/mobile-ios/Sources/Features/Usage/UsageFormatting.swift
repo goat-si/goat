@@ -177,6 +177,45 @@ public enum UsageFormatting {
         String(format: "%." + String(digits) + "f", value)
     }
 
+    /// RN `UsageLedgerScope.tsx:173` / Android `UsageTokensPane.kt:521`: notice for fleet machines
+    /// omitted by the host's `omittedMachines` cap (`crates/goat2-contracts/src/usage.rs:871`).
+    public static func omittedMachinesNotice(count: Int, locale: Locale? = nil) -> String {
+        let formatted = formatCount(max(0, count))
+        if GoatL10n.isKoreanLocale(locale ?? GoatL10n.activeLocale) {
+            return "조회하지 않은 머신: \(formatted)대"
+        }
+        return "Machines not asked: \(formatted)"
+    }
+
+    /// Compact summary title collapsing peers that have no subscription limit readings
+    /// instead of stacking N noisy empty "No reading" cards on large fleets.
+    public static func emptyLimitPeersSummary(peers: [UsagePeer], locale: Locale? = nil) -> String {
+        let count = peers.count
+        let formatted = formatCount(count)
+        if GoatL10n.isKoreanLocale(locale ?? GoatL10n.activeLocale) {
+            return "한도 정보 없는 머신 \(formatted)대"
+        }
+        return count == 1
+            ? "1 machine without limit readings"
+            : "\(formatted) machines without limit readings"
+    }
+
+    /// Compact online/offline breakdown for collapsed empty limit peers.
+    public static func emptyLimitPeersDetail(peers: [UsagePeer], locale: Locale? = nil) -> String {
+        let online = peers.filter(\.online).count
+        let offline = peers.count - online
+        let isKo = GoatL10n.isKoreanLocale(locale ?? GoatL10n.activeLocale)
+        if online > 0 && offline > 0 {
+            return isKo
+                ? "온라인 \(formatCount(online)) · 오프라인 \(formatCount(offline))"
+                : "\(formatCount(online)) online · \(formatCount(offline)) offline"
+        }
+        if online > 0 {
+            return isKo ? "측정값 없음" : "No reading"
+        }
+        return isKo ? "오프라인" : "Offline"
+    }
+
     /// `usageFormat.ts:86-89`.
     static func trimNumber(_ value: Double) -> String {
         let magnitude = abs(value)
