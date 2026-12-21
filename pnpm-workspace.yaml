@@ -39,7 +39,7 @@ catalog:
   "@noble/curves": "1.9.7"
   "@noble/hashes": "1.8.2"
   "@pierre/diffs": "1.7.0-beta.3"
-  "@pierre/highlights": "0.2.0"
+  "@pierre/highlights": "0.7.0"
   "@types/mdast": "4.0.4"
   "@types/ws": "8.18.2"
   "jose": "6.3.1"
