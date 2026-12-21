@@ -138,9 +138,11 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
         val (subEnv, subRaw) = normalizeThreadRefParts(thread.id, thread.environmentId)
         if (subRaw.isEmpty()) continue
         val rawOwner = meta.launchedByThreadId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: meta.rawLaunchedByThreadId?.trim()?.takeIf { it.isNotEmpty() }
             ?: thread.parentThreadId?.trim()?.takeIf { it.isNotEmpty() }
             ?: continue
         val ownerEnvHint = meta.launchedByEnvironmentId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: meta.rawLaunchedByEnvironmentId?.trim()?.takeIf { it.isNotEmpty() }
             ?: thread.parentEnvironmentId?.trim()?.takeIf { it.isNotEmpty() }
             ?: subEnv
         val (ownerEnv, ownerRaw) = normalizeThreadRefParts(rawOwner, ownerEnvHint)
@@ -165,15 +167,12 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
         val rawCandidate = meta?.launchedByThreadId?.trim()?.takeIf { it.isNotEmpty() }
             ?: thread.parentThreadId?.trim()?.takeIf { it.isNotEmpty() }
             ?: return null
-        if (rawCandidate in listedById) return rawCandidate
         val envHint = meta?.launchedByEnvironmentId?.trim()?.takeIf { it.isNotEmpty() }
             ?: thread.parentEnvironmentId?.trim()?.takeIf { it.isNotEmpty() }
             ?: thread.environmentId
         val (candEnv, candRaw) = normalizeThreadRefParts(rawCandidate, envHint)
+        listedById[rawCandidate]?.takeIf { candEnv.isEmpty() || it.environmentId.trim() == candEnv }?.let { return it.id }
         lookupListedByRef(candEnv, candRaw)?.let { return it }
-        if (candEnv.isNotEmpty() && candEnv != thread.environmentId.trim()) {
-            lookupListedByRef(thread.environmentId.trim(), candRaw)?.let { return it }
-        }
         if (subagentParentByEnvAndRaw.isNotEmpty() && candRaw.isNotEmpty()) {
             var curEnv = candEnv
             var curRaw = candRaw

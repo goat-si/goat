@@ -301,6 +301,7 @@ internal object LiveGoatCoreClientRuntimeRouting {
         }
 
         val subSeq = rt.pageSubCounter.getAndIncrement()
+        val scopeId = "ws:cards:page:launch:$subSeq"
         val pageObj = JSONObject()
             .put("kind", "children")
             .put("parentThreadId", rawParentId)
@@ -310,12 +311,13 @@ internal object LiveGoatCoreClientRuntimeRouting {
             .put("includeRemote", true)
             .put("projectPage", pageObj)
         val subId = rt.subscribeOnHostWithSubId(
-            scopeId = "ws:cards:launch:$subSeq",
+            scopeId = scopeId,
             environmentId = transportEnv,
             topic = LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS,
             params = params,
             cursor = null,
         ) ?: return false
+        rt.rpcCoordinator.removeScope(transportEnv, scopeId)
         rt.frames.botRoster.markIgnoredSubscriptionId(subId)
         return true
     }

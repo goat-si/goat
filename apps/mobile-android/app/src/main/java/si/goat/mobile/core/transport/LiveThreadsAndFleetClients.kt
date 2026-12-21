@@ -119,17 +119,8 @@ internal class LiveThreadsAndFleetClients(
         parentKey: String,
         limit: Int,
     ): CoreActionResult {
-        if (runtime.loadLaunchChildrenPage(parentKey)) {
-            return CoreActionResult.Accepted
-        }
-        return when (
-            val fallback = loadThreadsIndexPage(
-                ThreadsIndexPageRequest(limit = limit),
-            )
-        ) {
-            is CoreValueResult.Success -> CoreActionResult.Accepted
-            is CoreValueResult.Failure -> CoreActionResult.Unavailable(fallback.message)
-        }
+        runtime.loadLaunchChildrenPage(parentKey)
+        return CoreActionResult.Accepted
     }
 
     override suspend fun loadThreadsIndexPage(

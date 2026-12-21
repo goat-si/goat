@@ -512,6 +512,7 @@ class ThreadsViewModel(
         if (expanded) {
             partitionLocal.update { s -> if (parentKey in s.launchGroupLimits) s.copy(launchGroupLimits = s.launchGroupLimits - parentKey) else s }
         } else {
+            initialLaunchReadKeys.add(parentKey)
             val g = lastPartition.entries.filterIsInstance<ThreadListV2Entry.LaunchGroupRow>().firstOrNull { it.parentKey == parentKey }
             if (g != null && opensWithLaunchRead(g.loaded) && listClient != null) {
                 scope.launch { listClient.loadLaunchChildrenPage(parentKey, THREAD_LIST_V2_LAUNCH_PAGE) }

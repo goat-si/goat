@@ -580,22 +580,6 @@ object ThreadInternalDeliveryClassifier {
                 body = stripped.body,
             )
         }
-        ThreadGateScriptMatcher.parse(afterRuntime)?.let { gate ->
-            return ThreadInternalDeliveryPresentation(
-                kind = ThreadInternalDeliveryKind.SYSTEM_NOTICE,
-                senderLabel = gate.taskTitle ?: stripped.senderLabel,
-                summary = gate.summary,
-                body = gate.body,
-            )
-        }
-        if (RUNTIME_NOTE_REGEX.containsMatchIn(trimmed)) {
-            return ThreadInternalDeliveryPresentation(
-                kind = ThreadInternalDeliveryKind.RUNTIME_NOTE,
-                senderLabel = stripped.senderLabel,
-                summary = stripped.summary,
-                body = stripped.body,
-            )
-        }
         if (isSystemRole) {
             ThreadPrWatchParser.parse(trimmed)?.let { wake ->
                 val first = wake.items.firstOrNull()
@@ -627,6 +611,22 @@ object ThreadInternalDeliveryClassifier {
                 senderLabel = stripped.senderLabel ?: childSender,
                 senderThreadId = stripped.senderThreadId ?: childRawId,
                 senderMachine = stripped.senderMachine,
+                summary = stripped.summary,
+                body = stripped.body,
+            )
+        }
+        ThreadGateScriptMatcher.parse(afterRuntime)?.let { gate ->
+            return ThreadInternalDeliveryPresentation(
+                kind = ThreadInternalDeliveryKind.SYSTEM_NOTICE,
+                senderLabel = gate.taskTitle ?: stripped.senderLabel,
+                summary = gate.summary,
+                body = gate.body,
+            )
+        }
+        if (RUNTIME_NOTE_REGEX.containsMatchIn(trimmed)) {
+            return ThreadInternalDeliveryPresentation(
+                kind = ThreadInternalDeliveryKind.RUNTIME_NOTE,
+                senderLabel = stripped.senderLabel,
                 summary = stripped.summary,
                 body = stripped.body,
             )
