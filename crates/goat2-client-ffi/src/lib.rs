@@ -58,6 +58,8 @@ pub mod secret_store_ffi;
 mod shell_store_ffi;
 mod shell_store_methods;
 pub mod supervisor_ffi;
+pub mod thread_control_ffi;
+pub use thread_control_ffi::*;
 pub mod thread_session_ffi;
 mod types;
 pub mod wire_rich_ffi;
