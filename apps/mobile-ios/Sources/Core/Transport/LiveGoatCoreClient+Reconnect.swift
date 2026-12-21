@@ -32,6 +32,12 @@ extension CutoverGatedGoatCoreClient: LiveReconnectLifecycleClient {
     }
 }
 
+extension DeferredLiveGoatCoreClient {
+    func handleSceneDidEnterBackground() {
+        (resolvedClientIfReady() as? any LiveReconnectLifecycleClient)?.handleSceneDidEnterBackground()
+    }
+}
+
 /// Per-client roaming, background suppression, and foreground zombie-probe state stored via
 /// associated object so `LiveGoatCoreClient.swift` stays untouched and releases automatically on `deinit`.
 private final class LiveReconnectRoamingState: @unchecked Sendable {
@@ -46,8 +52,13 @@ private final class LiveReconnectRoamingState: @unchecked Sendable {
 
     private let lock = NSLock()
     private var isBackgrounded = false
+    /// When `handleSceneDidBecomeActive()` runs before `GoatAppRootView.reportPresence(for: .active)`
+    /// flips `presenceAndPush.currentPresence().visible` back to `true`, ignore that stale `false`
+    /// until presence observes `visible == true` again or `handleSceneDidEnterBackground()` fires (`P0-1`).
+    private var ignoreStaleHiddenPresence = false
     private var backgroundEnteredAt: Date?
     private var needsRoamingRecoveryOnForeground = false
+    private var needsDirectUpgradeOnForeground = false
     private var probeSequence: UInt64 = 0
     private var probeTimeoutSeconds: TimeInterval = LiveReconnectRoamingState.defaultForegroundProbeTimeoutSeconds
     private var activeProbesByEnv: [String: ActiveProbe] = [:]
@@ -57,6 +68,17 @@ private final class LiveReconnectRoamingState: @unchecked Sendable {
     var foregroundProbeTimeoutSeconds: TimeInterval { lock.withLock { probeTimeoutSeconds } }
     var hasActiveProbes: Bool { lock.withLock { !activeProbesByEnv.isEmpty } }
 
+    func isEffectivelyBackgrounded(presenceVisible: Bool) -> Bool {
+        lock.withLock {
+            if isBackgrounded { return true }
+            if presenceVisible {
+                ignoreStaleHiddenPresence = false
+                return false
+            }
+            return !ignoreStaleHiddenPresence
+        }
+    }
+
     func setForegroundProbeTimeout(_ seconds: TimeInterval) {
         lock.withLock { probeTimeoutSeconds = max(0.01, seconds) }
     }
@@ -64,6 +86,7 @@ private final class LiveReconnectRoamingState: @unchecked Sendable {
     func markEnteredBackground(now: Date = Date()) -> [ActiveProbe] {
         lock.withLock {
             isBackgrounded = true
+            ignoreStaleHiddenPresence = false
             if backgroundEnteredAt == nil {
                 backgroundEnteredAt = now
             }
@@ -73,19 +96,27 @@ private final class LiveReconnectRoamingState: @unchecked Sendable {
         }
     }
 
-    func markNetworkChangedWhileBackgrounded() {
-        lock.withLock { needsRoamingRecoveryOnForeground = true }
+    func markNetworkChangedWhileBackgrounded(isExpensive: Bool?) {
+        lock.withLock {
+            needsRoamingRecoveryOnForeground = true
+            if isExpensive == false {
+                needsDirectUpgradeOnForeground = true
+            }
+        }
     }
 
-    func markBecameActive(now: Date = Date(), presenceWasHidden: Bool) -> (wasBackgrounded: Bool, backgroundDuration: TimeInterval?, hadPendingRoamingRecovery: Bool) {
+    func markBecameActive(now: Date = Date(), presenceWasHidden: Bool) -> (wasBackgrounded: Bool, backgroundDuration: TimeInterval?, hadPendingRoamingRecovery: Bool, hadPendingDirectUpgrade: Bool) {
         lock.withLock {
-            let wasBg = isBackgrounded || presenceWasHidden
+            let wasBg = isBackgrounded || (presenceWasHidden && !ignoreStaleHiddenPresence)
             let duration = backgroundEnteredAt.map { max(0, now.timeIntervalSince($0)) }
             let hadRoaming = needsRoamingRecoveryOnForeground
+            let hadDirectUpgrade = needsDirectUpgradeOnForeground
             isBackgrounded = false
+            ignoreStaleHiddenPresence = presenceWasHidden
             backgroundEnteredAt = nil
             needsRoamingRecoveryOnForeground = false
-            return (wasBg, duration, hadRoaming)
+            needsDirectUpgradeOnForeground = false
+            return (wasBg, duration, hadRoaming, hadDirectUpgrade)
         }
     }
 
@@ -134,6 +165,12 @@ private final class LiveReconnectRoamingState: @unchecked Sendable {
 private enum LiveReconnectRoamingAssociation {
     nonisolated(unsafe) static var key: UInt8 = 0
 
+    static func existingState(for client: LiveGoatCoreClient) -> LiveReconnectRoamingState? {
+        client.lock.withLock {
+            objc_getAssociatedObject(client, &key) as? LiveReconnectRoamingState
+        }
+    }
+
     static func state(for client: LiveGoatCoreClient) -> LiveReconnectRoamingState {
         client.lock.withLock {
             if let existing = objc_getAssociatedObject(client, &key) as? LiveReconnectRoamingState {
@@ -152,7 +189,7 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
     }
 
     private func isEffectivelyBackgrounded() -> Bool {
-        roamingState.backgrounded || !presenceAndPush.currentPresence().visible
+        roamingState.isEffectivelyBackgrounded(presenceVisible: presenceAndPush.currentPresence().visible)
     }
 
     func setForegroundProbeTimeoutForTesting(_ seconds: TimeInterval) {
@@ -205,18 +242,18 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
         reconnectQueue.async { [weak self] in
             guard let self else { return }
             self.cancelAllPendingDialsForFreshRace(reason: "foreground-roam")
+            if resume.hadPendingDirectUpgrade {
+                self.recycleRelaySocketsForDirectRace()
+            }
             self.retryOfflineMachinesOnReconnectQueue(reason: "foreground")
 
-            let shouldProbe = resume.wasBackgrounded || resume.hadPendingRoamingRecovery
-            if shouldProbe {
-                let isShortBg = resume.backgroundDuration.map {
+            // Probe any sockets that remained in `socketIDByEnv` across a short background (<30s)
+            // or background network change so silently-dead zombie sockets recycle promptly.
+            if resume.wasBackgrounded || resume.hadPendingRoamingRecovery {
+                let probeReason = (resume.backgroundDuration.map {
                     $0 < LiveReconnectRoamingState.shortBackgroundProbeThresholdSeconds
-                } ?? true
-                if isShortBg {
-                    self.probeConnectedSocketsOnReconnectQueue(reason: "foreground")
-                } else {
-                    self.probeConnectedSocketsOnReconnectQueue(reason: "foreground-long")
-                }
+                } ?? true) ? "foreground-short" : "foreground"
+                self.probeConnectedSocketsOnReconnectQueue(reason: probeReason)
             }
         }
     }
@@ -228,7 +265,7 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
     public func handleNetworkPathSatisfied(isExpensive: Bool?) {
         resetPenPathsForRoaming(reason: "network-changed")
         if isEffectivelyBackgrounded() {
-            roamingState.markNetworkChangedWhileBackgrounded()
+            roamingState.markNetworkChangedWhileBackgrounded(isExpensive: isExpensive)
             GoatCoreLog.info("Network path changed while backgrounded; deferring redial until foreground")
             return
         }
@@ -515,8 +552,12 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
     /// Orders offline machines with `activeMachineID` first, dials the first wave (<=4) immediately
     /// so small fleets and active host reconnect with zero delay, and staggers remaining hosts across
     /// bounded waves (3 per 100ms + 0..30ms jitter) so 21-host wakes never stampede the relay/socket pool.
-    func connectMachinesWithStagger(_ machines: [PersistedPairedMachineRecord], immediateWaveSize: Int = 4) {
-        guard !machines.isEmpty, !isEffectivelyBackgrounded() else { return }
+    func connectMachinesWithStagger(
+        _ machines: [PersistedPairedMachineRecord],
+        immediateWaveSize: Int = 4,
+        ignoreBackgroundGate: Bool = false
+    ) {
+        guard !machines.isEmpty, (ignoreBackgroundGate || !isEffectivelyBackgrounded()) else { return }
         let activeID = lock.withLock { activeMachineID }
         let ordered: [PersistedPairedMachineRecord] = {
             guard let activeID,
@@ -594,7 +635,7 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
         }
         guard !machines.isEmpty else { return }
         GoatCoreLog.info("Immediate Pen reconnect triggered reason=\(reason) machines=\(machines.count)")
-        connectMachinesWithStagger(machines)
+        connectMachinesWithStagger(machines, ignoreBackgroundGate: reason == "foreground")
     }
 
     func startNetworkPathMonitoring() {
@@ -640,10 +681,12 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
     }
 
     func stopReconnectAndNetworkMonitoring() {
-        if let observer = roamingState.setBackgroundObserver(nil) {
-            NotificationCenter.default.removeObserver(observer)
+        if let state = LiveReconnectRoamingAssociation.existingState(for: self) {
+            if let observer = state.setBackgroundObserver(nil) {
+                NotificationCenter.default.removeObserver(observer)
+            }
+            cancelProbeEntries(state.cancelAllProbes())
         }
-        cancelProbeEntries(roamingState.cancelAllProbes())
         let (items, cancelMonitor) = lock.withLock { () -> ([DispatchWorkItem], (@Sendable () -> Void)?) in
             let pending = Array(reconnectWorkItemByEnv.values)
             reconnectWorkItemByEnv.removeAll()

@@ -150,17 +150,51 @@ public final class ArtifactViewerModel {
             return
         } catch {
             guard generation == startGeneration else { return }
+            let classified = ArtifactsClientError.classify(error)
+            if case .denied = classified {
+                ArtifactRecordCache.shared.clear(machineID: route.machineID)
+                await client.clearCachedArtifacts(machineID: route.machineID)
+            } else if case .notFound = classified {
+                ArtifactRecordCache.shared.remove(machineID: route.machineID, artifactID: route.artifactID)
+                await client.removeCachedArtifact(machineID: route.machineID, artifactID: route.artifactID)
+            }
+            guard generation == startGeneration else { return }
             gateStatus = .failed
         }
     }
 
     private func stop(after error: ArtifactsClientError) -> Bool {
         switch error {
-        case .denied, .notFound:
+        case .denied:
             openGeneration &+= 1
             readGeneration &+= 1
             sheet = nil
+            artifact = nil
+            detail = nil
+            detailSource = .unavailable
+            version = nil
+            text = .unavailable(message: nil)
             closedMessage = ""
+            let machineID = route.machineID
+            let client = self.client
+            ArtifactRecordCache.shared.clear(machineID: machineID)
+            Task { await client.clearCachedArtifacts(machineID: machineID) }
+            return true
+        case .notFound:
+            openGeneration &+= 1
+            readGeneration &+= 1
+            sheet = nil
+            artifact = nil
+            detail = nil
+            detailSource = .unavailable
+            version = nil
+            text = .unavailable(message: nil)
+            closedMessage = ""
+            let machineID = route.machineID
+            let artifactID = route.artifactID
+            let client = self.client
+            ArtifactRecordCache.shared.remove(machineID: machineID, artifactID: artifactID)
+            Task { await client.removeCachedArtifact(machineID: machineID, artifactID: artifactID) }
             return true
         default:
             return false
@@ -364,6 +398,7 @@ public final class ArtifactViewerModel {
             try await client.deleteArtifact(
                 machineID: route.machineID, artifactID: artifact.artifactId, expectedVersion: artifact.latestVersion
             )
+            ArtifactRecordCache.shared.remove(machineID: route.machineID, artifactID: artifact.artifactId)
             readGeneration &+= 1
             actionBusy = false
             sheet = nil

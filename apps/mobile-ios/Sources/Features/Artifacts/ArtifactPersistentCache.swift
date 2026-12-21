@@ -278,9 +278,19 @@ public final class ArtifactPersistentCache: @unchecked Sendable {
             let env = StoredEnvelope(value: stored.map(StoredArtifactRecord.init(from:)), savedAtMs: nowMs)
             writeCodableLocked(env, key: listKey(environmentID), nowMs: nowMs)
 
-            guard complete, !unlisted.isEmpty else { return }
-            let gone = Set(unlisted.map(\.artifactId))
+            guard complete else { return }
             var detailsIdx = readCodableLocked([String].self, key: detailsIndexKey(environmentID), nowMs: nowMs) ?? []
+            var gone = Set(unlisted.map(\.artifactId))
+            for id in detailsIdx where !listedIDs.contains(id) {
+                gone.insert(id)
+            }
+            let textEntries = readTextIndexLocked(environmentID: environmentID, nowMs: nowMs)
+            for entry in textEntries {
+                if let artID = textKeyArtifactID(entry.key, envID: environmentID), !listedIDs.contains(artID) {
+                    gone.insert(artID)
+                }
+            }
+            guard !gone.isEmpty else { return }
             let detailsBefore = detailsIdx.count
             detailsIdx.removeAll { gone.contains($0) }
             for id in gone {
@@ -289,7 +299,6 @@ public final class ArtifactPersistentCache: @unchecked Sendable {
             if detailsIdx.count != detailsBefore {
                 writeCodableLocked(detailsIdx, key: detailsIndexKey(environmentID), nowMs: nowMs)
             }
-            let textEntries = readTextIndexLocked(environmentID: environmentID, nowMs: nowMs)
             let kept = textEntries.filter { entry in
                 guard let artID = textKeyArtifactID(entry.key, envID: environmentID), gone.contains(artID) else {
                     return true
@@ -344,9 +353,8 @@ public final class ArtifactPersistentCache: @unchecked Sendable {
                 }
             }
             let kept = Array(keys.dropFirst(evictCount))
-            if kept != known {
-                writeCodableLocked(kept, key: detailsIndexKey(environmentID), nowMs: nowMs)
-            }
+            // Always refresh index TTL alongside the newly written detail.
+            writeCodableLocked(kept, key: detailsIndexKey(environmentID), nowMs: nowMs)
             let env = StoredEnvelope(value: StoredArtifactDetail(from: detail), savedAtMs: nowMs)
             writeCodableLocked(env, key: detailKey(environmentID, id), nowMs: nowMs)
         }
@@ -433,6 +441,27 @@ public final class ArtifactPersistentCache: @unchecked Sendable {
                 let env = StoredEnvelope(value: filtered.map(StoredArtifactRecord.init(from:)), savedAtMs: listed.savedAtMs)
                 writeCodableLocked(env, key: listKey(environmentID), nowMs: nowMs)
             }
+        }
+    }
+
+    public func clear(environmentID: String, nowMs: Int64) {
+        lock.withLock {
+            let textEntries = readTextIndexLocked(environmentID: environmentID, nowMs: nowMs)
+            for entry in textEntries {
+                backend.deleteKey(namespace: Self.namespace, key: entry.key)
+            }
+            let detailIDs = readCodableLocked([String].self, key: detailsIndexKey(environmentID), nowMs: nowMs) ?? []
+            for id in detailIDs {
+                backend.deleteKey(namespace: Self.namespace, key: detailKey(environmentID, id))
+            }
+            if let listed = readListLocked(environmentID: environmentID, nowMs: nowMs) {
+                for rec in listed.value {
+                    backend.deleteKey(namespace: Self.namespace, key: detailKey(environmentID, rec.artifactId))
+                }
+            }
+            backend.deleteKey(namespace: Self.namespace, key: detailsIndexKey(environmentID))
+            backend.deleteKey(namespace: Self.namespace, key: textIndexKey(environmentID))
+            backend.deleteKey(namespace: Self.namespace, key: listKey(environmentID))
         }
     }
 

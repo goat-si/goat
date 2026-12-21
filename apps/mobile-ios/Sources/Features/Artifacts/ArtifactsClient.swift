@@ -89,6 +89,8 @@ public protocol GoatArtifactsClientProtocol: Sendable {
         contentSha256: String
     ) async -> (text: String, savedAt: Date)?
     func cachedPinnedArtifactIDs(machineID: String, records: [ArtifactRecord]) async -> Set<String>
+    func clearCachedArtifacts(machineID: String) async
+    func removeCachedArtifact(machineID: String, artifactID: String) async
 }
 
 public extension GoatArtifactsClientProtocol {
@@ -114,6 +116,8 @@ public extension GoatArtifactsClientProtocol {
         contentSha256: String
     ) async -> (text: String, savedAt: Date)? { nil }
     func cachedPinnedArtifactIDs(machineID: String, records: [ArtifactRecord]) async -> Set<String> { [] }
+    func clearCachedArtifacts(machineID: String) async {}
+    func removeCachedArtifact(machineID: String, artifactID: String) async {}
 }
 
 public struct UnattachedArtifactsClient: GoatArtifactsClientProtocol {

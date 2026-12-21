@@ -13,7 +13,7 @@ public final class GoatArtifactRustStore: @unchecked Sendable {
     private var epochByEnv: [String: Int64] = [:]
     private var textCache: [String: String] = [:]
     private let persistentCache: ArtifactPersistentCache
-    private var attachedShellCacheID: ObjectIdentifier?
+    private weak var attachedShellCacheOwner: AnyObject?
     #if canImport(GoatClientCore)
     private let handle = GoatClientCore.ArtifactStoreHandle()
     #endif
@@ -22,10 +22,10 @@ public final class GoatArtifactRustStore: @unchecked Sendable {
         self.persistentCache = ArtifactPersistentCache(backend: persistentBackend ?? InMemoryArtifactKVBackend())
     }
 
-    public func attachPersistentBackend(_ backend: any ArtifactKVStoreBackend, ownerID: ObjectIdentifier? = nil) {
+    public func attachPersistentBackend(_ backend: any ArtifactKVStoreBackend, owner: AnyObject? = nil) {
         let shouldReplace: Bool = lock.withLock {
-            if let ownerID, attachedShellCacheID == ownerID { return false }
-            attachedShellCacheID = ownerID
+            if let owner, attachedShellCacheOwner === owner { return false }
+            attachedShellCacheOwner = owner
             return true
         }
         guard shouldReplace else { return }
@@ -98,6 +98,11 @@ public final class GoatArtifactRustStore: @unchecked Sendable {
         }
         #endif
         return bumpEpoch(for: environmentID, floor: rustEpoch)
+    }
+
+    @discardableResult
+    public func bumpInMemoryEpoch(for environmentID: String) -> Int64 {
+        bumpEpoch(for: environmentID, floor: nil)
     }
 
     private func bumpEpoch(for environmentID: String, floor: Int64?) -> Int64 {
@@ -241,15 +246,45 @@ public final class GoatArtifactRustStore: @unchecked Sendable {
             artifactID: artifactID,
             nowMs: Int64(Date().timeIntervalSince1970 * 1000)
         )
+        var rustEpoch: Int64?
         #if canImport(GoatClientCore)
         if let epoch = try? handle.removeArtifact(environmentId: environmentID, artifactId: artifactID) {
-            return epoch
+            rustEpoch = epoch
         }
         #endif
         let prefix = "\(environmentID)\u{0}\(artifactID)\u{0}"
         return lock.withLock {
             textCache = textCache.filter { !$0.key.hasPrefix(prefix) }
-            let next = (epochByEnv[environmentID] ?? 0) + 1
+            let next = max((epochByEnv[environmentID] ?? 0) + 1, rustEpoch ?? 0)
+            epochByEnv[environmentID] = next
+            return next
+        }
+    }
+
+    @discardableResult
+    public func clearEnvironment(environmentID: String) -> Int64 {
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let listed = persistentCache.readList(environmentID: environmentID, nowMs: nowMs)?.value ?? []
+        persistentCache.clear(environmentID: environmentID, nowMs: nowMs)
+        var rustEpoch: Int64?
+        #if canImport(GoatClientCore)
+        for rec in listed {
+            if let ep = try? handle.removeArtifact(environmentId: environmentID, artifactId: rec.artifactId) {
+                rustEpoch = max(rustEpoch ?? 0, ep)
+            }
+        }
+        if let env = try? handle.applyListSnapshotJson(
+            environmentId: environmentID, recordsJson: "[]", complete: true, nowMs: nowMs
+        ) {
+            rustEpoch = max(rustEpoch ?? 0, env.epoch)
+        }
+        #else
+        _ = listed
+        #endif
+        let envPrefix = "\(environmentID)\u{0}"
+        return lock.withLock {
+            textCache = textCache.filter { !$0.key.hasPrefix(envPrefix) }
+            let next = max((epochByEnv[environmentID] ?? 0) + 1, rustEpoch ?? 0)
             epochByEnv[environmentID] = next
             return next
         }

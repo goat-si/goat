@@ -344,6 +344,47 @@ final class Build15RoamingArtifactsInboxRustTests: XCTestCase {
         XCTAssertEqual(bridge.inner.openedSockets.count, 2, "Foreground resume must immediately redial suppressed machine")
     }
 
+    /// P0-1 regression: `GoatAppRootView` calls `handleSceneDidBecomeActive()` before `reportPresence(for: .active)`
+    /// flips `presenceAndPush.currentPresence().visible` from `false` to `true`. Redial must NOT be dropped.
+    func testForegroundResumeRedialsEvenBeforeReportPresenceFlipsVisibleTrue() async throws {
+        let bridge = RoamingSpyBridge()
+        let client = LiveGoatCoreClient(
+            bridge: bridge,
+            machineStore: makeStore(),
+            reconnectBaseDelaySeconds: 10.0,
+            reconnectMaxDelaySeconds: 30.0,
+            enableNetworkMonitor: false
+        )
+        _ = try await client.loadWorkspaceSnapshot()
+        let firstSocket = try XCTUnwrap(bridge.inner.openedSockets.first).socketID
+        bridge.inner.triggerWake(with: NativeChangeBatch(
+            changes: [.socketStateChanged(environmentID: "env-roam-1", socketID: firstSocket, state: "connected", detail: nil)],
+            hasMore: false
+        ))
+        await client.waitForDrainIdle()
+
+        // Mirror `GoatAppRootView` background transition: presence becomes `visible: false` + background hook.
+        client.updateClientPresence(ClientPresenceState(focused: false, visible: false, mode: "bots"))
+        client.handleSceneDidEnterBackground()
+        bridge.inner.triggerWake(with: NativeChangeBatch(
+            changes: [.socketStateChanged(environmentID: "env-roam-1", socketID: firstSocket, state: "disconnected", detail: "closeCode=1006")],
+            hasMore: false
+        ))
+        await client.waitForDrainIdle()
+        XCTAssertEqual(bridge.inner.openedSockets.count, 1, "Redial must remain suppressed while backgrounded")
+
+        // Mirror `GoatAppRootView` foreground order: `handleSceneDidBecomeActive()` fires BEFORE `reportPresence(visible: true)`.
+        client.handleSceneDidBecomeActive()
+        await client.waitForDrainIdle()
+        await client.waitForDrainIdle()
+
+        XCTAssertEqual(
+            bridge.inner.openedSockets.count,
+            2,
+            "Foreground resume must redial immediately even while stale background presence is still visible=false"
+        )
+    }
+
     func testForegroundResumeProbesRemainingSocketAndRecyclesZombieOnTimeout() async throws {
         let bridge = RoamingSpyBridge()
         let client = LiveGoatCoreClient(
@@ -522,11 +563,11 @@ final class Build15RoamingArtifactsInboxRustTests: XCTestCase {
             )
         }
 
-        // Session 2 (cold restart): brand new GoatArtifactRustStore & ArtifactRecordCache pointing at same KV.
+        // Session 2 (cold restart): brand new GoatArtifactRustStore pointing at same KV (ArtifactRecordCache stays
+        // in-memory on @MainActor while ArtifactViewerModel hydrates off-MainActor from persistent KV).
         let store2 = GoatArtifactRustStore(persistentBackend: sharedKV)
-        let recordCache = ArtifactRecordCache(store: store2)
-        let resolvedRecord = recordCache.record(machineID: envID, artifactID: "art_persisted_1")
-        XCTAssertEqual(resolvedRecord?.title, "Offline Survival Report", "ArtifactRecordCache must hydrate from persistent KV on cold restart")
+        let recordCache = ArtifactRecordCache()
+        XCTAssertNil(recordCache.record(machineID: envID, artifactID: "art_persisted_1"), "Fresh @MainActor ArtifactRecordCache must not perform synchronous SQLite I/O")
 
         let offlineClient = OfflineCachedArtifactsTestClient(store: store2, nowMs: nowMs + 60_000)
 
@@ -553,6 +594,70 @@ final class Build15RoamingArtifactsInboxRustTests: XCTestCase {
         }
         XCTAssertEqual(text, "# Offline Survival Report\n\nPersisted across cold restart.")
         XCTAssertFalse(viewer.writable, "Cached offline artifact must be read-only")
+
+        // P1-2 regression: `.notFound` evicts the single item and clears viewer state; `.denied` purges env cache.
+        offlineClient.getError = .notFound(message: "artifact_not_found")
+        await viewer.start(connected: true, connecting: false)
+        await Task.yield()
+        XCTAssertNil(viewer.artifact, "stop(after: .notFound) must clear stale viewer artifact")
+        XCTAssertNil(viewer.detail, "stop(after: .notFound) must clear stale viewer detail")
+        XCTAssertEqual(viewer.text, .unavailable(message: nil))
+        XCTAssertNil(store2.cachedDetail(environmentID: envID, artifactID: "art_persisted_1", nowMs: nowMs + 60_000))
+
+        // Re-seed and confirm `.denied` purges the entire environment cache.
+        store2.applyListSnapshot(environmentID: envID, records: [detail.artifact], complete: true, nowMs: nowMs)
+        store2.applyDetailModel(environmentID: envID, detail: detail, nowMs: nowMs)
+        offlineClient.listError = .denied(message: "permission_denied")
+        await browser.loadList(connected: true)
+        XCTAssertEqual(browser.listState, .error(message: ""))
+        XCTAssertNil(store2.cachedList(environmentID: envID, nowMs: nowMs + 60_000), ".denied must purge cached list")
+        XCTAssertNil(store2.cachedDetail(environmentID: envID, artifactID: "art_persisted_1", nowMs: nowMs + 60_000), ".denied must purge cached details")
+    }
+
+    /// P1-4 regression: hitting the 20-page cap with a non-empty `nextCursor` must mark `complete = false`
+    /// so previously cached artifacts beyond page 20 are NOT pruned.
+    func testListArtifactsTwentyPageTruncationPreservesUnlistedCachedArtifacts() async throws {
+        let bridge = RoamingSpyBridge()
+        let envID = "env-art-20pages"
+        let client = LiveGoatCoreClient(
+            bridge: bridge,
+            machineStore: makeStore(envID: envID, nodeID: "node-art-20pages"),
+            enableNetworkMonitor: false
+        )
+        _ = try await client.loadWorkspaceSnapshot()
+        let socket = try XCTUnwrap(bridge.inner.openedSockets.first?.socketID)
+        bridge.inner.triggerWake(with: NativeChangeBatch(
+            changes: [.socketStateChanged(environmentID: envID, socketID: socket, state: "connected", detail: nil)],
+            hasMore: false
+        ))
+        await client.waitForDrainIdle()
+
+        // Seed an artifact that would live on page 21+.
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let page21Detail = sampleDetail("art_page_21", title: "Page 21 Artifact")
+        GoatArtifactRustStore.shared.applyListSnapshot(environmentID: envID, records: [page21Detail.artifact], complete: true, nowMs: nowMs)
+        GoatArtifactRustStore.shared.applyDetailModel(environmentID: envID, detail: page21Detail, nowMs: nowMs)
+        defer { _ = GoatArtifactRustStore.shared.clearEnvironment(environmentID: envID) }
+
+        let pageCounter = SendableCounter()
+        bridge.inner.rpcResponder = { method, _ in
+            guard method == "artifact_list" else { return (true, "{}", nil) }
+            let idx = pageCounter.increment()
+            let json = """
+            {"artifactList":{"artifacts":[{"artifactId":"art_p\(idx)","title":"Page \(idx)","kind":"markdown","latestVersion":1,"latestVersionId":"v1","createdAtMs":\(nowMs),"updatedAtMs":\(nowMs),"starred":false}],"nextCursor":"cursor-\(idx)"}}
+            """
+            return (true, json, nil)
+        }
+
+        let listed = try await client.listArtifacts(machineID: envID)
+        XCTAssertEqual(listed.count, 20)
+        let cachedList = await client.cachedArtifactsList(machineID: envID)
+        XCTAssertTrue(
+            cachedList?.records.contains(where: { $0.artifactId == "art_page_21" }) == true,
+            "20-page truncation with non-empty nextCursor must not prune page 21+ cached artifacts"
+        )
+        let cachedPage21Detail = await client.cachedArtifactDetail(machineID: envID, artifactID: "art_page_21")
+        XCTAssertNotNil(cachedPage21Detail, "Page 21+ cached detail must survive 20-page truncated list")
     }
 
     func testArtifactPersistentCacheEnforcesBounds32Details16Texts512KiBSingle1MiBTotalAnd7DayTTL() {
@@ -695,7 +800,7 @@ final class Build15RoamingArtifactsInboxRustTests: XCTestCase {
         XCTAssertEqual(hooksItem.kind, .approval)
         XCTAssertFalse(hooksItem.canOperate, "codex-hooks notice must be non-operable per Rust wire_project_inbox_item")
 
-        // 4. Question (user_input) honoring canonical allowCustomAnswer.
+        // 4. Question (user_input) honoring explicit allowCustomAnswer=false AND defaulting omitted to true (P1-6).
         let questionObj: [String: Any] = [
             "id": "q-1",
             "source": "pending_request",
@@ -704,17 +809,25 @@ final class Build15RoamingArtifactsInboxRustTests: XCTestCase {
             "pending": [
                 "threadId": "thr-q",
                 "requestId": "req-q",
-                "questions": [[
-                    "id": "q-env",
-                    "question": "Which region?",
-                    "allowCustomAnswer": false,
-                    "options": [["label": "us-west", "value": "usw"]],
-                ]],
+                "questions": [
+                    [
+                        "id": "q-env",
+                        "question": "Which region?",
+                        "allowCustomAnswer": false,
+                        "options": [["label": "us-west", "value": "usw"]],
+                    ],
+                    [
+                        "id": "q-default",
+                        "question": "Any notes?",
+                        "options": [["label": "None", "value": "none"]],
+                    ],
+                ],
             ],
         ]
         let (qItem, _) = try XCTUnwrap(frames.parseDecisionItem(questionObj, environmentID: "env-1", envName: "Studio", nowMs: nowMs))
         XCTAssertEqual(qItem.kind, .userInput)
         XCTAssertEqual(qItem.questions.first?.allowsCustomAnswer, false)
+        XCTAssertEqual(qItem.questions.last?.allowsCustomAnswer, true, "Omitted allowCustomAnswer must default to true (RN allowCustomAnswer !== false)")
         XCTAssertTrue(qItem.canOperate)
 
         // 5. Durable decision with recommended option.
@@ -824,17 +937,46 @@ final class Build15RoamingArtifactsInboxRustTests: XCTestCase {
 }
 
 /// Offline-only test double reading directly from a given `GoatArtifactRustStore` instance.
+private final class SendableCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    func increment() -> Int {
+        lock.withLock {
+            count += 1
+            return count
+        }
+    }
+}
+
 private final class OfflineCachedArtifactsTestClient: GoatArtifactsClientProtocol, @unchecked Sendable {
     let store: GoatArtifactRustStore
     let nowMs: Int64
+    private let lock = NSLock()
+    private var _listError: ArtifactsClientError?
+    private var _getError: ArtifactsClientError?
+
+    var listError: ArtifactsClientError? {
+        get { lock.withLock { _listError } }
+        set { lock.withLock { _listError = newValue } }
+    }
+    var getError: ArtifactsClientError? {
+        get { lock.withLock { _getError } }
+        set { lock.withLock { _getError = newValue } }
+    }
 
     init(store: GoatArtifactRustStore, nowMs: Int64) {
         self.store = store
         self.nowMs = nowMs
     }
 
-    func listArtifacts(machineID: String) async throws -> [ArtifactRecord] { throw ArtifactsClientError.notConnected }
-    func getArtifact(machineID: String, artifactID: String) async throws -> ArtifactDetail { throw ArtifactsClientError.notConnected }
+    func listArtifacts(machineID: String) async throws -> [ArtifactRecord] {
+        if let err = listError { throw err }
+        throw ArtifactsClientError.notConnected
+    }
+    func getArtifact(machineID: String, artifactID: String) async throws -> ArtifactDetail {
+        if let err = getError { throw err }
+        throw ArtifactsClientError.notConnected
+    }
     func readArtifactText(machineID: String, artifactID: String, version: Int) async throws -> ArtifactText { throw ArtifactsClientError.notConnected }
     func setArtifactPinned(machineID: String, artifactID: String, version: Int, pinned: Bool) async throws -> ArtifactDetail { throw ArtifactsClientError.notConnected }
     func renameArtifact(machineID: String, artifactID: String, title: String) async throws -> ArtifactDetail { throw ArtifactsClientError.notConnected }
@@ -853,5 +995,11 @@ private final class OfflineCachedArtifactsTestClient: GoatArtifactsClientProtoco
     }
     func cachedPinnedArtifactIDs(machineID: String, records: [ArtifactRecord]) async -> Set<String> {
         store.cachedPinnedIDs(environmentID: machineID, records: records, nowMs: nowMs)
+    }
+    func clearCachedArtifacts(machineID: String) async {
+        _ = store.clearEnvironment(environmentID: machineID)
+    }
+    func removeCachedArtifact(machineID: String, artifactID: String) async {
+        _ = store.removeArtifact(environmentID: machineID, artifactID: artifactID)
     }
 }

@@ -79,27 +79,30 @@ struct WireInboxItemProjection: Equatable, Sendable {
             ?? (itemObj?["options"] as? [[String: Any]])
             ?? (obj["approvalOptions"] as? [[String: Any]])
             ?? []
-        let supportsAcceptAlways = approvalOptions.contains { ($0["decision"] as? String) == "acceptAlways" }
+        let supportsAcceptAlways = approvalOptions.contains { opt in
+            (opt["decision"] as? String) == "acceptAlways" && (opt["label"] is String)
+        }
 
         let questions = (pending?["questions"] as? [[String: Any]])
             ?? (itemObj?["questions"] as? [[String: Any]])
             ?? (obj["questions"] as? [[String: Any]])
             ?? []
         let allowCustomAnswer = (obj["allowCustomAnswer"] as? Bool)
-            ?? questions.contains { ($0["allowCustomAnswer"] as? Bool) == true }
+            ?? questions.contains { q in
+                (q["id"] as? String)?.nilIfEmpty != nil && (q["allowCustomAnswer"] as? Bool) == true
+            }
 
         let handoffObj = (pending?["handoff"] as? [String: Any])
             ?? (dock?["handoff"] as? [String: Any])
             ?? (obj["handoff"] as? [String: Any])
-        let handoffTargetKind = ((handoffObj?["target"] as? [String: Any])?["kind"] as? String)?.nilIfEmpty
-            ?? (handoffObj?["target"] as? String)?.nilIfEmpty
-            ?? (handoffObj?["surface"] as? String)?.nilIfEmpty
+        // Match Rust `parse_handoff` (`requests.rs:380`): tagged object `target.kind` only.
+        let handoffTargetKind = ((handoffObj?["target"] as? [String: Any])?["kind"] as? String)
 
         let summary = (obj["title"] as? String)?.nilIfEmpty
             ?? (obj["summary"] as? String)?.nilIfEmpty
-            ?? (pending?["summary"] as? String)?.nilIfEmpty
-            ?? (dock?["summary"] as? String)?.nilIfEmpty
-            ?? (obj["context"] as? String)?.nilIfEmpty
+            ?? (pending?["summary"] as? String)
+            ?? (dock?["summary"] as? String)
+            ?? (obj["context"] as? String)
             ?? ""
 
         let isTruncated = (obj["truncated"] as? Bool) == true
@@ -236,8 +239,7 @@ extension LiveGoatCoreClientFrames {
             rawQuestions: rawQuestions,
             wireKind: wireKind,
             topOptions: options,
-            summary: summary,
-            defaultAllowCustomAnswer: projected.allowCustomAnswer
+            summary: summary
         )
         let recommendedID = (obj["recommended"] as? String)?.trimmedNonEmpty
             ?? (obj["recommendedOptionId"] as? String)?.trimmedNonEmpty
@@ -351,8 +353,7 @@ extension LiveGoatCoreClientFrames {
         rawQuestions: [[String: Any]],
         wireKind: String,
         topOptions: [(id: String, label: String)],
-        summary: String,
-        defaultAllowCustomAnswer: Bool
+        summary: String
     ) -> [InboxQuestion] {
         let projected: [InboxQuestion] = rawQuestions.enumerated().compactMap { index, qObj in
             let qID = (qObj["id"] as? String)?.trimmedNonEmpty ?? "q-\(index)"
@@ -372,9 +373,10 @@ extension LiveGoatCoreClientFrames {
                     value: (opt["value"] as? String)?.trimmedNonEmpty
                 )
             }
+            // RN `allowCustomAnswer !== false`: omitted defaults to `true` (`P1-6`).
             let allowsCustom = (qObj["allowCustomAnswer"] as? Bool)
                 ?? (qObj["allowsCustomAnswer"] as? Bool)
-                ?? defaultAllowCustomAnswer
+                ?? true
             return InboxQuestion(
                 id: qID,
                 header: qHeader,
@@ -462,7 +464,14 @@ extension LiveGoatCoreClientFrames {
         fallbackTitle: String,
         fallbackReason: String
     ) -> InboxHandoffRequest {
-        let rawTarget = (projectedTargetKind?.trimmedNonEmpty ?? "").lowercased()
+        // Prefer Rust-projected `handoffTargetKind`; fall back to legacy string `target`/`surface`
+        // identically in both `#if canImport(GoatClientCore)` and `#else` builds (`P1-6`).
+        let rawTarget = (
+            projectedTargetKind?.trimmedNonEmpty
+                ?? (obj?["target"] as? String)?.trimmedNonEmpty
+                ?? (obj?["surface"] as? String)?.trimmedNonEmpty
+                ?? ""
+        ).lowercased()
         let target: InboxHandoffTarget = switch rawTarget {
         case "desktop", "app": .desktop
         case "browser", "web": .browser

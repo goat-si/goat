@@ -70,6 +70,9 @@ public final class ArtifactsBrowserModel {
             let classified = ArtifactsClientError.classify(error)
             if case .denied = classified {
                 pinnedIDs = []
+                ArtifactRecordCache.shared.clear(machineID: machineID)
+                await client.clearCachedArtifacts(machineID: machineID)
+                guard generation == listGeneration else { return }
                 listState = .error(message: "")
             } else if cached == nil {
                 listState = .error(message: classified.hostMessage ?? "")
