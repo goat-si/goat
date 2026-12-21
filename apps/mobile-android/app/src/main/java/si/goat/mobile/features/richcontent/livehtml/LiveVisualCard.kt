@@ -217,7 +217,7 @@ internal fun LiveVisualCardInternal(
         )
     }
 
-    val heightController = remember(pool, scope) {
+    val heightController = remember(id, pool, scope) {
         LiveVisualHeightController(
             id = id,
             pool = pool,
@@ -225,12 +225,6 @@ internal fun LiveVisualCardInternal(
             initialHeight = resolvedInitialHeight,
             onHeightCommitted = { measuredHeight = it },
         )
-    }
-
-    LaunchedEffect(id, resolvedInitialHeight) {
-        heightController.rebind(id, resolvedInitialHeight)
-        runtimeError = null
-        fullscreenOpen = false
     }
 
     DisposableEffect(heightController) {

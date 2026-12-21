@@ -346,15 +346,15 @@ internal fun LiveVisualWebViewSurface(
         )
     }
 
-    LaunchedEffect(html, isFinal) {
+    LaunchedEffect(patchController, html, isFinal) {
         patchController.updateContent(html = html, isFinal = isFinal)
     }
 
-    LaunchedEffect(themeScript) {
+    LaunchedEffect(patchController, themeScript) {
         patchController.updateThemeScript(themeScript)
     }
 
-    LaunchedEffect(visibilityScript) {
+    LaunchedEffect(patchController, visibilityScript) {
         patchController.updateVisibilityScript(visibilityScript)
     }
 
@@ -370,17 +370,22 @@ internal fun LiveVisualWebViewSurface(
 
     Box(modifier = Modifier.fillMaxSize()) {
         key(generation) {
-            var pendingRevealCancelled = remember(generation) { false }
+            val pendingRevealCancelled = remember(generation) { booleanArrayOf(false) }
+            val localWebViewHolder = remember(generation) { arrayOfNulls<LiveVisualPlatformWebView>(1) }
+            val localRendererGone = remember(generation) { booleanArrayOf(false) }
 
             DisposableEffect(generation) {
                 onDispose {
-                    pendingRevealCancelled = true
-                    val existing = webViewHolder[0]
-                    webViewHolder[0] = null
-                    webViewPaused[0] = false
+                    pendingRevealCancelled[0] = true
+                    val existing = localWebViewHolder[0]
+                    localWebViewHolder[0] = null
+                    if (existing != null && webViewHolder[0] === existing) {
+                        webViewHolder[0] = null
+                        webViewPaused[0] = false
+                    }
                     if (existing != null) {
                         runCatching {
-                            if (!rendererGone[0]) {
+                            if (!localRendererGone[0]) {
                                 existing.onPause()
                             }
                             existing.removeJavascriptInterface(LIVE_VISUAL_ANDROID_BRIDGE_NAME)
@@ -413,11 +418,11 @@ internal fun LiveVisualWebViewSurface(
                     )
 
                     fun scheduleDoubleFrameReveal() {
-                        if (ready || pendingRevealCancelled) return
+                        if (ready || pendingRevealCancelled[0]) return
                         webView.postOnAnimation {
-                            if (pendingRevealCancelled) return@postOnAnimation
+                            if (pendingRevealCancelled[0]) return@postOnAnimation
                             webView.postOnAnimation {
-                                if (!pendingRevealCancelled) {
+                                if (!pendingRevealCancelled[0]) {
                                     webView.alpha = 1f
                                     ready = true
                                 }
@@ -553,12 +558,15 @@ internal fun LiveVisualWebViewSurface(
                             view: WebView,
                             detail: RenderProcessGoneDetail,
                         ): Boolean {
-                            rendererGone[0] = true
+                            localRendererGone[0] = true
+                            if (webViewHolder[0] === view) {
+                                rendererGone[0] = true
+                            }
                             val fatalError = patchController.onRenderProcessGone()
                             if (fatalError != null) {
                                 latestOnError?.invoke(fatalError)
                             } else {
-                                pendingRevealCancelled = true
+                                pendingRevealCancelled[0] = true
                                 ready = false
                                 overflowX = false
                                 generation = patchController.generation
@@ -567,7 +575,9 @@ internal fun LiveVisualWebViewSurface(
                         }
                     }
 
+                    localRendererGone[0] = false
                     rendererGone[0] = false
+                    localWebViewHolder[0] = webView
                     webViewHolder[0] = webView
                     val shouldPause = !latestVisible || !lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
                     webViewPaused[0] = shouldPause

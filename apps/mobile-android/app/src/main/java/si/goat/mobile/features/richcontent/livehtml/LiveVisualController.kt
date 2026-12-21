@@ -197,7 +197,7 @@ internal class LiveVisualHeightController(
         if (!measuredHeight.isFinite() || measuredHeight <= 0.0) return
         val next = computeSteppedStreamHeight(currentHeight, measuredHeight, isFinal)
         val pending = pendingHeight
-        if (pending != null && pending <= next) {
+        if (isFinal || (pending != null && pending <= next)) {
             debounceJob?.cancel()
             debounceJob = null
             pendingHeight = null

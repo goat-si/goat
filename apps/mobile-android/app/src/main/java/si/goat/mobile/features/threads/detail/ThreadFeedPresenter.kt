@@ -87,8 +87,9 @@ object ThreadFeedPresenter {
             val appRow = app?.inlineAppItemId?.let { ThreadFeedRow.McpApp("mcp-app:$it", it, app.inlineAppRevision) }
             val htmlRenderRows = groupActivities.mapNotNull { activity ->
                 ThreadHtmlRenderDetector.detect(activity)?.let { candidate ->
+                    val runPart = candidate.runId?.takeIf { it.isNotBlank() }?.let { "$it:" }.orEmpty()
                     ThreadFeedRow.HtmlRender(
-                        key = "html-render:${candidate.itemId}",
+                        key = "html-render:$runPart${candidate.itemId}",
                         itemId = candidate.itemId,
                         runId = candidate.runId,
                         reference = candidate.reference,

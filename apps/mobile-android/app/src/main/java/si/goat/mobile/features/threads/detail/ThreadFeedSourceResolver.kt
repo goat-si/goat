@@ -131,7 +131,10 @@ object ThreadFeedSourceResolver {
                     ThreadFeedLineCounts(call.additions ?: 0, call.deletions ?: 0)
                 } else null
                 val effectiveCallText = call.commandOrPath.ifBlank {
-                    if (kind == ThreadFeedItemKind.DYNAMIC_TOOL) call.toolName else ""
+                    val keepToolNameForRetained = kind == ThreadFeedItemKind.DYNAMIC_TOOL &&
+                        (ThreadHtmlRenderDetector.isDirectHtmlRenderToolName(call.toolName) ||
+                            ThreadHtmlRenderDetector.isWrapperToolName(call.toolName))
+                    if (keepToolNameForRetained) call.toolName else ""
                 }
                 entries.add(ThreadFeedSourceEntry.Activity(ThreadFeedActivity(
                     id = item.id + ":tool", createdAt = at, runId = item.runId, kind = kind,

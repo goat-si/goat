@@ -179,6 +179,18 @@ private fun ThreadFeedRowView(
     onCopy: (String, String) -> Unit,
     onRead: (String) -> Unit,
 ) {
+    val plainUserRow = remember(row, firstServerQueuedId, actions) {
+        resolvePlainUserRowInput(row, firstServerQueuedId, actions)
+    }
+    if (plainUserRow != null) {
+        ThreadUserMessageRow(
+            item = plainUserRow.item,
+            footer = plainUserRow.footer,
+            onCopy = { onCopy(row.key, it) },
+            onOpenThreadLink = actions.onOpenThread,
+        )
+        return
+    }
     when (row) {
         is ThreadFeedRow.McpApp -> {
             val scope = LocalRichContentScope.current ?: return
