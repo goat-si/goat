@@ -269,19 +269,13 @@ final class Build20ComposerQueueOutboxTests: XCTestCase {
         let client = LiveGoatCoreClient(bridge: recordingBridge, identity: .dev, machineStore: store, enableNetworkMonitor: false)
         _ = try await client.loadWorkspaceSnapshot()
         let socketID = try XCTUnwrap(baseBridge.openedSockets.first?.socketID)
+        // Mark initial socket already drained so phone_hello does not spawn a competing detached drain task.
+        client.lock.withLock { client.lastDrainedSocketIDByEnv["env-hub"] = socketID }
         baseBridge.emitInboundFrame(
             environmentID: "env-hub",
             socketID: socketID,
             rawJSON: #"{"type":"phone_hello","protocolVersion":2,"hostLabel":"Hub Mac","scopes":["threads:read","threads:write"]}"#
         )
-        // Wait for phone_hello's initial empty reconnect drain task to finish before deterministic test assertions.
-        while client.lock.withLock({ client.outboxDrainInFlightByEnv.contains("env-hub") }) {
-            try await Task.sleep(nanoseconds: 5_000_000)
-        }
-        try await Task.sleep(nanoseconds: 20_000_000)
-        while client.lock.withLock({ client.outboxDrainInFlightByEnv.contains("env-hub") }) {
-            try await Task.sleep(nanoseconds: 5_000_000)
-        }
 
         // Enqueue 3 outbox items across 3 threads: one permanent failure, one transient failure, one success.
         _ = try recordingBridge.enqueueOutbox(
@@ -375,18 +369,12 @@ final class Build20ComposerQueueOutboxTests: XCTestCase {
         let client = LiveGoatCoreClient(bridge: nativeBridge, identity: .dev, machineStore: store, enableNetworkMonitor: false)
         _ = try await client.loadWorkspaceSnapshot()
         let socketID = try XCTUnwrap(baseBridge.openedSockets.first?.socketID)
+        client.lock.withLock { client.lastDrainedSocketIDByEnv["env-hub"] = socketID }
         baseBridge.emitInboundFrame(
             environmentID: "env-hub",
             socketID: socketID,
             rawJSON: #"{"type":"phone_hello","protocolVersion":2,"hostLabel":"Hub Mac","scopes":["threads:read","threads:write"]}"#
         )
-        while client.lock.withLock({ client.outboxDrainInFlightByEnv.contains("env-hub") }) {
-            try await Task.sleep(nanoseconds: 5_000_000)
-        }
-        try await Task.sleep(nanoseconds: 20_000_000)
-        while client.lock.withLock({ client.outboxDrainInFlightByEnv.contains("env-hub") }) {
-            try await Task.sleep(nanoseconds: 5_000_000)
-        }
 
         // 2. When Rust takeReadyOutboxEntries returns empty (future backoff / edit lock), drain MUST NOT fall back to raw listOutbox!
         _ = try nativeBridge.enqueueOutbox(
