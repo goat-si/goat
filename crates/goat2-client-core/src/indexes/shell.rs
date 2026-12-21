@@ -10,6 +10,14 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::Bound;
 
+use crate::indexes::remote_id::encode_remote_machine_thread_id;
+use crate::ingest::parser_cards::{
+    build_resolved_card_metadata, is_better_card_candidate, normalize_thread_lookup_key,
+    parse_card_metadata_bytes,
+};
+
+pub use crate::ingest::parser_cards::ResolvedCardMetadata;
+
 /// Most shell cards one `query_cards` call returns.
 pub const MAX_SHELL_CARDS_PAGE: u32 = 256;
 
@@ -340,6 +348,88 @@ impl ShellCardIndex {
             }
         }
         out
+    }
+
+    /// Canonical `(node_id, raw_thread_id)` card metadata lookup across direct and Hub-relayed
+    /// cards in O(M log N) where M is the number of indexed machines (never scanning all cards).
+    pub(crate) fn lookup_card_metadata(
+        &self,
+        node_id: Option<&str>,
+        raw_thread_id: &str,
+        transport_env_id: Option<&str>,
+        machine_names: &BTreeMap<String, String>,
+    ) -> Option<ResolvedCardMetadata> {
+        let norm = normalize_thread_lookup_key(node_id, raw_thread_id)?;
+        let raw_tid = norm.raw_thread_id.as_str();
+        let mut best: Option<ResolvedCardMetadata> = None;
+        let mut consider = |card: &ShellCardRecord, expected_node: Option<&str>| {
+            let parsed = parse_card_metadata_bytes(&card.payload).unwrap_or_default();
+            let resolved_node = parsed
+                .machine_node_id
+                .clone()
+                .or_else(|| expected_node.map(str::to_owned))
+                .unwrap_or_else(|| card.machine_id.clone());
+            if let Some(exp) = expected_node
+                && card.machine_id != exp
+                && parsed.machine_node_id.as_deref() != Some(exp)
+                && card.thread_id == raw_tid
+            {
+                return;
+            }
+            let cand =
+                build_resolved_card_metadata(card, parsed, resolved_node, raw_tid, machine_names);
+            if best
+                .as_ref()
+                .is_none_or(|prev| is_better_card_candidate(&cand, prev))
+            {
+                best = Some(cand);
+            }
+        };
+
+        if let Some(target_node) = norm.node_id.as_deref() {
+            if let Some(stored) = self.cards.get(&ShellCardKey {
+                machine_id: target_node.to_owned(),
+                thread_id: raw_tid.to_owned(),
+            }) {
+                consider(&stored.card, Some(target_node));
+            }
+            let encoded = encode_remote_machine_thread_id(target_node, raw_tid);
+            let mut hubs: BTreeSet<&str> = self.machine_counts.keys().map(String::as_str).collect();
+            if let Some(t) = transport_env_id {
+                hubs.insert(t);
+            }
+            for hub in hubs {
+                if let Some(stored) = self.cards.get(&ShellCardKey {
+                    machine_id: hub.to_owned(),
+                    thread_id: encoded.clone(),
+                }) {
+                    consider(&stored.card, Some(target_node));
+                }
+                if hub != target_node
+                    && let Some(stored) = self.cards.get(&ShellCardKey {
+                        machine_id: hub.to_owned(),
+                        thread_id: raw_tid.to_owned(),
+                    })
+                {
+                    consider(&stored.card, Some(target_node));
+                }
+            }
+        } else {
+            let mut machines: BTreeSet<&str> =
+                self.machine_counts.keys().map(String::as_str).collect();
+            if let Some(t) = transport_env_id {
+                machines.insert(t);
+            }
+            for m in machines {
+                if let Some(stored) = self.cards.get(&ShellCardKey {
+                    machine_id: m.to_owned(),
+                    thread_id: raw_tid.to_owned(),
+                }) {
+                    consider(&stored.card, None);
+                }
+            }
+        }
+        best
     }
 
     /// Removes every shell card.

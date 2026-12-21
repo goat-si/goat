@@ -49,6 +49,8 @@ mod pen_sleep_ffi;
 mod pen_transport_ffi;
 mod raw_ingress;
 mod records;
+pub mod remote_catalog_ffi;
+pub use remote_catalog_ffi::*;
 mod row_batch_ffi;
 pub mod rpc_ffi;
 pub mod secret_store_ffi;

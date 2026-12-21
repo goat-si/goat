@@ -35,6 +35,7 @@ pub mod domains;
 pub mod feed_projection;
 pub mod fleet_projector;
 pub mod indexes;
+pub mod ingest;
 pub mod links;
 pub mod mobile_ui_contracts;
 pub mod notifications;
@@ -65,8 +66,9 @@ pub use indexes::{
     MachineCardSummary, NodeCardCount, PRIORITY_FLAG_ACTIVE_OVERRIDE, PRIORITY_FLAG_NEEDS_YOU,
     PRIORITY_FLAG_PINNED, PRIORITY_FLAG_PROVIDER_WAIT, PRIORITY_FLAG_REMOTE_DELEGATED,
     PRIORITY_FLAG_RUNNING, PRIORITY_FLAG_UNREAD, PRIORITY_FLAG_WOKE, PRIORITY_RESCUE_MASK,
-    ProjectRootSummary, ShellCardKey, ShellCardRecord, ShellCardsPage, ShellSummary,
-    card_child_sort_rank, card_is_priority, effective_priority_flags, select_child_cards,
+    ProjectRootSummary, ResolvedCardMetadata, ShellCardKey, ShellCardRecord, ShellCardsPage,
+    ShellSummary, card_child_sort_rank, card_is_priority, effective_priority_flags,
+    select_child_cards,
 };
 pub use projection::{
     DrainBoundsError, DrainLimits, EntryRow, FeedAppliedBatch, FeedApplyOutcome, FeedEntry,

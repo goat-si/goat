@@ -52,8 +52,8 @@ pub use shell::{
     MachineCardSummary, PRIORITY_FLAG_ACTIVE_OVERRIDE, PRIORITY_FLAG_NEEDS_YOU,
     PRIORITY_FLAG_PINNED, PRIORITY_FLAG_PROVIDER_WAIT, PRIORITY_FLAG_REMOTE_DELEGATED,
     PRIORITY_FLAG_RUNNING, PRIORITY_FLAG_UNREAD, PRIORITY_FLAG_WOKE, PRIORITY_RESCUE_MASK,
-    ProjectRootSummary, ShellCardKey, ShellCardRecord, ShellCardsPage, ShellSummary,
-    card_child_sort_rank, card_is_priority, effective_priority_flags,
+    ProjectRootSummary, ResolvedCardMetadata, ShellCardKey, ShellCardRecord, ShellCardsPage,
+    ShellSummary, card_child_sort_rank, card_is_priority, effective_priority_flags,
 };
 
 use card::{delegated_launch, launcher_dependency, view_equal};
@@ -575,6 +575,22 @@ impl CardIndexes {
     /// Batched primary-key lookup of held shell cards by `(machine_id, thread_id)` in O(K log N).
     pub fn get_shell_cards(&self, keys: &[ShellCardKey]) -> Vec<ShellCardRecord> {
         self.shell_cards.get_cards(keys)
+    }
+
+    /// Canonical `(node_id, raw_thread_id)` metadata lookup across direct and Hub-relayed cards.
+    pub fn resolve_card_metadata(
+        &self,
+        node_id: Option<&str>,
+        raw_thread_id: &str,
+        transport_env_id: Option<&str>,
+        machine_names: &BTreeMap<String, String>,
+    ) -> Option<ResolvedCardMetadata> {
+        self.shell_cards.lookup_card_metadata(
+            node_id,
+            raw_thread_id,
+            transport_env_id,
+            machine_names,
+        )
     }
 
     /// The card `thread_id` on machine `node_id`.
