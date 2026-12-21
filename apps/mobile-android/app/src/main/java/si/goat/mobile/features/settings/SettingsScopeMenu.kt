@@ -275,7 +275,7 @@ private fun ScopeRootPanel(
 ) {
     val colors = GoatTheme.colors
     Text(
-        text = model.title,
+        text = localizedSettingsText(model.title),
         style = MaterialTheme.typography.labelMedium,
         color = colors.foregroundMuted,
         maxLines = 1,
@@ -284,8 +284,8 @@ private fun ScopeRootPanel(
             .padding(horizontal = 16.dp, vertical = 8.dp)
             .semantics { heading() },
     )
-    ScopeSubmenuEntryRow(label = model.environmentsSubmenuTitle, onClick = onOpenEnvironments)
-    ScopeSubmenuEntryRow(label = model.projectsSubmenuTitle, onClick = onOpenProjects)
+    ScopeSubmenuEntryRow(label = localizedSettingsText(model.environmentsSubmenuTitle), onClick = onOpenEnvironments)
+    ScopeSubmenuEntryRow(label = localizedSettingsText(model.projectsSubmenuTitle), onClick = onOpenProjects)
 }
 
 @Composable
@@ -296,10 +296,10 @@ private fun ScopeEnvironmentsPanel(
     onToggleEnvironment: (String) -> Unit,
 ) {
     val colors = GoatTheme.colors
-    ScopeSubmenuBackRow(title = model.environmentsSubmenuTitle, onClick = onBack)
+    ScopeSubmenuBackRow(title = localizedSettingsText(model.environmentsSubmenuTitle), onClick = onBack)
     HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
     ScopeCheckableRow(
-        title = model.allEnvironmentsLabel,
+        title = localizedSettingsText(model.allEnvironmentsLabel),
         subtitle = null,
         checked = model.allEnvironmentsChecked,
         leadingIcon = null,
@@ -331,10 +331,10 @@ private fun ScopeProjectsPanel(
     onSelectProject: (String) -> Unit,
 ) {
     val colors = GoatTheme.colors
-    ScopeSubmenuBackRow(title = model.projectsSubmenuTitle, onClick = onBack)
+    ScopeSubmenuBackRow(title = localizedSettingsText(model.projectsSubmenuTitle), onClick = onBack)
     HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
     ScopeCheckableRow(
-        title = model.allProjectsLabel,
+        title = localizedSettingsText(model.allProjectsLabel),
         subtitle = null,
         checked = model.allProjectsChecked,
         leadingIcon = null,

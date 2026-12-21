@@ -227,9 +227,18 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
     ) {
         val id = attached.environmentId
         val rpcEpoch = rt.rpcCoordinator.attachSocketOrNull(id, attached.socketId) ?: return
+        // Ensure `client_ws.zstd/1` (+ pinned dict) is negotiated before `subscribe_cards` (idempotent per socketId).
+        runCatching {
+            rt.bridge.offerClientWsZstd(
+                socketId = attached.socketId,
+                reqId = "transport-${attached.socketId}",
+                includeSchemaBinary = false,
+            )
+        }
         LiveGoatCoreClientRuntimeRouting.reportPresence(rt, attached)
         rt.frames.botRoster.connect(id, attached.socketId, rt.hostLookup(id)?.label ?: id)
 
+        rt.ensureCardsBaselineHydratedForCursor(id)
         rt.frames.cardsCursorFor(id)?.let { rt.rpcCoordinator.updateSubscriptionCursor(id, "ws:cards:$id", it) }
         for ((scopedKey, _) in rt.threadFlows) {
             rt.frames.threadCursorFor(scopedKey)?.let {

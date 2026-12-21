@@ -480,9 +480,7 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
         let subKey = "\(remote.nodeID)::\(target.threadID)"
         let socketID: String? = lock.withLock {
             guard let sock = socketIDByEnv[target.transportEnvironmentID] else { return nil }
-            var set = subscribedThreadsByEnv[target.transportEnvironmentID] ?? []
-            guard set.insert(subKey).inserted else { return nil }
-            subscribedThreadsByEnv[target.transportEnvironmentID] = set
+            guard subscribedThreadsByEnv[target.transportEnvironmentID, default: []].insert(subKey).inserted else { return nil }
             return sock
         }
         if let socketID {

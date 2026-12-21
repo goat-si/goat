@@ -221,6 +221,16 @@ interface NativeClientBridge {
 
     fun closePenSocket(socketId: String, code: Int = 1000, reason: String = "client_close")
 
+    /**
+     * Negotiates `client_ws.zstd/1` (+ pinned dictionary) compression on an open machine Pen socket
+     * via Rust `PenTransportManager.offerClientWsZstd`. Returns `true` when queued.
+     */
+    fun offerClientWsZstd(
+        socketId: String,
+        reqId: String,
+        includeSchemaBinary: Boolean = false,
+    ): Boolean = false
+
     fun sendRpcRequest(
         environmentId: String,
         method: String,

@@ -222,6 +222,21 @@ internal class LiveBotRosterFrames(private val workspace: MutableStateFlow<Works
         }
     }
 
+    /**
+     * Resets the bound `subscribe_cards` subscription id and error state for an in-place retry on
+     * an already-connected socket so the refreshed `bot_changed` / `cards_caught_up` frames arriving
+     * under the new `subId` are accepted even when `after` cursor skips `cards_reset`.
+     */
+    @Synchronized
+    fun prepareInPlaceRefresh(id: String, socket: String) {
+        val old = machines.value[id]?.takeIf { it.socket == socket } ?: return
+        publish(
+            id,
+            old.copy(subscription = null, error = null, ready = false, resetAfterReady = false),
+            workspaceChanged = false,
+        )
+    }
+
     @Synchronized
     fun publishRemoteBots(machineId: String, hubSocket: String, label: String, bots: List<LiveBotProfile>) {
         remoteHubSyncing.remove(machineId)
