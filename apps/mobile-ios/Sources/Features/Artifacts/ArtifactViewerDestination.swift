@@ -42,8 +42,10 @@ public enum ArtifactViewerDestination {
     }
 }
 
-/// Records the phone has listed, so the Artifact screen opens at once from a list row, as RN reads them from its
-/// list cache (`ArtifactViewerScreen.tsx:82-85`). In memory only: the persistent cache is a missing core call.
+/// Fast `@MainActor` in-memory lookup for records the phone just listed so the Artifact screen opens
+/// immediately from a list row (`ArtifactViewerScreen.tsx:82-85`). Disk persistence lives off-`@MainActor`
+/// in `GoatArtifactRustStore` (`CacheShellHandle` KV in `shell-store.sqlite`) and is hydrated asynchronously
+/// by `ArtifactViewerModel.start()` so `@MainActor` never blocks on SQLite I/O (`0xdead10cc`-safe).
 @MainActor
 public final class ArtifactRecordCache {
     public static let shared = ArtifactRecordCache()
@@ -57,6 +59,15 @@ public final class ArtifactRecordCache {
 
     public func record(machineID: String, artifactID: String) -> ArtifactRecord? {
         records[machineID + "/" + artifactID]
+    }
+
+    public func remove(machineID: String, artifactID: String) {
+        records.removeValue(forKey: machineID + "/" + artifactID)
+    }
+
+    public func clear(machineID: String) {
+        let prefix = machineID + "/"
+        records = records.filter { !$0.key.hasPrefix(prefix) }
     }
 }
 

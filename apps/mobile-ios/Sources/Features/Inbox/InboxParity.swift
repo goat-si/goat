@@ -161,18 +161,29 @@ public func inboxKindID(_ kind: InboxDecisionKind) -> String {
     }
 }
 
-/// Count line from `InboxTabScreen.tsx`: partial queue, then person-routed waiting, then parent-routed agents.
+/// Waiting count for Priority Inbox badges (RN `inboxQueueWaitingCount`, `inboxBadge.ts:22-31`):
+/// counts person-routed items (`!routedToParent`) plus any clamped/unlisted approvals.
+public func inboxQueueWaitingCount(items: [InboxDecisionItem], unlistedApprovals: Int = 0) -> Int {
+    let personRouted = items.reduce(into: 0) { count, item in
+        if !item.routedToParent { count += 1 }
+    }
+    return personRouted + max(0, unlistedApprovals)
+}
+
+/// Count line from `InboxTabScreen.tsx`: partial queue, then person-routed waiting (plus unlisted approvals), then parent-routed agents.
 public func inboxCountLine(
     isPartial: Bool,
     queueCount: Int,
     waitingCount: Int,
+    unlistedApprovals: Int = 0,
     locale: Locale = GoatL10n.activeLocale
 ) -> String? {
+    let totalWaiting = max(0, waitingCount) + max(0, unlistedApprovals)
     if isPartial && queueCount > 0 {
         return MobileFeatureL10n.format(.inboxLoadedCount, locale: locale, queueCount)
     }
-    if waitingCount > 0 {
-        return MobileFeatureL10n.format(.inboxNeedYouCount, locale: locale, waitingCount)
+    if totalWaiting > 0 {
+        return MobileFeatureL10n.format(.inboxNeedYouCount, locale: locale, totalWaiting)
     }
     if queueCount > 0 {
         return MobileFeatureL10n.format(.inboxWithAgentsCount, locale: locale, queueCount)
