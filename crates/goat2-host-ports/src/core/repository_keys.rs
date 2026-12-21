@@ -263,6 +263,49 @@ impl RepositoryKeys {
     }
 }
 
+/// Zero-polling persistence retry queue retaining each folder's latest confirmed `FolderIdentity`.
+#[derive(Default)]
+pub struct PersistRetryQueue {
+    entries: Vec<(Instant, String, FolderIdentity)>,
+}
+
+impl PersistRetryQueue {
+    pub fn clear(&mut self, folder: &str) {
+        self.entries.retain(|(_, existing, _)| existing != folder);
+    }
+
+    pub fn schedule(&mut self, retry_at: Instant, folder: String, identity: FolderIdentity) {
+        self.clear(&folder);
+        self.entries.push((retry_at, folder, identity));
+    }
+
+    pub fn next_deadline(&self) -> Option<Instant> {
+        self.entries.iter().map(|(at, _, _)| *at).min()
+    }
+
+    pub fn take_due(&mut self, now: Instant) -> Vec<(String, FolderIdentity)> {
+        let mut due = Vec::new();
+        let mut waiting = Vec::new();
+        for entry in std::mem::take(&mut self.entries) {
+            if entry.0 <= now {
+                due.push((entry.1, entry.2));
+            } else {
+                waiting.push(entry);
+            }
+        }
+        self.entries = waiting;
+        due
+    }
+}
+
+/// Classifies a completed folder probe into `(ttl, resolved_identity)`.
+pub fn probe_ttl(probe: &FolderProbe, positive: Duration, negative: Duration) -> Duration {
+    match probe {
+        FolderProbe::Resolved(id) if id.key.is_some() || id.root_commit_sha.is_some() => positive,
+        _ => negative,
+    }
+}
+
 /// Probes a folder's checkout, remote grouping key, and shallow-safe root commit SHA.
 /// Returns `Ok(FolderProbe::Missing)` when absent on disk, `Err(())` on timeout/git error.
 pub async fn read_key(folder: PathBuf) -> Result<FolderProbe, ()> {

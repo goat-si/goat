@@ -25,12 +25,10 @@ use crate::api::CardUpdate;
 use crate::projects::repository_identity::{CONCURRENCY, NEGATIVE_TTL, POSITIVE_TTL};
 
 pub use goat2_host_ports::core::repository_keys::{
-    FolderProbe, READ_TIMEOUT, RepositoryKeys, folder_of, read_key, read_key_in, take_due,
+    FolderProbe, PersistRetryQueue, READ_TIMEOUT, RepositoryKeys, folder_of, probe_ttl, read_key,
+    read_key_in, take_due,
 };
 
-/// Persist a confirmed identity generation onto every local card in `folder` (without bumping
-/// `updated_at` or `applied_seq`) and republish affected cards at their existing `cardSeq`.
-/// Returns `true` when one or more cards failed to persist so the sync loop retries after backoff.
 fn persist_and_republish(
     host: &Host,
     folder: &str,
@@ -44,27 +42,58 @@ fn persist_and_republish(
         .into_iter()
         .filter(|card| card.machine.is_none() && folder_of(card) == Some(folder))
         .collect();
-    let mut any_persist_failed = false;
+    let mut failed = false;
     for card in cards {
-        let mut card_changed = cache_changed;
-        if let Some(identity) = resolved {
+        let mut changed = cache_changed;
+        if let Some(id) = resolved {
             match host.inner.store.update_repository_metadata(
                 &card.id,
-                identity.key.clone(),
-                identity.root_commit_sha.clone(),
-                Some(identity.checkout.clone()),
+                id.key.clone(),
+                id.root_commit_sha.clone(),
+                Some(id.checkout.clone()),
             ) {
-                Ok(true) => card_changed = true,
+                Ok(true) => changed = true,
                 Ok(false) => {}
-                Err(_) => any_persist_failed = true,
+                Err(_) => failed = true,
             }
         }
-        if card_changed {
+        if changed {
             host.note_read_refreshed(&card.id);
             host.publish_refreshed(&card.id);
         }
     }
-    any_persist_failed
+    failed
+}
+
+fn due_from_update(
+    strong: &Inner,
+    msg: Result<CardUpdate, broadcast::error::RecvError>,
+) -> Option<Vec<String>> {
+    match msg {
+        Ok(CardUpdate::Changed(card)) => Some(take_due(strong.forge.repository_keys(), [&*card])),
+        Ok(CardUpdate::Reset(_)) | Err(broadcast::error::RecvError::Lagged(_)) => {
+            let cards = strong.store.cards();
+            Some(take_due(strong.forge.repository_keys(), &cards))
+        }
+        Ok(_) => Some(Vec::new()),
+        Err(broadcast::error::RecvError::Closed) => None,
+    }
+}
+
+async fn run_persist(
+    strong: &std::sync::Arc<Inner>,
+    folder: String,
+    resolved: Option<crate::projects::repository_identity::FolderIdentity>,
+    cache_changed: bool,
+) -> bool {
+    let host = Host {
+        inner: strong.clone(),
+    };
+    tokio::task::spawn_blocking(move || {
+        persist_and_republish(&host, &folder, resolved.as_ref(), cache_changed)
+    })
+    .await
+    .unwrap_or(true)
 }
 
 /// Keeps every card folder's key known while the host runs: seeded from the stored cards, then each
@@ -72,17 +101,12 @@ fn persist_and_republish(
 pub(crate) async fn sync(inner: Weak<Inner>) {
     let (data_dir, mut rx, mut pending) = {
         let Some(inner) = inner.upgrade() else { return };
-        // Subscribe before reading the store: no card falls between the two.
         let rx = inner.cards_tx.subscribe();
         let cards = inner.store.cards();
         let pending = take_due(inner.forge.repository_keys(), &cards);
         (inner.opts.data_dir.clone(), rx, pending)
     };
-    let mut retry_folders: Vec<(
-        Instant,
-        String,
-        crate::projects::repository_identity::FolderIdentity,
-    )> = Vec::new();
+    let mut retries = PersistRetryQueue::default();
     loop {
         let mut reads = tokio::task::JoinSet::new();
         let mut queue = std::mem::take(&mut pending).into_iter();
@@ -91,8 +115,10 @@ pub(crate) async fn sync(inner: Weak<Inner>) {
                 let Some(folder) = queue.next() else { break };
                 let dir = data_dir.clone();
                 reads.spawn(async move {
-                    let read = read_key_in(Some(&dir), PathBuf::from(&folder)).await;
-                    (folder, read)
+                    (
+                        folder.clone(),
+                        read_key_in(Some(&dir), PathBuf::from(&folder)).await,
+                    )
                 });
             }
             let Some(joined) = reads.join_next().await else {
@@ -105,126 +131,60 @@ pub(crate) async fn sync(inner: Weak<Inner>) {
             let keys = strong.forge.repository_keys();
             match read {
                 Ok(probe) => {
-                    let ttl = match &probe {
-                        FolderProbe::Resolved(id)
-                            if id.key.is_some() || id.root_commit_sha.is_some() =>
-                        {
-                            POSITIVE_TTL
-                        }
-                        _ => NEGATIVE_TTL,
-                    };
+                    let ttl = probe_ttl(&probe, POSITIVE_TTL, NEGATIVE_TTL);
                     let resolved = match &probe {
                         FolderProbe::Resolved(id) => Some(id.clone()),
                         FolderProbe::Missing => None,
                     };
                     let cache_changed = keys.record_probe(&folder, probe, Instant::now() + ttl);
                     if let Some(identity) = resolved {
-                        // Replace any older pending persistence retry for this folder with the
-                        // freshest confirmed generation.
-                        retry_folders.retain(|(_, existing, _)| existing != &folder);
-                        let host = Host {
-                            inner: strong.clone(),
-                        };
-                        let folder_for_persist = folder.clone();
-                        let identity_for_persist = identity.clone();
-                        let failed = tokio::task::spawn_blocking(move || {
-                            persist_and_republish(
-                                &host,
-                                &folder_for_persist,
-                                Some(&identity_for_persist),
-                                cache_changed,
-                            )
-                        })
+                        retries.clear(&folder);
+                        if run_persist(
+                            &strong,
+                            folder.clone(),
+                            Some(identity.clone()),
+                            cache_changed,
+                        )
                         .await
-                        .unwrap_or(true);
-                        if failed {
-                            retry_folders.push((Instant::now() + NEGATIVE_TTL, folder, identity));
+                        {
+                            retries.schedule(Instant::now() + NEGATIVE_TTL, folder, identity);
                         }
                     } else if cache_changed {
-                        let host = Host { inner: strong };
-                        let _ = tokio::task::spawn_blocking(move || {
-                            persist_and_republish(&host, &folder, None, true)
-                        })
-                        .await;
+                        let _ = run_persist(&strong, folder, None, true).await;
                     }
                 }
-                // A failed read keeps the identity served so far until the folder is due again.
                 Err(()) => keys.defer_after_error(&folder, Instant::now() + NEGATIVE_TTL),
             }
         }
-        // Wait for a changed card whose folder is due, or wake on a scheduled persistence retry
-        // (sleeps with zero polling when `retry_folders` is empty).
         while pending.is_empty() {
-            let next_retry = retry_folders.iter().map(|(at, _, _)| *at).min();
-            let recv = async { rx.recv().await };
-            let woke_retry = if let Some(deadline) = next_retry {
+            let woke_retry = if let Some(deadline) = retries.next_deadline() {
                 tokio::select! {
-                    msg = recv => {
+                    msg = rx.recv() => {
                         let Some(strong) = inner.upgrade() else { return };
-                        pending = match msg {
-                            Ok(CardUpdate::Changed(card)) => take_due(strong.forge.repository_keys(), [&*card]),
-                            Ok(CardUpdate::Reset(_)) | Err(broadcast::error::RecvError::Lagged(_)) => {
-                                let cards = strong.store.cards();
-                                take_due(strong.forge.repository_keys(), &cards)
-                            }
-                            Ok(_) => Vec::new(),
-                            Err(broadcast::error::RecvError::Closed) => return,
-                        };
+                        let Some(next) = due_from_update(&strong, msg) else { return };
+                        pending = next;
                         false
                     }
                     () = tokio::time::sleep_until(deadline) => true,
                 }
             } else {
-                let msg = recv.await;
+                let msg = rx.recv().await;
                 let Some(strong) = inner.upgrade() else {
                     return;
                 };
-                pending = match msg {
-                    Ok(CardUpdate::Changed(card)) => {
-                        take_due(strong.forge.repository_keys(), [&*card])
-                    }
-                    Ok(CardUpdate::Reset(_)) | Err(broadcast::error::RecvError::Lagged(_)) => {
-                        let cards = strong.store.cards();
-                        take_due(strong.forge.repository_keys(), &cards)
-                    }
-                    Ok(_) => Vec::new(),
-                    Err(broadcast::error::RecvError::Closed) => return,
+                let Some(next) = due_from_update(&strong, msg) else {
+                    return;
                 };
+                pending = next;
                 false
             };
             if woke_retry {
                 let Some(strong) = inner.upgrade() else {
                     return;
                 };
-                let now = Instant::now();
-                let mut due_retries = Vec::new();
-                let mut still_waiting = Vec::new();
-                for entry in std::mem::take(&mut retry_folders) {
-                    if entry.0 <= now {
-                        due_retries.push((entry.1, entry.2));
-                    } else {
-                        still_waiting.push(entry);
-                    }
-                }
-                retry_folders = still_waiting;
-                for (folder, identity) in due_retries {
-                    let host = Host {
-                        inner: strong.clone(),
-                    };
-                    let folder_for_persist = folder.clone();
-                    let identity_for_persist = identity.clone();
-                    let failed = tokio::task::spawn_blocking(move || {
-                        persist_and_republish(
-                            &host,
-                            &folder_for_persist,
-                            Some(&identity_for_persist),
-                            false,
-                        )
-                    })
-                    .await
-                    .unwrap_or(true);
-                    if failed {
-                        retry_folders.push((Instant::now() + NEGATIVE_TTL, folder, identity));
+                for (folder, identity) in retries.take_due(Instant::now()) {
+                    if run_persist(&strong, folder.clone(), Some(identity.clone()), false).await {
+                        retries.schedule(Instant::now() + NEGATIVE_TTL, folder, identity);
                     }
                 }
             }
