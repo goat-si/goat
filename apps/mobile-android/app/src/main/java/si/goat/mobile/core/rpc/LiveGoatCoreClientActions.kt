@@ -742,11 +742,7 @@ internal class LiveGoatCoreClientActions(
         val transportEnv = route?.transportEnvironmentId ?: envId.ifBlank { null }
         val clientRequestId = "crq-${UUID.randomUUID()}"
         val params = buildForceStopOrchestrationParams(
-            rawThreadId = scoped.threadId,
-            runId = runId,
-            reason = reason,
-            remoteHostNodeId = route?.remoteMachine?.first,
-            clientRequestId = clientRequestId,
+            scoped.threadId, runId, reason, route?.remoteMachine?.first, clientRequestId,
         )
         return when (val res = runtime.performCanonicalRpc(transportEnv, METHOD_ORCHESTRATION_CHANGE, params, clientRequestId)) {
             is CoreValueResult.Success -> CoreActionResult.Accepted
@@ -770,12 +766,7 @@ internal class LiveGoatCoreClientActions(
             runId?.trim()?.takeIf { it.isNotEmpty() }?.let { input.put("runId", it) }
             reason?.trim()?.takeIf { it.isNotEmpty() }?.let { input.put("reason", it.take(500)) }
             clientRequestId?.trim()?.takeIf { it.isNotEmpty() }?.let { input.put("clientRequestId", it) }
-            return JSONObject().put(
-                "request",
-                JSONObject()
-                    .put("op", "force_stop")
-                    .put("input", input),
-            )
+            return JSONObject().put("request", JSONObject().put("op", "force_stop").put("input", input))
         }
     }
 
@@ -784,8 +775,7 @@ internal class LiveGoatCoreClientActions(
         bridge.retryOutboxEntry(outboxId, clockMs())
         runtime.refreshOutboxSnapshots()
         val route = runtime.resolveRouteTarget(scoped.environmentId.ifBlank { null })
-        val transportEnv = route?.transportEnvironmentId ?: scoped.environmentId.ifBlank { null }
-        val attached = runtime.resolveAttachedSocket(transportEnv)
+        val attached = runtime.resolveAttachedSocket(route?.transportEnvironmentId ?: scoped.environmentId.ifBlank { null })
             ?: return CoreActionResult.QueuedOffline(outboxId, "Queued for retry once host reconnects.")
         return runtime.dispatchReadyOutbox(attached, targetClientRequestId = null, targetEntryId = outboxId)
     }
@@ -803,8 +793,6 @@ internal class LiveGoatCoreClientActions(
     }
 
     private fun updateThreadItems(scopedCompositeId: String, transform: (ThreadFeedItem) -> ThreadFeedItem) {
-        threadFlows[scopedCompositeId]?.update { current ->
-            current?.copy(items = current.items.map(transform))
-        }
+        threadFlows[scopedCompositeId]?.update { current -> current?.copy(items = current.items.map(transform)) }
     }
 }

@@ -752,10 +752,7 @@ class PullRequestListStateHolder(
         val controls = currentControls(envId)
         val input = PullRequestListLogic.pullRequestListInput(controls, if (searchOpen) debouncedQuery else "")
         return environments
-            .filter { env ->
-                (envId == null || env.id == envId) &&
-                    (controls.projectEnvironmentId == null || env.id == controls.projectEnvironmentId)
-            }
+            .filter { (envId == null || it.id == envId) && (controls.projectEnvironmentId == null || it.id == controls.projectEnvironmentId) }
             .sortedBy { it.id }
             .map { PullRequestListTarget(it, input) }
     }
@@ -763,28 +760,14 @@ class PullRequestListStateHolder(
     private fun publish() {
         val envId = resolvedEnvironmentId()
         val projected = projectPullRequestListUiState(
-            environments = environments,
-            environmentsError = environmentsError,
-            selectedEnvironmentId = envId,
-            controls = currentControls(envId),
-            targets = currentTargets(),
-            pagesByEnv = pagesByEnv,
-            errorsByEnv = errorsByEnv,
-            statsCacheByEnv = statsCacheByEnv,
-            knownProjects = knownProjects.values,
-            previousFacets = facetMemory,
-            prefsState = prefsState,
-            previousSelectedSavedViewId = selectedSavedViewId,
-            searchOpen = searchOpen,
-            typedQuery = typedQuery,
-            debouncedQuery = debouncedQuery,
-            savedViewsBusy = savedViewsBusy,
-            isPending = isPending,
-            refreshing = refreshing,
-            loadingMore = loadingMore,
-            loadMoreError = loadMoreError,
-            busyRowKey = busyRowKey,
-            actionError = actionError,
+            environments = environments, environmentsError = environmentsError,
+            selectedEnvironmentId = envId, controls = currentControls(envId), targets = currentTargets(),
+            pagesByEnv = pagesByEnv, errorsByEnv = errorsByEnv, statsCacheByEnv = statsCacheByEnv,
+            knownProjects = knownProjects.values, previousFacets = facetMemory, prefsState = prefsState,
+            previousSelectedSavedViewId = selectedSavedViewId, searchOpen = searchOpen,
+            typedQuery = typedQuery, debouncedQuery = debouncedQuery, savedViewsBusy = savedViewsBusy,
+            isPending = isPending, refreshing = refreshing, loadingMore = loadingMore,
+            loadMoreError = loadMoreError, busyRowKey = busyRowKey, actionError = actionError,
             savedViewAlert = savedViewAlert,
         )
         facetMemory = projected.facetMemory

@@ -4,12 +4,14 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser
 import si.goat.mobile.core.rpc.TurnItemRichMetadataStore
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.LiveViewHostRpc
+import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ThreadFeedActivity
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadFeedItemKind
@@ -203,4 +205,39 @@ internal class ThreadFeedLazyDetailLoader(
     private companion object {
         const val MAX_LAZY_DETAIL_UI_ENTRIES: Int = 128
     }
+}
+
+/**
+ * Maximum newest history items/entries retained in the rendered feed window so long coordinator
+ * threads and repeated pagination stay bounded for 120Hz scrolling and memory safety.
+ */
+internal const val MAX_THREAD_HISTORY_ITEMS: Int = 500
+
+internal fun isSnapshotAtHistoryCap(snapshot: ThreadDetailSnapshot): Boolean =
+    snapshot.items.size >= MAX_THREAD_HISTORY_ITEMS ||
+        (snapshot.feed?.entries?.size ?: 0) >= MAX_THREAD_HISTORY_ITEMS
+
+internal fun capSnapshotHistory(snapshot: ThreadDetailSnapshot): ThreadDetailSnapshot {
+    val feed = snapshot.feed
+    var droppedFeedMessageIds: Set<String> = emptySet()
+    val cappedFeed = if (feed != null && feed.entries.size > MAX_THREAD_HISTORY_ITEMS) {
+        val dropCount = feed.entries.size - MAX_THREAD_HISTORY_ITEMS
+        droppedFeedMessageIds = (0 until dropCount).mapNotNullTo(HashSet()) { idx ->
+            (feed.entries[idx] as? si.goat.mobile.features.threads.ThreadFeedSourceEntry.Message)?.message?.item?.id
+        }
+        feed.copy(entries = feed.entries.takeLast(MAX_THREAD_HISTORY_ITEMS))
+    } else feed
+    val filteredItems = if (droppedFeedMessageIds.isNotEmpty()) snapshot.items.filterNot { it.id in droppedFeedMessageIds } else snapshot.items
+    val cappedItems = if (filteredItems.size > MAX_THREAD_HISTORY_ITEMS) filteredItems.take(MAX_THREAD_HISTORY_ITEMS) else filteredItems
+    return if (cappedItems === snapshot.items && cappedFeed === feed) snapshot else snapshot.copy(items = cappedItems, feed = cappedFeed)
+}
+
+/** The host refusal reason for a request already settled elsewhere (RN `threadRequests.ts:43-60`). */
+internal const val REQUEST_NOT_FOUND_REASON = "request_not_found"
+
+internal fun CoreConnectionState.toThreadConnectionPhase(): ThreadConnectionPhase = when (this) {
+    is CoreConnectionState.Connected -> ThreadConnectionPhase.CONNECTED
+    is CoreConnectionState.Connecting -> ThreadConnectionPhase.CONNECTING
+    is CoreConnectionState.Reconnecting -> ThreadConnectionPhase.RECONNECTING
+    else -> ThreadConnectionPhase.DISCONNECTED
 }
