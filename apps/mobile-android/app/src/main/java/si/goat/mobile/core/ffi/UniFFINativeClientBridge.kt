@@ -77,6 +77,9 @@ class UniFFINativeClientBridge private constructor(
     @Volatile
     private var socketCloseDetailListener: ((environmentId: String, socketId: String, code: Int, reason: String, refusalReason: String?) -> Unit)? = null
 
+    @Volatile
+    private var socketOpenPathListener: ((environmentId: String, socketId: String, path: String) -> Unit)? = null
+
     override fun setInboundFrameListener(
         listener: ((environmentId: String, socketId: String, rawJson: String) -> Unit)?,
     ) {
@@ -87,6 +90,12 @@ class UniFFINativeClientBridge private constructor(
         listener: ((environmentId: String, socketId: String, code: Int, reason: String, refusalReason: String?) -> Unit)?,
     ) {
         socketCloseDetailListener = listener
+    }
+
+    override fun setSocketOpenPathListener(
+        listener: ((environmentId: String, socketId: String, path: String) -> Unit)?,
+    ) {
+        socketOpenPathListener = listener
     }
 
     override fun subscribeWake(onWake: (revision: Long, pendingChanges: Long) -> Unit): Long =
@@ -154,6 +163,7 @@ class UniFFINativeClientBridge private constructor(
                 onSocketClosed(environmentId, socketId, epoch, code, reason, tsMs)
             },
             onInboundFrame = { socketId, text -> inboundFrameListener?.invoke(environmentId, socketId, text) },
+            onOpenPath = { socketId, path -> socketOpenPathListener?.invoke(environmentId, socketId, path) },
         )
         if (DirectNativeClientListenersUniFfi.openPenSocket(penTransport, options, dispatcher)) {
             GoatCoreLog.i("Opening Pen socket via direct PenTransportManager env=$environmentId socketId=${options.socketId} nodeId=${options.nodeId}")

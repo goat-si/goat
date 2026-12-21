@@ -62,6 +62,7 @@ internal class FakeNativeClientBridge : NativeClientBridge {
     var wakeCallback: ((Long, Long) -> Unit)? = null
     private var registeredInboundFrameListener: ((String, String, String) -> Unit)? = null
     private var registeredSocketCloseDetailListener: ((String, String, Int, String, String?) -> Unit)? = null
+    private var registeredSocketOpenPathListener: ((String, String, String) -> Unit)? = null
     var pairPollResponses = ArrayDeque<PenPairingHttpResponse>()
     var pairRequestInterceptor: ((pairingId: String, method: String, path: String) -> PenPairingHttpResponse)? = null
     var rpcResponder: ((SentRpc) -> Pair<Boolean, String>)? = null
@@ -92,6 +93,10 @@ internal class FakeNativeClientBridge : NativeClientBridge {
     fun emitChange(change: NativeClientChange) {
         queuedChanges.add(change)
         wakeCallback?.invoke(change.revision, queuedChanges.size.toLong())
+    }
+
+    fun emitSocketOpenPath(environmentId: String, socketId: String, path: String) {
+        registeredSocketOpenPathListener?.invoke(environmentId, socketId, path)
     }
 
     fun emitInboundFrame(environmentId: String, socketId: String, rawJson: String) {
@@ -469,5 +474,11 @@ internal class FakeNativeClientBridge : NativeClientBridge {
         listener: ((environmentId: String, socketId: String, code: Int, reason: String, refusalReason: String?) -> Unit)?,
     ) {
         registeredSocketCloseDetailListener = listener
+    }
+
+    override fun setSocketOpenPathListener(
+        listener: ((environmentId: String, socketId: String, path: String) -> Unit)?,
+    ) {
+        registeredSocketOpenPathListener = listener
     }
 }

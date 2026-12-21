@@ -45,12 +45,12 @@ internal class LivePairingHost(
     },
     private val onUpdateEnvironment: suspend (String, String, String) -> CoreActionResult = { envId, label, url ->
         val cleanLabel = label.trim()
-        val cleanUrl = url.trim()
+        val urlCheck = LiveGoatCoreClientPairing.validateHostUrl(url, pairingController.compiledRelaysForParsing())
         when {
             cleanLabel.isEmpty() -> CoreActionResult.Rejected("Enter a machine label.")
-            cleanUrl.any { it.isWhitespace() || it.isISOControl() } ->
-                CoreActionResult.Rejected("Enter a valid address or URL without spaces.")
-            pairingController.updateHost(envId, cleanLabel, cleanUrl) == null ->
+            urlCheck is LiveGoatCoreClientPairing.HostUrlValidation.Invalid ->
+                CoreActionResult.Rejected(urlCheck.reason)
+            pairingController.updateHost(envId, cleanLabel, url) == null ->
                 CoreActionResult.Rejected("Unknown environment '$envId'.")
             else -> CoreActionResult.Accepted
         }
@@ -216,7 +216,7 @@ internal class LivePairingHost(
     )
 
     override suspend fun recoverPenIdentities(): CoreActionResult {
-        pairingController.allHosts().forEach { host ->
+        pairingController.allHosts().filter { it.isEnabled }.forEach { host ->
             val result = onReconnectHost(host.environmentId)
             if (result != CoreActionResult.Accepted) return result
         }

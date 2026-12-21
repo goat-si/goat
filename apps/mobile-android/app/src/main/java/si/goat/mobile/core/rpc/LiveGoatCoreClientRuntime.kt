@@ -95,6 +95,7 @@ internal class LiveGoatCoreClientRuntime(
     internal val oldestLoadedSeqByThread = ConcurrentHashMap<String, Long>()
     internal val lastRefusalReasonByEnv = ConcurrentHashMap<String, String>()
     internal val lastInboundFrameMsByEnv = ConcurrentHashMap<String, Long>()
+    internal val activeTransportPathByEnv = ConcurrentHashMap<String, String>()
     internal val pageSubCounter = AtomicLong(1L)
     internal val zombieProbeCounter = AtomicLong(1L)
     internal val streamingSnapshotCopyCount = AtomicLong(0L)
@@ -185,7 +186,16 @@ internal class LiveGoatCoreClientRuntime(
                 }
             }
         }
+        bridge.setSocketOpenPathListener { envId, socketId, path ->
+            if (isCurrentOrPendingSocket(envId, socketId) && path.isNotBlank()) {
+                activeTransportPathByEnv[envId] = path.trim().uppercase()
+                rebuildHostList()
+            }
+        }
     }
+
+    fun isObservedDirectPath(environmentId: String): Boolean =
+        activeTransportPathByEnv[environmentId].equals("DIRECT", ignoreCase = true)
 
     fun isCurrentOrPendingSocket(environmentId: String, socketId: String): Boolean {
         if (socketId.isBlank()) return true
@@ -198,6 +208,7 @@ internal class LiveGoatCoreClientRuntime(
     fun disconnect(environmentId: String): AttachedSocket? = synchronized(dialLock(environmentId)) {
         reconnect.markUserDisconnected(environmentId)
         managedHosts.add(environmentId)
+        activeTransportPathByEnv.remove(environmentId)
         val attached = removeAttachedSocket(environmentId)
         frames.onEnvironmentDisconnected(environmentId)
         rpcCoordinator.onSocketClosed(environmentId, attached?.socketId.orEmpty(), closeCode = 1000)

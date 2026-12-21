@@ -16,6 +16,7 @@ import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
 import si.goat.mobile.core.transport.PersistedPairedHost
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.LiveViewHostRpc
+import si.goat.mobile.features.settings.machines.EnvironmentDetailData
 import si.goat.mobile.features.settings.machines.WorktreeCleanupPatch
 import si.goat.mobile.features.settings.memory.MemoryRemovedBackup
 import si.goat.mobile.features.settings.memory.MemoryUndoResult
@@ -663,8 +664,10 @@ internal class LiveSettingsSuiteService(
     override suspend fun updateEnvironmentProvider(environmentId: String, driver: String, instanceId: String) = desktopOnlyFailure("Updating provider runtimes is only available on GOAT Desktop.")
     override suspend fun updateEnvironmentConnectionDetails(environmentId: String, label: String, displayUrl: String?) =
         updateHostConnection(environmentId, label, displayUrl.orEmpty()).toM4cFailureOrNull() ?: reloadEnvironmentDetailOrNotFound(environmentId)
-    override suspend fun probeEnvironmentDirectConnection(environmentId: String) =
-        reconnectHost(environmentId).toM4cFailureOrNull() ?: reloadEnvironmentDetailOrNotFound(environmentId)
+    override suspend fun probeEnvironmentDirectConnection(environmentId: String): M4CResult<EnvironmentDetailData> {
+        runtime.activeTransportPathByEnv.remove(environmentId)
+        return reconnectHost(environmentId).toM4cFailureOrNull() ?: reloadEnvironmentDetailOrNotFound(environmentId)
+    }
     override suspend fun addEnvironmentDirectAddress(environmentId: String, address: String) =
         addHostDirectAddress(environmentId, address).toM4cFailureOrNull() ?: reloadEnvironmentDetailOrNotFound(environmentId)
     override suspend fun removeEnvironmentDirectAddress(environmentId: String, address: String) =

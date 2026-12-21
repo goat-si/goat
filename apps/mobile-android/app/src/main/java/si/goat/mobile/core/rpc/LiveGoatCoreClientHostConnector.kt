@@ -90,7 +90,7 @@ internal class LiveGoatCoreClientHostConnector(
                     runtime.scope.launch {
                         delay(staggerMs)
                         if (isVisible() &&
-                            pairing.getHost(host.environmentId) != null &&
+                            pairing.getHost(host.environmentId)?.isEnabled == true &&
                             !runtime.isConnected(host.environmentId) &&
                             !runtime.hasPendingSocket(host.environmentId) &&
                             !runtime.reconnect.isUserDisconnected(host.environmentId) &&
@@ -224,18 +224,20 @@ internal class LiveGoatCoreClientHostConnector(
     suspend fun updateHost(hostId: String, label: String, url: String): CoreActionResult {
         val cleanLabel = label.trim()
         if (cleanLabel.isEmpty()) return CoreActionResult.Rejected("Enter a machine label.")
-        val cleanUrl = url.trim()
-        if (cleanUrl.any { it.isWhitespace() || it.isISOControl() }) {
-            return CoreActionResult.Rejected("Enter a valid address or URL without spaces.")
-        }
         val pairing = pairingControllerProvider()
+        val urlCheck = LiveGoatCoreClientPairing.validateHostUrl(url, pairing.compiledRelaysForParsing())
+        if (urlCheck is LiveGoatCoreClientPairing.HostUrlValidation.Invalid) {
+            return CoreActionResult.Rejected(urlCheck.reason)
+        }
         if (pairing.getHost(hostId) == null) {
             return CoreActionResult.Rejected("Unknown host '$hostId'.")
         }
         try {
-            pairing.updateHost(hostId, cleanLabel, cleanUrl)
+            pairing.updateHost(hostId, cleanLabel, url)
         } catch (failure: HostStorageFailure) {
             return CoreActionResult.Unavailable(failure.message.orEmpty())
+        } catch (invalid: IllegalArgumentException) {
+            return CoreActionResult.Rejected(invalid.message ?: "Invalid host address.")
         }
         runtime.rebuildHostList()
         return CoreActionResult.Accepted
@@ -243,11 +245,8 @@ internal class LiveGoatCoreClientHostConnector(
 
     fun addHostDirectAddress(hostId: String, address: String): CoreActionResult {
         val clean = address.trim()
-        if (clean.isEmpty()) return CoreActionResult.Rejected("Enter an IP address or hostname.")
-        if (clean.any { it.isWhitespace() || it.isISOControl() } || clean.contains("://")) {
-            return CoreActionResult.Rejected(
-                "Enter an IP address or hostname without a scheme (for example 100.64.0.10 or studio.ts.net:47022).",
-            )
+        LiveGoatCoreClientPairing.validateDirectAddress(clean)?.let { reason ->
+            return CoreActionResult.Rejected(reason)
         }
         val pairing = pairingControllerProvider()
         val existing = pairing.getHost(hostId) ?: return CoreActionResult.Rejected("Unknown host '$hostId'.")

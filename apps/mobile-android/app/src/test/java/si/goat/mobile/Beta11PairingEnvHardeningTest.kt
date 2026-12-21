@@ -297,7 +297,23 @@ class Beta11PairingEnvHardeningTest {
         val afterEnable = pairingHost.connections.value.environments.first { it.environmentId == "env-hub-1" }
         assertTrue("Re-enabled environment must project isEnabled=true", afterEnable.isEnabled)
 
-        // 4. updateEnvironment: persists label and direct address cleanly
+        // 4. updateEnvironment: persists label and direct address cleanly & enforces allowlist/URL validation
+        assertTrue(
+            "Unlisted relay URL must be rejected",
+            pairingHost.updateEnvironment("env-hub-1", "Studio Pro", "wss://attacker.example") is CoreActionResult.Rejected,
+        )
+        assertTrue(
+            "Empty scheme URL must be rejected",
+            pairingHost.updateEnvironment("env-hub-1", "Studio Pro", "https://") is CoreActionResult.Rejected,
+        )
+        assertTrue(
+            "Arbitrary scheme must be rejected",
+            pairingHost.updateEnvironment("env-hub-1", "Studio Pro", "javascript:alert(1)") is CoreActionResult.Rejected,
+        )
+        assertTrue(
+            "Userinfo URL must be rejected",
+            pairingHost.updateEnvironment("env-hub-1", "Studio Pro", "https://user:pass@host.example") is CoreActionResult.Rejected,
+        )
         val updateRes = pairingHost.updateEnvironment("env-hub-1", "Studio Pro", "100.64.2.8:47021")
         assertEquals(CoreActionResult.Accepted, updateRes)
         runCurrent()
@@ -307,6 +323,7 @@ class Beta11PairingEnvHardeningTest {
         val persistedJson = store.getString(LiveGoatCoreClientPairing.KEY_PAIRED_HOSTS).orEmpty()
         assertTrue("Updated label must persist to SecureSecretStore", persistedJson.contains("Studio Pro"))
         assertTrue("Updated direct address must persist to SecureSecretStore", persistedJson.contains("100.64.2.8:47021"))
+        assertTrue("Updated direct address must be recorded in manualDirect", persistedJson.contains("manualDirect"))
 
         // 5. setPullRequestRouting: persists per-environment PR routing and projects immediately
         val prRes = pairingHost.setPullRequestRouting("env-hub-1", PullRequestRouting.READ_WRITE)
@@ -316,6 +333,41 @@ class Beta11PairingEnvHardeningTest {
         assertEquals(PullRequestRouting.READ_WRITE, afterPr.pullRequestRouting)
         val unknownPr = pairingHost.setPullRequestRouting("env-unknown", PullRequestRouting.READ)
         assertTrue("Unknown environment PR routing must reject", unknownPr is CoreActionResult.Rejected)
+
+        // P1 #1 regression: disabled host stays disabled across fresh restart, foreground, network, and recoverPenIdentities
+        val disabledStore = InMemorySecretStore()
+        seedPairedHosts(
+            disabledStore,
+            listOf(
+                JSONObject()
+                    .put("environmentId", "env-disabled")
+                    .put("label", "Disabled Mac")
+                    .put("nodeId", "node-disabled")
+                    .put("remoteNoisePubB64", "pub-disabled")
+                    .put("deviceId", "dev-disabled")
+                    .put("relays", JSONArray().put("wss://relay.example"))
+                    .put("direct", JSONArray())
+                    .put("isEnabled", false),
+            ),
+        )
+        val restartBridge = FakeNativeClientBridge()
+        val restartedClient = LiveGoatCoreClient(
+            penChannel = PenChannel.RELEASE,
+            bridge = restartBridge,
+            secretStore = disabledStore,
+            ioDispatcher = dispatcher,
+            alertContext = context,
+        )
+        runCurrent()
+        assertTrue("Disabled host must NOT dial on startup", restartBridge.openedManagedSockets.isEmpty())
+        restartedClient.didBecomeActive()
+        restartedClient.onNetworkAvailable()
+        restartedClient.pairingHost.recoverPenIdentities()
+        runCurrent()
+        assertTrue(
+            "Disabled host must NOT dial on foreground resume, network recovery, or recoverPenIdentities",
+            restartBridge.openedManagedSockets.isEmpty(),
+        )
     }
 
     // ---- 1B. SettingsEnvironmentDetailViewModel: real service RPCs & zero fake success ----
@@ -429,13 +481,19 @@ class Beta11PairingEnvHardeningTest {
         advanceUntilIdle()
         assertTrue(vmReloaded.uiState.value.detail?.directConnection?.savedAddresses.orEmpty().isEmpty())
 
-        // Update connection details -> persisted cleanly
+        // Update connection details -> persisted cleanly (and manualDirect marks addedOnPhone=true)
         vmReloaded.updateConnectionDetails("Home Studio", "100.64.5.5:47021")
         advanceUntilIdle()
         assertEquals("Home Studio", vmReloaded.uiState.value.detail?.label)
         assertEquals("100.64.5.5:47021", vmReloaded.uiState.value.detail?.displayUrl)
+        assertTrue(
+            "Direct address added via updateConnectionDetails must be removable (addedOnPhone=true)",
+            vmReloaded.uiState.value.detail?.directConnection?.savedAddresses?.any {
+                it.address == "100.64.5.5:47021" && it.addedOnPhone
+            } == true,
+        )
 
-        // Probe direct connection -> calls real reconnectHost (never fakes without redialing)
+        // Probe direct connection -> calls real reconnectHost AND does NOT fake "Direct" without observed PenPathKind.DIRECT
         val dialCountBefore = bridge.openedManagedSockets.size
         vmReloaded.tryDirectConnection()
         advanceUntilIdle()
@@ -443,6 +501,25 @@ class Beta11PairingEnvHardeningTest {
             "tryDirectConnection must invoke real reconnect dial",
             bridge.openedManagedSockets.size > dialCountBefore,
         )
+        assertEquals(
+            "Must stay Relay until Rust PenSocketListener actually opens a DIRECT path",
+            "Relay",
+            vmReloaded.uiState.value.detail?.directConnection?.activePath,
+        )
+        assertFalse(
+            "Must NOT fake 'Direct connection verified.' before PenPathKind.DIRECT is observed",
+            vmReloaded.uiState.value.notice.orEmpty().contains("verified", ignoreCase = true),
+        )
+
+        // Once Rust reports PenPathKind.DIRECT on the active socket, load() reflects Direct honestly
+        val latestSocketId = bridge.openedManagedSockets.last().second.socketId
+        bridge.emitInboundFrame("env-live-1", latestSocketId, """{"type":"phone_hello","environmentId":"env-live-1","label":"Home Studio"}""")
+        bridge.emitSocketOpenPath("env-live-1", latestSocketId, "DIRECT")
+        advanceUntilIdle()
+        vmReloaded.load()
+        advanceUntilIdle()
+        assertEquals("Direct", vmReloaded.uiState.value.detail?.directConnection?.activePath)
+        assertNull(vmReloaded.uiState.value.detail?.directConnection?.causeCode)
     }
 
     // ---- 1C. LiveDevicePreviewSource: Simulator/Emulator non-crashing & scoped threadId ----
@@ -488,7 +565,7 @@ class Beta11PairingEnvHardeningTest {
                 val sink = req.optString("sinkPath", "")
                 penCalls.add(Triple(method, path, body))
                 when {
-                    path == "/api/device/state" -> {
+                    path == "/api/device/state" || path == "/api/device/list" -> {
                         val stateJson = """{"hosts":[{"id":"local","label":"MacBook Pro"}],
                             "devices":[
                                 {"hostId":"local","id":"sim-iphone-17","platform":"ios","name":"iPhone 17","physical":false},
@@ -560,6 +637,12 @@ class Beta11PairingEnvHardeningTest {
             val realKey = DevicePreviewKey("local", "00008140-REAL")
             deviceSource.client.sendInput(realKey, DeviceInput.Tap(0.5, 0.5))
             assertTrue(penCalls.any { it.second == "/api/device/physical-ios/00008140-REAL/act" })
+
+            // P2 #4 regression: retryHost and inspectDeviceTools must preserve host-scoped threadId
+            deviceSource.client.retryHost("local")
+            assertEquals("retryHost must keep all 3 previews matched to env-1::t-1", 3, vm.uiState.value.previews.size)
+            deviceSource.client.inspectDeviceTools()
+            assertEquals("inspectDeviceTools must keep all 3 previews matched to env-1::t-1", 3, vm.uiState.value.previews.size)
         } finally {
             handle.close()
         }

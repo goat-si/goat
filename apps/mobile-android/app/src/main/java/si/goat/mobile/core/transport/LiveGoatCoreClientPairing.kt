@@ -183,33 +183,36 @@ internal class LiveGoatCoreClientPairing(
         updated
     }
 
-    fun updateHost(environmentId: String, label: String, url: String): PersistedPairedHost? = synchronized(lock) {
-        val current = hostsByEnvId[environmentId] ?: return null
-        val cleanLabel = label.trim().ifEmpty { current.label }
-        val cleanUrl = url.trim()
-        val updated = if (cleanUrl.isEmpty()) {
-            current.copy(label = cleanLabel)
-        } else {
-            val relayOrigin = PairingLinkParser.normalizeRelayOrigin(cleanUrl)
-            if (relayOrigin != null) {
-                val nextRelays = listOf(relayOrigin) + current.relays.filterNot { it.equals(relayOrigin, ignoreCase = true) }
-                current.copy(label = cleanLabel, relays = nextRelays)
-            } else {
-                val normalizedDirect = cleanUrl
-                    .removePrefix("https://")
-                    .removePrefix("http://")
-                    .trimEnd('/')
-                val nextDirect = listOf(normalizedDirect) + current.direct.filterNot { it.equals(normalizedDirect, ignoreCase = true) }
-                current.copy(
-                    label = cleanLabel,
-                    direct = nextDirect,
-                    routeKind = computeRouteKind(nextDirect),
-                )
-            }
+    fun updateHost(environmentId: String, label: String, url: String): PersistedPairedHost? {
+        val validated = validateHostUrl(url, compiledRelaysForParsing())
+        if (validated is HostUrlValidation.Invalid) {
+            throw IllegalArgumentException(validated.reason)
         }
-        persistHostsLocked((hostsByEnvId + (environmentId to updated)).values)
-        hostsByEnvId[environmentId] = updated
-        updated
+        return synchronized(lock) {
+            val current = hostsByEnvId[environmentId] ?: return null
+            val cleanLabel = label.trim().ifEmpty { current.label }
+            val updated = when (validated) {
+                HostUrlValidation.LabelOnly -> current.copy(label = cleanLabel)
+                is HostUrlValidation.AllowlistedRelay -> {
+                    val nextRelays = listOf(validated.origin) + current.relays.filterNot { it.equals(validated.origin, ignoreCase = true) }
+                    current.copy(label = cleanLabel, relays = nextRelays)
+                }
+                is HostUrlValidation.DirectAddress -> {
+                    val nextDirect = listOf(validated.address) + current.direct.filterNot { it.equals(validated.address, ignoreCase = true) }
+                    val nextManual = listOf(validated.address) + current.manualDirect.filterNot { it.equals(validated.address, ignoreCase = true) }
+                    current.copy(
+                        label = cleanLabel,
+                        direct = nextDirect,
+                        manualDirect = nextManual,
+                        routeKind = computeRouteKind(nextDirect),
+                    )
+                }
+                is HostUrlValidation.Invalid -> error(validated.reason)
+            }
+            persistHostsLocked((hostsByEnvId + (environmentId to updated)).values)
+            hostsByEnvId[environmentId] = updated
+            updated
+        }
     }
 
     fun addDirectAddress(environmentId: String, address: String): PersistedPairedHost? = synchronized(lock) {
@@ -678,6 +681,13 @@ internal class LiveGoatCoreClientPairing(
         return raw
     }
 
+    internal sealed interface HostUrlValidation {
+        data object LabelOnly : HostUrlValidation
+        data class AllowlistedRelay(val origin: String) : HostUrlValidation
+        data class DirectAddress(val address: String) : HostUrlValidation
+        data class Invalid(val reason: String) : HostUrlValidation
+    }
+
     companion object {
         const val PEN_SERVICE_NAME: String = "goat2"
         const val PEN_WS_PATH: String = "/ws"
@@ -689,5 +699,56 @@ internal class LiveGoatCoreClientPairing(
         // Must exceed the host's 25s GET /api/pen/pair/result long-poll hold.
         private const val PAIR_POLL_TIMEOUT_MS: Long = 35_000L
         private const val MAX_PAIR_POLLS: Int = 6
+        private val DIRECT_HOST_REGEX =
+            Regex("^([A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)(?::([0-9]{1,5}))?$")
+        private val DIRECT_IPV6_REGEX =
+            Regex("^\\[([0-9a-fA-F:]+)](?::([0-9]{1,5}))?$")
+
+        internal fun validateDirectAddress(rawAddress: String): String? {
+            val trimmed = rawAddress.trim()
+            if (trimmed.isEmpty()) return "Enter an IP address or hostname."
+            if (trimmed.any { it.isWhitespace() || it.isISOControl() || it == '\\' } || trimmed.contains("://")) {
+                return "Enter an IP address or hostname without a scheme (for example 100.64.0.10 or studio.ts.net:47022)."
+            }
+            if (trimmed.any { it == '/' || it == '?' || it == '#' || it == '@' }) {
+                return "Enter only a host or IP address with an optional :port."
+            }
+            val ipv6 = DIRECT_IPV6_REGEX.matchEntire(trimmed)
+            if (ipv6 != null) {
+                val portStr = ipv6.groupValues[2]
+                if (portStr.isNotEmpty() && (portStr.toIntOrNull() ?: 0) !in 1..65535) {
+                    return "Port must be between 1 and 65535."
+                }
+                return null
+            }
+            val hostMatch = DIRECT_HOST_REGEX.matchEntire(trimmed)
+                ?: return "Enter a valid host or IP address with an optional :port."
+            val portStr = hostMatch.groupValues[2]
+            if (portStr.isNotEmpty() && (portStr.toIntOrNull() ?: 0) !in 1..65535) {
+                return "Port must be between 1 and 65535."
+            }
+            return null
+        }
+
+        internal fun validateHostUrl(rawUrl: String, compiledRelays: List<String>): HostUrlValidation {
+            val clean = rawUrl.trim()
+            if (clean.isEmpty()) return HostUrlValidation.LabelOnly
+            if (clean.any { it.isWhitespace() || it.isISOControl() || it == '\\' }) {
+                return HostUrlValidation.Invalid("Enter a valid address or URL without spaces.")
+            }
+            if (clean.contains("://")) {
+                val normalized = PairingLinkParser.normalizeRelayOrigin(clean)
+                    ?: return HostUrlValidation.Invalid(
+                        "Relay URL must be an allowlisted https:// or wss:// origin without credentials or path.",
+                    )
+                val allowed = compiledRelays.mapNotNull(PairingLinkParser::normalizeRelayOrigin).toSet()
+                if (normalized !in allowed) {
+                    return HostUrlValidation.Invalid("Relay '$normalized' is not on the allowlist.")
+                }
+                return HostUrlValidation.AllowlistedRelay(normalized)
+            }
+            validateDirectAddress(clean)?.let { return HostUrlValidation.Invalid(it) }
+            return HostUrlValidation.DirectAddress(clean)
+        }
     }
 }

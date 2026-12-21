@@ -127,6 +127,9 @@ internal class LiveDevicePreviewSource(
     @Volatile
     private var lastConnectedEnvironmentId: String? = null
 
+    @Volatile
+    private var lastConnectedThreadId: String? = null
+
     override val devices: StateFlow<List<DevicePreview>?> = _devices.asStateFlow()
     override val loadError: StateFlow<String?> = _loadError.asStateFlow()
     override val hostState: StateFlow<DevicePreviewHostState> = _hostState.asStateFlow()
@@ -220,7 +223,11 @@ internal class LiveDevicePreviewSource(
                 ?: CoreValueResult.Failure("Live view host is unavailable.", isUnavailable = true)
             when (res) {
                 is CoreValueResult.Failure -> error(res.message)
-                is CoreValueResult.Success -> applyStateResponse(res.value, fallbackThreadId = null, environmentId = envId)
+                is CoreValueResult.Success -> applyStateResponse(
+                    res.value,
+                    fallbackThreadId = activeThreadFallback(),
+                    environmentId = envId,
+                )
             }
         }
 
@@ -231,10 +238,19 @@ internal class LiveDevicePreviewSource(
                 ?: CoreValueResult.Failure("Live view host is unavailable.", isUnavailable = true)
             when (res) {
                 is CoreValueResult.Failure -> error(res.message)
-                is CoreValueResult.Success -> applyStateResponse(res.value, fallbackThreadId = null, environmentId = envId)
+                is CoreValueResult.Success -> applyStateResponse(
+                    res.value,
+                    fallbackThreadId = activeThreadFallback(),
+                    environmentId = envId,
+                )
             }
         }
     }
+
+    private fun activeThreadFallback(): String? =
+        synchronized(connectionLock) {
+            activeConnections.values.firstOrNull { !it.closed }?.threadId
+        } ?: lastConnectedThreadId
 
     override fun retryLoad() {
         _loadError.value = null
@@ -253,7 +269,7 @@ internal class LiveDevicePreviewSource(
         val scope = CoroutineScope(SupervisorJob() + dispatcher())
         scope.launch {
             try {
-                refreshDevices(fallbackThreadId = null, environmentId = envId)
+                refreshDevices(fallbackThreadId = activeThreadFallback(), environmentId = envId)
             } finally {
                 scope.cancel()
             }
@@ -315,6 +331,9 @@ internal class LiveDevicePreviewSource(
         val envId = parsed.environmentId.ifBlank { null }
         if (envId != null) {
             lastConnectedEnvironmentId = envId
+        }
+        if (threadId.isNotBlank()) {
+            lastConnectedThreadId = threadId
         }
         val connScope = CoroutineScope(SupervisorJob() + dispatcher())
         val conn = ActiveConnection(

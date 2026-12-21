@@ -68,7 +68,13 @@ internal fun LiveSettingsSuiteService.loadEnvironmentDetailImpl(environmentId: S
     val displayUrl = persisted?.direct?.firstOrNull()?.takeIf { it.isNotBlank() }
         ?: persisted?.relays?.firstOrNull()?.takeIf { it.isNotBlank() }
         ?: host.endpointSummary.ifBlank { null }
-    val directActive = host.routeKind == ConnectionRouteKind.DIRECT_LAN || host.routeKind == ConnectionRouteKind.TAILSCALE
+    val directActive = connected && runtime.isObservedDirectPath(environmentId)
+    val causeCode = when {
+        directActive -> null
+        !connected -> "offline"
+        savedAddresses.isEmpty() -> "no_direct_addresses"
+        else -> "relay_active"
+    }
     val serverVersion = meta?.serverVersion ?: hostSettings?.optNullableString("hostVersion")
         ?: hostStatus?.takeIf { it.contractsVersion > 0 }?.let { "contracts v${it.contractsVersion}" } ?: ""
     return M4CResult.Success(
@@ -82,7 +88,7 @@ internal fun LiveSettingsSuiteService.loadEnvironmentDetailImpl(environmentId: S
             worktreeCleanup = worktreeCleanup, providers = providers,
             directConnection = EnvironmentDirectConnectionState(
                 activePath = if (directActive) "Direct" else "Relay",
-                causeCode = if (directActive) null else "relay_active",
+                causeCode = causeCode,
                 relays = persisted?.relays.orEmpty(),
                 savedAddresses = savedAddresses,
             ),

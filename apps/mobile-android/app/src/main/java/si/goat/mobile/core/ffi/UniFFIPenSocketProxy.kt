@@ -130,6 +130,7 @@ internal object UniFFIPenSocketProxy {
         private val onSendRaw: (socketId: String, payloadJson: String) -> Unit,
         private val onClosed: (socketId: String, epoch: Long, code: Int, reason: String, refusalReason: String?, nowMs: Long) -> Unit,
         private val onInboundFrame: (socketId: String, text: String) -> Unit,
+        private val onOpenPath: (socketId: String, path: String) -> Unit = { _, _ -> },
     ) {
         private val attachmentEpoch = AtomicLong(0L)
         private val closedSockets = ConcurrentHashMap.newKeySet<String>()
@@ -141,6 +142,7 @@ internal object UniFFIPenSocketProxy {
                 runCatching {
                     val epoch = onAttach(socketId, nowMs)
                     attachmentEpoch.set(epoch)
+                    onOpenPath(socketId, path)
                     GoatCoreLog.i("Pen socket opened env=$environmentId socketId=$socketId epoch=$epoch path=$path")
                 }.onFailure { err ->
                     GoatCoreLog.e("Pen socket onOpen attach failed env=$environmentId socketId=$socketId", err)
