@@ -319,7 +319,7 @@ public struct MediaStudioTile: View {
                     .foregroundStyle(palette.icon.color)
                 if let durationMs = item.durationMs {
                     Text(MediaL10n.seconds(Int((Double(durationMs) / 1000.0).rounded()), locale: effectiveLocale))
-                        .font(.system(size: 12, weight: .medium))
+                        .font(.system(size: 12, weight: GoatL10n.fontWeight(for: .medium, locale: effectiveLocale)))
                         .goatTabularDigits()
                         .foregroundStyle(palette.foreground.color)
                         .padding(.horizontal, 8)
@@ -458,7 +458,7 @@ public struct MediaStudioPendingTile: View {
     private func pendingActionButton(title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: 12, weight: .medium))
+                .font(.system(size: 12, weight: GoatL10n.fontWeight(for: .medium, locale: effectiveLocale)))
                 .foregroundStyle(palette.foreground.color)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)

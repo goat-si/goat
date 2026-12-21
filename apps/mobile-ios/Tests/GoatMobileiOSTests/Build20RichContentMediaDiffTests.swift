@@ -34,7 +34,7 @@ final class Build20RichContentMediaDiffTests: XCTestCase {
         XCTAssertEqual(spec.series[0].points[1].label, "Peak")
 
         let multiSeriesJSON = """
-        {"kind":"scatter-plot","series":[{"name":"Alpha","points":[[1,2],[3,4]]},{"name":"Beta","points":[{"x":2,"y":6,"name":"B1"}]}]}
+        {"kind":"scatter","series":[{"name":"Alpha","points":[[1,2],[3,4]]},{"name":"Beta","points":[{"x":2,"y":6,"name":"B1"},{"x":1e200,"y":5}]}]}
         """
         guard case .success(let multiSpec, false) = GoatChartParser.parse(multiSeriesJSON) else {
             return XCTFail("Expected multi-series scatter chart to parse")
@@ -43,7 +43,13 @@ final class Build20RichContentMediaDiffTests: XCTestCase {
         XCTAssertTrue(multiSpec.showLegend)
         XCTAssertEqual(multiSpec.series.count, 2)
         XCTAssertEqual(multiSpec.series[0].points.map(\.x), [1, 3])
+        XCTAssertEqual(multiSpec.series[1].points.count, 1, "Out-of-range coordinate point must be skipped like Rust normalize.rs")
         XCTAssertEqual(multiSpec.series[1].points.first?.label, "B1")
+
+        // Non-canonical kind alias must fall back to match Rust FFI contract
+        if case .success = GoatChartParser.parse(#"{"kind":"scatter-plot","data":[{"x":1,"y":2}]}"#) {
+            XCTFail("Rust FFI only accepts canonical kind 'scatter', not 'scatter-plot'")
+        }
 
         let rustEnvelope = """
         {
@@ -122,6 +128,35 @@ final class Build20RichContentMediaDiffTests: XCTestCase {
         XCTAssertNil(
             GoatScatterPlotMath.nearestDatumIndex(to: CGPoint(x: 500, y: 500), data: data, bounds: bounds, plotRect: plotRect, maxDistance: 20)
         )
+
+        // Small-magnitude dataset (1e-5...5e-5) must span the plot rather than getting squished by 0.0001
+        let tinySeries = [
+            GoatChartSeries(
+                id: "tiny",
+                name: "Micro",
+                values: [1e-5, 5e-5],
+                points: [
+                    GoatChartPoint(id: "t0", x: 1e-5, y: 1e-5),
+                    GoatChartPoint(id: "t1", x: 5e-5, y: 5e-5),
+                ],
+                colorIndex: 0
+            )
+        ]
+        let tinyData = GoatScatterPlotMath.flattenedData(from: tinySeries)
+        let tinyBounds = GoatScatterPlotMath.bounds(for: tinyData)
+        let tiny0 = GoatScatterPlotMath.screenPosition(for: tinyData[0].point, bounds: tinyBounds, plotRect: plotRect)
+        let tiny1 = GoatScatterPlotMath.screenPosition(for: tinyData[1].point, bounds: tinyBounds, plotRect: plotRect)
+        XCTAssertGreaterThan(tiny1.x - tiny0.x, 100, "Small-magnitude scatter points must fill the plot width")
+        XCTAssertGreaterThan(tiny0.y - tiny1.y, 80, "Small-magnitude scatter points must fill the plot height")
+
+        // Values-only scatter fallback produces full VoiceOver summary
+        let valuesOnlyScatter = GoatChartSpec(
+            kind: .scatter,
+            title: "Fallback Scatter",
+            series: [GoatChartSeries(id: "v0", name: "S", values: [2, 8], points: [])]
+        )
+        let summary = NativeChartCardView(spec: valuesOnlyScatter).voiceOverSummary(for: valuesOnlyScatter)
+        XCTAssertTrue(summary.contains("2 points"), "voiceOverSummary must include values-fallback scatter points: \(summary)")
     }
 
     // MARK: - S2-P1-3: Chat code blocks highlighted & selectable
@@ -130,6 +165,10 @@ final class Build20RichContentMediaDiffTests: XCTestCase {
         let src = try readSource("Features/Threads/Detail/ThreadCodeBlockView.swift")
         XCTAssertTrue(src.contains("SourceCodeSyntaxHighlighter"), "ThreadCodeBlockView must syntax-highlight code blocks")
         XCTAssertTrue(src.contains(".textSelection(.enabled)"), "ThreadCodeBlockView code body must be selectable")
+        XCTAssertFalse(src.contains("colorScheme == .dark"), "ThreadCodeBlockView must derive dark mode from palette to match mdCodeBg")
+
+        let routeSrc = try readSource("Features/Threads/Detail/ThreadRichFenceRoute.swift")
+        XCTAssertTrue(routeSrc.contains("isFinal: isClosed"), "ThreadFencedBlockView must pass isFinal: isClosed to ThreadCodeBlockView")
 
         // Known language + finalized code emits syntax-colored runs distinct from plain foreground
         let swiftSample = "let count = 42 // answer"
@@ -234,6 +273,25 @@ final class Build20RichContentMediaDiffTests: XCTestCase {
         XCTAssertEqual(receivedPrompt, "Follow up from fullscreen")
         XCTAssertEqual(receivedMcp, .sendPrompt("Prompt from MCP"))
         XCTAssertEqual(receivedFix, "Fix error")
+
+        // Token-scoped MCP channel stack: fullscreen attach/detach must restore inline delivery
+        let channel = LiveHtmlMcpChannel()
+        let inlineToken = UUID()
+        let expandedToken = UUID()
+        var inlineDelivered: [String] = []
+        var expandedDelivered: [String] = []
+        channel.attach(id: inlineToken) { inlineDelivered.append($0) }
+        channel.sendJSONRPC(["id": 1, "result": "inline-before"])
+        XCTAssertEqual(inlineDelivered.count, 1)
+
+        channel.attach(id: expandedToken) { expandedDelivered.append($0) }
+        channel.sendJSONRPC(["id": 2, "result": "expanded-active"])
+        XCTAssertEqual(expandedDelivered.count, 1)
+        XCTAssertEqual(inlineDelivered.count, 1)
+
+        channel.detach(id: expandedToken)
+        channel.sendJSONRPC(["id": 3, "result": "inline-resumed"])
+        XCTAssertEqual(inlineDelivered.count, 2, "Detaching fullscreen WebView must restore inline MCP channel delivery")
     }
 
     // MARK: - S2-P2-2: Diff copy-hunk, copy-file-diff & per-hunk collapse

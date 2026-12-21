@@ -166,12 +166,24 @@ public struct LiveHtmlWebView: View {
         return "\(mode.rawValue):\(generatedSlotID)"
     }
 
+    private func localizedModeTitle(locale effectiveLocale: Locale) -> String {
+        guard GoatL10n.isKoreanLocale(effectiveLocale) else { return mode.displayTitle }
+        switch mode {
+        case .liveHtml: return "라이브 비주얼"
+        case .svg: return "SVG 비주얼"
+        case .htmlRender: return "HTML 렌더"
+        case .mcpApp: return "MCP 앱"
+        }
+    }
+
     public var body: some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        let ko = GoatL10n.isKoreanLocale(effectiveLocale)
         let slotKey = effectiveSlotID
         let isSlotActive = fullscreen || pool.isActive(slotID: slotKey)
         let displayTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
             ? title!
-            : mode.displayTitle
+            : localizedModeTitle(locale: effectiveLocale)
         let showCardChrome = !fullscreen && chromeStyle == .card
 
         let frameBody = ZStack {
@@ -256,7 +268,7 @@ public struct LiveHtmlWebView: View {
                         .tint(palette.primary.color)
                 }
                 #else
-                Text("WebKit rendering is unavailable on this platform.")
+                Text(ko ? "이 플랫폼에서는 WebKit 렌더링을 사용할 수 없습니다." : "WebKit rendering is unavailable on this platform.")
                     .font(.system(size: 13, weight: .regular))
                     .foregroundStyle(palette.foregroundMuted.color)
                     .padding(14)
@@ -332,7 +344,7 @@ public struct LiveHtmlWebView: View {
             }
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(displayTitle) sandboxed visual")
+        .accessibilityLabel(ko ? "\(displayTitle) 샌드박스 비주얼" : "\(displayTitle) sandboxed visual")
     }
 
     private func headerBar(displayTitle: String) -> some View {
@@ -374,7 +386,7 @@ public struct LiveHtmlWebView: View {
         } label: {
             VStack(spacing: 4) {
                 Text(displayTitle)
-                    .font(.system(size: 14, weight: .medium))
+                    .font(.system(size: 14, weight: GoatL10n.fontWeight(for: .medium, locale: effectiveLocale)))
                     .foregroundStyle(palette.foreground.color)
                     .lineLimit(1)
                 Text(ko ? "탭하거나 스크롤하여 비주얼 복원" : "Tap or scroll to restore visual")

@@ -16,6 +16,7 @@ final class LiveHtmlWebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDele
     var bridgeSecret: String
     var allowedFrameDomains: [String]
     var mcpChannel: LiveHtmlMcpChannel?
+    let mcpAttachmentID = UUID()
     var onHeightChange: (CGFloat) -> Void
     var onReady: () -> Void
     var onOpenExternalURL: ((URL) -> Void)?
@@ -451,7 +452,7 @@ struct HardenedWebViewRepresentable: UIViewRepresentable {
         webView.scrollView.backgroundColor = .clear
         webView.scrollView.bounces = fullscreen
         webView.allowsBackForwardNavigationGestures = false
-        mcpChannel?.attach { [weak webView] script in
+        mcpChannel?.attach(id: context.coordinator.mcpAttachmentID) { [weak webView] script in
             webView?.evaluateJavaScript(script, in: nil, in: .page)
         }
         return webView
@@ -463,7 +464,13 @@ struct HardenedWebViewRepresentable: UIViewRepresentable {
         coordinator.sourceURL = sourceURL
         coordinator.bridgeSecret = bridgeSecret
         coordinator.allowedFrameDomains = allowedFrameDomains
-        coordinator.mcpChannel = mcpChannel
+        if coordinator.mcpChannel !== mcpChannel {
+            coordinator.mcpChannel?.detach(id: coordinator.mcpAttachmentID)
+            coordinator.mcpChannel = mcpChannel
+            mcpChannel?.attach(id: coordinator.mcpAttachmentID) { [weak webView] script in
+                webView?.evaluateJavaScript(script, in: nil, in: .page)
+            }
+        }
         coordinator.onHeightChange = onHeightChange
         coordinator.onReady = onReady
         coordinator.onOpenExternalURL = onOpenExternalURL
@@ -536,7 +543,7 @@ struct HardenedWebViewRepresentable: NSViewRepresentable {
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
         webView.setValue(false, forKey: "drawsBackground")
-        mcpChannel?.attach { [weak webView] script in
+        mcpChannel?.attach(id: context.coordinator.mcpAttachmentID) { [weak webView] script in
             webView?.evaluateJavaScript(script, in: nil, in: .page)
         }
         return webView
@@ -548,7 +555,13 @@ struct HardenedWebViewRepresentable: NSViewRepresentable {
         coordinator.sourceURL = sourceURL
         coordinator.bridgeSecret = bridgeSecret
         coordinator.allowedFrameDomains = allowedFrameDomains
-        coordinator.mcpChannel = mcpChannel
+        if coordinator.mcpChannel !== mcpChannel {
+            coordinator.mcpChannel?.detach(id: coordinator.mcpAttachmentID)
+            coordinator.mcpChannel = mcpChannel
+            mcpChannel?.attach(id: coordinator.mcpAttachmentID) { [weak webView] script in
+                webView?.evaluateJavaScript(script, in: nil, in: .page)
+            }
+        }
         coordinator.onHeightChange = onHeightChange
         coordinator.onReady = onReady
         coordinator.onOpenExternalURL = onOpenExternalURL

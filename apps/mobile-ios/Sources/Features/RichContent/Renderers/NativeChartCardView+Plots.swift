@@ -634,7 +634,7 @@ extension NativeChartCardView {
             let total = values.reduce(0, +)
             return "\(titlePart), \(spec.kind.displayName), \(spec.labels.count) slices, total \(GoatChartValueFormatter.format(total, unit: spec.unit, format: spec.format))"
         case .scatter:
-            let points = spec.series.flatMap(\.points)
+            let points = GoatScatterPlotMath.flattenedData(from: spec.series).map(\.point)
             if let xMin = points.map(\.x).min(), let xMax = points.map(\.x).max(),
                let yMin = points.map(\.y).min(), let yMax = points.map(\.y).max() {
                 let xLo = GoatChartValueFormatter.format(xMin)

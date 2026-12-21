@@ -291,15 +291,32 @@ private struct ReviewDiffFileSection: View {
         switch file.previewState {
         case .suppressed(let reason, let title, let message, let actionLabel)
             where !(reason == .large && isLargeRevealed):
+            let displayTitle: String = if isKorean {
+                reason == .nonText ? "텍스트가 아닌 파일" : "큰 diff"
+            } else {
+                title
+            }
+            let displayMessage: String = if isKorean {
+                reason == .nonText
+                    ? "이 파일 형식에서는 diff 미리보기를 사용할 수 없습니다."
+                    : "큰 diff는 기본적으로 렌더링되지 않습니다."
+            } else {
+                message
+            }
+            let displayAction: String? = if isKorean, reason == .large, actionLabel != nil {
+                "diff 불러오기"
+            } else {
+                actionLabel
+            }
             VStack(alignment: .leading, spacing: 8) {
-                Text(title)
+                Text(displayTitle)
                     .font(GoatTokens.Typography.sectionTitle)
                     .foregroundStyle(palette.foreground.color)
-                Text(message)
+                Text(displayMessage)
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
-                if reason == .large, let actionLabel {
-                    GoatSecondaryButton(actionLabel, action: onRevealLargeDiff)
+                if reason == .large, let displayAction {
+                    GoatSecondaryButton(displayAction, action: onRevealLargeDiff)
                         .padding(.top, 2)
                 }
             }
@@ -330,7 +347,13 @@ private struct ReviewDiffFileSection: View {
             ForEach(hunkGroups) { group in
                 let isCollapsed = group.hunk.map { collapsedHunkIDs.contains($0.id) } ?? false
                 if let hunk = group.hunk {
-                    hunkRowView(hunk, lines: group.lines.map(\.line), isCollapsed: isCollapsed, fontSize: fontSize)
+                    hunkRowView(
+                        hunk,
+                        lines: group.lines.map(\.line),
+                        isCollapsed: isCollapsed,
+                        wrapped: wrapped,
+                        fontSize: fontSize
+                    )
                 }
                 if !isCollapsed {
                     ForEach(group.lines) { entry in
@@ -350,6 +373,7 @@ private struct ReviewDiffFileSection: View {
         _ hunk: ReviewRenderableHunkRow,
         lines: [ReviewRenderableLineRow],
         isCollapsed: Bool,
+        wrapped: Bool,
         fontSize: CGFloat
     ) -> some View {
         let hunkCopyID = "hunk:\(hunk.id)"
@@ -376,9 +400,12 @@ private struct ReviewDiffFileSection: View {
                             .foregroundStyle(palette.foregroundMuted.color)
                             .lineLimit(1)
                     }
-                    Spacer(minLength: 8)
+                    if wrapped {
+                        Spacer(minLength: 8)
+                    }
                 }
                 .padding(.leading, 10)
+                .padding(.trailing, wrapped ? 0 : 4)
                 .padding(.vertical, 6)
                 .frame(minHeight: GoatTokens.Layout.minTouchTarget)
                 .contentShape(Rectangle())
@@ -402,6 +429,10 @@ private struct ReviewDiffFileSection: View {
                     ? (isKorean ? "복사됨" : "Copied")
                     : (isKorean ? "변경 블록 복사" : "Copy hunk")
             )
+
+            if !wrapped {
+                Spacer(minLength: 0)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(palette.diffHunkSurface.color)

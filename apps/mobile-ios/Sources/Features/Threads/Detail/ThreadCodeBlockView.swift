@@ -13,7 +13,6 @@ public struct ThreadCodeBlockView: View {
     public static let maxHighlightUTF8Bytes = 16_000
 
     @Environment(\.goatPalette) private var palette
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.locale) private var locale
     @Environment(\.goatHaptics) private var haptics
     @Environment(\.threadFeedStaticRendering) private var staticRendering
@@ -158,7 +157,7 @@ public struct ThreadCodeBlockView: View {
     }
 
     private var codeText: some View {
-        let isDark = colorScheme == .dark || RNWorkspaceSurfaces.isDark(palette)
+        let isDark = RNWorkspaceSurfaces.isDark(palette)
         let rendered = Self.highlightedText(
             code: code,
             language: language,

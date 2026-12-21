@@ -74,7 +74,12 @@ struct ThreadFencedBlockView: View {
         case .mermaid:
             MermaidDiagramView(source: code)
         case .code:
-            ThreadCodeBlockView(language: ThreadRichFenceRoute.fenceLanguage(language), code: code, insideBorderedSurface: insideBorderedSurface)
+            ThreadCodeBlockView(
+                language: ThreadRichFenceRoute.fenceLanguage(language),
+                code: code,
+                insideBorderedSurface: insideBorderedSurface,
+                isFinal: isClosed
+            )
         }
     }
 }

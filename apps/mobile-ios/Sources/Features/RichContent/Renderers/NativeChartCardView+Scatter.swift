@@ -101,8 +101,10 @@ public enum GoatScatterPlotMath {
         bounds: Bounds,
         plotRect: CGRect
     ) -> CGPoint {
-        let xSpan = max(bounds.xMax - bounds.xMin, 0.0001)
-        let ySpan = max(bounds.yMax - bounds.yMin, 0.0001)
+        let rawXSpan = bounds.xMax - bounds.xMin
+        let rawYSpan = bounds.yMax - bounds.yMin
+        let xSpan = (rawXSpan.isFinite && rawXSpan > 0) ? rawXSpan : 1
+        let ySpan = (rawYSpan.isFinite && rawYSpan > 0) ? rawYSpan : 1
         let xRatio = CGFloat((point.x - bounds.xMin) / xSpan)
         let yRatio = CGFloat((point.y - bounds.yMin) / ySpan)
         return CGPoint(
@@ -140,8 +142,10 @@ extension NativeChartCardView {
         let activeSeries = visibleSeries(in: spec)
         let data = GoatScatterPlotMath.flattenedData(from: activeSeries)
         let bounds = GoatScatterPlotMath.bounds(for: data)
-        let xSpan = max(bounds.xMax - bounds.xMin, 0.0001)
-        let ySpan = max(bounds.yMax - bounds.yMin, 0.0001)
+        let rawXSpan = bounds.xMax - bounds.xMin
+        let rawYSpan = bounds.yMax - bounds.yMin
+        let xSpan = (rawXSpan.isFinite && rawXSpan > 0) ? rawXSpan : 1
+        let ySpan = (rawYSpan.isFinite && rawYSpan > 0) ? rawYSpan : 1
 
         return GeometryReader { geo in
             let yAxisWidth: CGFloat = 46
@@ -222,20 +226,23 @@ extension NativeChartCardView {
                         .position(x: (yAxisWidth - 6) / 2, y: y)
                 }
 
-                // X-axis numeric tick labels (>= 12pt, tabular digits)
-                ForEach(Array(bounds.xTicks.enumerated()), id: \.offset) { _, tick in
-                    let ratio = CGFloat((tick - bounds.xMin) / xSpan)
-                    let x = plotRect.minX + plotRect.width * ratio
-                    Text(GoatChartValueFormatter.format(tick))
-                        .font(.system(size: 12, weight: .regular))
-                        .foregroundStyle(palette.foregroundMuted.color)
-                        .goatTabularDigits()
-                        .lineLimit(1)
-                        .frame(width: 48)
-                        .position(
-                            x: min(plotRect.maxX - 14, max(plotRect.minX + 14, x)),
-                            y: plotRect.maxY + 14
-                        )
+                // X-axis numeric tick labels (>= 12pt, tabular digits, stride-decimated & edge-clamped)
+                let xStride = max(1, Int(ceil(CGFloat(bounds.xTicks.count) / max(1, plotWidth / 52))))
+                ForEach(Array(bounds.xTicks.enumerated()), id: \.offset) { idx, tick in
+                    if idx % xStride == 0 || idx == bounds.xTicks.count - 1 {
+                        let ratio = CGFloat((tick - bounds.xMin) / xSpan)
+                        let x = plotRect.minX + plotRect.width * ratio
+                        let clampedCenterX = plotRect.width >= 48
+                            ? min(plotRect.maxX - 24, max(plotRect.minX + 24, x))
+                            : plotRect.midX
+                        Text(GoatChartValueFormatter.format(tick))
+                            .font(.system(size: 12, weight: .regular))
+                            .foregroundStyle(palette.foregroundMuted.color)
+                            .goatTabularDigits()
+                            .lineLimit(1)
+                            .frame(width: 48)
+                            .position(x: clampedCenterX, y: plotRect.maxY + 14)
+                    }
                 }
             }
             .contentShape(Rectangle())

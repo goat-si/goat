@@ -169,6 +169,7 @@ public enum GoatChartParser {
     public static let maxBytes = 64 * 1024
     public static let maxSeries = 12
     public static let maxPoints = 500
+    public static let maxTotalPrimitives = 2_400
     public static let maxPieSlices = 24
     public static let maxTitleChars = 120
     public static let maxLabelChars = 48
@@ -414,21 +415,15 @@ public enum GoatChartParser {
             series = extractScatterSeries(
                 rawSeries: rawSeries,
                 rawData: rawDataObjects,
-                rawPoints: (obj["points"] as? [Any]) ?? rawDataArray,
                 xKey: xKey,
                 yKey: yKey,
-                fallbackName: yLabel ?? title ?? "Points",
-                fallbackColor: sanitizeHexColor(obj["color"])
+                fallbackName: yLabel ?? title ?? "Points"
             )
             let allPoints = series.flatMap(\.points)
             guard !allPoints.isEmpty else {
                 return .fallback(reason: "Scatter chart contains no finite coordinate points", rawJSON: rawJSON)
             }
             let xs = allPoints.map(\.x), ys = allPoints.map(\.y)
-            let allCoords = xs + ys
-            if allCoords.contains(where: { !$0.isFinite || abs($0) > maxRepresentableMagnitude }) {
-                return .fallback(reason: "Chart contains out-of-range numeric values", rawJSON: rawJSON)
-            }
             if let xLo = xs.min(), let xHi = xs.max(), !(xHi - xLo).isFinite {
                 return .fallback(reason: "Chart value span is not representable", rawJSON: rawJSON)
             }
@@ -544,45 +539,45 @@ public enum GoatChartParser {
         case "stacked-bar", "stackedbar", "stacked-column", "stackedcolumn", "stacked": return .stackedBar
         case "line": return .line
         case "area": return .area
-        case "scatter", "scatter-plot", "scatterplot": return .scatter
+        case "scatter": return .scatter
         case "donut", "doughnut": return .donut
         case "pie": return .pie
         default: return nil
         }
     }
 
+    private static func readScatterCoordinate(_ value: Any?) -> Double? {
+        guard let d = readFiniteDouble(value), d.isFinite, abs(d) <= maxRepresentableMagnitude else { return nil }
+        return d
+    }
+
     private static func extractScatterSeries(
         rawSeries: [[String: Any]]?,
         rawData: [[String: Any]]?,
-        rawPoints: [Any]?,
         xKey: String?,
         yKey: String?,
-        fallbackName: String,
-        fallbackColor: String?
+        fallbackName: String
     ) -> [GoatChartSeries] {
         let resolvedXKey = xKey ?? "x"
         let resolvedYKey = yKey ?? "y"
-        func parsePointArray(_ array: [Any], seriesPrefix: String) -> [GoatChartPoint] {
-            var pts: [GoatChartPoint] = []
-            for (idx, item) in array.prefix(maxPoints).enumerated() {
-                if let pair = item as? [Any], pair.count >= 2,
-                   let x = readFiniteDouble(pair[0]), let y = readFiniteDouble(pair[1]) {
-                    pts.append(GoatChartPoint(id: "\(seriesPrefix)-pt-\(idx)", x: x, y: y, label: nil))
-                } else if let dict = item as? [String: Any],
-                          let x = readFiniteDouble(dict[resolvedXKey]),
-                          let y = readFiniteDouble(dict[resolvedYKey]) {
-                    let lbl = clampString(dict["label"] ?? dict["name"], maxChars: maxLabelChars)
-                    pts.append(GoatChartPoint(id: "\(seriesPrefix)-pt-\(idx)", x: x, y: y, label: lbl))
-                }
-            }
-            return pts
-        }
-
         var result: [GoatChartSeries] = []
         if let rawSeries, !rawSeries.isEmpty {
-            for (sIdx, entry) in rawSeries.prefix(maxSeries).enumerated() {
+            let limited = Array(rawSeries.prefix(maxSeries))
+            let maxPts = min(maxPoints, max(1, maxTotalPrimitives / max(1, limited.count)))
+            for (sIdx, entry) in limited.enumerated() {
                 let rawPts = (entry["points"] ?? entry["data"]) as? [Any] ?? []
-                let pts = parsePointArray(rawPts, seriesPrefix: "series-\(sIdx)")
+                var pts: [GoatChartPoint] = []
+                for (idx, item) in rawPts.prefix(maxPts).enumerated() {
+                    if let pair = item as? [Any], pair.count >= 2,
+                       let x = readScatterCoordinate(pair[0]), let y = readScatterCoordinate(pair[1]) {
+                        pts.append(GoatChartPoint(id: "series-\(sIdx)-pt-\(idx)", x: x, y: y, label: nil))
+                    } else if let dict = item as? [String: Any],
+                              let x = readScatterCoordinate(dict[resolvedXKey]),
+                              let y = readScatterCoordinate(dict[resolvedYKey]) {
+                        let lbl = clampString(dict["label"] ?? dict["name"], maxChars: maxLabelChars)
+                        pts.append(GoatChartPoint(id: "series-\(sIdx)-pt-\(idx)", x: x, y: y, label: lbl))
+                    }
+                }
                 guard !pts.isEmpty else { continue }
                 result.append(GoatChartSeries(
                     id: "series-\(sIdx)",
@@ -596,19 +591,18 @@ public enum GoatChartParser {
                 ))
             }
         } else if let rawData, !rawData.isEmpty {
-            let pts = parsePointArray(rawData, seriesPrefix: "series-0")
-            if !pts.isEmpty {
-                result.append(GoatChartSeries(
-                    id: "series-0", name: fallbackName, values: pts.map { Optional($0.y) },
-                    points: pts, hexColor: fallbackColor, colorIndex: 0
-                ))
+            var pts: [GoatChartPoint] = []
+            for (idx, row) in rawData.prefix(maxPoints).enumerated() {
+                if let x = readScatterCoordinate(row[resolvedXKey]),
+                   let y = readScatterCoordinate(row[resolvedYKey]) {
+                    let lbl = clampString(row["label"] ?? row["name"], maxChars: maxLabelChars)
+                    pts.append(GoatChartPoint(id: "series-0-pt-\(idx)", x: x, y: y, label: lbl))
+                }
             }
-        } else if let rawPoints, !rawPoints.isEmpty {
-            let pts = parsePointArray(rawPoints, seriesPrefix: "series-0")
             if !pts.isEmpty {
                 result.append(GoatChartSeries(
                     id: "series-0", name: fallbackName, values: pts.map { Optional($0.y) },
-                    points: pts, hexColor: fallbackColor, colorIndex: 0
+                    points: pts, hexColor: nil, colorIndex: 0
                 ))
             }
         }
