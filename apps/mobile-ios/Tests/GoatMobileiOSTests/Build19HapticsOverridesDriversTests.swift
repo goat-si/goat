@@ -126,6 +126,7 @@ private final class Build19ApprovalSpyClient: GoatCoreClientForwarding, @uncheck
     private let lock = NSLock()
     private let fallback = UnconfiguredGoatCoreClient()
     private var _snapshot: WorkspaceSnapshot
+    private var _loadCount = 0
     private var _resolvedDecisions: [(decisionID: String, action: InboxDecisionAction)] = []
 
     init(snapshot: WorkspaceSnapshot) {
@@ -134,6 +135,10 @@ private final class Build19ApprovalSpyClient: GoatCoreClientForwarding, @uncheck
 
     func forwardingTarget(operation: String) async throws -> any GoatCoreClientProtocol { fallback }
     var readyForwardingTarget: (any GoatCoreClientProtocol)? { fallback }
+
+    var loadCount: Int {
+        lock.withLock { _loadCount }
+    }
 
     var resolvedDecisions: [(decisionID: String, action: InboxDecisionAction)] {
         lock.withLock { _resolvedDecisions }
@@ -144,7 +149,10 @@ private final class Build19ApprovalSpyClient: GoatCoreClientForwarding, @uncheck
     }
 
     func loadWorkspaceSnapshot() async throws -> WorkspaceSnapshot {
-        lock.withLock { _snapshot }
+        lock.withLock {
+            _loadCount += 1
+            return _snapshot
+        }
     }
 
     func resolveDecision(decisionID: String, action: InboxDecisionAction) async throws {
@@ -178,23 +186,44 @@ final class Build19HapticsOverridesDriversTests: XCTestCase {
             reduceMotionProvider: { false }
         )
 
-        // Verify preference resolution honors goat.preferences JSON and RustPreferencesStore patches.
-        let prefStorageFalse = MemoryPreferenceStorage(data: Data(#"{"hapticsEnabled":false}"#.utf8))
-        let prefStorageTrue = MemoryPreferenceStorage(data: Data(#"{"hapticsEnabled":true}"#.utf8))
+        // Verify preference resolution honors goat.preferences JSON and ignores unrelated RustPreferencesStore patches (C-Gate P1-1).
+        let prefStorageFalse = MemoryPreferenceStorage(data: Data(#"{"hapticsEnabled":false,"liveActivitiesEnabled":false}"#.utf8))
+        let prefStorageTrue = MemoryPreferenceStorage(data: Data(#"{"hapticsEnabled":true,"liveActivitiesEnabled":true}"#.utf8))
         let rustStore = RustPreferencesStore()
         XCTAssertFalse(
             GoatHaptics.resolvePreferredEnabled(preferencesJSON: prefStorageFalse.loadData(), rustPreferences: rustStore),
             "hapticsEnabled:false in goat.preferences JSON must disable haptics"
         )
-        rustStore.applyPatch(["hapticsEnabled": false])
+        rustStore.applyPatch(["theme": "dark", "locale": "ko"])
+        XCTAssertFalse(
+            GoatHaptics.resolvePreferredEnabled(preferencesJSON: prefStorageFalse.loadData(), rustPreferences: rustStore),
+            "Unrelated theme/locale RustPreferencesStore patches must NOT override persisted hapticsEnabled:false"
+        )
+        XCTAssertEqual(
+            WorkspaceAgentActivityProjector.resolveLiveActivitiesEnabled(
+                preferencesStorage: prefStorageFalse,
+                rustPreferences: rustStore,
+                isHydrated: true
+            ),
+            false,
+            "Unrelated theme/locale RustPreferencesStore patches must NOT override persisted liveActivitiesEnabled:false"
+        )
+        rustStore.applyPatch(["hapticsEnabled": false, "liveActivitiesEnabled": false])
         XCTAssertFalse(
             GoatHaptics.resolvePreferredEnabled(preferencesJSON: prefStorageTrue.loadData(), rustPreferences: rustStore),
-            "Explicit RustPreferencesStore patch to false must override JSON true"
+            "Explicit RustPreferencesStore patch to false must disable haptics"
         )
-        rustStore.applyPatch(["hapticsEnabled": true])
+        XCTAssertEqual(
+            WorkspaceAgentActivityProjector.resolveLiveActivitiesEnabled(
+                preferencesStorage: prefStorageTrue,
+                rustPreferences: rustStore,
+                isHydrated: true
+            ),
+            false
+        )
+        rustStore.applyPatch(["hapticsEnabled": true, "liveActivitiesEnabled": true])
         XCTAssertTrue(
-            GoatHaptics.resolvePreferredEnabled(preferencesJSON: prefStorageFalse.loadData(), rustPreferences: rustStore),
-            "Explicit RustPreferencesStore patch to true must override prior JSON false"
+            GoatHaptics.resolvePreferredEnabled(preferencesJSON: prefStorageTrue.loadData(), rustPreferences: rustStore)
         )
         let prefStorage = prefStorageFalse
 
@@ -243,6 +272,17 @@ final class Build19HapticsOverridesDriversTests: XCTestCase {
         XCTAssertTrue(haptics.isSuppressed)
         haptics.errorNotice()
         XCTAssertEqual(driver.triggeredEvents.count, 2, "Disabled user preference must suppress haptics")
+
+        // Explicit `false` accessibility override takes precedence over `reduceMotionProvider() == true` (C-Gate P2-5).
+        let alwaysReduceMotionHaptics = GoatHaptics(
+            driver: driver,
+            isEnabled: true,
+            respectsReduceMotion: true,
+            reduceMotionProvider: { true }
+        )
+        XCTAssertTrue(alwaysReduceMotionHaptics.isSuppressed)
+        alwaysReduceMotionHaptics.syncPreferences(accessibilityReduceMotion: false)
+        XCTAssertFalse(alwaysReduceMotionHaptics.isSuppressed)
     }
 
     // MARK: - 2. seq 755 P0-2: SettingsMachineDeviceOverridesStore Transport Wiring
@@ -330,14 +370,23 @@ final class Build19HapticsOverridesDriversTests: XCTestCase {
         try client.connectMachineSocket(machineA, demand: .explicitDirect)
         XCTAssertEqual(bridge.openedSockets.count, 1, "Disabled machine must refuse even explicit direct dials")
 
-        // Updating custom direct addresses on connected env-b closes old socket and re-dials with updated direct list.
+        // Updating custom direct addresses on connected env-b closes old socket with full teardown and re-dials (C-Gate P1-4).
         let initialSocketB = try XCTUnwrap(bridge.openedSockets.first?.socketID)
+        bridge.triggerWake(with: NativeChangeBatch(changes: [
+            .socketStateChanged(environmentID: "env-b", socketID: initialSocketB, state: "connected", detail: nil),
+        ], hasMore: false))
+        await client.waitForDrainIdle()
+        client.lock.withLock { _ = client.pushCoalesceSentSocketIDs.insert(initialSocketB) }
         overrides.saveDirectAddresses(
             [SettingsDirectAddressEntry(address: "192.168.1.99:4040", subtitle: "LAN", isUserAdded: true)],
             for: "env-b"
         )
         client.applyMachineDeviceOverrides(changeKind: .directAddresses, affectedEnvironmentID: "env-b")
         XCTAssertTrue(bridge.closedSockets.contains(initialSocketB), "Old socket must close on custom direct address update")
+        XCTAssertFalse(
+            client.lock.withLock { client.pushCoalesceSentSocketIDs.contains(initialSocketB) },
+            "Direct-address redial must run performSocketClosedTeardown to clear socket-scoped state"
+        )
         XCTAssertEqual(bridge.openedSockets.last?.nodeID, "node-b")
         XCTAssertEqual(bridge.openedSockets.last?.direct, ["192.168.1.99:4040", "10.0.0.2:4040"])
 
@@ -350,7 +399,7 @@ final class Build19HapticsOverridesDriversTests: XCTestCase {
         XCTAssertEqual(client.socketGovernor.currentHomeEnvironmentID, "env-a")
         XCTAssertEqual(bridge.openedSockets.last?.nodeID, "node-a")
 
-        // Disabling ALL paired machines evicts active socket and dials zero hosts.
+        // Disabling ALL paired machines evicts active socket, clears activeMachineID, and dials zero hosts (C-Gate P2-2).
         let socketA = try XCTUnwrap(bridge.openedSockets.last?.socketID)
         let dialCountBeforeDisableAll = bridge.openedSockets.count
         overrides.setEnabled(false, for: "env-a")
@@ -358,6 +407,7 @@ final class Build19HapticsOverridesDriversTests: XCTestCase {
         client.applyMachineDeviceOverrides(changeKind: .enabled, affectedEnvironmentID: "env-a")
         XCTAssertTrue(bridge.closedSockets.contains(socketA))
         XCTAssertNil(client.socketGovernor.currentHomeEnvironmentID)
+        XCTAssertNil(client.lock.withLock { client.activeMachineID }, "activeMachineID must clear when every paired host is disabled")
         XCTAssertEqual(bridge.openedSockets.count, dialCountBeforeDisableAll)
         _ = try await client.loadWorkspaceSnapshot()
         XCTAssertEqual(bridge.openedSockets.count, dialCountBeforeDisableAll, "Zero sockets may open when all hosts are disabled")
@@ -436,9 +486,9 @@ final class Build19HapticsOverridesDriversTests: XCTestCase {
                 holder.bridge = b
                 return b
             },
-            legacyImportQueue: overridesQueue,
             notificationCenter: center,
-            machineOverridesSource: overrides.source
+            machineOverridesSource: overrides.source,
+            machineOverridesQueue: overridesQueue
         )
 
         _ = await bootstrap.awaitCutoverMigration(waitForUnlock: false)
@@ -717,10 +767,94 @@ final class Build19HapticsOverridesDriversTests: XCTestCase {
         XCTAssertEqual(watchDriver.acknowledgements.first?.accepted, true)
         XCTAssertEqual(watchDriver.acknowledgements.first?.status, "applied")
 
-        // Foreground resume refreshes & stop tears down cleanly.
+        // Foreground resume refreshes & deinit tears down MainActor bridges and invalidates Watch driver (C-Gate P1-2).
         await runtime.handleSceneDidBecomeActiveAsync()
         runtime.stopOnMainActor()
         XCTAssertEqual(watchDriver.invalidateCount, 1)
         XCTAssertNil(watchDriver.replyListener)
+
+        // Verify deinit teardown on a live runtime deterministically invalidates Watch driver without `stopOnMainActor()`.
+        let deinitWatchDriver = Build19SpyWatchDriver(isSupported: true)
+        do {
+            let scopedRuntime = BootstrapAgentActivityRuntime(
+                capabilities: AdaptiveDriverCapabilities(
+                    isRunningUnderTests: false,
+                    isSimulator: false,
+                    isPersonalTeamBuild: false,
+                    liveActivitiesSupported: false,
+                    watchConnectivitySupported: true
+                ),
+                lowPowerModeProvider: { false },
+                notificationCenter: NotificationCenter(),
+                liveActivityDriverFactory: { NoOpLiveActivityDriver() },
+                watchDriverFactory: { deinitWatchDriver },
+                schedulerFactory: { Build19ManualTimerScheduler() },
+                now: { fixedNow },
+                newToken: { "tok-deinit" },
+                liveActivitiesEnabledProvider: { true },
+                clientProvider: { spyClient }
+            )
+            await scopedRuntime.publish(snapshot: snapshot)
+            XCTAssertNotNil(deinitWatchDriver.replyListener)
+        }
+        for _ in 0..<20 where deinitWatchDriver.invalidateCount == 0 {
+            await Task.yield()
+        }
+        XCTAssertEqual(deinitWatchDriver.invalidateCount, 1, "deinit must deterministically dispose MainActor state and invalidate Watch driver")
+        XCTAssertNil(deinitWatchDriver.replyListener)
+
+        // Verify unsupported runtime skips loadWorkspaceSnapshot() on workspace change bursts (C-Gate P1-3).
+        let center = NotificationCenter()
+        let loadCountBeforeBurst = spyClient.loadCount
+        let inactiveRuntime = BootstrapAgentActivityRuntime(
+            capabilities: AdaptiveDriverCapabilities.current(),
+            notificationCenter: center,
+            liveActivityDriverFactory: { NoOpLiveActivityDriver() },
+            watchDriverFactory: { nil },
+            clientProvider: { spyClient }
+        )
+        inactiveRuntime.startOnMainActorIfNeeded()
+        center.post(name: .goatLiveWorkspaceDidChange, object: nil)
+        center.post(name: .goatLiveWorkspaceDidChange, object: nil)
+        for _ in 0..<10 { await Task.yield() }
+        XCTAssertEqual(spyClient.loadCount, loadCountBeforeBurst, "Inactive driver runtime must not invoke loadWorkspaceSnapshot() on workspace bursts")
+
+        // Verify nil client during Watch approval reply returns retryable failure (not closed) (C-Gate P2-4).
+        let retryWatchDriver = Build19SpyWatchDriver(isSupported: true)
+        let nilClientRuntime = BootstrapAgentActivityRuntime(
+            capabilities: AdaptiveDriverCapabilities(
+                isRunningUnderTests: false,
+                isSimulator: false,
+                isPersonalTeamBuild: false,
+                liveActivitiesSupported: false,
+                watchConnectivitySupported: true
+            ),
+            notificationCenter: NotificationCenter(),
+            liveActivityDriverFactory: { NoOpLiveActivityDriver() },
+            watchDriverFactory: { retryWatchDriver },
+            schedulerFactory: { Build19ManualTimerScheduler() },
+            now: { fixedNow },
+            newToken: { "tok-retry" },
+            liveActivitiesEnabledProvider: { true },
+            clientProvider: { nil }
+        )
+        await nilClientRuntime.publish(snapshot: snapshot)
+        retryWatchDriver.simulateIncomingReply([
+            "v": 1,
+            "replyId": "reply-retry",
+            "approvalId": "req-approve-1",
+            "actionToken": "tok-retry",
+            "decision": "approve",
+            "environmentId": "env-1",
+            "threadId": "thr-app",
+            "nonce": "nonce-retry",
+            "issuedAtMs": Int64(fixedNow.timeIntervalSince1970 * 1000),
+        ])
+        for _ in 0..<20 where retryWatchDriver.acknowledgements.isEmpty {
+            await Task.yield()
+        }
+        XCTAssertEqual(retryWatchDriver.acknowledgements.first?.replyID, "reply-retry")
+        XCTAssertEqual(retryWatchDriver.acknowledgements.first?.accepted, false, "Transient nil client must not permanently close Watch approval token")
+        nilClientRuntime.stopOnMainActor()
     }
 }

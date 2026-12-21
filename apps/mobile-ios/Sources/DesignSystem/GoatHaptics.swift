@@ -109,20 +109,19 @@ public final class GoatHaptics {
     }
 
     public var isSuppressed: Bool {
-        let reduceMotionActive = (accessibilityReduceMotionOverride == true) || reduceMotionProvider()
+        let reduceMotionActive = accessibilityReduceMotionOverride ?? reduceMotionProvider()
         return !isEnabled || (respectsReduceMotion && reduceMotionActive)
     }
 
-    /// Resolves the persisted user haptics preference (`RustPreferencesStore` runtime patch wins;
-    /// otherwise `goat.preferences` JSON `"hapticsEnabled"`, defaulting to `true`).
+    /// Resolves the persisted user haptics preference: honors both `goat.preferences` JSON
+    /// `"hapticsEnabled"` and explicit `RustPreferencesStore` disable patches so unrelated
+    /// Rust preference patches (theme, locale, privacy) never override a persisted `false`.
     public static func resolvePreferredEnabled(
         preferencesJSON: Data? = UserDefaultsPreferenceStorage().loadData(),
         rustPreferences: RustPreferencesStore = .shared
     ) -> Bool {
-        if let rev = try? rustPreferences.revision(), rev > 0,
-           let snapshot = try? rustPreferences.snapshot() {
-            return snapshot.hapticsEnabled
-        }
+        let rustEnabled = (try? rustPreferences.snapshot().hapticsEnabled) ?? true
+        guard rustEnabled else { return false }
         if let data = preferencesJSON,
            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let enabled = object["hapticsEnabled"] as? Bool {

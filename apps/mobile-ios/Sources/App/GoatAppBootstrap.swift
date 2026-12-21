@@ -248,6 +248,7 @@ public final class GoatAppBootstrap: @unchecked Sendable {
 
     private let keychainBackend: any KeychainStorageBackend
     private let machineOverridesSource: MachineDeviceOverridesSource
+    private let machineOverridesQueue: DispatchQueue
     private let localCatalogMetadataProvider: any LocalCatalogMetadataProvider
     private let cacheDirectoryOverride: URL?
     private let bridgeFactory: NativeBridgeFactory?
@@ -308,6 +309,7 @@ public final class GoatAppBootstrap: @unchecked Sendable {
         threadSessionBridge: RustThreadSessionBridge = .shared,
         memoryWarningNotificationName: Notification.Name? = GoatMemoryPressureHandler.defaultMemoryWarningNotificationName,
         machineOverridesSource: MachineDeviceOverridesSource = .shared,
+        machineOverridesQueue: DispatchQueue = DispatchQueue(label: "si.goat.native.machine-overrides", qos: .userInitiated),
         agentActivityRuntime: BootstrapAgentActivityRuntime? = nil
     ) {
         self.identity = identity
@@ -319,6 +321,7 @@ public final class GoatAppBootstrap: @unchecked Sendable {
         self.hotShellStore = canonicalHotShellStore
         self.keychainBackend = keychainBackend
         self.machineOverridesSource = machineOverridesSource
+        self.machineOverridesQueue = machineOverridesQueue
         let catalogProvider = localCatalogMetadataProvider ?? SQLiteHotShellCatalogMetadataProvider()
         self.localCatalogMetadataProvider = catalogProvider
         self.cacheDirectoryOverride = cacheDirectoryOverride
@@ -389,7 +392,7 @@ public final class GoatAppBootstrap: @unchecked Sendable {
             notificationCenter: notificationCenter,
             clientProvider: { [weak self] in self?.resolvedLiveClientIfReady() }
         )
-        self.overridesObserver = machineOverridesSource.observeChanges(on: legacyImportQueue) { [weak self] kind, envID in
+        self.overridesObserver = machineOverridesSource.observeChanges(on: machineOverridesQueue) { [weak self] kind, envID in
             guard let live = self?.existingLiveClientIfInitialized() as? LiveGoatCoreClient else { return }
             live.applyMachineDeviceOverrides(changeKind: kind, affectedEnvironmentID: envID)
         }

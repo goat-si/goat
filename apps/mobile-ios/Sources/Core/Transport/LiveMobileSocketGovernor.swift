@@ -541,23 +541,21 @@ extension LiveGoatCoreClient {
         if socketGovernor.currentHomeEnvironmentID != resolvedHomeID {
             let evicted = socketGovernor.setHomeEnvironmentID(resolvedHomeID)
             applyGovernorEvictions(evicted)
-            if let resolvedHomeID {
-                lock.withLock {
-                    activeMachineID = resolvedHomeID
+            lock.withLock { activeMachineID = resolvedHomeID; workspaceStateGeneration &+= 1 }
+            if let resolvedHomeID { bridge.syncSupervisorHomeHost(resolvedHomeID) }
+        } else if resolvedHomeID == nil {
+            lock.withLock {
+                if let active = activeMachineID, overrides.isDisabled(active) {
+                    activeMachineID = nil
                     workspaceStateGeneration &+= 1
                 }
-                bridge.syncSupervisorHomeHost(resolvedHomeID)
             }
         }
         guard let homeID = resolvedHomeID else { return [] }
         let candidate: PersistedPairedMachineRecord? = lock.withLock {
-            guard let rec = pairedMachines[homeID],
-                  socketIDByEnv[homeID] == nil,
-                  pendingSocketIDByEnv[homeID] == nil,
-                  reconnectWorkItemByEnv[homeID] == nil,
-                  !revokedEnvIDs.contains(homeID) else {
-                return nil
-            }
+            guard let rec = pairedMachines[homeID], socketIDByEnv[homeID] == nil,
+                  pendingSocketIDByEnv[homeID] == nil, reconnectWorkItemByEnv[homeID] == nil,
+                  !revokedEnvIDs.contains(homeID) else { return nil }
             return rec
         }
         guard let candidate else { return [] }
@@ -582,13 +580,20 @@ extension LiveGoatCoreClient {
             applyGovernorEvictions(evicted)
             lock.withLock { activeMachineID = nextHomeID; workspaceStateGeneration &+= 1 }
             if let nextHomeID { bridge.syncSupervisorHomeHost(nextHomeID) }
+        } else if nextHomeID == nil {
+            lock.withLock {
+                if let active = activeMachineID, overrides.isDisabled(active) {
+                    activeMachineID = nil
+                    workspaceStateGeneration &+= 1
+                }
+            }
         }
         if changeKind == .directAddresses, let targetEnv = affectedEnvironmentID, !overrides.isDisabled(targetEnv) {
-            let redial: (PersistedPairedMachineRecord, [String], LiveMobileSocketGovernor.Demand)? = lock.withLock {
+            let redial: (PersistedPairedMachineRecord, [(socketID: String, wasActive: Bool)], LiveMobileSocketGovernor.Demand)? = lock.withLock {
                 guard let rec = pairedMachines[targetEnv], !revokedEnvIDs.contains(targetEnv) else { return nil }
-                var sockets: [String] = []
-                if let activeSock = socketIDByEnv.removeValue(forKey: targetEnv) { sockets.append(activeSock) }
-                if let pendingSock = pendingSocketIDByEnv.removeValue(forKey: targetEnv) { sockets.append(pendingSock) }
+                var sockets: [(String, Bool)] = []
+                if let activeSock = socketIDByEnv.removeValue(forKey: targetEnv) { sockets.append((activeSock, true)) }
+                if let pendingSock = pendingSocketIDByEnv.removeValue(forKey: targetEnv) { sockets.append((pendingSock, false)) }
                 guard !sockets.isEmpty else { return nil }
                 subscribedThreadsByEnv.removeValue(forKey: targetEnv)
                 lastDrainedSocketIDByEnv.removeValue(forKey: targetEnv)
@@ -600,9 +605,13 @@ extension LiveGoatCoreClient {
                 return (rec, sockets, (targetEnv == nextHomeID) ? .homeOrExisting : .explicitDirect)
             }
             if let (rec, oldSockets, demand) = redial {
-                for sock in oldSockets {
-                    socketGovernor.releaseSocket(environmentID: targetEnv, socketID: sock)
-                    bridge.closeManagedSocket(socketID: sock, reason: "direct-addresses-changed")
+                for entry in oldSockets {
+                    socketGovernor.releaseSocket(environmentID: targetEnv, socketID: entry.socketID)
+                    bridge.closeManagedSocket(socketID: entry.socketID, reason: "direct-addresses-changed")
+                    performSocketClosedTeardown(
+                        environmentID: targetEnv, socketID: entry.socketID,
+                        wasActive: entry.wasActive, closeCode: nil, isRevoked: false
+                    )
                 }
                 _ = try? connectMachineSocket(rec, demand: demand)
             }
