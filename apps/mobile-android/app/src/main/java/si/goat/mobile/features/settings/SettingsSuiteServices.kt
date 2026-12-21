@@ -150,6 +150,28 @@ interface SettingsSuiteService {
     ): M4CResult<EnvironmentDetailData> =
         M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("updateEnvironmentProvider"))
 
+    suspend fun updateEnvironmentConnectionDetails(
+        environmentId: String,
+        label: String,
+        displayUrl: String?,
+    ): M4CResult<EnvironmentDetailData> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("updateEnvironmentConnectionDetails"))
+
+    suspend fun probeEnvironmentDirectConnection(environmentId: String): M4CResult<EnvironmentDetailData> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("probeEnvironmentDirectConnection"))
+
+    suspend fun addEnvironmentDirectAddress(
+        environmentId: String,
+        address: String,
+    ): M4CResult<EnvironmentDetailData> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("addEnvironmentDirectAddress"))
+
+    suspend fun removeEnvironmentDirectAddress(
+        environmentId: String,
+        address: String,
+    ): M4CResult<EnvironmentDetailData> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("removeEnvironmentDirectAddress"))
+
     suspend fun loadScheduledTaskEditorData(): M4CResult<ScheduledTaskEditorCatalog> =
         M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("loadScheduledTaskEditorData"))
 
@@ -529,6 +551,25 @@ class PreviewSettingsSuiteService(
         driver: String,
         instanceId: String,
     ): M4CResult<EnvironmentDetailData> = envDetailPreview.updateProvider(environmentId, driver, instanceId)
+
+    override suspend fun updateEnvironmentConnectionDetails(
+        environmentId: String,
+        label: String,
+        displayUrl: String?,
+    ): M4CResult<EnvironmentDetailData> = envDetailPreview.updateConnectionDetails(environmentId, label, displayUrl)
+
+    override suspend fun probeEnvironmentDirectConnection(environmentId: String): M4CResult<EnvironmentDetailData> =
+        envDetailPreview.probeDirectConnection(environmentId)
+
+    override suspend fun addEnvironmentDirectAddress(
+        environmentId: String,
+        address: String,
+    ): M4CResult<EnvironmentDetailData> = envDetailPreview.addDirectAddress(environmentId, address)
+
+    override suspend fun removeEnvironmentDirectAddress(
+        environmentId: String,
+        address: String,
+    ): M4CResult<EnvironmentDetailData> = envDetailPreview.removeDirectAddress(environmentId, address)
 
     override suspend fun loadScheduledTaskEditorData(): M4CResult<ScheduledTaskEditorCatalog> =
         scheduledTaskPreview.loadCatalog()

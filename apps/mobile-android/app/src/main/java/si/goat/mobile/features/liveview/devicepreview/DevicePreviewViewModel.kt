@@ -320,6 +320,12 @@ class DevicePreviewViewModel(
         }
     }
 
+    fun onActionNotice(message: String) {
+        val clean = message.trim()
+        if (clean.isEmpty()) return
+        _uiState.update { it.copy(errorMessage = Wave11FText.Raw(clean)) }
+    }
+
     fun onOrientation(orientation: DeviceOrientation) {
         _uiState.update { it.copy(orientation = orientation) }
     }
@@ -487,8 +493,17 @@ class DevicePreviewViewModel(
                 client.sendInput(key, input)
             } catch (error: CancellationException) {
                 throw error
-            } catch (_: Exception) {
-                _uiState.update { it.copy(errorMessage = Wave11FText.Res(R.string.w11f_device_could_not_send_action)) }
+            } catch (error: Exception) {
+                val detail = error.message?.trim()?.ifEmpty { null }
+                _uiState.update {
+                    it.copy(
+                        errorMessage = if (detail != null) {
+                            Wave11FText.Raw(detail)
+                        } else {
+                            Wave11FText.Res(R.string.w11f_device_could_not_send_action)
+                        },
+                    )
+                }
             }
         }
     }

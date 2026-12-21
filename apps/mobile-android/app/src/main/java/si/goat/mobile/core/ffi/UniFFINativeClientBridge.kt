@@ -11,7 +11,6 @@ import si.goat.mobile.core.ffi.UniFFIReflectionSupport.constructRecord
 import si.goat.mobile.core.ffi.UniFFIReflectionSupport.enumConstant
 import si.goat.mobile.core.ffi.UniFFIReflectionSupport.invokeInstance
 import si.goat.mobile.core.ffi.UniFFIReflectionSupport.invokeStatic
-import si.goat.mobile.core.ffi.UniFFIReflectionSupport.loadClassOrNull
 import si.goat.mobile.core.ffi.UniFFIReflectionSupport.readBoolean
 import si.goat.mobile.core.ffi.UniFFIReflectionSupport.readInt
 import si.goat.mobile.core.ffi.UniFFIReflectionSupport.readLong
@@ -41,6 +40,7 @@ class UniFFINativeClientBridge private constructor(
     private val ffiPackage: String = PKG,
 ) : NativeClientBridge {
 
+    internal val rawHandle: Any get() = handle
     internal val conversationCache: Any by lazy { invokeInstance(handle, "conversationCache")!! }
     internal val shellCache: Any by lazy { invokeInstance(handle, "shellCache")!! }
     internal val penTransport: Any by lazy { invokeInstance(handle, "penTransport")!! }
@@ -174,27 +174,8 @@ class UniFFINativeClientBridge private constructor(
             options.wsPath,
             options.timeoutMs,
         )
-        val listenerInterface = loadClassOrNull("$PKG.PenSocketListener")
-        if (listenerInterface != null) {
-            val proxy = UniFFIPenSocketProxy.build(
-                listenerInterface = listenerInterface,
-                environmentId = environmentId,
-                callbackExecutor = socketCallbackExecutor(environmentId),
-                onAttach = { socketId, tsMs -> attachSocket(environmentId, socketId, tsMs) },
-                onIngest = { socketId, epoch, text, tsMs -> ingestRawFrame(environmentId, socketId, epoch, text, tsMs) },
-                onSendRaw = { socketId, payloadJson -> sendRawTextFrame(socketId, payloadJson) },
-                onClosed = { socketId, epoch, code, reason, refusalReason, tsMs ->
-                    socketCloseDetailListener?.invoke(environmentId, socketId, code, reason, refusalReason)
-                    onSocketClosed(environmentId, socketId, epoch, code, reason, tsMs)
-                },
-                onInboundFrame = { socketId, text -> inboundFrameListener?.invoke(environmentId, socketId, text) },
-            )
-            GoatCoreLog.i("Opening Pen socket via PenTransportManager env=$environmentId socketId=${options.socketId} nodeId=${options.nodeId}")
-            invokeInstance(penTransport, "openSocket", ffiOpts, proxy)
-        } else {
-            GoatCoreLog.w("PenSocketListener class missing; falling back to NativeClientHandle.openManagedSocket env=$environmentId")
-            invokeInstance(handle, "openManagedSocket", environmentId, ffiOpts, nowMs)
-        }
+        GoatCoreLog.w("Direct PenSocketListener adapter unavailable; falling back to NativeClientHandle.openManagedSocket env=$environmentId")
+        invokeInstance(handle, "openManagedSocket", environmentId, ffiOpts, nowMs)
     }
 
     override fun attachSocket(environmentId: String, socketId: String, nowMs: Long): Long {
@@ -398,7 +379,9 @@ class UniFFINativeClientBridge private constructor(
     }
 
     override fun canonicalHostWsMethod(method: String): String =
-        runCatching { invokeStatic(topLevelClass, "canonicalHostWsMethod", method)?.toString() }.getOrNull() ?: method
+        DirectCoreUtilityUniFfi.canonicalHostWsMethod(method)
+            ?: runCatching { invokeStatic(topLevelClass, "canonicalHostWsMethod", method)?.toString() }.getOrNull()
+            ?: method
 
     companion object {
         internal const val PKG: String = "expo.modules.goatpenrs.core"
