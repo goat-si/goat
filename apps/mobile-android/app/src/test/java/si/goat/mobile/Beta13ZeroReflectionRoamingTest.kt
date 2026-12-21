@@ -178,34 +178,36 @@ class Beta13ZeroReflectionRoamingTest {
             )
         }
 
-        // In headless CI tests (uniffiStub), all adapters report IS_DIRECT_COMPILED == false and fail/fallback cleanly.
-        assertFalse(DirectCoreUtilityUniFfi.IS_DIRECT_COMPILED)
-        assertFalse(DirectMobileWireUniFfi.IS_DIRECT_COMPILED)
-        assertFalse(DirectRichMarkdownUniFfi.IS_DIRECT_COMPILED)
-        assertFalse(DirectHostRpcUniFfi.IS_DIRECT_COMPILED)
-        assertFalse(DirectNotesOutboxUniFfi.IS_DIRECT_COMPILED)
-        assertFalse(DirectNativeClientUniFfi.IS_DIRECT_COMPILED)
+        // All 6 dual-mode adapters must agree on compile-time mode (uniffiDirect vs uniffiStub).
+        val directMode = DirectNativeClientUniFfi.IS_DIRECT_COMPILED
+        assertEquals(directMode, DirectCoreUtilityUniFfi.IS_DIRECT_COMPILED)
+        assertEquals(directMode, DirectMobileWireUniFfi.IS_DIRECT_COMPILED)
+        assertEquals(directMode, DirectRichMarkdownUniFfi.IS_DIRECT_COMPILED)
+        assertEquals(directMode, DirectHostRpcUniFfi.IS_DIRECT_COMPILED)
+        assertEquals(directMode, DirectNotesOutboxUniFfi.IS_DIRECT_COMPILED)
 
-        assertNull(DirectCoreUtilityUniFfi.deriveBotFace("bot-1"))
-        assertFalse(DirectCoreUtilityUniFfi.penForgetPaths())
-        assertNull(DirectCoreUtilityUniFfi.penRetireTunnels())
-        assertNull(DirectHostRpcUniFfi.tryCreate(128))
-        assertNull(DirectRichMarkdownUniFfi.parseRichMarkdownOrNull("hello"))
-        assertNull(DirectRichMarkdownUniFfi.openStreamingSessionOrNull())
-        assertFalse(DirectNativeClientUniFfi.isAvailable())
+        if (!directMode) {
+            assertNull(DirectCoreUtilityUniFfi.deriveBotFace("bot-1"))
+            assertFalse(DirectCoreUtilityUniFfi.penForgetPaths())
+            assertNull(DirectCoreUtilityUniFfi.penRetireTunnels())
+            assertNull(DirectHostRpcUniFfi.tryCreate(128))
+            assertNull(DirectRichMarkdownUniFfi.parseRichMarkdownOrNull("hello"))
+            assertNull(DirectRichMarkdownUniFfi.openStreamingSessionOrNull())
+            assertFalse(DirectNativeClientUniFfi.isAvailable())
 
-        var threwUnsupported = false
-        try {
-            DirectNativeClientUniFfi.openSession(
-                conversationsDbPath = "/tmp/conv.sqlite",
-                shellStorePath = null,
-                penChannel = PenChannel.RELEASE,
-                directHintsPath = null,
-            )
-        } catch (_: UnsupportedOperationException) {
-            threwUnsupported = true
+            var threwUnsupported = false
+            try {
+                DirectNativeClientUniFfi.openSession(
+                    conversationsDbPath = "/tmp/conv.sqlite",
+                    shellStorePath = null,
+                    penChannel = PenChannel.RELEASE,
+                    directHintsPath = null,
+                )
+            } catch (_: UnsupportedOperationException) {
+                threwUnsupported = true
+            }
+            assertTrue("Stub DirectNativeClientUniFfi.openSession must throw UnsupportedOperationException", threwUnsupported)
         }
-        assertTrue("Stub DirectNativeClientUniFfi.openSession must throw UnsupportedOperationException", threwUnsupported)
     }
 
     // ---- Wave A2: Roaming recovery debounce + penForgetPaths / penRetireTunnels ----
@@ -403,13 +405,23 @@ class Beta13ZeroReflectionRoamingTest {
 
     @Test
     fun waveA6_applicationNativeBridgeLinkMatchesDirectCompileFlagInStubBuilds() {
-        assertFalse(
-            "Stub builds must report isUniFfiNativeBridgeLinked=false even on non-robolectric fingerprint",
+        val directMode = DirectNativeClientUniFfi.IS_DIRECT_COMPILED
+        assertEquals(
+            "isUniFfiNativeBridgeLinked must match DirectNativeClientUniFfi.IS_DIRECT_COMPILED on non-robolectric fingerprint",
+            directMode,
             GoatNativeApplication.isUniFfiNativeBridgeLinked(fingerprint = "google/husky/husky:15"),
         )
         assertEquals(
-            "uniffi_stub_build",
+            if (directMode) "available" else "uniffi_stub_build",
             GoatNativeApplication.uniFfiAvailabilityDiagnostic(fingerprint = "google/husky/husky:15"),
+        )
+        assertFalse(
+            "Robolectric fingerprint must still gate native bridge link to false",
+            GoatNativeApplication.isUniFfiNativeBridgeLinked(fingerprint = "robolectric"),
+        )
+        assertEquals(
+            "robolectric_jvm_fingerprint",
+            GoatNativeApplication.uniFfiAvailabilityDiagnostic(fingerprint = "robolectric"),
         )
     }
 
