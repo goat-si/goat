@@ -153,9 +153,20 @@ public final class UsageViewModel {
         return makeTokensPhase(snapshot: snapshot, selected: selectedEnvironments, isLoading: isLoading, loadError: loadError)
     }
 
+    /// Peers rendered as full limit sections: the explicitly selected peer (even if empty), or
+    /// when viewing all environments, ONLY peers that actually report limit readings so large fleets
+    /// never clutter the Limits screen with 20 empty "No reading" cards.
     public var visibleLimitPeers: [UsagePeer] {
         if let selectedPeer { return [selectedPeer] }
-        return selectedEnvironmentIDs == nil ? snapshot.peers : []
+        guard selectedEnvironmentIDs == nil else { return [] }
+        return snapshot.peers.filter { !(snapshot.peerLimits[$0.id] ?? []).isEmpty }
+    }
+
+    /// Fleet peers with no limit readings when viewing all environments, collapsed into a single
+    /// compact summary disclosure row in `UsageLimitsPane`.
+    public var emptyLimitPeers: [UsagePeer] {
+        guard selectedPeer == nil, selectedEnvironmentIDs == nil else { return [] }
+        return snapshot.peers.filter { (snapshot.peerLimits[$0.id] ?? []).isEmpty }
     }
 
     public var limitsMessage: String? {

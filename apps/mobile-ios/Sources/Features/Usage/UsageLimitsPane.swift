@@ -2,10 +2,12 @@ import SwiftUI
 
 struct UsageLimitsPane: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable var viewModel: UsageViewModel
     var onOpenUsageAccount: (SettingsRouteRequest) -> Void
     var canOpenUsageAccount: () -> Bool
     @State private var pendingCredit: UsageLimitAccount?
+    @State private var showEmptyPeers = false
 
     var body: some View {
         // Freshness and countdowns move with the minute, as RN useNowMinuteMs (UsageLimitsSection.tsx:323).
@@ -16,9 +18,11 @@ struct UsageLimitsPane: View {
 
     @ViewBuilder
     private var pane: some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         let accounts = viewModel.limitAccounts
+        let emptyPeers = viewModel.emptyLimitPeers
         Group {
-            if let message = viewModel.limitsMessage, accounts.isEmpty, viewModel.visibleLimitPeers.isEmpty {
+            if let message = viewModel.limitsMessage, accounts.isEmpty, viewModel.visibleLimitPeers.isEmpty, emptyPeers.isEmpty {
                 ScrollView {
                     VStack(spacing: 24) {
                         UsageTabPicker(viewModel: viewModel)
@@ -38,6 +42,17 @@ struct UsageLimitsPane: View {
                         UsageTabPicker(viewModel: viewModel)
                             .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
                             .listRowBackground(Color.clear)
+                    }
+                    if let message = viewModel.limitsMessage, accounts.isEmpty, viewModel.visibleLimitPeers.isEmpty {
+                        Section {
+                            Text(message)
+                                .font(GoatTokens.Typography.body)
+                                .foregroundStyle(palette.foregroundMuted.color)
+                                .multilineTextAlignment(.center)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 20)
+                                .listRowBackground(palette.card.color)
+                        }
                     }
                     ForEach(accounts) { account in
                         Section {
@@ -88,6 +103,34 @@ struct UsageLimitsPane: View {
                                 .font(.footnote.weight(.medium))
                                 .foregroundStyle(palette.foregroundMuted.color)
                                 .textCase(nil)
+                        }
+                    }
+                    if !emptyPeers.isEmpty {
+                        Section {
+                            DisclosureGroup(isExpanded: $showEmptyPeers) {
+                                ForEach(emptyPeers) { peer in
+                                    HStack(spacing: 8) {
+                                        Text(peer.name.isEmpty ? peer.id : peer.name)
+                                            .font(.subheadline)
+                                            .foregroundStyle(palette.foreground.color)
+                                        Spacer()
+                                        Text(peer.online ? "No reading" : GoatL10n.string(.commonOffline, locale: effectiveLocale))
+                                            .font(GoatTokens.Typography.caption)
+                                            .foregroundStyle(palette.foregroundMuted.color)
+                                    }
+                                    .listRowBackground(palette.card.color)
+                                }
+                            } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(UsageFormatting.emptyLimitPeersSummary(peers: emptyPeers, locale: effectiveLocale))
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(palette.foreground.color)
+                                    Text(UsageFormatting.emptyLimitPeersDetail(peers: emptyPeers, locale: effectiveLocale))
+                                        .font(GoatTokens.Typography.caption)
+                                        .foregroundStyle(palette.foregroundMuted.color)
+                                }
+                            }
+                            .listRowBackground(palette.card.color)
                         }
                     }
                     if let status = viewModel.resetCreditStatus {

@@ -1,0 +1,285 @@
+import Foundation
+import Observation
+
+/// Observable live thread-stream diagnostics store (RN `threadStreamDiagnostics.ts` parity).
+/// Observes `.goatLiveThreadDidChange` notifications to populate the Diagnostics "Thread streams"
+/// section with live metadata-only telemetry (ids, counts, revisions, reply lengths, UTC times —
+/// NEVER message content).
+@Observable
+@MainActor
+public final class LiveStreamDiagnosticsStore: StreamDiagnosticsSource {
+    public static let shared = LiveStreamDiagnosticsStore(observeNotifications: true)
+
+    /// Idempotent startup hook ensuring the shared store is observing live thread stream events.
+    public static func install() {
+        _ = shared
+    }
+
+    private static let maxEntries = 20
+    private static let maxTransitions = 12
+
+    private struct ThreadStreamTelemetry: Sendable {
+        let key: String
+        let environmentID: String
+        let threadID: String
+        var openedAt: Date
+        var lastEventAt: Date
+        var liveEvents: Int
+        var deltaEvents: Int
+        var updateEvents: Int
+        var lastRevision: UInt64?
+        var lastEventKind: String
+        var latestReplyItemID: String?
+        var latestReplyChars: Int
+        var latestReplyIsFinal: Bool
+        var latestReplyAt: Date?
+        var transitions: [(at: Date, label: String)]
+    }
+
+    public private(set) var entries: [String] = []
+
+    @ObservationIgnored private var manualEntries: [String] = []
+    @ObservationIgnored private var telemetryByKey: [String: ThreadStreamTelemetry] = [:]
+    @ObservationIgnored private var telemetryOrder: [String] = []
+    @ObservationIgnored private let clock: @MainActor () -> Date
+    @ObservationIgnored private let notificationCenter: NotificationCenter
+    @ObservationIgnored private nonisolated(unsafe) var observerToken: (any NSObjectProtocol)?
+
+    public init(
+        entries: [String] = [],
+        observeNotifications: Bool = false,
+        notificationCenter: NotificationCenter = .default,
+        clock: @escaping @MainActor () -> Date = { Date() }
+    ) {
+        self.manualEntries = entries.map { DiagnosticsRedactor.redact($0) }
+        self.entries = self.manualEntries
+        self.notificationCenter = notificationCenter
+        self.clock = clock
+        if observeNotifications {
+            startObserving()
+        }
+    }
+
+    deinit {
+        if let token = observerToken {
+            notificationCenter.removeObserver(token)
+        }
+    }
+
+    /// Manually records a preformatted diagnostic block (redacted and bounded to 20 entries).
+    public func record(_ formattedBlock: String) {
+        let trimmed = formattedBlock.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        manualEntries.insert(DiagnosticsRedactor.redact(trimmed), at: 0)
+        if manualEntries.count > Self.maxEntries {
+            manualEntries.removeLast(manualEntries.count - Self.maxEntries)
+        }
+        rebuildEntries()
+    }
+
+    /// Records a structured live thread stream event (metadata only — never message text).
+    public func recordThreadStreamEvent(
+        environmentID: String,
+        threadID: String,
+        deltaItemID: String? = nil,
+        deltaOffsetUTF16: UInt64? = nil,
+        deltaCharCount: Int? = nil,
+        deltaIsFinal: Bool? = nil,
+        deltaRevision: UInt64? = nil
+    ) {
+        let cleanEnv = DiagnosticsRedactor.redact(environmentID.trimmingCharacters(in: .whitespacesAndNewlines))
+        let cleanThread = DiagnosticsRedactor.redact(threadID.trimmingCharacters(in: .whitespacesAndNewlines))
+        guard !cleanThread.isEmpty else { return }
+        let envLabel = cleanEnv.isEmpty ? "unknown" : cleanEnv
+        let key = "\(envLabel)\u{0000}\(cleanThread)"
+        let now = clock()
+
+        let isDelta = deltaItemID != nil || deltaCharCount != nil || deltaIsFinal != nil || deltaOffsetUTF16 != nil
+        let eventKind: String = {
+            if let deltaIsFinal {
+                return deltaIsFinal ? "delta.final" : "delta"
+            }
+            return isDelta ? "delta" : "thread.updated"
+        }()
+
+        var record: ThreadStreamTelemetry
+        if let existing = telemetryByKey[key] {
+            record = existing
+        } else {
+            record = ThreadStreamTelemetry(
+                key: key,
+                environmentID: envLabel,
+                threadID: cleanThread,
+                openedAt: now,
+                lastEventAt: now,
+                liveEvents: 0,
+                deltaEvents: 0,
+                updateEvents: 0,
+                lastRevision: nil,
+                lastEventKind: eventKind,
+                latestReplyItemID: nil,
+                latestReplyChars: 0,
+                latestReplyIsFinal: false,
+                latestReplyAt: nil,
+                transitions: [(at: now, label: "opened")]
+            )
+        }
+
+        record.lastEventAt = now
+        record.liveEvents += 1
+        if isDelta {
+            record.deltaEvents += 1
+        } else {
+            record.updateEvents += 1
+        }
+        if let deltaRevision {
+            record.lastRevision = deltaRevision
+        }
+        record.lastEventKind = eventKind
+
+        if isDelta {
+            let cleanItemID = deltaItemID.map { DiagnosticsRedactor.redact($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+            let sameReply = cleanItemID == nil || record.latestReplyItemID == nil || cleanItemID == record.latestReplyItemID
+            if let cleanItemID, !cleanItemID.isEmpty {
+                record.latestReplyItemID = cleanItemID
+            }
+            let chunkLen = max(0, deltaCharCount ?? 0)
+            let baseOffset = deltaOffsetUTF16.map { Int(clamping: $0) }
+            if let baseOffset {
+                let endOffset = baseOffset + chunkLen
+                record.latestReplyChars = sameReply ? max(record.latestReplyChars, endOffset) : endOffset
+            } else {
+                record.latestReplyChars = sameReply ? (record.latestReplyChars + chunkLen) : chunkLen
+            }
+            record.latestReplyIsFinal = deltaIsFinal ?? false
+            record.latestReplyAt = now
+        }
+
+        let transitionLabel: String = {
+            if let rev = deltaRevision {
+                return "\(eventKind) #\(rev)"
+            }
+            return eventKind
+        }()
+        if record.transitions.last?.label != transitionLabel || record.transitions.count < 2 {
+            record.transitions.append((at: now, label: transitionLabel))
+            if record.transitions.count > Self.maxTransitions {
+                record.transitions.removeFirst(record.transitions.count - Self.maxTransitions)
+            }
+        }
+
+        telemetryByKey[key] = record
+        telemetryOrder.removeAll { $0 == key }
+        telemetryOrder.insert(key, at: 0)
+        while telemetryOrder.count > Self.maxEntries {
+            let evicted = telemetryOrder.removeLast()
+            telemetryByKey.removeValue(forKey: evicted)
+        }
+        rebuildEntries()
+    }
+
+    public func reset() {
+        manualEntries.removeAll()
+        telemetryByKey.removeAll()
+        telemetryOrder.removeAll()
+        entries.removeAll()
+    }
+
+    public func currentReport() -> String {
+        entries.isEmpty ? CrashLogCopy.threadStreamEmpty : entries.joined(separator: "\n\n")
+    }
+
+    public func lines() -> [String] {
+        entries
+    }
+
+    private func startObserving() {
+        guard observerToken == nil else { return }
+        observerToken = notificationCenter.addObserver(
+            forName: .goatLiveThreadDidChange,
+            object: nil,
+            queue: nil
+        ) { [weak self] notification in
+            guard let info = notification.userInfo else { return }
+            let envID = (info["environmentId"] as? String) ?? ""
+            let rawThreadID = (info["rawThreadId"] as? String)
+                ?? (info["threadId"] as? String)
+                ?? ""
+            guard !rawThreadID.isEmpty else { return }
+            let deltaItemID = info["deltaItemId"] as? String
+            let deltaOffsetUTF16 = (info["deltaOffsetUtf16"] as? UInt64)
+                ?? (info["deltaOffsetUtf16"] as? NSNumber)?.uint64Value
+            // Privacy invariant: measure length ONLY; never retain or emit message body text.
+            let deltaCharCount = (info["deltaText"] as? String)?.utf16.count
+            let deltaIsFinal = info["deltaIsFinal"] as? Bool
+            let deltaRevision = (info["deltaRevision"] as? UInt64)
+                ?? (info["deltaRevision"] as? NSNumber)?.uint64Value
+
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    self?.recordThreadStreamEvent(
+                        environmentID: envID,
+                        threadID: rawThreadID,
+                        deltaItemID: deltaItemID,
+                        deltaOffsetUTF16: deltaOffsetUTF16,
+                        deltaCharCount: deltaCharCount,
+                        deltaIsFinal: deltaIsFinal,
+                        deltaRevision: deltaRevision
+                    )
+                }
+            } else {
+                Task { @MainActor [weak self] in
+                    self?.recordThreadStreamEvent(
+                        environmentID: envID,
+                        threadID: rawThreadID,
+                        deltaItemID: deltaItemID,
+                        deltaOffsetUTF16: deltaOffsetUTF16,
+                        deltaCharCount: deltaCharCount,
+                        deltaIsFinal: deltaIsFinal,
+                        deltaRevision: deltaRevision
+                    )
+                }
+            }
+        }
+    }
+
+    private func rebuildEntries() {
+        var combined = telemetryOrder.compactMap { telemetryByKey[$0].map(Self.formatTelemetry) }
+        combined.append(contentsOf: manualEntries)
+        if combined.count > Self.maxEntries {
+            combined = Array(combined.prefix(Self.maxEntries))
+        }
+        entries = combined
+    }
+
+    private static func formatTelemetry(_ record: ThreadStreamTelemetry) -> String {
+        let revPart = record.lastRevision.map { "#\($0)" } ?? "-"
+        let replyLine: String
+        if let itemID = record.latestReplyItemID {
+            let state = record.latestReplyIsFinal ? "final" : "streaming"
+            let timeText = formatUTCTime(record.latestReplyAt)
+            replyLine = "  latest reply \(itemID): \(record.latestReplyChars) chars (\(state)) at \(timeText)"
+        } else {
+            replyLine = "  latest reply: none received while open"
+        }
+        let recent = record.transitions
+            .map { "\($0.label) \(formatUTCTime($0.at))" }
+            .joined(separator: ", ")
+        return [
+            "Thread \(record.threadID) (environment \(record.environmentID))",
+            "  status: live",
+            "  events: \(record.liveEvents) live (\(record.deltaEvents) deltas, \(record.updateEvents) updates); last \(revPart) \(record.lastEventKind) at \(formatUTCTime(record.lastEventAt))",
+            replyLine,
+            "  recent: \(recent)",
+        ].joined(separator: "\n")
+    }
+
+    private static func formatUTCTime(_ date: Date?) -> String {
+        guard let date else { return "never" }
+        let iso = CrashReportText.iso8601(date)
+        guard iso.count >= 19 else { return iso }
+        let start = iso.index(iso.startIndex, offsetBy: 11)
+        let end = iso.index(iso.startIndex, offsetBy: 19)
+        return "\(iso[start..<end]) UTC"
+    }
+}

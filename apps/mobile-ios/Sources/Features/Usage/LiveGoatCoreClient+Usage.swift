@@ -226,7 +226,7 @@ public final class UsageRustBridge: @unchecked Sendable {
 }
 
 enum UsageFleetLedgerQueryResult: Sendable {
-    case ready(record: UsageEnvironmentRecord, machines: [UsageMachineLedgerRow])
+    case ready(record: UsageEnvironmentRecord, machines: [UsageMachineLedgerRow], omittedMachines: Int)
     case unsupported
     case failed
 }
@@ -417,7 +417,8 @@ extension LiveGoatCoreClient {
             return hasValidLedger ? .unsupported : .failed
         }
         guard hasValidLedger,
-              let machines = Self.parseUsageLedgerScopeMachines(scopeObj, window: window) else {
+              let machines = Self.parseUsageLedgerScopeMachines(scopeObj, window: window),
+              let omittedMachines = Self.parseUsageLedgerScopeOmittedMachines(scopeObj) else {
             return .failed
         }
         UsageScopedLedgerCache.set(client: self, scopeKey: cacheKey, rawJSON: raw)
@@ -427,7 +428,7 @@ extension LiveGoatCoreClient {
             label: hostLabel,
             window: window
         )
-        return .ready(record: record, machines: machines)
+        return .ready(record: record, machines: machines, omittedMachines: omittedMachines)
     }
 
     func queryPeerUsageLedger(
@@ -475,7 +476,8 @@ extension LiveGoatCoreClient {
             return hasValidLedger ? .unsupported : .failed
         }
         guard hasValidLedger,
-              let machines = Self.parseUsageLedgerScopeMachines(scopeObj, window: window) else {
+              let machines = Self.parseUsageLedgerScopeMachines(scopeObj, window: window),
+              Self.parseUsageLedgerScopeOmittedMachines(scopeObj) != nil else {
             return .failed
         }
         // P0-5: Require the target peer's machine report to be `.reporting` — never cache or render
@@ -522,6 +524,21 @@ extension LiveGoatCoreClient {
         }
         let desc = error.localizedDescription.lowercased()
         return desc.contains("unknown_frame") || desc.contains("not_available") || desc.contains("unsupported")
+    }
+
+    /// Parses `usageLedgerScope.omittedMachines` (`crates/goat2-contracts/src/usage.rs:871`,
+    /// `packages/goat2-client/src/usageLedger.ts:104-106`): defaults absent/null to `0`, rejects booleans and negative values.
+    static func parseUsageLedgerScopeOmittedMachines(_ scopeObj: [String: Any]) -> Int? {
+        guard let raw = scopeObj["omittedMachines"], !(raw is NSNull) else { return 0 }
+        if let num = raw as? NSNumber {
+            if CFGetTypeID(num) == CFBooleanGetTypeID() { return nil }
+            let d = num.doubleValue
+            guard d.isFinite, d >= 0, d.rounded() == d else { return nil }
+            return Int(clamping: num.int64Value)
+        }
+        if let intVal = raw as? Int { return intVal >= 0 ? intVal : nil }
+        if let uintVal = raw as? UInt64 { return Int(clamping: uintVal) }
+        return nil
     }
 
     static func parseUsageLedgerScopeMachines(

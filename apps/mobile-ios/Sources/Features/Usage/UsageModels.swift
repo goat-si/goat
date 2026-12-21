@@ -402,6 +402,8 @@ public struct UsageSnapshot: Sendable, Equatable {
     public var fleetLedgerStatus: UsageFleetLedgerStatus?
     public var fleetLedgerHost: String?
     public var fleetLedgerMachines: [UsageMachineLedgerRow]
+    /// Number of fleet machines omitted by the host scope cap (`crates/goat2-contracts/src/usage.rs:871`).
+    public var fleetOmittedMachines: Int
     /// Ledger for "All machines". Nil until a client can read other machines.
     public var fleetTotals: UsageTotals?
     public var fleetProviders: [UsageProviderAmount]
@@ -422,6 +424,7 @@ public struct UsageSnapshot: Sendable, Equatable {
         fleetLedgerStatus: UsageFleetLedgerStatus? = nil,
         fleetLedgerHost: String? = nil,
         fleetLedgerMachines: [UsageMachineLedgerRow] = [],
+        fleetOmittedMachines: Int = 0,
         fleetTotals: UsageTotals? = nil,
         fleetProviders: [UsageProviderAmount] = [],
         fleetDaily: [UsageBucket] = [],
@@ -438,6 +441,7 @@ public struct UsageSnapshot: Sendable, Equatable {
         self.fleetLedgerStatus = fleetLedgerStatus
         self.fleetLedgerHost = fleetLedgerHost
         self.fleetLedgerMachines = fleetLedgerMachines
+        self.fleetOmittedMachines = max(0, fleetOmittedMachines)
         self.fleetTotals = fleetTotals
         self.fleetProviders = fleetProviders
         self.fleetDaily = fleetDaily

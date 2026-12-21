@@ -57,6 +57,7 @@ extension LiveGoatCoreClient {
     ) -> GoatNoteFeedSnapshot? {
         guard let root = LiveGoatCoreClientProjections.parseJSONObject(rawJSON) else { return nil }
         let container = (root["result"] as? [String: Any])
+            ?? (root["value"] as? [String: Any])
             ?? (root["notesList"] as? [String: Any])
             ?? root
         guard let rawNotes = container["notes"] as? [[String: Any]] else {
@@ -91,6 +92,7 @@ extension LiveGoatCoreClient {
     ) -> GoatNoteDocument? {
         guard let root = LiveGoatCoreClientProjections.parseJSONObject(rawJSON) else { return nil }
         let container = (root["result"] as? [String: Any])
+            ?? (root["value"] as? [String: Any])
             ?? (root["note"] as? [String: Any])
             ?? root
         return parseNotesHubDocumentObject(
@@ -149,7 +151,9 @@ extension LiveGoatCoreClient {
         allModels: [String: NewTaskEnvironmentModels]
     ) -> GoatNoteWorkTargetsSnapshot? {
         guard let root = LiveGoatCoreClientProjections.parseJSONObject(rawJSON) else { return nil }
-        let container = (root["result"] as? [String: Any]) ?? root
+        let container = (root["result"] as? [String: Any])
+            ?? (root["value"] as? [String: Any])
+            ?? root
         guard let hubObj = container["hub"] as? [String: Any],
               let rawHubProjects = hubObj["projects"] as? [[String: Any]] else {
             return nil
@@ -186,7 +190,9 @@ extension LiveGoatCoreClient {
         hostID: String
     ) -> [GoatNoteWorkProject]? {
         guard let root = LiveGoatCoreClientProjections.parseJSONObject(rawJSON) else { return nil }
-        let container = (root["result"] as? [String: Any]) ?? root
+        let container = (root["result"] as? [String: Any])
+            ?? (root["value"] as? [String: Any])
+            ?? root
         guard let rawProjects = container["projects"] as? [[String: Any]] else { return nil }
         return rawProjects.compactMap { entry in
             let path = (entry["path"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -229,7 +235,8 @@ extension LiveGoatCoreClient {
                 || reason == "unsupported"
                 || reason == "unknown_method"
                 || reason == "method_not_found"
-                || reason == "not_implemented" {
+                || reason == "not_implemented"
+                || reason == "wire_collision" {
                 return true
             }
             if (reason == "invalid_request" || reason == "invalid_params")

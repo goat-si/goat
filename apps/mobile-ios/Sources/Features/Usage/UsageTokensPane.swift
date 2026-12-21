@@ -2,11 +2,13 @@ import SwiftUI
 
 struct UsageTokensPane: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable var viewModel: UsageViewModel
     var onSelectMachine: (UsageMachineLedgerRow) -> Void
     var onManageChatGPTUsage: () -> Void
 
     var body: some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         List {
             Section {
                 UsageTabPicker(viewModel: viewModel)
@@ -103,6 +105,27 @@ struct UsageTokensPane: View {
                             .font(.footnote.weight(.medium))
                             .foregroundStyle(palette.foregroundMuted.color)
                             .textCase(nil)
+                    } footer: {
+                        if viewModel.snapshot.fleetOmittedMachines > 0 {
+                            Text(UsageFormatting.omittedMachinesNotice(
+                                count: viewModel.snapshot.fleetOmittedMachines,
+                                locale: effectiveLocale
+                            ))
+                            .font(.footnote)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                            .monospacedDigit()
+                        }
+                    }
+                } else if viewModel.snapshot.fleetOmittedMachines > 0 {
+                    Section {
+                        Text(UsageFormatting.omittedMachinesNotice(
+                            count: viewModel.snapshot.fleetOmittedMachines,
+                            locale: effectiveLocale
+                        ))
+                        .font(.footnote)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .monospacedDigit()
+                        .listRowBackground(palette.card.color)
                     }
                 }
             }

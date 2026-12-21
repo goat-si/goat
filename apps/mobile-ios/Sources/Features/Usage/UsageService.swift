@@ -149,6 +149,7 @@ public final class ClientUsageService: UsageServiceProtocol, @unchecked Sendable
         var fleetLedgerStatus: UsageFleetLedgerStatus?
         var fleetLedgerHost: String?
         var fleetLedgerMachines: [UsageMachineLedgerRow] = []
+        var fleetOmittedMachines = 0
         var fleetTotals: UsageTotals?
         var fleetProviders: [UsageProviderAmount] = []
         var fleetDaily: [UsageBucket] = []
@@ -170,7 +171,7 @@ public final class ClientUsageService: UsageServiceProtocol, @unchecked Sendable
             if !hubIDs.isEmpty {
                 let firstLabel = environments.first(where: { $0.id == hubIDs[0] })?.label ?? hubIDs[0]
                 fleetLedgerHost = firstLabel
-                var readyByHub: [(hubID: String, record: UsageEnvironmentRecord, scopeMachines: [UsageMachineLedgerRow])] = []
+                var readyByHub: [(hubID: String, record: UsageEnvironmentRecord, scopeMachines: [UsageMachineLedgerRow], omittedMachines: Int)] = []
                 var sawUnsupported = false
                 var sawFailed = false
 
@@ -189,7 +190,7 @@ public final class ClientUsageService: UsageServiceProtocol, @unchecked Sendable
                     }
                     for await (hubID, result) in group {
                         switch result {
-                        case .ready(let record, let scopeMachines):
+                        case .ready(let record, let scopeMachines, let omittedMachines):
                             // P1-3: Normalize paired hub/host `nodeId` rows to their paired `environmentID`
                             // so tapping a paired Hub in "By machine" routes cleanly to that environment.
                             let normalizedRows = scopeMachines.map { row in
@@ -201,7 +202,7 @@ public final class ClientUsageService: UsageServiceProtocol, @unchecked Sendable
                                     totals: row.totals
                                 )
                             }
-                            readyByHub.append((hubID: hubID, record: record, scopeMachines: normalizedRows))
+                            readyByHub.append((hubID: hubID, record: record, scopeMachines: normalizedRows, omittedMachines: omittedMachines))
                         case .unsupported:
                             sawUnsupported = true
                         case .failed:
@@ -229,6 +230,9 @@ public final class ClientUsageService: UsageServiceProtocol, @unchecked Sendable
                     if disjointRecords.isEmpty || (!reportingIDs.isEmpty && reportingIDs.isDisjoint(with: mergedReportingIDs)) {
                         disjointRecords.append(entry.record)
                         mergedReportingIDs.formUnion(reportingIDs)
+                        fleetOmittedMachines += max(0, entry.omittedMachines)
+                    } else {
+                        fleetOmittedMachines = max(fleetOmittedMachines, entry.omittedMachines)
                     }
                     for row in entry.scopeMachines {
                         if let existing = mergedMachinesByID[row.id] {
@@ -328,6 +332,7 @@ public final class ClientUsageService: UsageServiceProtocol, @unchecked Sendable
             fleetLedgerStatus: fleetLedgerStatus,
             fleetLedgerHost: fleetLedgerHost,
             fleetLedgerMachines: fleetLedgerMachines,
+            fleetOmittedMachines: fleetOmittedMachines,
             fleetTotals: fleetTotals,
             fleetProviders: fleetProviders,
             fleetDaily: fleetDaily,

@@ -217,33 +217,6 @@ public protocol StreamDiagnosticsSource: AnyObject {
     func lines() -> [String]
 }
 
-/// Observable live thread-stream diagnostics store (RN threadStreamDiagnostics.ts).
-@Observable
-@MainActor
-public final class LiveStreamDiagnosticsStore: StreamDiagnosticsSource {
-    public static let shared = LiveStreamDiagnosticsStore()
-    public private(set) var entries: [String] = []
-
-    public init(entries: [String] = []) {
-        self.entries = entries
-    }
-
-    public func record(_ formattedBlock: String) {
-        let trimmed = formattedBlock.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        entries.insert(DiagnosticsRedactor.redact(trimmed), at: 0)
-        if entries.count > 20 { entries.removeLast(entries.count - 20) }
-    }
-
-    public func currentReport() -> String {
-        entries.isEmpty ? CrashLogCopy.threadStreamEmpty : entries.joined(separator: "\n\n")
-    }
-
-    public func lines() -> [String] {
-        entries
-    }
-}
-
 @MainActor
 public protocol SettingsReportCopying: AnyObject {
     func copy(_ text: String) -> Bool
@@ -274,18 +247,18 @@ public enum CrashLogCopy {
     public static let unavailableDetail = "The app's crash log could not be read."
     public static let emptyTitle = "No crashes recorded"
     public static let loading = "Reading crash log\u{2026}"
-    public static let footer = "Paste the report into a GitHub issue. It contains the app version, the JavaScript error message, and the component stack. Error messages can quote values from the app, so read it over before sharing. The stream report holds only ids, counts, reply lengths and times, never message text, and stays on this device until you paste it."
+    public static let footer = "Paste the report into a GitHub issue. It contains the app version, redacted crash summary, and native stack trace. Crash summaries can quote app context, so read it over before sharing. The stream report holds only ids, counts, reply lengths and times, never message text, and stays on this device until you paste it."
     public static let threadStreamTitle = "Thread streams"
     public static let threadStreamEmpty = "Open a thread to see how its live updates arrive."
 
     public static func emptyDetail(_ status: StartupCrashLogStatus) -> String {
         switch status {
         case .disabled:
-            "No JavaScript error has closed the app in the last 7 days. Errors during launch are kept only in store and TestFlight builds."
+            "No app crash has been recorded in the last 7 days. Launch diagnostics are kept only in App Store and TestFlight builds."
         case .unreadable:
-            "No JavaScript error has closed the app in the last 7 days. The launch crash log could not be read."
+            "No app crash has been recorded in the last 7 days. The local crash log could not be read."
         case .kept:
-            "No JavaScript error has closed the app in the last 7 days."
+            "No app crash has been recorded in the last 7 days."
         }
     }
 
@@ -310,11 +283,11 @@ public enum CrashLogCopy {
         guard GoatL10n.isKoreanLocale(effective) else { return emptyDetail(status) }
         switch status {
         case .disabled:
-            return "최근 기록된 앱 크래시가 없습니다. 실행 중 오류는 스토어 및 TestFlight 빌드에만 보관됩니다."
+            return "최근 7일 동안 기록된 앱 크래시가 없습니다. 실행 진단은 App Store 및 TestFlight 빌드에만 보관됩니다."
         case .unreadable:
-            return "최근 기록된 앱 크래시가 없습니다. 시작 크래시 로그를 읽지 못했습니다."
+            return "최근 7일 동안 기록된 앱 크래시가 없습니다. 로컬 크래시 로그를 읽지 못했습니다."
         case .kept:
-            return "최근 기록된 앱 크래시가 없습니다."
+            return "최근 7일 동안 기록된 앱 크래시가 없습니다."
         }
     }
 
@@ -325,7 +298,7 @@ public enum CrashLogCopy {
     public static func footer(locale: Locale? = nil) -> String {
         SettingsL10n.pair(
             en: footer,
-            ko: "보고서를 GitHub 이슈에 붙여넣어 공유할 수 있습니다. 앱 버전과 개인정보가 제거된 크래시 요약 및 스택 정보가 포함되므로 공유 전 내용을 확인하세요. 스트림 보고서에는 ID, 횟수, 응답 길이와 시간만 포함되며 메시지 본문은 포함되지 않습니다.",
+            ko: "보고서를 GitHub 이슈에 붙여넣어 공유할 수 있습니다. 앱 버전과 개인정보가 제거된 크래시 요약 및 네이티브 스택 트레이스가 포함되므로 공유 전 내용을 확인하세요. 스트림 보고서에는 ID, 횟수, 응답 길이와 시간만 포함되며 메시지 본문은 포함되지 않습니다.",
             locale: locale
         )
     }
