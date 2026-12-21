@@ -208,15 +208,23 @@ private fun ThreadSettingsSheetRoute(ref: GoatThreadRef, coreClient: GoatCoreCli
         }
         HorizontalDivider(color = colors.divider)
         var actionPending by remember { mutableStateOf(false) }
+        var actionError by remember { mutableStateOf<String?>(null) }
+        ThreadSheetActionHelper.BlockerBanner(errorMessage = actionError, onDismiss = { actionError = null })
         (coreClient as? ThreadsListActionsClient)?.let { listActions ->
             TextButton(
                 enabled = !actionPending,
                 onClick = {
                     if (actionPending) return@TextButton
                     actionPending = true
+                    actionError = null
                     scope.launch {
                         try {
-                            val (_, newId) = listActions.forkThread(key, newWorktree = false)
+                            val (res, newId) = listActions.forkThread(key, newWorktree = false)
+                            val (ok, err) = ThreadSheetActionHelper.evaluateResult(res)
+                            if (!ok) {
+                                actionError = err
+                                return@launch
+                            }
                             navigator.goBack()
                             if (!newId.isNullOrBlank()) {
                                 val unwrapped = when {
@@ -235,6 +243,8 @@ private fun ThreadSettingsSheetRoute(ref: GoatThreadRef, coreClient: GoatCoreCli
                             }
                         } catch (cancelled: CancellationException) {
                             throw cancelled
+                        } catch (error: Throwable) {
+                            actionError = error.message ?: "Could not fork thread."
                         } finally {
                             actionPending = false
                         }
@@ -248,12 +258,20 @@ private fun ThreadSettingsSheetRoute(ref: GoatThreadRef, coreClient: GoatCoreCli
                 onClick = {
                     if (actionPending) return@TextButton
                     actionPending = true
+                    actionError = null
                     scope.launch {
                         try {
-                            ext.clearThreadSession(key)
+                            val res = ext.clearThreadSession(key)
+                            val (ok, err) = ThreadSheetActionHelper.evaluateResult(res)
+                            if (!ok) {
+                                actionError = err
+                                return@launch
+                            }
                             navigator.goBack()
                         } catch (cancelled: CancellationException) {
                             throw cancelled
+                        } catch (error: Throwable) {
+                            actionError = error.message ?: "Could not clear session."
                         } finally {
                             actionPending = false
                         }
@@ -270,6 +288,7 @@ private fun ThreadSettingsSheetRoute(ref: GoatThreadRef, coreClient: GoatCoreCli
  */
 internal class ThreadModelPickerPopGuard(
     private val scope: CoroutineScope,
+    private val onError: ((String) -> Unit)? = null,
     private val onPop: () -> Unit,
 ) {
     private var committing = false
@@ -283,13 +302,42 @@ internal class ThreadModelPickerPopGuard(
                 commit()
                 popOnce()
             } catch (cancelled: CancellationException) {
-                // Only pop if the route scope is still active (internal RPC cancellation);
-                // skip popping when the composable scope itself was cancelled externally.
                 if (scope.isActive) popOnce()
                 throw cancelled
-            } catch (_: Throwable) {
-                // Close after a failed commit; never leave a dismissed sheet stuck open.
-                popOnce()
+            } catch (error: Throwable) {
+                if (onError != null) {
+                    onError.invoke(error.message ?: "Could not update model selection.")
+                } else {
+                    popOnce()
+                }
+            } finally {
+                committing = false
+            }
+        }
+    }
+
+    fun onSelectAction(commit: suspend () -> si.goat.mobile.core.auth.CoreActionResult) {
+        if (committing || popped) return
+        committing = true
+        scope.launch {
+            try {
+                val (ok, err) = ThreadSheetActionHelper.evaluateResult(commit())
+                if (ok) {
+                    popOnce()
+                } else if (onError != null) {
+                    onError.invoke(err ?: "Could not update model selection.")
+                } else {
+                    popOnce()
+                }
+            } catch (cancelled: CancellationException) {
+                if (scope.isActive) popOnce()
+                throw cancelled
+            } catch (error: Throwable) {
+                if (onError != null) {
+                    onError.invoke(error.message ?: "Could not update model selection.")
+                } else {
+                    popOnce()
+                }
             } finally {
                 committing = false
             }
@@ -316,17 +364,28 @@ private fun ThreadModelOrSettingsRoute(ref: GoatThreadRef, coreClient: GoatCoreC
     val thread by coreClient.observeThread(key).collectAsStateWithLifecycle()
     val models = thread?.availableModels.orEmpty()
     val selection = thread?.composerSelection ?: si.goat.mobile.features.threads.ComposerSelection()
+    var commitError by remember(key) { mutableStateOf<String?>(null) }
     val popGuard = remember(scope, navigator, key) {
-        ThreadModelPickerPopGuard(scope = scope, onPop = { navigator.goBack() })
+        ThreadModelPickerPopGuard(
+            scope = scope,
+            onPop = { navigator.goBack() },
+            onError = { msg -> commitError = msg },
+        )
     }
-    ComposerModelPickerSheet(
-        models = models,
-        selection = selection,
-        onSelect = { next ->
-            popGuard.onSelect { coreClient.updateComposerSelection(key, next) }
-        },
-        onDismiss = { popGuard.onDismiss() },
-    )
+    Column(modifier = Modifier.fillMaxWidth()) {
+        ThreadSheetActionHelper.BlockerBanner(errorMessage = commitError, onDismiss = { commitError = null })
+        ComposerModelPickerSheet(
+            models = models,
+            selection = selection,
+            onSelect = { next ->
+                commitError = null
+                popGuard.onSelectAction { coreClient.updateComposerSelection(key, next) }
+            },
+            onDismiss = {
+                if (commitError == null) popGuard.onDismiss()
+            },
+        )
+    }
 }
 
 @Composable
@@ -337,6 +396,7 @@ private fun ThreadQueueRouteScreen(ref: GoatThreadRef, coreClient: GoatCoreClien
     val key = remember(coreClient, ref) { coreClient.threadKey(ref.environmentId, ref.threadId) }
     val thread by coreClient.observeThread(key).collectAsStateWithLifecycle()
     val queued = thread?.outbox.orEmpty()
+    var queueError by remember(key) { mutableStateOf<String?>(null) }
 
     Column(
         modifier = Modifier
@@ -355,6 +415,7 @@ private fun ThreadQueueRouteScreen(ref: GoatThreadRef, coreClient: GoatCoreClien
             Text("Queued messages", style = MaterialTheme.typography.titleLarge, color = colors.foreground)
             TextButton(onClick = { navigator.goBack() }) { Text("Close", color = colors.foregroundMuted) }
         }
+        ThreadSheetActionHelper.BlockerBanner(errorMessage = queueError, onDismiss = { queueError = null })
         if (queued.isEmpty()) {
             Text("No queued messages for this thread.", color = colors.foregroundMuted)
         } else {
@@ -364,14 +425,35 @@ private fun ThreadQueueRouteScreen(ref: GoatThreadRef, coreClient: GoatCoreClien
                         Text(item.text, color = colors.foreground)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             (coreClient as? ThreadExtendedActionsClient)?.let { ext ->
-                                TextButton(onClick = { scope.launch { ext.promoteQueuedToSteer(key, item.id) } }) {
+                                TextButton(
+                                    onClick = {
+                                        scope.launch {
+                                            val (_, err) = ThreadSheetActionHelper.evaluateResult(ext.promoteQueuedToSteer(key, item.id))
+                                            queueError = err
+                                        }
+                                    },
+                                ) {
                                     Text("Steer")
                                 }
                             }
-                            TextButton(onClick = { scope.launch { coreClient.retryOutboxItem(key, item.id) } }) {
+                            TextButton(
+                                onClick = {
+                                    scope.launch {
+                                        val (_, err) = ThreadSheetActionHelper.evaluateResult(coreClient.retryOutboxItem(key, item.id))
+                                        queueError = err
+                                    }
+                                },
+                            ) {
                                 Text("Retry")
                             }
-                            TextButton(onClick = { scope.launch { coreClient.cancelOutboxItem(key, item.id) } }) {
+                            TextButton(
+                                onClick = {
+                                    scope.launch {
+                                        val (_, err) = ThreadSheetActionHelper.evaluateResult(coreClient.cancelOutboxItem(key, item.id))
+                                        queueError = err
+                                    }
+                                },
+                            ) {
                                 Text("Cancel", color = colors.danger)
                             }
                         }
@@ -393,6 +475,7 @@ private fun ThreadBackgroundWorkRouteScreen(ref: GoatThreadRef, coreClient: Goat
     val activeItems = remember(thread) {
         thread?.items.orEmpty().filter { it.isStreaming || it.subagent?.status == SubagentRunStatus.RUNNING }
     }
+    var stopError by remember(key) { mutableStateOf<String?>(null) }
 
     Column(
         modifier = Modifier
@@ -411,6 +494,7 @@ private fun ThreadBackgroundWorkRouteScreen(ref: GoatThreadRef, coreClient: Goat
             Text("Background work", style = MaterialTheme.typography.titleLarge, color = colors.foreground)
             TextButton(onClick = { navigator.goBack() }) { Text("Close", color = colors.foregroundMuted) }
         }
+        ThreadSheetActionHelper.BlockerBanner(errorMessage = stopError, onDismiss = { stopError = null })
         if (activeItems.isEmpty()) {
             Text("No background work running in this thread.", color = colors.foregroundMuted)
         } else {
@@ -436,7 +520,10 @@ private fun ThreadBackgroundWorkRouteScreen(ref: GoatThreadRef, coreClient: Goat
                                 } else {
                                     key
                                 }
-                                scope.launch { coreClient.stopThreadRun(targetKey) }
+                                scope.launch {
+                                    val (_, err) = ThreadSheetActionHelper.evaluateResult(coreClient.stopThreadRun(targetKey))
+                                    stopError = err
+                                }
                             },
                         ) {
                             Text("Stop", color = if (canStop) colors.danger else colors.foregroundMuted)

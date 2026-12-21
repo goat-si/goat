@@ -411,8 +411,14 @@ internal object LiveGoatCoreClientRuntimeRouting {
         if (scoped.environmentId.isEmpty() || scoped.threadId.isEmpty()) return
         touchThreadFlow(rt, scoped.compositeId)
         val (transportEnv, machineRef) = resolveTransportAndMachine(rt, scoped.environmentId)
-        val targetEnv = transportEnv ?: return
-        if (!rt.attachedSockets.containsKey(targetEnv)) return
+        val targetEnv = transportEnv
+        if (targetEnv == null || !rt.attachedSockets.containsKey(targetEnv)) {
+            val snap = rt.threadFlows[scoped.compositeId]?.value
+            if (snap == null || (!snap.hasLoadedHistory && snap.items.isEmpty())) {
+                rt.scope.launch { rt.outboxSync.hydrateCachedBaselineOnly(scoped.compositeId) }
+            }
+            return
+        }
         if (rt.subscribedThreads.add(scoped.compositeId)) {
             val savedCursor = rt.frames.threadCursorFor(scoped.compositeId)
             val params = JSONObject().apply {
@@ -431,6 +437,11 @@ internal object LiveGoatCoreClientRuntimeRouting {
                 if (loadInitialPage) rt.scope.launch { rt.outboxSync.loadThreadPage(scoped.compositeId) }
             } else {
                 rt.subscribedThreads.remove(scoped.compositeId)
+            }
+        } else if (loadInitialPage) {
+            val snap = rt.threadFlows[scoped.compositeId]?.value
+            if (snap == null || !snap.hasLoadedHistory || snap.loadError != null) {
+                rt.scope.launch { rt.outboxSync.loadThreadPage(scoped.compositeId) }
             }
         }
     }

@@ -12,6 +12,8 @@ import si.goat.mobile.features.settings.provideraccounts.LiveProviderAccountsSto
 import si.goat.mobile.features.threads.AttachmentKind
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerModelOption
+import si.goat.mobile.features.threads.ComposerOptionValue
+import si.goat.mobile.features.threads.ComposerRuntimeMode
 import si.goat.mobile.features.threads.ComposerSelection
 
 /**
@@ -107,7 +109,7 @@ internal class LiveGoatCoreClientUsageAndCatalog(
                                 id = slug, label = displayName, provider = providerLabel,
                                 providerInstanceId = instanceId,
                                 efforts = efforts,
-                                modes = listOf("Code", "Plan", "Auto"),
+                                modes = parsedDescriptors.uiModes(),
                             ),
                         )
                     }
@@ -192,6 +194,7 @@ internal class LiveGoatCoreClientUsageAndCatalog(
         selection: ComposerSelection,
         current: ComposerSelection,
         fallbackEnvId: String? = null,
+        explicitPersistence: Boolean? = null,
     ): JSONObject? {
         val params = JSONObject().put("threadId", rawThreadId)
         val modelId = selection.modelId.trim()
@@ -216,10 +219,15 @@ internal class LiveGoatCoreClientUsageAndCatalog(
                 catalogLoadedForEnv = catalogLoaded,
             ) ?: return null
             val descriptors = descriptorsFor(effectiveEnv, instance, modelId, fallbackEnvId)
+            val mergedExistingOptions = LinkedHashMap<String, ComposerOptionValue>(current.optionSelections).apply {
+                putAll(selection.optionSelections)
+            }
             val sanitizedOptions = ModelSwitchOptionsSanitizer.buildSanitizedOptions(
                 effort = selection.effort,
                 mode = selection.mode,
                 descriptorRecord = descriptors,
+                existingOptions = mergedExistingOptions,
+                explicitPersistence = explicitPersistence,
             )
             val selectionObj = JSONObject().put("instanceId", instance).put("model", modelId).apply {
                 if (sanitizedOptions.length() > 0) {
@@ -228,7 +236,13 @@ internal class LiveGoatCoreClientUsageAndCatalog(
             }
             params.put("modelSelection", selectionObj)
         }
-        mapSelectionToRuntimeMode(selection.mode)?.let { params.put("runtimeMode", it) }
+        val requestedRuntime = ComposerRuntimeMode.fromRaw(selection.runtimeMode)?.wireValue
+        val currentRuntime = ComposerRuntimeMode.fromRaw(current.runtimeMode)?.wireValue
+        val resolvedRuntime = when {
+            requestedRuntime != null && (requestedRuntime != currentRuntime || modelId.isEmpty()) -> requestedRuntime
+            else -> mapSelectionToRuntimeMode(selection.mode)
+        }
+        resolvedRuntime?.let { params.put("runtimeMode", it) }
         mapSelectionToInteractionMode(selection.mode)?.let { params.put("interactionMode", it) }
         return params
     }
@@ -624,16 +638,18 @@ internal class LiveGoatCoreClientUsageAndCatalog(
 
     companion object {
         internal fun mapEffortToWire(rawEffort: String): String? = when (rawEffort.trim().lowercase(Locale.US)) {
-            "minimal" -> "minimal"; "low" -> "low"; "medium", "med" -> "medium"; "high" -> "high"; "xhigh" -> "xhigh"; "max" -> "max"; else -> null
-        }
-
-        internal fun mapSelectionToRuntimeMode(rawMode: String): String? = when (rawMode.trim().lowercase(Locale.US)) {
-            "approval-required", "approval_required", "ask" -> "approval-required"
-            "auto-accept-edits", "auto_accept_edits", "edits" -> "auto-accept-edits"
-            "auto" -> "auto"
-            "full-access", "full_access", "full" -> "full-access"
+            "minimal", "min" -> "minimal"
+            "low" -> "low"
+            "medium", "med" -> "medium"
+            "high" -> "high"
+            "xhigh", "extra high", "extra_high", "extra-high" -> "xhigh"
+            "max" -> "max"
+            "persistent" -> "persistent"
             else -> null
         }
+
+        internal fun mapSelectionToRuntimeMode(rawMode: String): String? =
+            ComposerRuntimeMode.fromRaw(rawMode)?.wireValue
 
         internal fun mapSelectionToInteractionMode(rawMode: String): String? = when (rawMode.trim().lowercase(Locale.US)) {
             "plan" -> "plan"; "code", "default" -> "default"; else -> null

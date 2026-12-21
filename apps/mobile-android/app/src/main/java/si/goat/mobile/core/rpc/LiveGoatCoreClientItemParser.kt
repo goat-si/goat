@@ -186,6 +186,20 @@ internal object LiveGoatCoreClientItemParser {
             "todo_list" -> {
                 parseOtherToolItem(item, bodyType, id, timestampLabel, durationLabel, runId, tsMs)
             }
+            "start_hold", "held_turn" -> {
+                val nativeTurnId = item.optNonNullString("nativeTurnId").trim()
+                    .ifEmpty { item.optNonNullString("turnId").trim() }
+                if (nativeTurnId.isEmpty()) null else ThreadFeedItem(
+                    id = id, kind = ThreadMessageKind.TOOL, authorLabel = "Held turn", body = "",
+                    timestampLabel = timestampLabel,
+                    toolCall = ToolCallPayload(
+                        toolName = bodyType, commandOrPath = nativeTurnId,
+                        summary = item.optNonNullString("reason").trim().ifEmpty { "unowned_turn" },
+                        outputPreview = "", status = ToolCallStatus.RUNNING, durationLabel = durationLabel, itemType = bodyType,
+                    ),
+                    runId = runId, createdAtEpochMs = tsMs, revision = "heldTurn:$nativeTurnId",
+                )
+            }
             "system_notice" -> {
                 val msg = item.optNonNullString("message").trim()
                     .ifEmpty { item.optNonNullString("text").trim() }
@@ -701,7 +715,7 @@ internal object LiveGoatCoreClientItemParser {
         readAtMsByInputId[id]?.takeIf { it > 0L }?.let { return it }
         val status = obj.optNonNullString("status").trim().lowercase()
         val intent = obj.optNonNullString("inputIntent").trim().lowercase()
-        if (status == "pending" || intent == "queued_turn") return null
+        if (status == "pending" || status == "queued" || intent == "queued_turn") return null
         return runId?.let { runStartMsById[it] }?.takeIf { it > 0L }
     }
 

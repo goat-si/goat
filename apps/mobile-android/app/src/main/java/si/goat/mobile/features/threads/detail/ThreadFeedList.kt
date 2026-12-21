@@ -56,6 +56,8 @@ import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.LocalGoatNavigator
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.WarningAmber
 import si.goat.mobile.features.adaptive.goatChatColumn
 import si.goat.mobile.designsystem.components.GoatEmptyState
 import si.goat.mobile.designsystem.components.GoatErrorState
@@ -124,15 +126,19 @@ internal fun ThreadFeedList(
     if (presentation is ThreadContentPresentation.Unavailable) {
         val retry = actions.onRetryLoad?.takeIf { canRetryThreadContentPresentation(presentation) }
         ThreadFeedPlaceholder(
-            presentation.title, presentation.detail, loading = false, onRetry = retry,
+            title = presentation.title,
+            detail = presentation.detail,
+            loading = false,
+            onRetry = retry,
+            isOffline = ThreadSheetActionHelper.isOfflineUncachedPresentation(presentation),
             modifier = modifier.then(tapToDismiss),
         )
         return
     }
     if (presentation is ThreadContentPresentation.Loading && rows.isEmpty()) {
         ThreadFeedPlaceholder(
-            "Syncing conversation…",
-            "Loading recent messages from the host.",
+            title = ThreadSheetActionHelper.syncingConversationTitle(),
+            detail = ThreadSheetActionHelper.syncingConversationDetail(),
             loading = true,
             onRetry = null,
             modifier = modifier.then(tapToDismiss),
@@ -644,6 +650,7 @@ private fun ThreadFeedPlaceholder(
     loading: Boolean,
     onRetry: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    isOffline: Boolean = false,
 ) {
     val colors = GoatTheme.colors
     when {
@@ -657,7 +664,13 @@ private fun ThreadFeedPlaceholder(
             GoatLoadingSkeleton(label = title)
         }
         onRetry != null -> Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            GoatErrorState(title = title, message = detail, onRetry = onRetry)
+            GoatErrorState(
+                title = title,
+                message = detail,
+                onRetry = onRetry,
+                retryLabel = ThreadSheetActionHelper.retryLoadLabel(),
+                icon = if (isOffline) Icons.Rounded.CloudOff else Icons.Rounded.WarningAmber,
+            )
         }
         else -> Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             GoatEmptyState(icon = Icons.Outlined.ChatBubbleOutline, title = title, subtitle = detail)

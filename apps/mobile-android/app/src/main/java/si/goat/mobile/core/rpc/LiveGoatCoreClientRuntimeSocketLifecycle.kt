@@ -396,6 +396,12 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
             }
         }
         rt.rebuildHostList()
+        for ((scopedKey, flow) in rt.threadFlows) {
+            val parsedEnv = HostScopedThreadId.parse(scopedKey, rt.activeEnvironmentId.orEmpty()).environmentId
+            if (parsedEnv.isEmpty() || !rt.isConnected(parsedEnv)) {
+                flow.update { cur -> if (cur == null || cur.isOffline) cur else cur.copy(isOffline = true) }
+            }
+        }
     }
 
     /** Tears down an active or pending socket cleanly for immediate redial (e.g. Custom Direct Address edit). */
@@ -637,6 +643,10 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
                     val scopedId = sub.scopeId.removePrefix("thread:")
                     rt.subscribedThreads.add(scopedId)
                     rt.threadSubIdsByScopedId[scopedId] = id to dispatchedSubId
+                    val snap = rt.threadFlows[scopedId]?.value
+                    if (snap == null || !snap.hasLoadedHistory || snap.loadError != null) {
+                        rt.scope.launch { rt.outboxSync.loadThreadPage(scopedId) }
+                    }
                 }
             }
         }
@@ -657,8 +667,18 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
             val scopeId = "$prefix:$id"
             if (scopeId !in replayedScopes) rt.subscribeOnHost(scopeId, id, topic, null)
         }
-        rt.activeThreadIdsByEnv[id]?.takeIf { it.isNotBlank() }?.let { activeRawTid ->
-            rt.ensureThreadSubscribed(HostScopedThreadId(id, activeRawTid))
+        for ((scopedKey, flow) in rt.threadFlows) {
+            val parsedEnv = HostScopedThreadId.parse(scopedKey, id).environmentId
+            if (parsedEnv == id || rt.isConnected(parsedEnv)) {
+                flow.update { cur -> if (cur == null || !cur.isOffline) cur else cur.copy(isOffline = false) }
+            }
+        }
+        for ((activeEnv, activeRawTid) in rt.activeThreadIdsByEnv.entries.toList()) {
+            if (activeRawTid.isBlank()) continue
+            val (transportEnv, _) = LiveGoatCoreClientRuntimeRouting.resolveTransportAndMachine(rt, activeEnv)
+            if (activeEnv == id || transportEnv == id) {
+                rt.ensureThreadSubscribed(HostScopedThreadId(activeEnv, activeRawTid), loadInitialPage = true)
+            }
         }
         if (!cardsSubOk) {
             rt.frames.botRoster.fail(id, attached.socketId)

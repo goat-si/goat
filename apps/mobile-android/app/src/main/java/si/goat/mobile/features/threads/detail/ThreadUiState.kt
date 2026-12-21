@@ -642,6 +642,11 @@ data class ThreadUiState(
     val projectName: String = "",
     val inFlightActionIds: Set<String> = emptySet(),
     val actionErrors: Map<String, String> = emptyMap(),
+    val connectionPhase: ComposerConnectionPhase = ComposerConnectionPhase.CONNECTED,
+    val snapshotCapturedAtMs: Long? = null,
+    val liveReconnectStartedAtMs: Long? = null,
+    val enterBehavior: si.goat.mobile.features.settings.notifications.SettingsReturnKeyBehavior =
+        si.goat.mobile.features.settings.notifications.SettingsReturnKeyBehavior.SEND_MESSAGE,
     val feedLoadState: ThreadFeedLoadState =
         if (hasSnapshot) ThreadFeedLoadState.Ready else ThreadFeedLoadState.Loading,
 ) {

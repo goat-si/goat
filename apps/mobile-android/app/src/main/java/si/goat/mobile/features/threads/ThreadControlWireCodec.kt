@@ -46,6 +46,10 @@ sealed interface ThreadWorkspaceStrategy {
         val branch: String? = null,
         val startFromOrigin: Boolean? = null,
     ) : ThreadWorkspaceStrategy
+    data class ExistingWorktree(
+        val worktreePath: String,
+        val branch: String? = null,
+    ) : ThreadWorkspaceStrategy
 }
 
 /** Closed-schema target entry for `stop_agents` (`crates/goat2-contracts/src/stop_agents.rs`). */
@@ -151,6 +155,7 @@ interface ThreadControlOperationsClient {
 object ThreadControlWireCodec {
     private val SHA256_LOWER_HEX = Regex("^[0-9a-f]{64}$")
     private val MACHINE_NODE_ID_REGEX = Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$")
+    private val ABSOLUTE_WORKTREE_PATH_REGEX = Regex("^(?:/|[A-Za-z]:[/\\\\]|\\\\\\\\)[^\\u0000]*$")
     private const val MAX_ID_LEN: Int = 256
     private const val MAX_STOP_AGENT_TARGETS: Int = 256
     private const val MAX_SAFE_U64: Long = 9_007_199_254_740_991L
@@ -205,7 +210,7 @@ object ThreadControlWireCodec {
         workspaceStrategy: ThreadWorkspaceStrategy,
         expectedWorktreePath: NullableGuard<String> = NullableGuard.Unspecified,
         expectedBranch: NullableGuard<String> = NullableGuard.Unspecified,
-    ): JSONObject? = threadParams(rawThreadId) {
+    ): JSONObject? {
         val strategyObj = when (workspaceStrategy) {
             is ThreadWorkspaceStrategy.Root -> JSONObject().put("type", "root").apply {
                 workspaceStrategy.branch?.trim()?.takeIf { it.isNotEmpty() }?.let { put("branch", it) }
@@ -215,13 +220,24 @@ object ThreadControlWireCodec {
                 workspaceStrategy.branch?.trim()?.takeIf { it.isNotEmpty() }?.let { put("branch", it) }
                 workspaceStrategy.startFromOrigin?.let { put("startFromOrigin", it) }
             }
+            is ThreadWorkspaceStrategy.ExistingWorktree -> {
+                val cleanPath = workspaceStrategy.worktreePath.trim()
+                if (cleanPath.isEmpty() || cleanPath.any { it.isISOControl() } || !ABSOLUTE_WORKTREE_PATH_REGEX.matches(cleanPath)) {
+                    return null
+                }
+                JSONObject().put("type", "existing_worktree").put("worktreePath", cleanPath).apply {
+                    workspaceStrategy.branch?.trim()?.takeIf { it.isNotEmpty() }?.let { put("branch", it) }
+                }
+            }
         }
-        put("workspaceStrategy", strategyObj)
-        if (expectedWorktreePath is NullableGuard.Present) {
-            put("expectedWorktreePath", expectedWorktreePath.value ?: JSONObject.NULL)
-        }
-        if (expectedBranch is NullableGuard.Present) {
-            put("expectedBranch", expectedBranch.value ?: JSONObject.NULL)
+        return threadParams(rawThreadId) {
+            put("workspaceStrategy", strategyObj)
+            if (expectedWorktreePath is NullableGuard.Present) {
+                put("expectedWorktreePath", expectedWorktreePath.value ?: JSONObject.NULL)
+            }
+            if (expectedBranch is NullableGuard.Present) {
+                put("expectedBranch", expectedBranch.value ?: JSONObject.NULL)
+            }
         }
     }
 

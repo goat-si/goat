@@ -50,6 +50,7 @@ import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.threads.InlineDecisionState
 import si.goat.mobile.features.threads.attach.ComposerAttachmentStrip
 import si.goat.mobile.features.adaptive.adaptiveComposerInput
+import si.goat.mobile.features.settings.notifications.SettingsReturnKeyBehavior
 import si.goat.mobile.features.voice.live.ThreadLiveVoiceTriggerButton
 import si.goat.mobile.features.voice.live.shouldShowThreadLiveVoiceTrigger
 import si.goat.mobile.designsystem.components.GoatComposerAttachButton
@@ -70,11 +71,12 @@ internal fun composerPlaceholderText(
     state: ThreadUiState,
     hasPendingApproval: Boolean = false,
 ): String = when {
-    !state.hasSnapshot -> "Connect a host to message"
+    !state.hasSnapshot -> ComposerCopy.placeholderConnectHost()
     hasPendingApproval ||
         state.hasPendingApproval ||
-        state.items.any { it.approval?.decisionState == InlineDecisionState.PENDING } -> "Decline with feedback"
-    else -> "Ask anything"
+        state.items.any { it.approval?.decisionState == InlineDecisionState.PENDING } ->
+        ComposerCopy.placeholderDeclineWithFeedback()
+    else -> ComposerCopy.placeholderAskAnything()
 }
 
 /**
@@ -104,6 +106,11 @@ internal data class ThreadComposerRenderSlice(
     val promptSuggestionRawThreadId: String = "",
     val hasPendingApproval: Boolean = false,
     val isPlanMode: Boolean = false,
+    val environmentName: String = "",
+    val connectionPhase: ComposerConnectionPhase = ComposerConnectionPhase.CONNECTED,
+    val snapshotCapturedAtMs: Long? = null,
+    val liveReconnectStartedAtMs: Long? = null,
+    val enterBehavior: SettingsReturnKeyBehavior = SettingsReturnKeyBehavior.SEND_MESSAGE,
 )
 
 internal fun buildThreadComposerRenderSlice(
@@ -134,6 +141,11 @@ internal fun buildThreadComposerRenderSlice(
     promptSuggestionRawThreadId = state.promptSuggestionRawThreadId,
     hasPendingApproval = hasPendingApproval || state.hasPendingApproval,
     isPlanMode = state.isPlanMode,
+    environmentName = state.environmentName,
+    connectionPhase = state.connectionPhase,
+    snapshotCapturedAtMs = state.snapshotCapturedAtMs,
+    liveReconnectStartedAtMs = state.liveReconnectStartedAtMs,
+    enterBehavior = state.enterBehavior,
 )
 
 /**
@@ -200,6 +212,7 @@ internal fun ThreadComposerBar(
     liveVoiceActive: Boolean = false,
     onSelectionChange: ((Int) -> Unit)? = null,
     onPasteImageUris: ((List<Uri>) -> Unit)? = null,
+    onAlternateSend: (() -> Unit)? = null,
 ) {
     val slice = buildThreadComposerRenderSlice(
         state = state,
@@ -224,6 +237,7 @@ internal fun ThreadComposerBar(
         liveVoiceActive = liveVoiceActive,
         onSelectionChange = onSelectionChange,
         onPasteImageUris = onPasteImageUris,
+        onAlternateSend = onAlternateSend,
     )
 }
 
@@ -243,6 +257,7 @@ private fun ThreadComposerBarContent(
     liveVoiceActive: Boolean = false,
     onSelectionChange: ((Int) -> Unit)? = null,
     onPasteImageUris: ((List<Uri>) -> Unit)? = null,
+    onAlternateSend: (() -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     val revisionTracker = remember(slice.threadId) {
@@ -293,6 +308,12 @@ private fun ThreadComposerBarContent(
             .padding(horizontal = GoatLayout.ComposerScreenInset)
             .padding(top = 4.dp, bottom = 10.dp),
     ) {
+        ComposerConnectionNoticeRow(
+            phase = slice.connectionPhase,
+            machineLabel = slice.environmentName,
+            snapshotCapturedAtMs = slice.snapshotCapturedAtMs,
+            liveReconnectStartedAtMs = slice.liveReconnectStartedAtMs,
+        )
         if (canShowPromptSuggestion && promptSuggestion != null) {
             ComposerPromptSuggestionChip(
                 suggestion = promptSuggestion,
@@ -374,7 +395,15 @@ private fun ThreadComposerBarContent(
                         onSelectionChange = onSelectionChange,
                         onPasteImageUris = onPasteImageUris,
                         // Lane A10 hook: composer focus is "composer editing" for the split's soft-keyboard rule.
-                        modifier = Modifier.adaptiveComposerInput(),
+                        modifier = Modifier
+                            .adaptiveComposerInput()
+                            .composerHardwareEnterKey(
+                                enterBehavior = slice.enterBehavior,
+                                canSend = slice.canSend,
+                                onHardwareSend = { alternate ->
+                                    if (alternate && onAlternateSend != null) onAlternateSend() else onSend()
+                                },
+                            ),
                     )
                 },
                 rail = if (!showModelTrigger && dictation == null) {
@@ -422,8 +451,9 @@ private fun ThreadComposerBarContent(
                             isRunning = slice.isStreaming,
                             onSend = onSend,
                             onStop = onStop,
-                            sendContentDescription = slice.sendBlockedReason ?: if (slice.isOffline) "Queue message" else "Send message",
-                            stopContentDescription = "Stop run",
+                            sendContentDescription = slice.sendBlockedReason
+                                ?: if (slice.isOffline) ComposerCopy.queueMessageA11y() else ComposerCopy.sendMessageA11y(),
+                            stopContentDescription = ComposerCopy.stopRunA11y(),
                             sendIcon = if (slice.isOffline) Icons.Rounded.MoveToInbox else Icons.Rounded.ArrowUpward,
                         )
                     }
@@ -549,16 +579,7 @@ internal fun composerChipIndicators(
 internal fun composerChipAccessibilityLabel(
     selection: ComposerSelection,
     indicators: ComposerChipIndicators,
-): String = buildList {
-    add("Model " + selection.modelLabel)
-    when (indicators.speedBolts) {
-        1 -> add("Fast")
-        2 -> add("Ultrafast")
-    }
-    if (indicators.persistent) add("Persistent")
-    indicators.effortLabel?.let { add("Effort " + it) }
-    indicators.modeLabel?.let { add("Mode " + it) }
-}.joinToString(", ") + ". Change model and effort"
+): String = ComposerCopy.chipAccessibilityLabel(selection, indicators)
 
 /** Real provider marks from packages/provider-icons (ICON-PROVIDER-01), or a neutral glyph. */
 internal enum class ComposerProviderGlyph { ANTHROPIC, OPENAI, NEUTRAL }

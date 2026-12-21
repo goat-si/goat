@@ -227,7 +227,13 @@ internal class LiveGoatCoreClientThreadFrames(
                 incomingChronological = listOf(runningItem),
                 evictStreamingPlaceholders = false,
             )
-            base.copy(items = merged, isStreaming = true, isOffline = !isConnected(transportEnvId))
+            base.copy(
+                items = merged,
+                isStreaming = true,
+                isOffline = !isConnected(transportEnvId),
+                hasLoadedHistory = true,
+                loadError = null,
+            )
         }
         SettingsThreadStreamDiagnosticsRegistry.recordStreamEvent(
             environmentId = scopedEnv,
@@ -515,6 +521,8 @@ internal class LiveGoatCoreClientThreadFrames(
                 pendingResends = liveFold.pendingResends,
                 pendingApprovals = liveFold.pendingApprovals,
                 pendingUserInputs = liveFold.pendingUserInputs,
+                hasLoadedHistory = base.hasLoadedHistory || merged.isNotEmpty(),
+                loadError = if (merged.isNotEmpty()) null else base.loadError,
             )
         }
         if (settledActiveRun || startedActiveRun || latestAssistantExcerpt != null) {

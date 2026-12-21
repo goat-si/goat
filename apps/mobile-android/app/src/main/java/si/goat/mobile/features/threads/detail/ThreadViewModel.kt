@@ -74,10 +74,7 @@ class ThreadViewModel(
         val expandedToolCallIds: Set<String>,
     )
 
-    /**
-     * Reactive cache-invalidation signal. Retained snapshot state lives outside any observed
-     * `MutableStateFlow` so incoming snapshots never self-mutate a combined flow and double-fire.
-     */
+    /** Reactive cache-invalidation signal; retained snapshot lives outside observed StateFlow. */
     private val invalidation = MutableStateFlow<CacheInvalidation?>(null)
     private val invalidationSeq = AtomicLong(0L)
 
@@ -112,14 +109,24 @@ class ThreadViewModel(
         val dismissedPopoverTrigger: ActiveTriggerQuery? = null,
         val hasBoard: Boolean = false,
         val cursorOffset: Int? = null,
+        val enterBehavior: si.goat.mobile.features.settings.notifications.SettingsReturnKeyBehavior =
+            si.goat.mobile.features.settings.notifications.SettingsReturnKeyBehavior.SEND_MESSAGE,
     )
 
     private val chrome = MutableStateFlow(EphemeralChromeState())
+
+    init {
+        scope.launch {
+            val loaded = runCatching { coreClient.settingsSuite.loadSnapshot() }.getOrNull()
+            val returnKey = (loaded as? si.goat.mobile.features.settings.M4CResult.Success)?.value?.keyboard?.returnKey
+            if (returnKey != null) chrome.update { it.copy(enterBehavior = returnKey) }
+        }
+    }
     private var stopEscalationJob: Job? = null
-    @Volatile private var wasStreaming: Boolean = false
-    @Volatile private var lastStreamingRunId: String? = null
-    @Volatile private var streamingTurnEpoch: Long = 0L
-    @Volatile private var stopPhaseTurnEpoch: Long = 0L
+    @Volatile private var wasStreaming: Boolean = false; @Volatile private var lastStreamingRunId: String? = null
+    @Volatile private var streamingTurnEpoch: Long = 0L; @Volatile private var stopPhaseTurnEpoch: Long = 0L
+    @Volatile private var snapshotCapturedAtMs: Long? = null; @Volatile private var lastConnectionPhase: ComposerConnectionPhase? = null
+    @Volatile private var liveReconnectStartedAtMs: Long? = null
 
     val streamingDelta: StateFlow<String> = coreClient.observeStreamingDelta(threadId)
 
@@ -202,6 +209,12 @@ class ThreadViewModel(
             explicitLoadError = chromeState.loadErrorMessage,
         )
 
+        val nowMs = clockMs()
+        val connPhase = connectionState.toComposerConnectionPhase(liveSnapshot?.isOffline == true)
+        if (liveSnapshot != null && connPhase == ComposerConnectionPhase.CONNECTED) snapshotCapturedAtMs = nowMs
+        else if (effectiveSnapshot != null && snapshotCapturedAtMs == null) snapshotCapturedAtMs = nowMs
+        liveReconnectStartedAtMs = ComposerConnectionNotice.liveReconnectStart(lastConnectionPhase, connPhase, liveReconnectStartedAtMs, nowMs)
+        lastConnectionPhase = connPhase
         assembleThreadUiState(
             threadId = threadId, liveSnapshot = liveSnapshot, effectiveSnapshot = effectiveSnapshot,
             draft = draft, trigger = projection.trigger, suggestions = projection.suggestions, popoverState = projection.popoverState,
@@ -219,31 +232,23 @@ class ThreadViewModel(
             promptSuggestionRawThreadId = projection.resolvedRawThreadId,
             isSideChat = projection.isSideChat,
             isPlanMode = projection.isPlanMode,
+            connectionPhase = connPhase,
+            snapshotCapturedAtMs = snapshotCapturedAtMs,
+            liveReconnectStartedAtMs = liveReconnectStartedAtMs,
+            enterBehavior = chromeState.enterBehavior,
         )
     }.stateIn(
         scope = scope,
         started = SharingStarted.Eagerly,
         initialValue = run {
-            val initialDraft = store.get(threadId)
-            ThreadUiState(
-                threadId = threadId,
-                isSending = initialDraft.isSending,
-                draftText = initialDraft.draftText,
-                attachments = initialDraft.attachments,
-                expandedToolCallIds = initialDraft.expandedToolCallIds,
-                expandedRunFoldIds = initialDraft.expandedRunFoldIds,
-                expandedWorkGroupIds = initialDraft.expandedWorkGroupIds,
-                expandedSubagentGroupIds = initialDraft.expandedSubagentGroupIds,
-                inFlightActionIds = initialDraft.inFlightActionIds,
-                actionErrors = initialDraft.actionErrors,
-                feedLoadState = resolveThreadFeedLoadState(
-                    effectiveSnapshot = null,
-                    cacheInvalidationReason = null,
-                    connectionState = coreClient.workspace.value.connectionState,
-                    isRetryingLoad = false,
-                    explicitLoadError = null,
-                ),
-            )
+        val initial = store.get(threadId)
+        ThreadUiState(
+            threadId = threadId, isSending = initial.isSending, draftText = initial.draftText, attachments = initial.attachments,
+            expandedToolCallIds = initial.expandedToolCallIds, expandedRunFoldIds = initial.expandedRunFoldIds,
+            expandedWorkGroupIds = initial.expandedWorkGroupIds, expandedSubagentGroupIds = initial.expandedSubagentGroupIds,
+            inFlightActionIds = initial.inFlightActionIds, actionErrors = initial.actionErrors,
+            feedLoadState = resolveThreadFeedLoadState(null, null, coreClient.workspace.value.connectionState, false, null),
+        )
         },
     )
 
@@ -279,10 +284,7 @@ class ThreadViewModel(
         }
     }
 
-    /**
-     * Reactively clears the retained snapshot (for confirmed thread deletion or host switch) and
-     * transitions [uiState] immediately when the live stream is absent.
-     */
+    /** Reactively clears the retained snapshot on confirmed thread deletion or host switch. */
     fun invalidateCachedSnapshot(reason: String = "Thread is no longer available.") {
         invalidation.value = CacheInvalidation(seq = invalidationSeq.incrementAndGet(), reason = reason)
     }
@@ -379,11 +381,13 @@ class ThreadViewModel(
     }
 
     private fun runClearAction(clearAttachments: Boolean) {
-        store.mutate(threadId) {
-            it.copy(draftText = "", attachments = if (clearAttachments) emptyList() else it.attachments, draftRevision = it.draftRevision + 1L)
-        }
         launchGuarded("Could not clear session.") {
             val (res, message) = executeThreadClearRpc(coreClient, threadId)
+            if (res == null || res == CoreActionResult.Accepted) {
+                store.mutate(threadId) {
+                    it.copy(draftText = "", attachments = if (clearAttachments) emptyList() else it.attachments, draftRevision = it.draftRevision + 1L)
+                }
+            }
             if (message != null) showFeedback(message) else if (res != null) handleActionResult(res)
         }
     }
@@ -464,10 +468,8 @@ class ThreadViewModel(
     fun toggleSubagentGroup(groupId: String) = toggleDraftId(groupId, { it.expandedSubagentGroupIds }) { d, s -> d.copy(expandedSubagentGroupIds = s) }
 
     /**
-     * Expands the enclosing [ThreadFeedPresentationRow.RunFold] (if folded) and the latest turn's
-     * [ThreadFeedPresentationRow.SubagentGroup] in one atomic state update so tapping the floating
-     * subagents capsule reveals the subagents immediately. Returns the target subagent group's
-     * `stableKey` so the caller can scroll to it.
+     * Expands the enclosing [ThreadFeedPresentationRow.RunFold] and latest [ThreadFeedPresentationRow.SubagentGroup]
+     * atomically and returns the target group's `stableKey`.
      */
     fun revealLatestSubagents(): String? {
         val state = uiState.value
@@ -488,10 +490,7 @@ class ThreadViewModel(
     ) {
         var loadError: String? = null
         try {
-            loadError = when (val result = coreClient.refreshWorkspace()) {
-                CoreActionResult.Accepted -> if (coreClient.observeThread(threadId).value == null && retainedSnapshot.takeUnless { cacheInvalidated } == null) "Thread snapshot is unavailable." else null
-                else -> actionResultFeedback(result)
-            }
+            loadError = ThreadSheetActionHelper.retryThreadLoad(coreClient, threadId, retainedSnapshot.takeUnless { cacheInvalidated } != null)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Throwable) {
@@ -507,11 +506,7 @@ class ThreadViewModel(
     /** Zero-arg overload preserved for function references (`viewModel::sendMessage`). */
     fun sendMessage() = sendMessage(dispatchMode = null)
 
-    /**
-     * Intercepts local GOAT slash commands (`/status`, `/board`, `/fork`, `/clear`, `/usage`,
-     * `/feedback`) before reserving a send slot, then dispatches with explicit mid-run
-     * [dispatchMode] (`steer` vs `queue`).
-     */
+    /** Intercepts local GOAT slash commands before reserving a send slot and dispatches with [dispatchMode]. */
     fun sendMessage(
         dispatchMode: ComposerDispatchMode? = null,
         onOpenBoard: (() -> Unit)? = null,
@@ -785,7 +780,7 @@ class ThreadViewModel(
             }
         }
     }
-    private fun handleActionResult(result: CoreActionResult) = chrome.update { it.copy(feedbackMessage = actionResultFeedback(result)) }
+    private fun handleActionResult(result: CoreActionResult) = chrome.update { it.copy(feedbackMessage = ComposerCopy.formatActionError(result)) }
 
     private companion object {
         const val RETRY_LOAD_ACTION_ID = "__thread_retry_load__"

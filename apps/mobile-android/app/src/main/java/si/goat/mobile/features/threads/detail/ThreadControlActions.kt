@@ -36,6 +36,9 @@ class ThreadControlCoordinator(
     val isAvailable: Boolean
         get() = ops != null
 
+    internal val resolvedThreadKey: String
+        get() = scopedThreadKey()
+
     fun goalControl(action: GoalControlAction) = launchAction("Could not update goal.") { client ->
         client.goalControl(threadKey, action)
     }
@@ -73,22 +76,22 @@ class ThreadControlCoordinator(
             client.reorderQueuedInputs(threadKey, inputIds, expectedQueueRevision)
         }
 
-    fun moveQueuedInputUp(allQueuedIds: List<String>, inputId: String) {
+    fun moveQueuedInputUp(allQueuedIds: List<String>, inputId: String, expectedQueueRevision: Long? = null) {
         val idx = allQueuedIds.indexOf(inputId)
         if (idx <= 0) return
         val reordered = allQueuedIds.toMutableList()
         reordered[idx] = reordered[idx - 1]
         reordered[idx - 1] = inputId
-        reorderQueuedInputs(reordered)
+        reorderQueuedInputs(reordered, expectedQueueRevision)
     }
 
-    fun moveQueuedInputDown(allQueuedIds: List<String>, inputId: String) {
+    fun moveQueuedInputDown(allQueuedIds: List<String>, inputId: String, expectedQueueRevision: Long? = null) {
         val idx = allQueuedIds.indexOf(inputId)
         if (idx < 0 || idx >= allQueuedIds.lastIndex) return
         val reordered = allQueuedIds.toMutableList()
         reordered[idx] = reordered[idx + 1]
         reordered[idx + 1] = inputId
-        reorderQueuedInputs(reordered)
+        reorderQueuedInputs(reordered, expectedQueueRevision)
     }
 
     fun promoteQueuedToSteer(inputId: String) =
@@ -224,7 +227,7 @@ class ThreadControlCoordinator(
                     CoreActionResult.Accepted -> Unit
                     is CoreActionResult.QueuedOffline -> onFeedback(result.message)
                     is CoreActionResult.Unavailable -> onFeedback(result.reason)
-                    is CoreActionResult.Rejected -> onFeedback(result.message)
+                    is CoreActionResult.Rejected -> onFeedback(ComposerCopy.formatBlockerError(result.message, result.reason))
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled

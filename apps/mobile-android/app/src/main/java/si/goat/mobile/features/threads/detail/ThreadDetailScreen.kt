@@ -511,8 +511,9 @@ private fun ThreadFeedPane(
             listState.animateScrollToItem(idx)
         }
     }
-    val showJumpToBottom by remember(listState) {
-        derivedStateOf { listState.canScrollBackward }
+    val jumpThresholdPx = with(androidx.compose.ui.platform.LocalDensity.current) { ThreadFeedEndFollow.DEFAULT_THRESHOLD_DP.roundToPx() }
+    val showJumpToBottom by remember(listState, jumpThresholdPx) {
+        derivedStateOf { ThreadFeedEndFollow.shouldShowJumpToBottom(listState, jumpThresholdPx) }
     }
     val oldestVisible by remember(listState) {
         derivedStateOf { listState.layoutInfo.totalItemsCount > 0 && !listState.canScrollForward }
