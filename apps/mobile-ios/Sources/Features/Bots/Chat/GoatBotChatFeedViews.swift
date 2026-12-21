@@ -7,7 +7,6 @@ import SwiftUI
 struct GoatBotChatFeedRows: View {
     let viewModel: GoatBotFullViewModel
     let width: CGFloat
-    var splitEagerTrailingWindow: Bool = false
     var isFollowingBottom: Bool = true
     var scrollViewportSpace: String = "goat-bot-scroll-viewport"
     var onDividerFrameChange: ((CGRect?) -> Void)? = nil
@@ -116,11 +115,11 @@ struct GoatBotChatFeedContent: View {
         Group {
             if isLazy {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    GoatBotChatFeedRows(viewModel: viewModel, width: width, splitEagerTrailingWindow: true)
+                    GoatBotChatFeedRows(viewModel: viewModel, width: width)
                 }
             } else {
                 VStack(alignment: .leading, spacing: 0) {
-                    GoatBotChatFeedRows(viewModel: viewModel, width: width, splitEagerTrailingWindow: false)
+                    GoatBotChatFeedRows(viewModel: viewModel, width: width)
                 }
             }
         }

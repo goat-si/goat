@@ -246,9 +246,10 @@ struct GoatBotHomeFilesView: View {
     }
 
     private func fileRow(_ file: GoatBotArtifactFile) -> some View {
-        let meta = [file.folderName, file.kind.label(locale: effectiveLocale), file.sizeLabel]
+        let meta = [file.folderName, file.kind.label(locale: effectiveLocale), file.sizeLabel ?? ""]
             .filter { !$0.isEmpty }
             .joined(separator: " · ")
+        let accessibilitySummary = file.sizeLabel.map { "Open \(file.fileName), \($0)" } ?? "Open \(file.fileName)"
         return Button {
             Task { await viewModel.openBotFilePreview(file) }
         } label: {
@@ -279,7 +280,7 @@ struct GoatBotHomeFilesView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Open \(file.fileName), \(file.sizeLabel)")
+        .accessibilityLabel(accessibilitySummary)
     }
 }
 
@@ -308,7 +309,10 @@ struct GoatBotFilePreviewSheet: View {
                         Image(systemName: state.file.kind.symbolName)
                             .font(.system(size: 14, weight: .medium))
                             .foregroundStyle(palette.icon.color)
-                        Text("\(state.file.kind.label(locale: effectiveLocale)) · \(state.file.sizeLabel)")
+                        let headerMeta = [state.file.kind.label(locale: effectiveLocale), state.file.sizeLabel ?? ""]
+                            .filter { !$0.isEmpty }
+                            .joined(separator: " · ")
+                        Text(headerMeta)
                             .font(.caption.weight(.medium))
                             .foregroundStyle(palette.foregroundMuted.color)
                         Spacer(minLength: 0)
@@ -317,9 +321,11 @@ struct GoatBotFilePreviewSheet: View {
                                 Text(isKorean ? "아티팩트 열기" : "Open Artifact")
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(palette.foreground.color)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
+                                    .padding(.horizontal, 12)
+                                    .frame(minHeight: 32)
                                     .background(palette.recessedTray.color, in: Capsule())
+                                    .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                         }

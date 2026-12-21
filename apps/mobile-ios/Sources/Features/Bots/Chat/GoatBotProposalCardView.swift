@@ -123,8 +123,8 @@ struct GoatBotProposalCardView: View {
                     .background(palette.recessedTray.color, in: Circle())
                     .accessibilityHidden(true)
             } else {
-                Image(systemName: "sparkles")
-                    .font(.system(size: 14, weight: .medium))
+                Image(systemName: "person.crop.circle.badge.plus")
+                    .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(palette.icon.color)
                     .frame(width: 32, height: 32)
                     .background(palette.recessedTray.color, in: Circle())

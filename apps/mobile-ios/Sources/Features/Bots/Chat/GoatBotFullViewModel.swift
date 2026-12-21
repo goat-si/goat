@@ -76,6 +76,7 @@ public final class GoatBotFullViewModel {
     // MARK: Bot Proposals (B18-BOT-02)
 
     public internal(set) var proposals: [GoatBotProposal] = []
+    public internal(set) var canResolveProposals = true
     public internal(set) var proposalsInFlight: Set<String> = []
     public internal(set) var settledProposalStatusByID: [String: GoatBotProposalStatus] = [:]
     public internal(set) var deferredProposalIDs: Set<String> = []
@@ -427,6 +428,7 @@ public final class GoatBotFullViewModel {
         questionErrors = [:]
         locallyResolvedQuestionIDs = []
         proposals = []
+        canResolveProposals = true
         proposalsInFlight = []
         settledProposalStatusByID = [:]
         deferredProposalIDs = []
@@ -563,6 +565,9 @@ public final class GoatBotFullViewModel {
         let nextErrors = approvalErrors.filter { id, _ in snapshot.approvals.contains { $0.requestID == id } }
         if approvalErrors != nextErrors { approvalErrors = nextErrors }
         applyQuestions(snapshot.questions)
+        if canResolveProposals != snapshot.canResolveProposals {
+            canResolveProposals = snapshot.canResolveProposals
+        }
         applyProposals(snapshot.proposals)
         if activityPlacement != snapshot.activityPlacement {
             activityPlacement = snapshot.activityPlacement

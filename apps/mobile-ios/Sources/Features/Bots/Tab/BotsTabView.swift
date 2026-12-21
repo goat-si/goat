@@ -410,11 +410,16 @@ public struct BotsTabView: View {
         // A sheet closes only itself: a late answer for an older sheet leaves a newer one open
         // (BotsTabScreen.tsx:976-977).
         if sheet === model { sheet = nil }
-        let effectiveActiveID = model.isHubTarget ? result.machineID : workspace.snapshot?.activeMachine?.id
+        // P2-1: when opened on a Hub target or from a blocked Hub state where the user chose an
+        // allowed standalone machine (`openedOn.isEmpty`), align routing IDs with `result.machineID`.
+        let effectiveOpenedOn = openedOn.isEmpty ? result.machineID : openedOn
+        let effectiveActiveID = (model.isHubTarget || openedOn.isEmpty)
+            ? result.machineID
+            : workspace.snapshot?.activeMachine?.id
         switch NewBotCreateRouting.open(
             tabMounted: tabMounted && BotsScreenLocation(workspace.navigator) == tapped,
             activeMachineID: effectiveActiveID,
-            openedOnMachineID: openedOn,
+            openedOnMachineID: effectiveOpenedOn,
             resultMachineID: result.machineID,
             botID: result.botID,
             sessionThreadID: result.sessionThreadID

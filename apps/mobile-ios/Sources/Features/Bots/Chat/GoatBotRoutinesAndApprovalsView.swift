@@ -70,11 +70,16 @@ public struct GoatBotRoutinesAndApprovalsView: View {
                 viewModel.reloadHome()
             }
         }
-        .onChange(of: selectedTab) { _, nextTab in
-            if nextTab == .files {
-                Task { await viewModel.loadBotFiles() }
+        .task(id: filesLoadTaskID) {
+            // P1-3: keyed on tab + bot + connectivity so switching bots or reconnecting while on Files always loads.
+            if selectedTab == .files {
+                await viewModel.loadBotFiles()
             }
         }
+    }
+
+    private var filesLoadTaskID: String {
+        "\(selectedTab.rawValue)|\(viewModel.bot?.id ?? "")|\(viewModel.bot?.isConnected == true)"
     }
 
     private var homeTabSwitcher: some View {

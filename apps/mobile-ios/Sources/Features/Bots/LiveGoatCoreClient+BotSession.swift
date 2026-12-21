@@ -479,6 +479,7 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
             approvals: projected.approvals,
             questions: projected.questions,
             proposals: proposals,
+            canResolveProposals: canOperate && confirmed.remoteMachine == nil,
             liveStatus: projected.liveStatus,
             turnRunning: projected.turnRunning,
             briefing: briefing,

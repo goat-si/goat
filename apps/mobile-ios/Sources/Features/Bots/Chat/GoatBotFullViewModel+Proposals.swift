@@ -33,7 +33,7 @@ extension GoatBotFullViewModel {
     }
 
     public func canResolveProposal(_ proposal: GoatBotProposal) -> Bool {
-        guard bot?.isConnected == true else { return false }
+        guard bot?.isConnected == true, canResolveProposals else { return false }
         guard effectiveProposalStatus(proposal) == .pending else { return false }
         guard !isProposalExpired(proposal) else { return false }
         return !proposalsInFlight.contains(proposal.proposalID)
@@ -111,7 +111,8 @@ extension GoatBotFullViewModel {
         guard let bot else { return }
         if !force, botFilesPhase == .loaded { return }
         guard bot.isConnected else {
-            botFilesPhase = .loaded
+            // P1-3: stay `.idle` while offline so reconnecting immediately loads real files instead of showing stale empty `.loaded`.
+            botFilesPhase = .idle
             return
         }
         let captured = homeGeneration

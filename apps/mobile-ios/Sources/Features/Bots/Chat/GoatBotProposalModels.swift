@@ -7,13 +7,16 @@ public enum GoatBotProposalStatus: String, Sendable, Equatable, Hashable {
     case accepted
     case dismissed
     case expired
+    /// Unrecognized future status from a newer host (Rust `BotProposalStatus` is `open_enum!`): non-actionable.
+    case unknown
 
     public init(wireValue: String?) {
         switch wireValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "pending": self = .pending
         case "accepted": self = .accepted
         case "dismissed": self = .dismissed
         case "expired": self = .expired
-        default: self = .pending
+        default: self = .unknown
         }
     }
 }
@@ -179,6 +182,7 @@ public enum GoatBotProposalCopy {
         case .accepted: return ko ? "수락됨" : "Accepted"
         case .dismissed: return ko ? "거절됨" : "Dismissed"
         case .expired: return ko ? "만료됨" : "Expired"
+        case .unknown: return ko ? "처리됨" : "Resolved"
         case .pending:
             if expired { return ko ? "만료됨" : "Expired" }
             return canResolve ? (ko ? "검토 대기 중" : "Awaiting review") : (ko ? "검토 대기 중" : "Awaiting review")

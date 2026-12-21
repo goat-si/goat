@@ -19,7 +19,7 @@ public struct GoatBotChatView: View {
     @State private var proposalsHeight: CGFloat = 0
     @State private var isFindOpen = false
     @State private var findViewModel = ConversationFindViewModel()
-    @State private var scrollTracker = GoatBotFeedScrollTracker()
+    @State var scrollTracker = GoatBotFeedScrollTracker()
     @State private var isFollowingBottom = true
     @State private var topFadeBucket: UInt8 = 0
     @State private var isViewAppeared = false
@@ -330,59 +330,6 @@ public struct GoatBotChatView: View {
         }
     }
 
-    private var initialScrollAnchorKey: String {
-        let chatKey = viewModel.chatID ?? "main"
-        let hasItems = !viewModel.feedItems.isEmpty
-        return "\(chatKey)|\(hasItems)"
-    }
-
-    private func anchorToBottom(proxy: ScrollViewProxy) {
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
-        }
-    }
-
-    /// Stabilizes `LazyVStack` across an inline disclosure expand/collapse (Build 17 real-iPhone
-    /// blank-white viewport culling fix): suspends automatic geometry re-anchors during the collapse
-    /// pass, then performs one clean non-animated settle clamp once layout finishes.
-    private func handleDisclosureToggle(proxy: ScrollViewProxy) {
-        scrollTracker.cancelPendingScroll()
-        scrollTracker.cancelDisclosureSettle()
-        let gen = scrollTracker.anchor.beginDisclosureToggle()
-        scrollTracker.disclosureSettleTask = Task { @MainActor in
-            await Task.yield()
-            await Task.yield()
-            guard !Task.isCancelled else { return }
-            let shouldClamp = scrollTracker.anchor.finishDisclosureToggle(
-                generation: gen,
-                contentFits: scrollTracker.contentFits
-            )
-            if shouldClamp, !viewModel.feedItems.isEmpty {
-                anchorToBottom(proxy: proxy)
-            }
-        }
-    }
-
-    private func loadOlderHistoryPreservingAnchor(proxy: ScrollViewProxy) async {
-        // Anchor on the first stable message row ID (NOT `feedItems.first?.id`, which is an
-        // ephemeral `.dayStamp` that disappears when prepended messages fall within `stampGap`).
-        let anchorID = viewModel.rows.first?.id
-        await viewModel.loadOlderHistory()
-        if let anchorID, !viewModel.rows.isEmpty {
-            proxy.scrollTo(anchorID, anchor: .top)
-        }
-    }
-
-    private func olderHistoryHeader(proxy: ScrollViewProxy) -> some View {
-        GoatBotOlderHistoryHeaderView(
-            viewModel: viewModel,
-            isFollowingBottom: scrollTracker.anchor.isFollowingBottom,
-            onLoadOlder: { Task { await loadOlderHistoryPreservingAnchor(proxy: proxy) } }
-        )
-    }
-
     private var liveScrollFeed: some View {
         let chatID = viewModel.chatID ?? "main"
         let contentWidth = max(0, feedWidth - 2 * GoatBotFullMetrics.feedGutter)
@@ -408,7 +355,6 @@ public struct GoatBotChatView: View {
                         GoatBotChatFeedRows(
                             viewModel: viewModel,
                             width: contentWidth,
-                            splitEagerTrailingWindow: false,
                             isFollowingBottom: isFollowingBottom,
                             scrollViewportSpace: Self.scrollViewportSpace,
                             onDividerFrameChange: { frame in
@@ -591,36 +537,6 @@ public struct GoatBotChatView: View {
                 if topFadeBucket != 0 { topFadeBucket = 0 }
             }
         }
-    }
-
-    private func feedStack(width: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if viewModel.rows.isEmpty, viewModel.loadPhase == .loaded, let bot = viewModel.bot {
-                GoatBotEmptyChatView(
-                    botName: bot.name,
-                    isConnected: bot.isConnected,
-                    isMember: !bot.isMain,
-                    canSend: viewModel.chatCanSend
-                ) { draft in
-                    viewModel.applyStarterDraft(draft)
-                }
-            } else {
-                GoatBotChatFeedContent(
-                    viewModel: viewModel,
-                    width: width - 2 * GoatBotFullMetrics.feedGutter,
-                    isLazy: false
-                )
-            }
-            if viewModel.liveStatus != nil || !viewModel.activeWork.isEmpty {
-                GoatBotLiveStatusFooter(
-                    phase: viewModel.liveStatus,
-                    activeWork: viewModel.activeWork,
-                    staticLayout: true
-                )
-                .padding(.horizontal, GoatBotFullMetrics.feedGutter)
-            }
-        }
-        .padding(.bottom, 12)
     }
 
     private var approvalCards: some View {

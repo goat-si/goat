@@ -447,6 +447,8 @@ public struct GoatBotChatSnapshot: Sendable, Equatable {
     public let questions: [GoatBotQuestionRequest]
     /// Pending bot proposals from `list_bot_proposals` (deduplicated against inline `.proposal` rows).
     public let proposals: [GoatBotProposal]
+    /// Whether this phone pairing holds `orchestration:operate` to resolve proposals (`P2-3`).
+    public let canResolveProposals: Bool
     public let liveStatus: GoatBotLivePhase?
     public let turnRunning: Bool
     /// The unread proactive briefing; only the main bot's main chat has one.
@@ -472,6 +474,7 @@ public struct GoatBotChatSnapshot: Sendable, Equatable {
         approvals: [GoatBotApproval] = [],
         questions: [GoatBotQuestionRequest] = [],
         proposals: [GoatBotProposal] = [],
+        canResolveProposals: Bool = true,
         liveStatus: GoatBotLivePhase? = nil,
         turnRunning: Bool = false,
         briefing: GoatBotBriefing? = nil,
@@ -489,6 +492,7 @@ public struct GoatBotChatSnapshot: Sendable, Equatable {
         self.approvals = approvals
         self.questions = questions
         self.proposals = proposals
+        self.canResolveProposals = canResolveProposals
         self.liveStatus = liveStatus
         self.turnRunning = turnRunning
         self.briefing = briefing

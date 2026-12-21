@@ -749,26 +749,29 @@ final class Build18BotsHubProposalsTests: XCTestCase {
             let params = LiveGoatCoreClientProjections.parseJSONObject(paramsJSON) ?? [:]
             switch method {
             case "list_bot_artifacts":
-                return (false, nil, "unknown variant `list_bot_artifacts`")
+                // P0-1: Real GOAT 2 Rust host scrubs serde's unknown variant and returns `bad_frame` /
+                // `"not a valid list_bot_artifacts frame"` (`connection.rs:338-349`).
+                return (false, nil, "not a valid list_bot_artifacts frame")
             case "artifact_list":
                 return (
                     true,
-                    #"{"artifactList":{"artifacts":[{"artifactId":"art_0123456789abcdef0123456789abcdef","title":"Architecture Plan","kind":"markdown","latestVersion":2,"latestVersionId":"artv_0123456789abcdef0123456789abcdef","createdAtMs":1797897000000,"updatedAtMs":1797897600000}],"nextCursor":null}}"#,
+                    #"{"artifactList":{"artifacts":[{"artifactId":"art_0123456789abcdef0123456789abcdef","title":"Architecture / Auth Plan","kind":"markdown","latestVersion":2,"latestVersionId":"artv_0123456789abcdef0123456789abcdef","createdAtMs":1797897000000,"updatedAtMs":1797897600000},{"artifactId":"art_fedcba9876543210fedcba9876543210","title":"Unhydrated Notes","kind":"markdown","latestVersion":1,"latestVersionId":"artv_fedcba9876543210fedcba9876543210","createdAtMs":1797896000000,"updatedAtMs":1797896000000}],"nextCursor":null}}"#,
                     nil
                 )
             case "artifact_get":
                 if (params["artifactId"] as? String) == "art_0123456789abcdef0123456789abcdef" {
                     return (
                         true,
-                        #"{"artifactDetail":{"artifact":{"artifactId":"art_0123456789abcdef0123456789abcdef","title":"Architecture Plan","kind":"markdown","latestVersion":2,"latestVersionId":"artv_0123456789abcdef0123456789abcdef","createdAtMs":1797897000000,"updatedAtMs":1797897600000},"versions":[{"artifactId":"art_0123456789abcdef0123456789abcdef","version":2,"versionId":"artv_0123456789abcdef0123456789abcdef","contentSha256":"abc","rawBytes":8192,"pinned":false,"change":"patch","createdAtMs":1797897600000}]}}"#,
+                        #"{"artifactDetail":{"artifact":{"artifactId":"art_0123456789abcdef0123456789abcdef","title":"Architecture / Auth Plan","kind":"markdown","latestVersion":2,"latestVersionId":"artv_0123456789abcdef0123456789abcdef","createdAtMs":1797897000000,"updatedAtMs":1797897600000},"versions":[{"artifactId":"art_0123456789abcdef0123456789abcdef","version":2,"versionId":"artv_0123456789abcdef0123456789abcdef","contentSha256":"abc","rawBytes":8192,"pinned":false,"change":"patch","createdAtMs":1797897600000}]}}"#,
                         nil
                     )
                 }
-                return (false, nil, "wrong artifactId")
+                // Simulate failed artifact_get for second item -> sizeBytes MUST stay nil (never fake 0 B).
+                return (false, nil, "not_found")
             case "artifact_read_text":
                 return (
                     true,
-                    ##"{"artifactText":{"artifact":{"artifactId":"art_0123456789abcdef0123456789abcdef","title":"Architecture Plan","kind":"markdown","latestVersion":2,"latestVersionId":"artv_0123456789abcdef0123456789abcdef","createdAtMs":1797897000000,"updatedAtMs":1797897600000},"version":{"artifactId":"art_0123456789abcdef0123456789abcdef","version":2,"versionId":"artv_0123456789abcdef0123456789abcdef","contentSha256":"abc","rawBytes":8192,"pinned":false,"change":"patch","createdAtMs":1797897600000},"text":"# Architecture Plan\nReal hydrated bytes."}}"##,
+                    ##"{"artifactText":{"artifact":{"artifactId":"art_0123456789abcdef0123456789abcdef","title":"Architecture / Auth Plan","kind":"markdown","latestVersion":2,"latestVersionId":"artv_0123456789abcdef0123456789abcdef","createdAtMs":1797897000000,"updatedAtMs":1797897600000},"version":{"artifactId":"art_0123456789abcdef0123456789abcdef","version":2,"versionId":"artv_0123456789abcdef0123456789abcdef","contentSha256":"abc","rawBytes":8192,"pinned":false,"change":"patch","createdAtMs":1797897600000},"text":"# Architecture Plan\nReal hydrated bytes."}}"##,
                     nil
                 )
             default:
@@ -777,10 +780,15 @@ final class Build18BotsHubProposalsTests: XCTestCase {
         }
         let hydratedListing = try await fallbackClient.goatBotListFiles(botID: "env-hub::goat")
         XCTAssertTrue(hydratedListing.supported)
-        XCTAssertEqual(hydratedListing.files.count, 1)
-        XCTAssertEqual(hydratedListing.files[0].relativePath, "markdown/Architecture Plan.md")
+        XCTAssertEqual(hydratedListing.files.count, 2)
+        // P2-4: slash in title sanitized so filename isn't split/truncated.
+        XCTAssertEqual(hydratedListing.files[0].relativePath, "markdown/Architecture - Auth Plan.md")
+        XCTAssertEqual(hydratedListing.files[0].fileName, "Architecture - Auth Plan.md")
         XCTAssertEqual(hydratedListing.files[0].sizeBytes, 8192, "Must hydrate real rawBytes from artifact_get, never 0")
         XCTAssertEqual(hydratedListing.files[0].artifactID, "art_0123456789abcdef0123456789abcdef")
+        // P1-3: unhydrated file reports nil size (omitted in UI), NEVER fake `0 B`.
+        XCTAssertNil(hydratedListing.files[1].sizeBytes)
+        XCTAssertNil(hydratedListing.files[1].sizeLabel)
 
         let hydratedPreview = try await fallbackClient.goatBotReadFilePreview(botID: "env-hub::goat", file: hydratedListing.files[0])
         if case .text(let body, _) = hydratedPreview {
@@ -879,5 +887,159 @@ final class Build18BotsHubProposalsTests: XCTestCase {
         XCTAssertTrue(chatCode.contains(".defaultScrollAnchor(.bottom, for: .initialOffset)"))
         XCTAssertFalse(chatCode.contains("for: .sizeChanges"))
         XCTAssertFalse(chatCode.contains("for: .alignment"))
+    }
+
+    // MARK: - 5. C-Gate R1 Regression Guards (P0-2, P1-1, P1-2, P1-3, P2-2, P2-3)
+
+    @MainActor
+    func testR1_CutoverGateForwardingNeverBypassesLockedGateAndForwardsWhenUnlocked() async throws {
+        func makeCutoverGate(unlocked: Bool) -> BootstrapCutoverGate {
+            let protectedData = ProtectedDataGate(provider: FakeProtectedDataProvider(available: unlocked))
+            let reader = LegacyExpoSecureStoreReader(
+                accessGroup: "test.b18.bots.\(UUID().uuidString)",
+                backend: InMemoryKeychainBackend(),
+                protectedDataGate: protectedData
+            )
+            return BootstrapCutoverGate(
+                migrator: LegacyExpoSecureStoreMigrator(reader: reader, protectedDataGate: protectedData)
+            )
+        }
+
+        // Pair a real LiveGoatCoreClient with a pooled Hub so we can prove sync & async cutover enforcement.
+        let bridge = FakeNativeClientBridge()
+        let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
+        let live = LiveGoatCoreClient(bridge: bridge, identity: .preview, machineStore: store, enableNetworkMonitor: false)
+        let secSock = try await Self.pairHost(client: live, bridge: bridge, environmentID: "env-sec", label: "Secondary", seedByte: 0x61)
+        let hubSock = try await Self.pairHost(client: live, bridge: bridge, environmentID: "env-hub", label: "Hub Mac", seedByte: 0x62)
+        bridge.emitInboundFrame(
+            environmentID: "env-sec",
+            socketID: secSock,
+            rawJSON: #"{"type":"host_status","subId":"hs","poolOwner":{"v":1,"phase":"ready","clusterId":"cl-1","nodeId":"env-hub","generation":"1","rosterRevision":"1","roster":{"main":"goat"}}}"#
+        )
+        bridge.emitInboundFrame(
+            environmentID: "env-hub",
+            socketID: hubSock,
+            rawJSON: #"{"type":"host_status","subId":"hs","poolOwner":{"v":1,"phase":"ready","clusterId":"cl-1","nodeId":"env-hub","generation":"1","rosterRevision":"1","roster":{"main":"goat"}}}"#
+        )
+        await live.waitForDrainIdle()
+
+        let machines = [
+            MachineSummary(id: "env-sec", name: "Secondary", transportLabel: "Pen Relay", status: .online, activeThreadCount: 0),
+            MachineSummary(id: "env-hub", name: "Hub Mac", transportLabel: "Pen Relay", status: .online, activeThreadCount: 0),
+        ]
+
+        // Locked cutover gate: sync Hub target must NOT peek into `live` (falls back to standalone without bypassing gate).
+        let lockedGate = makeCutoverGate(unlocked: false)
+        let lockedClient: any GoatBotClientCalls = CutoverGatedGoatCoreClient(underlying: live, cutoverGate: lockedGate)
+        XCTAssertEqual(lockedClient.goatBotCreationHubTarget(machines: machines, primaryMachineID: "env-sec").target, .standalone)
+
+        // Locked async calls must fail with unlock prompt via `MobileBotForwarding`.
+        do {
+            _ = try await lockedClient.goatBotListProposals(botID: "env-hub::goat")
+            XCTFail("Locked gate must block goatBotListProposals")
+        } catch let error as GoatCoreError {
+            XCTAssertTrue(error.localizedDescription.contains("Unlock your iPhone"), "Unexpected error: \(error)")
+        }
+        do {
+            _ = try await lockedClient.goatBotListFiles(botID: "env-hub::goat")
+            XCTFail("Locked gate must block goatBotListFiles")
+        } catch let error as GoatCoreError {
+            XCTAssertTrue(error.localizedDescription.contains("Unlock your iPhone"), "Unexpected error: \(error)")
+        }
+
+        // Unlocked cutover gate: sync Hub target reaches `live` and resolves `.direct(env-hub)`.
+        let unlockedGate = makeCutoverGate(unlocked: true)
+        _ = await unlockedGate.awaitMigration(waitForUnlock: false)
+        let unlockedClient: any GoatBotClientCalls = CutoverGatedGoatCoreClient(underlying: live, cutoverGate: unlockedGate)
+        XCTAssertEqual(
+            unlockedClient.goatBotCreationHubTarget(machines: machines, primaryMachineID: "env-sec").target,
+            .direct(environmentID: "env-hub", name: "Hub Mac", isHub: true)
+        )
+    }
+
+    @MainActor
+    func testR1_WaitingPoolHostNeverClassifiedStandaloneAndBlocksCreateBot() async throws {
+        let bridge = FakeNativeClientBridge()
+        let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
+        let client = LiveGoatCoreClient(bridge: bridge, identity: .preview, machineStore: store, enableNetworkMonitor: false)
+        let secSock = try await Self.pairHost(client: client, bridge: bridge, environmentID: "env-sec", label: "Secondary", seedByte: 0x71)
+        bridge.emitInboundFrame(
+            environmentID: "env-sec",
+            socketID: secSock,
+            rawJSON: #"{"type":"host_status","subId":"hs","poolOwner":{"v":1,"phase":"waiting","clusterId":"cl-1"}}"#
+        )
+        await client.waitForDrainIdle()
+
+        let snapshot = client.goatBotCreationHubTarget(
+            machines: [MachineSummary(id: "env-sec", name: "Secondary", transportLabel: "Pen Relay", status: .online, activeThreadCount: 0)],
+            primaryMachineID: "env-sec"
+        )
+        XCTAssertEqual(snapshot.target, .waiting)
+        XCTAssertTrue(snapshot.allowedMachines.isEmpty)
+
+        do {
+            _ = try await client.createBotProfile(NewBotRequest(machineID: "env-sec", name: "Ops", purpose: "", shapeID: "round"))
+            XCTFail("Waiting pooled secondary must fail closed without sending create_bot")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("Finding your default machine"))
+        }
+        XCTAssertFalse(bridge.recordedRPCs.contains(where: { $0.method == "create_bot" }))
+    }
+
+    @MainActor
+    func testR1_PathTraversalAndRemoteRelayPreviewRejectedAndOfflineFilesStayIdle() async throws {
+        // P1-2 path-traversal guard
+        XCTAssertTrue(LiveGoatCoreClient.isSafeBotArtifactRelativePath("reports/build18.md"))
+        XCTAssertFalse(LiveGoatCoreClient.isSafeBotArtifactRelativePath("/etc/passwd"))
+        XCTAssertFalse(LiveGoatCoreClient.isSafeBotArtifactRelativePath("../secret.txt"))
+        XCTAssertFalse(LiveGoatCoreClient.isSafeBotArtifactRelativePath("reports/../secret.txt"))
+        XCTAssertFalse(LiveGoatCoreClient.isSafeBotArtifactRelativePath("reports\\secret.txt"))
+        XCTAssertFalse(LiveGoatCoreClient.isSafeBotArtifactRelativePath("reports/a\0b.txt"))
+
+        // P1-2: Remote-relayed Hub bot preview must fail closed (never read from secondary transport host).
+        let bridge = FakeNativeClientBridge()
+        let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
+        let client = LiveGoatCoreClient(bridge: bridge, identity: .preview, machineStore: store, enableNetworkMonitor: false)
+        let secSock = try await Self.pairHost(client: client, bridge: bridge, environmentID: "env-sec", label: "Secondary", seedByte: 0x73)
+        bridge.emitInboundFrame(
+            environmentID: "env-sec",
+            socketID: secSock,
+            rawJSON: #"{"type":"host_status","subId":"hs","poolOwner":{"v":1,"phase":"ready","clusterId":"cl-1","nodeId":"env-remote-hub","generation":"1","rosterRevision":"1","roster":{"main":"goat"}},"poolMain":{"nodeId":"env-remote-hub","botId":"goat"}}"#
+        )
+        await client.waitForDrainIdle()
+        client.frames.botSettings.replaceRemoteHubBotProfiles(
+            transportEnvironmentID: "env-sec",
+            hubNodeID: "env-remote-hub",
+            botObjects: [["botId": "goat", "name": "GOAT Bot", "role": "main", "sessionThreadId": "thr-main"]]
+        )
+        let sampleFile = GoatBotArtifactFile(relativePath: "reports/test.md", sizeBytes: 120, modifiedAt: Date())
+        do {
+            _ = try await client.goatBotReadFilePreview(botID: "env-remote-hub::goat", file: sampleFile)
+            XCTFail("Remote-relayed bot preview must fail closed")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("Pair directly"))
+        }
+        XCTAssertFalse(
+            bridge.recordedRPCs.contains(where: { $0.method == "read_bot_artifact" || $0.method == "artifact_read_text" }),
+            "Remote-relayed bot preview must never send read_bot_artifact or artifact_read_text to secondary host"
+        )
+
+        // P1-3: Offline bot keeps `botFilesPhase == .idle` (not poisoned `.loaded` with empty list).
+        let offlineBot = makeBot(isConnected: false)
+        let service = Build18BotService(
+            bots: [offlineBot],
+            snapshots: ["thread-main": GoatBotChatSnapshot(botID: offlineBot.id, chatID: "thread-main", rows: [], canResolveProposals: false)]
+        )
+        let vm = GoatBotFullViewModel(service: service)
+        await vm.start()
+        for _ in 0..<20 where vm.loadPhase != .loaded { await Task.yield() }
+        await vm.loadBotFiles()
+        XCTAssertEqual(vm.botFilesPhase, .idle)
+
+        // P2-2 & P2-3: Unknown future proposal status decodes as `.unknown` (non-actionable),
+        // and `canResolveProposals == false` blocks resolution on read-only pairings.
+        XCTAssertEqual(GoatBotProposalStatus(wireValue: "future_terminal_state"), .unknown)
+        let pending = GoatBotProposal(proposalID: "p-ro", name: "Ops", purpose: "Checks", reason: "Help", status: .pending)
+        XCTAssertFalse(vm.canResolveProposal(pending))
     }
 }

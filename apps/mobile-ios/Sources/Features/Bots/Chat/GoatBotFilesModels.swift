@@ -83,7 +83,8 @@ public enum GoatBotFileKind: String, Sendable, Equatable, Hashable {
 public struct GoatBotArtifactFile: Identifiable, Sendable, Equatable, Hashable {
     public var id: String { artifactID ?? relativePath }
     public let relativePath: String
-    public let sizeBytes: Int64
+    /// Real file size in bytes when reported by the host (`nil` if unknown — never fabricated as `0`).
+    public let sizeBytes: Int64?
     public let modifiedAt: Date
     public let mimeType: String?
     public let artifactID: String?
@@ -92,7 +93,7 @@ public struct GoatBotArtifactFile: Identifiable, Sendable, Equatable, Hashable {
 
     public init(
         relativePath: String,
-        sizeBytes: Int64,
+        sizeBytes: Int64?,
         modifiedAt: Date,
         mimeType: String? = nil,
         artifactID: String? = nil,
@@ -100,7 +101,7 @@ public struct GoatBotArtifactFile: Identifiable, Sendable, Equatable, Hashable {
         latestVersion: Int? = nil
     ) {
         self.relativePath = relativePath
-        self.sizeBytes = max(0, sizeBytes)
+        self.sizeBytes = sizeBytes.map { max(0, $0) }
         self.modifiedAt = modifiedAt
         self.mimeType = mimeType
         self.artifactID = artifactID
@@ -112,7 +113,7 @@ public struct GoatBotArtifactFile: Identifiable, Sendable, Equatable, Hashable {
     public var folderName: String { GoatBotFilesFormatting.folderName(relativePath) }
     public var isMedia: Bool { GoatBotFilesFormatting.isMedia(relativePath: relativePath, mimeType: mimeType, artifactKind: artifactKind) }
     public var kind: GoatBotFileKind { GoatBotFilesFormatting.classifyKind(relativePath: relativePath, mimeType: mimeType, artifactKind: artifactKind) }
-    public var sizeLabel: String { GoatBotFilesFormatting.sizeLabel(sizeBytes) }
+    public var sizeLabel: String? { sizeBytes.map(GoatBotFilesFormatting.sizeLabel) }
 }
 
 /// Listing response from `list_bot_artifacts` (or hydrated GOAT 2 artifact store).

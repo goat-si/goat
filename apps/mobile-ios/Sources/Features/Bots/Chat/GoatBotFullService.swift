@@ -396,7 +396,8 @@ public actor PreviewGoatBotFullService: GoatBotFullServicing {
     }
 
     public func readBotFilePreview(botID: String, file: GoatBotArtifactFile) async throws -> GoatBotFilePreview {
-        .text("# \(file.fileName)\nPreview from demo workspace (\(file.sizeLabel)).", truncated: false)
+        let sizeDetail = file.sizeLabel.map { " (\($0))" } ?? ""
+        return .text("# \(file.fileName)\nPreview from demo workspace\(sizeDetail).", truncated: false)
     }
 
     private func store(_ current: GoatBotHomeSnapshot, routines: [GoatBotRoutine]) {

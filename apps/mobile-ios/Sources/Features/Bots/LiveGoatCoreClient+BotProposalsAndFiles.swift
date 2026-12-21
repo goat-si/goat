@@ -39,11 +39,13 @@ extension LiveGoatCoreClient {
                 let envSnap = frames.botSettings.snapshot(for: envID)
                 if let ownerNodeID = envSnap.poolOwner?.nodeID ?? frames.catalog.poolOwner(for: envID)?.nodeID {
                     poolReadings[envID] = .ready(ownerNodeID: ownerNodeID)
+                } else if envSnap.poolMembershipObserved {
+                    // P1-1: Auto-Hub host reported `poolOwner` (e.g. `phase: "waiting"` / `"recovering"`) or `poolMain`
+                    // without a ready owner -> NEVER misclassify as `.standalone`.
+                    poolReadings[envID] = .waiting
                 } else if envSnap.poolBrainSupported {
                     if let primary = envSnap.poolBrainPrimaryNodeID ?? envSnap.poolBrainPrimarySetNodeID {
                         poolReadings[envID] = .ready(ownerNodeID: primary)
-                    } else if !envSnap.hostStatusReceived {
-                        poolReadings[envID] = .waiting
                     } else {
                         poolReadings[envID] = .standalone
                     }
@@ -260,9 +262,15 @@ extension LiveGoatCoreClient {
     ) async throws -> GoatBotFilePreview {
         let target = try confirmedBotTarget(botID, thread: nil)
         let state = botSettingsMachineSnapshot()
-        let envID = (state.records[target.botEnvironmentID] != nil && state.statuses[target.botEnvironmentID] == .online)
-            ? target.botEnvironmentID
-            : target.transportEnvironmentID
+        // P1-2: Fail closed on remote relay or when the bot's owning host is not directly online
+        // (never send 1-hop `artifact_read_text` / `read_bot_artifact` to a secondary transport host).
+        guard target.remoteMachine == nil,
+              state.records[target.botEnvironmentID] != nil,
+              state.statuses[target.botEnvironmentID] == .online else {
+            let label = botSettingsDisplayName(for: target.botEnvironmentID, record: state.records[target.botEnvironmentID])
+            throw GoatCoreError.rpcFailure(message: "Pair directly with \(label) to preview bot files.")
+        }
+        let envID = target.botEnvironmentID
         _ = try requireConnectedBotSettingsEnvironment(envID)
 
         if let artifactID = file.artifactID, !artifactID.isEmpty {
@@ -286,6 +294,9 @@ extension LiveGoatCoreClient {
             return .text(text, truncated: false)
         }
 
+        guard Self.isSafeBotArtifactRelativePath(file.relativePath) else {
+            throw GoatCoreError.rpcFailure(message: "Invalid bot file path.")
+        }
         let params: [String: Any] = [
             "relativePath": file.relativePath,
             "offset": 0,
@@ -409,13 +420,18 @@ extension LiveGoatCoreClient {
 
         let files: [GoatBotArtifactFile] = sortedStubs.map { stub in
             let ext = GoatBotFilesFormatting.defaultExtension(forArtifactKind: stub.kind)
-            let baseName = stub.title.isEmpty ? stub.artifactID : stub.title
+            let rawBase = stub.title.isEmpty ? stub.artifactID : stub.title
+            // P2-4: sanitize `/` and `\` in artifact titles so `fileName` never splits/truncates the title.
+            let baseName = rawBase
+                .replacingOccurrences(of: "/", with: "-")
+                .replacingOccurrences(of: "\\", with: "-")
             let hasExt = !(baseName as NSString).pathExtension.isEmpty
             let fileName = (hasExt || ext.isEmpty) ? baseName : "\(baseName).\(ext)"
             let path = "\(stub.kind)/\(fileName)"
             return GoatBotArtifactFile(
                 relativePath: path,
-                sizeBytes: rawBytesByArtifactID[stub.artifactID] ?? 0,
+                // P1-3: nil when not hydrated (items > 40 or failed artifact_get) instead of fake `0 B`.
+                sizeBytes: rawBytesByArtifactID[stub.artifactID],
                 modifiedAt: stub.updatedAt,
                 mimeType: GoatBotFilesFormatting.defaultMimeType(forArtifactKind: stub.kind),
                 artifactID: stub.artifactID,
@@ -441,13 +457,12 @@ extension LiveGoatCoreClient {
                 ?? LiveGoatCoreClientBotSettingsStore.nonEmpty(entry["path"]) else {
                 return nil
             }
-            let size: Int64 = (entry["size"] as? Int64)
+            let size: Int64? = (entry["size"] as? Int64)
                 ?? (entry["sizeBytes"] as? Int64)
                 ?? (entry["size"] as? Int).map(Int64.init)
                 ?? (entry["sizeBytes"] as? Int).map(Int64.init)
                 ?? (entry["size"] as? NSNumber)?.int64Value
                 ?? (entry["sizeBytes"] as? NSNumber)?.int64Value
-                ?? 0
             let modifiedAt: Date = {
                 if let str = entry["modifiedAt"] as? String ?? entry["updatedAt"] as? String,
                    let parsed = RFC3339FastParser.parseDate(str)
@@ -462,7 +477,7 @@ extension LiveGoatCoreClient {
             }()
             return GoatBotArtifactFile(
                 relativePath: relativePath,
-                sizeBytes: max(0, size),
+                sizeBytes: size.map { max(0, $0) },
                 modifiedAt: modifiedAt,
                 mimeType: LiveGoatCoreClientBotSettingsStore.nonEmpty(entry["mimeType"]),
                 artifactID: LiveGoatCoreClientBotSettingsStore.nonEmpty(entry["artifactId"]),
@@ -479,7 +494,8 @@ extension LiveGoatCoreClient {
     ) -> GoatBotFilePreview {
         let status = (root["status"] as? String)?.lowercased() ?? "chunk"
         if status == "too_large" {
-            return .unavailable("File is too large to preview inline (\(file.sizeLabel)).")
+            let sizeDetail = file.sizeLabel.map { " (\($0))" } ?? ""
+            return .unavailable("File is too large to preview inline\(sizeDetail).")
         }
         if status == "not_found" {
             return .unavailable("File is no longer available on the computer.")
@@ -501,9 +517,26 @@ extension LiveGoatCoreClient {
         return .unavailable("Preview unavailable for this file type.")
     }
 
+    /// Client-side path-traversal guard before sending `read_bot_artifact` (`P1-2`).
+    static func isSafeBotArtifactRelativePath(_ path: String) -> Bool {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              !trimmed.hasPrefix("/"),
+              !trimmed.contains("\\"),
+              !trimmed.contains("\0") else {
+            return false
+        }
+        let segments = trimmed.split(separator: "/", omittingEmptySubsequences: false)
+        return !segments.contains { $0.isEmpty || $0 == "." || $0 == ".." }
+    }
+
+    /// Recognizes unsupported `list_bot_artifacts` / `artifact_list` rejections across both legacy and
+    /// GOAT 2 Rust hosts (`connection.rs` emits `code: "bad_frame", message: "not a valid list_bot_artifacts frame"`, `P0-1`).
     private static func isUnsupportedBotArtifactsError(_ error: any Error) -> Bool {
         let lower = error.localizedDescription.lowercased()
-        return lower.contains("unknown variant")
+        return lower.contains("bad_frame")
+            || lower.contains("not a valid ")
+            || lower.contains("unknown variant")
             || lower.contains("not_available")
             || lower.contains("not available")
             || lower.contains("unsupported")
@@ -514,11 +547,13 @@ extension LiveGoatCoreClient {
 
 // MARK: - Shipping-app Forwarding (CutoverGatedGoatCoreClient & DeferredLiveGoatCoreClient)
 
-private func unwrapSyncLiveBotClient(_ client: any GoatCoreClientProtocol) -> LiveGoatCoreClient? {
+/// P0-2: Unwraps synchronously ONLY through `GoatCoreClientForwarding.readyForwardingTarget` so
+/// `BootstrapCutoverGate` is never bypassed and `DeferredLiveGoatCoreClient` is never lazily booted on MainActor.
+private func unwrapReadySyncLiveBotClient(_ client: any GoatCoreClientProtocol) -> LiveGoatCoreClient? {
     if let live = client as? LiveGoatCoreClient { return live }
-    if let gated = client as? CutoverGatedGoatCoreClient { return unwrapSyncLiveBotClient(gated.underlying) }
-    if let deferred = client as? DeferredLiveGoatCoreClient {
-        return deferred.resolveForPenPairing() as? LiveGoatCoreClient
+    if let forwarding = client as? any GoatCoreClientForwarding,
+       let ready = forwarding.readyForwardingTarget {
+        return unwrapReadySyncLiveBotClient(ready)
     }
     return nil
 }
@@ -528,7 +563,7 @@ extension MobileBotForwarding {
         machines: [MachineSummary],
         primaryMachineID: String?
     ) -> BotHubTargetSnapshot {
-        if let live = unwrapSyncLiveBotClient(self) {
+        if let live = unwrapReadySyncLiveBotClient(self) {
             return live.goatBotCreationHubTarget(machines: machines, primaryMachineID: primaryMachineID)
         }
         let online = machines.filter { $0.status.countsAsOnline }.map {

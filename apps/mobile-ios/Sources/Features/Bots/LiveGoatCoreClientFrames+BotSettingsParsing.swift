@@ -16,6 +16,8 @@ extension LiveGoatCoreClientBotSettingsStore {
         let poolBrainPrimaryNodeID: String?
         let poolBrainAnsweringNodeID: String?
         let poolOwner: LiveBotPoolOwner?
+        /// True whenever `poolOwner` or `poolMain` is present (non-null) in `host_status`, even while `phase != "ready"`.
+        let poolPresent: Bool
     }
 
     static func parseHostStatus(_ root: [String: Any]) -> ParsedHostStatus {
@@ -24,6 +26,8 @@ extension LiveGoatCoreClientBotSettingsStore {
             CFGetTypeID($0) == CFBooleanGetTypeID() && $0.boolValue
         } ?? false
         let poolObj = root["poolBrain"] as? [String: Any]
+        let hasPoolOwner = !isAbsentOrNull(root["poolOwner"])
+        let hasPoolMain = !isAbsentOrNull(root["poolMain"])
         return ParsedHostStatus(
             mobileRoutineCrud: mobileRoutineCrud,
             timeZone: root["timeZone"] as? String,
@@ -36,7 +40,8 @@ extension LiveGoatCoreClientBotSettingsStore {
             poolBrainPrimarySetNodeID: parseNodeID(poolObj?["primarySet"]),
             poolBrainPrimaryNodeID: parseNodeID(poolObj?["primary"]),
             poolBrainAnsweringNodeID: parseNodeID(poolObj?["answering"]),
-            poolOwner: LiveBotPoolOwner.parse(from: root)
+            poolOwner: LiveBotPoolOwner.parse(from: root),
+            poolPresent: hasPoolOwner || hasPoolMain
         )
     }
 
