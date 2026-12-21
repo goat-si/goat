@@ -168,12 +168,14 @@ fun PullRequestsScreen(
 
         val openPullRequest: (EnvironmentPullRequestListEntry) -> Unit = { item ->
             keyboard?.hide()
-            val target = PullRequestTarget(
-                environmentId = item.environmentId,
-                projectId = item.entry.projectId,
-                repository = item.entry.repository,
-                number = item.entry.number,
-                host = item.entry.host,
+            val target = holder.resolveOpenTarget(
+                PullRequestTarget(
+                    environmentId = item.environmentId,
+                    projectId = item.entry.projectId,
+                    repository = item.entry.repository,
+                    number = item.entry.number,
+                    host = item.entry.host,
+                ),
             )
             PullRequestListNavigation.open(navigator, target, pushed = pushed, inSplitView = inSplitView)
         }
@@ -185,12 +187,14 @@ fun PullRequestsScreen(
                 PullRequestListActions.ACTION_REQUEST_REVIEW -> {
                     scope.launch {
                         if (holder.verifyRequestReviewAvailable(item)) {
-                            val target = PullRequestTarget(
-                                environmentId = item.environmentId,
-                                projectId = entry.projectId,
-                                repository = entry.repository,
-                                number = entry.number,
-                                host = entry.host,
+                            val target = holder.resolveOpenTarget(
+                                PullRequestTarget(
+                                    environmentId = item.environmentId,
+                                    projectId = entry.projectId,
+                                    repository = entry.repository,
+                                    number = entry.number,
+                                    host = entry.host,
+                                ),
                             )
                             PullRequestListNavigation.requestReview(
                                 navigator,

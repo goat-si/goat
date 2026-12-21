@@ -29,4 +29,8 @@ object PullRequestRefreshSignals {
         val wanted = key(target)
         return changes.filter { it == wanted }.map { }
     }
+
+    /** Emits once per successful write on any currently tracked target (e.g. initial or fallback). */
+    fun changesFor(targets: () -> Collection<PullRequestTarget>): Flow<Unit> =
+        changes.filter { emitted -> targets().any { key(it) == emitted } }.map { }
 }

@@ -83,8 +83,13 @@ class InboxViewModel(
         queueSnapshot: InboxQueueSnapshot?,
         localState: LocalInboxState,
     ): InboxUiState {
-        // S3-02: Exclude items from offline, connecting, and auth-expired hosts.
-        val items = inboxLiveWorkspaceItems(workspace.inboxItems, workspace.hosts)
+        // S3-02 + #6417: Exclude items from offline/connecting/auth-expired hosts and deduplicate fleet fan-in.
+        val items = InboxFleetFanInDedup.deduplicateWorkspaceItems(
+            inboxLiveWorkspaceItems(workspace.inboxItems, workspace.hosts),
+        )
+        val dedupedQueue = queueSnapshot?.let {
+            InboxFleetFanInDedup.deduplicateQueueItems(inboxLiveQueueItems(it.items, workspace.hosts))
+        }
         val hasOfflineHosts = workspace.hosts.any(::inboxHostIsOffline)
         val machineNames = (items.map { it.environmentName } + workspace.hosts.filterNot(::inboxHostIsOffline).map { it.name })
             .filter { it.isNotBlank() }
@@ -95,7 +100,7 @@ class InboxViewModel(
         } else {
             items.filter { it.environmentName == effectiveMachine }
         }
-        val agentRoutedIds = queueSnapshot?.items
+        val agentRoutedIds = dedupedQueue
             ?.asSequence()
             ?.filter { it.routedToAgent }
             ?.mapTo(HashSet()) { it.id }

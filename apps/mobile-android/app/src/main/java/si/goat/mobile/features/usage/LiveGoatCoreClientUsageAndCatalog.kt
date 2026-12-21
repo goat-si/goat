@@ -231,9 +231,10 @@ internal class LiveGoatCoreClientUsageAndCatalog(
         connectedEnvIds: Set<String>,
         fetchedLedgers: Map<String, JSONObject>,
     ): UsageSnapshotData {
+        val limitsSnapshot = synchronized(lock) { HashMap(limitGroupsByEnv) }
         val environments = targetHosts.map { host ->
             val envId = host.environmentId
-            val cachedLimits = synchronized(lock) { limitGroupsByEnv[envId].orEmpty() }
+            val cachedLimits = limitsSnapshot[envId].orEmpty()
             val configured = synchronized(lock) { configuredWidgetProvidersByEnv[envId].orEmpty() }
             val ledger = fetchedLedgers[envId] ?: synchronized(lock) { usageLedgerByEnv[envId] }
             parseLedgerToEnvironmentSummary(
@@ -247,7 +248,13 @@ internal class LiveGoatCoreClientUsageAndCatalog(
                 configured = configured,
             )
         }
-        return UsageSnapshotData(window = window, environments = environments)
+        val fleetOverview = UsageFleetHydrator.buildDefaultFleetOverview(targetHosts, connectedEnvIds)
+        return UsageSnapshotData(
+            window = window,
+            environments = environments,
+            peers = emptyList(),
+            fleetOverview = fleetOverview,
+        )
     }
 
     /** Delegates fleet usage aggregation to Rust `usage_aggregate_fleet_json` (falling back to `UsageAndQueueOpsHandle`). */
