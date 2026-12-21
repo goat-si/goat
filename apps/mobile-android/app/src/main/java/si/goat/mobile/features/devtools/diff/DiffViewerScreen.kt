@@ -44,6 +44,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,6 +58,9 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
@@ -106,6 +110,7 @@ fun DiffViewerScreen(
     val colors = GoatTheme.colors
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
+    val pasteScope = rememberCoroutineScope()
     val storeHolder: DiffViewerDestinationStoreHolder = viewModel()
     val destinationKey = "diff:${coreClient::class.java.name}:${environmentId.orEmpty()}:${threadId.orEmpty()}:${initialScope.name}"
     val viewModel = remember(storeHolder, destinationKey) {
@@ -612,12 +617,19 @@ fun DiffViewerScreen(
             attachments = commentAttachments,
             attachmentError = commentAttachmentError,
             onPasteImageFromClipboard = {
-                val payloads = ReviewCommentPasteLogic.readClipboardImagePayloads(context)
-                val pasted = ReviewCommentPasteLogic.pasteImages(commentAttachments, payloads) { name, bytes ->
-                    ReviewCommentPasteLogic.persistTempImage(context, name, bytes)
+                val snapshot = commentAttachments
+                pasteScope.launch {
+                    val pasted = withContext(Dispatchers.IO) {
+                        val payloads = ReviewCommentPasteLogic.readClipboardImagePayloads(context)
+                        ReviewCommentPasteLogic.pasteImages(snapshot, payloads) { name, bytes ->
+                            ReviewCommentPasteLogic.persistTempImage(context, name, bytes)
+                        }
+                    }
+                    if (showCommentSheet) {
+                        commentAttachments = pasted.attachments
+                        commentAttachmentError = pasted.errorMessage
+                    }
                 }
-                commentAttachments = pasted.attachments
-                commentAttachmentError = pasted.errorMessage
             },
             onRemoveAttachment = { id ->
                 commentAttachments = commentAttachments.filterNot { it.id == id }

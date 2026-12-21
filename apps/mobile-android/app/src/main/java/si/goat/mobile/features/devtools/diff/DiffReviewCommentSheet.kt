@@ -41,7 +41,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -52,7 +51,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 import java.util.UUID
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.GoatSheetGrabber
@@ -161,7 +162,7 @@ object ReviewCommentPasteLogic {
         var error: String? = null
         var addedAny = false
         var skippedUnsupported = false
-        for ((index, raw) in payloads.withIndex()) {
+        for (raw in payloads) {
             if (raw.isEmpty()) continue
             val detected = detectImageFormat(raw)
             if (detected == null) {
@@ -169,7 +170,7 @@ object ReviewCommentPasteLogic {
                 continue
             }
             val (mimeType, ext) = detected
-            val filename = "pasted-image-${next.size + index + 1}.$ext"
+            val filename = "pasted-image-${next.size + 1}.$ext"
             if (raw.size > MAX_IMAGE_BYTES) {
                 error = "$filename exceeds the 10 MB image limit."
                 continue
@@ -178,7 +179,14 @@ object ReviewCommentPasteLogic {
                 error = "You can attach up to $MAX_ATTACHMENTS files per comment."
                 break
             }
-            val uri = uriFactory?.invoke(filename, raw)
+            val uri = if (uriFactory != null) {
+                uriFactory.invoke(filename, raw) ?: run {
+                    error = "Could not save pasted image."
+                    continue
+                }
+            } else {
+                null
+            }
             next.add(
                 ReviewCommentImageAttachment(
                     filename = filename,
@@ -195,6 +203,19 @@ object ReviewCommentPasteLogic {
         return ReviewCommentPasteResult(next, error)
     }
 
+    internal fun readBoundedBytes(stream: InputStream, maxBytes: Int = MAX_IMAGE_BYTES + 1): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var remaining = maxBytes
+        while (remaining > 0) {
+            val read = stream.read(buf, 0, minOf(buf.size, remaining))
+            if (read <= 0) break
+            out.write(buf, 0, read)
+            remaining -= read
+        }
+        return out.toByteArray()
+    }
+
     fun readClipboardImagePayloads(context: Context): List<ByteArray> {
         val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return emptyList()
         val clip = manager.primaryClip ?: return emptyList()
@@ -205,7 +226,7 @@ object ReviewCommentPasteLogic {
             val mime = resolver.getType(uri).orEmpty()
             if (mime.isNotEmpty() && !mime.startsWith("image/", ignoreCase = true)) continue
             val bytes = runCatching {
-                resolver.openInputStream(uri)?.use { it.readBytes() }
+                resolver.openInputStream(uri)?.use { readBoundedBytes(it, MAX_IMAGE_BYTES + 1) }
             }.getOrNull() ?: continue
             if (bytes.isNotEmpty()) out.add(bytes)
         }
@@ -453,7 +474,7 @@ fun ReviewAddCommentSheetBody(
                                     if (onRemoveAttachment != null) {
                                         IconButton(
                                             onClick = { onRemoveAttachment(att.id) },
-                                            modifier = Modifier.size(36.dp),
+                                            modifier = Modifier.size(GoatTokens.MinTouchTarget),
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Rounded.Close,
@@ -517,7 +538,6 @@ fun ReviewAddCommentModalSheet(
     onRemoveAttachment: ((String) -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
-    val context = LocalContext.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = colors.sheet,

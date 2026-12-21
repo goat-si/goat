@@ -17,7 +17,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.features.threads.AttachmentKind
@@ -231,12 +233,17 @@ fun GoatDestinationRegistry.registerDevToolsDestinations(coreClient: GoatCoreCli
                 attachments = attachments,
                 attachmentError = attachmentError,
                 onPasteImageFromClipboard = {
-                    val payloads = ReviewCommentPasteLogic.readClipboardImagePayloads(context)
-                    val pasted = ReviewCommentPasteLogic.pasteImages(attachments, payloads) { name, bytes ->
-                        ReviewCommentPasteLogic.persistTempImage(context, name, bytes)
+                    val snapshot = attachments
+                    scope.launch {
+                        val pasted = withContext(Dispatchers.IO) {
+                            val payloads = ReviewCommentPasteLogic.readClipboardImagePayloads(context)
+                            ReviewCommentPasteLogic.pasteImages(snapshot, payloads) { name, bytes ->
+                                ReviewCommentPasteLogic.persistTempImage(context, name, bytes)
+                            }
+                        }
+                        attachments = pasted.attachments
+                        attachmentError = pasted.errorMessage
                     }
-                    attachments = pasted.attachments
-                    attachmentError = pasted.errorMessage
                 },
                 onRemoveAttachment = { id ->
                     attachments = attachments.filterNot { it.id == id }

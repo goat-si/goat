@@ -506,7 +506,7 @@ class DiffViewerViewModel(
             when (result) {
                 is CoreActionResult.Accepted, is CoreActionResult.QueuedOffline -> {
                     val postedPath = resolvedPath.orEmpty()
-                    val created = PrReviewCommentItem("local-${UUID.randomUUID()}", "You", trimmed, postedPath, target?.unifiedLineNumber, false)
+                    val created = PrReviewCommentItem("local-${UUID.randomUUID()}", "You", effectiveBody, postedPath, target?.unifiedLineNumber, false)
                     if (postedPath.isNotEmpty()) localCommentsByFile.getOrPut(postedPath) { mutableListOf() }.add(created)
                     ReviewCommentSelectionStore.clear()
                     val delegated = target != null && onAcceptedInlineComment != null
@@ -519,7 +519,7 @@ class DiffViewerViewModel(
                                 environmentId = envId,
                                 threadId = rawTid,
                                 target = target,
-                                commentBody = trimmed,
+                                commentBody = effectiveBody,
                                 cachedPrRef = resolveLinkedPrRef(),
                             )
                         } else {
@@ -544,7 +544,7 @@ class DiffViewerViewModel(
                     // Dispatch delegated callback strictly AFTER sendMessage succeeds and banner is written
                     // so rejected thread sends never post to PR and PR outcomes are never overwritten.
                     if (delegated) {
-                        onAcceptedInlineComment?.invoke(target!!, trimmed)
+                        onAcceptedInlineComment?.invoke(target!!, effectiveBody)
                     }
                 }
                 is CoreActionResult.Rejected -> _uiState.update { it.copy(isSubmittingComment = false, actionBannerMessage = result.message.ifBlank { result.reason ?: "Failed to submit review comment." }) }

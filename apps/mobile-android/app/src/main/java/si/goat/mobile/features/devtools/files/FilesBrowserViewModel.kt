@@ -64,6 +64,7 @@ class FilesBrowserViewModel(
     private var treeGeneration = 0L
     private var previewGeneration = 0L
     private var searchGeneration = 0L
+    private var refreshGeneration = 0L
     private var searchJob: Job? = null
     private var requestedPreviewStartLine = 1
     private var requestedPreviewEndLine = DEFAULT_PAGE_LINES
@@ -264,8 +265,9 @@ class FilesBrowserViewModel(
 
     fun load() {
         val gen = ++treeGeneration
+        ++refreshGeneration
         val dirPath = _uiState.value.currentDirectoryPath
-        _uiState.update { it.copy(treeState = FilesBrowserLoadState.Loading, actionErrorMessage = null) }
+        _uiState.update { it.copy(treeState = FilesBrowserLoadState.Loading, isRefreshing = false, actionErrorMessage = null) }
         activeScope.launch {
             val liveRpc = activeClient as? LiveViewHostRpc
             val res = if (liveRpc != null) listEntriesLive(liveRpc, dirPath) else activeClient.loadFilesSnapshot(threadId, dirPath)
@@ -297,6 +299,7 @@ class FilesBrowserViewModel(
     }
 
     fun refresh() {
+        val refreshGen = ++refreshGeneration
         val currentState = _uiState.value
         if (currentState.isSearchActive) {
             val trimmed = currentState.searchQuery.trim()
@@ -318,7 +321,7 @@ class FilesBrowserViewModel(
                         }
                     }
                 } finally {
-                    if (gen == searchGeneration) _uiState.update { if (it.isRefreshing) it.copy(isRefreshing = false) else it }
+                    if (refreshGen == refreshGeneration) _uiState.update { if (it.isRefreshing) it.copy(isRefreshing = false) else it }
                 }
             }
             return
@@ -368,7 +371,7 @@ class FilesBrowserViewModel(
                     }
                 }
             } finally {
-                if (gen == treeGeneration) _uiState.update { if (it.isRefreshing) it.copy(isRefreshing = false) else it }
+                if (refreshGen == refreshGeneration) _uiState.update { if (it.isRefreshing) it.copy(isRefreshing = false) else it }
             }
         }
     }
@@ -379,12 +382,14 @@ class FilesBrowserViewModel(
             return
         }
         val navPreviewGen = ++previewGeneration
+        ++refreshGeneration
         requestedPreviewStartLine = 1
         requestedPreviewEndLine = DEFAULT_PAGE_LINES
         _uiState.update {
             it.copy(
                 selectedFilePath = null,
                 highlightedLine = null,
+                isRefreshing = false,
                 previewState = FilePreviewLoadState.Idle,
                 richMediaState = WorkspaceRichMediaState.Idle,
                 actionErrorMessage = null,
@@ -427,7 +432,8 @@ class FilesBrowserViewModel(
             return
         }
         val gen = ++treeGeneration
-        _uiState.update { it.copy(actionErrorMessage = null) }
+        ++refreshGeneration
+        _uiState.update { it.copy(isRefreshing = false, actionErrorMessage = null) }
         val nextExpanded = !entry.expanded
         activeScope.launch {
             val liveRpc = activeClient as? LiveViewHostRpc
@@ -711,14 +717,15 @@ class FilesBrowserViewModel(
     fun updateSearchQuery(query: String) {
         val trimmed = query.trim()
         val gen = ++searchGeneration
+        ++refreshGeneration
         searchJob?.cancel()
         searchJob = null
         if (trimmed.isEmpty()) {
-            _uiState.update { it.copy(searchQuery = query, searchResults = emptyList(), isSearching = false) }
+            _uiState.update { it.copy(searchQuery = query, searchResults = emptyList(), isSearching = false, isRefreshing = false) }
             return
         }
         _uiState.update {
-            it.copy(searchQuery = query, searchResults = emptyList(), isSearching = true, actionErrorMessage = null)
+            it.copy(searchQuery = query, searchResults = emptyList(), isSearching = true, isRefreshing = false, actionErrorMessage = null)
         }
         searchJob = activeScope.launch {
             if (searchDebounceMs > 0L) {

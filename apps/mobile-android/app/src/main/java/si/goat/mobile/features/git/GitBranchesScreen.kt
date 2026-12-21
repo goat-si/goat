@@ -132,6 +132,7 @@ class GitBranchesController(
     val uiState: StateFlow<GitBranchesUiState> = _uiState.asStateFlow()
 
     private val loadedCursors = mutableSetOf<Int?>()
+    private var loadGeneration = 0L
     private var liveSubscriptionJob: Job? = null
     private var liveBaselineSeeded = false
     private var lastAppliedBranchesByCwd: Map<String, VcsBranchChangedEvent> = emptyMap()
@@ -164,6 +165,7 @@ class GitBranchesController(
     }
 
     fun load(refresh: Boolean = false) {
+        val gen = ++loadGeneration
         loadedCursors.clear()
         loadedCursors += null
         scope.launch {
@@ -175,9 +177,10 @@ class GitBranchesController(
             }
             try {
                 when (val statusResult = gitHostCalls.loadGitStatus(ref.environmentId, ref.threadId, refresh = refresh)) {
-                    is CoreValueResult.Success -> _uiState.update { it.copy(status = statusResult.value) }
-                    is CoreValueResult.Failure -> actionStore.showError(ref, statusResult.message)
+                    is CoreValueResult.Success -> if (gen == loadGeneration) _uiState.update { it.copy(status = statusResult.value) }
+                    is CoreValueResult.Failure -> if (gen == loadGeneration) actionStore.showError(ref, statusResult.message)
                 }
+                if (gen != loadGeneration) return@launch
                 when (
                     val pageResult = gitHostCalls.listGitBranches(
                         environmentId = ref.environmentId,
@@ -189,6 +192,7 @@ class GitBranchesController(
                     )
                 ) {
                     is CoreValueResult.Success -> {
+                        if (gen != loadGeneration) return@launch
                         val page = pageResult.value
                         _uiState.update {
                             it.copy(
@@ -201,12 +205,13 @@ class GitBranchesController(
                         }
                     }
                     is CoreValueResult.Failure -> {
+                        if (gen != loadGeneration) return@launch
                         _uiState.update { it.copy(hasLoadedFirstPage = true, isLoadingFirstPage = false, isRefreshing = false) }
                         actionStore.showError(ref, pageResult.message)
                     }
                 }
             } finally {
-                _uiState.update { if (it.isRefreshing) it.copy(isRefreshing = false) else it }
+                if (gen == loadGeneration) _uiState.update { if (it.isRefreshing) it.copy(isRefreshing = false) else it }
             }
         }
     }

@@ -354,16 +354,17 @@ class PullRequestDetailViewModel(
             )
         }
         scope.launch(dispatcher) {
-            var settled = false
+            var trackerFinished = false
             try {
                 val curTarget = activeTarget
                 val result = coreClient.setPullRequestReaction(
                     PullRequestReactionInput(ref = curTarget.ref, content = content, reacted = reacted, subjectId = null),
                 )
-                settled = true
                 when (result) {
                     is CoreValueResult.Failure -> {
-                        if (reactionTracker.finish(content, seq)) {
+                        val owned = reactionTracker.finish(content, seq)
+                        trackerFinished = true
+                        if (owned) {
                             _state.update {
                                 it.copy(
                                     pendingReactions = it.pendingReactions - content,
@@ -376,14 +377,16 @@ class PullRequestDetailViewModel(
                         if (reactionTracker.isLatest(content, seq)) {
                             coreClient.invalidatePullRequests(curTarget.environmentId, curTarget.ref)
                             reactionTracker.finish(content, seq)
+                            trackerFinished = true
                             reloadActivityOnly()
                         } else {
                             reactionTracker.finish(content, seq)
+                            trackerFinished = true
                         }
                     }
                 }
             } finally {
-                if (!settled && reactionTracker.finish(content, seq)) {
+                if (!trackerFinished && reactionTracker.finish(content, seq)) {
                     _state.update { it.copy(pendingReactions = it.pendingReactions - content) }
                 }
             }

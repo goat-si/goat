@@ -107,6 +107,7 @@ fun NoteDestination(
         mutableStateOf(TextFieldValue(text, TextRange(start, end)))
     }
     var saving by remember(environmentId, path) { mutableStateOf(false) }
+    var autosaving by remember(environmentId, path) { mutableStateOf(false) }
     var deleting by remember(environmentId, path) { mutableStateOf(false) }
     var restored by remember(environmentId, path) { mutableStateOf(false) }
     var error by rememberSaveable(environmentId, path) { mutableStateOf<String?>(null) }
@@ -122,7 +123,8 @@ fun NoteDestination(
     val editing = editorState.editing
     val showSourceInToolbar = editorState.showSourceInToolbar
     val dirty = editorState.dirty
-    val busy = saving || deleting
+    val blockingSave = saving && !autosaving
+    val busy = blockingSave || deleting
     val connected = access.connected && hostOnline
     val canWrite = canEditNoteDraft(access.canWrite, connected, access.knownEnvironment)
     val canStart = access.canWrite && connected
@@ -207,49 +209,55 @@ fun NoteDestination(
     BackHandler(enabled = dirty || saving) { requestBack() }
 
     fun save(nextBody: String, nextStatus: NoteStatus, exitEditMode: Boolean = true) {
-        if (!canWrite || deleting) return
+        if (!canWrite || deleting || saving) return
+        val isAuto = !exitEditMode
+        saving = true
+        autosaving = isAuto
         scope.launch {
-            saving = true
-            if (exitEditMode) {
-                updateBody(TextFieldValue(nextBody, TextRange(nextBody.length)))
-            }
-            editorState = editorState.copy(status = nextStatus)
-            val edit = NoteEdit(
-                environmentId = environmentId,
-                path = path,
-                body = nextBody,
-                status = nextStatus,
-                baseRevision = editorState.baseRevision,
-                localUpdatedAt = System.currentTimeMillis(),
-            )
-            val continues = editorState.savedSnapshot
-            val stored = runCatching { outboxController.enqueue(edit, continues) }
-                .onSuccess { nextBase ->
-                    editorState = editorState.copy(baseRevision = nextBase)
+            try {
+                if (exitEditMode) {
+                    updateBody(TextFieldValue(nextBody, TextRange(nextBody.length)))
                 }
-                .onFailure { err ->
-                    editorState = editorState.copy(dirty = true)
-                    error = notesErrorMessage(err).resolve(context.resources)
-                }
-                .isSuccess
-            if (stored) {
-                editorState = editorState.copy(
-                    savedSnapshotBody = nextBody,
-                    savedSnapshotStatus = nextStatus,
+                editorState = editorState.copy(status = nextStatus)
+                val edit = NoteEdit(
+                    environmentId = environmentId,
+                    path = path,
+                    body = nextBody,
+                    status = nextStatus,
+                    baseRevision = editorState.baseRevision,
+                    localUpdatedAt = System.currentTimeMillis(),
                 )
-                if (bodyField.text == nextBody && editorState.status == nextStatus) {
-                    editorState = if (exitEditMode) {
-                        editorState.copy(dirty = false, editing = false)
-                    } else {
-                        editorState.copy(dirty = false)
+                val continues = editorState.savedSnapshot
+                val stored = runCatching { outboxController.enqueue(edit, continues) }
+                    .onSuccess { nextBase ->
+                        editorState = editorState.copy(baseRevision = nextBase)
                     }
+                    .onFailure { err ->
+                        editorState = editorState.copy(dirty = true)
+                        error = notesErrorMessage(err).resolve(context.resources)
+                    }
+                    .isSuccess
+                if (stored) {
+                    editorState = editorState.copy(
+                        savedSnapshotBody = nextBody,
+                        savedSnapshotStatus = nextStatus,
+                    )
+                    if (bodyField.text == nextBody && editorState.status == nextStatus) {
+                        editorState = if (exitEditMode) {
+                            editorState.copy(dirty = false, editing = false)
+                        } else {
+                            editorState.copy(dirty = false)
+                        }
+                    }
+                    error = null
+                    runCatching {
+                        flushNotesOutbox(coreClient, environmentId) { access.canWrite && connected }
+                    }.onFailure { err -> error = notesErrorMessage(err).resolve(context.resources) }
                 }
-                error = null
-                runCatching {
-                    flushNotesOutbox(coreClient, environmentId) { access.canWrite && connected }
-                }.onFailure { err -> error = notesErrorMessage(err).resolve(context.resources) }
+            } finally {
+                saving = false
+                autosaving = false
             }
-            saving = false
         }
     }
 
@@ -434,7 +442,14 @@ fun NoteDestination(
                                 }
                                 updateBody(next, markDirty = textChanged)
                             },
-                            enabled = canWrite && !saving && restored && row?.state != NoteOutboxState.CONFLICT,
+                            enabled = isNoteEditorInputEnabled(
+                                canWrite = canWrite,
+                                saving = saving,
+                                autosaving = autosaving,
+                                deleting = deleting,
+                                restored = restored,
+                                hasConflict = row?.state == NoteOutboxState.CONFLICT,
+                            ),
                         )
                     } else {
                         NoteMarkdownReader(
@@ -664,6 +679,19 @@ internal fun shouldTriggerNoteAutosave(
     deleting: Boolean,
     hasConflict: Boolean,
 ): Boolean = editing && dirty && canWrite && restored && !saving && !deleting && !hasConflict
+
+/**
+ * Keeps `NoteMarkdownEditor` interactive during background debounced autosave so Android never
+ * tears down `TextInputSession` / Korean IME composition mid-typing (C-Gate P1 #1).
+ */
+internal fun isNoteEditorInputEnabled(
+    canWrite: Boolean,
+    saving: Boolean,
+    autosaving: Boolean,
+    deleting: Boolean,
+    restored: Boolean,
+    hasConflict: Boolean,
+): Boolean = canWrite && !deleting && !(saving && !autosaving) && restored && !hasConflict
 
 /**
  * Resolves the paired transport hub environment ID for Pen HTTP `/api/assets/...` downloads when

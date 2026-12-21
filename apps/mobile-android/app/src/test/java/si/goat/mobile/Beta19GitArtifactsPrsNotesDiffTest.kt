@@ -85,6 +85,7 @@ import si.goat.mobile.features.inbox.ReviewDecisionsRepository
 import si.goat.mobile.features.notes.LiveNotesHostCalls
 import si.goat.mobile.features.notes.NOTE_AUTOSAVE_DEBOUNCE_MS
 import si.goat.mobile.features.notes.NoteWriteRequest
+import si.goat.mobile.features.notes.isNoteEditorInputEnabled
 import si.goat.mobile.features.notes.shouldTriggerNoteAutosave
 import si.goat.mobile.features.prs.data.PullRequestAction
 import si.goat.mobile.features.prs.data.PullRequestActionInput
@@ -594,6 +595,11 @@ class Beta19GitArtifactsPrsNotesDiffTest {
         assertFalse(shouldTriggerNoteAutosave(editing = true, dirty = true, canWrite = true, restored = true, saving = true, deleting = false, hasConflict = false))
         assertFalse(shouldTriggerNoteAutosave(editing = true, dirty = true, canWrite = true, restored = true, saving = false, deleting = true, hasConflict = false))
         assertFalse(shouldTriggerNoteAutosave(editing = true, dirty = true, canWrite = true, restored = true, saving = false, deleting = false, hasConflict = true))
+
+        // C-Gate P1 #1: background autosave must keep NoteMarkdownEditor enabled (preserves IME composition);
+        // explicit blocking save disables input.
+        assertTrue(isNoteEditorInputEnabled(canWrite = true, saving = true, autosaving = true, deleting = false, restored = true, hasConflict = false))
+        assertFalse(isNoteEditorInputEnabled(canWrite = true, saving = true, autosaving = false, deleting = false, restored = true, hasConflict = false))
     }
 
     @Test
@@ -820,5 +826,88 @@ class Beta19GitArtifactsPrsNotesDiffTest {
         assertEquals("Review comment with image must use sendMessageWithOptions", 1, sentWithAttachments.size)
         assertEquals(1, sentWithAttachments.single().second.size)
         assertEquals("image/png", sentWithAttachments.single().second.single().mimeType)
+
+        // C-Gate P1 #3: image-only review comment passes non-blank effectiveBody to callback & local comment list.
+        var delegatedBody: String? = null
+        diffVm.submitReviewComment(
+            target = target,
+            commentBody = "   ",
+            postToLinkedPr = false,
+            onAcceptedInlineComment = { _, body -> delegatedBody = body },
+            attachments = goodPaste.attachments,
+        )
+        advanceUntilIdle()
+        assertEquals("Attached 1 image(s).", delegatedBody)
+
+        // C-Gate P2 #4: sequential naming without index double-counting, bounded stream reads, and failed uriFactory.
+        val multi = ReviewCommentPasteLogic.pasteImages(emptyList(), listOf(pngBytes, jpegBytes, gifBytes))
+        assertEquals(listOf("pasted-image-1.png", "pasted-image-2.jpg", "pasted-image-3.gif"), multi.attachments.map { it.filename })
+
+        val failedUri = ReviewCommentPasteLogic.pasteImages(emptyList(), listOf(pngBytes)) { _, _ -> null }
+        assertTrue("Failed temp-file persist must NOT append broken uriString=null attachment", failedUri.attachments.isEmpty())
+        assertNotNull(failedUri.errorMessage)
+
+        val bounded = ReviewCommentPasteLogic.readBoundedBytes(java.io.ByteArrayInputStream(ByteArray(128)), maxBytes = 16)
+        assertEquals(16, bounded.size)
+    }
+
+    @Test
+    fun cGateRegressions_filesPtrInteractionClearsRefreshingAndReactionInvalidationErrorCleansUp() = runTest(mainTestDispatcher) {
+        // C-Gate P1 #2: interrupting an in-flight FilesBrowserViewModel.refresh() must not stick isRefreshing=true.
+        val treeGate = CompletableDeferred<CoreValueResult<si.goat.mobile.features.devtools.FilesSnapshot>>()
+        val preview = PreviewGoatCoreClient()
+        val gatedFilesClient = object : GoatCoreClient by preview {
+            override suspend fun invalidateFilePath(threadId: String?, path: String) = treeGate.await()
+        }
+        val filesVm = FilesBrowserViewModel(threadId = "thr-1", coreClient = gatedFilesClient, scope = this, searchDebounceMs = 0L)
+        filesVm.load()
+        advanceUntilIdle()
+        filesVm.refresh()
+        assertTrue(filesVm.uiState.value.isRefreshing)
+        filesVm.updateSearchQuery("foo")
+        assertFalse("updateSearchQuery during PTR must clear isRefreshing", filesVm.uiState.value.isRefreshing)
+        treeGate.complete(preview.loadFilesSnapshot("thr-1", ""))
+        advanceUntilIdle()
+        assertFalse(filesVm.uiState.value.isRefreshing)
+
+        // C-Gate P2 #6: invalidatePullRequests throwing inside toggleReaction must still clear reactionTracker/pendingReactions.
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val target = PullRequestTarget("host-mac-lan", "proj-goat", "goat-si/goat", 6537)
+        val throwingPrClient = object : GoatCoreClient by preview {
+            override suspend fun setPullRequestReaction(input: PullRequestReactionInput) = CoreValueResult.Success(Unit)
+            override suspend fun invalidatePullRequests(environmentId: String, ref: PullRequestRef?): CoreValueResult<Unit> {
+                throw kotlinx.coroutines.CancellationException("Simulated invalidate cancellation")
+            }
+        }
+        val prVm = PullRequestDetailViewModel(target, throwingPrClient, ThreadDraftStore(), testChildScope(), dispatcher)
+        advanceUntilIdle()
+        prVm.toggleReaction(PullRequestReactionContent.ROCKET, reacted = true)
+        advanceUntilIdle()
+        assertTrue(
+            "pendingReactions must be cleaned up if invalidatePullRequests throws",
+            prVm.state.value.pendingReactions.isEmpty(),
+        )
+
+        // C-Gate P2 #7: older GitOverviewController.load(false) finishing after load(true) must not clobber refresh.
+        GitActionStateStore.clearAllForTest()
+        val gitRef = GoatThreadRef("env-1", "thr-race")
+        val oldLoadGate = CompletableDeferred<CoreValueResult<si.goat.mobile.features.git.GitThreadStatusSnapshot>>()
+        val newRefreshGate = CompletableDeferred<CoreValueResult<si.goat.mobile.features.git.GitThreadStatusSnapshot>>()
+        val raceGitHost = object : si.goat.mobile.features.git.GitHostCalls {
+            override suspend fun loadGitStatus(environmentId: String, threadId: String, refresh: Boolean) =
+                if (refresh) newRefreshGate.await() else oldLoadGate.await()
+        }
+        val overview = GitOverviewController(gitRef, raceGitHost, this)
+        overview.load(refresh = false)
+        overview.load(refresh = true)
+        oldLoadGate.complete(CoreValueResult.Success(si.goat.mobile.features.git.GitThreadStatusSnapshot(refName = "stale-branch")))
+        advanceUntilIdle()
+        assertTrue("Stale load(false) must NOT clear newer refresh's isRefreshing", overview.uiState.value.isRefreshing)
+        assertNull("Stale load(false) must NOT overwrite status", overview.uiState.value.status)
+        newRefreshGate.complete(CoreValueResult.Success(si.goat.mobile.features.git.GitThreadStatusSnapshot(refName = "fresh-branch")))
+        advanceUntilIdle()
+        assertFalse(overview.uiState.value.isRefreshing)
+        assertEquals("fresh-branch", overview.uiState.value.status?.refName)
+        GitActionStateStore.clearAllForTest()
     }
 }
