@@ -49,16 +49,21 @@ fn is_gsb1_control_eligible(text: &str) -> bool {
         return false;
     }
     // Never tunnel transport negotiation handshakes inside GSB1; fast-path skip JSON parsing
-    // unless the payload mentions `transport_negotiate`.
-    if text.contains("transport_negotiate") {
+    // unless the payload mentions `transport_negotiate` or contains `\u` JSON Unicode escapes
+    // (preventing `\u005f` bypasses). Fail closed to UTF-8 text if the JSON envelope cannot parse.
+    if text.contains("transport_negotiate") || text.contains("\\u") {
         let peek = super::super::ingest::parser::peek_frame_envelope(text);
-        if let Some(env) = peek.envelope.as_ref()
-            && matches!(
-                env.kind_str().as_ref(),
-                "transport_negotiate" | "transport_negotiated"
-            )
-        {
-            return false;
+        match peek.envelope.as_ref() {
+            None => return false,
+            Some(env)
+                if matches!(
+                    env.kind_str().as_ref(),
+                    "transport_negotiate" | "transport_negotiated"
+                ) =>
+            {
+                return false;
+            }
+            Some(_) => {}
         }
     }
     true
@@ -211,6 +216,7 @@ impl MegazordInner {
             metrics: AtomicBoundaryMetrics::default(),
             listener_failures: AtomicU64::new(0),
             cache_writes_enabled: AtomicBool::new(true),
+            v2_migration_sealed: AtomicBool::new(false),
         });
 
         inner.cold_start_migrate_and_hydrate(&conv_db_path, &resolved_shell_store_path);
@@ -666,6 +672,24 @@ impl MegazordInner {
             let _ = slot.session.append_and_maybe_finish("", true);
         }
         Ok(count)
+    }
+
+    pub(crate) fn mark_env_card_persist_failed(&self, environment_id: &str) {
+        if let Ok(mut guard) = self.lock_runtime() {
+            guard.mark_env_card_persist_failed(environment_id);
+        }
+    }
+
+    pub(crate) fn clear_env_card_persist_failed(&self, environment_id: &str) {
+        if let Ok(mut guard) = self.lock_runtime() {
+            guard.clear_env_card_persist_failed(environment_id);
+        }
+    }
+
+    pub(crate) fn is_env_card_persist_failed(&self, environment_id: &str) -> bool {
+        self.lock_runtime().map_or(true, |guard| {
+            guard.is_env_card_persist_failed(environment_id)
+        })
     }
 
     pub(crate) fn managed_socket_info_internal(

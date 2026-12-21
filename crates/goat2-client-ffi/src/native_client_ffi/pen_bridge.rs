@@ -47,11 +47,20 @@ fn path_from_u8(v: u8) -> PenPathKind {
     }
 }
 
+/// Monotonic per-open token fencing `managed_socket_policies` against duplicate opens and
+/// delayed `on_close` callbacks when a `socket_id` is reused (`P1-3`).
+static NEXT_BRIDGE_POLICY_TOKEN: AtomicU64 = AtomicU64::new(1);
+
+pub(crate) fn next_managed_socket_policy_token() -> u64 {
+    NEXT_BRIDGE_POLICY_TOKEN.fetch_add(1, Ordering::SeqCst)
+}
+
 /// Internal Rust implementation of [`PenSocketListener`] holding a `Weak<MegazordInner>` so
 /// dropping [`super::NativeClientHandle`] never leaks a reference cycle.
 pub(crate) struct InternalPenSocketBridge {
     inner: Weak<MegazordInner>,
     environment_id: String,
+    policy_token: u64,
     is_speech: bool,
     include_schema_binary: bool,
     auto_reply_ping: bool,
@@ -107,10 +116,31 @@ impl InternalPenSocketBridge {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn new_with_options(
         inner: Weak<MegazordInner>,
         environment_id: String,
         initial_now_ms: u64,
+        is_speech: bool,
+        options: FfiManagedSocketOptions,
+        listener: Option<Arc<dyn ManagedSocketListener>>,
+    ) -> Self {
+        Self::new_with_options_and_token(
+            inner,
+            environment_id,
+            initial_now_ms,
+            next_managed_socket_policy_token(),
+            is_speech,
+            options,
+            listener,
+        )
+    }
+
+    pub(crate) fn new_with_options_and_token(
+        inner: Weak<MegazordInner>,
+        environment_id: String,
+        initial_now_ms: u64,
+        policy_token: u64,
         is_speech: bool,
         options: FfiManagedSocketOptions,
         listener: Option<Arc<dyn ManagedSocketListener>>,
@@ -120,17 +150,20 @@ impl InternalPenSocketBridge {
             environment_id,
             initial_now_ms,
             Self::system_now_ms(),
+            policy_token,
             is_speech,
             options,
             listener,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn with_wall_clock(
         inner: Weak<MegazordInner>,
         environment_id: String,
         initial_now_ms: u64,
         started_wall_ms: u64,
+        policy_token: u64,
         is_speech: bool,
         options: FfiManagedSocketOptions,
         listener: Option<Arc<dyn ManagedSocketListener>>,
@@ -138,6 +171,7 @@ impl InternalPenSocketBridge {
         Self {
             inner,
             environment_id,
+            policy_token,
             is_speech,
             include_schema_binary: options.include_schema_binary,
             auto_reply_ping: options.auto_reply_ping,
@@ -278,8 +312,9 @@ impl PenSocketListener for InternalPenSocketBridge {
                 .offer_zstd_for_socket(&socket_id, req_id, self.include_schema_binary);
         }
         if let Ok(mut guard) = inner.lock_runtime() {
-            guard.record_managed_socket_policy(
+            guard.upsert_managed_socket_policy_fenced(
                 socket_id.clone(),
+                self.policy_token,
                 self.include_schema_binary,
                 self.is_speech,
             );
@@ -373,7 +408,7 @@ impl PenSocketListener for InternalPenSocketBridge {
         let now_ms = self.current_ts_ms();
 
         if let Ok(mut guard) = inner.lock_runtime() {
-            guard.clear_managed_socket_policy(&event.socket_id);
+            guard.clear_managed_socket_policy_if_token(&event.socket_id, self.policy_token);
             guard.upsert_managed_socket_info(FfiManagedSocketInfo {
                 environment_id: self.environment_id.clone(),
                 socket_id: event.socket_id.clone(),

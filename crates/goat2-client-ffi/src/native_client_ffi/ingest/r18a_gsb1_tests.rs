@@ -488,3 +488,137 @@ fn r18a_send_text_auto_routes_gsb1_when_negotiated_and_falls_back_to_utf8_text()
     let rep = handle.shutdown(4_000).expect("shutdown");
     assert!(rep.safe_to_suspend);
 }
+
+#[test]
+fn r18a_cgate_p1_3_duplicate_open_preserves_live_policy_and_p2_1_unicode_escape_stays_text() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let conv_path = dir.path().join("gsb1_fence.sqlite");
+    let mut cfg = default_native_client_config(conv_path.to_string_lossy().into_owned());
+    cfg.pen_transport.channel = PenChannel::Release;
+    cfg.pen_transport.pq_mode = PenPqMode::Off;
+    cfg.pen_transport.allow_loopback_direct = true;
+    cfg.pen_transport.enforce_relay_allowlist = false;
+
+    let handle = NativeClientHandle::new(cfg).expect("new handle");
+    let phone = PenIdentity::generate().expect("phone identity");
+    let server = LoopbackPenWsServer::start(true, false);
+
+    let (open_tx, open_rx) = mpsc::channel();
+    let (grant_tx, grant_rx) = mpsc::channel();
+    let waiter = Arc::new(OpenAndGrantWaiter {
+        opened_tx: Mutex::new(Some(open_tx)),
+        granted_tx: Mutex::new(Some(grant_tx)),
+    });
+    handle
+        .open_managed_socket_with_options(
+            "env-fence".into(),
+            open_options_for("sock-fence", &phone, &server),
+            FfiManagedSocketOptions {
+                include_schema_binary: true,
+                passthrough_mode: FfiManagedPassthroughMode::UnhandledOnly,
+                auto_reply_ping: true,
+            },
+            Some(waiter),
+            1_000,
+        )
+        .expect("open live socket");
+    open_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("opened");
+    grant_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("granted");
+
+    // P1-3: Duplicate open with the SAME `socket_id` and `include_schema_binary: false` must FAIL
+    // without clobbering or clearing the live socket's `include_schema_binary: true` policy!
+    let dup = handle.open_managed_socket_with_options(
+        "env-fence".into(),
+        open_options_for("sock-fence", &phone, &server),
+        FfiManagedSocketOptions {
+            include_schema_binary: false,
+            passthrough_mode: FfiManagedPassthroughMode::UnhandledOnly,
+            auto_reply_ping: true,
+        },
+        None,
+        1_050,
+    );
+    assert!(dup.is_err(), "duplicate socket_id open must fail");
+
+    // Live socket MUST STILL auto-route eligible control frames over GSB1 binary!
+    let live_msg = r#"{"type":"subscribe_cards","subId":"after-dup"}"#.to_owned();
+    handle
+        .send_text("sock-fence".into(), live_msg.clone())
+        .expect("send_text after duplicate open");
+
+    // P2-1: Unicode-escaped `transport\u005fnegotiate` MUST NOT bypass the exclusion check!
+    let escaped_neg = r#"{"type":"transport\u005fnegotiate","reqId":"esc","offer":[]}"#.to_owned();
+    handle
+        .send_text("sock-fence".into(), escaped_neg.clone())
+        .expect("send_text unicode escaped negotiate");
+
+    let frames = server.wait_for_frames(3, Duration::from_secs(5));
+    let mut gsb1_payloads = Vec::new();
+    let mut text_payloads = Vec::new();
+    for frame in &frames {
+        match frame {
+            ServerReceivedFrame::Binary(bytes) => {
+                let sb = decode(bytes, DecodeLimits::new(false)).expect("decode GSB1");
+                if let FrameKind::Data(payload) = sb.kind {
+                    gsb1_payloads.push(payload);
+                }
+            }
+            ServerReceivedFrame::Text(s) => text_payloads.push(s.clone()),
+        }
+    }
+    assert!(
+        gsb1_payloads.iter().any(|p| p == &live_msg),
+        "duplicate open must NOT clobber live GSB1 policy: gsb1={gsb1_payloads:?}, text={text_payloads:?}"
+    );
+    assert!(
+        text_payloads.iter().any(|t| t == &escaped_neg),
+        "unicode-escaped transport_negotiate must stay UTF-8 text: gsb1={gsb1_payloads:?}, text={text_payloads:?}"
+    );
+
+    let rep = handle.shutdown(4_000).expect("shutdown");
+    assert!(rep.safe_to_suspend);
+}
+
+#[test]
+fn r18a_cgate_p1_3_token_fence_prevents_stale_close_from_clearing_reused_socket_policy() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let conv_path = dir.path().join("policy_token.sqlite");
+    let inner = crate::native_client_ffi::pipeline::MegazordInner::new(
+        default_native_client_config(conv_path.to_string_lossy().into_owned()),
+    )
+    .expect("inner");
+
+    let tok1 = inner.next_stream_epoch();
+    let tok2 = inner.next_stream_epoch();
+    assert!(tok2 > tok1);
+
+    {
+        let mut rt = inner.lock_runtime().expect("rt");
+        assert!(rt.record_managed_socket_policy_if_absent("sock-reuse".into(), tok1, true, false));
+        // Duplicate open attempt must be rejected without clobbering tok1's policy.
+        assert!(!rt.record_managed_socket_policy_if_absent(
+            "sock-reuse".into(),
+            tok2,
+            false,
+            false
+        ));
+        assert_eq!(rt.managed_socket_policy("sock-reuse"), Some((true, false)));
+
+        // Newer incarnation supersedes via `upsert_managed_socket_policy_fenced`.
+        rt.upsert_managed_socket_policy_fenced("sock-reuse".into(), tok2, true, false);
+        // Delayed `on_close` from older `tok1` MUST NOT clear `tok2`'s live policy!
+        rt.clear_managed_socket_policy_if_token("sock-reuse", tok1);
+        assert_eq!(
+            rt.managed_socket_policy("sock-reuse"),
+            Some((true, false)),
+            "stale close token must not clear newer socket incarnation's policy"
+        );
+        // Matching `tok2` close clears cleanly.
+        rt.clear_managed_socket_policy_if_token("sock-reuse", tok2);
+        assert_eq!(rt.managed_socket_policy("sock-reuse"), None);
+    }
+}

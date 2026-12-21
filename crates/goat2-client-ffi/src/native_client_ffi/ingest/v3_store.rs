@@ -1,7 +1,7 @@
 //! SQLite v3 `shell_store` persistence, cold-start v2->v3 migration, `CardIndexes` hydration,
 //! ergonomic indexed queries, and O(1) materialized counts.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::Ordering;
 
@@ -10,6 +10,7 @@ use goat2_client_cache::{
     MAX_SHELL_CARDS_PAGE, MAX_SHELL_CARDS_PER_WRITE, PRIORITY_FLAG_NEEDS_YOU, PRIORITY_FLAG_PINNED,
     PRIORITY_FLAG_RUNNING, PRIORITY_FLAG_UNREAD,
 };
+use goat2_client_core::pipeline::types::ParsedShellCard;
 
 use crate::cache::{CacheReadClass, CacheWriteClass, ConversationCache};
 use crate::cache_shell_ffi::{
@@ -24,14 +25,136 @@ use crate::shell_store_ffi::{
 use super::super::pipeline::MegazordInner;
 use super::super::types::{FfiNativeClientError, FfiRootCardsPageQuery};
 use super::cursor_kv::system_now_i64;
-use super::parser_cards::extract_card_lineage;
-use super::shell_sync::{MAX_SYNC_ENVIRONMENT_CARDS, dedup_and_bound_index_records};
+use super::parser_cards::{extract_card_lineage, extract_card_v3_meta};
+use super::shell_sync::MAX_SYNC_ENVIRONMENT_CARDS;
 
 /// Conservative per-transaction byte ceiling for v3 shell card batches (safely below
 /// `goat2_client_cache::MAX_PAYLOAD_BYTES_PER_WRITE = 8 MiB`).
 const V3_CHUNK_MAX_PAYLOAD_BYTES: usize = 4 * 1024 * 1024;
-/// Durable KV sentinel in `conversations.sqlite` recording completed v2 -> v3 shell migration.
+/// Durable two-state KV sentinel in `conversations.sqlite` tracking v2 -> v3 shell migration
+/// (`"in_progress"` while migrating so crashes resume pages 2..N, `"done"` once complete).
 const V2_MIGRATION_SENTINEL_KEY: &str = "goat2:v3_shell_migrated_from_v2";
+const V2_MIGRATION_STATE_IN_PROGRESS: &[u8] = b"in_progress";
+const V2_MIGRATION_STATE_DONE: &[u8] = b"done";
+
+pub(super) fn parsed_card_to_index_record(
+    card: &ParsedShellCard,
+    fallback_env: &str,
+    fallback_ts_ms: i64,
+) -> FfiShellCardRecord {
+    let mut priority_flags = 0u32;
+    if card.needs_you {
+        priority_flags |= PRIORITY_FLAG_NEEDS_YOU;
+    }
+    if card.is_running {
+        priority_flags |= PRIORITY_FLAG_RUNNING;
+    }
+    if card.unread_count > 0 {
+        priority_flags |= PRIORITY_FLAG_UNREAD;
+    }
+    if extract_card_v3_meta(&card.json_blob).pinned {
+        priority_flags |= PRIORITY_FLAG_PINNED;
+    }
+    let (parent_thread_id, launcher_key) = extract_card_lineage(&card.json_blob);
+    let is_root = parent_thread_id.is_none();
+    FfiShellCardRecord {
+        machine_id: card
+            .environment_id
+            .clone()
+            .unwrap_or_else(|| fallback_env.to_owned()),
+        thread_id: card.thread_id.clone(),
+        project_id: card.project_id.clone(),
+        parent_thread_id,
+        title: card.title.clone(),
+        status: card.status.clone(),
+        running: card.is_running,
+        needs_you: card.needs_you,
+        archived: card.is_archived,
+        updated_at_ms: card.sort_ts_ms.unwrap_or(fallback_ts_ms),
+        card_seq: 0,
+        payload: card.json_blob.as_bytes().to_vec(),
+        launcher_key,
+        is_root,
+        priority_flags,
+    }
+}
+
+pub(super) fn dedup_and_bound_index_records(
+    records: Vec<FfiShellCardRecord>,
+) -> Vec<FfiShellCardRecord> {
+    let mut best_by_id: HashMap<String, (usize, FfiShellCardRecord)> =
+        HashMap::with_capacity(records.len());
+    for (idx, rec) in records.into_iter().enumerate() {
+        match best_by_id.get_mut(&rec.thread_id) {
+            Some((prev_idx, prev_rec)) => {
+                if rec.updated_at_ms >= prev_rec.updated_at_ms {
+                    *prev_idx = idx;
+                    *prev_rec = rec;
+                }
+            }
+            None => {
+                best_by_id.insert(rec.thread_id.clone(), (idx, rec));
+            }
+        }
+    }
+    let mut out: Vec<FfiShellCardRecord> = best_by_id.into_values().map(|(_, r)| r).collect();
+    if out.len() > MAX_SYNC_ENVIRONMENT_CARDS {
+        out.sort_by(|a, b| {
+            b.updated_at_ms
+                .cmp(&a.updated_at_ms)
+                .then_with(|| b.thread_id.cmp(&a.thread_id))
+        });
+        out.truncate(MAX_SYNC_ENVIRONMENT_CARDS);
+    }
+    out
+}
+
+/// Single shared validation + normalization helper for `SyncEnvironmentCards` (non-bot) used by
+/// BOTH `sync_card_indexes_for_actions` and `apply_shell_persist_actions_locked` so in-memory
+/// `CardIndexes` and SQLite v3 `shell_store` always accept or reject the exact same batches (`P1-4`).
+pub(super) fn prepare_sync_env_v3_records(
+    environment_id: &str,
+    kind_filter: &Option<String>,
+    cards: &[ParsedShellCard],
+    fallback_ts_ms: i64,
+) -> Option<Vec<FfiShellCardRecord>> {
+    if environment_id.is_empty() {
+        return None;
+    }
+    if let Some(kind) = kind_filter.as_deref()
+        && kind.is_empty()
+    {
+        return None;
+    }
+    let mut records = Vec::with_capacity(cards.len());
+    for card in cards {
+        if card.kind != "thread" {
+            continue;
+        }
+        let rec = parsed_card_to_index_record(card, environment_id, fallback_ts_ms);
+        if rec.machine_id != environment_id || rec.thread_id.is_empty() {
+            return None;
+        }
+        records.push(rec);
+    }
+    Some(dedup_and_bound_index_records(records))
+}
+
+/// Shared normalization for `UpsertCards` (thread cards): drops any malformed entry with empty
+/// `machine_id` or `thread_id` before BOTH `CardIndexes` and SQLite v3 upsert so one bad card
+/// never causes `CacheWrite::validate()` to reject an entire 512-card chunk (`P1-4`).
+pub(super) fn prepare_upsert_v3_records(
+    fallback_env: &str,
+    cards: &[ParsedShellCard],
+    fallback_ts_ms: i64,
+) -> Vec<FfiShellCardRecord> {
+    cards
+        .iter()
+        .filter(|c| c.kind == "thread")
+        .map(|c| parsed_card_to_index_record(c, fallback_env, fallback_ts_ms))
+        .filter(|r| !r.machine_id.is_empty() && !r.thread_id.is_empty())
+        .collect()
+}
 
 fn record_approx_bytes(card: &FfiShellCardRecord) -> usize {
     card.machine_id
@@ -97,11 +220,13 @@ pub(super) fn upsert_v3_cards_chunked(
 
 /// Convert a legacy v2 `FfiShellCard` (from `shell-store.sqlite` or synthetic streaming) into
 /// a SQLite v3 `FfiShellCardRecord` preserving lineage (`parent_thread_id`, `launcher_key`,
-/// `is_root`), `priority_flags`, and raw JSON `payload`.
+/// `is_root`), compound `needs_you`/`running`/`archived`/`pinned`/`pinnedAt` flags, and `payload`.
 pub(super) fn v2_card_to_v3_record(card: &FfiShellCard) -> FfiShellCardRecord {
-    let archived = card.status == "archived";
-    let needs_you = !archived && matches!(card.status.as_str(), "needs_you" | "waiting");
-    let running = !archived && card.status == "running";
+    let json_meta = extract_card_v3_meta(&card.json_blob);
+    let archived = card.status == "archived" || json_meta.archived;
+    let needs_you = !archived
+        && (matches!(card.status.as_str(), "needs_you" | "waiting") || json_meta.needs_you);
+    let running = !archived && (card.status == "running" || json_meta.running);
     let mut priority_flags = 0u32;
     if needs_you {
         priority_flags |= PRIORITY_FLAG_NEEDS_YOU;
@@ -109,10 +234,10 @@ pub(super) fn v2_card_to_v3_record(card: &FfiShellCard) -> FfiShellCardRecord {
     if running {
         priority_flags |= PRIORITY_FLAG_RUNNING;
     }
-    if card.unread_count > 0 {
+    if card.unread_count > 0 || json_meta.unread {
         priority_flags |= PRIORITY_FLAG_UNREAD;
     }
-    if card.json_blob.contains("\"pinned\":true") || card.json_blob.contains("\"pinned\": true") {
+    if json_meta.pinned {
         priority_flags |= PRIORITY_FLAG_PINNED;
     }
     let (parent_thread_id, launcher_key) = extract_card_lineage(&card.json_blob);
@@ -186,38 +311,49 @@ pub(super) fn merge_synthetic_v3_card_with_existing(
 impl MegazordInner {
     /// Atomically synchronize one environment's thread cards into SQLite v3 `shell_store`
     /// (`conversation_cache`), chunked for `> 512` (10,000+ card fleets) and pruning stale rows.
+    /// Updates per-environment persist-failure fencing so `set_card_sync_cursor` can never outrun
+    /// a dropped or failed sync.
     pub(super) fn sync_environment_cards_v3(
         &self,
         conv_gen: u64,
         environment_id: &str,
         kind_filter: &Option<String>,
         records: Vec<FfiShellCardRecord>,
-    ) {
+    ) -> bool {
         if environment_id.is_empty() {
-            return;
+            return false;
         }
         if let Some(kind) = kind_filter.as_deref()
             && kind.is_empty()
         {
-            return;
+            return false;
         }
         for rec in &records {
             if rec.machine_id != environment_id || rec.thread_id.is_empty() {
-                return;
+                return false;
             }
         }
 
         let records = dedup_and_bound_index_records(records);
         if records.is_empty() {
             if !self.cache_writes_enabled.load(Ordering::Acquire) {
-                return;
+                self.mark_env_card_persist_failed(environment_id);
+                return false;
             }
-            let _ = self.conversation_cache.clear_shell_machine(
-                conv_gen,
-                CacheWriteClass::Optional,
-                environment_id.to_owned(),
-            );
-            return;
+            if self
+                .conversation_cache
+                .clear_shell_machine(
+                    conv_gen,
+                    CacheWriteClass::Optional,
+                    environment_id.to_owned(),
+                )
+                .is_ok()
+            {
+                self.clear_env_card_persist_failed(environment_id);
+                return true;
+            }
+            self.mark_env_card_persist_failed(environment_id);
+            return false;
         }
 
         let keep_ids: HashSet<String> = records.iter().map(|r| r.thread_id.clone()).collect();
@@ -231,7 +367,8 @@ impl MegazordInner {
         )
         .is_err()
         {
-            return;
+            self.mark_env_card_persist_failed(environment_id);
+            return false;
         }
 
         let mut stale_keys: Vec<FfiCacheShellCardKey> = Vec::new();
@@ -242,7 +379,8 @@ impl MegazordInner {
         };
         loop {
             if !self.cache_writes_enabled.load(Ordering::Acquire) {
-                return;
+                self.mark_env_card_persist_failed(environment_id);
+                return false;
             }
             let Ok(page) = self.conversation_cache.query_cards(
                 conv_gen,
@@ -251,7 +389,8 @@ impl MegazordInner {
                 cursor.clone(),
                 MAX_SHELL_CARDS_PAGE,
             ) else {
-                return;
+                self.mark_env_card_persist_failed(environment_id);
+                return false;
             };
             for item in page.cards {
                 if !keep_ids.contains(&item.thread_id) {
@@ -275,16 +414,20 @@ impl MegazordInner {
 
         for chunk in stale_keys.chunks(MAX_SHELL_CARDS_PER_WRITE) {
             if !self.cache_writes_enabled.load(Ordering::Acquire) {
-                return;
+                self.mark_env_card_persist_failed(environment_id);
+                return false;
             }
             if self
                 .conversation_cache
                 .delete_shell_cards(conv_gen, CacheWriteClass::Optional, chunk.to_vec())
                 .is_err()
             {
-                break;
+                self.mark_env_card_persist_failed(environment_id);
+                return false;
             }
         }
+        self.clear_env_card_persist_failed(environment_id);
+        true
     }
 
     /// Cold-start backwards-compatible migration from legacy v2 `shell-store.sqlite` into SQLite v3
@@ -308,17 +451,33 @@ impl MegazordInner {
         }
     }
 
-    fn migrate_v2_shell_cards_if_needed(&self) {
-        let conv_gen = self.conversation_cache.generation();
-        let Ok(summary) = self
-            .conversation_cache
-            .shell_summary(conv_gen, CacheReadClass::Required)
-        else {
-            return;
-        };
-        if summary.total_cards > 0 || summary.archived_cards > 0 {
+    pub(super) fn ensure_v2_migration_sealed(&self, conv_gen: u64) {
+        if self.v2_migration_sealed.load(Ordering::Acquire) {
             return;
         }
+        if self.write_v2_migration_sentinel(conv_gen, V2_MIGRATION_STATE_DONE) {
+            self.v2_migration_sealed.store(true, Ordering::Release);
+        }
+    }
+
+    fn write_v2_migration_sentinel(&self, conv_gen: u64, state: &[u8]) -> bool {
+        self.conversation_cache
+            .put_kv(
+                conv_gen,
+                CacheWriteClass::Essential,
+                FfiCacheKvEntry {
+                    key: V2_MIGRATION_SENTINEL_KEY.to_owned(),
+                    value: state.to_vec(),
+                    version: 1,
+                    updated_at_ms: system_now_i64(),
+                    expires_at_ms: None,
+                },
+            )
+            .is_ok()
+    }
+
+    fn migrate_v2_shell_cards_if_needed(&self) {
+        let conv_gen = self.conversation_cache.generation();
         let Ok(sentinel) = self.conversation_cache.get_kv(
             conv_gen,
             CacheReadClass::Required,
@@ -327,8 +486,34 @@ impl MegazordInner {
         ) else {
             return;
         };
-        if sentinel.is_some() {
-            return;
+        match sentinel.as_ref().map(|e| e.value.as_slice()) {
+            // Already finished (accepts legacy `b"1"` as well as `b"done"`): never open v2 DB.
+            Some(V2_MIGRATION_STATE_DONE) | Some(b"1") => {
+                self.v2_migration_sealed.store(true, Ordering::Release);
+                return;
+            }
+            // Prior migration crashed/failed mid-way: re-run idempotent import even when v3 already
+            // holds partial pages from the interrupted attempt!
+            Some(V2_MIGRATION_STATE_IN_PROGRESS) => {}
+            _ => {
+                let Ok(summary) = self
+                    .conversation_cache
+                    .shell_summary(conv_gen, CacheReadClass::Required)
+                else {
+                    return;
+                };
+                if summary.total_cards > 0 || summary.archived_cards > 0 {
+                    // Existing v3 DB (e.g. RN or native v3 user): seal sentinel as `"done"` so a
+                    // future `cards_reset` clearing v3 can NEVER resurrect stale v2/mirrored rows.
+                    if self.write_v2_migration_sentinel(conv_gen, V2_MIGRATION_STATE_DONE) {
+                        self.v2_migration_sealed.store(true, Ordering::Release);
+                    }
+                    return;
+                }
+                if !self.write_v2_migration_sentinel(conv_gen, V2_MIGRATION_STATE_IN_PROGRESS) {
+                    return;
+                }
+            }
         }
 
         let shell_gen = self.shell_cache.generation();
@@ -390,19 +575,18 @@ impl MegazordInner {
             cursor = Some(next);
         }
 
-        if migration_ok {
-            let _ = self.conversation_cache.put_kv(
-                conv_gen,
-                CacheWriteClass::Essential,
-                FfiCacheKvEntry {
-                    key: V2_MIGRATION_SENTINEL_KEY.to_owned(),
-                    value: b"1".to_vec(),
-                    version: 1,
-                    updated_at_ms: system_now_i64(),
-                    expires_at_ms: None,
-                },
-            );
+        if migration_ok && self.write_v2_migration_sentinel(conv_gen, V2_MIGRATION_STATE_DONE) {
+            self.v2_migration_sealed.store(true, Ordering::Release);
         }
+    }
+
+    /// Explicit UniFFI entry point: drains pending `shell_write_queue` mutations first so explicit
+    /// hydration never overwrites fresher live cards or resurrects deleted cards with stale rows.
+    pub(crate) fn hydrate_card_indexes_sync_internal(&self) -> Result<u64, FfiNativeClientError> {
+        if self.cache_writes_enabled.load(Ordering::Acquire) {
+            let _ = self.flush_dirty_shell_cards_sync();
+        }
+        self.hydrate_card_indexes_internal()
     }
 
     /// Hydrate in-memory `self.card_indexes` from SQLite v3 `shell_store` (`conversation_cache`),
@@ -611,6 +795,10 @@ impl MegazordInner {
                 unread_total: 0,
             });
         }
+        // O(1) materialized lower-bound for `idle`: `total_running` and `total_needs_you` are
+        // tracked independently in `shell_machine_counts` and may overlap when a card is both
+        // `running` and `needs_you`. Callers needing exact predicates should use
+        // `shell_summary_counts()` / `query_root_cards_page()`.
         let idle = v3
             .total_cards
             .saturating_sub(v3.total_running)

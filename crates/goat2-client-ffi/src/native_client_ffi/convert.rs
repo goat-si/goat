@@ -100,6 +100,7 @@ pub(crate) fn meta_to_shell_card(meta: &PipelineThreadMeta) -> FfiShellCard {
         json_blob: serde_json::json!({
             "threadId": meta.thread_id,
             "status": status,
+            "isRunning": meta.is_running,
             "needsYou": meta.needs_you,
             "totalUtf16Len": meta.total_utf16_len,
         })

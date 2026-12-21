@@ -30,7 +30,9 @@ use crate::supervisor_ffi::{FfiSupervisorCommand, SupervisorHandle};
 use crate::thread_session_ffi::{FfiClientSurface, ThreadSessionHandle};
 use crate::workspace_ffi::WorkspaceHandle;
 
-use super::pen_bridge::{InternalPenSocketBridge, pump_supervisor_commands_internal};
+use super::pen_bridge::{
+    InternalPenSocketBridge, next_managed_socket_policy_token, pump_supervisor_commands_internal,
+};
 use super::pipeline::MegazordInner;
 use super::types::{
     FfiBoundaryMetrics, FfiManagedPassthroughMode, FfiManagedSocketInfo, FfiManagedSocketOptions,
@@ -148,25 +150,28 @@ impl NativeClientHandle {
             }
             let is_speech = crate::pen_transport_ffi::is_speech_route(&options.ws_path);
             let socket_id_for_policy = options.socket_id.clone();
-            {
+            let policy_token = next_managed_socket_policy_token();
+            let policy_inserted = {
                 let mut guard = self.inner.lock_runtime()?;
-                guard.record_managed_socket_policy(
+                guard.record_managed_socket_policy_if_absent(
                     socket_id_for_policy.clone(),
+                    policy_token,
                     managed_options.include_schema_binary,
                     is_speech,
-                );
-            }
-            let bridge = Arc::new(InternalPenSocketBridge::new_with_options(
+                )
+            };
+            let bridge = Arc::new(InternalPenSocketBridge::new_with_options_and_token(
                 Arc::downgrade(&self.inner),
                 environment_id,
                 now_ms,
+                policy_token,
                 is_speech,
                 managed_options,
                 listener,
             ));
             if let Err(e) = self.inner.pen.open_socket(options, bridge) {
-                if let Ok(mut guard) = self.inner.lock_runtime() {
-                    guard.clear_managed_socket_policy(&socket_id_for_policy);
+                if policy_inserted && let Ok(mut guard) = self.inner.lock_runtime() {
+                    guard.clear_managed_socket_policy_if_token(&socket_id_for_policy, policy_token);
                 }
                 return Err(FfiNativeClientError::SubsystemFailed {
                     subsystem: "pen_transport".into(),
@@ -401,7 +406,7 @@ impl NativeClientHandle {
     /// of hydrated cards (also executed automatically on cold-start `NativeClientHandle::new`).
     pub fn hydrate_card_indexes(&self) -> Result<u64, FfiNativeClientError> {
         self.inner.metrics.inc_ffi_call();
-        guard_ffi(|| self.inner.hydrate_card_indexes_internal())
+        guard_ffi(|| self.inner.hydrate_card_indexes_sync_internal())
     }
 
     /// Read persisted `card_sync_cursor` for `environment_id` from SQLite (no 512 KiB cap).

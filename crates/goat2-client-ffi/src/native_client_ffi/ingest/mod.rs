@@ -19,6 +19,8 @@ mod parser_cards;
 #[cfg(test)]
 mod r17b_tests;
 #[cfg(test)]
+mod r18a_cgate_tests;
+#[cfg(test)]
 mod r18a_gsb1_tests;
 #[cfg(test)]
 mod r18a_tests;

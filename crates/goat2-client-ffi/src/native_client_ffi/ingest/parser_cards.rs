@@ -712,3 +712,71 @@ pub(super) fn extract_card_lineage(json_blob: &str) -> (Option<String>, Option<S
 
     (parent_thread_id, launcher_key)
 }
+
+raw_last_key_wins_struct! {
+    struct RawCardV3Meta<'a> {
+        pinned: "pinned",
+        pinned_at: "pinnedAt",
+        needs_you: "needsYou",
+        open_asks: "openAsks",
+        open_resends: "openResends",
+        is_running: "isRunning",
+        active_run_id: "activeRunId",
+        archived: "archived",
+        archived_at: "archivedAt",
+        status: "status",
+        unread: "unread",
+        unread_count: "unreadCount",
+    }
+}
+
+/// Top-level priority/lifecycle flags decoded from a card's raw JSON blob via single-pass
+/// `RawValue` (RFC 8259 last-key-wins, zero nested false positives).
+#[derive(Debug, Default, Clone, Copy)]
+pub(super) struct CardV3Meta {
+    pub(super) pinned: bool,
+    pub(super) archived: bool,
+    pub(super) needs_you: bool,
+    pub(super) running: bool,
+    pub(super) unread: bool,
+}
+
+pub(super) fn extract_card_v3_meta(json_blob: &str) -> CardV3Meta {
+    if !json_blob.trim_start().starts_with('{') {
+        return CardV3Meta::default();
+    }
+    let Ok(obj) = serde_json::from_str::<RawCardV3Meta<'_>>(json_blob) else {
+        return CardV3Meta::default();
+    };
+    let pinned = raw_bool(obj.pinned).unwrap_or(false)
+        || raw_non_empty_str(obj.pinned_at).is_some()
+        || raw_i64(obj.pinned_at).is_some_and(|v| v > 0);
+    let archived = raw_bool(obj.archived).unwrap_or(false)
+        || raw_non_empty_str(obj.archived_at).is_some()
+        || raw_i64(obj.archived_at).is_some_and(|v| v > 0);
+    let raw_status = raw_non_empty_str(obj.status);
+    let has_needs_you_field =
+        is_json_object(obj.needs_you) || raw_bool(obj.needs_you).unwrap_or(false);
+    let open_asks = raw_u32(obj.open_asks).unwrap_or(0);
+    let open_resends = raw_u32(obj.open_resends).unwrap_or(0);
+    let needs_you = !archived
+        && (has_needs_you_field
+            || matches!(raw_status.as_deref(), Some("needs_you" | "waiting"))
+            || open_asks > 0
+            || open_resends > 0);
+    let running = !archived
+        && (raw_status.as_deref() == Some("running")
+            || raw_non_empty_str(obj.active_run_id).is_some()
+            || raw_bool(obj.is_running).unwrap_or(false));
+    let unread = raw_bool(obj.unread).unwrap_or(false)
+        || raw_u32(obj.unread_count).unwrap_or(0) > 0
+        || open_asks > 0
+        || open_resends > 0;
+    CardV3Meta {
+        pinned,
+        archived,
+        needs_you,
+        running,
+        unread,
+    }
+}
