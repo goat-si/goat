@@ -35,6 +35,7 @@ use super::directory::ensure_unindexed;
 use super::git::{Git, GitCommandError, GitFailureReason, GitOptions, LineSink};
 use super::space::{DiskSpace, SpaceLevel};
 
+mod config_identity;
 mod git_ops;
 mod pin;
 mod pin_spawn;
@@ -355,7 +356,7 @@ pub fn managed_common_bare_root(data_dir: &Path, path: &Path) -> Option<PathBuf>
     }
 }
 
-use git_ops::read_persisted_canonical_url_from_config;
+use config_identity::read_persisted_canonical_url_from_config;
 
 /// Strict positive verification (used before granting explicit `GIT_DIR` access, P0-3 / P1-1 / P1-4):
 /// walks the **original** path components below `repos_root` (NEVER canonicalizing `path` before

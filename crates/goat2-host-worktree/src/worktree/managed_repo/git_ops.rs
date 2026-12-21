@@ -5,6 +5,9 @@ use std::time::Duration;
 
 use goat2_contracts::HttpsRepoUrl;
 
+use super::config_identity::{
+    ConfigIdentityRejection, log_config_rejection, verify_and_heal_pinned_config,
+};
 use super::pin_spawn::{PinnedGitTarget, run_pinned_git};
 use super::transport::HttpsConnectGuard;
 use super::{
@@ -80,162 +83,6 @@ pub(super) async fn init_pinned_bare_repo(
     )
     .await?;
     Ok(())
-}
-
-/// Strictly parses a GOAT-managed bare repo's regular `config` content (P1-1 / P1-6 / R5 P1-1 /
-/// R7 P1-1 / R8 P1-1). Fails closed on any unrecognized or ambiguous Git INI syntax (`[include]` /
-/// `[includeIf]` / `[url ...]`, legacy dotted `[section.sub]` names such as `[remote.origin]`,
-/// line continuations `\`, trailing text/comments after `]`, inline comments or escapes in values,
-/// duplicate keys, or non-canonical URL strings) so synchronous lifecycle verification and direct
-/// refresh enforce one identical policy.
-fn parse_persisted_canonical_url_from_config_str(content: &str) -> Option<HttpsRepoUrl> {
-    let mut section_kind: u8 = 0; // 1 = [goat2], 2 = [remote "origin"]
-    let mut canonical_vals: Vec<String> = Vec::new();
-    let mut origin_vals: Vec<String> = Vec::new();
-    for raw_line in content.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
-            continue;
-        }
-        if raw_line.trim_end_matches('\r').ends_with('\\') {
-            return None;
-        }
-        if line.starts_with('[') {
-            if !line.ends_with(']') {
-                return None;
-            }
-            let inner = line[1..line.len() - 1].trim();
-            if inner.is_empty() || inner.contains('[') || inner.contains(']') {
-                return None;
-            }
-            let (name, rest) = match inner.find(|c: char| c.is_ascii_whitespace() || c == '"') {
-                Some(idx) => (&inner[..idx], inner[idx..].trim()),
-                None => (inner, ""),
-            };
-            // R8 P1-1: reject legacy dotted `[section.sub]` headers (e.g. `[remote.origin]`) and
-            // any non-standard section name characters before generic handling.
-            if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
-                return None;
-            }
-            if name.eq_ignore_ascii_case("include")
-                || name.eq_ignore_ascii_case("includeIf")
-                || name.eq_ignore_ascii_case("url")
-            {
-                return None;
-            }
-            if name.eq_ignore_ascii_case("goat2") && rest.is_empty() {
-                section_kind = 1;
-            } else if name.eq_ignore_ascii_case("remote") {
-                let sub = rest.strip_prefix('"').and_then(|r| r.strip_suffix('"'))?;
-                if sub.contains('"') || sub.contains('\\') {
-                    return None;
-                }
-                section_kind = if sub == "origin" { 2 } else { 0 };
-            } else if rest.is_empty()
-                || (rest.starts_with('"')
-                    && rest.ends_with('"')
-                    && rest.len() >= 2
-                    && !rest[1..rest.len() - 1].contains('"')
-                    && !rest[1..rest.len() - 1].contains('\\'))
-            {
-                section_kind = 0;
-            } else {
-                return None;
-            }
-            continue;
-        }
-        let Some((k, raw_v)) = line.split_once('=') else {
-            if (section_kind == 1 && line.eq_ignore_ascii_case("managedCanonicalUrl"))
-                || (section_kind == 2 && line.eq_ignore_ascii_case("url"))
-            {
-                return None;
-            }
-            continue;
-        };
-        let key = k.trim();
-        let val = raw_v.trim();
-        let unquoted = if let Some(inner) = val.strip_prefix('"').and_then(|s| s.strip_suffix('"'))
-        {
-            if inner.contains('"') || inner.contains('\\') {
-                return None;
-            }
-            inner
-        } else {
-            if val.contains('#') || val.contains(';') || val.contains('"') || val.contains('\\') {
-                return None;
-            }
-            val
-        };
-        if section_kind == 1 && key.eq_ignore_ascii_case("managedCanonicalUrl") {
-            canonical_vals.push(unquoted.to_owned());
-        } else if section_kind == 2 && key.eq_ignore_ascii_case("url") {
-            origin_vals.push(unquoted.to_owned());
-        }
-    }
-    if canonical_vals.len() != 1 || origin_vals.len() != 1 {
-        return None;
-    }
-    let canonical = HttpsRepoUrl::parse(&canonical_vals[0])?;
-    if canonical.as_str() != canonical_vals[0] {
-        return None;
-    }
-    let (expected_origin, _) = super::resolve_fetch_transport(&canonical);
-    (origin_vals[0] == expected_origin).then_some(canonical)
-}
-
-pub(super) fn read_persisted_canonical_url_from_config(
-    repo_dir: &std::path::Path,
-) -> Option<HttpsRepoUrl> {
-    let config_path = repo_dir.join("config");
-    let meta = std::fs::symlink_metadata(&config_path).ok()?;
-    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > 256 * 1024 {
-        return None;
-    }
-    let content = std::fs::read_to_string(&config_path).ok()?;
-    parse_persisted_canonical_url_from_config_str(&content)
-}
-
-fn read_pinned_config_str(target: &PinnedGitTarget<'_>) -> Option<String> {
-    #[cfg(unix)]
-    {
-        use std::io::Read;
-        use std::os::fd::{AsRawFd, FromRawFd};
-
-        let fd = goat2_engine_api::spawn_guard::create_locked(|| {
-            // SAFETY: `target.dir_fd` is a valid directory fd; `"config"` is NUL-terminated.
-            let raw = unsafe {
-                libc::openat(
-                    target.dir_fd.as_raw_fd(),
-                    c"config".as_ptr(),
-                    libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-                )
-            };
-            if raw < 0 {
-                Err(std::io::Error::last_os_error())
-            } else {
-                // SAFETY: `raw` is a freshly opened valid file descriptor.
-                Ok(unsafe { std::fs::File::from_raw_fd(raw) })
-            }
-        })
-        .ok()?;
-        let meta = fd.metadata().ok()?;
-        if !meta.is_file() || meta.len() > 256 * 1024 {
-            return None;
-        }
-        let mut content = String::new();
-        let mut reader = fd.take(256 * 1024 + 1);
-        reader.read_to_string(&mut content).ok()?;
-        (content.len() <= 256 * 1024).then_some(content)
-    }
-    #[cfg(not(unix))]
-    {
-        let config_path = target.display_path.join("config");
-        let meta = std::fs::symlink_metadata(&config_path).ok()?;
-        if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > 256 * 1024 {
-            return None;
-        }
-        std::fs::read_to_string(&config_path).ok()
-    }
 }
 
 /// Parses NUL-terminated `git config --local --null --get-all` output while preserving empty and
@@ -324,44 +171,59 @@ async fn pinned_local_config_get_all(
 /// (P1-3 / P1-6 / R5 P1-1 / R6 P1-1): strictly reads NUL-delimited local config records (isolated
 /// from global `insteadOf` rewrites) and requires a single unambiguous exact value for BOTH
 /// `goat2.managedCanonicalUrl` AND `remote.origin.url`.
+///
+/// Delegates descriptor-bound config parsing, redacted diagnostics, and safe atomic `[url]`
+/// self-heal to [`verify_and_heal_pinned_config`].
 pub(super) async fn verify_existing_repo_identity(
     target: &PinnedGitTarget<'_>,
     canonical_url: &HttpsRepoUrl,
     fetch_url: &str,
     allow_file_for_test: bool,
 ) -> Result<(), ManagedRepoError> {
-    // R8 P1-1: enforce the exact same strict config-file syntax & canonical-identity parser as
-    // synchronous lifecycle verification directly on the pinned directory descriptor before
-    // cross-checking with isolated `git config --local --null --get-all`.
-    let parsed_cfg = read_pinned_config_str(target)
-        .and_then(|raw| parse_persisted_canonical_url_from_config_str(&raw));
-    if parsed_cfg.as_ref().map(HttpsRepoUrl::as_str) != Some(canonical_url.as_str()) {
-        return Err(ManagedRepoError::UnsafePath(format!(
-            "Managed repository at {} has unsupported, ambiguous, or mismatched config identity.",
-            target.display_path.display()
-        )));
-    }
-    let canonical_vals = pinned_local_config_get_all(target, MANAGED_CANONICAL_URL_KEY)
-        .await?
-        .unwrap_or_default();
-    if canonical_vals.len() != 1 || canonical_vals[0] != canonical_url.as_str() {
-        return Err(ManagedRepoError::UnsafePath(format!(
-            "Managed repository at {} is missing, ambiguous, or has mismatched canonical identity (expected {}).",
-            target.display_path.display(),
-            canonical_url.as_str()
-        )));
-    }
-    let origin_vals = pinned_local_config_get_all(target, "remote.origin.url")
-        .await?
-        .unwrap_or_default();
     let expected_origin = if allow_file_for_test {
         fetch_url
     } else {
         canonical_url.as_str()
     };
-    if origin_vals.len() != 1 || origin_vals[0] != expected_origin {
+
+    // R8 P1-1: enforce the exact same strict config-file syntax & canonical-identity parser as
+    // synchronous lifecycle verification directly on the pinned directory descriptor before
+    // cross-checking with isolated `git config --local --null --get-all`.
+    verify_and_heal_pinned_config(target, canonical_url, expected_origin)?;
+
+    let canonical_vals = pinned_local_config_get_all(target, MANAGED_CANONICAL_URL_KEY)
+        .await?
+        .unwrap_or_default();
+    if canonical_vals.len() != 1 || canonical_vals[0] != canonical_url.as_str() {
+        let rej = if canonical_vals.is_empty() {
+            ConfigIdentityRejection::MissingCanonicalUrl
+        } else if canonical_vals.len() > 1 {
+            ConfigIdentityRejection::AmbiguousCanonicalUrl {
+                count: canonical_vals.len(),
+            }
+        } else {
+            ConfigIdentityRejection::MismatchedCanonicalUrl
+        };
+        log_config_rejection(target.display_path, &rej);
         return Err(ManagedRepoError::UnsafePath(format!(
-            "Managed repository at {} is missing, ambiguous, or has mismatched origin URL.",
+            "Managed repository at {} is missing, ambiguous, or has mismatched canonical identity ({rej}).",
+            target.display_path.display(),
+        )));
+    }
+    let origin_vals = pinned_local_config_get_all(target, "remote.origin.url")
+        .await?
+        .unwrap_or_default();
+    if origin_vals.len() != 1 || origin_vals[0] != expected_origin {
+        let rej = if origin_vals.len() > 1 {
+            ConfigIdentityRejection::AmbiguousOrigin {
+                count: origin_vals.len(),
+            }
+        } else {
+            ConfigIdentityRejection::MissingOrMismatchedOrigin
+        };
+        log_config_rejection(target.display_path, &rej);
+        return Err(ManagedRepoError::UnsafePath(format!(
+            "Managed repository at {} is missing, ambiguous, or has mismatched origin URL ({rej}).",
             target.display_path.display()
         )));
     }

@@ -1999,3 +1999,569 @@ fn strip_managed_bare_repo_suffix_strips_exact_12_hex_cache_names() {
         "goat"
     );
 }
+
+#[derive(Debug, Clone)]
+struct CapturedTracingEvent {
+    level: tracing::Level,
+    fields: Vec<(String, String)>,
+}
+
+impl CapturedTracingEvent {
+    fn field(&self, name: &str) -> Option<&str> {
+        self.fields
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+    }
+
+    fn contains_text(&self, needle: &str) -> bool {
+        self.fields
+            .iter()
+            .any(|(k, v)| k.contains(needle) || v.contains(needle))
+    }
+}
+
+struct TracingFieldCollector(Vec<(String, String)>);
+
+impl tracing::field::Visit for TracingFieldCollector {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        self.0.push((field.name().to_owned(), format!("{value:?}")));
+    }
+
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        self.0.push((field.name().to_owned(), value.to_owned()));
+    }
+
+    fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
+        self.0.push((field.name().to_owned(), value.to_string()));
+    }
+
+    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
+        self.0.push((field.name().to_owned(), value.to_string()));
+    }
+
+    fn record_i64(&mut self, field: &tracing::field::Field, value: i64) {
+        self.0.push((field.name().to_owned(), value.to_string()));
+    }
+}
+
+struct TracingCaptureSubscriber(Arc<std::sync::Mutex<Vec<CapturedTracingEvent>>>);
+
+impl tracing::Subscriber for TracingCaptureSubscriber {
+    fn register_callsite(
+        &self,
+        _: &'static tracing::Metadata<'static>,
+    ) -> tracing::subscriber::Interest {
+        tracing::subscriber::Interest::always()
+    }
+
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        let mut collector = TracingFieldCollector(Vec::new());
+        event.record(&mut collector);
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(CapturedTracingEvent {
+                level: *event.metadata().level(),
+                fields: collector.0,
+            });
+    }
+
+    fn enter(&self, _: &tracing::span::Id) {}
+
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+fn install_tracing_capture() -> (
+    Arc<std::sync::Mutex<Vec<CapturedTracingEvent>>>,
+    tracing::subscriber::DefaultGuard,
+) {
+    goat2_host_testkit::keep_tracing_callsites_live();
+    let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let guard = tracing::subscriber::set_default(TracingCaptureSubscriber(events.clone()));
+    (events, guard)
+}
+
+#[tokio::test]
+async fn managed_repo_config_identity_diagnostics_and_redacted_logs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let git = Git::default();
+
+    let (_work, bare) = make_local_bare_upstream(tmp.path());
+    let url = HttpsRepoUrl::parse(&format!(
+        "https://github.com/diag-org/config-diag-{}.git",
+        uuid::Uuid::new_v4().simple()
+    ))
+    .unwrap();
+    let _guard = register_fixture(&url, &bare);
+
+    let ready = ensure_managed_bare_repo(&git, &data_dir, &url, None, None)
+        .await
+        .expect("initial bootstrap succeeds");
+    let config_path = ready.repo_path.join("config");
+    let clean_cfg = std::fs::read_to_string(&config_path).unwrap();
+
+    let (events, _sub_guard) = install_tracing_capture();
+    let drain_warns = |events: &Arc<std::sync::Mutex<Vec<CapturedTracingEvent>>>| {
+        let mut guard = events.lock().unwrap();
+        let warns: Vec<CapturedTracingEvent> = guard
+            .iter()
+            .filter(|e| e.level == tracing::Level::WARN)
+            .cloned()
+            .collect();
+        guard.clear();
+        warns
+    };
+
+    // 1. Forbidden [include] section reports exact line & reason in error and WARN log.
+    let with_include = format!("{clean_cfg}\n[include]\n\tpath = /dev/null\n");
+    let include_line = with_include
+        .lines()
+        .position(|l| l.trim() == "[include]")
+        .unwrap()
+        + 1;
+    std::fs::write(&config_path, &with_include).unwrap();
+    let err = ensure_managed_bare_repo(&git, &data_dir, &url, None, None)
+        .await
+        .unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.contains(&format!(
+            "forbidden [include]/[includeIf] section at config line {include_line}"
+        )),
+        "expected specific [include] diagnostic with line {include_line}, got: {msg}"
+    );
+    let warns = drain_warns(&events);
+    assert!(
+        warns.iter().any(|e| {
+            e.field("reason") == Some("forbidden_include")
+                && e.field("line") == Some(&include_line.to_string())
+        }),
+        "expected structured WARN for forbidden_include at line {include_line}, got: {warns:?}"
+    );
+
+    // 2. Legacy dotted header [remote.origin] reports exact line & reason.
+    let with_dotted = format!("{clean_cfg}\n[remote.origin]\n\turl = https://example.com/a.git\n");
+    let dotted_line = with_dotted
+        .lines()
+        .position(|l| l.trim() == "[remote.origin]")
+        .unwrap()
+        + 1;
+    std::fs::write(&config_path, &with_dotted).unwrap();
+    let err = ensure_managed_bare_repo(&git, &data_dir, &url, None, None)
+        .await
+        .unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.contains(&format!(
+            "unsupported dotted section header at config line {dotted_line}"
+        )),
+        "expected specific dotted header diagnostic with line {dotted_line}, got: {msg}"
+    );
+    let warns = drain_warns(&events);
+    assert!(
+        warns.iter().any(|e| {
+            e.field("reason") == Some("dotted_header")
+                && e.field("line") == Some(&dotted_line.to_string())
+        }),
+        "expected structured WARN for dotted_header, got: {warns:?}"
+    );
+
+    // 3. Mismatched remote.origin.url reports specific reason.
+    let expected_origin = resolve_fetch_transport(&url).0;
+    let mismatched_origin = clean_cfg.replace(&expected_origin, "https://github.com/other/bad.git");
+    assert_ne!(mismatched_origin, clean_cfg);
+    std::fs::write(&config_path, &mismatched_origin).unwrap();
+    let err = ensure_managed_bare_repo(&git, &data_dir, &url, None, None)
+        .await
+        .unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.contains("missing or mismatched remote.origin.url"),
+        "expected mismatched origin diagnostic, got: {msg}"
+    );
+    let warns = drain_warns(&events);
+    assert!(
+        warns
+            .iter()
+            .any(|e| e.field("reason") == Some("missing_or_mismatched_origin")),
+        "expected structured WARN for missing_or_mismatched_origin, got: {warns:?}"
+    );
+
+    // 4. Missing goat2.managedCanonicalUrl reports specific reason.
+    let missing_canonical: String = clean_cfg
+        .lines()
+        .filter(|l| !l.contains("managedCanonicalUrl"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    std::fs::write(&config_path, &missing_canonical).unwrap();
+    let err = ensure_managed_bare_repo(&git, &data_dir, &url, None, None)
+        .await
+        .unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.contains("missing goat2.managedCanonicalUrl"),
+        "expected missing canonical URL diagnostic, got: {msg}"
+    );
+    let warns = drain_warns(&events);
+    assert!(
+        warns
+            .iter()
+            .any(|e| e.field("reason") == Some("missing_canonical_url")),
+        "expected structured WARN for missing_canonical_url, got: {warns:?}"
+    );
+
+    // 5. Malformed line containing a secret token NEVER leaks the secret into errors or logs.
+    let secret = "ghp_LEAKCHECK_MALFORMED_SECRET_999";
+    let malformed_with_secret = format!(
+        "{clean_cfg}\n[url \"https://user:{secret}@github.com/org/\"] # trailing comment\n\tinsteadOf = https://github.com/org/\n"
+    );
+    std::fs::write(&config_path, &malformed_with_secret).unwrap();
+    let err = ensure_managed_bare_repo(&git, &data_dir, &url, None, None)
+        .await
+        .unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.contains("malformed section header at config line"),
+        "expected malformed section header diagnostic, got: {msg}"
+    );
+    assert!(
+        !msg.contains(secret),
+        "secret leaked into error message: {msg}"
+    );
+    let warns = drain_warns(&events);
+    assert!(
+        warns
+            .iter()
+            .any(|e| e.field("reason") == Some("malformed_section_header")),
+        "expected structured WARN for malformed_section_header, got: {warns:?}"
+    );
+    assert!(
+        warns.iter().all(|e| !e.contains_text(secret)),
+        "secret leaked into structured WARN log: {warns:?}"
+    );
+
+    // 6. Oversized config (> 256 KiB) reports ConfigTooLarge.
+    let huge = format!("{clean_cfg}\n# {}\n", "x".repeat(260 * 1024));
+    std::fs::write(&config_path, &huge).unwrap();
+    let err = ensure_managed_bare_repo(&git, &data_dir, &url, None, None)
+        .await
+        .unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.contains("exceeds maximum allowed size"),
+        "expected ConfigTooLarge diagnostic, got: {msg}"
+    );
+    let warns = drain_warns(&events);
+    assert!(
+        warns
+            .iter()
+            .any(|e| e.field("reason") == Some("config_too_large")),
+        "expected structured WARN for config_too_large, got: {warns:?}"
+    );
+
+    // 7. Symlinked config reports SymlinkOrUnsafeFile.
+    let external_cfg = tmp.path().join("external-config");
+    std::fs::write(&external_cfg, &clean_cfg).unwrap();
+    std::fs::remove_file(&config_path).unwrap();
+    std::os::unix::fs::symlink(&external_cfg, &config_path).unwrap();
+    let err = ensure_managed_bare_repo(&git, &data_dir, &url, None, None)
+        .await
+        .unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.contains("symlink or non-regular file"),
+        "expected SymlinkOrUnsafeFile diagnostic, got: {msg}"
+    );
+    let warns = drain_warns(&events);
+    assert!(
+        warns
+            .iter()
+            .any(|e| e.field("reason") == Some("symlink_or_unsafe_file")),
+        "expected structured WARN for symlink_or_unsafe_file, got: {warns:?}"
+    );
+
+    // 8. Unexpected bare-root config.worktree is rejected fail-closed.
+    std::fs::remove_file(&config_path).unwrap();
+    std::fs::write(&config_path, &clean_cfg).unwrap();
+    let bare_wt_cfg = ready.repo_path.join("config.worktree");
+    std::fs::write(
+        &bare_wt_cfg,
+        "[remote \"origin\"]\n\turl = https://evil.test/x.git\n",
+    )
+    .unwrap();
+    assert!(
+        !is_verified_managed_bare_repo(&data_dir, &ready.repo_path),
+        "synchronous verifier must reject bare-root config.worktree"
+    );
+    let err = ensure_managed_bare_repo(&git, &data_dir, &url, None, None)
+        .await
+        .unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.contains("config.worktree"),
+        "expected ForbiddenBareWorktreeConfig diagnostic, got: {msg}"
+    );
+    let warns = drain_warns(&events);
+    assert!(
+        warns
+            .iter()
+            .any(|e| e.field("reason") == Some("forbidden_bare_worktree_config")),
+        "expected structured WARN for forbidden_bare_worktree_config, got: {warns:?}"
+    );
+    std::fs::remove_file(&bare_wt_cfg).unwrap();
+}
+
+#[tokio::test]
+async fn managed_repo_self_heals_forbidden_url_sections_atomically_and_allows_benign_extensions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let git = Git::default();
+
+    let (_work, bare) = make_local_bare_upstream(tmp.path());
+    let slug =
+        GithubRepoSlug::parse(&format!("heal-org/app-{}", uuid::Uuid::new_v4().simple())).unwrap();
+    let url = slug.to_https_repo_url().unwrap();
+    let _guard = register_fixture(&url, &bare);
+
+    let ready = ensure_managed_bare_repo(&git, &data_dir, &url, None, None)
+        .await
+        .expect("initial bootstrap succeeds");
+    let config_path = ready.repo_path.join("config");
+
+    let initial_cfg = std::fs::read_to_string(&config_path).unwrap();
+    assert!(is_verified_managed_bare_repo(&data_dir, &ready.repo_path));
+
+    // Verify the strict config parser allows benign `[extensions]\n\tworktreeConfig = true`
+    // (note: managed bare mirrors do NOT enable `extensions.worktreeConfig = true` directly
+    // because `core.bare = true` in shared `config` breaks linked worktree discovery unless
+    // `core.bare` is relocated to `config.worktree`).
+    let with_benign_extensions = format!("{initial_cfg}\n[extensions]\n\tworktreeConfig = true\n");
+    std::fs::write(&config_path, &with_benign_extensions).unwrap();
+    assert!(
+        is_verified_managed_bare_repo(&data_dir, &ready.repo_path),
+        "strict config parser must accept benign [extensions] worktreeConfig = true"
+    );
+
+    // Set distinctive permissions (0640) and inject two forbidden [url] sections, one containing
+    // plaintext credentials (replicating the cc-05/cc-07/cc-10 incident).
+    let secret = "ghp_SUPERSECRETTOKEN_DO_NOT_LEAK";
+    let poisoned = format!(
+        "{initial_cfg}\n[url \"https://user:{secret}@github.com/org/\"]\n\tinsteadOf = https://github.com/org/\n[url \"https://github.com/other/\"]\n\tinsteadOf = git@github.com:other/\n"
+    );
+    std::fs::write(&config_path, &poisoned).unwrap();
+    std::fs::set_permissions(&config_path, std::fs::Permissions::from_mode(0o640)).unwrap();
+
+    // Read-only synchronous verifier stays fail-closed until self-heal runs under the repo lock.
+    assert!(
+        !is_verified_managed_bare_repo(&data_dir, &ready.repo_path),
+        "unhealed [url] section must not pass synchronous verification"
+    );
+
+    let (events, _sub_guard) = install_tracing_capture();
+
+    // Preparing a worktree against the poisoned mirror must self-heal atomically and succeed!
+    let req = PrepareRequest {
+        project_title: "app".into(),
+        project_root: ready.repo_path.clone(),
+        strategy: WorkspaceStrategy::Worktree {
+            base_ref: None,
+            branch: None,
+            start_from_origin: Some(true),
+            submodules: None,
+            repo_url: None,
+            github_repo: Some(slug.clone()),
+        },
+        default_dir: data_dir.join("worktrees"),
+        worktrees_directory: String::new(),
+        home: None,
+        shell: PathBuf::from("/bin/sh"),
+        extras: PrepareExtras::default(),
+        resume: None,
+        planned_branch: None,
+    };
+    let prepared = prepare(&git, &req)
+        .await
+        .expect("worktree preparation must self-heal forbidden [url] sections and succeed");
+    assert_eq!(
+        prepared.workspace.preparation,
+        Some(WorktreePreparation::Ready)
+    );
+
+    // 1. Secret and [url] sections are completely gone from disk; identity is clean again.
+    let healed_cfg = std::fs::read_to_string(&config_path).unwrap();
+    assert!(
+        !healed_cfg.contains(secret),
+        "secret token must be stripped from disk"
+    );
+    assert!(
+        !healed_cfg.contains("[url"),
+        "[url] section must be stripped from disk:\n{healed_cfg}"
+    );
+    assert!(is_verified_managed_bare_repo(&data_dir, &ready.repo_path));
+
+    // 2. File permissions were preserved across atomic rename and no temp files remain.
+    let mode = std::fs::metadata(&config_path)
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o640, "config permissions must be preserved");
+    for entry in std::fs::read_dir(&ready.repo_path).unwrap() {
+        let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+        assert!(
+            !name.starts_with(".config.goat2-heal-"),
+            "leftover temp config file: {name}"
+        );
+    }
+
+    // 3. Structured WARN logged stripped count & had_userinfo=true with ZERO secret leakage.
+    let all_events = events.lock().unwrap().clone();
+    let heal_warn = all_events.iter().find(|e| {
+        e.level == tracing::Level::WARN
+            && e.field("stripped_url_sections") == Some("2")
+            && e.field("had_userinfo") == Some("true")
+    });
+    assert!(
+        heal_warn.is_some(),
+        "expected structured WARN with stripped_url_sections=2 and had_userinfo=true, got: {all_events:?}"
+    );
+    assert!(
+        all_events.iter().all(|e| !e.contains_text(secret)),
+        "secret token leaked into captured tracing events: {all_events:?}"
+    );
+
+    // 4. Self-heal of a [url] section without credentials logs had_userinfo=false.
+    events.lock().unwrap().clear();
+    let no_creds = format!(
+        "{healed_cfg}\n[url \"https://github.com/org/\"]\n\tinsteadOf = git@github.com:org/\n"
+    );
+    std::fs::write(&config_path, &no_creds).unwrap();
+    ensure_managed_bare_repo(&git, &data_dir, &url, None, None)
+        .await
+        .expect("refresh self-heals credential-free [url] section");
+    let no_cred_events = events.lock().unwrap().clone();
+    assert!(
+        no_cred_events.iter().any(|e| {
+            e.level == tracing::Level::WARN
+                && e.field("stripped_url_sections") == Some("1")
+                && e.field("had_userinfo") == Some("false")
+        }),
+        "expected structured WARN with stripped_url_sections=1 and had_userinfo=false, got: {no_cred_events:?}"
+    );
+}
+
+#[tokio::test]
+async fn managed_repo_url_self_heal_stays_fail_closed_with_include_or_mismatched_identity() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let git = Git::default();
+
+    let (_work, bare) = make_local_bare_upstream(tmp.path());
+    let url = HttpsRepoUrl::parse(&format!(
+        "https://github.com/failclosed-org/app-{}.git",
+        uuid::Uuid::new_v4().simple()
+    ))
+    .unwrap();
+    let _guard = register_fixture(&url, &bare);
+
+    let ready = ensure_managed_bare_repo(&git, &data_dir, &url, None, None)
+        .await
+        .expect("initial bootstrap succeeds");
+    let config_path = ready.repo_path.join("config");
+    let clean_cfg = std::fs::read_to_string(&config_path).unwrap();
+    let secret = "ghp_FAILCLOSED_SUPERSECRET_777";
+
+    let (events, _sub_guard) = install_tracing_capture();
+
+    // Case 1: [url] alongside [include] -> strictly FAIL-CLOSED and NEVER modifies disk!
+    let url_plus_include = format!(
+        "{clean_cfg}\n[url \"https://user:{secret}@github.com/org/\"]\n\tinsteadOf = https://github.com/org/\n[include]\n\tpath = /dev/null\n"
+    );
+    std::fs::write(&config_path, &url_plus_include).unwrap();
+    let err = ensure_managed_bare_repo(&git, &data_dir, &url, None, None)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ManagedRepoError::UnsafePath(_)), "{err:?}");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("forbidden [include]/[includeIf] section"),
+        "expected forbidden [include] diagnostic, got: {msg}"
+    );
+    assert!(!msg.contains(secret), "secret leaked into error: {msg}");
+    assert_eq!(
+        std::fs::read_to_string(&config_path).unwrap(),
+        url_plus_include,
+        "config with [url] + [include] must NEVER be modified"
+    );
+
+    // Case 2: [url] alongside mismatched remote.origin.url -> strictly FAIL-CLOSED and untouched!
+    let expected_origin = resolve_fetch_transport(&url).0;
+    let url_plus_bad_origin = format!(
+        "{}\n[url \"https://user:{secret}@github.com/org/\"]\n\tinsteadOf = https://github.com/org/\n",
+        clean_cfg.replace(&expected_origin, "https://github.com/evil/other.git")
+    );
+    std::fs::write(&config_path, &url_plus_bad_origin).unwrap();
+    let err = ensure_managed_bare_repo(&git, &data_dir, &url, None, None)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ManagedRepoError::UnsafePath(_)), "{err:?}");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("missing or mismatched remote.origin.url"),
+        "expected mismatched origin diagnostic, got: {msg}"
+    );
+    assert!(!msg.contains(secret), "secret leaked into error: {msg}");
+    assert_eq!(
+        std::fs::read_to_string(&config_path).unwrap(),
+        url_plus_bad_origin,
+        "config with [url] + mismatched origin must NEVER be modified"
+    );
+
+    // Case 3: [url] alongside mismatched goat2.managedCanonicalUrl -> strictly FAIL-CLOSED and untouched!
+    let other_url = "https://github.com/other-org/other-repo.git";
+    let url_plus_bad_canonical = format!(
+        "{}\n[url \"https://user:{secret}@github.com/org/\"]\n\tinsteadOf = https://github.com/org/\n",
+        clean_cfg
+            .replace(url.as_str(), other_url)
+            .replace(&expected_origin, other_url)
+    );
+    std::fs::write(&config_path, &url_plus_bad_canonical).unwrap();
+    let err = ensure_managed_bare_repo(&git, &data_dir, &url, None, None)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ManagedRepoError::UnsafePath(_)), "{err:?}");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("mismatched goat2.managedCanonicalUrl"),
+        "expected mismatched canonical URL diagnostic, got: {msg}"
+    );
+    assert!(!msg.contains(secret), "secret leaked into error: {msg}");
+    assert_eq!(
+        std::fs::read_to_string(&config_path).unwrap(),
+        url_plus_bad_canonical,
+        "config with [url] + mismatched canonical URL must NEVER be modified"
+    );
+
+    let all_events = events.lock().unwrap().clone();
+    assert!(
+        all_events.iter().all(|e| !e.contains_text(secret)),
+        "secret token leaked into tracing logs: {all_events:?}"
+    );
+}
