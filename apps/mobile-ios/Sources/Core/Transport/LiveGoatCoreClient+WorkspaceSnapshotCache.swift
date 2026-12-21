@@ -45,7 +45,7 @@ extension LiveGoatCoreClient {
                 }
                 let built = await self.computeWorkspaceSnapshotAsync(shellCards: nil)
                 self.lock.withLock {
-                    if self.currentWorkspaceSnapshotCacheKeyLocked() == cacheKey {
+                    if !Task.isCancelled && self.currentWorkspaceSnapshotCacheKeyLocked() == cacheKey {
                         self.cachedWorkspaceSnapshotKey = cacheKey
                         self.cachedWorkspaceSnapshot = built
                     }
@@ -55,9 +55,12 @@ extension LiveGoatCoreClient {
                 }
                 return built
             }
-            lock.withLock {
+            let superseded: Task<WorkspaceSnapshot, Never>? = lock.withLock {
+                let prev = inFlightWorkspaceSnapshotTask?.task
                 inFlightWorkspaceSnapshotTask = (key: cacheKey, task: task)
+                return prev
             }
+            superseded?.cancel()
             return await task.value
         }
         return await computeWorkspaceSnapshotAsync(shellCards: shellCards)

@@ -74,6 +74,10 @@ extension LiveGoatCoreClient {
            !replayed.isEmpty {
             toDispatch = replayed.filter { $0.topic != "subscribe_fleet" }.map { entry in
                 if entry.topic == "subscribe_cards" {
+                    let resolvedCursor = entry.cursor
+                        ?? (frames.hasLiveCards(environmentID: environmentID)
+                            ? frames.cardCursorStore.cursor(for: environmentID)
+                            : nil)
                     let params = LiveGoatCoreClientProjections.encodeJSON([
                         "includeRemote": includeRemote,
                         "projectPage": [
@@ -82,7 +86,7 @@ extension LiveGoatCoreClient {
                             "launchChildren": true,
                         ],
                     ])
-                    return (entry.topic, params, entry.cursor)
+                    return (entry.topic, params, resolvedCursor)
                 }
                 return (entry.topic, entry.paramsJSON, entry.cursor)
             }
@@ -319,42 +323,6 @@ extension LiveGoatCoreClient {
                 }
             }
         }
-    }
-
-    /// Releases bounded volatile caches under memory pressure or user "Clear volatile cache".
-    func trimVolatileCaches() {
-        lock.withLock {
-            cachedDiffRefsByKey.removeAll()
-            cachedDiffFileMetaByKey.removeAll()
-            cachedReviewCommentsList.removeAll()
-            cachedUsageLedgerByEnv.removeAll()
-            cachedPRListPagesByKey.removeAll()
-            cachedPRStatsByKey.removeAll()
-            uploadedAttachmentPreviewsByKey.removeAll()
-            uploadedAttachmentPreviewOrder.removeAll()
-            uploadedAttachmentPreviewTotalBytes = 0
-            if cachedPullRequests.count > 64 {
-                cachedPullRequests.removeAll()
-            }
-            if composerConfigByScopedThread.count > 64 {
-                composerConfigByScopedThread.removeAll()
-            }
-            if maxSeqByScopedThread.count > 128 {
-                maxSeqByScopedThread.removeAll()
-            }
-            if uploadedAttachmentsByKey.count > 64 {
-                uploadedAttachmentsByKey.removeAll()
-            }
-            outboxEmptyConfirmedEnvs.removeAll()
-            invalidateOfflineShellSummaryLocked()
-            let allKeys = Set(machineOrder).union(outboxGenerationByEnv.keys)
-            for envID in allKeys {
-                outboxGenerationByEnv[envID] = (outboxGenerationByEnv[envID] ?? 0) &+ 1
-            }
-        }
-        fileTreeCache.trimMemory()
-        historyPages.clearAll()
-        frames.clearParsedBotCaches()
     }
 
     func notifyThreadChanged(
