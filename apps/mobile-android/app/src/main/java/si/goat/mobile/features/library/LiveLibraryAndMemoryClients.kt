@@ -10,6 +10,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.media.HostCallResult
 import si.goat.mobile.core.media.LiveRichContentHost
+import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
 import si.goat.mobile.core.rpc.stateInWhileSubscribedOnDemand
 import si.goat.mobile.features.bots.BotLibraryContent
@@ -556,8 +557,9 @@ internal class LiveLibraryAndMemoryClients(
     }
 
     override suspend fun readBotLibraryFile(environmentId: String, relativePath: String): BotLibraryContent {
-        botArtifactsByKey[environmentId to relativePath]?.let { entry ->
-            return when (val textRes = richContent.readArtifactText(environmentId, entry.artifactId, entry.latestVersion)) {
+        val targetEnv = environmentId.trim()
+        (botArtifactsByKey[targetEnv to relativePath] ?: botArtifactsByKey[environmentId to relativePath])?.let { entry ->
+            return when (val textRes = richContent.readArtifactText(targetEnv, entry.artifactId, entry.latestVersion)) {
                 is HostCallResult.Success -> BotLibraryContent(
                     mimeType = mimeTypeForArtifactKind(textRes.value.artifact.kind.ifBlank { entry.kind }, relativePath),
                     bytes = textRes.value.text.toByteArray(Charsets.UTF_8),
@@ -566,11 +568,32 @@ internal class LiveLibraryAndMemoryClients(
             }
         }
         val absoluteRoot = runtime.frames.allProjects()
-            .firstOrNull { (envId, proj) -> envId == environmentId && !proj.archived && isAbsolutePath(proj.workspaceRoot) }
+            .firstOrNull { (envId, proj) -> envId == targetEnv && !proj.archived && isAbsolutePath(proj.workspaceRoot) }
             ?.second?.workspaceRoot?.takeIf(::isAbsolutePath)
+            ?: runtime.workspaceFlow.value.threads
+                .firstOrNull { thread ->
+                    thread.environmentId == targetEnv && !thread.isArchived &&
+                        isAbsolutePath(thread.workspaceRoot ?: thread.threadCwd)
+                }
+                ?.let { it.workspaceRoot?.takeIf(::isAbsolutePath) ?: it.threadCwd?.takeIf(::isAbsolutePath) }
             ?: throw IllegalStateException("File '$relativePath' is not available on this host.")
-        val params = JSONObject().put("cwd", absoluteRoot).put("relativePath", relativePath)
-        return when (val res = runtime.performCanonicalRpc(environmentId, LiveGoatCoreClientDevSurfaces.METHOD_WORKSPACE_READ_FILE, params, freshCid())) {
+        val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(targetEnv.ifEmpty { null })
+        val params = JSONObject().put("cwd", absoluteRoot).put("relativePath", relativePath).apply {
+            if (machineRef != null) {
+                put("machine", machineRef)
+                val peerThread = runtime.workspaceFlow.value.threads.firstOrNull { thread ->
+                    thread.environmentId == targetEnv && !thread.isArchived &&
+                        (thread.workspaceRoot?.trim() == absoluteRoot || thread.threadCwd?.trim() == absoluteRoot)
+                } ?: runtime.workspaceFlow.value.threads.firstOrNull { thread ->
+                    thread.environmentId == targetEnv && !thread.isArchived
+                }
+                peerThread?.let { thread ->
+                    val rawTid = HostScopedThreadId.parse(thread.id, thread.environmentId).threadId.trim()
+                    if (rawTid.isNotEmpty()) put("threadId", rawTid)
+                }
+            }
+        }
+        return when (val res = runtime.performCanonicalRpc(transportEnv, LiveGoatCoreClientDevSurfaces.METHOD_WORKSPACE_READ_FILE, params, freshCid())) {
             is CoreValueResult.Failure -> throw IllegalStateException(res.message)
             is CoreValueResult.Success -> {
                 val root = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
