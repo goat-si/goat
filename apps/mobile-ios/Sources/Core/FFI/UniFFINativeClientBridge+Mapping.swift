@@ -20,7 +20,8 @@ extension UniFFINativeClientBridge {
     static func extractRpcErrorDetail(from root: [String: Any]) -> ExtractedRpcErrorDetail? {
         guard let frameType = root["type"] as? String,
               let reqID = (root["reqId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !reqID.isEmpty else {
+              !reqID.isEmpty,
+              !UniFFINativeClientBridge.isTransportNegotiationFrame(frameType: frameType, reqID: reqID) else {
             return nil
         }
         if frameType == "command_result" {
