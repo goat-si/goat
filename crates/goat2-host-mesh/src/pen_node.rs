@@ -272,6 +272,81 @@ pub trait ServiceCommands: Send + Sync {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send + 'a>>;
 }
 
+/// Fallback `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS` for `systemctl --user` when launched from SSH, cron,
+/// or a headless shell without login-session variables. Only uses `/run/user/<uid>` when owned by `uid` and not
+/// group/world-writable, and only sets `DBUS_SESSION_BUS_ADDRESS` when `<xdg>/bus` is a Unix socket.
+pub fn systemd_user_env_fallback(
+    xdg_runtime_dir: Option<&OsString>,
+    dbus_addr: Option<&OsString>,
+    uid: u32,
+    dir_owned: impl FnOnce(&Path) -> bool,
+    bus_is_socket: impl FnOnce(&Path) -> bool,
+) -> Vec<(&'static str, OsString)> {
+    let mut out = Vec::new();
+    let effective_xdg = match xdg_runtime_dir.filter(|v| !v.is_empty()) {
+        Some(existing) => PathBuf::from(existing),
+        None => {
+            let candidate = PathBuf::from(format!("/run/user/{uid}"));
+            if !dir_owned(&candidate) {
+                return out;
+            }
+            out.push(("XDG_RUNTIME_DIR", candidate.as_os_str().to_owned()));
+            candidate
+        }
+    };
+    if dbus_addr.is_none_or(|v| v.is_empty()) {
+        let bus = effective_xdg.join("bus");
+        if bus_is_socket(&bus) {
+            out.push((
+                "DBUS_SESSION_BUS_ADDRESS",
+                OsString::from(format!("unix:path={}", bus.display())),
+            ));
+        }
+    }
+    out
+}
+
+#[cfg(unix)]
+fn systemd_fallback_for_this_user() -> Vec<(&'static str, OsString)> {
+    use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _, PermissionsExt as _};
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    let euid = unsafe { libc::geteuid() };
+    let xdg = std::env::var_os("XDG_RUNTIME_DIR");
+    let dbus = std::env::var_os("DBUS_SESSION_BUS_ADDRESS");
+    systemd_user_env_fallback(
+        xdg.as_ref(),
+        dbus.as_ref(),
+        euid,
+        |dir| {
+            std::fs::symlink_metadata(dir).is_ok_and(|m| {
+                m.file_type().is_dir() && m.uid() == euid && (m.permissions().mode() & 0o022) == 0
+            })
+        },
+        |bus| std::fs::symlink_metadata(bus).is_ok_and(|m| m.file_type().is_socket()),
+    )
+}
+
+/// True when `launchctl bootstrap` failed with a non-retryable domain/path error (e.g. exit 125 headless SSH without
+/// an Aqua GUI session, or missing plist), where retrying 6× would only waste wall time.
+pub fn launchd_non_retryable_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    lower.contains("domain does not support specified action")
+        || lower.contains("bootstrap failed: 125")
+        || lower.contains("no such file or directory")
+}
+
+/// True when `systemctl --user` failed because no user systemd/D-Bus manager is available (Docker, WSL without
+/// systemd, or headless shell without a user bus).
+pub fn systemd_bus_unavailable(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    lower.contains("failed to connect to bus")
+        || lower.contains("system has not been booted with systemd")
+        || lower.contains("no medium found")
+        || lower.contains("dbus_session_bus_address")
+        || lower.contains("xdg_runtime_dir")
+        || (lower.contains("systemctl") && lower.contains("no such file or directory"))
+}
+
 /// [ServiceCommands] on this machine: each command bounded by 15 s, without the host's runtime variables.
 pub struct SystemCommands;
 
@@ -287,6 +362,12 @@ impl ServiceCommands for SystemCommands {
             let mut cmd = tokio::process::Command::new(program);
             cmd.no_console_window();
             goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
+            #[cfg(unix)]
+            if program == "systemctl" {
+                for (key, value) in systemd_fallback_for_this_user() {
+                    cmd.env(key, value);
+                }
+            }
             cmd.args(&args)
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::piped())
@@ -319,6 +400,23 @@ pub trait NodeReady: Send + Sync {
     fn wait_ready<'a>(
         &'a self,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>>;
+
+    /// Waits (bounded) for a previously running daemon to stop answering on the control socket after its service was
+    /// unloaded/ended, so `daemon.lock` and `control.sock` are released before the replacement binary starts.
+    fn wait_stopped<'a>(
+        &'a self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        Box::pin(std::future::ready(()))
+    }
+}
+
+struct NoStopWait;
+impl NodeReady for NoStopWait {
+    fn wait_ready<'a>(
+        &'a self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
+        Box::pin(std::future::ready(true))
+    }
 }
 
 const NOT_READY: &str = "the restarted node did not answer on its control socket";
@@ -342,9 +440,6 @@ pub async fn refresh_service(
     commands: &dyn ServiceCommands,
     ready: &dyn NodeReady,
 ) -> Result<Refreshed, String> {
-    if let Some(why) = refresh_refused(goat2_mesh::pen::impl_selection()) {
-        return Err(why.into());
-    }
     let temporary = Temporary::of_this_process();
     refresh_service_with(file, bundled, home, &temporary, commands, ready).await
 }
@@ -399,8 +494,11 @@ pub async fn refresh_service_with(
         ));
     }
     let repoint = target != current;
-    if repoint && !target.is_file() {
-        return Err(format!("{} is not there; left as it is", target.display()));
+    if repoint && !crate::pen_links::is_executable_file(&target) {
+        return Err(format!(
+            "{} is not there or not executable; left as it is",
+            target.display()
+        ));
     }
     match file.manager {
         Manager::Launchd => {
@@ -415,23 +513,25 @@ pub async fn refresh_service_with(
                     Err(NOT_READY.into())
                 };
             }
-            let loaded = match load_launchd(commands, &job, &path, &target).await {
+            let loaded = match load_launchd(commands, &job, &path, &target, ready).await {
                 Ok(()) if ready.wait_ready().await => Ok(()),
                 Ok(()) => Err(NOT_READY.to_owned()),
                 Err(e) => Err(e),
             };
             if let Err(e) = loaded {
                 // Put the job back on the program it ran, so a failed refresh never leaves Pen without its job.
-                return Err(match load_launchd(commands, &job, &path, &current).await {
-                    Ok(()) => format!("{e}; the job runs its earlier program again"),
-                    Err(r) => format!("{e}; restoring the earlier program failed too: {r}"),
-                });
+                return Err(
+                    match load_launchd(commands, &job, &path, &current, &NoStopWait).await {
+                        Ok(()) => format!("{e}; the job runs its earlier program again"),
+                        Err(r) => format!("{e}; restoring the earlier program failed too: {r}"),
+                    },
+                );
             }
         }
         Manager::Systemd => {
             let user = |verb: &str| os(&["--user", verb], None);
-            let restart = || {
-                let mut v = user("restart");
+            let with_unit = |verb: &str| {
+                let mut v = user(verb);
                 v.push(file.name.into());
                 v
             };
@@ -442,25 +542,36 @@ pub async fn refresh_service_with(
                     })?;
                 write_replacing(&file.path, &text)?;
                 let applied = match commands.run("systemctl", user("daemon-reload")).await {
-                    Ok(_) => match commands.run("systemctl", restart()).await {
-                        Ok(_) if ready.wait_ready().await => Ok(()),
-                        Ok(_) => Err(NOT_READY.to_owned()),
-                        Err(e) => Err(e),
-                    },
+                    Ok(_) => {
+                        // Clear any prior `failed` / `StartLimitBurst` lockout before restarting onto the new binary.
+                        let _ = commands.run("systemctl", with_unit("reset-failed")).await;
+                        match commands.run("systemctl", with_unit("restart")).await {
+                            Ok(_) if ready.wait_ready().await => Ok(()),
+                            Ok(_) => Err(NOT_READY.to_owned()),
+                            Err(e) => Err(e),
+                        }
+                    }
                     Err(e) => Err(e),
                 };
                 if let Err(e) = applied {
-                    // The unit goes back to the program it ran, and that one starts again.
+                    // The unit goes back to the program it ran atomically.
                     write_replacing(&file.path, unit.as_deref().unwrap_or_default())?;
+                    if systemd_bus_unavailable(&e) {
+                        return Err(format!(
+                            "systemd --user is unavailable ({e}); restored the original unit file unchanged"
+                        ));
+                    }
                     let _ = commands.run("systemctl", user("daemon-reload")).await;
-                    let back = commands.run("systemctl", restart()).await;
+                    let _ = commands.run("systemctl", with_unit("reset-failed")).await;
+                    let back = commands.run("systemctl", with_unit("restart")).await;
                     return Err(match back {
                         Ok(_) => format!("{e}; the unit runs its earlier program again"),
                         Err(r) => format!("{e}; restarting the earlier program failed too: {r}"),
                     });
                 }
             } else {
-                commands.run("systemctl", restart()).await?;
+                let _ = commands.run("systemctl", with_unit("reset-failed")).await;
+                commands.run("systemctl", with_unit("restart")).await?;
                 if !ready.wait_ready().await {
                     return Err(NOT_READY.into());
                 }
@@ -485,13 +596,20 @@ fn os(words: &[&str], tail: Option<&OsString>) -> Vec<OsString> {
     v
 }
 
-/// Sets the plist's ProgramArguments to program and [SERVICE_ARGS], then reloads and starts the job: bootout, then
-/// bootstrap (retried while the old job still exits), then kickstart.
+/// Safely reloads a launchd LaunchAgent onto `program` + [SERVICE_ARGS] keeping the same `Label` and plist path:
+/// 1. `bootout` first so `KeepAlive` cannot race the plist rewrite.
+/// 2. Poll `launchctl print` until launchd finishes unloading the job asynchronously (avoids exit 5/36 races).
+/// 3. Wait (bounded) for the old daemon to release `control.sock` / `daemon.lock` (`ready.wait_stopped()`).
+/// 4. Atomically replace only `ProgramArguments` via `plutil -replace` (same Label avoids BTM duplicate items).
+/// 5. Best-effort `launchctl enable` (clears prior `leave` disable).
+/// 6. `launchctl bootstrap` (retried on transient exit 5/36, fast-failed on exit 125 headless/domain errors).
+/// 7. `launchctl kickstart` to guarantee immediate start.
 async fn load_launchd(
     commands: &dyn ServiceCommands,
     job: &str,
     path: &OsString,
     program: &Path,
+    ready: &dyn NodeReady,
 ) -> Result<(), String> {
     // The whole list: plutil -replace with an index inserts into an array instead of replacing the item.
     let program = program
@@ -500,12 +618,26 @@ async fn load_launchd(
     let mut words = vec![program];
     words.extend(SERVICE_ARGS);
     let list = serde_json::to_string(&words).map_err(|e| e.to_string())?;
+
+    // Unload first so KeepAlive never respawns the old binary mid-swap (ignore ESRCH 3 / 113 if already unloaded).
+    let _ = commands.run("launchctl", os(&["bootout", job], None)).await;
+    for attempt in 0..20 {
+        match commands.run("launchctl", os(&["print", job], None)).await {
+            Err(_) => break,
+            Ok(out) if out.trim().is_empty() => break,
+            Ok(_) if attempt < 19 => tokio::time::sleep(Duration::from_millis(100)).await,
+            Ok(_) => break,
+        }
+    }
+    ready.wait_stopped().await;
+
     let set = os(
         &["-replace", "ProgramArguments", "-json", &list],
         Some(path),
     );
     commands.run("plutil", set).await?;
-    let _ = commands.run("launchctl", os(&["bootout", job], None)).await;
+    let _ = commands.run("launchctl", os(&["enable", job], None)).await;
+
     let domain = format!("gui/{}", uid());
     let mut last = Ok(String::new());
     for attempt in 0..6 {
@@ -515,8 +647,10 @@ async fn load_launchd(
         last = commands
             .run("launchctl", os(&["bootstrap", &domain], Some(path)))
             .await;
-        if last.is_ok() {
-            break;
+        match &last {
+            Ok(_) => break,
+            Err(err) if launchd_non_retryable_error(err) => break,
+            Err(_) => {}
         }
     }
     last?;

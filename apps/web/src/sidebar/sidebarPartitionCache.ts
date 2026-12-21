@@ -349,7 +349,7 @@ const SECTIONED: ReadonlySet<SidebarSection> = new Set<SidebarSection>(["priorit
  * the full pass's own fast path, limited to the changed rows. Anything else returns null: the full pass.
  */
 function partitionDelta(input: SidebarPartitionInput, previous: SidebarPartitionResult, changedKeys: ReadonlySet<string>): SidebarPartitionResult | null {
-  const { shellsData, scopedKeys, holds, releasedKeys, releasingKeys, keyOf, ownRank, projectScopeKey, sidebarThreadSortOrder, releaseVersion } = input;
+  const { shellsData, scopedKeys, admittedThreadKeys, holds, releasedKeys, releasingKeys, keyOf, ownRank, projectScopeKey, sidebarThreadSortOrder, releaseVersion } = input;
   const { shells, cardByKey, shellByKey } = shellsData;
   const before = previous.inputsKey.shellsData.shellByKey;
   let familyChanged = false;
@@ -357,7 +357,13 @@ function partitionDelta(input: SidebarPartitionInput, previous: SidebarPartition
     const next = shellByKey.get(key);
     const old = before.get(key);
     if (next === undefined || old === undefined) return null;
-    if (scopedKeys !== null && isInSidebarProjectScope(next, scopedKeys) !== isInSidebarProjectScope(old, scopedKeys)) return null;
+    if (
+      scopedKeys !== null &&
+      isInSidebarProjectScope(next, scopedKeys, admittedThreadKeys, key) !==
+        isInSidebarProjectScope(old, scopedKeys, admittedThreadKeys, key)
+    ) {
+      return null;
+    }
     // A launch family's rows (a launcher, a folded launched thread) fold together: kept only while nothing the fold,
     // ranks or sorts read changed (below), else the full pass.
     // A launched or organized thread outside its group (pinned, say) still joins one when it changes.
@@ -543,6 +549,7 @@ export interface SidebarPartitionInput {
   readonly previous: SidebarPartitionResult | null;
   readonly shellsData: SidebarShellsData;
   readonly scopedKeys: ReadonlySet<string> | null;
+  readonly admittedThreadKeys?: ReadonlySet<string> | null;
   readonly projectScopeKey: string | null;
   readonly sidebarThreadSortOrder: SidebarThreadSortOrder;
   readonly releaseVersion: number;
@@ -566,6 +573,7 @@ export function deriveSidebarPartition(input: SidebarPartitionInput): SidebarPar
     previous,
     shellsData,
     scopedKeys,
+    admittedThreadKeys,
     projectScopeKey,
     sidebarThreadSortOrder,
     releaseVersion,
@@ -606,7 +614,7 @@ export function deriveSidebarPartition(input: SidebarPartitionInput): SidebarPar
   const visible =
     scopedKeys === null
       ? shells
-      : shells.filter((thread) => isInSidebarProjectScope(thread, scopedKeys));
+      : shells.filter((thread) => isInSidebarProjectScope(thread, scopedKeys, admittedThreadKeys, keyOf(thread)));
   const now = new Date().toISOString();
   const nowMs = Date.parse(now);
   const { attentionByOwnerKey } = buildSidebarSubagentIndex(allShells);

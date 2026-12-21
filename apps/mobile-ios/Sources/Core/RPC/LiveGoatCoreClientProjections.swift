@@ -57,6 +57,65 @@ enum LiveGoatCoreClientProjections {
         return arr
     }
 
+    struct ShellCardLineage: Sendable, Equatable {
+        let botSession: Bool?
+        let botWorkKind: String?
+        let launchedBy: String?
+        let launchedByVia: String?
+        let launchedByEnvironmentID: String?
+        let lineageParentThreadID: String?
+        let lineageRelationship: String?
+        let sideChatOfThreadID: String?
+    }
+
+    static func extractShellCardLineage(from blob: [String: Any]?, cardKind: String? = nil) -> ShellCardLineage {
+        func nonEmptyString(_ raw: Any?) -> String? {
+            guard let text = (raw as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !text.isEmpty else {
+                return nil
+            }
+            return text
+        }
+        let parentObj = blob?["parent"] as? [String: Any]
+        let forkedFromObj = blob?["forkedFrom"] as? [String: Any]
+        let launchedByObj = blob?["launchedBy"] as? [String: Any]
+        let kindStr = (nonEmptyString(blob?["kind"]) ?? nonEmptyString(cardKind) ?? "").lowercased()
+        // Matches `shellProjection.ts:393`, `card.rs:793`, and `LiveGoatCoreClientFrames.swift:515`: only `kind == "bot"` marks a bot session.
+        let botSession: Bool? = (kindStr == "bot") ? true : nil
+        let botWorkKind = nonEmptyString(blob?["botWorkKind"])
+        let launchedBy = nonEmptyString(launchedByObj?["kind"])
+            ?? nonEmptyString(launchedByObj?["threadId"])
+            ?? nonEmptyString(blob?["launchedBy"])
+        let launchedByVia = nonEmptyString(launchedByObj?["via"])
+            ?? nonEmptyString(blob?["launchedByVia"])
+        let launchedByEnvironmentID = nonEmptyString(launchedByObj?["environmentId"])
+            ?? nonEmptyString(blob?["launchedByEnvironmentId"])
+        let parentThreadID = nonEmptyString(parentObj?["threadId"])
+        let forkedFromThreadID = nonEmptyString(forkedFromObj?["threadId"])
+        let lineageParentThreadID = parentThreadID
+            ?? forkedFromThreadID
+            ?? nonEmptyString(blob?["parentThreadId"])
+            ?? nonEmptyString(launchedByObj?["threadId"])
+        let lineageRelationship = nonEmptyString(parentObj?["relationship"])
+            ?? nonEmptyString(parentObj?["kind"])
+            ?? nonEmptyString(blob?["lineageRelationship"])
+            ?? (parentThreadID != nil ? "subagent" : nil)
+            ?? (forkedFromThreadID != nil ? "fork" : nil)
+            ?? nonEmptyString(launchedByObj?["kind"])
+        let sideChatOfThreadID = nonEmptyString(blob?["sideChatOf"])
+            ?? nonEmptyString(blob?["sideChatOfThreadId"])
+        return ShellCardLineage(
+            botSession: botSession,
+            botWorkKind: botWorkKind,
+            launchedBy: launchedBy,
+            launchedByVia: launchedByVia,
+            launchedByEnvironmentID: launchedByEnvironmentID,
+            lineageParentThreadID: lineageParentThreadID,
+            lineageRelationship: lineageRelationship,
+            sideChatOfThreadID: sideChatOfThreadID
+        )
+    }
+
     static func projectThreadSummary(
         from card: NativeShellCardRecord,
         machineNameLookup: (String) -> String
@@ -83,7 +142,15 @@ enum LiveGoatCoreClientProjections {
             projectID: "",
             projectTitle: cleanedProject.isEmpty ? nil : cleanedProject,
             projectWorkspaceRoot: nil,
-            updatedAt: updatedAt
+            updatedAt: updatedAt,
+            botSession: card.botSession,
+            botWorkKind: card.botWorkKind,
+            launchedBy: card.launchedBy,
+            launchedByVia: card.launchedByVia,
+            launchedByEnvironmentID: card.launchedByEnvironmentID,
+            lineageParentThreadID: card.lineageParentThreadID,
+            lineageRelationship: card.lineageRelationship,
+            sideChatOfThreadID: card.sideChatOfThreadID
         )
     }
 

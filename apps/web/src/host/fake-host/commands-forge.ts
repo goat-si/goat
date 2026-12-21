@@ -630,6 +630,17 @@ export abstract class FakeHostForgeCommands extends FakeHostThreadCommands {
         throw new Error("Board actions must be handled by the connection dispatcher");
       case "orchestration_change":
         return this.changeOrchestration(frame.request, now);
+      case "delete_attachment_upload":
+        if (this.uploadScene) {
+          for (const [token, entry] of this.uploads.entries()) {
+            if (entry.attachmentId === frame.attachmentId && entry.draft) {
+              this.uploads.delete(token);
+              return this.ok({});
+            }
+          }
+          return this.unavailable("attachment_not_found", "not_found", "Attachment upload not found.");
+        }
+        return this.fail("not_available", "Attachment uploads are not available in this demo.");
     }
     return this.runThreadCommands(frame, now);
   }

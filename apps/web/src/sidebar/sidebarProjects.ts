@@ -16,12 +16,20 @@ import { toSortableTimestamp } from "@goat2/client/thread-sort";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type { Project as WireProject } from "@goat2/contracts-rs";
-import type { ProjectGroupingSettings } from "../logicalProject";
+import { cardFolderOf, projectHoldingCard, trimFolder } from "@goat2/contracts-rs";
+import { derivePhysicalProjectKey, type ProjectGroupingSettings } from "../logicalProject";
 import { buildSidebarProjectSnapshots, type SidebarProjectSnapshot } from "../sidebarProjectGrouping";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import type { Goat2SidebarCard } from "./cardShell";
 import { normalizeWireProject } from "../wireProject";
-import { remoteCardMatch, type RemoteMatchMember } from "../remoteProject.ts";
+import { localCardRepoMatch, remoteCardMatch, type RemoteCardMatchOptions, type RemoteMatchMember } from "../remoteProject.ts";
+import {
+  cardGroupingResolutionOf,
+  cardPhysicalPathsOf,
+  normalizeGroupingSettings,
+  repoRelativePathOf,
+  type GroupingPolicyInput,
+} from "./projectFolderBuckets.ts";
 import { sortProjectSnapshots } from "./sidebarProjectActivity.ts";
 
 const decodeProject = Schema.decodeUnknownOption(Schema.toCodecJson(OrchestrationProjectShell));
@@ -62,8 +70,87 @@ interface GroupCacheEntry {
 
 const groupCache = new WeakMap<ReadonlyArray<EnvironmentProject>, GroupCacheEntry>();
 
-/** Per group list, per card object: the group a thread on another machine sits under (remoteProject.ts). */
-const remoteGroupCache = new WeakMap<ReadonlyArray<SidebarProjectSnapshot>, WeakMap<object, SidebarProjectSnapshot | null>>();
+/** Per group list, per grouping policy key, per card object: the group a thread on another machine sits under. */
+const remoteGroupCache = new WeakMap<
+  ReadonlyArray<SidebarProjectSnapshot>,
+  Map<string, WeakMap<object, SidebarProjectSnapshot | null>>
+>();
+
+function groupingPolicyCacheKey(grouping: GroupingPolicyInput): string {
+  const settings = normalizeGroupingSettings(grouping);
+  return `${settings.sidebarProjectGroupingMode}\0${serializeGroupingOverrides(settings.sidebarProjectGroupingOverrides)}`;
+}
+
+function cardEffectiveGrouping(
+  card: Goat2SidebarCard,
+  grouping: GroupingPolicyInput,
+): { readonly mode: SidebarProjectGroupingMode; readonly overridden: boolean } {
+  const envId = card.machine?.nodeId.trim() || GOAT2_ENVIRONMENT_ID;
+  return cardGroupingResolutionOf(envId, cardPhysicalPathsOf(card), grouping);
+}
+
+function isSameOrInsidePath(path: string, root: string): boolean {
+  if (path === root) return true;
+  const sep = root.includes("\\") && !root.includes("/") ? "\\" : "/";
+  const prefix = root.endsWith("/") || root.endsWith("\\") ? root : `${root}${sep}`;
+  return path.startsWith(prefix);
+}
+
+function physicalProjectHoldingPaths(
+  paths: readonly string[],
+  localGroupRoots: ReadonlyArray<{ readonly id: string; readonly workspaceRoot: string }>,
+): string | undefined {
+  let bestId: string | undefined;
+  let bestLen = -1;
+  for (const project of localGroupRoots) {
+    const root = trimFolder(project.workspaceRoot);
+    if (root.length === 0 || root === "~") continue;
+    if (paths.some((path) => isSameOrInsidePath(path, root)) && root.length > bestLen) {
+      bestId = project.id;
+      bestLen = root.length;
+    }
+  }
+  return bestId;
+}
+
+/** True when a group participates in repository-level grouping rather than being explicitly separated. */
+function isRepoGroupedSnapshot(group: SidebarProjectSnapshot): boolean {
+  if (group.repositoryIdentity == null) return true;
+  return group.projectKey !== derivePhysicalProjectKey(group);
+}
+
+/** Expected `repository_path` logical key for a card when its host reported an exact `checkout.mainRoot`. */
+function cardRepoPathKeyOf(card: Goat2SidebarCard, repositoryKey: string): string | null {
+  const mainRoot = card.checkout?.mainRoot?.trim();
+  if (!mainRoot) return null;
+  const rel = repoRelativePathOf(cardFolderOf(card), mainRoot);
+  if (rel === null) return null;
+  return rel.length === 0 ? repositoryKey : `${repositoryKey}::${rel}`;
+}
+
+function repoMatchOptions(
+  card: Goat2SidebarCard,
+  grouping: GroupingPolicyInput,
+): RemoteCardMatchOptions<SidebarProjectSnapshot> {
+  const { mode } = cardEffectiveGrouping(card, grouping);
+  if (mode === "separate") {
+    return { allowRepoGrouping: false };
+  }
+  if (mode === "repository_path") {
+    return {
+      allowRepoGrouping: true,
+      isEligibleKeyCandidate: (group, key) => {
+        if (!isRepoGroupedSnapshot(group)) return false;
+        const expected = cardRepoPathKeyOf(card, key);
+        return expected !== null && group.projectKey === expected;
+      },
+    };
+  }
+  return {
+    allowRepoGrouping: true,
+    isEligibleKeyCandidate: (group) => isRepoGroupedSnapshot(group),
+  };
+}
 
 /**
  * The project group a thread on another machine belongs to here (No project left out): the group of the card's
@@ -73,12 +160,19 @@ const remoteGroupCache = new WeakMap<ReadonlyArray<SidebarProjectSnapshot>, Weak
 export function remoteCardGroupOf(
   card: Goat2SidebarCard,
   groups: ReadonlyArray<SidebarProjectSnapshot>,
+  grouping: GroupingPolicyInput = "repository",
 ): SidebarProjectSnapshot | null {
   if (!card.machine) return null;
-  let byCard = remoteGroupCache.get(groups);
+  const policyKey = groupingPolicyCacheKey(grouping);
+  let byPolicy = remoteGroupCache.get(groups);
+  if (byPolicy === undefined) {
+    byPolicy = new Map();
+    remoteGroupCache.set(groups, byPolicy);
+  }
+  let byCard = byPolicy.get(policyKey);
   if (byCard === undefined) {
     byCard = new WeakMap();
-    remoteGroupCache.set(groups, byCard);
+    byPolicy.set(policyKey, byCard);
   }
   const hit = byCard.get(card);
   if (hit !== undefined) return hit;
@@ -86,9 +180,42 @@ export function remoteCardGroupOf(
     card,
     groups.filter((candidate) => !candidate.isScratch),
     groupMembers,
+    repoMatchOptions(card, grouping),
   );
   byCard.set(card, group);
   return group;
+}
+
+/**
+ * Matches a local project-less card (`!card.machine && card.projectId === null`) to a local project group:
+ * first by workspace containment (`projectHoldingCard`), else by confirmed `repositoryKey` under the active
+ * grouping policy (respecting `separate`, `repository_path`, and per-checkout `separate` overrides on both
+ * source and destination checkouts).
+ */
+export function localCardGroupOf(
+  card: Goat2SidebarCard,
+  groups: ReadonlyArray<SidebarProjectSnapshot>,
+  localGroupRoots: ReadonlyArray<{ readonly id: string; readonly workspaceRoot: string }>,
+  grouping: GroupingPolicyInput = "repository",
+): string | undefined {
+  if (card.machine || card.projectId != null) return undefined;
+  const { mode, overridden } = cardEffectiveGrouping(card, grouping);
+  // An explicit per-checkout `separate` override on a linked worktree keeps it out of its main checkout's
+  // registered project; only direct physical containment matches.
+  const held =
+    overridden && mode === "separate"
+      ? physicalProjectHoldingPaths(cardPhysicalPathsOf(card), localGroupRoots)
+      : projectHoldingCard(card, localGroupRoots)?.id;
+  if (held !== undefined) return held;
+  if (mode === "separate") return undefined;
+  return (
+    localCardRepoMatch(
+      card,
+      groups.filter((candidate) => !candidate.isScratch),
+      groupMembers,
+      repoMatchOptions(card, grouping),
+    )?.projectKey ?? undefined
+  );
 }
 
 const keyOfIdentity = (identity: RepositoryIdentity | null | undefined): string | null =>
@@ -214,10 +341,12 @@ export function sidebarProjectGroupsOf(
   // All orderings of the same groups use the same per-card matcher, including manual order.
   let matches = remoteGroupCache.get(unsorted);
   if (!matches) {
-    matches = new WeakMap();
+    matches = new Map();
     remoteGroupCache.set(unsorted, matches);
   }
-  const groups = sortProjectSnapshots(unsorted, cards, sortOrder, remoteCardGroupOf);
+  const matchForSort = (card: Goat2SidebarCard, candidates: ReadonlyArray<SidebarProjectSnapshot>) =>
+    remoteCardGroupOf(card, candidates, grouping);
+  const groups = sortProjectSnapshots(unsorted, cards, sortOrder, matchForSort);
   remoteGroupCache.set(groups, matches);
   groupCache.set(projects, {
     mode: grouping.sidebarProjectGroupingMode,
@@ -283,6 +412,7 @@ export function remoteScopedProjectKeysOf<T extends { readonly environmentId: st
   shells: ReadonlyArray<T>,
   cardByKey: ReadonlyMap<string, Goat2SidebarCard>,
   keyOf: (shell: T) => string,
+  grouping: GroupingPolicyInput = "repository",
 ): ReadonlySet<string> | null {
   if (scoped === null) return null;
   let out: Set<string> | null = null;
@@ -291,12 +421,55 @@ export function remoteScopedProjectKeysOf<T extends { readonly environmentId: st
     if (!card?.machine) continue;
     const key = `${shell.environmentId}:${shell.projectId}`;
     if (scoped.has(key) || out?.has(key)) continue;
-    const group = remoteCardGroupOf(card, groups);
+    const group = remoteCardGroupOf(card, groups, grouping);
     if (!group?.memberProjectRefs.some((ref) => scoped.has(`${ref.environmentId}:${ref.projectId}`))) continue;
     out ??= new Set(scoped);
     out.add(key);
   }
   return out ?? scoped;
+}
+
+/**
+ * Per-thread scope admissions for local project-less cards (`!card.machine && card.projectId === null`)
+ * whose workspace or confirmed `repositoryKey` belongs to a group inside `scoped`. Uses individual
+ * thread keys rather than synthetic folder projectIds so unrelated project-less threads never collide.
+ */
+export function admittedLocalThreadKeysOf<T extends { readonly environmentId: string; readonly projectId: string }>(
+  scoped: ReadonlySet<string> | null,
+  groups: ReadonlyArray<SidebarProjectSnapshot>,
+  shells: ReadonlyArray<T>,
+  cardByKey: ReadonlyMap<string, Goat2SidebarCard>,
+  keyOf: (shell: T) => string,
+  grouping: GroupingPolicyInput = "repository",
+): ReadonlySet<string> | null {
+  if (scoped === null) return null;
+  const scopedGroupKeys = new Set(
+    groups
+      .filter((group) =>
+        group.memberProjectRefs.some((ref) => scoped.has(`${ref.environmentId}:${ref.projectId}`)),
+      )
+      .map((group) => group.projectKey),
+  );
+  if (scopedGroupKeys.size === 0) return null;
+  // Resolve containment against ALL groups first so filtering by a project never reassigns a card
+  // physically inside another project to the selected group via repositoryKey.
+  const allLocalGroupRoots = groups.flatMap((group) =>
+    [group, ...group.memberProjects]
+      .filter((project) => project.environmentId === GOAT2_ENVIRONMENT_ID && project.workspaceRoot.trim().length > 0)
+      .map((project) => ({ id: group.projectKey, workspaceRoot: project.workspaceRoot })),
+  );
+  let admitted: Set<string> | null = null;
+  for (const shell of shells) {
+    const k = keyOf(shell);
+    const card = cardByKey.get(k);
+    if (!card || card.machine || card.projectId != null) continue;
+    const matched = localCardGroupOf(card, groups, allLocalGroupRoots, grouping);
+    if (matched !== undefined && scopedGroupKeys.has(matched)) {
+      admitted ??= new Set();
+      admitted.add(k);
+    }
+  }
+  return admitted;
 }
 
 /** The physical project IDs a chosen scope covers; undefined = all projects (v1 Sidebar.tsx:972-978). */

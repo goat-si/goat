@@ -953,6 +953,12 @@ fn still_active(
 }
 
 impl PhoneSession {
+    /// Whether this remote session may hold a keep-awake activity lease. Ephemeral read-only
+    /// temporary web guest sessions are excluded so they never pin the host awake.
+    pub(super) fn allows_keep_awake_lease(&self) -> bool {
+        !self.client.is_temporary_web()
+    }
+
     /// Whether this pairing may get a host-wide phone alert (thread, bot and request ids) now, checked by the alert
     /// forwarder for every alert: the session is still admitted and its pairing's current grant holds
     /// [PHONE_ALERTS_SCOPE]. A temporary web session never gets them, whatever its read scopes.

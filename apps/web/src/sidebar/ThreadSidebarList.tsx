@@ -47,7 +47,7 @@ import { openOrchestrationBoard, useKeptThreadGroups } from "../features/orchest
 import { DeferredTopSectionDialog } from "../orchestration/lazy.ts";
 import { OrchestrationBoardHost } from "../orchestration/OrchestrationBoardHost.tsx";
 import { DeferredSidebarSearchResults, activeResultIndex, clearThreadSidebarScope, openSidebarSearchResult, publishThreadSidebarResults, setThreadSidebarHighlight, setThreadSidebarScopeKeys, threadSidebarRouteReveal, useThreadSidebarSearch } from "./ThreadSidebarHeader.tsx";
-import { environmentProjectsOf, remoteCardGroupOf, remoteScopedProjectKeysOf, rowProjectOf, scopedProjectIdsOf, scopedProjectKeysOf, sidebarProjectGroupsOf, sidebarProjectLookupOf } from "./sidebarProjects.ts";
+import { admittedLocalThreadKeysOf, environmentProjectsOf, remoteCardGroupOf, remoteScopedProjectKeysOf, rowProjectOf, scopedProjectIdsOf, scopedProjectKeysOf, sidebarProjectGroupsOf, sidebarProjectLookupOf } from "./sidebarProjects.ts";
 import { createSidebarListMotion } from "../components/Sidebar.motion.ts";
 import { SidebarPointerSensor } from "../components/Sidebar.pointer.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
@@ -215,34 +215,27 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     cards,
   });
   const projectLookup = sidebarProjectLookupOf(hostProjects, projectGroups);
-  // Threads on other machines join the scope of the project they show under (remoteCardGroupOf).
-  const chosenKeys = remoteScopedProjectKeysOf(scopedProjectKeysOf(projectGroups, search.scopeKeys), projectGroups, shellsData.shells, cardByKey, keyOf);
-  // A row names its project as v1 does (Sidebar.tsx:2829-2836): the host's project and its group's display name. A card
-  // whose project the host does not know keeps the folder name (GOAT 2: most cards carry no projectId yet; v1 shows none).
-  // A thread on another machine names the project here it shows under.
+  // Threads on other machines and local project-less repo matches join the scope of the project they show under.
+  const baseScopedKeys = scopedProjectKeysOf(projectGroups, search.scopeKeys);
+  const chosenKeys = remoteScopedProjectKeysOf(baseScopedKeys, projectGroups, shellsData.shells, cardByKey, keyOf, projectGroupingSettings);
+  const chosenAdmitted = admittedLocalThreadKeysOf(baseScopedKeys, projectGroups, shellsData.shells, cardByKey, keyOf, projectGroupingSettings);
   const rowProject = (thread: EnvironmentThreadShell, card: Goat2SidebarCard) => {
-    const remoteRef = card.machine ? remoteCardGroupOf(card, projectGroups)?.memberProjectRefs[0] : undefined;
+    const remoteRef = card.machine ? remoteCardGroupOf(card, projectGroups, projectGroupingSettings)?.memberProjectRefs[0] : undefined;
     const projectDisplayName = cardProjectLabel(card);
     return rowProjectOf(projectLookup, remoteRef?.environmentId ?? thread.environmentId, remoteRef ? remoteRef.projectId : card.machine ? null : card.projectId ?? null, {
       project: projectOf(card, projectDisplayName || tl("sidebar.projects.noProject"), card.engine.cwd),
       projectDisplayName,
     });
   };
-  // History, links and the inbox can open a thread the scope hides: a route change widens the scope so the open
-  // thread is listed (v1 Sidebar.tsx:936-955 resolveSidebarRouteReveal), and the widening is written back.
-  // The route reveal is module state written outside React: resolved on every render.
   const { widensScope } = useRenderPhase(() => resolveSidebarRouteReveal({
-    reveal: threadSidebarRouteReveal,
-    routeKey: activeKey,
-    isSearching,
-    scopedProjectKeys: chosenKeys,
-    findThread: (key) => shellByKey.get(key),
+    reveal: threadSidebarRouteReveal, routeKey: activeKey, isSearching, scopedProjectKeys: chosenKeys, admittedThreadKeys: chosenAdmitted, findThread: (key) => shellByKey.get(key),
   }));
   const scopedKeys = widensScope ? null : chosenKeys;
+  const admittedThreadKeys = widensScope ? null : chosenAdmitted;
   // FLEET-WIRE-1/3 (#4495, #4502): the status view's host counts and other machines' live head rows, over the whole list
   // only: a project scope narrows the rows, the host counts its whole machine and a live head carries no project.
   const { hostCountedMachines, liveHeadRows } = useStatusFleet(effectiveGroupMode === "status" && scopedKeys === null ? hostClient : null, cards);
-  const projectScopeKey = scopedKeys === null ? null : JSON.stringify([...scopedKeys].sort());
+  const projectScopeKey = scopedKeys === null ? null : JSON.stringify([[...scopedKeys].sort(), admittedThreadKeys ? [...admittedThreadKeys].sort() : []]);
   const scopedProjectIds = widensScope ? undefined : scopedProjectIdsOf(projectGroups, search.scopeKeys);
   const memberPages = scopedKeys === null ? pages : pages.filter(page => scopedKeys.has(pageScope(page)));
   const launchHeld = launchPages.some((page) => page.remaining > 0);
@@ -272,7 +265,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     const next = deriveSidebarPartition({
       previous: partitionCacheRef.current,
       shellsData,
-      scopedKeys,
+      scopedKeys, admittedThreadKeys,
       projectScopeKey,
       sidebarThreadSortOrder,
       releaseVersion,
@@ -832,6 +825,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
             onSnoozedOpenChange={props.onSnoozedOpenChange}
             urgentKeys={urgentKeys}
             projectGroups={projectGroups}
+            grouping={projectGroupingSettings}
             scopedKeys={scopedKeys}
             activeScopeKeys={search.scopeKeys}
             cardByKey={cardByKey}

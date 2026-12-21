@@ -131,6 +131,18 @@ impl DeviceService {
         )
         .await?;
         self.mark_device_stopped(&device.host_id, &device.id);
+        if !device.physical && device.host_id == LOCAL_DEVICE_HOST_ID {
+            let operator_paused = self
+                .inner
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .paused_devices
+                .iter()
+                .any(|(h, id)| h == &device.host_id && id.eq_ignore_ascii_case(&device.id));
+            if !operator_paused && let Some(bridge) = self.phone_bridge() {
+                bridge.clear_ephemeral_pause(&device.id).await;
+            }
+        }
         let _ = self.refresh(&ready).await;
         Ok(())
     }
@@ -161,6 +173,18 @@ impl DeviceService {
         )
         .await?;
         self.mark_device_stopped(&device.host_id, &device.id);
+        if !device.physical && device.host_id == LOCAL_DEVICE_HOST_ID {
+            let operator_paused = self
+                .inner
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .paused_devices
+                .iter()
+                .any(|(h, id)| h == &device.host_id && id.eq_ignore_ascii_case(&device.id));
+            if !operator_paused && let Some(bridge) = self.phone_bridge() {
+                bridge.clear_ephemeral_pause(&device.id).await;
+            }
+        }
         let _ = self.refresh(&ready).await;
         Ok(())
     }

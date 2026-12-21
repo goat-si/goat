@@ -373,11 +373,42 @@ public final class GoatConversationCacheHost: SuspensionParticipant, @unchecked 
       "hasMore": page.hasMore,
     ]
     if let next = page.nextCursor {
-      out["nextCursor"] = [
+      var cursorDict: [String: Any] = [
         "updatedAtMs": Double(next.updatedAtMs),
         "threadId": next.threadId,
         "machineId": next.machineId,
       ]
+      if let sortRank = next.sortRank {
+        cursorDict["sortRank"] = Double(sortRank)
+      }
+      out["nextCursor"] = cursorDict
+    }
+    return out
+  }
+
+  public func getShellCards(_ keys: [FfiCacheShellCardKey]) throws -> [[String: Any]] {
+    if keys.isEmpty { return [] }
+    var seen = Set<FfiCacheShellCardKey>()
+    seen.reserveCapacity(keys.count)
+    var unique: [FfiCacheShellCardKey] = []
+    unique.reserveCapacity(keys.count)
+    for key in keys {
+      if seen.insert(key).inserted {
+        unique.append(key)
+      }
+    }
+    var out: [[String: Any]] = []
+    out.reserveCapacity(unique.count)
+    var start = 0
+    while start < unique.count {
+      let end = min(start + 512, unique.count)
+      let chunk = try cache.getShellCards(
+        generation: cache.generation(),
+        kind: .required,
+        keys: Array(unique[start..<end])
+      )
+      out.append(contentsOf: chunk.map(Self.encodeCard))
+      start = end
     }
     return out
   }
@@ -389,6 +420,7 @@ public final class GoatConversationCacheHost: SuspensionParticipant, @unchecked 
       "archivedCards": Double(summary.archivedCards),
       "totalRunning": Double(summary.totalRunning),
       "totalNeedsYou": Double(summary.totalNeedsYou),
+      "totalRoots": Double(summary.totalRoots),
       "machines": summary.machines.map { m in
         [
           "machineId": m.machineId,
@@ -396,7 +428,26 @@ public final class GoatConversationCacheHost: SuspensionParticipant, @unchecked 
           "archivedCards": Double(m.archivedCards),
           "runningCards": Double(m.runningCards),
           "needsYouCards": Double(m.needsYouCards),
+          "rootCards": Double(m.rootCards),
           "latestUpdatedAtMs": Double(m.latestUpdatedAtMs),
+        ] as [String: Any]
+      },
+      "launchers": summary.launchers.map { l in
+        [
+          "launcherKey": l.launcherKey,
+          "totalCards": Double(l.totalCards),
+          "runningCards": Double(l.runningCards),
+          "needsYouCards": Double(l.needsYouCards),
+          "unreadCards": Double(l.unreadCards),
+          "liftRunningCards": Double(l.liftRunningCards),
+          "latestUpdatedAtMs": Double(l.latestUpdatedAtMs),
+        ] as [String: Any]
+      },
+      "projects": summary.projects.map { p in
+        [
+          "machineId": p.machineId,
+          "projectId": p.projectId,
+          "rootCards": Double(p.rootCards),
         ] as [String: Any]
       },
     ]
@@ -427,9 +478,14 @@ public final class GoatConversationCacheHost: SuspensionParticipant, @unchecked 
       "archived": card.archived,
       "updatedAtMs": Double(card.updatedAtMs),
       "cardSeq": Double(card.cardSeq),
+      "isRoot": card.isRoot,
+      "priorityFlags": Double(card.priorityFlags),
     ]
     if let parent = card.parentThreadId {
       out["parentThreadId"] = parent
+    }
+    if let launcherKey = card.launcherKey {
+      out["launcherKey"] = launcherKey
     }
     if !card.payload.isEmpty {
       out["payload"] = String(decoding: card.payload, as: UTF8.self)

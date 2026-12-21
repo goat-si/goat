@@ -10,6 +10,7 @@
 pub mod api;
 pub mod board;
 pub mod bot;
+pub mod bot_channels;
 pub mod brain_deadline;
 pub mod checkpoint;
 pub mod checkpoint_restore;

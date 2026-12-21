@@ -17,8 +17,12 @@ const lost = () => new Error(LOST_BEFORE_ANSWER);
 export abstract class HostClientConnection extends HostClientForge {
   /** This connection's cards subscription asks for launch pages; each connection learns them from its own host_status. */
   private subscribedLaunchPages = false;
+  /** This connection's cards subscription asks for cross-machine launch rollup (launch_pages/2). */
+  private subscribedCrossMachineLaunchPages = false;
   /** This connection's host refused launch pages: it is not asked again until the next connection. */
   private launchRefused = false;
+  /** This connection's host refused crossMachineLaunchChildren: falls back to same-machine launchChildren. */
+  private crossMachineLaunchRefused = false;
   private pushEnabled = false;
   /** The cards subscription sent with launchChildren, until it is answered or replaced. */
   private launchSubId: string | null = null;
@@ -31,22 +35,35 @@ export abstract class HostClientConnection extends HostClientForge {
       // Desktop already batches renders per animation frame; 100 ms is the minimum host window.
       this.send({ type: "set_push", coalesceMs: 100 });
     }
-    if (!this.hostFlags.launchPages || this.launchRefused || this.subscribedLaunchPages) return;
-    this.resubscribeCards(true);
+    const wantLaunch = this.hostFlags.launchPages && !this.launchRefused;
+    const wantCrossMachine = wantLaunch && this.hostFlags.crossMachineLaunchPages && !this.crossMachineLaunchRefused;
+    this.projectPages.setCrossMachineLaunchSupport(wantCrossMachine);
+    if (!wantLaunch) return;
+    if (this.subscribedLaunchPages && (!wantCrossMachine || this.subscribedCrossMachineLaunchPages)) return;
+    this.resubscribeCards(true, wantCrossMachine);
   }
 
-  /** A host that refuses launchChildren (bad_frame on that subscription): subscribe without it for the rest of the
-   * connection. Returns whether the frame was that refusal. */
+  /** A host that refuses launchChildren or crossMachineLaunchChildren (bad_frame on that subscription): fall back
+   * cleanly for the rest of the connection. Returns whether the frame was that refusal. */
   protected refuseLaunchPages(frame: HostFrame): boolean {
     if (frame.type !== "error" || frame.code !== "bad_frame" || frame.subId === undefined || frame.subId !== this.launchSubId) return false;
-    this.launchRefused = true;
-    this.resubscribeCards(false);
+    if (this.subscribedCrossMachineLaunchPages) {
+      this.crossMachineLaunchRefused = true;
+      this.projectPages.setCrossMachineLaunchSupport(false);
+      this.resubscribeCards(true, false);
+    } else {
+      this.launchRefused = true;
+      this.projectPages.setCrossMachineLaunchSupport(false);
+      this.resubscribeCards(false, false);
+    }
     return true;
   }
 
   /** Replaces the cards subscription with a full one (the paged answer decides which cards this client holds). */
-  private resubscribeCards(launchChildren: boolean) {
+  private resubscribeCards(launchChildren: boolean, crossMachineLaunchChildren: boolean) {
     this.subscribedLaunchPages = launchChildren;
+    this.subscribedCrossMachineLaunchPages = launchChildren && crossMachineLaunchChildren;
+    this.projectPages.setCrossMachineLaunchSupport(this.subscribedCrossMachineLaunchPages);
     const previous = this.snapshot.state.cardsSubId;
     if (previous) this.send({ type: "unsubscribe", subId: previous });
     const subId = `cards-${++this.subCounter}`;
@@ -55,8 +72,17 @@ export abstract class HostClientConnection extends HostClientForge {
     this.setState({ ...this.snapshot.state, cardsSubId: subId, cardsCaughtUp: false });
     this.fullSync = startCardsSubscription(subId, true, this.snapshot.state.cardCursor).fullSync;
     this.launchSubId = launchChildren ? subId : null;
-    this.send({ type: "subscribe_cards", subId, after: null, includeRemote: true,
-      projectPage: { kind: "initial", ...(launchChildren ? { launchChildren: true } : {}) } });
+    this.send({
+      type: "subscribe_cards",
+      subId,
+      after: null,
+      includeRemote: true,
+      projectPage: {
+        kind: "initial",
+        ...(launchChildren ? { launchChildren: true } : {}),
+        ...(launchChildren && crossMachineLaunchChildren ? { crossMachineLaunchChildren: true } : {}),
+      },
+    });
   }
   protected readonly pageReads = new ProjectReads(
     frame => this.send(frame), this.platform.timers, () => `project-page-${++this.subCounter}`,
@@ -167,7 +193,9 @@ export abstract class HostClientConnection extends HostClientForge {
     // The host behind this address may have changed: launch pages wait for this connection's own host_status.
     this.pushEnabled = false;
     this.subscribedLaunchPages = false;
+    this.subscribedCrossMachineLaunchPages = false;
     this.launchRefused = false;
+    this.crossMachineLaunchRefused = false;
     this.launchSubId = null;
     const { after, fullSync } = startCardsSubscription(cardsSubId, this.snapshot.fromCache || this.projectPages.partial, state.cardCursor);
     this.fullSync = fullSync;

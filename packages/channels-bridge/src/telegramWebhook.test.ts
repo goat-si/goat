@@ -299,4 +299,62 @@ describe("Telegram webhook UX, bot/edit filtering, and outbound 429 propagation"
     expect(json.retryAfterSecs).toBe(17);
     expect(json.errorCode).toBe(429);
   });
+
+  it("preserves threadId and messageId on callback_query and allows deleteMessage outbound", async () => {
+    const ctx = await createBridgeTestContext();
+    await claimChannelBinding(
+      ctx.db,
+      "telegram",
+      "-100777888",
+      "acct_tg_stop",
+      "node_tg_stop",
+      "conn_tg_stop",
+      ctx.nowSec,
+    );
+    const tok = await ctx.mintHostToken({
+      accountId: "acct_tg_stop",
+      sub: "acct_tg_stop",
+      nodeId: "node_tg_stop",
+    });
+    expect((await connectHostWs(ctx, tok)).status).toBe(200);
+    const ws = ctx.hubs.clientSockets.get("node_tg_stop")?.[0];
+
+    const cbRes = await postTelegramWebhook(ctx, {
+      update_id: 9501,
+      callback_query: {
+        id: "cb-stop-1",
+        from: { id: 4242, is_bot: false },
+        message: {
+          message_id: 501,
+          message_thread_id: 77,
+          chat: { id: -100777888, type: "supergroup" },
+        },
+        data: "goat:stop:deadbeef",
+      },
+    });
+    expect(cbRes.status).toBe(200);
+    const ev = (ws?.receivedFrames ?? []).find((f) => f.type === "inbound_event");
+    expect(ev?.type).toBe("inbound_event");
+    if (ev?.type === "inbound_event") {
+      expect(ev.event.threadId).toBe("77");
+      expect(ev.event.messageId).toBe("501");
+      expect(ev.event.callbackQueryId).toBe("cb-stop-1");
+      expect(ev.event.text).toBe("goat:stop:deadbeef");
+    }
+
+    ctx.setFetchMock(async (input) => {
+      const url =
+        typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/deleteMessage")) {
+        return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+      }
+      return new Response("unexpected", { status: 418 });
+    });
+    const delRes = await postAuthedJson(ctx, "/v1/channels/telegram/send", tok, {
+      chatId: "-100777888",
+      method: "deleteMessage",
+      payload: { chat_id: "-100777888", message_id: 501 },
+    });
+    expect(delRes.status).toBe(200);
+  });
 });

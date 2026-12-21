@@ -9,6 +9,11 @@ fn touch(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
     std::fs::create_dir_all(dir).unwrap();
     let p = dir.join(name);
     std::fs::write(&p, b"").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
     p
 }
 
@@ -62,4 +67,19 @@ fn rust_resolves_in_the_same_order_and_never_falls_back_to_go() {
     assert_eq!(find(&rust), Some(bundled_rust));
     // and the default still finds the same Go as before
     assert_eq!(find(&go), Some(bundled_go));
+
+    // fail-closed: a non-executable goat2-pen-rust is ignored on Unix (never treated as runnable)
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let nonexec_dir = root.path().join("nonexec");
+        std::fs::create_dir_all(&nonexec_dir).unwrap();
+        let nonexec = nonexec_dir.join(&rust);
+        std::fs::write(&nonexec, b"not executable").unwrap();
+        std::fs::set_permissions(&nonexec, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(
+            resolve_pen_binary(&rust, Some(&nonexec_dir), None, None),
+            None
+        );
+    }
 }

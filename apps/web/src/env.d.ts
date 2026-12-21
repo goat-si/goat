@@ -429,6 +429,9 @@ export interface Goat2DesktopBridge {
   getNotificationStatus?(): Promise<unknown>;
   /** N-3: opens the OS notification settings; false when none could be opened. */
   openNotificationSettings?(): Promise<boolean>;
+  /** Discussion #2667: read/write packaged desktop "Open at login" OS registration. */
+  getLoginItemState?(): Promise<unknown>;
+  setLoginItemEnabled?(enabled: boolean): Promise<unknown>;
   openExternal?(url: string): Promise<boolean>;
   getPrimaryPasteEnabled?(): boolean;
   getSystemLocale?(): string | null;

@@ -4894,6 +4894,7 @@
   "f7f0aad8fbb4e498": "Esta versão não pode usar o relay desse QR code. Verifique se o GOAT Desktop e este app estão no mesmo canal e atualizados.",
   "f7f8f978ca8711fa": "Relay",
   "f7f92bd9664ac542": "Arquivar projeto",
+  "f811db5996f1302c": "Desativado por padrão. Ative para impedir que agentes colem em apps e para verificar antes o envio de mensagens de chat, cliques fora da janela e edições de células de tabela. Alterado no app para desktop do host.",
   "f8263b35697ea2de": "Nenhuma verificação reportada",
   "f84879ada73428c9": "Instaladas",
   "f84a568a46203b5d": "Filtrar ambientes de uso",

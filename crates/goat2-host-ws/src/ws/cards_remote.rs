@@ -18,6 +18,7 @@ pub(super) struct RemoteMachine {
 /// on the remote-card design, 2026-11-30). The hub's lock is taken only inside its own calls, which copy and
 /// release; frames are sent after.
 pub(super) struct RemoteSide {
+    pub(super) host: Arc<dyn WsHost>,
     pub(super) hub: Arc<RemoteCards>,
     pub(super) rx: broadcast::Receiver<RemoteEvent>,
     pub(super) machines: BTreeMap<String, RemoteMachine>,
@@ -36,10 +37,21 @@ pub(super) struct RemoteSide {
     pub(super) later: Option<tokio::time::Instant>,
 }
 
+pub(super) struct PreparedBootstrap {
+    pub(super) ready: Vec<goat2_mesh::remote::MachineAnswer>,
+    pub(super) waiting: Vec<goat2_mesh::remote::MachineAnswer>,
+}
+
 impl RemoteSide {
-    pub(super) fn new(hub: Arc<RemoteCards>, has_cursor: bool, first_wait: Duration) -> Self {
+    pub(super) fn new(
+        host: Arc<dyn WsHost>,
+        hub: Arc<RemoteCards>,
+        has_cursor: bool,
+        first_wait: Duration,
+    ) -> Self {
         let rx = hub.subscribe();
         Self {
+            host,
             hub,
             rx,
             machines: BTreeMap::new(),
@@ -50,6 +62,95 @@ impl RemoteSide {
             left_early: Vec::new(),
             restart_after_first: BTreeMap::new(),
             later: None,
+        }
+    }
+
+    /// Reads the hub's initial full snapshot for a cross-machine paged bootstrap, separating ready
+    /// peers from cold-waiting peers so local and ready remote cards can be folded in one pass.
+    pub(super) fn prepare_bootstrap(&mut self) -> PreparedBootstrap {
+        let answer = self.hub.answer(None);
+        if let Some(waiting) = self.waiting.as_mut() {
+            waiting.clear();
+        }
+        self.machines.clear();
+        let mut ready = Vec::new();
+        let mut waiting = Vec::new();
+        for mut m in answer.machines {
+            if !m.synced && self.waiting.is_some() && m.reachable {
+                m.changes.clear();
+                m.cursor.card_seq = 0;
+                waiting.push(m);
+            } else {
+                ready.push(m);
+            }
+        }
+        PreparedBootstrap { ready, waiting }
+    }
+
+    /// Sends the already-projected remote cards of a cross-machine bootstrap and records peer state.
+    pub(super) fn finish_bootstrap(
+        &mut self,
+        tx: &Tx,
+        sub_id: &str,
+        prepared: PreparedBootstrap,
+        known: Option<&goat2_contracts::KnownCards>,
+    ) {
+        for m in prepared.ready.into_iter().chain(prepared.waiting) {
+            let held: HashMap<&ThreadId, u64> = known
+                .filter(|k| {
+                    k.remotes
+                        .iter()
+                        .any(|r| r.node_id == m.cursor.node_id && r.epoch == m.cursor.epoch)
+                })
+                .map(|k| {
+                    k.cards
+                        .iter()
+                        .filter(|c| c.node_id.as_deref() == Some(m.cursor.node_id.as_str()))
+                        .map(|c| (&c.thread_id, c.card_seq))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut present: HashSet<&ThreadId> = HashSet::new();
+            for change in &m.changes {
+                if let CardChange::Changed(card) = change
+                    && !held.is_empty()
+                {
+                    present.insert(&card.id);
+                    if held.get(&card.id) == Some(&card.card_seq) {
+                        continue;
+                    }
+                }
+                send_remote_change(tx, sub_id, &m.machine, change);
+            }
+            let mut gone: Vec<&&ThreadId> =
+                held.keys().filter(|id| !present.contains(**id)).collect();
+            gone.sort();
+            for thread_id in gone {
+                send_remote_change(
+                    tx,
+                    sub_id,
+                    &m.machine,
+                    &CardChange::Removed {
+                        thread_id: (*thread_id).clone(),
+                        card_seq: m.cursor.card_seq,
+                    },
+                );
+            }
+            if let Some(waiting) = self.waiting.as_mut()
+                && !m.synced
+                && m.reachable
+            {
+                waiting.insert(m.cursor.node_id.clone());
+            }
+            self.machines.insert(
+                m.cursor.node_id,
+                RemoteMachine {
+                    generation: m.cursor.epoch,
+                    delivered: m.cursor.card_seq,
+                    omitted: m.omitted,
+                    synced: m.synced,
+                },
+            );
         }
     }
 
@@ -67,14 +168,25 @@ impl RemoteSide {
         let had_entry =
             |node: &str| after.is_some_and(|c| c.remotes.iter().any(|r| r.node_id == node));
         for (machine, epoch) in answer.gone {
+            let mut extra_children = Vec::new();
             if let Some(pages) = pages.as_mut() {
-                pages.forget(&machine.node_id);
+                if pages.cross_machine() {
+                    extra_children.extend(pages.hidden.release_for_departed_node(&machine.node_id));
+                    extra_children.extend(pages.forget_cross_machine(
+                        &machine.node_id,
+                        self.host.as_ref(),
+                        &self.hub,
+                    ));
+                } else {
+                    pages.forget(&machine.node_id);
+                }
             }
             if self.may_reset {
                 send_machine_reset(tx, sub_id, &machine, ResetReason::ThreadMissing, epoch);
             } else {
                 self.left_early.push((machine, epoch));
             }
+            send_child_keys_raw(&self.host, &self.hub, tx, sub_id, extra_children);
         }
         if let Some(waiting) = self.waiting.as_mut() {
             waiting.clear();
@@ -95,6 +207,7 @@ impl RemoteSide {
                     m.reset = Some(ResetReason::TooFarBehind);
                 }
             }
+            let mut extra_children = Vec::new();
             if let Some(pages) = pages.as_mut()
                 && (after.is_none() || cold || m.reset.is_some() && self.may_reset)
             {
@@ -103,6 +216,14 @@ impl RemoteSide {
                     // intermediate top ten now could double the final budget.
                     m.changes.clear();
                     m.cursor.card_seq = 0;
+                } else if pages.cross_machine() {
+                    extra_children = pages.remote_cross_machine(
+                        &m.cursor.node_id,
+                        &mut m.changes,
+                        m.omitted,
+                        self.host.as_ref(),
+                        &self.hub,
+                    );
                 } else {
                     pages.remote(&m.cursor.node_id, &mut m.changes);
                 }
@@ -113,6 +234,7 @@ impl RemoteSide {
                     for change in &m.changes {
                         send_remote_change(tx, sub_id, &m.machine, change);
                     }
+                    send_child_keys_raw(&self.host, &self.hub, tx, sub_id, extra_children);
                 }
                 // before a cursorless subscription's first caught_up no reset may go out: a machine it already
                 // holds and cannot be served starts over right after that caught_up
@@ -163,6 +285,7 @@ impl RemoteSide {
                             },
                         );
                     }
+                    send_child_keys_raw(&self.host, &self.hub, tx, sub_id, extra_children);
                 }
             }
             if let Some(waiting) = self.waiting.as_mut()
@@ -236,9 +359,7 @@ impl RemoteSide {
                 };
                 // A cold peer may arrive one card at a time. Project its first
                 // complete snapshot once, through the same window as a warm hub.
-                if !m.synced
-                    && let Some(pages) = &mut client.pages
-                {
+                if !m.synced && client.pages.is_some() {
                     if !synced {
                         if new_to_client {
                             self.caught_up_soon();
@@ -262,13 +383,36 @@ impl RemoteSide {
                             m.generation.clone(),
                         );
                     }
-                    pages.remote(&node, &mut answer.changes);
+                    let mut extra_children = Vec::new();
+                    if let Some(pages) = &mut client.pages {
+                        if pages.cross_machine() {
+                            extra_children = pages.remote_cross_machine(
+                                &node,
+                                &mut answer.changes,
+                                answer.omitted,
+                                self.host.as_ref(),
+                                &self.hub,
+                            );
+                        } else {
+                            pages.remote(&node, &mut answer.changes);
+                        }
+                    }
                     for change in &answer.changes {
                         send_remote_change(tx, sub_id, &machine, change);
                     }
+                    if !extra_children.is_empty() {
+                        send_child_keys(
+                            &self.host,
+                            Some(&self.hub),
+                            tx,
+                            sub_id,
+                            client,
+                            extra_children,
+                        );
+                    }
                     m.delivered = answer.cursor.card_seq;
                 } else {
-                    let mut released = HashSet::new();
+                    let mut released: Vec<project_pages::ChildKey> = Vec::new();
                     for change in changes.iter() {
                         if change_seq(change) > m.delivered {
                             let visible = match change {
@@ -294,19 +438,14 @@ impl RemoteSide {
                                 CardChange::Removed { thread_id, .. } => Some(thread_id.as_str()),
                             };
                             if let (Some(launcher), Some(pages)) = (launcher, &client.pages) {
-                                released.extend(pages.hidden.remote_release(&node, launcher));
+                                released.extend(
+                                    pages.hidden.release_for_launcher(Some(&node), launcher),
+                                );
                             }
                         }
                     }
-                    if !released.is_empty()
-                        && let Some(answer) = self.hub.answer_one(&node)
-                    {
-                        for change in &answer.changes {
-                            if matches!(change, CardChange::Changed(card) if released.contains(&card.id))
-                            {
-                                client.remote_change(tx, sub_id, &machine, change);
-                            }
-                        }
+                    if !released.is_empty() {
+                        send_child_keys(&self.host, Some(&self.hub), tx, sub_id, client, released);
                     }
                 }
                 m.delivered = m.delivered.max(seq);
@@ -337,8 +476,19 @@ impl RemoteSide {
                     // dropped from what this subscription holds, so a rejoin under a new generation starts from
                     // nothing (lane E condition 7)
                     self.machines.remove(&machine.node_id);
+                    let mut extra_children = Vec::new();
                     if let Some(pages) = &mut client.pages {
-                        pages.forget(&machine.node_id);
+                        if pages.cross_machine() {
+                            extra_children
+                                .extend(pages.hidden.release_for_departed_node(&machine.node_id));
+                            extra_children.extend(pages.forget_cross_machine(
+                                &machine.node_id,
+                                self.host.as_ref(),
+                                &self.hub,
+                            ));
+                        } else {
+                            pages.forget(&machine.node_id);
+                        }
                     }
                     let node = machine.node_id.clone();
                     if self.may_reset {
@@ -354,6 +504,16 @@ impl RemoteSide {
                         self.caught_up_soon();
                     } else {
                         self.left_early.push((machine, generation));
+                    }
+                    if !extra_children.is_empty() {
+                        send_child_keys(
+                            &self.host,
+                            Some(&self.hub),
+                            tx,
+                            sub_id,
+                            client,
+                            extra_children,
+                        );
                     }
                     if let Some(waiting) = self.waiting.as_mut()
                         && waiting.remove(&node)
@@ -448,16 +608,27 @@ impl RemoteSide {
         client.advance_local(&mut cursor);
         // The initial deadline (or a disconnect) may precede a peer's first
         // sync. Include what is available now, bounded just like a warm hub.
-        if self.waiting.is_some()
-            && let Some(pages) = &mut client.pages
-        {
+        if self.waiting.is_some() && client.pages.is_some() {
+            let mut extra_children = Vec::new();
             for (node, machine) in &mut self.machines {
                 if !machine.synced
                     && machine.delivered == 0
                     && let Some(mut answer) = self.hub.answer_one(node)
                     && answer.cursor.epoch == machine.generation
                 {
-                    pages.remote(node, &mut answer.changes);
+                    if let Some(pages) = &mut client.pages {
+                        if pages.cross_machine() {
+                            extra_children.extend(pages.remote_cross_machine(
+                                node,
+                                &mut answer.changes,
+                                answer.omitted,
+                                self.host.as_ref(),
+                                &self.hub,
+                            ));
+                        } else {
+                            pages.remote(node, &mut answer.changes);
+                        }
+                    }
                     for change in &answer.changes {
                         send_remote_change(tx, sub_id, &answer.machine, change);
                     }
@@ -465,6 +636,9 @@ impl RemoteSide {
                     machine.synced = answer.synced;
                     machine.omitted = answer.omitted;
                 }
+            }
+            if !extra_children.is_empty() {
+                send_child_keys_raw(&self.host, &self.hub, tx, sub_id, extra_children);
             }
         }
         // machines that left before the first caught_up and have rejoined under a new generation since: the old
@@ -485,7 +659,11 @@ impl RemoteSide {
         let first = self.waiting.is_some();
         // push/1: a later caught_up that would repeat the client's cursor is not sent
         let wire = client.delta_from(&cursor, first, from_flush);
-        let sends = !matches!(wire, Some(None));
+        let pending_pages = client
+            .pages
+            .as_ref()
+            .is_some_and(project_pages::ProjectFeed::has_pending_flush);
+        let sends = !matches!(wire, Some(None)) || pending_pages;
         if sends {
             if let Some(pages) = &mut client.pages {
                 pages.flush(tx, sub_id);
@@ -540,11 +718,32 @@ impl RemoteSide {
             };
             client.machine_reset(tx, sub_id);
             send_machine_reset(tx, sub_id, &m.machine, reason, m.cursor.epoch.clone());
+            let mut extra_children = Vec::new();
             if let Some(pages) = &mut client.pages {
-                pages.remote(&node, &mut m.changes);
+                if pages.cross_machine() {
+                    extra_children = pages.remote_cross_machine(
+                        &node,
+                        &mut m.changes,
+                        m.omitted,
+                        self.host.as_ref(),
+                        &self.hub,
+                    );
+                } else {
+                    pages.remote(&node, &mut m.changes);
+                }
             }
             for change in &m.changes {
                 send_remote_change(tx, sub_id, &m.machine, change);
+            }
+            if !extra_children.is_empty() {
+                send_child_keys(
+                    &self.host,
+                    Some(&self.hub),
+                    tx,
+                    sub_id,
+                    client,
+                    extra_children,
+                );
             }
             self.machines.insert(
                 node,
@@ -619,4 +818,109 @@ pub(super) fn send_machine_reset(
             epoch,
         },
     );
+}
+
+/// Sends released or promoted hidden children across local and remote machines through `CardsClient`.
+pub(super) fn send_child_keys(
+    host: &Arc<dyn WsHost>,
+    hub: Option<&Arc<RemoteCards>>,
+    tx: &Tx,
+    sub_id: &str,
+    client: &mut CardsClient,
+    keys: Vec<project_pages::ChildKey>,
+) {
+    if keys.is_empty() {
+        return;
+    }
+    let mut local_ids = HashSet::new();
+    let mut remote_by_node: BTreeMap<String, HashSet<ThreadId>> = BTreeMap::new();
+    for (node, id) in keys {
+        match node {
+            None => {
+                local_ids.insert(id);
+            }
+            Some(node) => {
+                remote_by_node.entry(node).or_default().insert(id);
+            }
+        }
+    }
+    if !local_ids.is_empty() {
+        for card in host
+            .store()
+            .cards()
+            .into_iter()
+            .filter(|c| local_ids.contains(&c.id))
+        {
+            let source = Arc::new(card);
+            client.card_frame(tx, sub_id, host.serve_card((*source).clone()), &source);
+        }
+    }
+    if !remote_by_node.is_empty() {
+        let fallback_hub = if hub.is_none() {
+            host.remote_cards()
+        } else {
+            None
+        };
+        if let Some(hub) = hub.or(fallback_hub.as_ref()) {
+            for (node, ids) in remote_by_node {
+                if let Some(answer) = hub.answer_one(&node) {
+                    for change in &answer.changes {
+                        if matches!(change, CardChange::Changed(card) if ids.contains(&card.id)) {
+                            client.remote_change(tx, sub_id, &answer.machine, change);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Sends released or promoted hidden children directly on `tx` during an answer burst.
+fn send_child_keys_raw(
+    host: &Arc<dyn WsHost>,
+    hub: &Arc<RemoteCards>,
+    tx: &Tx,
+    sub_id: &str,
+    keys: Vec<project_pages::ChildKey>,
+) {
+    if keys.is_empty() {
+        return;
+    }
+    let mut local_ids = HashSet::new();
+    let mut remote_by_node: BTreeMap<String, HashSet<ThreadId>> = BTreeMap::new();
+    for (node, id) in keys {
+        match node {
+            None => {
+                local_ids.insert(id);
+            }
+            Some(node) => {
+                remote_by_node.entry(node).or_default().insert(id);
+            }
+        }
+    }
+    if !local_ids.is_empty() {
+        for card in host
+            .store()
+            .cards()
+            .into_iter()
+            .filter(|c| local_ids.contains(&c.id))
+        {
+            send(
+                tx,
+                HostFrame::CardChanged {
+                    sub_id: sub_id.to_owned(),
+                    card: Box::new(host.serve_card(card)),
+                },
+            );
+        }
+    }
+    for (node, ids) in remote_by_node {
+        if let Some(answer) = hub.answer_one(&node) {
+            for change in &answer.changes {
+                if matches!(change, CardChange::Changed(card) if ids.contains(&card.id)) {
+                    send_remote_change(tx, sub_id, &answer.machine, change);
+                }
+            }
+        }
+    }
 }

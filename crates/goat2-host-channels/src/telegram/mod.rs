@@ -16,6 +16,7 @@ pub mod rate_limit;
 mod tests;
 #[cfg(test)]
 mod tests_http;
+pub mod turn_control;
 /// A poller belongs to one credential installation, even when the ID is reused.
 /// Routing-only edits replace the history window but keep the active poller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,6 +73,13 @@ pub use self::rate_limit::{
     DEFAULT_GLOBAL_MAX_PER_SEC, DEFAULT_PER_CHAT_MIN_INTERVAL_MS, DEFAULT_PER_GROUP_MAX_PER_MIN,
     MAX_RETRY_AFTER_MS, TelegramRateLimitConfig, TelegramRateLimitError, TelegramRateLimiter,
     is_group_chat_id,
+};
+pub use self::turn_control::{
+    DEFAULT_STOP_BUTTON_DELAY, DEFAULT_TYPING_INTERVAL, MAX_ACTIVE_TELEGRAM_TURNS,
+    MAX_TYPING_DURATION, StartTelegramTurnRequest, StopCallbackOutcome, StopCallbackRequest,
+    StopPrecheckOutcome, TELEGRAM_STOP_CALLBACK_PREFIX, TelegramTurnConfig, TelegramTurnTracker,
+    TelegramTurnTransport, TypingSendResult, build_stop_reply_markup, empty_reply_markup,
+    is_stop_callback_data,
 };
 
 pub(super) const SQLITE_BUSY_TIMEOUT_MS: u64 = 5000;

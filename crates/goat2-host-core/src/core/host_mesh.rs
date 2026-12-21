@@ -3,6 +3,7 @@
 //! `Inner.mesh` (PART_HOT W4 A6).
 
 use super::*;
+use goat2_host_kit::keep_awake::ActivityLeaseRegistry;
 
 /// The member links slot of the current Pen service run, shared with the Pen service, the peer
 /// dialer, the search client and fleet observers.
@@ -54,6 +55,7 @@ pub struct MeshState {
     identity_alerts: Arc<crate::pen_links::IdentityAlerts>,
     /// Connections on this network (docs/design/pen-lan-off.md): the Pen service applies it, host_status shows it.
     lan: Arc<goat2_host_kit::lan_switch::LanSwitch>,
+    activity_leases: Arc<ActivityLeaseRegistry>,
 }
 
 impl MeshState {
@@ -87,6 +89,7 @@ impl MeshState {
             machine: OnceLock::new(),
             machine_name: Default::default(),
             lan: Default::default(),
+            activity_leases: ActivityLeaseRegistry::new(),
         }
     }
 
@@ -231,6 +234,12 @@ impl MeshState {
     /// The LAN switch the Pen service applies.
     pub(super) fn lan(&self) -> &Arc<goat2_host_kit::lan_switch::LanSwitch> {
         &self.lan
+    }
+}
+
+impl Host {
+    pub fn keep_awake_activity_leases(&self) -> Arc<ActivityLeaseRegistry> {
+        Arc::clone(&self.inner.mesh.activity_leases)
     }
 }
 

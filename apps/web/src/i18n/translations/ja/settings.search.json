@@ -56,6 +56,8 @@
   "settings.search.interfaceFont.title": "インターフェースのフォント",
   "settings.search.keepAwake.description": "このマシンで、実行中はアイドルスリープを防止します。",
   "settings.search.keepAwake.title": "エージェントの作業中はスリープしない",
+  "settings.search.keepAwakeDisplay.description": "エージェントの実行中やリモートセッションがアクティブな間、画面をスリープさせないようにします。",
+  "settings.search.keepAwakeDisplay.title": "アクティブ中はディスプレイのスリープも防ぐ",
   "settings.search.language.description": "メニュー、ラベル、日付の表示言語です。",
   "settings.search.language.title": "言語",
   "settings.search.mathRendering.description": "チャットメッセージ内の LaTeX 数式を KaTeX でレンダリングします。",

@@ -485,6 +485,10 @@ closed_frame!(closed_create_attachment_upload_url, (String, String, Option<Threa
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] thread_id: Option<ThreadId>,
     attachment: crate::AttachmentUploadRequest
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.attachment));
+closed_frame!(closed_delete_attachment_upload, (String, String, String), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    #[serde(deserialize_with = "client_frame_id")] attachment_id: String
+}, |r: Raw| (r.req_id, r.client_request_id, r.attachment_id));
 closed_frame!(closed_mcp_app_request, (String, String, ThreadId, ItemId, crate::mcp_app::McpAppRequestBody, Option<crate::MachineRef>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId, item_id: ItemId,
     request: crate::mcp_app::McpAppRequestBody,

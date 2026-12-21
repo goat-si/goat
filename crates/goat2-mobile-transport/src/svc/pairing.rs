@@ -42,6 +42,12 @@ pub const PAIR_REQUEST_TIMEOUT: Duration = Duration::from_secs(35);
 pub const PAIR_PATH: &str = "/api/pen/pair";
 /// The long poll for the person's answer on the machine.
 pub const PAIR_RESULT_PATH: &str = "/api/pen/pair/result";
+/// Phone-side cancel for the pending pairing on this Noise session (#6752).
+pub const PAIR_CANCEL_PATH: &str = "/api/pen/pair/cancel";
+/// Optional client hold bound header on `GET /api/pen/pair/result` so cancel doesn't stall 25 s.
+pub const PAIR_HOLD_MS_HEADER: &str = "x-goat-pair-hold-ms";
+const PAIR_POLL_HOLD_MS: u64 = 2_000;
+const PAIR_CANCEL_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long Checking probes after an unconfirmed 202 (design 5.6).
 pub const CHECKING_WINDOW: Duration = Duration::from_secs(10 * 60);
 /// The least time between the starts of two probes.
@@ -537,9 +543,14 @@ impl ServicePair {
         if self.is_closed() {
             return Err(PairingError::Closed);
         }
+        let deadline = tokio::time::Instant::now() + timeout;
         let mut guard = tokio::select! {
-            g = self.conn.lock() => g,
+            biased;
             () = &mut closed => return Err(PairingError::Closed),
+            g = tokio::time::timeout_at(deadline, self.conn.lock()) => match g {
+                Ok(guard) => guard,
+                Err(_) => return Err(PairingError::Timeout),
+            },
         };
         if self.is_closed() {
             guard.take();
@@ -556,6 +567,9 @@ impl ServicePair {
             .uri(uri)
             .header(hyper::header::HOST, self.host.as_str())
             .header(hyper::header::CONTENT_TYPE, "application/json");
+        if method == PairMethod::Get && path == PAIR_RESULT_PATH {
+            builder = builder.header(PAIR_HOLD_MS_HEADER, PAIR_POLL_HOLD_MS.to_string());
+        }
         if method == PairMethod::Post || !json_body.is_empty() {
             builder = builder.header(hyper::header::CONTENT_LENGTH, json_body.len());
         }
@@ -587,7 +601,7 @@ impl ServicePair {
         let result = tokio::select! {
             biased;
             () = &mut closed => Err(PairingError::Closed),
-            r = tokio::time::timeout(timeout, exchange) => r.unwrap_or(Err(PairingError::Timeout)),
+            r = tokio::time::timeout_at(deadline, exchange) => r.unwrap_or(Err(PairingError::Timeout)),
         };
         // A close that came while the answer was being read wins over that answer.
         let result = match result {
@@ -623,6 +637,14 @@ impl ServicePair {
             .request(PairMethod::Get, PAIR_RESULT_PATH, "", PAIR_REQUEST_TIMEOUT)
             .await?;
         classify_pair_response(&resp)
+    }
+
+    /// Best-effort POST `/api/pen/pair/cancel` on this Noise session before closing (#6752).
+    pub async fn cancel(&self) -> Result<(), PairingError> {
+        let _ = self
+            .request(PairMethod::Post, PAIR_CANCEL_PATH, "", PAIR_CANCEL_TIMEOUT)
+            .await?;
+        Ok(())
     }
 }
 
@@ -676,6 +698,9 @@ pub async fn run_pair_exchange<H: PairHooks>(
     hooks: &mut H,
 ) -> PairExchange {
     let out = exchange(pair, body, hooks).await;
+    if matches!(out, PairExchange::Canceled | PairExchange::Superseded) {
+        let _ = pair.cancel().await;
+    }
     pair.close();
     out
 }

@@ -576,6 +576,16 @@ export async function handleTelegramWebhook(
         : undefined;
     const cbId = readStringField(callbackQuery, "id");
     const cbData = readStringField(callbackQuery, "data");
+    const cbThreadRaw = cbMsg !== null ? cbMsg["message_thread_id"] : undefined;
+    const cbThreadId =
+      typeof cbThreadRaw === "number" || typeof cbThreadRaw === "string"
+        ? String(cbThreadRaw)
+        : undefined;
+    const cbMsgIdRaw = cbMsg !== null ? cbMsg["message_id"] : undefined;
+    const cbMessageId =
+      typeof cbMsgIdRaw === "number" || typeof cbMsgIdRaw === "string"
+        ? String(cbMsgIdRaw)
+        : undefined;
     const normalized: NormalizedInboundEvent = {
       platform: "telegram",
       kind: "interaction",
@@ -583,6 +593,8 @@ export async function handleTelegramWebhook(
       connectionId: binding.connection_id,
       dedupKey,
       channelId: chatId,
+      ...(cbThreadId !== undefined ? { threadId: cbThreadId } : {}),
+      ...(cbMessageId !== undefined ? { messageId: cbMessageId } : {}),
       ...(senderId !== undefined ? { senderId } : {}),
       ...(cbId !== undefined ? { callbackQueryId: cbId } : {}),
       ...(cbData !== undefined ? { text: cbData } : {}),

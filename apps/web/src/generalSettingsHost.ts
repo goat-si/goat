@@ -30,6 +30,7 @@ export const THREAD_TITLE_INSTRUCTIONS_MAX_UTF16 = 4096;
 export type HostGeneralSettingsField =
   | "newWorktreesStartFromOrigin"
   | "keepAwakeWhileAgentsWork"
+  | "keepAwakeDisplay"
   | "finalConfirm"
   | "promptSuggestions"
   | "defaultExecutionMachine"
@@ -218,6 +219,9 @@ export function useHostGeneralSettings(options?: { readonly localOnly?: boolean 
           ...base,
           ...(body.keepAwakeWhileAgentsWork !== undefined
             ? { keepAwakeWhileAgentsWork: body.keepAwakeWhileAgentsWork }
+            : {}),
+          ...(body.keepAwakeDisplay !== undefined
+            ? { keepAwakeDisplay: body.keepAwakeDisplay }
             : {}),
           ...(body.automaticRuntimeUpdates !== undefined
             ? { automaticRuntimeUpdates: body.automaticRuntimeUpdates }

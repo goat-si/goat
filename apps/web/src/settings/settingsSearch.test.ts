@@ -84,6 +84,19 @@ describe("settingsSearch", () => {
     ).toBe(true);
   });
 
+  it("gates open-at-login search entry to supported desktop platforms", () => {
+    expect(
+      searchSettingsEntries("open at login", { openAtLogin: false }).some(
+        (entry) => entry.id === "general-open-at-login",
+      ),
+    ).toBe(false);
+    expect(
+      searchSettingsEntries("open at login", { openAtLogin: true }).some(
+        (entry) => entry.id === "general-open-at-login" && entry.targetId === "open-at-login",
+      ),
+    ).toBe(true);
+  });
+
   it("maps keyword queries to matching Settings page paths for navigation filtering", () => {
     expect(matchSettingsSectionPaths("theme", { isMac: false }).has("/settings/appearance")).toBe(true);
     expect(matchSettingsSectionPaths("updates", { isMac: false }).has("/settings/about")).toBe(true);

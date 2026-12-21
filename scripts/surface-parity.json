@@ -271,6 +271,11 @@
       "client:create_side_chat": {
         "mobile": "tracked:#5882"
       },
+      "client:delete_attachment_upload": {
+        "desktop": "na: web/desktop uploads composer attachments on send rather than eagerly pre-uploading paired-host drafts before remote start; mobile uses delete_attachment_upload (#6592) to remove eager draft uploads after forwarding or cancel",
+        "web": "na: web/desktop uploads composer attachments on send rather than eagerly pre-uploading paired-host drafts before remote start; mobile uses delete_attachment_upload (#6592) to remove eager draft uploads after forwarding or cancel",
+        "hosted": "na: web/desktop uploads composer attachments on send rather than eagerly pre-uploading paired-host drafts before remote start; mobile uses delete_attachment_upload (#6592) to remove eager draft uploads after forwarding or cancel"
+      },
       "client:desktop_screen_attach": {
         "web": "na: desktop tab relay; only the desktop app's main process holds the screen relay credential and the browser tabs it drives",
         "hosted": "na: desktop tab relay; only the desktop app's main process holds the screen relay credential and the browser tabs it drives",

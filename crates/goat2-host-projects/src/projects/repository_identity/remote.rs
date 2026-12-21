@@ -554,18 +554,59 @@ fn build_repository_identity(
     })
 }
 
-/// The identity from `git remote -v` and `git config --get-regexp ^remote\..*\.(url|gh-resolved)$` output
-/// (v1 `resolveRepositoryIdentityFromCacheKey`, :375-411).
+/// Parses NUL-delimited `git config --local --null --get-all goat2.managedCanonicalUrl` output
+/// from a bare repository's own local config. Counts all entries (including empty ones) before
+/// validating so duplicate/empty records fail closed, rejects local paths and `insteadOf`
+/// shorthands, and strips credentials.
+fn parse_managed_canonical_url_null(raw: &str) -> Option<String> {
+    if raw.is_empty() {
+        return None;
+    }
+    let body = raw.strip_suffix('\0')?;
+    let mut entries = body.split('\0');
+    let first = entries.next()?;
+    // Any second entry (even empty) is ambiguous and fails closed.
+    if entries.next().is_some() {
+        return None;
+    }
+    let trimmed = first.trim();
+    if trimmed.is_empty() || is_local_remote_url(trimmed) || is_insteadof_shorthand(trimmed) {
+        return None;
+    }
+    Some(strip_remote_credentials(trimmed))
+}
+
+/// The identity from `git remote -v` and `git config --get-regexp ^remote\..*\.(url|gh-resolved)$`
+/// output, with an optional bare-repository local `goat2.managedCanonicalUrl` (`--null --get-all`).
+pub fn identity_from_git_output_with_managed(
+    remote_v: &str,
+    config: &str,
+    managed_canonical_null: Option<&str>,
+    root_path: Option<&str>,
+) -> Option<RepositoryIdentity> {
+    let configured = parse_configured_remote_urls(config);
+    let remotes = parse_remote_fetch_urls(remote_v, &configured);
+    if let Some((remote_name, remote_url)) = pick_primary_remote(&remotes, config) {
+        let origin_url = remote_url_of(&remotes, "origin");
+        return build_repository_identity(
+            &remote_name,
+            &remote_url,
+            origin_url.as_deref(),
+            root_path,
+        );
+    }
+    let managed_url = managed_canonical_null.and_then(parse_managed_canonical_url_null)?;
+    build_repository_identity("origin", &managed_url, Some(&managed_url), root_path)
+}
+
+/// The identity from `git remote -v` and `git config --get-regexp ^remote\..*\.(url|gh-resolved)$`
+/// output (v1 `resolveRepositoryIdentityFromCacheKey`, :375-411).
 pub fn identity_from_git_output(
     remote_v: &str,
     config: &str,
     root_path: Option<&str>,
 ) -> Option<RepositoryIdentity> {
-    let configured = parse_configured_remote_urls(config);
-    let remotes = parse_remote_fetch_urls(remote_v, &configured);
-    let (remote_name, remote_url) = pick_primary_remote(&remotes, config)?;
-    let origin_url = remote_url_of(&remotes, "origin");
-    build_repository_identity(&remote_name, &remote_url, origin_url.as_deref(), root_path)
+    identity_from_git_output_with_managed(remote_v, config, None, root_path)
 }
 
 fn remote_url_of(remotes: &[(String, String)], name: &str) -> Option<String> {

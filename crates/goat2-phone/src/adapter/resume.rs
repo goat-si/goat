@@ -78,14 +78,29 @@ impl Goat2PhoneAdapter {
             self.note_sidecar_device(device_id);
             let res = self.sidecar.pause(device_id).await;
             if res.is_ok() {
-                self.latch_sidecar_paused(device_id);
+                self.latch_sidecar_paused_with_source(device_id, PauseSource::Operator);
             }
             return res;
         }
         let was_stopped = self.is_device_stopped(device_id);
         let res = self.engine.pause(device_id).await;
-        if res.is_ok() && !was_stopped && self.is_device_stopped(device_id) {
-            self.notify_pause_state_changed();
+        if res.is_ok() {
+            let key = device_id.trim().to_ascii_lowercase();
+            let mut sources = self
+                .engine_pause_sources
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            match sources.get_mut(&key) {
+                Some(existing) if existing.priority() >= PauseSource::Operator.priority() => {}
+                Some(existing) => *existing = PauseSource::Operator,
+                None => {
+                    sources.insert(key, PauseSource::Operator);
+                }
+            }
+            drop(sources);
+            if !was_stopped && self.is_device_stopped(device_id) {
+                self.notify_pause_state_changed();
+            }
         }
         res
     }
@@ -130,6 +145,10 @@ impl Goat2PhoneAdapter {
         {
             let key = device_id.trim().to_ascii_lowercase();
             self.sidecar_paused_devices
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&key);
+            self.engine_pause_sources
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&key);
@@ -185,6 +204,77 @@ impl Goat2PhoneAdapter {
         }
     }
 
+    /// Clears only ephemeral transition pause state for an emulator/simulator whose session or
+    /// process was torn down (#6793). Never clears an operator pause, human takeover, or emergency
+    /// stop. Also clears cached observations for `device_id` and issues a best-effort sidecar
+    /// `resume(device_id)` when a sidecar is already active so a reused emulator serial does not
+    /// inherit a stale sidecar lock pause.
+    pub async fn clear_ephemeral_pause(&self, device_id: &str) -> bool {
+        let protected_pause = || {
+            self.is_emergency_stopped()
+                || self
+                    .sidecar_stopped_devices
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .iter()
+                    .any(|id| id.eq_ignore_ascii_case(device_id))
+                || matches!(
+                    self.pause_source(device_id),
+                    Some(
+                        PauseSource::Operator
+                            | PauseSource::EmergencyStop
+                            | PauseSource::HumanTakeover
+                    )
+                )
+        };
+        if protected_pause() {
+            return false;
+        }
+        let was_stopped = self.is_device_stopped(device_id);
+        let key = device_id.trim().to_ascii_lowercase();
+        {
+            let mut paused = self
+                .sidecar_paused_devices
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if matches!(paused.get(&key), Some(PauseSource::SidecarTransition)) {
+                paused.remove(&key);
+            }
+        }
+        {
+            let mut engine_sources = self
+                .engine_pause_sources
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if matches!(
+                engine_sources.get(&key),
+                Some(PauseSource::SidecarTransition)
+            ) {
+                engine_sources.remove(&key);
+            }
+        }
+        self.last_observed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|id, _| !id.eq_ignore_ascii_case(device_id));
+        self.observed_snapshot_gens
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|id, _| !id.eq_ignore_ascii_case(device_id));
+        if self.has_active_sidecar().await {
+            // Re-check after awaiting in case an operator pause or emergency stop landed
+            // concurrently during teardown.
+            if protected_pause() {
+                return false;
+            }
+            let _ = self.sidecar.resume(device_id).await;
+        }
+        if was_stopped != self.is_device_stopped(device_id) {
+            self.notify_pause_state_changed();
+        }
+        true
+    }
+
     /// Resumes `device_id` without triggering unsolicited sidecar spawning when no sidecar is active.
     pub async fn resume_device_best_effort(&self, device_id: &str) -> Result<bool, PhoneError> {
         if self.engine.has_local_device(device_id).await || self.engine.is_device_paused(device_id)
@@ -223,7 +313,7 @@ impl Goat2PhoneAdapter {
             self.sidecar_paused_devices
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .iter()
+                .keys()
                 .cloned(),
         );
         let mut first_err: Option<PhoneError> = None;
@@ -277,10 +367,15 @@ impl Goat2PhoneAdapter {
                 .sidecar_paused_devices
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
+            let mut engine_sources = self
+                .engine_pause_sources
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             stopped.clear();
             paused.clear();
+            engine_sources.clear();
             for id in &failed_ids {
-                paused.insert(id.trim().to_ascii_lowercase());
+                paused.insert(id.trim().to_ascii_lowercase(), PauseSource::EmergencyStop);
                 stopped.insert(id.clone());
                 self.privacy_curtain.set_device_curtain(id, true);
             }

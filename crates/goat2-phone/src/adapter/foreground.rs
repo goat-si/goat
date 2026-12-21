@@ -437,19 +437,94 @@ impl Goat2PhoneAdapter {
         }
 
         // Live security verification via `observe_background_with_identity` (`background: true`).
+        // Retry briefly on transient mid-animation window transitions (`window_offscreen_transition`
+        // / `window_not_ready`) while input budget remains and no privacy curtain is active (#6588).
+        const MUTATION_FG_TRANSITION_MAX_RETRIES: usize = 3;
+        const MUTATION_FG_TRANSITION_RETRY_DELAY: std::time::Duration =
+            std::time::Duration::from_millis(150);
         let observe_started = probe_unknown_started.unwrap_or_else(Instant::now);
-        let (fresh_obs, probe_peer) = match self
-            .sidecar
-            .observe_background_with_identity(target)
-            .await
-        {
-            Ok((r, peer)) if r.verdict == CommandVerdict::Confirmed => (r, peer),
-            Ok((mut r, _)) => {
-                crate::refusal::normalize_policy_denied_receipt(&mut r);
-                let code = r.error_code.as_deref();
-                if is_unreadable_foreground_code(code) {
-                    let unread = ForegroundUnread::classify(code, None, observe_started.elapsed());
-                    if allow_unlocked_home_escape {
+        let mut transition_attempt = 0usize;
+        let (fresh_obs, probe_peer) = loop {
+            if self.privacy_curtain.is_active(device_id) {
+                return Err(refused(
+                    "privacy_curtain_active",
+                    "privacy curtain active before mutating action",
+                ));
+            }
+            match self.sidecar.observe_background_with_identity(target).await {
+                Ok((r, peer)) if r.verdict == CommandVerdict::Confirmed => break (r, peer),
+                Ok((mut r, _)) => {
+                    crate::refusal::normalize_policy_denied_receipt(&mut r);
+                    let code = r.error_code.as_deref();
+                    if r.effect == ActionEffect::NotSent
+                        && code.is_some_and(crate::refusal::is_transient_transition_observe_code)
+                        && transition_attempt < MUTATION_FG_TRANSITION_MAX_RETRIES
+                        && crate::input_budget::has_input_budget()
+                        && !self.privacy_curtain.is_active(device_id)
+                    {
+                        transition_attempt += 1;
+                        tokio::time::sleep(MUTATION_FG_TRANSITION_RETRY_DELAY).await;
+                        continue;
+                    }
+                    if is_unreadable_foreground_code(code) {
+                        let unread =
+                            ForegroundUnread::classify(code, None, observe_started.elapsed());
+                        if allow_unlocked_home_escape {
+                            return self
+                                .home_escape_without_foreground(
+                                    device_id,
+                                    method,
+                                    prev_fg.as_deref(),
+                                    expected_peer,
+                                    FailedRead {
+                                        live_locked: None,
+                                        unread,
+                                        started: observe_started,
+                                    },
+                                )
+                                .await;
+                        }
+                        if matches!(
+                            code,
+                            None | Some(
+                                "foreground_app_unknown" | "ax_timeout" | "app_unresponsive"
+                            )
+                        ) {
+                            return Err(foreground_unread_refusal(
+                                method,
+                                unread,
+                                observe_started.elapsed(),
+                            ));
+                        }
+                    }
+                    let code = code.unwrap_or("foreground_app_unknown");
+                    return Err(refused(
+                        code,
+                        "could not verify live foreground app before mutating",
+                    ));
+                }
+                Err(PhoneError::Busy { code, reason }) => {
+                    if allow_unlocked_home_escape && is_accessibility_busy(&code) {
+                        return self
+                            .home_escape_without_foreground(
+                                device_id,
+                                method,
+                                prev_fg.as_deref(),
+                                expected_peer,
+                                FailedRead {
+                                    live_locked: None,
+                                    unread: ForegroundUnread::Slow,
+                                    started: observe_started,
+                                },
+                            )
+                            .await;
+                    }
+                    return Err(refused(&code, &reason));
+                }
+                Err(err) => {
+                    let unread =
+                        ForegroundUnread::classify(None, Some(&err), observe_started.elapsed());
+                    if allow_unlocked_home_escape && escape_eligible_error(&err) {
                         return self
                             .home_escape_without_foreground(
                                 device_id,
@@ -464,64 +539,12 @@ impl Goat2PhoneAdapter {
                             )
                             .await;
                     }
-                    if matches!(
-                        code,
-                        None | Some("foreground_app_unknown" | "ax_timeout" | "app_unresponsive")
-                    ) {
-                        return Err(foreground_unread_refusal(
-                            method,
-                            unread,
-                            observe_started.elapsed(),
-                        ));
-                    }
+                    return Err(foreground_unread_refusal(
+                        method,
+                        unread,
+                        observe_started.elapsed(),
+                    ));
                 }
-                let code = code.unwrap_or("foreground_app_unknown");
-                return Err(refused(
-                    code,
-                    "could not verify live foreground app before mutating",
-                ));
-            }
-            Err(PhoneError::Busy { code, reason }) => {
-                if allow_unlocked_home_escape && is_accessibility_busy(&code) {
-                    return self
-                        .home_escape_without_foreground(
-                            device_id,
-                            method,
-                            prev_fg.as_deref(),
-                            expected_peer,
-                            FailedRead {
-                                live_locked: None,
-                                unread: ForegroundUnread::Slow,
-                                started: observe_started,
-                            },
-                        )
-                        .await;
-                }
-                return Err(refused(&code, &reason));
-            }
-            Err(err) => {
-                let unread =
-                    ForegroundUnread::classify(None, Some(&err), observe_started.elapsed());
-                if allow_unlocked_home_escape && escape_eligible_error(&err) {
-                    return self
-                        .home_escape_without_foreground(
-                            device_id,
-                            method,
-                            prev_fg.as_deref(),
-                            expected_peer,
-                            FailedRead {
-                                live_locked: None,
-                                unread,
-                                started: observe_started,
-                            },
-                        )
-                        .await;
-                }
-                return Err(foreground_unread_refusal(
-                    method,
-                    unread,
-                    observe_started.elapsed(),
-                ));
             }
         };
         if let Some(cap_peer) = expected_peer

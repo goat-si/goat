@@ -434,6 +434,7 @@ pub(super) async fn host_status(
                         // lane goat2_perf_host_push: the push budget (set_push, subscribe_cards.options)
                         push,
                         launch_pages: true,
+                        cross_machine_launch_pages: true,
                         fleet_thread_pages: true,
                         remote_assets: true,
                         remote_skills: true,

@@ -363,6 +363,41 @@ async fn remote_start_forwards_image_and_file_attachments() {
             .join(rel);
         assert_eq!(std::fs::read(path).unwrap(), expected);
     }
+
+    // #6592: after remote start succeeds, mobile calls delete_attachment_upload (`attachments.delete`)
+    // on the paired host so the eager draft uploads are removed immediately without warnings.
+    for (idx, local_draft) in [&img, &doc].into_iter().enumerate() {
+        let rel = local_draft.blob.as_ref().expect("draft blob").path.as_str();
+        let draft_path = sender._dir.path().join("attachment-uploads").join(rel);
+        assert!(
+            draft_path.exists(),
+            "draft upload stays until client deletes it"
+        );
+        sender
+            .host
+            .command(ClientFrame::DeleteAttachmentUpload {
+                req_id: format!("del-req-{idx}"),
+                client_request_id: format!("del-key-{idx}"),
+                attachment_id: local_draft.id.clone(),
+            })
+            .await
+            .expect("delete_attachment_upload must remove eager draft upload on paired host");
+        assert!(
+            !draft_path.exists(),
+            "paired host draft upload {} must be removed after delete_attachment_upload",
+            draft_path.display()
+        );
+        // Repeating with a fresh request id stays idempotent.
+        sender
+            .host
+            .command(ClientFrame::DeleteAttachmentUpload {
+                req_id: format!("del-req-repeat-{idx}"),
+                client_request_id: format!("del-key-repeat-{idx}"),
+                attachment_id: local_draft.id.clone(),
+            })
+            .await
+            .expect("repeat delete_attachment_upload must succeed idempotently");
+    }
 }
 
 #[tokio::test]
