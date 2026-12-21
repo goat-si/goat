@@ -342,4 +342,86 @@ final class CutoverR705CatalogMetadataTests: XCTestCase {
         let provider = SQLiteHotShellCatalogMetadataProvider(conversationsDatabasePath: convPath)
         XCTAssertEqual(try provider.readCatalogMetadataEnvelopeJSON(), expectedJSON)
     }
+
+    func testOpenReadOnlyVerifiesQueryOnlyFallsBackToReadOnlyAndFailsClosed() throws {
+        final class FallbackCounter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = 0
+            func increment() { lock.withLock { value += 1 } }
+            var count: Int { lock.withLock { value } }
+        }
+
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let legacyPath = dir.appendingPathComponent("goat-hot-shell.db").path
+        let expectedJSON = envelopeJSON(credentialIDs: ["conn:query-only"])
+        try createLegacyHotShellDB(at: legacyPath, rows: [
+            (key: SQLiteHotShellCatalogMetadataProvider.catalogMetadataKey, value: expectedJSON, updatedAt: 1_760_000_000_000),
+        ])
+
+        // 1. Default path confirms `PRAGMA query_only` reads back as `1` and forbids writes on the RW handle.
+        let defaultProvider = SQLiteHotShellCatalogMetadataProvider(databasePath: legacyPath)
+        do {
+            let handle = try defaultProvider.openReadOnly(path: legacyPath, label: "goat-hot-shell.db")
+            defer { sqlite3_close_v2(handle) }
+            XCTAssertTrue(SQLiteHotShellCatalogMetadataProvider.isQueryOnlyEnabled(handle))
+            XCTAssertEqual(sqlite3_exec(handle, "DELETE FROM hot_shell_kv;", nil, nil, nil), SQLITE_READONLY)
+        }
+
+        // 2. When `PRAGMA query_only` does not take effect (reads back `0` despite SQLITE_OK),
+        //    the RW handle is closed and open falls back to `SQLITE_OPEN_READONLY`.
+        let fallbackCount = FallbackCounter()
+        let fallbackProvider = SQLiteHotShellCatalogMetadataProvider(
+            databasePath: legacyPath,
+            queryOnlyPragmaSQL: "PRAGMA query_only = OFF;",
+            onQueryOnlyVerificationFallback: { fallbackCount.increment() }
+        )
+        do {
+            let handle = try fallbackProvider.openReadOnly(path: legacyPath, label: "goat-hot-shell.db")
+            defer { sqlite3_close_v2(handle) }
+            XCTAssertEqual(fallbackCount.count, 1)
+            XCTAssertEqual(sqlite3_db_readonly(handle, "main"), 1)
+            XCTAssertEqual(sqlite3_exec(handle, "DELETE FROM hot_shell_kv;", nil, nil, nil), SQLITE_READONLY)
+        }
+        XCTAssertEqual(try fallbackProvider.readCatalogMetadataEnvelopeJSON(), expectedJSON)
+        XCTAssertEqual(fallbackCount.count, 2)
+
+        // 3. When the PRAGMA itself errors (`sqlite3_exec != SQLITE_OK`), it also closes and falls back.
+        let execErrorCount = FallbackCounter()
+        let execErrorProvider = SQLiteHotShellCatalogMetadataProvider(
+            databasePath: legacyPath,
+            queryOnlyPragmaSQL: "PRAGMA invalid_syntax(",
+            onQueryOnlyVerificationFallback: { execErrorCount.increment() }
+        )
+        XCTAssertEqual(try execErrorProvider.readCatalogMetadataEnvelopeJSON(), expectedJSON)
+        XCTAssertEqual(execErrorCount.count, 1)
+
+        // 4. When `PRAGMA query_only` verification fails AND the read-only fallback open also fails,
+        //    the provider fails closed by throwing `LegacySecureStoreError.decodingFailed`.
+        let ephemeralPath = dir.appendingPathComponent("ephemeral-hot-shell.db").path
+        try createLegacyHotShellDB(at: ephemeralPath, rows: [
+            (key: SQLiteHotShellCatalogMetadataProvider.catalogMetadataKey, value: expectedJSON, updatedAt: 1_760_000_000_000),
+        ])
+        let failClosedCount = FallbackCounter()
+        let failClosedProvider = SQLiteHotShellCatalogMetadataProvider(
+            databasePath: ephemeralPath,
+            queryOnlyPragmaSQL: "PRAGMA query_only = OFF;",
+            onQueryOnlyVerificationFallback: {
+                failClosedCount.increment()
+                try? FileManager.default.removeItem(atPath: ephemeralPath)
+            }
+        )
+        do {
+            _ = try failClosedProvider.readCatalogMetadataEnvelopeJSON()
+            XCTFail("Expected fail-closed error when read-only fallback open fails after PRAGMA query_only verification failure")
+        } catch let error as LegacySecureStoreError {
+            guard case .decodingFailed(let key, let description) = error else {
+                return XCTFail("Expected .decodingFailed, got \(error)")
+            }
+            XCTAssertEqual(key, SQLiteHotShellCatalogMetadataProvider.catalogMetadataKey)
+            XCTAssertTrue(description.contains("read-only"))
+        }
+        XCTAssertEqual(failClosedCount.count, 1)
+    }
 }

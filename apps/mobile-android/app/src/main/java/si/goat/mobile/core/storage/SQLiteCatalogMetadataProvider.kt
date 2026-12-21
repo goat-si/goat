@@ -50,6 +50,10 @@ class SQLiteCatalogMetadataProvider(
     private val legacyHotShellDbFile: File? = null,
     private val rustShellCacheHandle: Any? = null,
     private val nowMs: () -> Long = { System.currentTimeMillis() },
+    private val queryOnlyPragmaSql: String = DEFAULT_QUERY_ONLY_PRAGMA_SQL,
+    private val openDatabase: (String, Int) -> SQLiteDatabase = { path, flags ->
+        SQLiteDatabase.openDatabase(path, null, flags)
+    },
 ) : LocalCatalogMetadataProvider {
 
     /**
@@ -175,22 +179,21 @@ class SQLiteCatalogMetadataProvider(
         return openReadOnly(file, label).use(block)
     }
 
-    private fun openReadOnly(file: File, label: String): SQLiteDatabase {
+    internal fun openReadOnly(file: File, label: String): SQLiteDatabase {
         try {
-            val db = SQLiteDatabase.openDatabase(
+            val db = openDatabase(
                 file.path,
-                null,
                 SQLiteDatabase.OPEN_READWRITE or SQLiteDatabase.NO_LOCALIZED_COLLATORS,
             )
             try {
                 db.rawQuery("PRAGMA busy_timeout = 1000", null).use { it.moveToFirst() }
-                db.rawQuery("PRAGMA query_only = ON", null).use { it.moveToFirst() }
+                db.rawQuery(queryOnlyPragmaSql, null).use { it.moveToFirst() }
                 val queryOnlyConfirmed = db.rawQuery("PRAGMA query_only", null).use { cursor ->
                     cursor.moveToFirst() && cursor.getInt(0) == 1
                 }
                 if (!queryOnlyConfirmed) throw SQLiteException("PRAGMA query_only = ON did not take effect")
                 return db
-            } catch (err: SQLiteException) {
+            } catch (err: Throwable) {
                 runCatching { db.close() }
                 throw err
             }
@@ -198,9 +201,8 @@ class SQLiteCatalogMetadataProvider(
             // Fall through to OPEN_READONLY (preserves read-only directory support).
         }
         return try {
-            SQLiteDatabase.openDatabase(
+            openDatabase(
                 file.path,
-                null,
                 SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS,
             )
         } catch (err: SQLiteException) {
@@ -271,6 +273,7 @@ class SQLiteCatalogMetadataProvider(
         const val LEGACY_CONNECTION_CATALOG_KEY = "goat.connection-catalog.v1"
         const val SHARDED_CREDENTIAL_KEY_PREFIX = "goat.secret.cred."
         const val SHARDED_DPOP_KEY_PREFIX = "goat.secret.dpop."
+        const val DEFAULT_QUERY_ONLY_PRAGMA_SQL = "PRAGMA query_only = ON"
 
         /**
          * Executes Rust's idempotent `CacheShellHandle::legacy_import_run` with `conversationsDbPath`
