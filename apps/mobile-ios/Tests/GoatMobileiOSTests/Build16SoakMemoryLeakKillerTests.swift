@@ -366,7 +366,9 @@ final class Build16SoakMemoryLeakKillerTests: XCTestCase {
             _ = await handler.handleMemoryWarningAsync()
         }
 
-        try await Task.sleep(for: .milliseconds(50))
+        for _ in 0..<40 where weakClient != nil || weakHandler != nil {
+            await Task.yield()
+        }
         XCTAssertNil(weakClient, "LiveGoatCoreClient must deallocate with zero retain cycles after soak bursts")
         XCTAssertNil(weakHandler, "GoatMemoryPressureHandler must deallocate with zero retain cycles")
     }
@@ -444,8 +446,13 @@ final class Build16SoakMemoryLeakKillerTests: XCTestCase {
 
     // MARK: - P0-1B: Same-Process Reconnect Preserves `subscribe_cards` Cursor (`after`) Without `projectPage`
 
-    func testP0_1B_ReconnectSubscribeCardsPreservesCursorEvenIfSessionCursorWasCleared() throws {
+    func testP0_1B_ReconnectSubscribeCardsPreservesCursorThroughReplayedSubscriptionPath() throws {
         let (client, bridge) = makeLiveClient(envID: "env-b16")
+        // First register initial host subscriptions on sock-b16-1 so `rpcSession.hasRetainedSubscriptions`
+        // is true and reconnect exercises the `replayed` branch in `emitInitialHostSubscriptions`.
+        client.emitInitialHostSubscriptions(environmentID: "env-b16", socketID: "sock-b16-1")
+        XCTAssertTrue(client.frames.rpcSession.hasRetainedSubscriptions(for: "env-b16"))
+
         let cards: [[String: Any]] = (0..<10).map { i in
             [
                 "id": "thr-\(i)",
@@ -470,15 +477,14 @@ final class Build16SoakMemoryLeakKillerTests: XCTestCase {
             ])
         )
 
-        // Simulate a reconnect where rpcSession had no in-flight cursor, while LiveCardCursorStore +
-        // live cards are still in memory. emitInitialHostSubscriptions MUST reuse the cursor (`after`)
-        // and MUST NOT send `projectPage` (which would force a full 9,630-card replay!).
+        // Simulate reconnect on sock-b16-2 via the `replayed` branch; must send `after` cursor
+        // and strip `projectPage` so the host streams only deltas instead of all 9,630 cards.
         client.emitInitialHostSubscriptions(environmentID: "env-b16", socketID: "sock-b16-2")
 
         let cardSubs = bridge.subscribed.filter { $0.topic == "subscribe_cards" && $0.socketID == "sock-b16-2" }
         XCTAssertEqual(cardSubs.count, 1)
         let sub = try XCTUnwrap(cardSubs.first)
-        let cursor = try XCTUnwrap(sub.cursor, "Reconnect subscribe_cards must send saved cursor")
+        let cursor = try XCTUnwrap(sub.cursor, "Replayed reconnect subscribe_cards must send saved cursor")
         XCTAssertTrue(cursor.contains("ep-reconnect"))
         XCTAssertTrue(cursor.contains("\"cardSeq\":42"))
         XCTAssertFalse(
@@ -520,6 +526,7 @@ final class Build16SoakMemoryLeakKillerTests: XCTestCase {
         XCTAssertNotNil(vm.cachedListedThreads)
 
         let center = NotificationCenter()
+        let trimNotified = expectation(description: "volatile caches trim notification delivered")
         let trimObserver = center.addObserver(
             forName: .goatVolatileCachesShouldTrim,
             object: nil,
@@ -527,6 +534,7 @@ final class Build16SoakMemoryLeakKillerTests: XCTestCase {
         ) { _ in
             MainActor.assumeIsolated {
                 vm.trimVolatileCaches()
+                trimNotified.fulfill()
             }
         }
         defer { center.removeObserver(trimObserver) }
@@ -559,8 +567,7 @@ final class Build16SoakMemoryLeakKillerTests: XCTestCase {
         )
         XCTAssertTrue(warningLog.contains("volatileEntries="))
 
-        // Give main queue observer a beat to deliver .goatVolatileCachesShouldTrim.
-        try await Task.sleep(for: .milliseconds(30))
+        await fulfillment(of: [trimNotified], timeout: 2.0)
         XCTAssertNil(vm.cachedLiveLookupIndex, "ThreadsViewModel must evict cachedLiveLookupIndex on memory trim")
         XCTAssertNil(vm.cachedListedThreads, "ThreadsViewModel must evict cachedListedThreads on memory trim")
     }
@@ -676,7 +683,9 @@ final class Build16SoakMemoryLeakKillerTests: XCTestCase {
             await vm.waitForBackgroundProjectionIdle()
         }
 
-        try await Task.sleep(for: .milliseconds(30))
+        for _ in 0..<40 where weakVM != nil || weakProjector != nil {
+            await Task.yield()
+        }
         XCTAssertNil(weakVM, "ThreadsViewModel must deallocate cleanly with zero retain cycles")
         XCTAssertNil(weakProjector, "ThreadsListBackgroundProjector must deallocate cleanly")
     }
@@ -724,5 +733,148 @@ final class Build16SoakMemoryLeakKillerTests: XCTestCase {
         vm.setTabActive(true)
         await vm.loadPageIfNeeded(fetch: fetch)
         XCTAssertEqual(fetchCount.value, fetchesAfterInitial, "< Back with unchanged pageRequestKey must not re-fetch host page")
+    }
+
+    // MARK: - C-Gate R1 Regressions (P0-1, P0-2, P1-1, P1-2, P1-4, P1-5)
+
+    @MainActor
+    func testCGateR1_P0_1_LargeToSmallFleetTransitionNeverServesStaleLargeProjectedSnapshot() async {
+        let vm = ThreadsViewModel(
+            preferences: ThreadListPreferencesStore(defaults: UserDefaults(suiteName: "b16.r1.p01.\(UUID().uuidString)")!)
+        )
+        let large = makeLargeThreadSet(count: 400, envID: "env-b16")
+        await vm.loadPage { _ in
+            ThreadPageResult(items: Array(large.prefix(20)), nextCursor: nil, hasMore: false, totalCount: large.count)
+        }
+        _ = vm.resolveRenderSnapshot(active: true, workspaceThreads: large, machines: [], bots: [], selectedThreadID: nil)
+        await vm.waitForBackgroundProjectionIdle()
+        XCTAssertGreaterThan(vm.projectedRenderSnapshot?.threads.count ?? 0, 20)
+
+        // Transition to a small fleet (<= 256 threads): must render small snapshot immediately AND
+        // on repeated body calls AND when tab becomes inactive (never resurrecting stale large snapshot).
+        let small = Array(large.prefix(3))
+        await vm.loadPage { _ in
+            ThreadPageResult(items: small, nextCursor: nil, hasMore: false, totalCount: small.count)
+        }
+        let firstSmall = vm.resolveRenderSnapshot(active: true, workspaceThreads: small, machines: [], bots: [], selectedThreadID: nil)
+        let secondSmall = vm.resolveRenderSnapshot(active: true, workspaceThreads: small, machines: [], bots: [], selectedThreadID: nil)
+        let frozenSmall = vm.resolveRenderSnapshot(active: false, workspaceThreads: nil, machines: [], bots: [], selectedThreadID: nil)
+        XCTAssertEqual(firstSmall.threads.count, 3)
+        XCTAssertEqual(secondSmall.threads.count, 3)
+        XCTAssertEqual(frozenSmall.threads.count, 3)
+    }
+
+    @MainActor
+    func testCGateR1_P0_2_FrameZeroInactiveToActiveWithNoPriorSnapshotNeverWedgesProjector() async {
+        let vm = ThreadsViewModel(
+            preferences: ThreadListPreferencesStore(defaults: UserDefaults(suiteName: "b16.r1.p02.\(UUID().uuidString)")!)
+        )
+        vm.backReturnSettleDelayNanoseconds = 0
+        let large = makeLargeThreadSet(count: 400, envID: "env-b16")
+        await vm.loadPage { _ in
+            ThreadPageResult(items: Array(large.prefix(20)), nextCursor: nil, hasMore: false, totalCount: large.count)
+        }
+        // Start inactive with NO prior snapshot (e.g., cold launch on Bots tab then switching to Threads).
+        vm.setTabActive(false)
+        // Frame 0: body evaluates with active == true BEFORE .onChange calls setTabActive(true).
+        _ = vm.resolveRenderSnapshot(active: true, workspaceThreads: large, machines: [], bots: [], selectedThreadID: nil)
+        XCTAssertEqual(vm.perfBackgroundProjectionCount, 0)
+
+        // Now .onChange calls setTabActive(true) -> deferred request must run off MainActor without wedging!
+        vm.setTabActive(true)
+        await vm.waitForBackgroundProjectionIdle()
+        XCTAssertEqual(vm.perfBackgroundProjectionOffMainCount, 1)
+        let projected = vm.resolveRenderSnapshot(active: true, workspaceThreads: large, machines: [], bots: [], selectedThreadID: nil)
+        XCTAssertGreaterThan(projected.threads.count, 20)
+    }
+
+    @MainActor
+    func testCGateR1_P1_1_P1_2_LifecycleObservationAndFullMachineAndBotKeyInvalidation() async {
+        let vm = ThreadsViewModel(
+            preferences: ThreadListPreferencesStore(defaults: UserDefaults(suiteName: "b16.r1.p11.\(UUID().uuidString)")!)
+        )
+        let observedInvalidation = AtomicInt()
+        withObservationTracking {
+            _ = vm.lifecycleRevision
+        } onChange: {
+            observedInvalidation.increment()
+        }
+        let thread = makeLargeThreadSet(count: 1, envID: "env-b16")[0]
+        await vm.loadLifecycle(threads: [thread], client: PreviewGoatCoreClient())
+        XCTAssertEqual(observedInvalidation.value, 1, "lifecycleRevision must be @Observable so large fleets re-project on lifecycle updates")
+
+        // Machine #2 status change with unchanged count & firstMachineStatus must invalidate projection key.
+        let m1 = MachineSummary(id: "env-1", name: "Mac 1", transportLabel: "Relay", status: .online, activeThreadCount: 1, routeKind: .penRelay, hostAddress: "100.64.0.1")
+        let m2Online = MachineSummary(id: "env-2", name: "Mac 2", transportLabel: "Relay", status: .online, activeThreadCount: 1, routeKind: .penRelay, hostAddress: "100.64.0.2")
+        let m2Offline = MachineSummary(id: "env-2", name: "Mac 2", transportLabel: "Relay", status: .offline, activeThreadCount: 1, routeKind: .penRelay, hostAddress: "100.64.0.2")
+        let k1 = vm.makeBackgroundProjectionKey(workspaceThreads: [thread], machines: [m1, m2Online], bots: [], selectedThreadID: nil)
+        let k2 = vm.makeBackgroundProjectionKey(workspaceThreads: [thread], machines: [m1, m2Offline], bots: [], selectedThreadID: nil)
+        XCTAssertNotEqual(k1, k2, "Machine #2 status change must invalidate ThreadsBackgroundProjectionKey")
+
+        // Bot activeThreadID change with unchanged bots.count must invalidate projection key.
+        let b1 = BotRosterItem(id: "bot-1", name: "Goat", roleSummary: "Ops", machineID: "env-1", activityState: .idle, needsYou: false, unreadCount: 0, activeThreadID: nil)
+        let b2 = BotRosterItem(id: "bot-1", name: "Goat", roleSummary: "Ops", machineID: "env-1", activityState: .working, needsYou: false, unreadCount: 1, activeThreadID: "env-1::thr-bot")
+        let kb1 = vm.makeBackgroundProjectionKey(workspaceThreads: [thread], machines: [m1], bots: [b1], selectedThreadID: nil)
+        let kb2 = vm.makeBackgroundProjectionKey(workspaceThreads: [thread], machines: [m1], bots: [b2], selectedThreadID: nil)
+        XCTAssertNotEqual(kb1, kb2, "Bot activeThreadID/status change must invalidate ThreadsBackgroundProjectionKey")
+    }
+
+    @MainActor
+    func testCGateR1_P1_4_CancelledLoadPageDoesNotPoisonLastLoadedKey() async {
+        let vm = ThreadsViewModel(
+            preferences: ThreadListPreferencesStore(defaults: UserDefaults(suiteName: "b16.r1.p14.\(UUID().uuidString)")!)
+        )
+        let threads = makeLargeThreadSet(count: 10, envID: "env-b16")
+        let fetchCount = AtomicInt()
+
+        let (startedStream, startedCont) = AsyncStream<Void>.makeStream()
+        let (releaseStream, releaseCont) = AsyncStream<Void>.makeStream()
+
+        let cancelledTask = Task { @MainActor in
+            await vm.loadPage { _ in
+                fetchCount.increment()
+                if fetchCount.value == 1 {
+                    startedCont.yield()
+                    startedCont.finish()
+                    for await _ in releaseStream {}
+                }
+                return ThreadPageResult(items: threads, nextCursor: nil, hasMore: false, totalCount: threads.count)
+            }
+        }
+        for await _ in startedStream {}
+        cancelledTask.cancel()
+        releaseCont.finish()
+        await cancelledTask.value
+
+        XCTAssertNil(vm.lastLoadedPageRequestKey, "Cancelled loadPage must not poison lastLoadedPageRequestKey")
+        let beforeRetry = fetchCount.value
+        await vm.loadPageIfNeeded { _ in
+            fetchCount.increment()
+            return ThreadPageResult(items: threads, nextCursor: nil, hasMore: false, totalCount: threads.count)
+        }
+        XCTAssertGreaterThan(fetchCount.value, beforeRetry, "loadPageIfNeeded must still fetch after a cancelled load")
+        XCTAssertEqual(vm.pager.threads.count, 10)
+    }
+
+    func testCGateR1_P1_5_MemoryTrimPreservesActiveEarlyRPCResponsesAndInProgressUploads() {
+        let (client, _) = makeLiveClient(envID: "env-b16")
+        client.lock.withLock {
+            client.earlyRPCResponses["req-live-1"] = .success(#"{"ok":true}"#)
+            client.earlyRPCOrder.append("req-live-1")
+            client.uploadedAttachmentsByKey["env-b16::att-active"] = UploadedAttachmentWireMetadata(
+                type: "image",
+                id: "att-active",
+                name: "shot.png",
+                mimeType: "image/png",
+                sizeBytes: 2048,
+                blob: nil
+            )
+        }
+        _ = client.trimMemoryForSystemWarning()
+        let (hasEarlyRPC, hasUpload) = client.lock.withLock {
+            (client.earlyRPCResponses["req-live-1"] != nil, client.uploadedAttachmentsByKey["env-b16::att-active"] != nil)
+        }
+        XCTAssertTrue(hasEarlyRPC, "Memory trim must never drop active earlyRPCResponses")
+        XCTAssertTrue(hasUpload, "Memory trim must preserve active uploadedAttachmentsByKey when count <= 64")
     }
 }

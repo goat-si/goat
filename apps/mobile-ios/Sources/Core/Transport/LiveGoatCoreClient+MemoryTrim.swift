@@ -95,22 +95,10 @@ extension LiveGoatCoreClient {
                 bytes &+= UInt64(maxSeqByScopedThread.count) &* 64
                 maxSeqByScopedThread.removeAll()
             }
-            if !uploadedAttachmentsByKey.isEmpty {
+            if uploadedAttachmentsByKey.count > 64 {
                 entries &+= UInt64(uploadedAttachmentsByKey.count)
                 bytes &+= UInt64(uploadedAttachmentsByKey.count) &* 256
                 uploadedAttachmentsByKey.removeAll()
-            }
-            if !earlyRPCResponses.isEmpty {
-                entries &+= UInt64(earlyRPCResponses.count)
-                for result in earlyRPCResponses.values {
-                    if case .success(let payload) = result, let payload {
-                        bytes &+= UInt64(payload.utf8.count)
-                    } else {
-                        bytes &+= 128
-                    }
-                }
-                earlyRPCResponses.removeAll()
-                earlyRPCOrder.removeAll()
             }
             if !cachedTerminals.isEmpty {
                 entries &+= UInt64(cachedTerminals.count)

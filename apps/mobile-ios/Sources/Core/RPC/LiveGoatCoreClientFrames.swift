@@ -127,7 +127,6 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     var phoneAlertsSupportedByEnv: [String: Bool] = [:]
     var pushCoalesceSupportedByEnv: [String: Bool] = [:]
     var cardsCaughtUpEnvs: Set<String> = []
-    var pendingCardMutationEnvs: Set<String> = []
     var bufferedPhoneAlerts: [(environmentID: String, socketID: String, event: HostPhoneAlertEvent)] = []
     var _onPhoneAlert: (@Sendable (_ environmentID: String, _ socketID: String, _ event: HostPhoneAlertEvent) -> Void)?
     static let maxBufferedPhoneAlerts = 64
@@ -598,12 +597,8 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         byMachineAndRaw: [String: [String: ThreadSummary]],
         metadataByEnvAndRaw: [String: [String: LiveThreadCardMetadata]]
     ) {
-        guard !rawIDsByEnv.isEmpty else { return ([:], [:]) }
+        guard rawIDsByEnv.values.contains(where: { !$0.isEmpty }) else { return ([:], [:]) }
         return lock.withLock {
-            var wantedRawIDs = Set<String>()
-            for set in rawIDsByEnv.values { wantedRawIDs.formUnion(set) }
-            guard !wantedRawIDs.isEmpty else { return ([:], [:]) }
-
             var byMachine: [String: [String: ThreadSummary]] = [:]
             var bestEntryByMachine: [String: [String: CardEntry]] = [:]
             var metaByEnv: [String: [String: LiveThreadCardMetadata]] = [:]
@@ -741,7 +736,6 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
             phoneAlertsSupportedByEnv.removeValue(forKey: environmentID)
             pushCoalesceSupportedByEnv.removeValue(forKey: environmentID)
             cardsCaughtUpEnvs.remove(environmentID)
-            pendingCardMutationEnvs.remove(environmentID)
             parsedBotProfilesByEnv.removeValue(forKey: environmentID)
             parsedBotBundlesByKey.removeValue(forKey: "env:\(environmentID)")
             parsedBotBundlesByKey.removeValue(forKey: "hub:\(environmentID)")

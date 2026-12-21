@@ -31,6 +31,10 @@ extension LiveGoatCoreClient {
             if let existingFlight {
                 return await existingFlight.value
             }
+            let flightID: UInt64 = lock.withLock {
+                inFlightWorkspaceSnapshotFlightID &+= 1
+                return inFlightWorkspaceSnapshotFlightID
+            }
             let task = Task<WorkspaceSnapshot, Never> { [weak self] in
                 guard let self else {
                     return WorkspaceSnapshot(
@@ -49,7 +53,7 @@ extension LiveGoatCoreClient {
                         self.cachedWorkspaceSnapshotKey = cacheKey
                         self.cachedWorkspaceSnapshot = built
                     }
-                    if self.inFlightWorkspaceSnapshotTask?.key == cacheKey {
+                    if self.inFlightWorkspaceSnapshotTask?.id == flightID {
                         self.inFlightWorkspaceSnapshotTask = nil
                     }
                 }
@@ -57,7 +61,7 @@ extension LiveGoatCoreClient {
             }
             let superseded: Task<WorkspaceSnapshot, Never>? = lock.withLock {
                 let prev = inFlightWorkspaceSnapshotTask?.task
-                inFlightWorkspaceSnapshotTask = (key: cacheKey, task: task)
+                inFlightWorkspaceSnapshotTask = (id: flightID, key: cacheKey, task: task)
                 return prev
             }
             superseded?.cancel()

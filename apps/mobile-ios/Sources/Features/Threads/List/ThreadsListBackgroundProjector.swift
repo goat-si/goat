@@ -1,43 +1,11 @@
 import Foundation
 
-/// O(1) array identity token using Swift's CoW backing buffer address + count so SwiftUI `.onChange`
-/// and background projection keys never deep-compare 9,630 `ThreadSummary` structs on `@MainActor`.
-struct ThreadsArrayBufferToken: Equatable, Sendable {
-    static let empty = ThreadsArrayBufferToken(baseAddress: 0, count: 0, firstID: nil, lastID: nil)
-
-    let baseAddress: UInt
-    let count: Int
-    let firstID: String?
-    let lastID: String?
-
-    init(baseAddress: UInt, count: Int, firstID: String?, lastID: String?) {
-        self.baseAddress = baseAddress
-        self.count = count
-        self.firstID = firstID
-        self.lastID = lastID
-    }
-
-    init(_ threads: [ThreadSummary]?) {
-        guard let threads, !threads.isEmpty else {
-            self = .empty
-            return
-        }
-        let addr: UInt = threads.withUnsafeBufferPointer { buf in
-            buf.baseAddress.map { UInt(bitPattern: $0) } ?? 0
-        }
-        self.baseAddress = addr
-        self.count = threads.count
-        self.firstID = threads.first?.id
-        self.lastID = threads.last?.id
-    }
-}
-
 struct ThreadsBackgroundProjectionKey: Equatable, Sendable {
-    let workspaceThreadsToken: ThreadsArrayBufferToken
-    let pagerThreadsToken: ThreadsArrayBufferToken
-    let machinesCount: Int
-    let firstMachineStatus: String?
-    let botsCount: Int
+    let workspaceThreadsRevision: UInt64
+    let workspaceThreadsCount: Int
+    let pagerThreadsRevision: UInt64
+    let machines: [MachineSummary]
+    let bots: [BotRosterItem]
     let pagerIsPending: Bool
     let pagerFailed: Bool
     let pagerScope: ThreadListPager.Scope?
@@ -198,6 +166,96 @@ extension ThreadsViewModel {
     static let asyncProjectionThreadThreshold = 256
     static let defaultBackReturnSettleDelayNanoseconds: UInt64 = 350_000_000
 
+    /// Returns a monotonic O(1) revision for `liveThreads` using strong CoW buffer retention:
+    /// because `retainedObservedWorkspaceThreads` retains the previous array's backing storage,
+    /// neither malloc ABA address reuse nor in-place CoW mutation can occur while retained,
+    /// making the pointer fast-path 100% sound without deep-comparing 9,630 structs on `@MainActor`.
+    func workspaceThreadsRevision(for liveThreads: [ThreadSummary]?) -> UInt64 {
+        if Self.sameOptionalThreads(retainedObservedWorkspaceThreads, liveThreads) {
+            return observedWorkspaceThreadsRevision
+        }
+        retainedObservedWorkspaceThreads = liveThreads
+        observedWorkspaceThreadsRevision &+= 1
+        return observedWorkspaceThreadsRevision
+    }
+
+    /// Updates whether the Threads tab is currently visible; releases pinned full-list caches while
+    /// hidden and defers pending refresh/projection flushes until the `< Back` pop animation settles.
+    public func setTabActive(_ active: Bool) {
+        let wasActive = isTabActive
+        isTabActive = active
+        if !active {
+            isResumingFromInactive = false
+            resumeSettleTask?.cancel()
+            resumeSettleTask = nil
+            pendingProjectionRequestAfterSettle = nil
+            backgroundProjectionGeneration &+= 1
+            backgroundProjectionTask?.cancel()
+            backgroundProjectionTask = nil
+            lastScheduledProjectionKey = nil
+            pageReloadCheckTask?.cancel()
+            pageReloadCheckTask = nil
+            retainedObservedWorkspaceThreads = nil
+            observedWorkspaceThreadsRevision &+= 1
+            cachedLiveLookupIndex = nil
+            cachedListedThreads = nil
+            cachedBotSessionIDs = nil
+            backgroundProjector.trimCache()
+            return
+        }
+        guard !wasActive else { return }
+        let shouldDeferBackSettle = backReturnSettleDelayNanoseconds > 0
+            && (
+                (workspaceThreads?.count ?? 0) > Self.asyncProjectionThreadThreshold
+                    || (lastActiveRenderSnapshot?.threads.count ?? 0) > Self.asyncProjectionThreadThreshold
+                    || (pendingProjectionRequestAfterSettle?.workspaceThreads?.count ?? 0) > Self.asyncProjectionThreadThreshold
+            )
+        guard shouldDeferBackSettle else {
+            isResumingFromInactive = false
+            resumeSettleTask?.cancel()
+            resumeSettleTask = nil
+            flushDeferredActiveSignals()
+            return
+        }
+        isResumingFromInactive = true
+        resumeSettleTask?.cancel()
+        let delayNs = backReturnSettleDelayNanoseconds
+        resumeSettleTask = Task { @MainActor [weak self] in
+            if delayNs > 0 {
+                try? await Task.sleep(nanoseconds: delayNs)
+            }
+            guard let self, !Task.isCancelled, self.isTabActive else { return }
+            self.isResumingFromInactive = false
+            self.resumeSettleTask = nil
+            self.flushDeferredActiveSignals()
+        }
+    }
+
+    private func flushDeferredActiveSignals() {
+        if pendingWorkspaceRefreshOnActivate {
+            pendingWorkspaceRefreshOnActivate = false
+            hostRevision &+= 1
+        }
+        if pendingLifecycleRefreshOnActivate {
+            pendingLifecycleRefreshOnActivate = false
+            lastLiveLifecycleSignalAt = now()
+            liveLifecycleToken &+= 1
+        }
+        if pendingTerminalsRefreshOnActivate {
+            pendingTerminalsRefreshOnActivate = false
+            terminalsRevision &+= 1
+        }
+        if let deferred = pendingProjectionRequestAfterSettle {
+            pendingProjectionRequestAfterSettle = nil
+            scheduleBackgroundProjection(deferred)
+        }
+    }
+
+    func waitForBackTransitionSettleIfNeeded() async {
+        guard isResumingFromInactive, let settle = resumeSettleTask else { return }
+        await settle.value
+    }
+
     /// Resolves the snapshot for `ThreadsTabView.body` without ever blocking `@MainActor` on O(9,630)
     /// indexing/partitioning during `< Back` pop transitions or live 21-host streaming updates.
     func resolveRenderSnapshot(
@@ -208,7 +266,7 @@ extension ThreadsViewModel {
         selectedThreadID: String?
     ) -> ActiveRenderSnapshot {
         guard active else {
-            if let frozen = projectedRenderSnapshot ?? lastActiveRenderSnapshot {
+            if let frozen = lastActiveRenderSnapshot ?? projectedRenderEntry?.snapshot {
                 return frozen
             }
             return ActiveRenderSnapshot(
@@ -228,15 +286,14 @@ extension ThreadsViewModel {
             selectedThreadID: selectedThreadID
         )
 
-        if let projected = projectedRenderSnapshot, lastPublishedProjectionKey == projectionKey {
-            lastActiveRenderSnapshot = projected
-            return projected
+        if let entry = projectedRenderEntry, entry.key == projectionKey {
+            lastActiveRenderSnapshot = entry.snapshot
+            return entry.snapshot
         }
 
         let isLargeFleet = (liveThreads?.count ?? 0) > Self.asyncProjectionThreadThreshold
-        let transitioningFromInactive = !self.isTabActive && isLargeFleet && backReturnSettleDelayNanoseconds > 0
-        let deferForBackTransition = (isResumingFromInactive || transitioningFromInactive)
-            && (projectedRenderSnapshot ?? lastActiveRenderSnapshot) != nil
+        let awaitingTabActivation = !self.isTabActive
+        let deferForBackTransition = isResumingFromInactive && (lastActiveRenderSnapshot ?? projectedRenderEntry?.snapshot) != nil
 
         if isLargeFleet || deferForBackTransition {
             let request = makeBackgroundProjectionRequest(
@@ -246,18 +303,18 @@ extension ThreadsViewModel {
                 bots: bots,
                 selectedThreadID: selectedThreadID
             )
-            if deferForBackTransition {
+            if deferForBackTransition || awaitingTabActivation {
                 pendingProjectionRequestAfterSettle = request
             } else {
                 scheduleBackgroundProjection(request)
             }
-            if let existing = projectedRenderSnapshot ?? lastActiveRenderSnapshot {
+            if let existing = lastActiveRenderSnapshot ?? projectedRenderEntry?.snapshot {
                 return existing
             }
             // Very first frame on a large fleet before background projection finishes: project ONLY the
-            // small host page (`pager.threads`, <= 50 rows) synchronously in < 0.5ms without touching the
-            // 9,630-element `workspaceThreads` array on `@MainActor`.
-            let quickThreads = pager.failed ? [] : pager.threads
+            // small current-scope host page (`pager.threads`, <= 50 rows) synchronously in < 0.5ms
+            // without touching the 9,630-element `workspaceThreads` array on `@MainActor`.
+            let quickThreads = (pager.scope != pagerScope || pager.failed) ? [] : pager.threads
             let quickBotIDs = Set(bots.compactMap(\.activeThreadID))
             let quickProjects = Self.computeProjectOptions(from: quickThreads)
             let quickLayout = layout(
@@ -277,7 +334,17 @@ extension ThreadsViewModel {
             return quickSnap
         }
 
-        // Small fleet (<= 256 threads, previews & unit tests): synchronous immediate path.
+        // Small fleet (<= 256 threads or nil `workspaceThreads`, previews & unit tests): cancel any
+        // superseded large-fleet background work so stale large-fleet projections can never overwrite
+        // or shadow this synchronous snapshot.
+        if backgroundProjectionTask != nil || pendingProjectionRequestAfterSettle != nil || lastScheduledProjectionKey != nil {
+            backgroundProjectionGeneration &+= 1
+            backgroundProjectionTask?.cancel()
+            backgroundProjectionTask = nil
+            pendingProjectionRequestAfterSettle = nil
+            lastScheduledProjectionKey = nil
+        }
+
         let resolvedThreads = listedThreads(
             workspaceThreads: liveThreads,
             selectedThreadID: selectedThreadID
@@ -298,7 +365,6 @@ extension ThreadsViewModel {
             layout: builtLayout
         )
         lastActiveRenderSnapshot = snap
-        lastPublishedProjectionKey = projectionKey
         return snap
     }
 
@@ -311,11 +377,11 @@ extension ThreadsViewModel {
         let query = isSearchPresented ? searchQuery : ""
         let routeCollapsed = selectedThreadID.flatMap { routeCollapsedLaunchGroupsBySelection[$0] } ?? []
         return ThreadsBackgroundProjectionKey(
-            workspaceThreadsToken: ThreadsArrayBufferToken(liveThreads),
-            pagerThreadsToken: ThreadsArrayBufferToken(pager.threads),
-            machinesCount: machines.count,
-            firstMachineStatus: machines.first?.status.rawValue,
-            botsCount: bots.count,
+            workspaceThreadsRevision: workspaceThreadsRevision(for: liveThreads),
+            workspaceThreadsCount: liveThreads?.count ?? 0,
+            pagerThreadsRevision: pager.threadsRevision,
+            machines: machines,
+            bots: bots,
             pagerIsPending: pager.isPending,
             pagerFailed: pager.failed,
             pagerScope: pager.scope,
@@ -386,8 +452,11 @@ extension ThreadsViewModel {
         let projector = backgroundProjector
         backgroundProjectionTask = Task { @MainActor [weak self] in
             let output = await projector.projectAsync(request)
-            guard let self,
-                  !Task.isCancelled,
+            guard let self else { return }
+            if self.backgroundProjectionGeneration == generation {
+                self.backgroundProjectionTask = nil
+            }
+            guard !Task.isCancelled,
                   self.backgroundProjectionGeneration == generation,
                   self.isTabActive else {
                 return
@@ -396,10 +465,8 @@ extension ThreadsViewModel {
             if output.ranOffMainThread {
                 self.perfBackgroundProjectionOffMainCount &+= 1
             }
-            self.lastPublishedProjectionKey = output.key
             self.lastActiveRenderSnapshot = output.snapshot
-            self.projectedRenderSnapshot = output.snapshot
-            self.backgroundProjectionTask = nil
+            self.projectedRenderEntry = (key: output.key, snapshot: output.snapshot)
         }
     }
 
@@ -417,8 +484,10 @@ extension ThreadsViewModel {
     }
 
     /// Releases heavy volatile lookup/layout caches on system memory pressure while keeping the
-    /// lightweight visible `projectedRenderSnapshot` / `lastActiveRenderSnapshot` intact.
+    /// lightweight visible `lastActiveRenderSnapshot` / `projectedRenderEntry` intact.
     public func trimVolatileCaches() {
+        retainedObservedWorkspaceThreads = nil
+        observedWorkspaceThreadsRevision &+= 1
         cachedLiveLookupIndex = nil
         cachedListedThreads = nil
         cachedBotSessionIDs = nil

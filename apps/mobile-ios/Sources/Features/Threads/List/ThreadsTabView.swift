@@ -641,7 +641,12 @@ private struct ThreadsLiveObservers: ViewModifier {
             .onChange(of: workspace.selectedThreadID) { _, selectedID in
                 viewModel.noteSelectedThread(selectedID)
             }
-            .onChange(of: isTabActive ? ThreadsArrayBufferToken(workspace.threads) : .empty, initial: true) { _, _ in
+            .onChange(
+                of: isTabActive
+                    ? viewModel.workspaceThreadsRevision(for: workspace.loadPhase == .loaded ? workspace.threads : nil)
+                    : 0,
+                initial: true
+            ) { _, _ in
                 guard isTabActive else { return }
                 let loaded = workspace.loadPhase == .loaded
                 viewModel.noteWorkspaceThreads(loaded ? workspace.threads : nil)

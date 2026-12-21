@@ -190,7 +190,7 @@ extension ThreadsViewModel {
         return sameBuffer || lhs == rhs
     }
 
-    private nonisolated static func sameOptionalThreads(_ lhs: [ThreadSummary]?, _ rhs: [ThreadSummary]?) -> Bool {
+    nonisolated static func sameOptionalThreads(_ lhs: [ThreadSummary]?, _ rhs: [ThreadSummary]?) -> Bool {
         switch (lhs, rhs) {
         case (nil, nil): return true
         case (let l?, let r?): return sameArray(l, r)
@@ -320,9 +320,15 @@ extension ThreadsViewModel {
 
     public func loadPage(fetch: ThreadListPager.Fetch) async {
         let requestedKey = pageRequestKey
-        await pager.load(scope: pagerScope, pageLimit: pageLimit, fetch: fetch)
-        if !pager.failed && pager.scope == pagerScope {
+        let didCommit = await pager.load(scope: pagerScope, pageLimit: pageLimit, fetch: fetch)
+        if didCommit,
+           !Task.isCancelled,
+           !pager.failed,
+           pager.scope == pagerScope,
+           requestedKey == pageRequestKey {
             lastLoadedPageRequestKey = requestedKey
+        } else if pager.failed {
+            lastLoadedPageRequestKey = nil
         }
     }
 
