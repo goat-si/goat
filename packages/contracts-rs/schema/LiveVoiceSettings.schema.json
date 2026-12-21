@@ -1,0 +1,55 @@
+{
+  "$defs": {
+    "LiveVoiceHearingProvider": {
+      "description": "Hearing (STT) provider choice for Modular / Composable Live Voice.",
+      "enum": [
+        "local",
+        "elevenlabs",
+        "openai",
+        "gemini",
+        "xai"
+      ],
+      "type": "string"
+    },
+    "LiveVoiceSpeakingProvider": {
+      "description": "Speaking (TTS) provider choice for Modular / Composable Live Voice.",
+      "enum": [
+        "auto",
+        "device",
+        "elevenlabs",
+        "openai",
+        "gemini",
+        "xai"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Non-secret host Live Voice settings persisted in `speech/settings.json` (`0600`).\nAPI keys are NEVER stored here; they live exclusively in GOAT's encrypted secrets vault.",
+  "properties": {
+    "hearingProvider": {
+      "$ref": "#/$defs/LiveVoiceHearingProvider",
+      "default": "local"
+    },
+    "models": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "default": {},
+      "type": "object"
+    },
+    "speakingProvider": {
+      "$ref": "#/$defs/LiveVoiceSpeakingProvider",
+      "default": "auto"
+    },
+    "voices": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "default": {},
+      "type": "object"
+    }
+  },
+  "title": "LiveVoiceSettings",
+  "type": "object"
+}

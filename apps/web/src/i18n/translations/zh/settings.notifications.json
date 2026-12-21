@@ -14,6 +14,8 @@
   "settings.notifications.heldEscalationAria": "转推手机前的桌面等待时间",
   "settings.notifications.heldEscalationDescription": "桌面端活跃时，将需处理请求升级推送到手机前的等待时长。",
   "settings.notifications.heldEscalationTitle": "转推手机前的桌面等待时间",
+  "settings.notifications.hidePreviewsDescription": "在推送和桌面通知中隐藏消息摘要，仅显示通用更新提示。",
+  "settings.notifications.hidePreviewsTitle": "隐藏通知预览",
   "settings.notifications.hostSectionTitle": "推送与免打扰时段",
   "settings.notifications.immediate": "立即",
   "settings.notifications.mode.both": "通知和声音",

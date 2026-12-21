@@ -3161,6 +3161,7 @@ dependencies = [
  "goat2-engine-api",
  "goat2-engine-codex",
  "goat2-host-kit",
+ "goat2-host-secrets",
  "libc",
  "libloading",
  "reqwest",

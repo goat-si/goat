@@ -468,6 +468,15 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<LiveVoiceMode>(&cfg)?;
         export::<LiveVoiceTransportKind>(&cfg)?;
         export::<LiveVoiceByokProvider>(&cfg)?;
+        export::<LiveVoiceHearingProvider>(&cfg)?;
+        export::<LiveVoiceSpeakingProvider>(&cfg)?;
+        export::<LiveVoiceKeySource>(&cfg)?;
+        export::<LiveVoiceVoiceOption>(&cfg)?;
+        export::<LiveVoiceProviderStatus>(&cfg)?;
+        export::<LiveVoiceSettings>(&cfg)?;
+        export::<LiveVoiceByokConfigSnapshot>(&cfg)?;
+        export::<LiveVoiceKeySetRequest>(&cfg)?;
+        export::<LiveVoiceTtsRequest>(&cfg)?;
         export::<LiveVoiceAuthPolicy>(&cfg)?;
         export::<LiveVoiceSessionState>(&cfg)?;
         export::<LiveVoiceInitialItem>(&cfg)?;

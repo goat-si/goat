@@ -19,6 +19,7 @@
   "liveVoiceOrb.collapse": "작게 보기",
   "liveVoiceOrb.connectionApiKey": "연결: API 키. API 사용량이 청구돼요.",
   "liveVoiceOrb.connectionGemini": "연결: Gemini API 키. API 사용량이 청구돼요.",
+  "liveVoiceOrb.connectionGrok": "Grok Live (xAI API 키, 과금)",
   "liveVoiceOrb.connectionLocal": "연결: 이 컴퓨터",
   "liveVoiceOrb.connectionSignIn": "연결: ChatGPT 로그인",
   "liveVoiceOrb.correctAction": "이 문장 고치기",

@@ -55,7 +55,7 @@ export const REMOTE_THREAD_OPS = {
   },
   work_stall_stop: no("Stopping"),
   // control and thread view
-  send_input: OWNER, stop_thread: OWNER, resolve_request: OWNER, mark_read: OWNER, subscribe_thread: OWNER, read_page: OWNER,
+  send_input: OWNER, stop_thread: OWNER, resolve_request: OWNER, mark_read: OWNER, subscribe_thread: OWNER, read_page: OWNER, history_backfill: OWNER,
   // Lane W2-B12: a typed approval answers only a card on this machine (the owner-session gate is local); a thread on
   // another machine gets the normal message or a tap on its card.
   send_chat_approval: no("Answering an approval from chat on"),

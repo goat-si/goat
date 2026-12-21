@@ -215,11 +215,13 @@ struct ComposableStt {
     turn: LiveTurn,
     bytes: u64,
     preview_emitted: bool,
+    pcm_buffer: Vec<u8>,
 }
 
 impl ComposableStt {
     async fn cancel_open(&mut self, service: &SpeechService, session: &LiveVoiceSession) {
         if let Some(turn) = self.open_turn.take()
+            && session.hearing_provider == goat2_contracts::LiveVoiceHearingProvider::Local
             && let Some(backend) = service.current_backend()
         {
             backend
@@ -253,15 +255,33 @@ async fn commit_composable_turn(
     let Some(turn_id) = stt.open_turn else {
         return;
     };
-    let Some(backend) = service.current_backend() else {
-        return;
-    };
-    let accel = service.fallback().snapshot().active_backend;
-    let stt_session = composable_stt_session(session, turn_id);
-    let finished = backend
-        .finish_session(&stt_session, speech_cfg, stt.bytes, &accel)
-        .await;
     let finished_slot = std::mem::take(stt);
+    let finished: Result<String, String> =
+        if let Some(provider) = super::hearing_to_byok(session.hearing_provider) {
+            let slug = super::byok_vault::provider_slug(provider);
+            let live_settings = service.settings().live_voice;
+            let model_override = live_settings.models.get(slug).map(String::as_str);
+            super::modular_stt::transcribe_pcm16(
+                provider,
+                service.data_dir(),
+                &finished_slot.pcm_buffer,
+                speech_cfg.sample_rate_hz,
+                speech_cfg.locale.as_deref(),
+                model_override,
+            )
+            .await
+            .map_err(|err| err.to_string())
+        } else {
+            let Some(backend) = service.current_backend() else {
+                return;
+            };
+            let accel = service.fallback().snapshot().active_backend;
+            let stt_session = composable_stt_session(session, turn_id);
+            backend
+                .finish_session(&stt_session, speech_cfg, finished_slot.bytes, &accel)
+                .await
+                .map_err(|err| err.to_string())
+        };
     match finished {
         Ok(text) if session.gate.should_accept_output(turn_id) => {
             let Some(text) = finished_slot.turn.finish(&text) else {
@@ -420,8 +440,14 @@ async fn feed_composable(
             stt.cancel_open(service, session).await;
             stt.turn.restart_with(vad, &chunk);
         }
-        let Some(backend) = service.current_backend() else {
-            return;
+        let byok_hearing = super::hearing_to_byok(session.hearing_provider).is_some();
+        let backend = if byok_hearing {
+            None
+        } else {
+            let Some(backend) = service.current_backend() else {
+                return;
+            };
+            Some(backend)
         };
         // Only split at an actual end. Incomplete frames are buffered by the VAD,
         // but the backend still needs those bytes exactly once.
@@ -444,14 +470,23 @@ async fn feed_composable(
         };
         stt.open_turn = Some(turn_id);
         stt.bytes = stt.bytes.saturating_add(audio.len() as u64);
-        let accel = service.fallback().snapshot().active_backend;
-        let slot = composable_stt_session(session, turn_id);
-        if let Ok(Some(partial)) = backend.transcribe_chunk(&slot, cfg, audio, &accel).await
-            && session.gate.should_accept_output(turn_id)
-            && let Some(delta) = stt.turn.preview(&partial)
-        {
-            emit_user_preview(session, turn_id, delta);
-            stt.preview_emitted = true;
+        if byok_hearing {
+            let remaining =
+                super::modular_stt::MAX_MODULAR_STT_PCM_BYTES.saturating_sub(stt.pcm_buffer.len());
+            if remaining > 0 {
+                let take = audio.len().min(remaining) & !1;
+                stt.pcm_buffer.extend_from_slice(&audio[..take]);
+            }
+        } else if let Some(backend) = backend {
+            let accel = service.fallback().snapshot().active_backend;
+            let slot = composable_stt_session(session, turn_id);
+            if let Ok(Some(partial)) = backend.transcribe_chunk(&slot, cfg, audio, &accel).await
+                && session.gate.should_accept_output(turn_id)
+                && let Some(delta) = stt.turn.preview(&partial)
+            {
+                emit_user_preview(session, turn_id, delta);
+                stt.preview_emitted = true;
+            }
         }
         if chunk.end_of_speech {
             commit_composable_turn(service, session, cfg, stt).await;

@@ -26,6 +26,7 @@ import { SettingsActionRow } from "./components/SettingsActionRow";
 import { SettingsDragHandle } from "./components/SettingsDragHandle";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
+import { LiveVoiceSettingsSection } from "./LiveVoiceSettingsSection";
 import { VoiceEnvironmentSettings, VoiceModelManagementSettings } from "./VoiceEnvironmentSettings";
 
 const REMOVE_SIZE = 20;
@@ -127,6 +128,7 @@ function VoiceInputUnavailable() {
           )}
         </Text>
         <VoiceModelManagementSettings />
+        <LiveVoiceSettingsSection />
       </ScrollView>
     </SettingsScreen>
   );
@@ -265,6 +267,7 @@ function MicrophoneSettings() {
             "Voice input records from the first connected microphone in this list. Wired and Bluetooth devices are added by name after you use voice input with them connected; until then, the Other row ranks them.",
           )}
         </Text>
+        <LiveVoiceSettingsSection />
       </ScrollView>
     </SettingsScreen>
   );

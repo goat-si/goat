@@ -35,6 +35,7 @@ import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.auth.PairingState
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
+import si.goat.mobile.core.ffi.RustNotesStoreBackend
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.NewTaskCatalog
 import si.goat.mobile.core.models.NewTaskConnectionPhase
@@ -658,26 +659,47 @@ class Beta9ThreadsNotesBotsFixesTest {
     @Test
     fun p0_9b_liveNotesOutboxBridgeRunsSqliteFfiOffCallerThreadOnDispatchersIo() = runTest {
         val observedThreads = CopyOnWriteArrayList<String>()
-        val fakeHandle = object {
-            @Suppress("unused")
-            fun listNoteOutbox(environmentId: String?): List<Any> {
+        val fakeHandle = object : RustNotesStoreBackend {
+            override fun listNoteOutbox(environmentId: String?): List<si.goat.mobile.features.notes.NoteOutboxRow> {
                 observedThreads += Thread.currentThread().name
                 return emptyList()
             }
 
-            @Suppress("unused")
-            fun removeNoteOutbox(environmentId: String, path: String) {
+            override fun enqueueNoteOutbox(
+                environmentId: String,
+                path: String,
+                title: String?,
+                body: String,
+                status: si.goat.mobile.features.notes.NoteStatus?,
+                tags: List<String>,
+                baseRevision: String?,
+                nowMs: Long,
+            ): si.goat.mobile.features.notes.NoteOutboxRow = error("unused")
+
+            override fun markNoteOutboxInFlight(environmentId: String, path: String) = error("unused")
+            override fun ackNoteOutbox(environmentId: String, path: String, sentUpdatedAtMs: Long, newRevision: String) = null
+            override fun markNoteOutboxConflict(environmentId: String, path: String, remoteJson: String) = error("unused")
+            override fun resolveNoteOutboxConflict(environmentId: String, path: String, keepMine: Boolean, newBaseRevision: String?) = null
+
+            override fun removeNoteOutbox(environmentId: String, path: String) {
                 observedThreads += Thread.currentThread().name
             }
 
-            @Suppress("unused")
-            fun isEnvironmentRevoked(environmentId: String): Boolean {
+            override fun revokeEnvironment(
+                environmentId: String,
+                reason: si.goat.mobile.features.notes.NoteRevocationReason,
+                nowMs: Long,
+            ) = error("unused")
+
+            override fun reinstateEnvironment(environmentId: String) = null
+
+            override fun isEnvironmentRevoked(environmentId: String): Boolean {
                 observedThreads += Thread.currentThread().name
                 return false
             }
         }
         val notesCalls = LiveNotesHostCalls(makeRuntime())
-        notesCalls.attachRustNotesStoreForTest(rawHandle = fakeHandle)
+        notesCalls.attachRustNotesStoreForTest(backend = fakeHandle)
 
         val callerThread = Thread.currentThread().name
         assertTrue(notesCalls.listNoteOutboxRows("env-1") is CoreValueResult.Success)

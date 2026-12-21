@@ -21,6 +21,11 @@ import {
   type LiveVoicePreferences,
 } from "../voice/liveVoicePreferences.ts";
 import {
+  getLiveVoiceByokConfigSnapshot,
+  refreshLiveVoiceByokConfig,
+  resetLiveVoiceByokConfigForTest,
+} from "../voice/liveVoiceByokApi.ts";
+import {
   getLiveVoiceCapabilitiesSnapshot,
   liveV2DescriptorOf,
   liveV2Usable,
@@ -32,6 +37,7 @@ import { pickLiveV2Transport } from "../voice/liveVoiceV2.ts";
 import { canCopyDictationHiddenFromHistory } from "../voice/dictationPasteHandoff.ts";
 import { SETTINGS_VOICE_PATH } from "./SettingsMode.tsx";
 import { subscribeDesktopHostEndpoint } from "../host/desktopHostEndpoint.ts";
+import { LiveVoiceByokCard } from "./LiveVoiceByokCard.tsx";
 import {
   CARD_STYLE,
   CardHeader,
@@ -153,6 +159,9 @@ export function refreshSpeechStatus(fetchImpl: typeof fetch = fetch): Promise<vo
       if (result.kind === "ok" && result.status.liveVoice && getLiveVoiceCapabilitiesSnapshot().phase === "idle") {
         void refreshLiveVoiceCapabilities(fetchImpl);
       }
+      if (result.kind === "ok" && result.status.liveVoice && getLiveVoiceByokConfigSnapshot().phase === "idle") {
+        void refreshLiveVoiceByokConfig(fetchImpl);
+      }
     })
     .catch((err: unknown) => {
       statusSnapshot = {
@@ -172,6 +181,7 @@ export function refreshSpeechStatus(fetchImpl: typeof fetch = fetch): Promise<vo
 export function resetSpeechStatusForTest(): void {
   statusSnapshot = { phase: "idle" };
   inFlightRefresh = null;
+  resetLiveVoiceByokConfigForTest();
   stopEndpointWatch?.();
   stopEndpointWatch = null;
   resetLiveVoiceCapabilitiesForTest();
@@ -342,6 +352,7 @@ export function VoiceSettingsMain({ embedded = false }: { readonly embedded?: bo
     liveCaps?.transports.some((entry) => entry.transport === transport && entry.available) === true ||
     pickLiveV2Transport(transport, liveV2) !== null;
   const geminiLiveOffered = pickLiveV2Transport("gemini_live", liveV2) === "gemini_pcm";
+  const grokLiveOffered = pickLiveV2Transport("grok_live", liveV2) === "xai_pcm";
   const hasLiveTransportAvailable =
     liveCaps !== null &&
     (liveCaps.transports.some((entry) => entry.available) || liveV2Usable(liveV2));
@@ -721,6 +732,11 @@ export function VoiceSettingsMain({ embedded = false }: { readonly embedded?: bo
                       {webT("settings.voice.live.transportGemini")}
                     </option>
                   ) : null}
+                  {grokLiveOffered ? (
+                    <option value="grok_live" data-voice-live-grok="">
+                      {webT("settings.voice.live.transportGrok")}
+                    </option>
+                  ) : null}
                 </select>
               </SettingRow>
 
@@ -776,6 +792,8 @@ export function VoiceSettingsMain({ embedded = false }: { readonly embedded?: bo
             </SettingRow>
           ) : null}
         </section>
+
+        <LiveVoiceByokCard />
       </div>
     </div>
   );

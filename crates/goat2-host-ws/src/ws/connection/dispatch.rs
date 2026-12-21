@@ -126,16 +126,17 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
             accept_batches,
             include_inherited,
             fold_settled_turns,
+            allow_replay_gap,
         } => {
             subs.remove(&sub_id);
             let host=app.host.clone(); let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone(); let (resync_tx,resync_rx)=mpsc::unbounded_channel(); let coalesce=Coalesce{every:app.options.coalesce,bytes:app.options.coalesce_bytes};
-            let budget = TailBudget::from_subscribe(compact_window, max_turns, max_bytes).with_fold_settled(fold_settled_turns);
+            let budget = TailBudget::from_subscribe(compact_window, max_turns, max_bytes).with_replay_flags(fold_settled_turns, allow_replay_gap);
             let accept_batches = accept_batches == Some(true);
             // The open thread is the connection's focus: its card is never held (push/1).
             let focus = push_policy.focus((remote_thread::is_remote(&*app.host, machine.as_ref()).then(|| machine.as_ref().map(|m| m.node_id.clone())).flatten(), thread_id.clone()));
             let handle=tokio::spawn(async move {
                 if let Some(machine) = remote_thread::remote_machine(&*host, machine) {
-                    let frame=ClientFrame::SubscribeThread { sub_id:id.clone(), thread_id, machine:None, after, compact_window, max_turns, max_bytes, accept_batches:Some(accept_batches), include_inherited, fold_settled_turns };
+                    let frame=ClientFrame::SubscribeThread { sub_id:id.clone(), thread_id, machine:None, after, compact_window, max_turns, max_bytes, accept_batches:Some(accept_batches), include_inherited, fold_settled_turns, allow_replay_gap };
                     remote_thread::forward(host,tx,machine,frame,Some(resync_rx)).await;
                 } else { thread(host,tx,id,thread_id,after,budget,accept_batches,include_inherited == Some(true),resync_rx,coalesce,true).await }
             }); subs.insert(sub_id,Sub::new(handle,Some(resync_tx),live).with_focus(focus));
@@ -160,6 +161,20 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
                 // watermark every subscription shares, so a client asking for pages
                 // without reading would otherwise free a full cap each time.
                 match result { Ok(Ok((lines,has_more,inherited_history))) => { let room=tx.has_burst_room(); send(&tx,HostFrame::Page { machine: None,req_id,thread_id,lines,has_more,inherited_history}); if room { tx.burst_done(); } } Ok(Err(e)) => { let code = if e == "inherited history line exceeds frame limit" { "payload_too_large" } else { "store_error" }; error(&tx,None,Some(req_id),code,e) }, Err(e) => error(&tx,None,Some(req_id),"store_error",e) }
+            });
+        }
+        ClientFrame::HistoryBackfill { req_id, thread_id, machine, from_seq, before_seq, limit, max_bytes } => {
+            if limit == 0 || limit > replay_gap::BACKFILL_MAX_LIMIT { error(&tx,None,Some(req_id),"bad_frame","limit must be between 1 and 500"); return; }
+            if from_seq < 1 || before_seq <= from_seq { error(&tx,None,Some(req_id),"bad_frame","fromSeq must be >= 1 and < beforeSeq"); return; }
+            if let Some(machine) = remote_thread::remote_machine(&*app.host, machine) {
+                let (host, tx) = (app.host.clone(), tx.clone());
+                tokio::spawn(async move { remote_thread::forward(host, tx, machine, ClientFrame::HistoryBackfill { req_id, thread_id, machine: None, from_seq, before_seq, limit, max_bytes }, None).await });
+                return;
+            }
+            let store = app.host.store(); let tx = tx.clone(); tokio::spawn(async move {
+                let id = thread_id.clone();
+                let result = tokio::task::spawn_blocking(move || replay_gap::local_history_backfill(store.as_ref(), &id, from_seq, before_seq, limit, max_bytes)).await;
+                match result { Ok(Ok((lines, has_more, next_before_seq))) => { let room = tx.has_burst_room(); send(&tx, HostFrame::HistoryBackfill { machine: None, req_id, thread_id, lines, has_more, next_before_seq }); if room { tx.burst_done(); } } Ok(Err(e)) => error(&tx, None, Some(req_id), "store_error", e), Err(e) => error(&tx, None, Some(req_id), "store_error", e) }
             });
         }
         ClientFrame::FindInThread { req_id, thread_id, machine, query, include_inherited } => {

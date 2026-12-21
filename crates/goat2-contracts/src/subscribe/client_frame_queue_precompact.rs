@@ -152,6 +152,44 @@ macro_rules! client_frame_queue_precompact {
                 #[schemars(with = "String")]
                 title: Option<String>,
             },
+            /// On-demand bounded backfill for a `replayGap` range `[fromSeq, beforeSeq)`.
+            /// Returns up to `limit` (1..=500) newest lines in `[fromSeq, beforeSeq)` within `maxBytes`,
+            /// ordered oldest-first, in `HostFrame::HistoryBackfill`.
+            HistoryBackfill {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                thread_id: ThreadId,
+                /// Destination machine; omitted for this host.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+                /// Inclusive lower sequence bound (>= 1).
+                #[serde(with = "crate::serde_util::safe_u64")]
+                #[ts(as = "u64")]
+                #[schemars(with = "u64", range(min = 1))]
+                from_seq: u64,
+                /// Exclusive upper sequence bound (> `from_seq`).
+                #[serde(with = "crate::serde_util::safe_u64")]
+                #[ts(as = "u64")]
+                #[schemars(with = "u64", range(min = 2))]
+                before_seq: u64,
+                limit: u32,
+                /// Optional raw byte cap for this backfill slice (clamped by host; always admits >= 1 line).
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "u32")]
+                max_bytes: Option<u32>,
+            },
         }
     };
 }

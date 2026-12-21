@@ -9863,6 +9863,7 @@ async fn notification_dismissed_reaches_only_presence_registered_connections() {
 mod fold_settled;
 mod live_view_close_tab;
 mod live_view_remote;
+mod replay_gap;
 
 /// query_usage with machine or fleet (host status remoteUsageLedger): the answer carries the report naming the
 /// machines its ledger covers; a peer this host cannot reach is reported as such, never filled with this host's

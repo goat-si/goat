@@ -90,22 +90,35 @@ internal object UniFFIPenSocketProxy {
 
     internal val pingJsonParseCount = AtomicLong(0L)
 
+    internal const val MAX_CARD_COALESCE_BATCH: Int = 256
+
+    private val CARD_BARRIER_BULK_TYPES: Set<String> = setOf(
+        "cards_changed",
+        "card_removed",
+        "cards_caught_up",
+        "card_page",
+    )
+
+    private val BOT_PRIORITY_FRAME_TYPES: Set<String> = setOf(
+        "bot_changed",
+        "bots_changed",
+        "bot_removed",
+        "bots_reset",
+        "bot_profiles",
+    )
+
     /**
      * Classifies high-volume workspace broadcast frames that can be deprioritized behind urgent
-     * RPC replies, `phone_hello`, `memory_status`, and live thread streaming deltas on a single
-     * socket without violating FIFO ordering among bulk workspace updates (Build 7 P0 burst guard).
+     * RPC replies, `phone_hello`, `memory_status`, local `cards_reset`, `bot_*` roster frames,
+     * and live thread streaming deltas on a single socket without violating FIFO ordering among
+     * bulk workspace updates (Build 7 P0 + Beta .12 burst guard).
      */
     internal fun isBulkInboundFrameType(topType: String?): Boolean = when (topType) {
         "card_changed",
         "cards_changed",
         "card_removed",
-        "cards_reset",
         "cards_caught_up",
         "card_page",
-        "bot_changed",
-        "bots_changed",
-        "bot_removed",
-        "bots_reset",
         "inbox",
         "fleet",
         "fleet_summary",
@@ -117,10 +130,24 @@ internal object UniFFIPenSocketProxy {
         else -> false
     }
 
+    private data class PendingCardFrame(
+        val seq: Long,
+        val resetEpoch: Long,
+        val socketId: String,
+        val rawJson: String,
+    )
+
+    internal data class CardChangedParts(
+        val subId: String?,
+        val rawCardObject: String,
+    )
+
     /**
      * Zero-reflection callback dispatcher used by compile-time `DirectNativeClientListenersUniFfi`
      * (`uniffiDirect`). Copies pure JVM values and dispatches strictly off the JNA/Tokio thread in
-     * FIFO order.
+     * FIFO order, coalescing consecutive `card_changed` frames into batched `cards_changed`
+     * payloads (up to [MAX_CARD_COALESCE_BATCH] cards) while unblocking `bot_*` frames ahead of
+     * large card bursts and preserving `cards_reset` / `card_removed` / `cards_caught_up` ordering.
      */
     internal class Dispatcher(
         private val environmentId: String,
@@ -131,9 +158,15 @@ internal object UniFFIPenSocketProxy {
         private val onClosed: (socketId: String, epoch: Long, code: Int, reason: String, refusalReason: String?, nowMs: Long) -> Unit,
         private val onInboundFrame: (socketId: String, text: String) -> Unit,
         private val onOpenPath: (socketId: String, path: String) -> Unit = { _, _ -> },
+        private val onOfferZstd: ((socketId: String) -> Unit)? = null,
     ) {
         private val attachmentEpoch = AtomicLong(0L)
         private val closedSockets = ConcurrentHashMap.newKeySet<String>()
+        private val pendingCards = ConcurrentLinkedQueue<PendingCardFrame>()
+        private val cardSeq = AtomicLong(0L)
+        private val localResetEpoch = AtomicLong(0L)
+        private val appliedResetEpoch = AtomicLong(0L)
+        private val cardDrainScheduled = AtomicBoolean(false)
 
         fun onOpen(socketId: String, path: String) {
             val nowMs = System.currentTimeMillis()
@@ -142,6 +175,12 @@ internal object UniFFIPenSocketProxy {
                 runCatching {
                     val epoch = onAttach(socketId, nowMs)
                     attachmentEpoch.set(epoch)
+                    onOfferZstd?.let { offer ->
+                        runCatching { offer(socketId) }
+                            .onFailure { err ->
+                                GoatCoreLog.w("client_ws.zstd/1 offer skipped env=$environmentId socketId=$socketId: ${err.message}")
+                            }
+                    }
                     onOpenPath(socketId, path)
                     GoatCoreLog.i("Pen socket opened env=$environmentId socketId=$socketId epoch=$epoch path=$path")
                 }.onFailure { err ->
@@ -152,7 +191,113 @@ internal object UniFFIPenSocketProxy {
 
         fun onTextFrame(socketId: String, text: String) {
             if (text.isBlank() || (socketId.isNotBlank() && closedSockets.contains(socketId))) return
+            enqueueDecodedFrame(socketId, text)
+        }
+
+        fun onBinaryFrame(socketId: String, data: ByteArray?) {
+            if (data == null || data.isEmpty() || (socketId.isNotBlank() && closedSockets.contains(socketId))) return
+            val text = String(data, StandardCharsets.UTF_8)
+            if (text.isBlank()) return
+            enqueueDecodedFrame(socketId, text)
+        }
+
+        private fun enqueueDecodedFrame(socketId: String, text: String) {
             val topType = extractTopLevelFrameType(text)
+            if (topType == "card_changed") {
+                val seq = cardSeq.incrementAndGet()
+                val resetEpoch = localResetEpoch.get()
+                pendingCards.add(PendingCardFrame(seq, resetEpoch, socketId, text))
+                scheduleCardBatchDrain()
+                return
+            }
+            if (topType == "cards_reset") {
+                val isLocalReset = !hasTopLevelMachineKey(text)
+                if (isLocalReset) {
+                    val resetEpoch = localResetEpoch.incrementAndGet()
+                    dispatchOffJnaThread(callbackExecutor, bulk = false) {
+                        if (socketId.isNotBlank() && closedSockets.contains(socketId)) return@dispatchOffJnaThread
+                        handleFrame(
+                            environmentId = environmentId,
+                            socketId = socketId,
+                            epoch = attachmentEpoch.get(),
+                            text = text,
+                            preScannedTopType = topType,
+                            onIngest = onIngest,
+                            onSendRaw = onSendRaw,
+                            onInboundFrame = onInboundFrame,
+                        )
+                        appliedResetEpoch.updateAndGet { current -> maxOf(current, resetEpoch) }
+                        if (!pendingCards.isEmpty()) {
+                            scheduleCardBatchDrain()
+                        }
+                    }
+                } else {
+                    val barrierSeq = cardSeq.get()
+                    val enqueuedResetEpoch = localResetEpoch.get()
+                    dispatchOffJnaThread(callbackExecutor, bulk = true) {
+                        if (socketId.isNotBlank() && closedSockets.contains(socketId)) return@dispatchOffJnaThread
+                        if (enqueuedResetEpoch < localResetEpoch.get()) return@dispatchOffJnaThread
+                        drainPendingCards(
+                            upToSeq = barrierSeq,
+                            flushAll = true,
+                            targetResetEpoch = enqueuedResetEpoch,
+                        )
+                        if (enqueuedResetEpoch < localResetEpoch.get()) return@dispatchOffJnaThread
+                        handleFrame(
+                            environmentId = environmentId,
+                            socketId = socketId,
+                            epoch = attachmentEpoch.get(),
+                            text = text,
+                            preScannedTopType = topType,
+                            onIngest = onIngest,
+                            onSendRaw = onSendRaw,
+                            onInboundFrame = onInboundFrame,
+                        )
+                    }
+                }
+                return
+            }
+            if (topType in BOT_PRIORITY_FRAME_TYPES) {
+                dispatchOffJnaThread(callbackExecutor, bulk = false) {
+                    if (socketId.isNotBlank() && closedSockets.contains(socketId)) return@dispatchOffJnaThread
+                    handleFrame(
+                        environmentId = environmentId,
+                        socketId = socketId,
+                        epoch = attachmentEpoch.get(),
+                        text = text,
+                        preScannedTopType = topType,
+                        onIngest = onIngest,
+                        onSendRaw = onSendRaw,
+                        onInboundFrame = onInboundFrame,
+                    )
+                }
+                return
+            }
+            if (topType in CARD_BARRIER_BULK_TYPES) {
+                val barrierSeq = cardSeq.get()
+                val enqueuedResetEpoch = localResetEpoch.get()
+                dispatchOffJnaThread(callbackExecutor, bulk = true) {
+                    if (socketId.isNotBlank() && closedSockets.contains(socketId)) return@dispatchOffJnaThread
+                    if (enqueuedResetEpoch < localResetEpoch.get()) return@dispatchOffJnaThread
+                    drainPendingCards(
+                        upToSeq = barrierSeq,
+                        flushAll = true,
+                        targetResetEpoch = enqueuedResetEpoch,
+                    )
+                    if (enqueuedResetEpoch < localResetEpoch.get()) return@dispatchOffJnaThread
+                    handleFrame(
+                        environmentId = environmentId,
+                        socketId = socketId,
+                        epoch = attachmentEpoch.get(),
+                        text = text,
+                        preScannedTopType = topType,
+                        onIngest = onIngest,
+                        onSendRaw = onSendRaw,
+                        onInboundFrame = onInboundFrame,
+                    )
+                }
+                return
+            }
             val bulk = isBulkInboundFrameType(topType)
             dispatchOffJnaThread(callbackExecutor, bulk = bulk) {
                 if (socketId.isNotBlank() && closedSockets.contains(socketId)) return@dispatchOffJnaThread
@@ -169,25 +314,109 @@ internal object UniFFIPenSocketProxy {
             }
         }
 
-        fun onBinaryFrame(socketId: String, data: ByteArray?) {
-            if (data == null || data.isEmpty() || (socketId.isNotBlank() && closedSockets.contains(socketId))) return
-            val text = String(data, StandardCharsets.UTF_8)
-            if (text.isBlank()) return
-            val topType = extractTopLevelFrameType(text)
-            val bulk = isBulkInboundFrameType(topType)
-            dispatchOffJnaThread(callbackExecutor, bulk = bulk) {
-                if (socketId.isNotBlank() && closedSockets.contains(socketId)) return@dispatchOffJnaThread
-                handleFrame(
-                    environmentId = environmentId,
-                    socketId = socketId,
-                    epoch = attachmentEpoch.get(),
-                    text = text,
-                    preScannedTopType = topType,
-                    onIngest = onIngest,
-                    onSendRaw = onSendRaw,
-                    onInboundFrame = onInboundFrame,
-                )
+        private fun scheduleCardBatchDrain() {
+            if (!cardDrainScheduled.compareAndSet(false, true)) return
+            dispatchOffJnaThread(callbackExecutor, bulk = true) {
+                try {
+                    drainPendingCards(upToSeq = Long.MAX_VALUE, flushAll = false)
+                } finally {
+                    cardDrainScheduled.set(false)
+                    val nextHead = pendingCards.peek()
+                    if (nextHead != null && nextHead.resetEpoch <= appliedResetEpoch.get()) {
+                        scheduleCardBatchDrain()
+                    }
+                }
             }
+        }
+
+        private fun drainPendingCards(
+            upToSeq: Long,
+            flushAll: Boolean,
+            targetResetEpoch: Long? = null,
+        ) {
+            var remainingBudget = if (flushAll) Int.MAX_VALUE else MAX_CARD_COALESCE_BATCH
+            val batchCards = ArrayList<String>(64)
+            var batchSocketId: String? = null
+            var batchSubId: String? = null
+            var batchResetEpoch = -1L
+            var singleRawFallback: String? = null
+
+            fun flushBatch() {
+                val sid = batchSocketId ?: return
+                if (batchCards.isEmpty()) {
+                    batchSocketId = null
+                    batchSubId = null
+                    batchResetEpoch = -1L
+                    singleRawFallback = null
+                    return
+                }
+                val stillCurrentEpoch = batchResetEpoch >= localResetEpoch.get()
+                if (stillCurrentEpoch && (sid.isBlank() || !closedSockets.contains(sid))) {
+                    val (payload, typeTag) = if (batchCards.size == 1 && singleRawFallback != null) {
+                        singleRawFallback!! to "card_changed"
+                    } else {
+                        buildCardsChangedBatchJson(batchSubId, batchCards) to "cards_changed"
+                    }
+                    handleFrame(
+                        environmentId = environmentId,
+                        socketId = sid,
+                        epoch = attachmentEpoch.get(),
+                        text = payload,
+                        preScannedTopType = typeTag,
+                        onIngest = onIngest,
+                        onSendRaw = onSendRaw,
+                        onInboundFrame = onInboundFrame,
+                    )
+                }
+                batchCards.clear()
+                batchSocketId = null
+                batchSubId = null
+                batchResetEpoch = -1L
+                singleRawFallback = null
+            }
+
+            while (remainingBudget > 0) {
+                val head = pendingCards.peek() ?: break
+                if (head.seq > upToSeq) break
+                val currentAppliedReset = appliedResetEpoch.get()
+                if (head.resetEpoch > currentAppliedReset) break
+                if (targetResetEpoch != null && head.resetEpoch > targetResetEpoch) break
+                val item = pendingCards.poll() ?: break
+                if (item.resetEpoch < localResetEpoch.get()) continue
+                if (item.socketId.isNotBlank() && closedSockets.contains(item.socketId)) continue
+                remainingBudget -= 1
+                val parts = extractCardChangedParts(item.rawJson)
+                if (parts == null) {
+                    flushBatch()
+                    if (item.resetEpoch >= localResetEpoch.get()) {
+                        handleFrame(
+                            environmentId = environmentId,
+                            socketId = item.socketId,
+                            epoch = attachmentEpoch.get(),
+                            text = item.rawJson,
+                            preScannedTopType = "card_changed",
+                            onIngest = onIngest,
+                            onSendRaw = onSendRaw,
+                            onInboundFrame = onInboundFrame,
+                        )
+                    }
+                    continue
+                }
+                val sameGroup = batchSocketId == item.socketId &&
+                    batchSubId == parts.subId &&
+                    batchResetEpoch == item.resetEpoch
+                if (!sameGroup || batchCards.size >= MAX_CARD_COALESCE_BATCH) {
+                    flushBatch()
+                    batchSocketId = item.socketId
+                    batchSubId = parts.subId
+                    batchResetEpoch = item.resetEpoch
+                    singleRawFallback = item.rawJson
+                } else {
+                    singleRawFallback = null
+                }
+                batchCards.add(parts.rawCardObject)
+            }
+            flushBatch()
         }
 
         fun onClose(
@@ -201,6 +430,9 @@ internal object UniFFIPenSocketProxy {
             val nowMs = System.currentTimeMillis()
             if (socketId.isNotBlank()) closedSockets.add(socketId)
             dispatchOffJnaThread(callbackExecutor, bulk = false) {
+                if (socketId.isNotBlank()) {
+                    pendingCards.removeIf { it.socketId == socketId }
+                }
                 GoatCoreLog.w(
                     "Pen socket closed env=$environmentId socketId=$socketId code=$code " +
                         "clean=$clean refusalReason=$refusalReason reason=$reason error=$error",
@@ -323,6 +555,124 @@ internal object UniFFIPenSocketProxy {
                 if (i == start) -1 else i
             }
         }
+    }
+
+    /**
+     * Allocation-free depth-1 scan returning true when a top-level `"machine"` property has a
+     * non-null value (distinguishes remote-peer `cards_reset` from a full local `cards_reset`).
+     */
+    internal fun hasTopLevelMachineKey(rawJson: String): Boolean {
+        val len = rawJson.length
+        var i = 0
+        while (i < len && rawJson[i] <= ' ') i++
+        if (i >= len || rawJson[i] != '{') return false
+        i++
+        while (i < len) {
+            while (i < len && (rawJson[i] <= ' ' || rawJson[i] == ',')) i++
+            if (i >= len || rawJson[i] == '}') return false
+            if (rawJson[i] != '"') return false
+            val keyStart = i + 1
+            val keyEnd = scanJsonStringEnd(rawJson, keyStart)
+            if (keyEnd < 0) return false
+            val isMachineKey = (keyEnd - keyStart == 7) && rawJson.regionMatches(keyStart, "machine", 0, 7)
+            i = keyEnd + 1
+            while (i < len && rawJson[i] <= ' ') i++
+            if (i >= len || rawJson[i] != ':') return false
+            i++
+            while (i < len && rawJson[i] <= ' ') i++
+            if (i >= len) return false
+            if (isMachineKey) {
+                return !(rawJson.regionMatches(i, "null", 0, 4) &&
+                    (i + 4 >= len || rawJson[i + 4] == ',' || rawJson[i + 4] == '}' || rawJson[i + 4] <= ' '))
+            }
+            i = skipJsonValue(rawJson, i)
+            if (i < 0) return false
+        }
+        return false
+    }
+
+    /**
+     * Allocation-free depth-1 extractor for `{"type":"card_changed","subId":...,"card":{...}}`
+     * so consecutive `card_changed` frames coalesce into `cards_changed` without parsing JSON.
+     * Returns `null` if unexpected top-level properties (such as `"machine"`) or malformed JSON
+     * are present so callers safely fall back to forwarding the raw frame untouched.
+     */
+    internal fun extractCardChangedParts(rawJson: String): CardChangedParts? {
+        val len = rawJson.length
+        var i = 0
+        while (i < len && rawJson[i] <= ' ') i++
+        if (i >= len || rawJson[i] != '{') return null
+        i++
+        var subId: String? = null
+        var rawCard: String? = null
+        while (i < len) {
+            while (i < len && (rawJson[i] <= ' ' || rawJson[i] == ',')) i++
+            if (i >= len) return null
+            if (rawJson[i] == '}') {
+                return rawCard?.let { CardChangedParts(subId, it) }
+            }
+            if (rawJson[i] != '"') return null
+            val keyStart = i + 1
+            val keyEnd = scanJsonStringEnd(rawJson, keyStart)
+            if (keyEnd < 0) return null
+            val keyLen = keyEnd - keyStart
+            i = keyEnd + 1
+            while (i < len && rawJson[i] <= ' ') i++
+            if (i >= len || rawJson[i] != ':') return null
+            i++
+            while (i < len && rawJson[i] <= ' ') i++
+            if (i >= len) return null
+            when {
+                keyLen == 4 && rawJson.regionMatches(keyStart, "type", 0, 4) -> {
+                    i = skipJsonValue(rawJson, i)
+                    if (i < 0) return null
+                }
+                keyLen == 5 && rawJson.regionMatches(keyStart, "subId", 0, 5) -> {
+                    if (rawJson[i] == '"') {
+                        val valStart = i + 1
+                        val valEnd = scanJsonStringEnd(rawJson, valStart)
+                        if (valEnd < 0) return null
+                        val rawSub = rawJson.substring(valStart, valEnd)
+                        if (rawSub.indexOf('\\') >= 0) return null
+                        subId = rawSub
+                        i = valEnd + 1
+                    } else if (rawJson.regionMatches(i, "null", 0, 4)) {
+                        subId = null
+                        i += 4
+                    } else {
+                        return null
+                    }
+                }
+                keyLen == 4 && rawJson.regionMatches(keyStart, "card", 0, 4) -> {
+                    if (rawJson[i] != '{') return null
+                    val valEnd = skipJsonValue(rawJson, i)
+                    if (valEnd < 0) return null
+                    rawCard = rawJson.substring(i, valEnd)
+                    i = valEnd
+                }
+                else -> return null
+            }
+        }
+        return null
+    }
+
+    internal fun buildCardsChangedBatchJson(subId: String?, rawCardObjects: List<String>): String {
+        var capacity = 48 + (subId?.length ?: 0)
+        for (card in rawCardObjects) capacity += card.length + 1
+        val sb = StringBuilder(capacity)
+        sb.append("{\"type\":\"cards_changed\"")
+        if (subId != null) {
+            sb.append(",\"subId\":\"")
+            sb.append(subId)
+            sb.append('"')
+        }
+        sb.append(",\"cards\":[")
+        for (idx in rawCardObjects.indices) {
+            if (idx > 0) sb.append(',')
+            sb.append(rawCardObjects[idx])
+        }
+        sb.append("]}")
+        return sb.toString()
     }
 
     internal fun buildPongReplyIfPing(rawJson: String): String? {

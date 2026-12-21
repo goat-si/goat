@@ -31,8 +31,8 @@ export const LIVE_V2_PCM_SAMPLE_RATE_HZ = 16_000;
 const RESYNC_RETRY_MS = 3_000;
 const LIVE_V2_SWITCH_WATCH_MS = 2_000;
 
-const TRANSPORTS: readonly LiveV2Transport[] = ["codex_webrtc", "openai_webrtc", "gemini_pcm", "local_stt"];
-const PROVIDERS = ["codex", "openai", "gemini", "local"];
+const TRANSPORTS: readonly LiveV2Transport[] = ["codex_webrtc", "openai_webrtc", "gemini_pcm", "xai_pcm", "local_stt"];
+const PROVIDERS = ["codex", "openai", "gemini", "xai", "elevenlabs", "local"];
 const SCOPES = ["thread", "bot", "project", "host"];
 const OBSERVATIONS = ["screen", "browser", "thread"];
 const CODES = [
@@ -96,19 +96,37 @@ const PREFERENCE_TO_V2: Readonly<Record<Exclude<LiveVoiceTransportPreference, "a
   byok_realtime: "openai_webrtc",
   composable_pipeline: "local_stt",
   gemini_live: "gemini_pcm",
+  grok_live: "xai_pcm",
 };
-/** "auto" keeps the v1 order. Gemini bills a separate key and is used only when the person chose it. */
+/** "auto" keeps the v1 order. Paid PCM routes (Gemini, Grok) are used only when the person chose them. */
 const AUTO_ORDER: readonly LiveV2Transport[] = ["codex_webrtc", "openai_webrtc", "local_stt"];
 const V2_TO_V1: Readonly<Record<LiveV2Transport, LiveVoiceTransportKind>> = {
   codex_webrtc: "codex_webrtc_v3_byos",
   openai_webrtc: "byok_realtime",
   gemini_pcm: "composable_pipeline",
+  xai_pcm: "composable_pipeline",
   local_stt: "composable_pipeline",
 };
 
 /** The v1 transport name the rest of the UI knows for a v2 transport (connection line, settings). */
 export function liveV1KindForV2(transport: LiveV2Transport): LiveVoiceTransportKind {
   return V2_TO_V1[transport];
+}
+
+/** Paid v2 PCM routes (Gemini, Grok) are pinned to one session and restart when moving threads. */
+export function isLiveV2PinnedPcmTransport(transport: LiveV2Transport | null): boolean {
+  return transport === "gemini_pcm" || transport === "xai_pcm";
+}
+
+/** True when the user explicitly selected a v2-only direct route (Gemini or Grok) that this host cannot offer. */
+export function isLiveV2DirectRouteMissing(
+  preference: LiveVoiceTransportPreference,
+  v2Transport: LiveV2Transport | null,
+): boolean {
+  return (
+    (preference === "gemini_live" && v2Transport !== "gemini_pcm") ||
+    (preference === "grok_live" && v2Transport !== "xai_pcm")
+  );
 }
 
 /** Routes that stay on v1 unless this browser opted in ("1"): see isLiveV2OptedIn. */
@@ -178,7 +196,7 @@ function isMedia(value: unknown): value is LiveV2Media {
   if (value["kind"] === "codex_webrtc" || value["kind"] === "openai_webrtc") {
     return only(value, ["kind", "answer"]) && typeof value["answer"] === "string" && value["answer"].length >= 1 && value["answer"].length <= 65_536;
   }
-  if (value["kind"] === "gemini_pcm" || value["kind"] === "local_stt") {
+  if (value["kind"] === "gemini_pcm" || value["kind"] === "xai_pcm" || value["kind"] === "local_stt") {
     return (
       only(value, ["kind", "format", "sampleRateHz"]) &&
       value["format"] === "pcm16" &&
@@ -934,7 +952,9 @@ export async function connectLiveV2(deps: LiveV2ConnectDeps): Promise<void> {
   });
   if (!session || !deps.isCurrent()) return;
   const answer = session.started.media;
-  if (answer.kind === "gemini_pcm" || answer.kind === "local_stt") pcm = createLivePcmPlayer(answer.sampleRateHz);
+  if (answer.kind === "gemini_pcm" || answer.kind === "xai_pcm" || answer.kind === "local_stt") {
+    pcm = createLivePcmPlayer(answer.sampleRateHz);
+  }
   deps.adopt(session, pcm);
   if (pcm || answer.kind === "local_stt") {
     const limited = answer.kind === "local_stt";
@@ -944,4 +964,28 @@ export async function connectLiveV2(deps: LiveV2ConnectDeps): Promise<void> {
       limited,
     );
   }
+}
+
+/** The host answers a move within its own 10 s resolve bound (v2.rs RPC_TIMEOUT); this waits a little longer. */
+const SCOPE_SWITCH_TIMEOUT_MS = 12_000;
+
+/** Gives up on a scope change the host never acknowledged and restarts on the target the screen names. */
+export function createLiveV2ScopeSwitchWatch(current: () => LiveV2Channel | null, onStuck: () => void) {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const clear = () => {
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
+  };
+  return {
+    clear,
+    watch(channel: LiveV2Channel): void {
+      clear();
+      timer = setTimeout(() => {
+        timer = null;
+        if (current() !== channel || !channel.switching) return;
+        channel.abandonScopeSwitch();
+        onStuck();
+      }, SCOPE_SWITCH_TIMEOUT_MS);
+    },
+  };
 }

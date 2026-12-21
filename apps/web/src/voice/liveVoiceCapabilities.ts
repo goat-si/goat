@@ -197,7 +197,9 @@ export function resolvePreferredLiveTransport(
   capabilities: LiveVoiceCapabilitiesSnapshot | null,
 ): LiveVoiceTransportKind {
   // Gemini has no v1 route; the caller refuses it before asking for a v1 transport.
-  if (preference !== "auto" && preference !== "gemini_live") return preference;
+  if (preference !== "auto" && preference !== "gemini_live" && preference !== "grok_live") {
+    return preference;
+  }
   const order: readonly LiveVoiceTransportKind[] = [
     "codex_webrtc_v3_byos",
     "byok_realtime",

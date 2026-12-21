@@ -1,0 +1,102 @@
+{
+  "$defs": {
+    "LiveVoiceByokProvider": {
+      "description": "Supported BYOK voice providers (explicit API keys only).",
+      "enum": [
+        "openai",
+        "elevenlabs",
+        "gemini",
+        "xai"
+      ],
+      "type": "string"
+    },
+    "LiveVoiceKeySource": {
+      "description": "Where a provider's explicit BYOK API key is sourced from (never exposes plaintext).",
+      "enum": [
+        "none",
+        "vault",
+        "env"
+      ],
+      "type": "string"
+    },
+    "LiveVoiceVoiceOption": {
+      "description": "Voice option selectable for a Live Voice provider.",
+      "properties": {
+        "category": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Masked status & capabilities for one BYOK Live Voice provider (zero plaintext key data).",
+  "properties": {
+    "defaultVoice": {
+      "type": "string"
+    },
+    "hasStoredKey": {
+      "type": "boolean"
+    },
+    "keySource": {
+      "$ref": "#/$defs/LiveVoiceKeySource"
+    },
+    "label": {
+      "type": "string"
+    },
+    "provider": {
+      "$ref": "#/$defs/LiveVoiceByokProvider"
+    },
+    "ready": {
+      "type": "boolean"
+    },
+    "reason": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "supportsRealtime": {
+      "type": "boolean"
+    },
+    "supportsStt": {
+      "type": "boolean"
+    },
+    "supportsTts": {
+      "type": "boolean"
+    },
+    "voices": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/LiveVoiceVoiceOption"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "provider",
+    "label",
+    "hasStoredKey",
+    "keySource",
+    "ready",
+    "supportsRealtime",
+    "supportsStt",
+    "supportsTts",
+    "defaultVoice"
+  ],
+  "title": "LiveVoiceProviderStatus",
+  "type": "object"
+}

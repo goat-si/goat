@@ -3718,6 +3718,10 @@
           "minimum": 0,
           "type": "integer"
         },
+        "hidePreviews": {
+          "description": "When `true`, redact sensitive message body/snippet previews from outbound push alerts and\ndesktop notification banners, replacing them with a generic calm placeholder while keeping\nthread routing and notification delivery intact (default `false`).",
+          "type": "boolean"
+        },
         "muteExemptNeedsYou": {
           "default": true,
           "description": "When `true` (default), `needs_you` asks bypass quiet hours.",
@@ -14895,6 +14899,10 @@
             }
           ]
         },
+        "allowReplayGap": {
+          "description": "`true`: an over-budget cursor resume delivers the latest window immediately with\n`thread_caught_up.replayGap` instead of `thread_reset(too_far_behind)`. Absent or\n`false` preserves legacy reset semantics; older hosts ignore it. Absent-only.",
+          "type": "boolean"
+        },
         "compactWindow": {
           "description": "`true`: request a compact mobile tail (default [crate::limits::COMPACT_REPLAY_MAX_TURNS]\nturns and [crate::limits::COMPACT_REPLAY_MAX_BYTES] raw bytes, including the latest\nturn; always admits at least one line so cursors never deadlock). Absent-only (null is\ninvalid).",
           "type": "boolean"
@@ -24326,6 +24334,63 @@
         "reqId",
         "clientRequestId",
         "threadId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "On-demand bounded backfill for a `replayGap` range `[fromSeq, beforeSeq)`.\nReturns up to `limit` (1..=500) newest lines in `[fromSeq, beforeSeq)` within `maxBytes`,\nordered oldest-first, in `HostFrame::HistoryBackfill`.",
+      "properties": {
+        "beforeSeq": {
+          "description": "Exclusive upper sequence bound (> `from_seq`).",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 2,
+          "type": "integer"
+        },
+        "fromSeq": {
+          "description": "Inclusive lower sequence bound (>= 1).",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "limit": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Destination machine; omitted for this host."
+        },
+        "maxBytes": {
+          "description": "Optional raw byte cap for this backfill slice (clamped by host; always admits >= 1 line).",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "history_backfill",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "threadId",
+        "fromSeq",
+        "beforeSeq",
+        "limit"
       ],
       "type": "object"
     },

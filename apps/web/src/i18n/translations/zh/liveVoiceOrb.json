@@ -19,6 +19,7 @@
   "liveVoiceOrb.collapse": "缩小",
   "liveVoiceOrb.connectionApiKey": "连接：API 密钥。用量计入该密钥。",
   "liveVoiceOrb.connectionGemini": "连接：Gemini API 密钥。用量计入该密钥。",
+  "liveVoiceOrb.connectionGrok": "Grok Live (xAI API 密钥，按量计费)",
   "liveVoiceOrb.connectionLocal": "连接：这台电脑",
   "liveVoiceOrb.connectionSignIn": "连接：ChatGPT 登录",
   "liveVoiceOrb.correctAction": "修改这句话",

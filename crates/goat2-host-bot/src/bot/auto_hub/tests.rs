@@ -408,7 +408,11 @@ pub(crate) async fn mixed_learners(hosts: &BTreeMap<String, Host>) {
 }
 
 /// Three voters that all reach each other, the first owning the Hub (review rounds 1 and 2).
-async fn full_mesh_voters(
+pub(crate) async fn hub_state(host: &Host) -> Result<HubState> {
+    state(host).await
+}
+
+pub(crate) async fn full_mesh_voters(
     hosts: &BTreeMap<String, Host>,
 ) -> (
     Vec<tokio::sync::MutexGuard<'_, ()>>,

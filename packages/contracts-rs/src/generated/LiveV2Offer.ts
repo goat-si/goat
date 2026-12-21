@@ -2,4 +2,4 @@
 import type { LiveV2Format } from "./LiveV2Format.ts";
 import type { LiveV2Sdp } from "./LiveV2Sdp.ts";
 
-export type LiveV2Offer = { "kind": "codex_webrtc", offer: LiveV2Sdp, } | { "kind": "openai_webrtc", offer: LiveV2Sdp, } | { "kind": "gemini_pcm", format: LiveV2Format, sampleRateHz: number, } | { "kind": "local_stt", format: LiveV2Format, sampleRateHz: number, };
+export type LiveV2Offer = { "kind": "codex_webrtc", offer: LiveV2Sdp, } | { "kind": "openai_webrtc", offer: LiveV2Sdp, } | { "kind": "gemini_pcm", format: LiveV2Format, sampleRateHz: number, } | { "kind": "xai_pcm", format: LiveV2Format, sampleRateHz: number, } | { "kind": "local_stt", format: LiveV2Format, sampleRateHz: number, };

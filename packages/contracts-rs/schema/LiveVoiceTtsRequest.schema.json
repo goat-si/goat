@@ -1,0 +1,48 @@
+{
+  "$defs": {
+    "LiveVoiceByokProvider": {
+      "description": "Supported BYOK voice providers (explicit API keys only).",
+      "enum": [
+        "openai",
+        "elevenlabs",
+        "gemini",
+        "xai"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Request payload for `POST /api/speech/live/tts` (Modular BYOK speaking).",
+  "properties": {
+    "model": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "provider": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LiveVoiceByokProvider"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "text": {
+      "type": "string"
+    },
+    "voice": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "text"
+  ],
+  "title": "LiveVoiceTtsRequest",
+  "type": "object"
+}

@@ -19,6 +19,7 @@
   "liveVoiceOrb.collapse": "Minimizar",
   "liveVoiceOrb.connectionApiKey": "Conexión: clave de API. El uso se factura a la clave.",
   "liveVoiceOrb.connectionGemini": "Conexión: clave de API de Gemini. El uso se factura a la clave.",
+  "liveVoiceOrb.connectionGrok": "Grok Live (clave API de xAI, de pago)",
   "liveVoiceOrb.connectionLocal": "Conexión: este equipo",
   "liveVoiceOrb.connectionSignIn": "Conexión: inicio de sesión de ChatGPT",
   "liveVoiceOrb.correctAction": "Corregir esta frase",

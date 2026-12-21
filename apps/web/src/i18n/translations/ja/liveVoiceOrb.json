@@ -19,6 +19,7 @@
   "liveVoiceOrb.collapse": "小さく表示",
   "liveVoiceOrb.connectionApiKey": "接続: API キー。利用料はキーに請求されます。",
   "liveVoiceOrb.connectionGemini": "接続: Gemini API キー。利用料はキーに請求されます。",
+  "liveVoiceOrb.connectionGrok": "Grok Live (xAI APIキー、課金)",
   "liveVoiceOrb.connectionLocal": "接続: このコンピューター",
   "liveVoiceOrb.connectionSignIn": "接続: ChatGPT ログイン",
   "liveVoiceOrb.correctAction": "この発言を直す",

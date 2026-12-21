@@ -717,6 +717,16 @@ describe("ThreadNotifications audio unlock and dock badge across all 4 modes (S1
     expect(onHostChange).toHaveBeenLastCalledWith(
       expect.objectContaining({ turnCompleteMode: "always" }),
     );
+
+    // Toggling Hide notification previews calls onHostChange with hidePreviews=true.
+    const hidePreviewsSwitch = container.querySelector<HTMLElement>('[aria-label="Hide notification previews"]');
+    expect(hidePreviewsSwitch).not.toBeNull();
+    await act(async () => {
+      hidePreviewsSwitch!.click();
+    });
+    expect(onHostChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ hidePreviews: true }),
+    );
   });
 });
 

@@ -282,4 +282,32 @@ describe("Settings > Bots & Channels on another machine", () => {
     expect(container.querySelector("[data-offline-banner]")).not.toBeNull();
     expect(container.querySelector("[data-bot-settings-loading]")).toBeNull();
   });
+
+  it("defaults Settings > Bots & Channels to the Fleet Hub owner when no machine is explicitly selected (#6827)", async () => {
+    const { client, transport, sent } = makeHost(true);
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push(async () => {
+      await act(async () => { root.unmount(); });
+      container.remove();
+      client.close();
+    });
+    await act(async () => {
+      root.render(createElement(HostProvider, {
+        value: { client, now: () => new Date("2026-12-08T00:00:00.000Z"), send: (f: ClientFrame) => transport.send(f), transport, rawTransport: transport },
+        children: createElement(SettingsScopeProvider, {
+          pathname: SETTINGS_BOTS_CHANNELS_PATH, selectedMachineId: null, onSelectMachine: () => {},
+          children: createElement(BotsChannelsSettingsMain, {
+            botId: null, channel: null, availableBots: [], onSelectBot: () => {}, onOpenChannel: () => {},
+            onOpenSettings: () => {}, onBotDeleted: () => {},
+          }),
+        }),
+      } as never));
+      await flush();
+    });
+    await act(async () => { await flush(); });
+    expect(container.querySelector("[data-bots-remote-on]")?.textContent).toContain("Mac B");
+    expect(forMacB(sent).some((f) => f.type === "list_bots")).toBe(true);
+  });
 });

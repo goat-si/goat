@@ -74,11 +74,13 @@ class InboxViewModel(
     private val activeCollectors = AtomicInteger(0)
     private val snapshotLock = Any()
     private var lastSnapshotWorkspace: WorkspaceSnapshot? = null
+    private var lastSnapshotQueue: InboxQueueSnapshot? = null
     private var lastSnapshotLocal: LocalInboxState? = null
     private var lastSnapshotState: InboxUiState? = null
 
     private fun projectUiState(
         workspace: WorkspaceSnapshot,
+        queueSnapshot: InboxQueueSnapshot?,
         localState: LocalInboxState,
     ): InboxUiState {
         val items = workspace.inboxItems
@@ -91,7 +93,14 @@ class InboxViewModel(
         } else {
             items.filter { it.environmentName == effectiveMachine }
         }
-        val needsYouItems = machineScoped.filter { it.bucket == InboxBucket.NEEDS_YOU }
+        val agentRoutedIds = queueSnapshot?.items
+            ?.asSequence()
+            ?.filter { it.routedToAgent }
+            ?.mapTo(HashSet()) { it.id }
+            .orEmpty()
+        val needsYouItems = machineScoped.filter {
+            it.bucket == InboxBucket.NEEDS_YOU && it.id !in agentRoutedIds
+        }
         val waiting = filterInboxWaitingItems(
             items = items,
             kindFilter = localState.kindFilter,
@@ -100,6 +109,12 @@ class InboxViewModel(
         val effectiveExpanded = localState.expandedItemId?.takeIf { id -> waiting.any { it.id == id } }
         val sections = buildInboxSections(items, localState.selectedBucketFilter)
         val threadTitles = workspace.threads.associate { it.id to it.title }
+        val unifiedNeedsYouCount = when {
+            effectiveMachine != null -> needsYouItems.size
+            coreClient is InboxQueueClient -> workspace.needsYouCount.coerceAtLeast(0)
+            items.isEmpty() -> workspace.needsYouCount.coerceAtLeast(0)
+            else -> needsYouItems.size
+        }
         return InboxUiState(
             connectionState = workspace.connectionState,
             isLoading = workspace.isLoading,
@@ -114,7 +129,7 @@ class InboxViewModel(
             sections = sections,
             expandedItemId = effectiveExpanded,
             focusIndex = localState.focusIndex,
-            needsYouCount = needsYouItems.size,
+            needsYouCount = unifiedNeedsYouCount,
             approvalCount = needsYouItems.count { it.kind == InboxItemKind.APPROVAL },
             questionCount = needsYouItems.count { it.kind == InboxItemKind.QUESTION },
             decisionCount = needsYouItems.count { it.kind == InboxItemKind.DECISION },
@@ -132,26 +147,42 @@ class InboxViewModel(
 
     private fun snapshotNow(): InboxUiState {
         val workspace = coreClient.workspace.value
+        val queueSnapshot = (coreClient as? InboxQueueClient)?.inboxQueue?.value
         val localState = local.value
         synchronized(snapshotLock) {
             val cached = lastSnapshotState
-            if (cached != null && lastSnapshotWorkspace === workspace && lastSnapshotLocal === localState) {
+            if (cached != null &&
+                lastSnapshotWorkspace === workspace &&
+                lastSnapshotQueue === queueSnapshot &&
+                lastSnapshotLocal === localState
+            ) {
                 return cached
             }
-            return projectUiState(workspace, localState).also {
+            return projectUiState(workspace, queueSnapshot, localState).also {
                 lastSnapshotWorkspace = workspace
+                lastSnapshotQueue = queueSnapshot
                 lastSnapshotLocal = localState
                 lastSnapshotState = it
             }
         }
     }
 
-    private val sharedUiState: SharedFlow<InboxUiState> = combine(
-        coreClient.workspace,
-        local,
-    ) { workspace, localState ->
-        projectUiState(workspace, localState)
-    }
+    private val sharedUiState: SharedFlow<InboxUiState> = (
+        (coreClient as? InboxQueueClient)?.let { queueClient ->
+            combine(
+                coreClient.workspace,
+                queueClient.inboxQueue,
+                local,
+            ) { workspace, queueSnapshot, localState ->
+                projectUiState(workspace, queueSnapshot, localState)
+            }
+        } ?: combine(
+            coreClient.workspace,
+            local,
+        ) { workspace, localState ->
+            projectUiState(workspace, null, localState)
+        }
+    )
         .distinctUntilChanged()
         .flowOn(computeDispatcher)
         .shareIn(

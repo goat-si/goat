@@ -12,6 +12,11 @@ pub(super) fn transport(req: &LiveV2Start) -> LiveResult<Transport> {
         LiveV2Offer::GeminiPcm { sample_rate_hz, .. } if sample_rate_hz.get() == 16000 => {
             Ok(Transport::GeminiPcm)
         }
+        LiveV2Offer::XaiPcm { sample_rate_hz, .. }
+            if sample_rate_hz.get() == 16000 || sample_rate_hz.get() == 24000 =>
+        {
+            Ok(Transport::XaiPcm)
+        }
         LiveV2Offer::LocalStt { sample_rate_hz, .. }
             if (8000..=48000).contains(&sample_rate_hz.get()) =>
         {

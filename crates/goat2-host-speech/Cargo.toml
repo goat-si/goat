@@ -13,11 +13,13 @@ workspace = true
 # Layer check (docs/structure/41_host_crates.md, scripts/check-layers.py).
 [package.metadata.goat2]
 layer = 2
+same_layer_deps = ["goat2-host-secrets"]
 
 [dependencies]
 goat2-contracts.workspace = true
 goat2-engine-codex.workspace = true
 goat2-host-kit.workspace = true
+goat2-host-secrets.workspace = true
 goat2-engine-api.workspace = true
 libc.workspace = true
 libloading.workspace = true
@@ -25,7 +27,7 @@ async-trait.workspace = true
 axum.workspace = true
 base64.workspace = true
 futures-util.workspace = true
-reqwest = { workspace = true, features = ["stream"] }
+reqwest = { workspace = true, features = ["multipart", "stream"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

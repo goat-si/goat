@@ -148,6 +148,7 @@ pub(super) fn new_actor(
         workspace_restoring: false,
         restore_failure: None,
         idle_gen: 0,
+        idle_read_only: false,
         idle_since: Instant::now(),
         wait_timer_at: None,
         usage_limit_snooze: None,
@@ -228,7 +229,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
             else {
                 continue;
             };
-            if startup_pending {
+            if startup_pending && !mutation.read_only {
                 actor.recover_mailbox(was_held).await;
                 startup_pending = false;
             }
@@ -249,6 +250,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
             // `Actor::handle` is a `#[inline(never)]` dispatcher returning a boxed per-partition
             // future, so neither this loop task nor `tokio::spawn`'s caller stack ever holds the
             // combined debug state machine of every `Msg` arm.
+            actor.idle_read_only = mutation.read_only;
             let handled = actor.handle(msg);
             let brain = &goat2_host_ports::brain_deadline::CALL_BRAIN_DEADLINE;
             match (trace, deadline) {
@@ -261,6 +263,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
                 (None, Some(d)) => brain.scope(d, handled).await,
                 (None, None) => handled.await,
             }
+            actor.idle_read_only = false;
             // A start that did not become a run (an engine start error, an unstarted run) lets its
             // workspace hold go here, whatever path set the phase back (lane E P3).
             if matches!(actor.phase, Phase::Idle | Phase::WaitingPermit) {

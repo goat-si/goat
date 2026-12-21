@@ -78,6 +78,7 @@ pub enum LiveV2Transport {
     CodexWebrtc,
     OpenaiWebrtc,
     GeminiPcm,
+    XaiPcm,
     LocalStt,
 }
 
@@ -87,6 +88,8 @@ pub enum LiveV2Provider {
     Codex,
     Openai,
     Gemini,
+    Xai,
+    Elevenlabs,
     Local,
 }
 
@@ -173,6 +176,10 @@ pub enum LiveV2Offer {
         format: LiveV2Format,
         sample_rate_hz: NonZeroU32,
     },
+    XaiPcm {
+        format: LiveV2Format,
+        sample_rate_hz: NonZeroU32,
+    },
     LocalStt {
         format: LiveV2Format,
         sample_rate_hz: NonZeroU32,
@@ -194,6 +201,10 @@ pub enum LiveV2Media {
         answer: LiveV2Sdp,
     },
     GeminiPcm {
+        format: LiveV2Format,
+        sample_rate_hz: NonZeroU32,
+    },
+    XaiPcm {
         format: LiveV2Format,
         sample_rate_hz: NonZeroU32,
     },

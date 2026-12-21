@@ -438,6 +438,11 @@ pub fn render_json_schemas() -> Files {
     schema_file::<LiveVoiceBargeInResponse>(&mut files, "LiveVoiceBargeInResponse");
     schema_file::<LiveVoiceCapabilitiesSnapshot>(&mut files, "LiveVoiceCapabilitiesSnapshot");
     schema_file::<LiveVoiceServerEvent>(&mut files, "LiveVoiceServerEvent");
+    schema_file::<LiveVoiceProviderStatus>(&mut files, "LiveVoiceProviderStatus");
+    schema_file::<LiveVoiceSettings>(&mut files, "LiveVoiceSettings");
+    schema_file::<LiveVoiceByokConfigSnapshot>(&mut files, "LiveVoiceByokConfigSnapshot");
+    schema_file::<LiveVoiceKeySetRequest>(&mut files, "LiveVoiceKeySetRequest");
+    schema_file::<LiveVoiceTtsRequest>(&mut files, "LiveVoiceTtsRequest");
     schema_file::<LiveV2Capabilities>(&mut files, "LiveV2Capabilities");
     schema_file::<LiveV2Start>(&mut files, "LiveV2Start");
     schema_file::<LiveV2Started>(&mut files, "LiveV2Started");

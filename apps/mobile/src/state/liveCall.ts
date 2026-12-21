@@ -27,6 +27,7 @@ export type LiveErrorCause =
   | "disconnected"
   | "limit"
   | "start_failed"
+  | "setup_needed"
   | "host_outdated"
   | "not_allowed";
 

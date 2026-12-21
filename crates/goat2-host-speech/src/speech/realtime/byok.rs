@@ -7,6 +7,7 @@
 
 mod sideband;
 use super::ThreadRealtimeInitialItem;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -14,6 +15,7 @@ use goat2_contracts::{LiveVoiceByokHandshake, LiveVoiceByokProvider};
 use serde_json::json;
 
 use super::auth_guard::{AuthGuardError, ValidatedByokApiKey, resolve_byok_api_key_from_env};
+use super::byok_vault::resolve_byok_api_key;
 
 /// Fixed official OpenAI Realtime WebRTC call endpoint.
 pub const OPENAI_REALTIME_CALLS_URL: &str = "https://api.openai.com/v1/realtime/calls";
@@ -67,6 +69,26 @@ pub trait ByokRealtimeBroker: Send + Sync {
 /// Production BYOK broker talking only to the fixed official HTTPS endpoint.
 pub struct HttpByokRealtimeBroker {
     client: reqwest::Client,
+    data_dir: Option<PathBuf>,
+}
+
+impl HttpByokRealtimeBroker {
+    pub fn new(data_dir: PathBuf) -> Self {
+        Self {
+            data_dir: Some(data_dir),
+            ..Self::default()
+        }
+    }
+
+    fn resolve_key(
+        &self,
+        provider: LiveVoiceByokProvider,
+    ) -> Result<ValidatedByokApiKey, AuthGuardError> {
+        match &self.data_dir {
+            Some(dir) => resolve_byok_api_key(dir, provider),
+            None => resolve_byok_api_key_from_env(provider),
+        }
+    }
 }
 
 impl Default for HttpByokRealtimeBroker {
@@ -76,7 +98,10 @@ impl Default for HttpByokRealtimeBroker {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
-        Self { client }
+        Self {
+            client,
+            data_dir: None,
+        }
     }
 }
 
@@ -187,7 +212,7 @@ impl ByokRealtimeBroker for HttpByokRealtimeBroker {
     fn configured_providers(&self) -> Vec<LiveVoiceByokProvider> {
         [LiveVoiceByokProvider::Openai]
             .into_iter()
-            .filter(|provider| resolve_byok_api_key_from_env(*provider).is_ok())
+            .filter(|provider| self.resolve_key(*provider).is_ok())
             .collect()
     }
 
@@ -195,7 +220,7 @@ impl ByokRealtimeBroker for HttpByokRealtimeBroker {
         &self,
         request: ByokSessionRequest,
     ) -> Result<LiveVoiceByokHandshake, ByokRealtimeError> {
-        let key = resolve_byok_api_key_from_env(request.provider)?;
+        let key = self.resolve_key(request.provider)?;
         let model = request
             .model
             .as_deref()

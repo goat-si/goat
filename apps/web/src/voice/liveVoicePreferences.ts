@@ -4,10 +4,14 @@ import { useSyncExternalStore } from "react";
 import type { LiveVoiceTransportKind } from "@goat2/contracts-rs";
 
 /**
- * "gemini_live" exists only on the v2 wire and bills a Google API key, so it is never chosen by "auto": the
- * person selects it in Settings on a host that offers it.
+ * "gemini_live" and "grok_live" exist only on the v2 wire and bill their own API keys, so they
+ * are never chosen by "auto": the person selects them in Settings on a host that offers them.
  */
-export type LiveVoiceTransportPreference = "auto" | LiveVoiceTransportKind | "gemini_live";
+export type LiveVoiceTransportPreference =
+  | "auto"
+  | LiveVoiceTransportKind
+  | "gemini_live"
+  | "grok_live";
 
 export const LIVE_VOICE_CHOICES = [
   "marin",
@@ -77,7 +81,8 @@ export function isLiveVoiceTransportPreference(value: unknown): value is LiveVoi
     value === "codex_webrtc_v3_byos" ||
     value === "byok_realtime" ||
     value === "composable_pipeline" ||
-    value === "gemini_live"
+    value === "gemini_live" ||
+    value === "grok_live"
   );
 }
 

@@ -19,6 +19,7 @@ pub(super) struct Message {
     borrowed: bool,
     caller_waits_in_turn: bool,
     receipt: Option<Receipt>,
+    pub(super) read_only: bool,
 }
 
 impl Writes {
@@ -44,6 +45,7 @@ impl Writes {
                 | Msg::InputWithCeiling(input, ..) | Msg::Wake(input, _)
                 if input.caller_run.as_ref().is_some_and(|c| c.thread_id == actor.id)),
             receipt,
+            read_only: false,
         };
         let permit = matches!(
             &msg,
@@ -54,6 +56,21 @@ impl Writes {
         let outer = outer.or_else(|| self.turn.as_ref().filter(|_| immediate).cloned());
         if !actor.bot_conversation || actor.deleted {
             return Some((msg, entry));
+        }
+        if let Msg::IdleCheck(gen_) = &msg {
+            let held = actor.held || !actor.session_requests.is_empty();
+            let needs_write = matches!(actor.phase, Phase::Idle)
+                && (actor.deferred_bot_switch.is_some()
+                    || (*gen_ == actor.idle_gen
+                        && actor.stranded.due(
+                            actor.host.store().fold(&actor.id),
+                            held,
+                            std::time::Instant::now(),
+                        )));
+            if !needs_write {
+                entry.read_only = true;
+                return Some((msg, entry));
+            }
         }
         // Only the original turn's own completion and shutdown messages may
         // use its guard after admission closes. Followups always re-enter.
@@ -785,7 +802,7 @@ mod tests {
         host.bot_admission().freeze(dir.path()).unwrap();
         actor.stranded = Default::default();
         let mut writes = Writes::default();
-        for n in 0..4 {
+        for n in 0..3 {
             let generation = actor.idle_gen;
             assert!(
                 writes
@@ -795,6 +812,15 @@ mod tests {
             );
             assert_ne!(actor.idle_gen, generation, "attempt {n} must rearm");
         }
+        let generation = actor.idle_gen;
+        let (msg, entry) = writes
+            .enter(&mut actor, Msg::IdleCheck(generation), false)
+            .await
+            .expect("backoff idle check stays read-only");
+        assert!(entry.read_only);
+        actor.idle_read_only = entry.read_only;
+        actor.handle(msg).await;
+        assert_ne!(actor.idle_gen, generation, "backoff attempt must rearm");
         host.bot_admission().thaw(dir.path()).unwrap();
         drop(actor);
         // A fresh mailbox with only its real idle timer starts the same durable input.
@@ -840,6 +866,7 @@ mod tests {
                     borrowed: false,
                     caller_waits_in_turn: false,
                     receipt: Some(done),
+                    read_only: false,
                 },
             )
             .await;

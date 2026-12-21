@@ -6,8 +6,8 @@ use super::remote_thread_promote::{
 };
 use super::{Tx, WsHost, error, send, warm_thread};
 use crate::ws::peer::{
-    MESH_CAP_UI_THREAD_CHILD_MACHINES, MESH_CAP_UI_THREAD_FIND, MESH_CAP_UI_THREAD_VIEW,
-    PEER_THREAD_PATH,
+    MESH_CAP_UI_THREAD_CHILD_MACHINES, MESH_CAP_UI_THREAD_FIND,
+    MESH_CAP_UI_THREAD_HISTORY_BACKFILL, MESH_CAP_UI_THREAD_VIEW, PEER_THREAD_PATH,
 };
 use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{ClientFrame, ItemId, MachineRef, ThreadCursor};
@@ -57,6 +57,14 @@ pub(super) async fn forward(
             thread_id.to_string(),
             Some("page"),
         ),
+        ClientFrame::HistoryBackfill {
+            req_id, thread_id, ..
+        } => (
+            None,
+            Some(req_id.clone()),
+            thread_id.to_string(),
+            Some("history_backfill"),
+        ),
         ClientFrame::FindInThread {
             req_id, thread_id, ..
         } => (
@@ -83,6 +91,7 @@ pub(super) async fn forward(
         let thread_id = match &frame {
             ClientFrame::SubscribeThread { thread_id, .. }
             | ClientFrame::ReadPage { thread_id, .. }
+            | ClientFrame::HistoryBackfill { thread_id, .. }
             | ClientFrame::FindInThread { thread_id, .. } => thread_id,
             _ => unreachable!(),
         };
@@ -491,6 +500,25 @@ async fn relay(
             "remote_outdated",
             format!(
                 "{} runs an older GOAT 2; update it to search full thread history",
+                hello.machine.name
+            ),
+        );
+        return Relayed::Ended;
+    }
+    if want.expected_reply == Some("history_backfill")
+        && !hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == MESH_CAP_UI_THREAD_HISTORY_BACKFILL)
+    {
+        error(
+            &tx.unbounded(),
+            None,
+            want.req.map(str::to_owned),
+            "remote_outdated",
+            format!(
+                "{} runs an older GOAT 2; update it to backfill replay gaps",
                 hello.machine.name
             ),
         );

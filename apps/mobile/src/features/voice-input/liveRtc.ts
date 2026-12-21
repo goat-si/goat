@@ -12,7 +12,9 @@ import {
 } from "./liveSpeech";
 import type { LiveErrorCause } from "../../state/liveCall";
 
-export function advertisesRtc(snapshot: unknown) {
+export type MobileRtcTransport = "codex_webrtc_v3_byos" | "byok_realtime";
+
+export function pickRtcTransport(snapshot: unknown): MobileRtcTransport | null {
   if (
     !snapshot ||
     typeof snapshot !== "object" ||
@@ -22,12 +24,40 @@ export function advertisesRtc(snapshot: unknown) {
     snapshot.consumerOauthProxyingAllowed !== false
   )
     throw new Error("Invalid voice capabilities");
-  return snapshot.transports.some(
+  const hasCodex = snapshot.transports.some(
     (item) =>
       item?.transport === "codex_webrtc_v3_byos" &&
       item.authPolicy === "official_app_server_only" &&
       item.available === true,
   );
+  if (hasCodex) return "codex_webrtc_v3_byos";
+  const hasByok = snapshot.transports.some(
+    (item) =>
+      item?.transport === "byok_realtime" &&
+      item.authPolicy === "explicit_api_key_only" &&
+      item.available === true &&
+      Array.isArray(item.byokProviders) &&
+      item.byokProviders.includes("openai"),
+  );
+  return hasByok ? "byok_realtime" : null;
+}
+
+export function advertisesRtc(snapshot: unknown) {
+  return pickRtcTransport(snapshot) !== null;
+}
+
+export function hasComposableTransport(snapshot: unknown): boolean {
+  if (!snapshot || typeof snapshot !== "object" || !("transports" in snapshot)) return false;
+  if (!Array.isArray(snapshot.transports)) return false;
+  return snapshot.transports.some(
+    (item) => item?.transport === "composable_pipeline" && item?.available === true,
+  );
+}
+
+export function hasAnyAvailableTransport(snapshot: unknown): boolean {
+  if (!snapshot || typeof snapshot !== "object" || !("transports" in snapshot)) return false;
+  if (!Array.isArray(snapshot.transports)) return false;
+  return snapshot.transports.some((item) => item?.available === true);
 }
 
 export interface RtcBridge {
@@ -51,6 +81,7 @@ export function runRtc(
   io: SpeechIO,
   mount: (peer: RtcBridge | null) => void,
   controls: () => RtcControls,
+  rtcTransport: MobileRtcTransport = "codex_webrtc_v3_byos",
 ) {
   checkCall(io);
   let hostSession: string | undefined;
@@ -109,9 +140,12 @@ export function runRtc(
       checkCall(io);
       const { target } = io;
       const mode = target.botId ? "bot_live" : "thread_live";
+      const expectedAuthPolicy =
+        rtcTransport === "byok_realtime" ? "explicit_api_key_only" : "official_app_server_only";
       const response = await io.post(sessions, {
         mode,
-        transport: "codex_webrtc_v3_byos",
+        transport: rtcTransport,
+        ...(rtcTransport === "byok_realtime" ? { byokProvider: "openai" } : {}),
         threadId: target.threadId,
         botId: target.botId,
         locale: io.locale,
@@ -133,8 +167,8 @@ export function runRtc(
       checkCall(io);
       if (
         reply.mode !== mode ||
-        reply.transport !== "codex_webrtc_v3_byos" ||
-        reply.authPolicy !== "official_app_server_only" ||
+        reply.transport !== rtcTransport ||
+        reply.authPolicy !== expectedAuthPolicy ||
         reply.consumerOauthProxyingAllowed !== false ||
         typeof reply.sdpAnswer !== "string" ||
         !reply.sdpAnswer
@@ -161,7 +195,7 @@ export function runRtc(
         if (event.type === "closed") return finish(closedCause(event.reason));
         if (event.type === "error") return finish();
         if (event.type === "ready") {
-          if (event.transport !== "codex_webrtc_v3_byos") return finish("start_failed");
+          if (event.transport !== rtcTransport) return finish("start_failed");
           const { speaker, muted } = controls();
           // Mute travels with the answer: the microphone track is never live before it is known.
           peer.send({ answer: reply.sdpAnswer, speaker, mute: muted });

@@ -5,6 +5,7 @@
 // that reads the meter or a 144 Hz display never speed up or slow down the motion. The microphone level is gated by
 // the room's tracked noise floor, so a fan or a cafe does not read as speech.
 import { livePlayout } from "./liveVoicePlayback.ts";
+import { speakModularLiveTts, stopModularLiveTts } from "./liveVoiceTts.ts";
 import {
   bandEnergy,
   followLevel,
@@ -187,6 +188,7 @@ export function detachRemoteStreamMeter(): void {
 }
 
 export function resetAllLiveVoiceMeters(): void {
+  stopModularLiveTts();
   detachLocalStreamMeter();
   detachRemoteStreamMeter();
   unbindAudio?.();
@@ -258,6 +260,7 @@ export function restoreAssistantOutput(audioEl: HTMLAudioElement | null): void {
 
 /** A confirmed interrupt: the reply goes silent until the next valid reply starts. */
 export function cutAssistantOutputWithRamp(audioEl: HTMLAudioElement | null, generation?: string): void {
+  stopModularLiveTts();
   bindAssistantAudio(audioEl);
   livePlayout.cut(generation);
 }
@@ -269,8 +272,17 @@ export function resumeAssistantOutput(audioEl: HTMLAudioElement | null, generati
 }
 
 export function setAssistantSpeakerMuted(audioEl: HTMLAudioElement | null, muted: boolean): void {
+  if (muted) stopModularLiveTts();
   bindAssistantAudio(audioEl);
   livePlayout.setSpeakerMuted(muted);
+}
+
+/** Speaks a finalized assistant reply via host BYOK TTS when on Modular transport and unmuted. */
+export function speakModularAssistantReply(
+  snap: { readonly transport: string | null; readonly speakerMuted: boolean },
+  text: string,
+): void {
+  if (snap.transport === "composable_pipeline" && !snap.speakerMuted) void speakModularLiveTts(text);
 }
 
 function readChannel(channel: MeterChannel, sampleRateHz: number, dtMs: number, attackMs: number, releaseMs: number, gate: (rms: number) => number): void {

@@ -976,7 +976,7 @@ pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 58] = [
     SettingSchemaSpec {
         key: "notifications",
         value_type: "object",
-        description: "Host-owned cross-surface notification policy: quiet hours, turn completion mode, phone-away and desktop-hold timing.",
+        description: "Host-owned cross-surface notification policy: quiet hours, turn completion mode, phone-away and desktop-hold timing, and preview redaction (hidePreviews).",
         writable_by: "person_only",
         readable_by_agent: false,
         allowed_values: None,

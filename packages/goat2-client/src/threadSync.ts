@@ -8,6 +8,7 @@ import {
   type FoldedTurnDigest,
   type LogLine,
   type MachineRef,
+  type ReplayGap,
   type ThreadCursor,
   type TurnItem,
 } from "@goat2/contracts-rs";
@@ -441,4 +442,53 @@ export function recordResolvedGapBefore(
   const prev = idx > 0 ? merged[idx - 1] : undefined;
   if (prev && prev.seq === beforeSeq - 1) return cleared;
   return [...(cleared ?? []), beforeSeq];
+}
+
+/**
+ * Merges a newly received same-epoch `ReplayGap` with an existing unbackfilled `ReplayGap` so
+ * consecutive over-budget reconnects never orphan an earlier internal gap on linear threads.
+ */
+export function mergeReplayGap(
+  prev: ReplayGap | null | undefined,
+  next: ReplayGap | null | undefined,
+): ReplayGap | null {
+  if (!next) return prev ?? null;
+  if (!prev || prev.cursor.epoch !== next.cursor.epoch) return next;
+  const fromSeq = Math.min(prev.fromSeq, next.fromSeq);
+  const toSeq = Math.max(prev.toSeq, next.toSeq);
+  return {
+    fromSeq,
+    toSeq,
+    omittedCount: toSeq - fromSeq + 1,
+    cursor: { epoch: next.cursor.epoch, seq: toSeq },
+  };
+}
+
+/**
+ * Advances a `ReplayGap` descriptor after applying a bounded `history_backfill` slice.
+ * Returns `null` once the gap is completely filled (`!hasMore`, empty slice, cursor reached `fromSeq`,
+ * or a non-advancing response).
+ */
+export function advanceReplayGap(
+  gap: ReplayGap | null | undefined,
+  lines: ReadonlyArray<{ readonly seq: number }>,
+  hasMore: boolean,
+  nextBeforeSeq?: number | undefined,
+): ReplayGap | null {
+  if (!gap || !hasMore) return null;
+  let upperExclusive = nextBeforeSeq;
+  if (upperExclusive === undefined) {
+    let lowest = Infinity;
+    for (const line of lines) lowest = Math.min(lowest, line.seq);
+    if (!Number.isFinite(lowest)) return null;
+    upperExclusive = lowest;
+  }
+  const nextTo = upperExclusive - 1;
+  if (nextTo < gap.fromSeq || nextTo >= gap.toSeq) return null;
+  return {
+    fromSeq: gap.fromSeq,
+    toSeq: nextTo,
+    omittedCount: nextTo - gap.fromSeq + 1,
+    cursor: { epoch: gap.cursor.epoch, seq: nextTo },
+  };
 }

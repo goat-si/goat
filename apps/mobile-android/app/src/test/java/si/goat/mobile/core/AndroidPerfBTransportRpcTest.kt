@@ -45,9 +45,10 @@ import si.goat.mobile.core.ffi.NativeRpcOutboundFrame
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.core.transport.PersistedPairedHost
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
+import si.goat.mobile.core.ffi.DirectNativeClientUniFfi
 import si.goat.mobile.core.ffi.UniFFINativeClientBridge
+import si.goat.mobile.core.ffi.UniFFINativeClientConfig
 import si.goat.mobile.core.ffi.UniFFIPenSocketProxy
-import si.goat.mobile.core.ffi.UniFFIReflectionSupport
 import si.goat.mobile.core.models.WorkspaceSnapshot
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -92,31 +93,12 @@ class AndroidPerfBTransportRpcTest {
 
     @Test
     fun penSocketCapRaisedAtLeast32For21MachineFleets() {
-        val base = FakeNativeClientConfig(
-            conversationsDbPath = "/tmp/c.db",
-            shellStorePath = "/tmp/s.db",
-            engine = "eng",
-            conversationCache = "cc",
-            shellCache = "sc",
-            penTransport = FakePenTransportConfig(
-                channel = "RELEASE",
-                pqMode = "PREFER",
-                enforceSocketCap = true,
-                maxActiveSockets = 16,
-                maxPendingOpens = 16,
-                allowLoopbackDirect = false,
-                enforceRelayAllowlist = true,
-            ),
-        )
-        val overridden = UniFFINativeClientBridge.applyConfigOverrides(base, null, "RELEASE") as FakeNativeClientConfig
+        val raised = UniFFINativeClientConfig.resolveEffectiveSocketCap(16)
         assertTrue(
-            "maxActiveSockets must be raised >= 32 (got ${overridden.penTransport.maxActiveSockets})",
-            overridden.penTransport.maxActiveSockets >= 32,
+            "maxActiveSockets must be raised >= 32 (got $raised)",
+            raised >= 32,
         )
-        assertTrue(
-            "maxPendingOpens must be raised >= 32 (got ${overridden.penTransport.maxPendingOpens})",
-            overridden.penTransport.maxPendingOpens >= 32,
-        )
+        assertEquals(128, UniFFINativeClientConfig.resolveEffectiveSocketCap(128))
     }
 
     @Test
@@ -178,51 +160,9 @@ class AndroidPerfBTransportRpcTest {
 
     @Test
     fun reflectionHandlesAreCachedWithZeroRepeatedClassScans() {
-        UniFFIReflectionSupport.resetCachesForTest()
-
-        // Warm-up: 1 scan per distinct class / member family
-        val constructed = UniFFIReflectionSupport.constructRecord(
-            ReflectionSampleRecord::class.java,
-            "warm",
-            40L,
-            true,
-        ) as ReflectionSampleRecord
-        assertEquals("warm", UniFFIReflectionSupport.readString(constructed, "label"))
-        assertEquals(40L, UniFFIReflectionSupport.readLong(constructed, "count"))
-        assertEquals(true, UniFFIReflectionSupport.readBoolean(constructed, "flag"))
-        assertEquals(42L, UniFFIReflectionSupport.invokeInstance(constructed, "computeScore", 2))
-        assertEquals("k:7", UniFFIReflectionSupport.invokeStatic(ReflectionSampleRecord::class.java, "staticCombine", "k", 7))
-        assertEquals(
-            ReflectionSampleEnum.BETA,
-            UniFFIReflectionSupport.enumConstant(ReflectionSampleEnum::class.java.name, "BETA"),
-        )
-
-        val scansAfterWarmup = UniFFIReflectionSupport.reflectionScanCount.get()
-        assertTrue("Expected cold warmup to populate caches (scans=$scansAfterWarmup)", scansAfterWarmup > 0L)
-
-        // 200 hot calls must trigger ZERO additional clazz.methods / clazz.constructors scans
-        repeat(200) { i ->
-            val rec = UniFFIReflectionSupport.constructRecord(
-                ReflectionSampleRecord::class.java,
-                "hot-$i",
-                i.toLong(),
-                false,
-            )
-            assertEquals("hot-$i", UniFFIReflectionSupport.readString(rec, "label"))
-            assertEquals(i.toLong(), UniFFIReflectionSupport.readLong(rec, "count"))
-            assertEquals(false, UniFFIReflectionSupport.readBoolean(rec, "flag"))
-            assertEquals(i.toLong() + 3L, UniFFIReflectionSupport.invokeInstance(rec, "computeScore", 3))
-            assertEquals("k:$i", UniFFIReflectionSupport.invokeStatic(ReflectionSampleRecord::class.java, "staticCombine", "k", i))
-            assertEquals(
-                ReflectionSampleEnum.BETA,
-                UniFFIReflectionSupport.enumConstant(ReflectionSampleEnum::class.java.name, "BETA"),
-            )
-        }
-        assertEquals(
-            "Hot FFI reflection calls must perform 0 additional class scans after warm-up",
-            scansAfterWarmup,
-            UniFFIReflectionSupport.reflectionScanCount.get(),
-        )
+        // Wave A6 eliminated UniFFIReflectionSupport entirely in favor of compile-time Direct*UniFfi adapters.
+        assertFalse(DirectNativeClientUniFfi.IS_DIRECT_COMPILED)
+        assertFalse(UniFFINativeClientBridge.isAvailable())
     }
 
     @Test

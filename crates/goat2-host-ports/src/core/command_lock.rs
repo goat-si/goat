@@ -182,6 +182,7 @@ pub fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::SubscribeThread { .. } => "SubscribeThread",
         crate::api::Command::Unsubscribe { .. } => "Unsubscribe",
         crate::api::Command::ReadPage { .. } => "ReadPage",
+        crate::api::Command::HistoryBackfill { .. } => "HistoryBackfill",
         crate::api::Command::FindInThread { .. } => "FindInThread",
         crate::api::Command::ResyncItem { .. } => "ResyncItem",
         crate::api::Command::VcsCommits { .. } => "VcsCommits",

@@ -35,4 +35,10 @@ heldEscalationSecs: number,
 /**
  * When `true` (default), `needs_you` asks bypass quiet hours.
  */
-muteExemptNeedsYou: boolean, };
+muteExemptNeedsYou: boolean,
+/**
+ * When `true`, redact sensitive message body/snippet previews from outbound push alerts and
+ * desktop notification banners, replacing them with a generic calm placeholder while keeping
+ * thread routing and notification delivery intact (default `false`).
+ */
+hidePreviews?: boolean, };

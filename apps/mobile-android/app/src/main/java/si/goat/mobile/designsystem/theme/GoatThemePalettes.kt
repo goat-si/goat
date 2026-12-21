@@ -10,8 +10,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import java.util.concurrent.ConcurrentHashMap
 import si.goat.mobile.core.ffi.DirectCoreUtilityUniFfi
-import si.goat.mobile.core.ffi.UniFFINativeClientBridge
-import si.goat.mobile.core.ffi.UniFFIReflectionSupport
 
 /**
  * Canonical 6 curated Recessed Precision theme palettes (DESIGN.md §2.1.1, §2.2),
@@ -115,8 +113,6 @@ internal data class RustMobileThemePaletteTokens(
  * native `.so` is absent in Robolectric/JVM unit tests.
  */
 internal object GoatThemePaletteBridge {
-    private const val TOP_LEVEL_CLASS: String = "${UniFFINativeClientBridge.PKG}.Goat_client_coreKt"
-
     @Volatile
     private var normalizeOverride: ((String) -> GoatThemePaletteId)? = null
 
@@ -141,34 +137,12 @@ internal object GoatThemePaletteBridge {
         if (trimmed.isEmpty()) return GoatThemePaletteId.STOCK
         normalizeOverride?.let { return it(trimmed) }
         DirectCoreUtilityUniFfi.normalizeMobileThemeId(trimmed)?.let { return mapRustThemeEnumName(it) }
-        if (UniFFINativeClientBridge.isAvailable()) {
-            val topLevel = UniFFIReflectionSupport.loadClassOrNull(TOP_LEVEL_CLASS)
-            if (topLevel != null && UniFFIReflectionSupport.findMethod(topLevel, "normalizeMobileThemeId", 1) != null) {
-                val ffiEnum = runCatching {
-                    UniFFIReflectionSupport.invokeStatic(topLevel, "normalizeMobileThemeId", trimmed)
-                }.getOrNull()
-                if (ffiEnum != null) {
-                    return mapRustThemeEnumName(ffiEnum.toString())
-                }
-            }
-        }
         return fallbackNormalizeThemeId(trimmed)
     }
 
     fun resolvePalette(id: GoatThemePaletteId, isDark: Boolean): RustMobileThemePaletteTokens {
         resolveOverride?.let { return it(id.rustThemeId, isDark) }
         DirectCoreUtilityUniFfi.resolveMobileThemePalette(id.rustThemeId, isDark)?.let { return it }
-        if (UniFFINativeClientBridge.isAvailable()) {
-            val topLevel = UniFFIReflectionSupport.loadClassOrNull(TOP_LEVEL_CLASS)
-            if (topLevel != null && UniFFIReflectionSupport.findMethod(topLevel, "resolveMobileThemePalette", 2) != null) {
-                val raw = runCatching {
-                    UniFFIReflectionSupport.invokeStatic(topLevel, "resolveMobileThemePalette", id.rustThemeId, isDark)
-                }.getOrNull()
-                if (raw != null) {
-                    return readRustPalette(raw, isDark)
-                }
-            }
-        }
         return fallbackRustPalette(id, isDark)
     }
 
@@ -187,45 +161,6 @@ internal object GoatThemePaletteBridge {
         "IRIS" -> GoatThemePaletteId.IRIS
         else -> GoatThemePaletteId.STOCK
     }
-
-    internal fun readRustPalette(raw: Any, isDark: Boolean): RustMobileThemePaletteTokens =
-        RustMobileThemePaletteTokens(
-            id = UniFFIReflectionSupport.readString(raw, "id", "goat-code"),
-            label = UniFFIReflectionSupport.readString(raw, "label", "GOAT"),
-            isDark = UniFFIReflectionSupport.readBoolean(raw, "isDark", isDark),
-            screen = UniFFIReflectionSupport.readString(raw, "screen"),
-            canvas = UniFFIReflectionSupport.readString(raw, "canvas"),
-            surface = UniFFIReflectionSupport.readString(raw, "surface"),
-            surfaceRaised = UniFFIReflectionSupport.readString(raw, "surfaceRaised"),
-            card = UniFFIReflectionSupport.readString(raw, "card"),
-            groupedCard = UniFFIReflectionSupport.readString(raw, "groupedCard"),
-            sidebar = UniFFIReflectionSupport.readString(raw, "sidebar"),
-            recessedTray = UniFFIReflectionSupport.readString(raw, "recessedTray"),
-            border = UniFFIReflectionSupport.readString(raw, "border"),
-            foreground = UniFFIReflectionSupport.readString(raw, "foreground"),
-            foregroundMuted = UniFFIReflectionSupport.readString(raw, "foregroundMuted"),
-            foregroundTertiary = UniFFIReflectionSupport.readString(raw, "foregroundTertiary"),
-            primary = UniFFIReflectionSupport.readString(raw, "primary"),
-            primaryForeground = UniFFIReflectionSupport.readString(raw, "primaryForeground"),
-            accent = UniFFIReflectionSupport.readString(raw, "accent"),
-            focus = UniFFIReflectionSupport.readString(raw, "focus"),
-            statusOnline = UniFFIReflectionSupport.readString(raw, "statusOnline"),
-            error = UniFFIReflectionSupport.readString(raw, "error"),
-            errorSurface = UniFFIReflectionSupport.readString(raw, "errorSurface"),
-            warning = UniFFIReflectionSupport.readString(raw, "warning"),
-            warningSurface = UniFFIReflectionSupport.readString(raw, "warningSurface"),
-            prOpen = UniFFIReflectionSupport.readString(raw, "prOpen"),
-            prOpenSurface = UniFFIReflectionSupport.readString(raw, "prOpenSurface"),
-            prMerged = UniFFIReflectionSupport.readString(raw, "prMerged"),
-            prMergedSurface = UniFFIReflectionSupport.readString(raw, "prMergedSurface"),
-            prClosed = UniFFIReflectionSupport.readString(raw, "prClosed"),
-            prClosedSurface = UniFFIReflectionSupport.readString(raw, "prClosedSurface"),
-            prDraft = UniFFIReflectionSupport.readString(raw, "prDraft"),
-            prDraftSurface = UniFFIReflectionSupport.readString(raw, "prDraftSurface"),
-            terminalBackground = UniFFIReflectionSupport.readString(raw, "terminalBackground"),
-            terminalForeground = UniFFIReflectionSupport.readString(raw, "terminalForeground"),
-            terminalMuted = UniFFIReflectionSupport.readString(raw, "terminalMuted"),
-        )
 
     private data class FallbackQuad(
         val canvas: String,

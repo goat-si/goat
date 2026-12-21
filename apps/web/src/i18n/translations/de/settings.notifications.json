@@ -14,6 +14,8 @@
   "settings.notifications.heldEscalationAria": "Desktop-Wartezeit vor Eskalation ans Mobilgerät",
   "settings.notifications.heldEscalationDescription": "Wartezeit bei aktivem Desktop, bevor eine Anfrage ans Mobilgerät geht.",
   "settings.notifications.heldEscalationTitle": "Desktop-Wartezeit vor Mobil-Hinweis",
+  "settings.notifications.hidePreviewsDescription": "Nachrichtenausschnitte in Push- und Desktop-Benachrichtigungen ausblenden und stattdessen einen neutralen Hinweis anzeigen.",
+  "settings.notifications.hidePreviewsTitle": "Benachrichtigungsvorschauen ausblenden",
   "settings.notifications.hostSectionTitle": "Zustellung & Ruhezeiten",
   "settings.notifications.immediate": "Sofort",
   "settings.notifications.mode.both": "Benachrichtigung und Ton",

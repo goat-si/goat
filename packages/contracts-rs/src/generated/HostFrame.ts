@@ -74,6 +74,7 @@ import type { PromptSuggestion } from "./PromptSuggestion.ts";
 import type { ProviderRouteHealth } from "./ProviderRouteHealth.ts";
 import type { PullRequestDetail } from "./PullRequestDetail.ts";
 import type { RemoteCardsTruncated } from "./RemoteCardsTruncated.ts";
+import type { ReplayGap } from "./ReplayGap.ts";
 import type { RequestId } from "./RequestId.ts";
 import type { ResetReason } from "./ResetReason.ts";
 import type { ScreenBrowserPolicy } from "./ScreenBrowserPolicy.ts";
@@ -836,7 +837,13 @@ fold?: Fold,
  * Settled turns this replay folded, oldest first: only on a fresh or reset replay of a
  * subscription with `foldSettledTurns: true`, and absent when nothing was folded.
  */
-foldedTurns?: Array<FoldedTurnDigest>, } | { "type": "browser_tab_owner", machine?: MachineRef, subId: string, threadId: ThreadId, tabId: string, generation: number, owner: BrowserTabOwner, sequence: number,
+foldedTurns?: Array<FoldedTurnDigest>,
+/**
+ * Omitted sequence boundary when an over-budget replay delivered the latest window first.
+ * Clients can fetch older slices inside `fromSeq..=toSeq` via `history_backfill`.
+ * Absent when no gap was introduced (older hosts and clients ignore it).
+ */
+replayGap?: ReplayGap, } | { "type": "browser_tab_owner", machine?: MachineRef, subId: string, threadId: ThreadId, tabId: string, generation: number, owner: BrowserTabOwner, sequence: number,
 /**
  * Redacted navigation metadata, present only for an agent-owned tab.
  */
@@ -892,7 +899,16 @@ incomplete?: boolean,
 /**
  * Last persisted own-thread log seq scanned, for client live-tail merge.
  */
-scannedThroughSeq: number, } | { "type": "vcs_commits", machine?: MachineRef, reqId: string, threadId: ThreadId, list: LocalGitCommitList, } | { "type": "vcs_diff",
+scannedThroughSeq: number, } | { "type": "history_backfill",
+/**
+ * Forwarded origin; absent for this host.
+ */
+machine?: MachineRef, reqId: string, threadId: ThreadId, lines: Array<LogLine>, hasMore: boolean,
+/**
+ * Next exclusive upper sequence bound (`beforeSeq`) to continue filling the gap,
+ * absent when the requested `[fromSeq, beforeSeq)` range is exhausted.
+ */
+nextBeforeSeq?: number, } | { "type": "vcs_commits", machine?: MachineRef, reqId: string, threadId: ThreadId, list: LocalGitCommitList, } | { "type": "vcs_diff",
 /**
  * Forwarded origin; absent for this host.
  */

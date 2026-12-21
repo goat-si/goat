@@ -39,7 +39,12 @@ public struct InboxTabView: View {
             machineID: machineFilter
         ) : []
         let waiting = active ? machineScopedItems.filter { !$0.routedToParent }.count : 0
-        let countLabel = active ? inboxCountLine(isPartial: loading, queueCount: machineScopedItems.count, waitingCount: waiting) : nil
+        let countLabel = active ? inboxCountLine(
+            isPartial: loading,
+            queueCount: machineScopedItems.count,
+            waitingCount: waiting,
+            locale: effectiveLocale
+        ) : nil
         let filtered = active ? inboxFilteredQueue(
             items: items,
             machines: machines,
@@ -51,7 +56,7 @@ public struct InboxTabView: View {
             WorkspaceTabHeader(
                 accountInitials: workspace.accountInitials,
                 trailingSymbol: "clock",
-                trailingAccessibilityLabel: "Decision history",
+                trailingAccessibilityLabel: MobileFeatureL10n.string(.inboxDecisionHistory, locale: effectiveLocale),
                 onAccountTap: { workspace.presentAccountMenu() },
                 onTrailingTap: { routes.openDecisionInbox?() }
             ) {
@@ -209,7 +214,8 @@ public struct InboxTabView: View {
     }
 
     private func countAndMode(countLabel: String?, queueCount: Int) -> some View {
-        HStack {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        return HStack {
             if let countLabel {
                 Text(countLabel)
                     .font(.system(size: 14, weight: .medium))
@@ -221,10 +227,11 @@ public struct InboxTabView: View {
                 HStack(spacing: 0) {
                     ForEach(InboxViewMode.allCases) { mode in
                         let active = viewModel.viewMode == mode
+                        let title = mode.localizedTitle(locale: effectiveLocale)
                         Button {
                             viewModel.viewMode = mode
                         } label: {
-                            Text(mode.rawValue)
+                            Text(title)
                                 .font(.system(size: 13, weight: active ? .semibold : .medium))
                                 .foregroundStyle(active ? palette.foreground.color : palette.foregroundMuted.color)
                                 .padding(.horizontal, 14)
@@ -235,7 +242,7 @@ public struct InboxTabView: View {
                         .buttonStyle(.plain)
                         // RN accessibilityRole "tab" with accessibilityState selected and the mode's label, testID
                         // inbox-mode-<mode> (InboxTabScreen.tsx:860-895).
-                        .accessibilityLabel(mode.rawValue)
+                        .accessibilityLabel(title)
                         .accessibilityIdentifier("inbox-mode-\(mode.rawValue.lowercased())")
                         .accessibilityAddTraits(active ? [.isSelected] : [])
                     }

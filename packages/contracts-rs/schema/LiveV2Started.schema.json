@@ -112,6 +112,30 @@
               "$ref": "#/$defs/LiveV2Format"
             },
             "kind": {
+              "const": "xai_pcm",
+              "type": "string"
+            },
+            "sampleRateHz": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "format",
+            "sampleRateHz"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "format": {
+              "$ref": "#/$defs/LiveV2Format"
+            },
+            "kind": {
               "const": "local_stt",
               "type": "string"
             },

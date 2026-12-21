@@ -1,13 +1,14 @@
 // Pure folds over host frames (docs/structure/30_wire.md, crates/goat2-contracts subscribe.rs + log.rs).
 // No I/O here: HostClient feeds frames in and sends whatever `apply` asks for (resync_item).
 import type {
-  BotProfile, CardCursor, ClientFrame, Fold, FoldedTurnDigest, HostFrame, LogLine, ProactiveStatusSnapshot, ThreadCard,
+  BotProfile, CardCursor, ClientFrame, Fold, FoldedTurnDigest, HostFrame, LogLine, ProactiveStatusSnapshot, ReplayGap, ThreadCard,
   ThreadCursor, TurnItem, ContentStreamKind, ThreadTokenUsageSnapshot, NativeAgentSummary,
   PromptSuggestion,
 } from "@goat2/contracts-rs";
 import { MAX_LIVE_THREAD_LINES, trimLiveLines } from "./liveLineWindow.ts";
 import { botResultWatermarkSeed, type BotResultWatermarkSeed } from "./botNotifyDedup.ts";
 import {
+  advanceReplayGap,
   appendStream as sharedAppendStream,
   applyTextAppendUpdate,
   finishToolOutputMap,
@@ -16,6 +17,7 @@ import {
   isToolOutputKind,
   keepTail as sharedKeepTail,
   mergeLines,
+  mergeReplayGap,
   newestRunId,
   newestSeqGapBefore,
   nextFoldedTurnBefore,
@@ -65,6 +67,10 @@ export interface ThreadView {
   loadedOlder?: boolean;
   /** reqId of the read_page in flight, if any; other page answers are stale. */
   pageReqId: string | null;
+  /** reqId of the history_backfill in flight, if any; other backfill answers are stale. */
+  backfillReqId?: string | null | undefined;
+  /** Structured omitted range from an over-budget replay (`thread_caught_up.replayGap`). */
+  replayGap?: ReplayGap | null | undefined;
   pageBeforeSeq?: number | undefined;
   clearedGapBefores?: ReadonlyArray<number> | undefined;
   pageCursor?: InheritedHistoryCursor | undefined;
@@ -490,8 +496,13 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
         // In order (the live stream and a replay): append; only an out-of-order line pays for the merge and sort.
         const last = v.lines[v.lines.length - 1];
         const appended = !last || line.seq > last.seq ? [...v.lines, line] : mergeLines(v.lines, [line]);
-        const windowed = v.loadedOlder || v.pageReqId !== null ? { lines: appended, trimmed: false } : trimLiveLines(appended);
-        const next: ThreadView = { ...v, lines: windowed.lines, ...(windowed.trimmed ? { hasOlder: true, childHasOlder: true } : {}) };
+        const windowed = v.loadedOlder || v.pageReqId !== null || v.backfillReqId != null ? { lines: appended, trimmed: false } : trimLiveLines(appended);
+        const next: ThreadView = {
+          ...v,
+          lines: windowed.lines,
+          ...(windowed.trimmed ? { hasOlder: true, childHasOlder: true } : {}),
+          ...(windowed.trimmed && v.replayGap && (windowed.lines[0]?.seq ?? 0) > v.replayGap.toSeq ? { replayGap: null } : {}),
+        };
         if (windowed.trimmed) {
           // Trimmed lines still count for the bot result watermark: fold them into the seed in log order.
           const removed = appended.slice(0, appended.length - windowed.lines.length);
@@ -563,10 +574,11 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       }
       const t = state.threads[frame.threadId];
       if (!t || t.subId !== frame.subId) return none(state);
-      const canTrim = !t.loadedOlder && t.pageReqId === null;
+      const canTrim = !t.loadedOlder && t.pageReqId === null && t.backfillReqId == null;
       let lines: LogLine[] = [...t.lines];
       let hasOlder = t.hasOlder;
       let childHasOlder = t.childHasOlder;
+      let replayGap = t.replayGap ?? null;
       let checkpointFold = t.checkpointFold;
       let nativeAgents = t.nativeAgents;
       let nativeAgentsTruncated = t.nativeAgentsTruncated;
@@ -596,6 +608,9 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
             lines = windowed.lines;
             hasOlder = true;
             childHasOlder = true;
+            if (replayGap !== null && (lines[0]?.seq ?? 0) > replayGap.toSeq) {
+              replayGap = null;
+            }
             if (botResultSeed !== undefined || removed.some((l) => l.type === "user.notified")) {
               botResultSeed = botResultWatermarkSeed(botResultSeed, removed);
             }
@@ -675,6 +690,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
         lines,
         hasOlder,
         ...(childHasOlder !== undefined ? { childHasOlder } : {}),
+        ...(replayGap !== null ? { replayGap } : t.replayGap !== undefined ? { replayGap: null } : {}),
         checkpointFold,
         ...(nativeAgents !== undefined || t.nativeAgents !== undefined ? { nativeAgents } : {}),
         ...(nativeAgentsTruncated !== undefined || t.nativeAgentsTruncated !== undefined ? { nativeAgentsTruncated } : {}),
@@ -696,11 +712,13 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       const inherited = frame.inheritedHistory;
       return none(withThread(state, frame.threadId, (v) => {
         const folded = frame.foldedTurns !== undefined && frame.foldedTurns.length > 0 ? frame.foldedTurns : v.foldedTurns;
-        const hasGap = newestSeqGapBefore(v.lines, folded, v.clearedGapBefores) !== null;
+        const replayGap = mergeReplayGap(v.replayGap, frame.replayGap);
+        const hasGap = replayGap !== null || newestSeqGapBefore(v.lines, folded, v.clearedGapBefores) !== null;
         return {
           ...v, caughtUp: true, subscriptionError: null, subscriptionErrorCode: null, cursor: frame.cursor,
           childHasOlder: v.childHasOlder || hasGap || inherited?.status === "pending",
           hasOlder: v.hasOlder || hasGap || inherited?.status === "pending" || inherited?.nextCursor !== undefined,
+          ...(replayGap !== null ? { replayGap } : { replayGap: null }),
           ...(inherited ? { inherited: mergeInherited(v.inherited, inherited), inheritedStatus: inheritedStatus(inherited) } : {}),
           nativeAgents: frame.nativeAgents ?? v.checkpointFold?.nativeAgents,
           nativeAgentsTruncated: frame.nativeAgentsTruncated ?? v.checkpointFold?.nativeAgentsTruncated,
@@ -734,18 +752,49 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
             ? (v.pageBeforeSeq ?? newestSeqGapBefore(v.lines, v.foldedTurns, v.clearedGapBefores) ?? undefined)
             : undefined;
         const clearedGapBefores = recordResolvedGapBefore(merged, requestedBefore, v.clearedGapBefores, frame.hasMore);
-        const hasGap = newestSeqGapBefore(merged, v.foldedTurns, clearedGapBefores) !== null;
         // For an internal gap, hasMore can refer to lines we already hold below it.
         const internal = requestedBefore !== undefined && v.lines[0] !== undefined && requestedBefore > v.lines[0].seq;
+        let replayGap = v.replayGap ?? null;
+        if (replayGap !== null && prior === undefined) {
+          if (requestedBefore === replayGap.toSeq + 1) {
+            replayGap = advanceReplayGap(replayGap, frame.lines, frame.hasMore);
+          } else if (
+            (!frame.hasMore && !internal) ||
+            (frame.lines[0] !== undefined && frame.lines[0].seq <= replayGap.fromSeq)
+          ) {
+            replayGap = null;
+          }
+        }
+        const hasGap = replayGap !== null || newestSeqGapBefore(merged, v.foldedTurns, clearedGapBefores) !== null;
         const childStuck = !internal && prior === undefined && frame.hasMore && frame.lines.length === 0 && !hasGap;
         const childMore = hasGap || (!internal && !childStuck && frame.hasMore);
         return {
           ...v, lines: merged,
+          replayGap,
           ...(clearedGapBefores !== undefined ? { clearedGapBefores } : {}),
           ...(page && !stuck ? { inherited: mergeInherited(v.inherited, page), inheritedStatus: inheritedStatus(page) } : stuck ? { inheritedStatus: "error" as const } : {}),
           childHasOlder: childMore || page?.status === "pending",
           hasOlder: stuck || childMore || page?.status === "pending" || page?.nextCursor !== undefined,
           loadedOlder: true, pageReqId: null, pageBeforeSeq: undefined, pageCursor: undefined, pageError: stuck || childStuck ? "History page did not advance." : null,
+        };
+      }));
+    }
+    case "history_backfill": {
+      const t = state.threads[frame.threadId];
+      if (!t || t.backfillReqId !== frame.reqId) return none(state);
+      return none(withThread(state, frame.threadId, (v) => {
+        const merged = mergeLines(frame.lines, v.lines);
+        const replayGap = advanceReplayGap(v.replayGap, frame.lines, frame.hasMore, frame.nextBeforeSeq);
+        const hasGap = replayGap !== null || newestSeqGapBefore(merged, v.foldedTurns, v.clearedGapBefores) !== null;
+        return {
+          ...v,
+          lines: merged,
+          replayGap,
+          childHasOlder: hasGap || v.inherited?.status === "pending",
+          hasOlder: hasGap || v.inherited?.status === "pending" || v.inherited?.nextCursor !== undefined,
+          loadedOlder: true,
+          backfillReqId: null,
+          pageError: null,
         };
       }));
     }
@@ -829,6 +878,9 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
           }
           if (thread && thread.pageReqId === frame.reqId) {
             return none(withThread(state, id, (v) => ({ ...v, pageReqId: null, pageBeforeSeq: undefined, pageCursor: undefined, pageError: frame.message || frame.code, ...(v.inherited ? { inheritedStatus: "error" as const } : {}) })));
+          }
+          if (thread && thread.backfillReqId === frame.reqId) {
+            return none(withThread(state, id, (v) => ({ ...v, backfillReqId: null, pageError: frame.message || frame.code })));
           }
         }
       }

@@ -21,4 +21,11 @@ internal object DirectNativeClientListenersUniFfi {
         options: PenOpenSocketRequest,
         dispatcher: UniFFIPenSocketProxy.Dispatcher,
     ): Boolean = false
+
+    fun offerClientWsZstd(
+        penTransport: Any,
+        socketId: String,
+        reqId: String,
+        includeSchemaBinary: Boolean = false,
+    ): Boolean = false
 }

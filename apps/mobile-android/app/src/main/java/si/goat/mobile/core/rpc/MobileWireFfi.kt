@@ -2,8 +2,7 @@ package si.goat.mobile.core.rpc
 
 import org.json.JSONArray
 import org.json.JSONObject
-import si.goat.mobile.core.ffi.UniFFINativeClientBridge
-import si.goat.mobile.core.ffi.UniFFIReflectionSupport
+import si.goat.mobile.core.ffi.DirectMobileWireUniFfi
 import si.goat.mobile.core.models.GoatCoreLog
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ProviderApprovalDecision
@@ -34,9 +33,6 @@ internal data class FeedReadReceiptRow(
  * with a deterministic JVM fallback seam when the native `.so` library is not loaded in unit tests.
  */
 internal object MobileWireFfi {
-    private const val PKG: String = UniFFINativeClientBridge.PKG
-    private const val TOP_LEVEL_CLASS: String = "$PKG.Goat_client_coreKt"
-
     data class PairedHost(
         val environmentId: String,
         val penNodeId: String? = null,
@@ -81,16 +77,6 @@ internal object MobileWireFfi {
         testAdapter = null
     }
 
-    private fun topLevelClassOrNull(): Class<*>? {
-        if (!UniFFINativeClientBridge.isAvailable()) return null
-        return UniFFIReflectionSupport.loadClassOrNull(TOP_LEVEL_CLASS)
-    }
-
-    private inline fun <reified T> callTopLevel(method: String, vararg args: Any?): T? =
-        topLevelClassOrNull()?.let { cls ->
-            runCatching { UniFFIReflectionSupport.invokeStatic(cls, method, *args) as? T }.getOrNull()
-        }
-
     private val UUID_REGEX = Regex(
         "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
     )
@@ -104,29 +90,22 @@ internal object MobileWireFfi {
 
     fun isValidHostEnvironmentId(raw: String): Boolean {
         testAdapter?.isValidHostEnvironmentId(raw)?.let { return it }
-        callTopLevel<Boolean>("wireIsValidHostEnvironmentId", raw)?.let { return it }
+        DirectMobileWireUniFfi.isValidHostEnvironmentId(raw)?.let { return it }
         val trimmed = raw.trim()
         return trimmed.isNotEmpty() && !PEN_NODE_ID_REGEX.matches(trimmed) && UUID_REGEX.matches(trimmed)
     }
 
     fun isValidPenNodeId(raw: String): Boolean {
         testAdapter?.isValidPenNodeId(raw)?.let { return it }
-        callTopLevel<Boolean>("wireIsValidPenNodeId", raw)?.let { return it }
+        DirectMobileWireUniFfi.isValidPenNodeId(raw)?.let { return it }
         return PEN_NODE_ID_REGEX.matches(raw.trim())
     }
 
     fun parseRemoteThreadId(threadId: String): ParsedRemoteThreadId? {
         testAdapter?.parseRemoteThreadId(threadId)?.let { return it }
-        topLevelClassOrNull()?.let { cls ->
-            val call = runCatching {
-                UniFFIReflectionSupport.invokeStatic(cls, "wireParseRemoteThreadId", threadId)?.let { raw ->
-                    ParsedRemoteThreadId(
-                        machineNodeId = UniFFIReflectionSupport.readString(raw, "machineNodeId"),
-                        rawThreadId = UniFFIReflectionSupport.readString(raw, "rawThreadId"),
-                    )
-                }
-            }
-            if (call.isSuccess) return call.getOrNull()
+        when (val direct = DirectMobileWireUniFfi.parseRemoteThreadId(threadId)) {
+            is DirectMobileWireUniFfi.ParseRemoteThreadIdResult.Resolved -> return direct.value
+            DirectMobileWireUniFfi.ParseRemoteThreadIdResult.Unavailable -> Unit
         }
         if (!threadId.startsWith("goat2-remote:")) return null
         val rest = threadId.removePrefix("goat2-remote:")
@@ -140,35 +119,16 @@ internal object MobileWireFfi {
 
     fun encodeRemoteThreadId(nodeId: String, rawThreadId: String): String {
         testAdapter?.encodeRemoteThreadId(nodeId, rawThreadId)?.let { return it }
-        callTopLevel<String>("wireEncodeRemoteThreadId", nodeId, rawThreadId)?.takeIf { it.isNotEmpty() }?.let { return it }
+        DirectMobileWireUniFfi.encodeRemoteThreadId(nodeId, rawThreadId)?.let { return it }
         return "goat2-remote:${encodeUriComponentStrict(nodeId)}:$rawThreadId"
     }
 
     fun resolveMachineRef(targetEnvId: String, pairedHosts: List<PairedHost>): WireMachineRef? {
         testAdapter?.resolveMachineRef(targetEnvId, pairedHosts)?.let { return it }
-        topLevelClassOrNull()?.let { cls ->
-            val hostClass = UniFFIReflectionSupport.loadClassOrNull("$PKG.FfiWirePairedHost")
-            if (hostClass != null) {
-                val ffiHosts = runCatching {
-                    pairedHosts.map { h ->
-                        UniFFIReflectionSupport.constructRecord(hostClass, h.environmentId, h.penNodeId, h.displayName)
-                    }
-                }.getOrNull()
-                if (ffiHosts != null) {
-                    val result = runCatching {
-                        UniFFIReflectionSupport.invokeStatic(cls, "wireResolveMachineRef", targetEnvId, ffiHosts)
-                    }
-                    if (result.isSuccess) {
-                        val raw = result.getOrNull() ?: return null
-                        val nodeId = UniFFIReflectionSupport.readString(raw, "nodeId")
-                        val name = UniFFIReflectionSupport.readString(raw, "name")
-                        if (nodeId.isNotEmpty()) return WireMachineRef(nodeId, name.ifEmpty { nodeId })
-                    } else if (result.exceptionOrNull() !is NoSuchMethodException) {
-                        // Explicit Rust RoutingError::ConflatedPenNodeId / InvalidHostEnvironmentId fails closed.
-                        return null
-                    }
-                }
-            }
+        when (val direct = DirectMobileWireUniFfi.resolveMachineRef(targetEnvId, pairedHosts)) {
+            is DirectMobileWireUniFfi.ResolveMachineRefResult.Resolved -> return direct.value
+            DirectMobileWireUniFfi.ResolveMachineRefResult.Rejected -> return null
+            DirectMobileWireUniFfi.ResolveMachineRefResult.Unavailable -> Unit
         }
         val trimmed = targetEnvId.trim()
         if (trimmed.isEmpty() || isValidPenNodeId(trimmed)) return null
@@ -186,8 +146,7 @@ internal object MobileWireFfi {
         defaultRelays: List<String>,
     ): List<String> {
         testAdapter?.resolvePenRelays(relays, directEndpoints, defaultRelays)?.let { return it }
-        @Suppress("UNCHECKED_CAST")
-        callTopLevel<List<String>>("wireResolvePenRelays", relays, directEndpoints, defaultRelays)?.let { return it }
+        DirectMobileWireUniFfi.resolvePenRelays(relays, directEndpoints, defaultRelays)?.let { return it }
         val cleanRelays = relays.map { it.trim() }.filter { it.isNotEmpty() }
         if (cleanRelays.isNotEmpty()) return cleanRelays
         val hasDirect = directEndpoints.any { it.trim().isNotEmpty() }
@@ -196,14 +155,14 @@ internal object MobileWireFfi {
 
     fun isAssistantMarkdownStream(streamKind: String?): Boolean {
         testAdapter?.isAssistantMarkdownStream(streamKind)?.let { return it }
-        callTopLevel<Boolean>("wireIsAssistantMarkdownStream", streamKind)?.let { return it }
+        DirectMobileWireUniFfi.isAssistantMarkdownStream(streamKind)?.let { return it }
         val trimmed = streamKind?.trim().orEmpty()
         return trimmed.isEmpty() || trimmed == "assistant_text"
     }
 
     fun isNoReplySuppressed(text: String): Boolean {
         testAdapter?.isNoReplySuppressed(text)?.let { return it }
-        callTopLevel<Boolean>("isNoReplySuppressed", text)?.let { return it }
+        DirectMobileWireUniFfi.isNoReplySuppressed(text)?.let { return it }
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return false
         val lower = trimmed.lowercase(Locale.US)
@@ -215,21 +174,9 @@ internal object MobileWireFfi {
 
     fun resolveLatestReadUserRowId(rows: List<FeedReadReceiptRow>): String? {
         testAdapter?.resolveLatestReadUserRowId(rows)?.let { return it }
-        topLevelClassOrNull()?.let { cls ->
-            val rowClass = UniFFIReflectionSupport.loadClassOrNull("$PKG.FfiFeedReadReceiptRow")
-            if (rowClass != null) {
-                val callResult = runCatching {
-                    val ffiRows = rows.map { r ->
-                        val ffiState = UniFFIReflectionSupport.enumConstant(
-                            "$PKG.FfiFeedRowDeliveryState",
-                            r.delivery.rustEnumName,
-                        )
-                        UniFFIReflectionSupport.constructRecord(rowClass, r.id, r.isUser, ffiState)
-                    }
-                    UniFFIReflectionSupport.invokeStatic(cls, "resolveLatestReadUserRowId", ffiRows) as? String
-                }
-                if (callResult.isSuccess) return callResult.getOrNull()
-            }
+        when (val direct = DirectMobileWireUniFfi.resolveLatestReadUserRowId(rows)) {
+            is DirectMobileWireUniFfi.LatestReadRowResult.Resolved -> return direct.rowId
+            DirectMobileWireUniFfi.LatestReadRowResult.Unavailable -> Unit
         }
         for (i in rows.lastIndex downTo 0) {
             val row = rows[i]
@@ -242,32 +189,22 @@ internal object MobileWireFfi {
 
     fun projectThreadCaughtUpJson(rawJson: String): String? {
         testAdapter?.projectThreadCaughtUpJson(rawJson)?.let { return it }
-        return callTopLevel<String>("wireProjectThreadCaughtUpJson", rawJson)?.takeIf { it.isNotBlank() }
+        return DirectMobileWireUniFfi.projectThreadCaughtUpJson(rawJson)
     }
 
     fun projectBoardReadResultJson(rawJson: String): String? {
         testAdapter?.projectBoardReadResultJson(rawJson)?.let { return it }
-        return callTopLevel<String>("wireProjectBoardReadResultJson", rawJson)?.takeIf { it.isNotBlank() }
+        return DirectMobileWireUniFfi.projectBoardReadResultJson(rawJson)
     }
 
     fun projectBoardUpdateJson(rawJson: String): String? {
         testAdapter?.projectBoardUpdateJson(rawJson)?.let { return it }
-        return callTopLevel<String>("wireProjectBoardUpdateJson", rawJson)?.takeIf { it.isNotBlank() }
+        return DirectMobileWireUniFfi.projectBoardUpdateJson(rawJson)
     }
 
     fun validatePhoneClientFrame(method: String, paramsJson: String): ContractValidation {
         testAdapter?.validatePhoneClientFrame(method, paramsJson)?.let { return it }
-        topLevelClassOrNull()?.let { cls ->
-            runCatching {
-                UniFFIReflectionSupport.invokeStatic(cls, "wireValidatePhoneClientFrame", method, paramsJson)?.let { raw ->
-                    ContractValidation(
-                        valid = UniFFIReflectionSupport.readBoolean(raw, "valid", true),
-                        errorCode = UniFFIReflectionSupport.readNullableString(raw, "errorCode"),
-                        reason = UniFFIReflectionSupport.readNullableString(raw, "reason"),
-                    )
-                }
-            }.getOrNull()?.let { return it }
-        }
+        DirectMobileWireUniFfi.validatePhoneClientFrame(method, paramsJson)?.let { return it }
         return ContractValidation(valid = true)
     }
 

@@ -51,8 +51,8 @@ import si.goat.mobile.preview.PreviewGoatCoreClient
 import si.goat.mobile.features.threads.ProviderApprovalDecision
 import si.goat.mobile.features.threads.ThreadExtendedActionsClient
 import si.goat.mobile.core.rpc.UnboundGoatCoreClient
+import si.goat.mobile.core.ffi.DirectNativeClientUniFfi
 import si.goat.mobile.core.ffi.UniFFINativeClientParsers
-import si.goat.mobile.core.ffi.UniFFIReflectionSupport
 import si.goat.mobile.features.usage.UsageWindowRequest
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -400,42 +400,11 @@ class WaveArchMig01AndroidTest {
 
     @Test
     fun uniffiReflectionReadObjectInstanceAndParsersCacheWithoutExtraScans() {
-        UniFFIReflectionSupport.resetCachesForTest()
-
-        val first = UniFFIReflectionSupport.readObjectInstance(SampleSingleton::class.java.name)
-        assertSame(SampleSingleton, first)
-        assertSame(SampleSingleton, UniFFIReflectionSupport.readObjectInstance(SampleSingleton::class.java.name))
-
-        val rec = UniFFIReflectionSupport.constructRecord(
-            SampleUnsignedRecord::class.java,
-            "env-1",
-            99L,
-            7,
-            8080,
-        ) as SampleUnsignedRecord
-        assertEquals("env-1", rec.id)
-        assertEquals(99uL, rec.size)
-        assertEquals(7u, rec.count)
-        assertEquals(8080u.toUShort(), rec.port)
-        assertEquals(99L, UniFFIReflectionSupport.readLong(rec, "size"))
-        assertEquals(7, UniFFIReflectionSupport.readInt(rec, "count"))
-        assertEquals(8080, UniFFIReflectionSupport.readInt(rec, "port"))
-
-        val outbound = UniFFINativeClientParsers.parseOutboundFrame(
-            SampleOutbound("env-1", "sock-1", 4uL, "req-1", "cr-1", null, """{"ok":true}"""),
-        )
-        assertEquals("env-1", outbound.environmentId)
-        assertEquals("sock-1", outbound.socketId)
-        assertEquals(4L, outbound.attachmentEpoch)
-        assertEquals("""{"ok":true}""", outbound.payloadJson)
-
-        val scansAfterWarmup = UniFFIReflectionSupport.reflectionScanCount.get()
-        repeat(50) {
-            assertSame(SampleSingleton, UniFFIReflectionSupport.readObjectInstance(SampleSingleton::class.java.name))
-            assertEquals(4L, UniFFINativeClientParsers.parseOutboundFrame(
-                SampleOutbound("env-1", "sock-1", 4uL, "req-1", "cr-1", null, "{}"),
-            ).attachmentEpoch)
-        }
-        assertEquals(scansAfterWarmup, UniFFIReflectionSupport.reflectionScanCount.get())
+        // Wave A6 eliminated UniFFIReflectionSupport entirely in favor of compile-time Direct*UniFfi adapters.
+        assertFalse(DirectNativeClientUniFfi.IS_DIRECT_COMPILED)
+        assertEquals((-32004L to "-32004"), UniFFINativeClientParsers.normalizeRpcErrorCode("-32004"))
+        assertEquals((null to "RATE_LIMITED"), UniFFINativeClientParsers.normalizeRpcErrorCode("RATE_LIMITED"))
+        assertTrue(UniFFINativeClientParsers.buildQuiesceReport(0, 0, true).safeToSuspend)
+        assertFalse(UniFFINativeClientParsers.buildQuiesceReport(1, 0, true).safeToSuspend)
     }
 }

@@ -14227,6 +14227,10 @@
           "minimum": 0,
           "type": "integer"
         },
+        "hidePreviews": {
+          "description": "When `true`, redact sensitive message body/snippet previews from outbound push alerts and\ndesktop notification banners, replacing them with a generic calm placeholder while keeping\nthread routing and notification delivery intact (default `false`).",
+          "type": "boolean"
+        },
         "muteExemptNeedsYou": {
           "default": true,
           "description": "When `true` (default), `needs_you` asks bypass quiet hours.",
@@ -27206,6 +27210,43 @@
           "default": "control"
         }
       },
+      "type": "object"
+    },
+    "ReplayGap": {
+      "description": "Boundary descriptor sent on `HostFrame::ThreadCaughtUp` when an over-budget thread replay\ndelivered the latest window first, omitting older sequence positions `from_seq..=to_seq`\n(inclusive). Clients can request bounded slices inside this range on demand via\n`ClientFrame::HistoryBackfill`. Sent by the host; newer hosts may add fields, which readers\nignore.",
+      "properties": {
+        "cursor": {
+          "$ref": "#/$defs/ThreadCursor",
+          "description": "Cursor at the upper boundary (`cursor.seq == to_seq`) in this thread's epoch."
+        },
+        "fromSeq": {
+          "description": "First omitted sequence number (inclusive, >= 1).",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "omittedCount": {
+          "description": "Omitted sequence count (`1..=(to_seq - from_seq + 1)`).",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "toSeq": {
+          "description": "Last omitted sequence number (inclusive, >= `from_seq`).",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "fromSeq",
+        "toSeq",
+        "omittedCount",
+        "cursor"
+      ],
       "type": "object"
     },
     "ReplyAddress": {
@@ -42690,6 +42731,10 @@
           "minimum": 0,
           "type": "integer"
         },
+        "replayGap": {
+          "$ref": "#/$defs/ReplayGap",
+          "description": "Omitted sequence boundary when an over-budget replay delivered the latest window first.\nClients can fetch older slices inside `fromSeq..=toSeq` via `history_backfill`.\nAbsent when no gap was introduced (older hosts and clients ignore it)."
+        },
         "replayRule": {
           "description": "Which rule chose where this host's fresh replay starts. A client keeping a thread's\nlines across restarts stores the value with them and, when a later `thread_caught_up`\nfor a subscription it resumed from a cursor carries another value, drops those lines\nand subscribes again without a cursor: lines kept under an older rule may miss what\nthe current one sends (G28: 1 = a fresh replay opens with the latest turns, not only\nthe last run-end checkpoint). Absent = 0, the rule before this field. Absent-only.",
           "format": "uint32",
@@ -43005,6 +43050,49 @@
         "matches",
         "total",
         "scannedThroughSeq"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Answer to [ClientFrame::HistoryBackfill], oldest line first within `[fromSeq, beforeSeq)`.",
+      "properties": {
+        "hasMore": {
+          "type": "boolean"
+        },
+        "lines": {
+          "items": {
+            "$ref": "#/$defs/LogLine"
+          },
+          "type": "array"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Forwarded origin; absent for this host."
+        },
+        "nextBeforeSeq": {
+          "description": "Next exclusive upper sequence bound (`beforeSeq`) to continue filling the gap,\nabsent when the requested `[fromSeq, beforeSeq)` range is exhausted.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "history_backfill",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "threadId",
+        "lines",
+        "hasMore"
       ],
       "type": "object"
     },
