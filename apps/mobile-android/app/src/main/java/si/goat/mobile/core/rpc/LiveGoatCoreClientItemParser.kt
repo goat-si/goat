@@ -17,6 +17,7 @@ import si.goat.mobile.features.threads.ToolCallStatus
 import si.goat.mobile.features.threads.detail.AUTOMATION_AUTHOR_LABEL
 import si.goat.mobile.features.threads.detail.FileChangeTurnItemParser
 import si.goat.mobile.features.threads.detail.SCHEDULED_TASK_REVISION_PREFIX
+import si.goat.mobile.features.threads.detail.ThreadGateScriptMatcher
 import si.goat.mobile.features.threads.detail.ThreadInternalDeliveryClassifier
 import si.goat.mobile.features.threads.detail.ThreadRemoteReportsParser
 import si.goat.mobile.features.threads.detail.ThreadRequestWireParser
@@ -57,7 +58,7 @@ internal object LiveGoatCoreClientItemParser {
                 val text = item.optNonNullString("text")
                 val files = item.messageAttachments()
                 val attribution = ThreadRequestWireParser.resolveUserAttribution(item, msgId, text)
-                if (attribution.isAutomation) {
+                if (attribution.isAutomation && !ThreadGateScriptMatcher.matches(text)) {
                     val readAt = resolveUserReadAtMs(item, msgId, id, runId, readAtMsByInputId, runStartMsById)
                     ThreadFeedItem(
                         attachments = files, id = msgId, kind = ThreadMessageKind.USER,
@@ -546,7 +547,7 @@ internal object LiveGoatCoreClientItemParser {
         val flatAttribution = if (rawType == "input.accepted" || explicitRole == "user" || rawKind.contains("user")) {
             ThreadRequestWireParser.resolveUserAttribution(obj, id, rawBodyCheck)
         } else null
-        if (flatAttribution?.isAutomation == true) {
+        if (flatAttribution?.isAutomation == true && !ThreadGateScriptMatcher.matches(rawBodyCheck)) {
             val inputId = obj.optNonNullString("inputId").trim().ifEmpty { id }
             return ThreadFeedItem(
                 id = id, kind = ThreadMessageKind.USER, authorLabel = AUTOMATION_AUTHOR_LABEL,
