@@ -79,7 +79,9 @@ internal class LiveCloudAuthAndQrController(
     private data class CloudMemberMeta(val nodeId: String, val name: String, val noisePub: String, val relays: List<String>, val direct: List<String>, val revoked: Boolean = false)
 
     private val lock = Any()
+    private val hydrateLock = Any()
     private val penPairing = RustPenPairingServiceAdapter(bridge)
+    @Volatile
     private var hydrated = false
     private var pendingFlow: PendingSignInFlow? = null
     private var cachedMeshId: String? = null
@@ -125,53 +127,56 @@ internal class LiveCloudAuthAndQrController(
     )
 
     private fun ensureHydrated() {
-        synchronized(lock) { if (hydrated) return }
-        try {
-            cloudAuthManager.restoreSession(clockMs())
-        } catch (_: FfiCloudAuthException.Conflict) {
-            // Terminal pending-wipe / commit mismatch: fail closed permanently until signIn().
+        if (hydrated) return
+        synchronized(hydrateLock) {
+            if (hydrated) return
+            try {
+                cloudAuthManager.restoreSession(clockMs())
+            } catch (_: FfiCloudAuthException.Conflict) {
+                // Terminal pending-wipe / commit mismatch: fail closed permanently until signIn().
+                synchronized(lock) { hydrated = true }
+                return
+            } catch (_: FfiCloudAuthException) {
+                // Fail closed on SecretStoreFailed / locked keystore / tampered marker without latching hydrated,
+                // so a retry after keystore unlock can restore cleanly instead of falsely surfacing SIGNED_IN.
+                return
+            } catch (_: Throwable) {
+                return
+            }
+            val rawMeta = runCatching { secretStore?.getString(MobileOAuthContract.CLOUD_META_SECRET_KEY) }.getOrNull()
+            val rawTokens = runCatching { secretStore?.getString(MobileOAuthContract.CLOUD_TOKENS_SECRET_KEY) }.getOrNull()
+            val rawPending = runCatching { secretStore?.getString(MobileOAuthContract.PENDING_OAUTH_FLOW_SECRET_KEY) }.getOrNull()
+            rawTokens?.let { runCatching { JSONObject(it) }.getOrNull() }?.let { tok ->
+                synchronized(lock) {
+                    cachedEntitlement = tok.optString("entitlement", "").trim().ifEmpty { null }
+                    cachedAssertionJson = tok.optString("assertionJson", "").trim().ifEmpty { null }
+                }
+            }
+            val restoredPending = parsePersistedPendingFlow(rawPending)
+            if (restoredPending != null) synchronized(lock) { if (pendingFlow == null) pendingFlow = restoredPending }
+            else if (!rawPending.isNullOrBlank()) runCatching { secretStore?.remove(MobileOAuthContract.PENDING_OAUTH_FLOW_SECRET_KEY) }
+            val meta = rawMeta?.takeIf { it.isNotBlank() }?.let { runCatching { JSONObject(it) }.getOrNull() }
+            val accountId = meta?.optString("accountId", "")?.trim().orEmpty()
+            if (accountId.isEmpty()) {
+                if (restoredPending != null) {
+                    _accountSession.update { if (it.status == AccountSessionStatus.SIGNED_OUT) it.copy(status = AccountSessionStatus.SIGNING_IN, browserFlow = AccountBrowserFlow.OPEN) else it }
+                }
+            } else {
+                val (machines, metas) = parseAccountMembers(meta!!.optJSONArray("machines"))
+                synchronized(lock) {
+                    cachedMeshId = meta.optString("meshId", "").trim().ifEmpty { null }
+                    memberMetaByNodeId.clear(); metas.forEach { memberMetaByNodeId[it.nodeId] = it }
+                }
+                _accountSession.value = AccountSessionSnapshot(
+                    status = if (restoredPending != null) AccountSessionStatus.SIGNING_IN else AccountSessionStatus.SIGNED_IN,
+                    accountId = accountId, email = meta.optString("email", "").trim().ifEmpty { null },
+                    machines = mergeOnlineWorkspaceMachines(machines),
+                    roomState = if (machines.any { it.online }) AccountRoomState.CONNECTED else AccountRoomState.DISCONNECTED,
+                    browserFlow = if (restoredPending != null) AccountBrowserFlow.OPEN else AccountBrowserFlow.NONE,
+                )
+            }
             synchronized(lock) { hydrated = true }
-            return
-        } catch (_: FfiCloudAuthException) {
-            // Fail closed on SecretStoreFailed / locked keystore / tampered marker without latching hydrated,
-            // so a retry after keystore unlock can restore cleanly instead of falsely surfacing SIGNED_IN.
-            return
-        } catch (_: Throwable) {
-            return
         }
-        synchronized(lock) { if (hydrated) return; hydrated = true }
-        val rawMeta = runCatching { secretStore?.getString(MobileOAuthContract.CLOUD_META_SECRET_KEY) }.getOrNull()
-        val rawTokens = runCatching { secretStore?.getString(MobileOAuthContract.CLOUD_TOKENS_SECRET_KEY) }.getOrNull()
-        val rawPending = runCatching { secretStore?.getString(MobileOAuthContract.PENDING_OAUTH_FLOW_SECRET_KEY) }.getOrNull()
-        rawTokens?.let { runCatching { JSONObject(it) }.getOrNull() }?.let { tok ->
-            synchronized(lock) {
-                cachedEntitlement = tok.optString("entitlement", "").trim().ifEmpty { null }
-                cachedAssertionJson = tok.optString("assertionJson", "").trim().ifEmpty { null }
-            }
-        }
-        val restoredPending = parsePersistedPendingFlow(rawPending)
-        if (restoredPending != null) synchronized(lock) { if (pendingFlow == null) pendingFlow = restoredPending }
-        else if (!rawPending.isNullOrBlank()) runCatching { secretStore?.remove(MobileOAuthContract.PENDING_OAUTH_FLOW_SECRET_KEY) }
-        val meta = rawMeta?.takeIf { it.isNotBlank() }?.let { runCatching { JSONObject(it) }.getOrNull() }
-        val accountId = meta?.optString("accountId", "")?.trim().orEmpty()
-        if (accountId.isEmpty()) {
-            if (restoredPending != null) {
-                _accountSession.update { if (it.status == AccountSessionStatus.SIGNED_OUT) it.copy(status = AccountSessionStatus.SIGNING_IN, browserFlow = AccountBrowserFlow.OPEN) else it }
-            }
-            return
-        }
-        val (machines, metas) = parseAccountMembers(meta!!.optJSONArray("machines"))
-        synchronized(lock) {
-            cachedMeshId = meta.optString("meshId", "").trim().ifEmpty { null }
-            memberMetaByNodeId.clear(); metas.forEach { memberMetaByNodeId[it.nodeId] = it }
-        }
-        _accountSession.value = AccountSessionSnapshot(
-            status = if (restoredPending != null) AccountSessionStatus.SIGNING_IN else AccountSessionStatus.SIGNED_IN,
-            accountId = accountId, email = meta.optString("email", "").trim().ifEmpty { null },
-            machines = mergeOnlineWorkspaceMachines(machines),
-            roomState = if (machines.any { it.online }) AccountRoomState.CONNECTED else AccountRoomState.DISCONNECTED,
-            browserFlow = if (restoredPending != null) AccountBrowserFlow.OPEN else AccountBrowserFlow.NONE,
-        )
     }
 
     private fun parsePersistedPendingFlow(raw: String?): PendingSignInFlow? {
@@ -396,11 +401,13 @@ internal class LiveCloudAuthAndQrController(
     }
 
     suspend fun signOutAccount(): CoreActionResult {
-        synchronized(lock) { pendingFlow = null; cachedMeshId = null; cachedEntitlement = null; cachedAssertionJson = null; memberMetaByNodeId.clear(); hydrated = true }
-        runCatching { cloudAuthManager.signOut() }
-        listOf(MobileOAuthContract.CLOUD_TOKENS_SECRET_KEY, MobileOAuthContract.CLOUD_META_SECRET_KEY, MobileOAuthContract.PENDING_OAUTH_FLOW_SECRET_KEY)
-            .forEach { key -> runCatching { secretStore?.remove(key) } }
-        _accountSession.value = AccountSessionSnapshot()
+        synchronized(hydrateLock) {
+            synchronized(lock) { pendingFlow = null; cachedMeshId = null; cachedEntitlement = null; cachedAssertionJson = null; memberMetaByNodeId.clear(); hydrated = true }
+            runCatching { cloudAuthManager.signOut() }
+            listOf(MobileOAuthContract.CLOUD_TOKENS_SECRET_KEY, MobileOAuthContract.CLOUD_META_SECRET_KEY, MobileOAuthContract.PENDING_OAUTH_FLOW_SECRET_KEY)
+                .forEach { key -> runCatching { secretStore?.remove(key) } }
+            _accountSession.value = AccountSessionSnapshot()
+        }
         return CoreActionResult.Accepted
     }
 

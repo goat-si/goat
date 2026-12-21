@@ -221,6 +221,85 @@ class Beta19FfiWire5CloudAuthPushPairingTest {
     }
 
     @Test
+    fun concurrentEnsureHydratedSerializesRestoreSessionWithoutRustLeaseConflict() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val bridge = FakeNativeClientBridge()
+        val store = InMemorySecretStore()
+        store.putString(
+            si.goat.mobile.core.auth.MobileOAuthContract.CLOUD_META_SECRET_KEY,
+            JSONObject().put("accountId", "acct-concurrent").put("email", "c@goat.si").put("machines", JSONArray()).toString(),
+        )
+        store.putString(
+            si.goat.mobile.core.auth.MobileOAuthContract.CLOUD_TOKENS_SECRET_KEY,
+            JSONObject().put("entitlement", "ent-concurrent").put("assertionJson", """{"v":1}""").toString(),
+        )
+        val inFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+        val restoreCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        val restoreEntered = java.util.concurrent.CountDownLatch(1)
+        val releaseRestore = java.util.concurrent.CountDownLatch(1)
+        val singleFlightBinding = object : RustCloudAuthManagerBinding by RecordingCloudAuthBinding() {
+            override fun restoreSession(nowMs: Long): FfiCloudSessionMeta? {
+                if (!inFlight.compareAndSet(false, true)) {
+                    throw FfiCloudAuthException.Conflict("another cloud auth vault operation is already in progress")
+                }
+                try {
+                    restoreCalls.incrementAndGet()
+                    restoreEntered.countDown()
+                    releaseRestore.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                    return FfiCloudSessionMeta("acct-concurrent", FfiCloudSessionState.AUTHENTICATED, 2_000_000L)
+                } finally {
+                    inFlight.set(false)
+                }
+            }
+        }
+        val pairing = LiveGoatCoreClientPairing(
+            bridge = bridge, penChannel = PenChannel.RELEASE, secretStore = store,
+            onPairingState = {}, onHostPaired = {}, onOpenManagedSocket = { _, _ -> },
+            ioDispatcher = dispatcher, clockMs = { 1_700_000_000_000L },
+        )
+        val penHttp = LivePenHttp(
+            channel = PenChannel.RELEASE, socketFor = { "s1" }, hostFor = { null },
+            identityFor = { pairing.getOrCreatePhoneIdentity() },
+            execute = { _, _ -> JSONObject().put("status", 200).put("body", "{}") },
+            ioDispatcher = dispatcher,
+        )
+        val wsFlow = MutableStateFlow(
+            WorkspaceSnapshot(
+                connectionState = CoreConnectionState.Disconnected, activeEnvironmentName = null, accountInitial = "J",
+                hosts = emptyList(), needsYouCount = 0, bots = emptyList(), threads = emptyList(), inboxItems = emptyList(), librarySections = emptyList(),
+            ),
+        )
+        val controller = LiveCloudAuthAndQrController(
+            bridge = bridge, penChannel = PenChannel.RELEASE, secretStore = store,
+            pairingControllerProvider = { pairing }, penHttp = penHttp, workspaceFlow = wsFlow,
+            onReconnectHost = { CoreActionResult.Accepted }, cloudAuthManager = singleFlightBinding,
+            ioDispatcher = dispatcher, clockMs = { 1_700_000_000_000L },
+        )
+
+        val entA = java.util.concurrent.atomic.AtomicReference<String>()
+        val entB = java.util.concurrent.atomic.AtomicReference<String>()
+        val tA = Thread { entA.set(controller.currentEntitlement()) }
+        val tB = Thread {
+            assertTrue(restoreEntered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            entB.set(controller.currentEntitlement())
+        }
+        tA.start()
+        tB.start()
+        assertTrue(restoreEntered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        releaseRestore.countDown()
+        tA.join(5_000L)
+        tB.join(5_000L)
+
+        assertEquals("restoreSession must be called strictly once under hydrateLock", 1, restoreCalls.get())
+        assertEquals("ent-concurrent", entA.get())
+        assertEquals("ent-concurrent", entB.get())
+        assertEquals(
+            si.goat.mobile.features.library.projects.CloudAccountStatus.SIGNED_IN,
+            controller.toCloudAccountSnapshot().status,
+        )
+    }
+
+    @Test
     fun liveCloudAuthControllerPassesStableAppPrivateStateDirToRustCloudAuthHandle() = runTest {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         val bridge = FakeNativeClientBridge()
