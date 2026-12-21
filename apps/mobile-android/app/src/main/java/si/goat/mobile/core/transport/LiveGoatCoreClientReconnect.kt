@@ -42,6 +42,18 @@ internal class LiveGoatCoreClientReconnect(
     private val circuitCooldownMs: Long = DEFAULT_CIRCUIT_COOLDOWN_MS,
     rngSeed: Long = nextRngSeed(),
 ) {
+    internal data class SocketMonitor(
+        val environmentId: String,
+        val isDirectLan: Boolean,
+        val isSameSocketConnected: () -> Boolean,
+        val lastInboundMsProvider: () -> Long,
+        val onSendKeepalivePing: () -> String?,
+        val onPongReceived: (String) -> Unit,
+        val onKeepaliveTimeout: () -> Unit,
+        val onKeepaliveSendFailed: () -> Unit,
+        val onDirectEvicted: (SupervisorEvictionKind) -> Unit,
+    )
+
     private val supervisor: SupervisorFleetBinding = DirectSupervisorUniFfi.create(
         SupervisorFleetConfig(
             maxActiveSockets = MAX_ACTIVE_MOBILE_SOCKETS,
@@ -55,10 +67,17 @@ internal class LiveGoatCoreClientReconnect(
     private val userDisconnectedEnvs = ConcurrentHashMap.newKeySet<String>()
     private val revokedEnvs = ConcurrentHashMap.newKeySet<String>()
     private val reconnectJobs = ConcurrentHashMap<String, Job>()
-    private val keepaliveJobs = ConcurrentHashMap<String, Job>()
+    private val socketMonitors = ConcurrentHashMap<String, SocketMonitor>()
+    private val lastSyncedInboundByEnv = ConcurrentHashMap<String, Long>()
+    private val activeProbeSubIdByEnv = ConcurrentHashMap<String, String>()
+    private val awaitingPongDeadlineByEnv = ConcurrentHashMap<String, Long>()
+    private val directIdleDeadlineByEnv = ConcurrentHashMap<String, Long>()
+    private val tickerLock = Any()
 
+    @Volatile private var fleetTickerJob: Job? = null
     @Volatile private var foreground = true
     @Volatile private var homeHostId: String? = null
+    @Volatile private var lastFocusedEnvId: String? = null
     @Volatile private var boundClockMs: (() -> Long)? = null
 
     fun bindClock(clock: () -> Long) {
@@ -74,6 +93,8 @@ internal class LiveGoatCoreClientReconnect(
     internal fun supervisorState(environmentId: String): SupervisorHostState =
         supervisor.hostState(environmentId)
 
+    internal fun hasActiveKeepaliveMonitor(): Boolean = fleetTickerJob?.isActive == true
+
     private fun syncCatalog(preferredHomeId: String? = null): List<SupervisorAction> {
         val hosts = allHostsProvider()
         val resolvedHome = homeHostId
@@ -81,7 +102,7 @@ internal class LiveGoatCoreClientReconnect(
             ?: preferredHomeId?.takeIf { it.isNotBlank() }
             ?: activeEnvironmentIdProvider()?.takeIf { it.isNotBlank() }
             ?: hosts.firstOrNull { it.isEnabled }?.environmentId
-        if (resolvedHome != null && homeHostId == null) {
+        if (resolvedHome != homeHostId) {
             homeHostId = resolvedHome
         }
         val specs = hosts.map { h ->
@@ -94,7 +115,55 @@ internal class LiveGoatCoreClientReconnect(
                     h.routeKind == ConnectionRouteKind.TAILSCALE,
             )
         }
-        return supervisor.syncCatalog(specs, homeHostId)
+        val actions = supervisor.syncCatalog(specs, homeHostId)
+        dispatchSupervisorActions(actions, nowMs())
+        return actions
+    }
+
+    /**
+     * Central fleet-wide action dispatcher (P0-2 + P1-4c): ensures NO emitted `SendKeepalivePing`,
+     * `ProbeSocket`, or `CloseSocket` command for ANY environment is dropped or stolen across hosts.
+     */
+    private fun dispatchSupervisorActions(actions: List<SupervisorAction>, nowMs: Long) {
+        for (action in actions) {
+            when (action) {
+                is SupervisorAction.SendKeepalivePing -> handleKeepalivePrompt(action.environmentId, nowMs)
+                is SupervisorAction.ProbeSocket -> handleKeepalivePrompt(action.environmentId, nowMs)
+                is SupervisorAction.CloseSocket -> {
+                    val envId = action.environmentId
+                    activeProbeSubIdByEnv.remove(envId)
+                    awaitingPongDeadlineByEnv.remove(envId)
+                    directIdleDeadlineByEnv.remove(envId)
+                    val monitor = socketMonitors.remove(envId)
+                    if (monitor != null && monitor.isSameSocketConnected()) {
+                        if (action.reason == SupervisorEvictionKind.KEEPALIVE_TIMEOUT) {
+                            monitor.onKeepaliveTimeout()
+                        } else {
+                            monitor.onDirectEvicted(action.reason)
+                        }
+                    }
+                }
+                is SupervisorAction.DialSocket -> Unit
+            }
+        }
+    }
+
+    private fun handleKeepalivePrompt(envId: String, nowMs: Long) {
+        val monitor = socketMonitors[envId] ?: return
+        if (!monitor.isSameSocketConnected()) {
+            unregisterKeepaliveMonitor(envId)
+            return
+        }
+        val probeSubId = monitor.onSendKeepalivePing()
+        if (probeSubId == null) {
+            // Send failure: Rust is still Connected (only emitted SendKeepalivePing), so use
+            // onKeepaliveSendFailed -> scheduleBackoffIfEligible -> onSocketClosed (P1-3).
+            unregisterKeepaliveMonitor(envId)
+            monitor.onKeepaliveSendFailed()
+            return
+        }
+        activeProbeSubIdByEnv[envId] = probeSubId
+        awaitingPongDeadlineByEnv[envId] = nowMs + DEFAULT_KEEPALIVE_PONG_TIMEOUT_MS
     }
 
     fun setForeground(active: Boolean) {
@@ -102,9 +171,29 @@ internal class LiveGoatCoreClientReconnect(
         val now = nowMs()
         if (!active) {
             reconnectJobs.keys.toList().forEach(::cancelPendingTimer)
-            keepaliveJobs.keys.toList().forEach(::cancelKeepaliveMonitor)
+            stopFleetTicker()
+            awaitingPongDeadlineByEnv.clear()
+            activeProbeSubIdByEnv.clear()
         }
-        supervisor.setForeground(active, now)
+        val actions = supervisor.setForeground(active, now)
+        dispatchSupervisorActions(actions, now)
+        if (active) {
+            // Re-arm timers for any restored 4430/CircuitOpen deadlines & restart fleet keepalive (P1-1, P1-4a).
+            for (host in allHostsProvider()) {
+                val id = host.environmentId
+                val st = supervisor.hostState(id)
+                if ((st is SupervisorHostState.CircuitOpen && st.cooldownUntilMs > now) ||
+                    (st is SupervisorHostState.Backoff && st.lastError == "ERR_PEN_OVER_CAP" && st.retryAtMs > now)
+                ) {
+                    if (!hasPendingTimer(id) && eligible(id, supersedePending = false)) {
+                        scheduleFromSupervisorState(id, st, now)
+                    }
+                }
+            }
+            if (socketMonitors.isNotEmpty()) {
+                ensureFleetTickerRunning()
+            }
+        }
     }
 
     private fun eligible(id: String, supersedePending: Boolean = true): Boolean =
@@ -131,7 +220,7 @@ internal class LiveGoatCoreClientReconnect(
     fun markUserDisconnected(environmentId: String) = synchronized(dialLock(environmentId)) {
         userDisconnectedEnvs.add(environmentId)
         cancelPendingTimer(environmentId)
-        cancelKeepaliveMonitor(environmentId)
+        unregisterKeepaliveMonitor(environmentId)
         supervisor.requestDisconnect(environmentId)
     }
 
@@ -146,7 +235,7 @@ internal class LiveGoatCoreClientReconnect(
     fun markRevoked(environmentId: String) {
         revokedEnvs.add(environmentId)
         cancelPendingTimer(environmentId)
-        cancelKeepaliveMonitor(environmentId)
+        unregisterKeepaliveMonitor(environmentId)
         supervisor.revokeHost(environmentId)
     }
 
@@ -174,7 +263,9 @@ internal class LiveGoatCoreClientReconnect(
             return DialSlotDecision(permitted = false)
         }
         if (isExplicitDemand) {
-            supervisor.focusHost(environmentId, nowMs)
+            lastFocusedEnvId = environmentId
+            val focusActions = supervisor.focusHost(environmentId, nowMs)
+            dispatchSupervisorActions(focusActions, nowMs)
         }
         val stateBefore = supervisor.hostState(environmentId)
         if ((stateBefore is SupervisorHostState.CircuitOpen && stateBefore.cooldownUntilMs > nowMs) ||
@@ -192,7 +283,7 @@ internal class LiveGoatCoreClientReconnect(
             .distinct()
         evicted.forEach { evEnv ->
             cancelPendingTimer(evEnv)
-            cancelKeepaliveMonitor(evEnv)
+            unregisterKeepaliveMonitor(evEnv)
         }
         val dialed = actions.any { it is SupervisorAction.DialSocket && it.environmentId == environmentId }
         return DialSlotDecision(
@@ -205,30 +296,52 @@ internal class LiveGoatCoreClientReconnect(
      * Records socket connection in Rust `SupervisorHandle` WITHOUT wiping the backoff attempt
      * counter (enforcing the `>= 30s` healthy-uptime reset gate against flapping!).
      */
-    fun onConnected(environmentId: String, nowMs: Long = nowMs()) {
+    fun onConnected(environmentId: String, nowMs: Long = nowMs(), managedByDial: Boolean = true) {
         userDisconnectedEnvs.remove(environmentId)
         revokedEnvs.remove(environmentId)
         cancelPendingTimer(environmentId)
         syncCatalog()
-        supervisor.onSocketConnected(environmentId, nowMs)
+        val actions = supervisor.onSocketConnected(environmentId, nowMs)
+        if (managedByDial) {
+            dispatchSupervisorActions(actions, nowMs)
+        }
     }
 
     fun onSocketActivity(environmentId: String, nowMs: Long = nowMs()): Boolean =
         supervisor.onSocketActivity(environmentId, nowMs)
 
-    fun focusHost(environmentId: String?, nowMs: Long = nowMs()): List<SupervisorAction> =
-        supervisor.focusHost(environmentId, nowMs)
+    fun focusHost(environmentId: String?, nowMs: Long = nowMs()): List<SupervisorAction> {
+        lastFocusedEnvId = environmentId
+        val actions = supervisor.focusHost(environmentId, nowMs)
+        dispatchSupervisorActions(actions, nowMs)
+        return actions
+    }
 
-    fun tickSupervisor(nowMs: Long = nowMs()): List<SupervisorAction> =
-        supervisor.tick(nowMs)
+    fun tickSupervisor(nowMs: Long = nowMs()): List<SupervisorAction> {
+        val actions = supervisor.tick(nowMs)
+        dispatchSupervisorActions(actions, nowMs)
+        return actions
+    }
 
     /** Cancels any sleeping backoff timer without wiping supervisor backoff attempt state. */
     fun cancelPendingTimer(environmentId: String) {
         reconnectJobs.remove(environmentId)?.cancel()
     }
 
-    fun cancelKeepaliveMonitor(environmentId: String) {
-        keepaliveJobs.remove(environmentId)?.cancel()
+    fun unregisterKeepaliveMonitor(environmentId: String) {
+        socketMonitors.remove(environmentId)
+        lastSyncedInboundByEnv.remove(environmentId)
+        activeProbeSubIdByEnv.remove(environmentId)
+        awaitingPongDeadlineByEnv.remove(environmentId)
+        directIdleDeadlineByEnv.remove(environmentId)
+        if (socketMonitors.isEmpty()) stopFleetTicker()
+    }
+
+    fun cancelKeepaliveMonitor(environmentId: String) = unregisterKeepaliveMonitor(environmentId)
+
+    private fun stopFleetTicker() = synchronized(tickerLock) {
+        fleetTickerJob?.cancel()
+        fleetTickerJob = null
     }
 
     /** Cancels any pending timer AND resets manual backoff state for explicit user retry/disconnect. */
@@ -291,7 +404,9 @@ internal class LiveGoatCoreClientReconnect(
             ) {
                 return@launch
             }
-            supervisor.tick(nowMs())
+            val wakeNow = nowMs()
+            val actions = supervisor.tick(wakeNow)
+            dispatchSupervisorActions(actions, wakeNow)
             if (hostLookup(environmentId) != null) {
                 GoatCoreLog.i("Auto-reconnecting Pen socket env=$environmentId $attemptLabel delayMs=$delayMs")
             }
@@ -302,104 +417,126 @@ internal class LiveGoatCoreClientReconnect(
     }
 
     /**
-     * Steady-state foreground quiet keepalive (45s silence -> ping, 10s pong timeout -> recycle)
-     * and Direct-peer idle/switch-grace release loop driven by Rust `SupervisorHandle.tick(nowMs)`.
+     * Registers a connected socket on the single fleet-wide foreground keepalive & Direct-peer
+     * eviction ticker (P0-2, P1-1, P1-2, P1-3).
      */
-    fun startKeepaliveMonitor(
-        environmentId: String,
-        isSameSocketConnected: () -> Boolean,
-        lastInboundMsProvider: () -> Long,
-        onSendKeepalivePing: () -> String?,
-        onPongReceived: (String) -> Unit,
-        onKeepaliveTimeout: () -> Unit,
-        onDirectEvicted: (SupervisorEvictionKind) -> Unit,
-    ) {
-        cancelKeepaliveMonitor(environmentId)
+    fun registerKeepaliveMonitor(monitor: SocketMonitor) {
+        val envId = monitor.environmentId
+        val now = nowMs()
+        socketMonitors[envId] = monitor
+        lastSyncedInboundByEnv[envId] = monitor.lastInboundMsProvider()
+        activeProbeSubIdByEnv.remove(envId)
+        awaitingPongDeadlineByEnv.remove(envId)
+        if (envId != homeHostId) {
+            val idleMs = if (monitor.isDirectLan) DIRECT_LAN_IDLE_CLOSE_MS else DIRECT_RELAY_IDLE_CLOSE_MS
+            directIdleDeadlineByEnv[envId] = now + idleMs
+        } else {
+            directIdleDeadlineByEnv.remove(envId)
+        }
+        if (foreground) {
+            ensureFleetTickerRunning()
+        }
+    }
+
+    private fun ensureFleetTickerRunning() = synchronized(tickerLock) {
+        if (!foreground || socketMonitors.isEmpty()) return
+        if (fleetTickerJob?.isActive == true) return
         val isTestDispatcher = scope.coroutineContext[ContinuationInterceptor]
             ?.javaClass?.name?.contains("TestDispatcher") == true
-        val job = scope.launch {
-            var lastSyncedInbound = lastInboundMsProvider()
-            var activeProbeSubId: String? = null
-            var awaitingPongDeadlineMs: Long? = null
-            while (isActive && isSameSocketConnected()) {
+        fleetTickerJob = scope.launch {
+            while (isActive && foreground && socketMonitors.isNotEmpty()) {
                 val loopStart = nowMs()
-                val latestInbound = lastInboundMsProvider()
-                if (latestInbound > lastSyncedInbound) {
-                    lastSyncedInbound = latestInbound
-                    supervisor.onSocketActivity(environmentId, latestInbound)
-                    activeProbeSubId?.let { subId ->
-                        activeProbeSubId = null
-                        onPongReceived(subId)
-                    }
-                    awaitingPongDeadlineMs = null
-                }
-                val waitMs = if (awaitingPongDeadlineMs != null) {
-                    (awaitingPongDeadlineMs - loopStart).coerceAtLeast(1L)
-                } else {
-                    val elapsedSinceInbound = (loopStart - lastSyncedInbound).coerceAtLeast(0L)
-                    (keepaliveIntervalMs - elapsedSinceInbound).coerceAtLeast(1L)
-                }
+                syncMonitorsAndFocus(loopStart)
+                if (socketMonitors.isEmpty()) break
+
+                val waitMs = computeNextFleetWakeMs(loopStart)
                 delay(waitMs)
-                if (!isActive || !isSameSocketConnected()) break
+                if (!isActive || !foreground || socketMonitors.isEmpty()) break
+
                 val afterDelay = nowMs()
                 // Frozen or wall clock under TestDispatcher advancing virtual time: exit instead of spinning advanceUntilIdle().
                 if (isTestDispatcher && (afterDelay - loopStart) < (waitMs / 2L).coerceAtLeast(1L)) {
                     break
                 }
-                if (!foreground) continue
 
-                val inboundAfterDelay = lastInboundMsProvider()
-                if (inboundAfterDelay > lastSyncedInbound) {
-                    lastSyncedInbound = inboundAfterDelay
-                    supervisor.onSocketActivity(environmentId, inboundAfterDelay)
-                    activeProbeSubId?.let { subId ->
-                        activeProbeSubId = null
-                        onPongReceived(subId)
-                    }
-                    awaitingPongDeadlineMs = null
-                }
+                syncMonitorsAndFocus(afterDelay)
+                evictExpiredDirectIdlePeers(afterDelay)
+                if (socketMonitors.isEmpty()) break
 
                 val actions = supervisor.tick(afterDelay)
-                var recycled = false
-                for (action in actions) {
-                    when (action) {
-                        is SupervisorAction.SendKeepalivePing -> if (action.environmentId == environmentId) {
-                            val probeSubId = onSendKeepalivePing()
-                            if (probeSubId == null) {
-                                onKeepaliveTimeout()
-                                recycled = true
-                                break
-                            }
-                            activeProbeSubId = probeSubId
-                            awaitingPongDeadlineMs = afterDelay + DEFAULT_KEEPALIVE_PONG_TIMEOUT_MS
-                        }
-                        is SupervisorAction.ProbeSocket -> if (action.environmentId == environmentId) {
-                            val probeSubId = onSendKeepalivePing()
-                            if (probeSubId == null) {
-                                onKeepaliveTimeout()
-                                recycled = true
-                                break
-                            }
-                            activeProbeSubId = probeSubId
-                            awaitingPongDeadlineMs = afterDelay + DEFAULT_KEEPALIVE_PONG_TIMEOUT_MS
-                        }
-                        is SupervisorAction.CloseSocket -> if (action.environmentId == environmentId) {
-                            if (action.reason == SupervisorEvictionKind.KEEPALIVE_TIMEOUT) {
-                                onKeepaliveTimeout()
-                            } else {
-                                onDirectEvicted(action.reason)
-                            }
-                            recycled = true
-                            break
-                        }
-                        else -> Unit
-                    }
-                }
-                if (recycled) break
+                dispatchSupervisorActions(actions, afterDelay)
             }
         }
-        keepaliveJobs[environmentId] = job
-        if (!foreground) cancelKeepaliveMonitor(environmentId)
+    }
+
+    private fun syncMonitorsAndFocus(now: Long) {
+        val activeEnv = activeEnvironmentIdProvider()?.takeIf { it.isNotBlank() }
+        if (activeEnv != null && activeEnv != lastFocusedEnvId) {
+            lastFocusedEnvId = activeEnv
+            val focusActions = supervisor.focusHost(activeEnv, now)
+            dispatchSupervisorActions(focusActions, now)
+        }
+        for ((envId, monitor) in socketMonitors.entries.toList()) {
+            if (!monitor.isSameSocketConnected()) {
+                unregisterKeepaliveMonitor(envId)
+                continue
+            }
+            val latestInbound = monitor.lastInboundMsProvider()
+            val prevInbound = lastSyncedInboundByEnv[envId] ?: 0L
+            if (latestInbound > prevInbound) {
+                lastSyncedInboundByEnv[envId] = latestInbound
+                val hadOutstandingKeepalive = activeProbeSubIdByEnv.remove(envId)
+                awaitingPongDeadlineByEnv.remove(envId)
+                supervisor.onSocketActivity(envId, latestInbound)
+                if (hadOutstandingKeepalive != null) {
+                    // Keepalive pong proves liveness, NOT application activity: do NOT extend Direct idle (P1-2b).
+                    monitor.onPongReceived(hadOutstandingKeepalive)
+                } else if (envId != homeHostId) {
+                    val idleMs = if (monitor.isDirectLan) DIRECT_LAN_IDLE_CLOSE_MS else DIRECT_RELAY_IDLE_CLOSE_MS
+                    directIdleDeadlineByEnv[envId] = latestInbound + idleMs
+                }
+            }
+        }
+    }
+
+    private fun evictExpiredDirectIdlePeers(now: Long) {
+        for ((envId, deadline) in directIdleDeadlineByEnv.entries.toList()) {
+            if (envId == homeHostId || now < deadline) continue
+            val monitor = socketMonitors[envId] ?: continue
+            if (!monitor.isSameSocketConnected()) {
+                unregisterKeepaliveMonitor(envId)
+                continue
+            }
+            unregisterKeepaliveMonitor(envId)
+            supervisor.requestDisconnect(envId)
+            monitor.onDirectEvicted(SupervisorEvictionKind.IDLE)
+        }
+    }
+
+    private fun computeNextFleetWakeMs(now: Long): Long {
+        var minWait = keepaliveIntervalMs
+        var hasDirectPeer = false
+        for ((envId, _) in socketMonitors.entries) {
+            if (envId != homeHostId) hasDirectPeer = true
+            val pongDeadline = awaitingPongDeadlineByEnv[envId]
+            if (pongDeadline != null) {
+                minWait = minOf(minWait, (pongDeadline - now).coerceAtLeast(1L))
+            } else {
+                val lastInbound = lastSyncedInboundByEnv[envId] ?: now
+                val elapsed = (now - lastInbound).coerceAtLeast(0L)
+                minWait = minOf(minWait, (keepaliveIntervalMs - elapsed).coerceAtLeast(1L))
+            }
+            val idleDeadline = directIdleDeadlineByEnv[envId]
+            if (idleDeadline != null) {
+                minWait = minOf(minWait, (idleDeadline - now).coerceAtLeast(1L))
+            }
+        }
+        // Only while an ephemeral Direct peer is open, step at <= 5s so returning focus to Home
+        // triggers 15s SwitchGrace promptly (Home-only stays at full 45s quiet keepalive!).
+        if (hasDirectPeer) {
+            minWait = minOf(minWait, DIRECT_MONITOR_STEP_MS)
+        }
+        return minWait.coerceAtLeast(1L)
     }
 
     fun retryOfflineHostsImmediately(reason: String, supersedePending: Boolean = true) {
@@ -407,7 +544,8 @@ internal class LiveGoatCoreClientReconnect(
         val now = nowMs()
         syncCatalog()
         if (reason == "network") {
-            supervisor.onNetworkPathChanged(now)
+            val netActions = supervisor.onNetworkPathChanged(now)
+            dispatchSupervisorActions(netActions, now)
         }
         val activeId = activeEnvironmentIdProvider()?.trim()?.takeIf { it.isNotEmpty() }
         val homeId = homeHostId
@@ -471,6 +609,7 @@ internal class LiveGoatCoreClientReconnect(
         const val DIRECT_SWITCH_GRACE_MS: Long = 15_000L
         const val DIRECT_BACKGROUND_CLOSE_MS: Long = 30_000L
         const val MOBILE_RESUME_SETTLE_MS: Long = 3_000L
+        const val DIRECT_MONITOR_STEP_MS: Long = 5_000L
         const val DEFAULT_STAGGER_WAVE_SIZE: Int = 4
         const val DEFAULT_STAGGER_WAVE_DELAY_MS: Long = 120L
 

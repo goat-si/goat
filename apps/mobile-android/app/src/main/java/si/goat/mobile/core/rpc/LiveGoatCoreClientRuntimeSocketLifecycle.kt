@@ -26,6 +26,7 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
     private const val WS_CLOSE_REVOKED: Int = 4401
     private const val WS_CLOSE_OVER_CAP: Int = LiveGoatCoreClientReconnect.WS_CLOSE_OVER_CAP
     private const val KEEPALIVE_TIMEOUT_REASON: String = "keepalive_timeout"
+    private const val KEEPALIVE_SEND_FAILED_REASON: String = "keepalive_send_failed"
 
     private val INITIAL_HOST_TOPICS: List<Pair<String, String>> = listOf(
         "ws:projects" to LiveGoatCoreClient.TOPIC_SUBSCRIBE_PROJECTS,
@@ -136,7 +137,7 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
         rt.latestEpochByEnv[envId] = resolvedEpoch
         rt.pendingSockets.remove(envId, socketId)
         rt.lastRefusalReasonByEnv.remove(envId)
-        rt.reconnect.onConnected(envId, nowMs)
+        rt.reconnect.onConnected(envId, nowMs, managedByDial = rt.managedHosts.contains(envId))
 
         val attached = LiveGoatCoreClientRuntime.AttachedSocket(envId, socketId, resolvedEpoch)
         rt.attachedSockets[envId] = attached
@@ -171,50 +172,76 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
         attached: LiveGoatCoreClientRuntime.AttachedSocket,
     ) {
         val envId = attached.environmentId
-        rt.reconnect.startKeepaliveMonitor(
-            environmentId = envId,
-            isSameSocketConnected = { rt.attachedSockets[envId] == attached },
-            lastInboundMsProvider = { rt.lastInboundFrameMsByEnv[envId] ?: 0L },
-            onSendKeepalivePing = {
-                val probeSeq = rt.zombieProbeCounter.getAndIncrement()
-                val probeSubId = "keepalive-$envId-$probeSeq"
-                val pingFrame = JSONObject()
-                    .put("type", LiveGoatCoreClient.TOPIC_SUBSCRIBE_HOST_STATUS)
-                    .put("subId", probeSubId)
-                if (rt.sendFireAndForgetFrame(envId, pingFrame)) probeSubId else null
-            },
-            onPongReceived = { probeSubId ->
-                rt.unsubscribeOnHost(envId, probeSubId)
-            },
-            onKeepaliveTimeout = {
-                synchronized(rt.dialLock(envId)) {
-                    if (rt.attachedSockets[envId] != attached) return@synchronized
-                    GoatCoreLog.w("Quiet keepalive pong timeout env=$envId socket=${attached.socketId}; recycling")
-                    runCatching { rt.bridge.closePenSocket(attached.socketId, 1006, KEEPALIVE_TIMEOUT_REASON) }
-                    handleTerminalSocketClose(
-                        rt = rt,
-                        envId = envId,
-                        socketId = attached.socketId,
-                        attachmentEpoch = attached.attachmentEpoch,
-                        closeCode = 1006,
-                        explicitRefusalReason = KEEPALIVE_TIMEOUT_REASON,
-                    )
-                }
-            },
-            onDirectEvicted = { reason ->
-                GoatCoreLog.i("Evicting ephemeral direct socket env=$envId reason=$reason")
-                evictManagedSocket(rt, envId, reason.name.lowercase())
-            },
+        val host = rt.hostLookup(envId)
+        val isDirectLan = host?.routeKind == ConnectionRouteKind.DIRECT_LAN ||
+            host?.routeKind == ConnectionRouteKind.TAILSCALE
+        rt.reconnect.registerKeepaliveMonitor(
+            LiveGoatCoreClientReconnect.SocketMonitor(
+                environmentId = envId,
+                isDirectLan = isDirectLan,
+                isSameSocketConnected = { rt.attachedSockets[envId] == attached },
+                lastInboundMsProvider = { rt.lastInboundFrameMsByEnv[envId] ?: 0L },
+                onSendKeepalivePing = {
+                    val probeSeq = rt.zombieProbeCounter.getAndIncrement()
+                    val probeSubId = "keepalive-$envId-$probeSeq"
+                    val pingFrame = JSONObject()
+                        .put("type", LiveGoatCoreClient.TOPIC_SUBSCRIBE_HOST_STATUS)
+                        .put("subId", probeSubId)
+                    if (rt.sendFireAndForgetFrame(envId, pingFrame)) probeSubId else null
+                },
+                onPongReceived = { probeSubId ->
+                    rt.unsubscribeOnHost(envId, probeSubId)
+                },
+                onKeepaliveTimeout = {
+                    synchronized(rt.dialLock(envId)) {
+                        if (rt.attachedSockets[envId] != attached) return@synchronized
+                        GoatCoreLog.w("Quiet keepalive pong timeout env=$envId socket=${attached.socketId}; recycling")
+                        runCatching { rt.bridge.closePenSocket(attached.socketId, 1006, KEEPALIVE_TIMEOUT_REASON) }
+                        handleTerminalSocketClose(
+                            rt = rt,
+                            envId = envId,
+                            socketId = attached.socketId,
+                            attachmentEpoch = attached.attachmentEpoch,
+                            closeCode = 1006,
+                            explicitRefusalReason = KEEPALIVE_TIMEOUT_REASON,
+                        )
+                    }
+                },
+                onKeepaliveSendFailed = {
+                    synchronized(rt.dialLock(envId)) {
+                        if (rt.attachedSockets[envId] != attached) return@synchronized
+                        GoatCoreLog.w("Quiet keepalive ping send failed env=$envId socket=${attached.socketId}; recycling")
+                        runCatching { rt.bridge.closePenSocket(attached.socketId, 1006, KEEPALIVE_SEND_FAILED_REASON) }
+                        handleTerminalSocketClose(
+                            rt = rt,
+                            envId = envId,
+                            socketId = attached.socketId,
+                            attachmentEpoch = attached.attachmentEpoch,
+                            closeCode = 1006,
+                            explicitRefusalReason = KEEPALIVE_SEND_FAILED_REASON,
+                        )
+                    }
+                },
+                onDirectEvicted = { reason ->
+                    GoatCoreLog.i("Evicting ephemeral direct socket env=$envId reason=$reason")
+                    evictManagedSocket(rt, envId, reason.name.lowercase())
+                },
+            ),
         )
     }
 
+    /**
+     * Lock-free cross-environment eviction (P0-1): never acquires `dialLock(envId)` while a caller
+     * may already hold `dialLock(otherEnvId)`, eliminating ABBA deadlock cleanly using atomic
+     * `ConcurrentHashMap.remove` operations.
+     */
     private fun evictManagedSocket(
         rt: LiveGoatCoreClientRuntime,
         envId: String,
         reason: String,
-    ) = synchronized(rt.dialLock(envId)) {
+    ) {
         rt.reconnect.cancelPendingTimer(envId)
-        rt.reconnect.cancelKeepaliveMonitor(envId)
+        rt.reconnect.unregisterKeepaliveMonitor(envId)
         val active = rt.attachedSockets.remove(envId)
         val pending = rt.pendingSockets.remove(envId)
         rt.activeTransportPathByEnv.remove(envId)

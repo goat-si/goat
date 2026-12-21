@@ -540,15 +540,40 @@ private class FallbackSupervisorFleetBinding(
             for ((envId, entry) in hosts) {
                 if (entry.revoked) continue
                 val st = entry.state
-                if (st is SupervisorHostState.Connected &&
-                    (nowMs - st.lastActivityAtMs) >= LiveGoatCoreClientReconnect.QUIET_RESUME_MS
-                ) {
-                    if (entry.awaitingPongDeadlineMs == null) {
-                        entry.awaitingPongDeadlineMs = nowMs + LiveGoatCoreClientReconnect.DEFAULT_KEEPALIVE_PONG_TIMEOUT_MS
+                if (st is SupervisorHostState.Connected) {
+                    if ((nowMs - st.lastActivityAtMs) >= LiveGoatCoreClientReconnect.QUIET_RESUME_MS) {
+                        if (entry.awaitingPongDeadlineMs == null) {
+                            entry.awaitingPongDeadlineMs = nowMs + LiveGoatCoreClientReconnect.DEFAULT_KEEPALIVE_PONG_TIMEOUT_MS
+                        }
+                        actions += SupervisorAction.ProbeSocket(envId, st.socketId)
                     }
-                    actions += SupervisorAction.ProbeSocket(envId, st.socketId)
-                } else if (st is SupervisorHostState.Suspended && st.resumeDesired) {
-                    entry.attempt = 0
+                    continue
+                }
+                if (!entry.desired || st is SupervisorHostState.Connecting) continue
+                // Mirror Rust governor_lifecycle::reconcile_eligible_hosts (P1-4a): restore active
+                // CircuitOpen / 4430 Backoff deadlines out of Suspended instead of stranding offline.
+                val circuitUntil = entry.circuitOpenUntilMs
+                val overCapUntil = entry.overCapActiveUntil(nowMs)
+                when {
+                    circuitUntil != null && circuitUntil > nowMs -> {
+                        entry.state = SupervisorHostState.CircuitOpen(
+                            openedAtMs = nowMs,
+                            cooldownUntilMs = circuitUntil,
+                            consecutiveFailures = entry.consecutiveFailures,
+                            reason = entry.lastError.ifBlank { "circuit_open" },
+                        )
+                    }
+                    overCapUntil != null -> {
+                        entry.state = SupervisorHostState.Backoff(
+                            attempt = entry.attempt,
+                            retryAtMs = overCapUntil,
+                            lastError = "ERR_PEN_OVER_CAP",
+                        )
+                    }
+                    st is SupervisorHostState.Suspended && st.resumeDesired -> {
+                        entry.attempt = 0
+                        entry.state = SupervisorHostState.Disconnected
+                    }
                 }
             }
         }
@@ -561,6 +586,9 @@ private class FallbackSupervisorFleetBinding(
             if (!entry.revoked && entry.overCapActiveUntil(nowMs) == null) {
                 entry.consecutiveFailures = 0
                 entry.circuitOpenUntilMs = null
+                if (entry.state is SupervisorHostState.CircuitOpen) {
+                    entry.state = SupervisorHostState.Disconnected
+                }
             }
         }
         emptyList()
