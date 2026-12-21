@@ -68,6 +68,11 @@ public struct LibraryTabView: View {
         return { addEnvironment() }
     }
 
+    private var openNotesAction: (() -> Void)? {
+        guard navigator.canOpen(.notes) else { return nil }
+        return { navigator.navigate(.notes) }
+    }
+
     private var effectiveLocale: Locale {
         GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
     }
@@ -122,7 +127,8 @@ public struct LibraryTabView: View {
                 onSelectSegment: select,
                 onOpenProject: projectAction,
                 onOpenArtifact: artifactAction,
-                onAddEnvironment: addEnvironmentAction
+                onAddEnvironment: addEnvironmentAction,
+                onOpenNotes: openNotesAction
             )
         }
         .frame(maxHeight: .infinity, alignment: .top)

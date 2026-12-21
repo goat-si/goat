@@ -290,10 +290,11 @@ extension LiveGoatCoreClient {
         } else if hasProjectFilter, let projEnvID = requestedProjectEnvID, !projEnvID.isEmpty {
             targetEnvs = [projEnvID]
         } else {
-            targetEnvs = state.order.filter { envID in
+            let onlineEnvs = state.order.filter { envID in
                 let st = state.statuses[envID] ?? .offline
                 return st == .online || st == .degraded
             }
+            targetEnvs = onlineEnvs
         }
 
         let cacheKey = Self.pullRequestListCacheKey(request: request, targetEnvs: targetEnvs)
@@ -521,7 +522,13 @@ extension LiveGoatCoreClient {
     public func searchPullRequestFilterOptions(
         request: PullRequestFilterOptionsRequest
     ) async throws -> PullRequestFilterOptionsResult {
-        let envID = try resolveEnvironmentID(explicit: request.environmentIds.first)
+        let (order, statuses) = lock.withLock { (machineOrder, connectionStatusByEnv) }
+        let preferredEnv = PullRequestEnvironmentFallback.firstOnlineEnvironmentID(
+            candidates: request.environmentIds,
+            statuses: statuses,
+            fallbackOrder: order
+        )
+        let envID = try resolveEnvironmentID(explicit: preferredEnv)
         let panel = PanelTransportContext(
             transportEnvironmentID: envID,
             logicalEnvironmentID: envID,

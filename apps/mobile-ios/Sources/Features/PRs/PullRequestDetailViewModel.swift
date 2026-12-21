@@ -54,7 +54,7 @@ public struct PullRequestActionConfirmation: Identifiable, Sendable, Equatable {
 @Observable
 @MainActor
 public final class PullRequestDetailViewModel {
-    public let target: GoatPullRequestTarget
+    public private(set) var target: GoatPullRequestTarget
     public let coordinator: PullRequestCoordinatorStore
 
     public var selectedTab: PullRequestDetailTab
@@ -159,9 +159,30 @@ public final class PullRequestDetailViewModel {
         )
     }
 
+    /// Resolves an online fallback target when the requested PR host is offline and another
+    /// connected environment has a checkout of the same repository (RN `usePullRequestEnvironmentFallback.ts`).
+    public func applyOnlineFallback(
+        environments: [PullRequestEnvironmentOption],
+        projects: [PullRequestProjectOption]
+    ) -> Bool {
+        guard let fallback = PullRequestEnvironmentFallback.resolveDetailFallback(
+            target: target,
+            environments: environments,
+            projects: projects
+        ) else {
+            return false
+        }
+        target = fallback
+        return true
+    }
+
     // MARK: - Loading & Refresh
 
     public func loadAll() async {
+        await performLoadAll(allowOnlineFallback: true)
+    }
+
+    private func performLoadAll(allowOnlineFallback: Bool) async {
         loadGeneration &+= 1
         stackGeneration &+= 1
         let generation = loadGeneration
@@ -189,6 +210,29 @@ public final class PullRequestDetailViewModel {
         let threadsResult = await threadsRes
         let guideResult = await guideRes
         guard generation == loadGeneration else { return }
+
+        let needsOnlineFallback: Bool = {
+            switch detailResult {
+            case .success(let loaded): return !loaded.isConnected
+            case .failure: return true
+            }
+        }()
+        if allowOnlineFallback, needsOnlineFallback,
+           let page = try? await client.loadPullRequestList(
+               request: PullRequestListRequest(
+                   environmentId: nil,
+                   controls: .defaultControls,
+                   query: "",
+                   cursor: nil,
+                   limit: 1,
+                   refresh: false
+               )
+           ),
+           generation == loadGeneration,
+           applyOnlineFallback(environments: page.environments, projects: page.projects) {
+            await performLoadAll(allowOnlineFallback: false)
+            return
+        }
 
         switch detailResult {
         case .success(let loaded):

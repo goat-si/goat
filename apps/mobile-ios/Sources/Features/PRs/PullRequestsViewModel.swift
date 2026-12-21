@@ -279,7 +279,7 @@ public final class PullRequestsViewModel {
         await performLoad(refresh: refresh, scheduledToken: nil)
     }
 
-    private func performLoad(refresh: Bool, scheduledToken: UInt64?) async {
+    private func performLoad(refresh: Bool, scheduledToken: UInt64?, allowOnlineFallback: Bool = true) async {
         guard !Task.isCancelled else { return }
         if let scheduledToken {
             guard activeScheduledLoadToken == scheduledToken else { return }
@@ -299,8 +299,9 @@ public final class PullRequestsViewModel {
         }
         loadMoreError = nil
 
+        let requestedEnvID = selectedEnvironmentId
         let request = PullRequestListRequest(
-            environmentId: selectedEnvironmentId,
+            environmentId: requestedEnvID,
             controls: activeControls,
             query: trimmedQuery,
             cursor: nil,
@@ -315,6 +316,17 @@ public final class PullRequestsViewModel {
                 return
             }
             guard gen == listGeneration else { return }
+            if allowOnlineFallback,
+               let requestedEnvID,
+               let fallbackEnv = PullRequestEnvironmentFallback.resolveListEnvironment(
+                   selectedEnvironmentId: requestedEnvID,
+                   environments: page.environments
+               ),
+               fallbackEnv != requestedEnvID {
+                preferences.selectEnvironment(fallbackEnv)
+                await performLoad(refresh: refresh, scheduledToken: nil, allowOnlineFallback: false)
+                return
+            }
             applyPageLocally(page, appending: false)
             await syncAndFilterOffMainActor(replacingAll: true)
             guard gen == listGeneration else { return }

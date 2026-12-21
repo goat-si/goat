@@ -1,0 +1,569 @@
+import Foundation
+import XCTest
+@testable import GoatMobileiOSCore
+
+/// Build 17 Wave-1 Lane D+E red-first verification suite covering:
+/// 1. P0 S5-02 Foreground Push Suppression (`ForegroundNotificationPolicy` / `GoatAppDelegate`)
+/// 2. P0 S3-02 Multi-Host OS Badge Guard (`MultiHostBadgeCoordinator` / `GoatAppDelegate`)
+/// 3. P0 S1-01 `onScreen` Presence Tracking (`OnScreenPresenceResolver` / `GoatAppRootView`)
+/// 4. P1 Library Parity (Online-machine fallback for Library & PullRequests, real Bot Notes footer
+///    + Notes reachability, Bot Files access, and Archived thread delete in Library).
+@MainActor
+final class Build17LibraryPushBadgeTests: XCTestCase {
+    // MARK: - 1. P0 S5-02 Foreground Push Suppression
+
+    func testForegroundPushSuppressionBlocksActiveThreadAndBotAndGeneralForegroundAlerts() {
+        let activePresence = ForegroundPresenceSnapshot(
+            isAppActive: true,
+            isVisible: true,
+            mode: "threads",
+            activeThreadIDs: [HostScopedThreadID.format(environmentID: "env-a", threadID: "thr-42")],
+            activeBotID: nil,
+            activeEnvironmentID: "env-a"
+        )
+
+        // Active thread alert while in foreground must be suppressed (RN foregroundNotificationBehavior.ts:70).
+        let threadPush: [AnyHashable: Any] = [
+            "kind": "turn_completed",
+            "environmentId": "env-a",
+            "threadId": "thr-42",
+        ]
+        XCTAssertEqual(
+            ForegroundNotificationPolicy.evaluate(
+                identifier: "apns-1",
+                userInfo: threadPush,
+                isRemotePush: true,
+                presence: activePresence
+            ),
+            .suppress
+        )
+
+        // Different thread while app is active in foreground must ALSO stay suppressed like RN.
+        let otherThreadPush: [AnyHashable: Any] = [
+            "kind": "needs_you",
+            "environmentId": "env-b",
+            "threadId": "thr-99",
+            "requestId": "req-9",
+        ]
+        XCTAssertEqual(
+            ForegroundNotificationPolicy.evaluate(
+                identifier: "apns-2",
+                userInfo: otherThreadPush,
+                isRemotePush: true,
+                presence: activePresence
+            ),
+            .suppress
+        )
+
+        // Bot reply while viewing that bot in foreground/inactive must be suppressed.
+        let botPresence = ForegroundPresenceSnapshot(
+            isAppActive: false,
+            isVisible: true,
+            mode: "bots",
+            activeThreadIDs: [HostScopedThreadID.format(environmentID: "env-a", threadID: "bot-thr-1")],
+            activeBotID: "main",
+            activeEnvironmentID: "env-a"
+        )
+        let botPush: [AnyHashable: Any] = [
+            "kind": "bot_reply",
+            "environmentId": "env-a",
+            "botId": "main",
+            "threadId": "bot-thr-1",
+        ]
+        XCTAssertEqual(
+            ForegroundNotificationPolicy.evaluate(
+                identifier: "apns-3",
+                userInfo: botPush,
+                isRemotePush: true,
+                presence: botPresence
+            ),
+            .suppress
+        )
+
+        // Background alert for a non-visible conversation shows banner & sound.
+        let backgroundPresence = ForegroundPresenceSnapshot(
+            isAppActive: false,
+            isVisible: false,
+            mode: "threads",
+            activeThreadIDs: [],
+            activeBotID: nil,
+            activeEnvironmentID: nil
+        )
+        XCTAssertEqual(
+            ForegroundNotificationPolicy.evaluate(
+                identifier: "apns-4",
+                userInfo: threadPush,
+                isRemotePush: true,
+                presence: backgroundPresence
+            ),
+            .showBannerAndSound
+        )
+
+        // Genuine local Settings test notification ALWAYS shows in foreground; spoofed remote push does not.
+        let testUserInfo: [AnyHashable: Any] = ["kind": SettingsTestNotification.kind]
+        XCTAssertEqual(
+            ForegroundNotificationPolicy.evaluate(
+                identifier: SettingsTestNotification.identifier,
+                userInfo: testUserInfo,
+                isRemotePush: false,
+                presence: activePresence
+            ),
+            .showBannerAndSound
+        )
+        XCTAssertEqual(
+            ForegroundNotificationPolicy.evaluate(
+                identifier: SettingsTestNotification.identifier,
+                userInfo: testUserInfo,
+                isRemotePush: true,
+                presence: activePresence
+            ),
+            .suppress,
+            "Spoofed remote push mimicking the Settings test notification must stay suppressed in foreground"
+        )
+
+        // Silent dismiss is always suppressed regardless of app state.
+        let silentDismiss: [AnyHashable: Any] = ["type": "dismiss", "threadId": "thr-42", "badgeCount": 0]
+        XCTAssertEqual(
+            ForegroundNotificationPolicy.evaluate(
+                identifier: "apns-5",
+                userInfo: silentDismiss,
+                isRemotePush: true,
+                presence: backgroundPresence
+            ),
+            .suppress
+        )
+    }
+
+    // MARK: - 2. P0 S3-02 Multi-Host OS Badge Guard
+
+    func testMultiHostBadgeGuardNeverClobbers20HostAggregateToZero() {
+        let recorder = Build17BadgeRecorder()
+        let coordinator = MultiHostBadgeCoordinator { count in
+            recorder.record(count)
+        }
+
+        // Build 20 online hosts + 1 offline host with stale inbox items.
+        var machines: [MachineSummary] = (1...20).map { idx in
+            MachineSummary(
+                id: "host-\(idx)",
+                name: "Host \(idx)",
+                transportLabel: "Direct LAN",
+                status: .online,
+                activeThreadCount: 1
+            )
+        }
+        machines.append(
+            MachineSummary(
+                id: "host-offline",
+                name: "Offline Mac",
+                transportLabel: "Pen Relay",
+                status: .offline,
+                activeThreadCount: 1
+            )
+        )
+
+        let inboxItems: [InboxDecisionItem] = [
+            InboxDecisionItem(id: "ask-1", threadID: "t1", kind: .approval, title: "A1", summary: "", requiresBiometricApproval: false, machineID: "host-1"),
+            InboxDecisionItem(id: "ask-2", threadID: "t2", kind: .approval, title: "A2", summary: "", requiresBiometricApproval: false, machineID: "host-2"),
+            InboxDecisionItem(id: "ask-3", threadID: "t3", kind: .approval, title: "A3", summary: "", requiresBiometricApproval: false, machineID: "host-2"),
+            InboxDecisionItem(id: "ask-4", threadID: "t4", kind: .approval, title: "A4", summary: "", requiresBiometricApproval: false, machineID: "host-7"),
+            // Parent-routed item must not inflate badge.
+            InboxDecisionItem(id: "ask-parent", threadID: "t5", kind: .approval, title: "Parent", summary: "", requiresBiometricApproval: false, machineID: "host-3", routedToParent: true),
+            // Offline host item must never leak into OS badge.
+            InboxDecisionItem(id: "ask-offline", threadID: "t6", kind: .approval, title: "Stale", summary: "", requiresBiometricApproval: false, machineID: "host-offline"),
+        ]
+
+        let initialTotal = coordinator.syncWorkspaceHosts(machines: machines, inboxItems: inboxItems)
+        XCTAssertEqual(initialTotal, 4, "20 online hosts have 1 + 2 + 1 = 4 actionable asks; offline + parent-routed excluded")
+        XCTAssertEqual(recorder.last, 4)
+
+        // Host-1 dismisses its single notification and reports badgeCount=0.
+        // Multi-host guard MUST keep aggregate at 3 (host-2: 2 + host-7: 1), NOT clobber to 0!
+        let afterHost1Dismiss = coordinator.applyHostDismiss(environmentID: "host-1", reportedBadgeCount: 0)
+        XCTAssertEqual(afterHost1Dismiss, 3)
+        XCTAssertEqual(coordinator.currentAggregateBadgeCount, 3)
+        XCTAssertEqual(recorder.last, 3)
+
+        // Host-15 (which already had 0) sends dismiss badgeCount=0 -> aggregate stays 3.
+        let afterHost15Dismiss = coordinator.applyHostDismiss(environmentID: "host-15", reportedBadgeCount: 0)
+        XCTAssertEqual(afterHost15Dismiss, 3)
+
+        // Anonymous silent dismiss with nil environmentID while 20 hosts are online MUST NOT clobber to 0.
+        let anonymousResult = coordinator.applyHostDismiss(environmentID: nil, reportedBadgeCount: 0)
+        XCTAssertNil(anonymousResult)
+        XCTAssertEqual(coordinator.currentAggregateBadgeCount, 3)
+
+        // Offline host dismiss reporting badgeCount=9 MUST NOT inject an offline count.
+        let offlineDismiss = coordinator.applyHostDismiss(environmentID: "host-offline", reportedBadgeCount: 9)
+        XCTAssertEqual(offlineDismiss, 3)
+
+        // Remaining hosts dismiss to 0 -> aggregate cleanly drops to 0.
+        XCTAssertEqual(coordinator.applyHostDismiss(environmentID: "host-2", reportedBadgeCount: 0), 1)
+        XCTAssertEqual(coordinator.applyHostDismiss(environmentID: "host-7", reportedBadgeCount: 0), 0)
+        XCTAssertEqual(recorder.last, 0)
+    }
+
+    func testNotificationEnvironmentIDExtractionFromUserInfoAndScopedThreadID() {
+        XCTAssertEqual(
+            MultiHostBadgeCoordinator.notificationEnvironmentID(from: ["environmentId": "env-mac-1"]),
+            "env-mac-1"
+        )
+        XCTAssertEqual(
+            MultiHostBadgeCoordinator.notificationEnvironmentID(from: ["data": ["machine_id": "env-linux-2"]]),
+            "env-linux-2"
+        )
+        let scoped = HostScopedThreadID.format(environmentID: "env-mac-3", threadID: "thr-88")
+        XCTAssertEqual(
+            MultiHostBadgeCoordinator.notificationEnvironmentID(from: [:], fallbackThreadID: scoped),
+            "env-mac-3"
+        )
+    }
+
+    // MARK: - 3. P0 S1-01 onScreen Presence Tracking
+
+    func testOnScreenPresenceTracksActiveThreadActiveBotAndSuppressesWhenHiddenOrInSettings() {
+        let bots = [
+            BotRosterItem(
+                id: "main",
+                name: "GOAT Bot",
+                roleSummary: "Main",
+                machineID: "env-studio",
+                activityState: .idle,
+                needsYou: false,
+                unreadCount: 0,
+                activeThreadID: "bot-session-1"
+            ),
+            BotRosterItem(
+                id: "ops",
+                name: "Ops Bot",
+                roleSummary: "Ops",
+                machineID: "env-linux",
+                activityState: .working,
+                needsYou: false,
+                unreadCount: 0,
+                activeThreadID: "ops-session-9"
+            ),
+        ]
+
+        // 1. Viewing a specific thread -> host-scoped activeThreadIDs contains that thread.
+        let threadRef = GoatThreadRef(environmentId: "env-studio", threadId: "thr-123")
+        let threadResolved = OnScreenPresenceResolver.resolve(
+            scenePhase: .active,
+            selectedTab: .threads,
+            isSettingsOpen: false,
+            path: [.thread(.existing(threadRef))],
+            presentations: [],
+            bots: bots
+        )
+        XCTAssertTrue(threadResolved.presence.focused)
+        XCTAssertTrue(threadResolved.presence.visible)
+        XCTAssertEqual(
+            threadResolved.presence.activeThreadIDs,
+            [HostScopedThreadID.format(environmentID: "env-studio", threadID: "thr-123")]
+        )
+        XCTAssertNil(threadResolved.foregroundSnapshot.activeBotID)
+
+        // 2. Viewing a GOAT Bot chat -> resolves bot's session thread into activeThreadIDs AND tracks activeBotID!
+        let botResolved = OnScreenPresenceResolver.resolve(
+            scenePhase: .active,
+            selectedTab: .bots,
+            isSettingsOpen: false,
+            path: [.goatBot(botId: "ops", rosterEnvironmentId: "env-linux")],
+            presentations: [],
+            bots: bots
+        )
+        XCTAssertEqual(
+            botResolved.presence.activeThreadIDs,
+            [HostScopedThreadID.format(environmentID: "env-linux", threadID: "ops-session-9")]
+        )
+        XCTAssertEqual(botResolved.foregroundSnapshot.activeBotID, "ops")
+        XCTAssertEqual(botResolved.foregroundSnapshot.activeEnvironmentID, "env-linux")
+
+        // 3. Viewing main GOAT Bot (botId: nil) -> resolves first/main bot's session thread.
+        let mainBotResolved = OnScreenPresenceResolver.resolve(
+            scenePhase: .active,
+            selectedTab: .bots,
+            isSettingsOpen: false,
+            path: [.goatBot(botId: nil, rosterEnvironmentId: nil)],
+            presentations: [],
+            bots: bots
+        )
+        XCTAssertEqual(
+            mainBotResolved.presence.activeThreadIDs,
+            [HostScopedThreadID.format(environmentID: "env-studio", threadID: "bot-session-1")]
+        )
+        XCTAssertEqual(mainBotResolved.foregroundSnapshot.activeBotID, "main")
+
+        // 4. Opening Settings clears activeThreadIDs so pushes are not falsely suppressed as on-screen.
+        let settingsResolved = OnScreenPresenceResolver.resolve(
+            scenePhase: .active,
+            selectedTab: .threads,
+            isSettingsOpen: true,
+            path: [.thread(.existing(threadRef))],
+            presentations: [],
+            bots: bots
+        )
+        XCTAssertEqual(settingsResolved.presence.mode, "settings")
+        XCTAssertEqual(settingsResolved.presence.activeThreadIDs, [])
+
+        // 5. Going to background clears activeThreadIDs and sets focused/visible = false.
+        let bgResolved = OnScreenPresenceResolver.resolve(
+            scenePhase: .background,
+            selectedTab: .bots,
+            isSettingsOpen: false,
+            path: [.goatBot(botId: "ops", rosterEnvironmentId: "env-linux")],
+            presentations: [],
+            bots: bots
+        )
+        XCTAssertFalse(bgResolved.presence.focused)
+        XCTAssertFalse(bgResolved.presence.visible)
+        XCTAssertEqual(bgResolved.presence.activeThreadIDs, [])
+    }
+
+    // MARK: - 4A. P1 Online-Machine Fallback (Library & PullRequests)
+
+    func testLibraryAndProjectsManagerOnlineMachineFallback() async {
+        // LibraryTabModel: remote machine never overwrites lastMachineID, and onlineFallbackMachine picks online host.
+        let store = InMemoryLibraryMachineStore()
+        let model = LibraryTabModel(store: store)
+        let offline = MachineSummary(id: "env-off", name: "Offline Mac", transportLabel: "Pen Relay", status: .offline, activeThreadCount: 0)
+        let connecting = MachineSummary(id: "env-conn", name: "Connecting Mac", transportLabel: "Pen Relay", status: .connecting, activeThreadCount: 0)
+        let online = MachineSummary(id: "env-on", name: "Online Studio", transportLabel: "Direct LAN", status: .online, activeThreadCount: 2)
+
+        model.chooseMachine("goat2-remote:peer-1", sharedID: nil)
+        XCTAssertNil(store.lastMachineID(), "Remote peer selection must never overwrite last browsable Library machine")
+
+        XCTAssertEqual(
+            model.onlineFallbackMachine(in: [offline, connecting, online], current: offline)?.id,
+            "env-on"
+        )
+        XCTAssertEqual(
+            LibraryTabModel.orderedMachines([offline, connecting, online]).map(\.id),
+            ["env-on", "env-conn", "env-off"]
+        )
+
+        // ProjectsManagerViewModel: refresh must prefer online environment instead of defaulting to first offline host.
+        let projectsClient = Build17StubProjectsManagerClient(environments: [
+            AddProjectEnvironment(id: "env-off", label: "Offline Mac", isConnected: false, canOperate: false, canWriteSourceControl: false),
+            AddProjectEnvironment(id: "env-on", label: "Online Studio", isConnected: true, canOperate: true, canWriteSourceControl: true),
+        ])
+        let projectsVM = ProjectsManagerViewModel(client: projectsClient)
+        await projectsVM.refresh()
+        XCTAssertEqual(projectsVM.selectedEnvironmentID, "env-on")
+    }
+
+    func testPullRequestOnlineEnvironmentFallbackForListAndDetail() {
+        let environments = [
+            PullRequestEnvironmentOption(id: "env-off", label: "Offline Mac", isConnected: false),
+            PullRequestEnvironmentOption(id: "env-on", label: "Online Studio", isConnected: true),
+        ]
+        let projects = [
+            PullRequestProjectOption(environmentId: "env-off", projectId: "proj-off", name: "goat"),
+            PullRequestProjectOption(environmentId: "env-on", projectId: "proj-on", name: "goat"),
+        ]
+
+        // List fallback: stale offline preference falls back to online environment instead of dead-ending offline.
+        XCTAssertEqual(
+            PullRequestEnvironmentFallback.resolveListEnvironment(
+                selectedEnvironmentId: "env-off",
+                environments: environments
+            ),
+            "env-on"
+        )
+
+        // When ALL environments are offline, preserve the selected environment so .environmentOffline shows honestly.
+        let allOffline = [
+            PullRequestEnvironmentOption(id: "env-off", label: "Offline Mac", isConnected: false),
+        ]
+        XCTAssertEqual(
+            PullRequestEnvironmentFallback.resolveListEnvironment(
+                selectedEnvironmentId: "env-off",
+                environments: allOffline
+            ),
+            "env-off"
+        )
+
+        // Detail fallback: offline target falls back to online environment with matching repo/project.
+        let offlineTarget = GoatPullRequestTarget(
+            environmentId: "env-off",
+            projectId: "proj-off",
+            repository: "goat-si/goat",
+            number: 6941,
+            host: "github.com"
+        )
+        let fallbackTarget = PullRequestEnvironmentFallback.resolveDetailFallback(
+            target: offlineTarget,
+            environments: environments,
+            projects: projects
+        )
+        XCTAssertEqual(fallbackTarget?.environmentId, "env-on")
+        XCTAssertEqual(fallbackTarget?.projectId, "proj-on")
+        XCTAssertEqual(fallbackTarget?.repository, "goat-si/goat")
+        XCTAssertEqual(fallbackTarget?.number, 6941)
+    }
+
+    // MARK: - 4B, 4C, 4D. Real Bot Notes Footer, Bot Files Access & Archived Thread Delete in Library
+
+    func testLibraryBotNotesFooterLoadsRealNotesAndTracksCurrentVsReplaced() async {
+        let client = Build17StubLibraryClient(
+            botNotes: BotNotesSnapshot(
+                revision: "rev-7",
+                notes: [
+                    BotNoteEntry(index: 0, date: "2026-12-20", text: "Old rule", replacedBy: 1),
+                    BotNoteEntry(index: 1, date: "2026-12-21", text: "Reply in Korean for chat", replaces: "Old rule"),
+                    BotNoteEntry(index: 2, date: "2026-12-21", text: "Keep PR diffs small"),
+                ],
+                truncated: true
+            ),
+            botFiles: [],
+            archivedThreads: []
+        )
+        let model = LibraryBotNotesFooterModel(client: client, machineID: "env-studio")
+        await model.load(connected: true)
+
+        XCTAssertEqual(model.currentNotes.map(\.text), ["Reply in Korean for chat", "Keep PR diffs small"])
+        XCTAssertEqual(model.replacedNotes.map(\.text), ["Old rule"])
+        XCTAssertTrue(model.isTruncated)
+    }
+
+    func testLibraryBotFilesModelLoadsFiltersByKindAndQuery() async {
+        let now = Date(timeIntervalSince1970: 1_766_300_000)
+        let client = Build17StubLibraryClient(
+            botNotes: BotNotesSnapshot(revision: nil, notes: []),
+            botFiles: [
+                LibraryBotFileEntry(relativePath: "charts/latency.png", sizeBytes: 42_000, updatedAt: now),
+                LibraryBotFileEntry(relativePath: "reports/audit.md", sizeBytes: 8_192, updatedAt: now.addingTimeInterval(-86_400 * 10)),
+            ],
+            archivedThreads: []
+        )
+        let model = LibraryBotFilesModel(client: client, machineID: "env-studio")
+        await model.load(connected: true)
+
+        XCTAssertEqual(model.filteredFiles(searchQuery: "").count, 2)
+        model.filter = .media
+        XCTAssertEqual(model.filteredFiles(searchQuery: "").map(\.name), ["latency.png"])
+        model.filter = .files
+        XCTAssertEqual(model.filteredFiles(searchQuery: "").map(\.name), ["audit.md"])
+        model.filter = .all
+        XCTAssertEqual(model.filteredFiles(searchQuery: "latency").map(\.name), ["latency.png"])
+    }
+
+    func testLibraryArchivedThreadsDeleteRemovesConfirmedThreadAndPreservesOnFailure() async {
+        let t1 = ThreadSummary(
+            id: "env-studio::thr-arch-1",
+            title: "Old migration",
+            projectName: "goat2",
+            machineName: "Mac Studio",
+            previewText: "",
+            runState: .idle,
+            unreadCount: 0,
+            isPinned: false,
+            isArchived: true,
+            machineID: "env-studio"
+        )
+        let t2 = ThreadSummary(
+            id: "env-studio::thr-arch-2",
+            title: "Release notes",
+            projectName: "goat2",
+            machineName: "Mac Studio",
+            previewText: "",
+            runState: .idle,
+            unreadCount: 0,
+            isPinned: false,
+            isArchived: true,
+            machineID: "env-studio"
+        )
+        let client = Build17StubLibraryClient(
+            botNotes: BotNotesSnapshot(revision: nil, notes: []),
+            botFiles: [],
+            archivedThreads: [t1, t2]
+        )
+        let model = LibraryArchivedThreadsModel(client: client, machineID: "env-studio")
+        await model.load()
+        XCTAssertEqual(model.threads.map(\.id), [t1.id, t2.id])
+
+        model.requestDelete(t1)
+        XCTAssertEqual(model.pendingDelete?.id, t1.id)
+        await model.confirmDelete(connected: true)
+        XCTAssertNil(model.pendingDelete)
+        XCTAssertEqual(model.threads.map(\.id), [t2.id])
+        let deleted = await client.deletedThreadIDs
+        XCTAssertEqual(deleted, [t1.id])
+
+        // Error path must retain the row and expose an error message.
+        await client.setDeleteError(GoatCoreError.rpcFailure(message: "permission denied"))
+        model.requestDelete(t2)
+        await model.confirmDelete(connected: true)
+        XCTAssertEqual(model.threads.map(\.id), [t2.id])
+        XCTAssertNotNil(model.errorMessage)
+    }
+}
+
+// MARK: - Test Doubles
+
+private final class Build17BadgeRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [Int] = []
+    func record(_ count: Int) { lock.withLock { values.append(count) } }
+    var last: Int? { lock.withLock { values.last } }
+}
+
+private final class Build17StubProjectsManagerClient: ProjectsManagerClient, @unchecked Sendable {
+    private let envs: [AddProjectEnvironment]
+    init(environments: [AddProjectEnvironment]) { self.envs = environments }
+    func loadProjects() async throws -> [ManagedProjectGroup] { [] }
+    func loadEnvironments() async throws -> [AddProjectEnvironment] { envs }
+    func setPinned(groupID: String, pinned: Bool) async throws {}
+    func setArchived(groupID: String, archived: Bool) async throws {}
+    func rename(groupID: String, title: String) async throws {}
+    func remove(groupID: String) async throws {}
+    func removeMembers(groupID: String, members: [ManagedProjectMember]) async throws {}
+    func setThreadEnvMode(groupID: String, mode: ProjectThreadEnvMode) async throws {}
+    func setSubmoduleMode(groupID: String, mode: ProjectWorktreeSubmoduleMode) async throws {}
+    func addLocalProject(environmentID: String, path: String) async throws -> ManagedProjectGroup {
+        throw GoatCoreError.rpcFailure(message: "unused")
+    }
+    func cloneRepository(environmentID: String, remoteURL: String, destinationPath: String) async throws -> ManagedProjectGroup {
+        throw GoatCoreError.rpcFailure(message: "unused")
+    }
+    func startProjectClone(environmentID: String, projectID: String, title: String, remoteURL: String, destinationPath: String) async throws -> String { "" }
+    func waitForProject(environmentID: String, projectID: String, timeoutMs: Int) async -> ManagedProjectGroup? { nil }
+    func createNewProject(environmentID: String, name: String) async throws -> NewProjectCreation {
+        throw GoatCoreError.rpcFailure(message: "unused")
+    }
+    func publishRepository(environmentID: String, cwd: String, providerID: String, repository: String) async throws {}
+    func lookupRepository(environmentID: String, providerID: String, query: String) async throws -> AddProjectRepositoryRef {
+        throw GoatCoreError.rpcFailure(message: "unused")
+    }
+}
+
+private actor Build17StubLibraryClient: GoatLibraryClientProtocol {
+    private let botNotes: BotNotesSnapshot
+    private let botFiles: [LibraryBotFileEntry]
+    private var archived: [ThreadSummary]
+    private(set) var deletedThreadIDs: [String] = []
+    private var deleteError: (any Error)?
+
+    init(botNotes: BotNotesSnapshot, botFiles: [LibraryBotFileEntry], archivedThreads: [ThreadSummary]) {
+        self.botNotes = botNotes
+        self.botFiles = botFiles
+        self.archived = archivedThreads
+    }
+
+    func setDeleteError(_ error: (any Error)?) { deleteError = error }
+
+    func loadLibraryProjects(machineID: String) async -> [LibraryProject] { [] }
+    func loadPhoneCapabilities(machineID: String) async throws -> [String]? { [] }
+    func loadHostMemorySnapshot(machineID: String) async throws -> HostMemorySnapshot { .unavailable }
+    func readHostMemoryFile(machineID: String, path: String) async throws -> HostMemoryFileDocument {
+        throw HostMemoryLocalError.readUnavailable
+    }
+    func loadBotNotes(machineID: String, botID: String) async throws -> BotNotesSnapshot { botNotes }
+    func loadBotFiles(machineID: String) async throws -> [LibraryBotFileEntry] { botFiles }
+    func loadArchivedThreads(machineID: String) async -> [ThreadSummary] { archived }
+    func deleteArchivedThread(machineID: String, threadID: String) async throws {
+        if let deleteError { throw deleteError }
+        deletedThreadIDs.append(threadID)
+        archived.removeAll { $0.id == threadID }
+    }
+}
