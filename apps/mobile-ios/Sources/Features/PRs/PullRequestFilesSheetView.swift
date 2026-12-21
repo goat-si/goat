@@ -81,7 +81,7 @@ public struct PullRequestFilesSheetContentView: View {
 
     public var body: some View {
         let groups = PullRequestFilterRules.groupFilesByDirectory(visibleFiles)
-        return VStack(alignment: .leading, spacing: 0) {
+        return LazyVStack(alignment: .leading, spacing: 0) {
             if let unavailableMessage {
                 Text(unavailableMessage)
                     .font(GoatTokens.Typography.body)
