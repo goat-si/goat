@@ -262,15 +262,6 @@ pub(super) fn store_error(e: StoreError) -> crate::api::CommandError {
     }
 }
 
-pub(super) fn first_line_title(text: &str) -> String {
-    let line = text
-        .lines()
-        .find(|l| !l.trim().is_empty())
-        .unwrap_or("New thread")
-        .trim();
-    goat2_contracts::text::clamp_chars(line, 80)
-}
-
 pub(super) fn args_of(frame: &Command) -> Value {
     let mut value = serde_json::to_value(frame).unwrap_or(Value::Null);
     if let Some(obj) = value.as_object_mut() {

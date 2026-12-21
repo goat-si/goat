@@ -25,6 +25,9 @@ public final class UsageViewModel {
     private var choice: UsageTab?
     private var scopeIsFleet = false
     private var reloadGeneration = 0
+    @ObservationIgnored private var rangeReloadTask: Task<Void, Never>?
+    @ObservationIgnored private var activeRangeReloadToken: UInt64?
+    @ObservationIgnored private var nextRangeReloadToken: UInt64 = 0
     /// The time the current window was chosen. A range change or refresh reads the clock again, like RN's
     /// usageRangeWindow(range) in selectWindow and refreshWindow (UsageRouteScreen.tsx:372-391).
     public private(set) var now: Date
@@ -212,15 +215,39 @@ public final class UsageViewModel {
         selectedPeer = peer
     }
 
-    /// Selecting a range loads that window, like RN's windowSelection feeding useUsage. The returned task lets a
-    /// caller await the load; views ignore it.
+    /// Selecting a range loads that window, like RN's windowSelection feeding useUsage. Cancels any superseded
+    /// range load task before starting the next. The returned task lets a caller await the load; views ignore it.
     @discardableResult
     public func selectRange(_ range: UsageRange) -> Task<Void, Never>? {
         self.range = range
         selectedDayKey = nil
         now = clock()
+        rangeReloadTask?.cancel()
+        rangeReloadTask = nil
+        activeRangeReloadToken = nil
         guard let service else { return nil }
-        return Task { await reload(service, refreshing: false) }
+        nextRangeReloadToken &+= 1
+        let token = nextRangeReloadToken
+        activeRangeReloadToken = token
+        let task = Task { [weak self] in
+            guard let self, !Task.isCancelled, self.activeRangeReloadToken == token else { return }
+            defer {
+                if self.activeRangeReloadToken == token {
+                    self.rangeReloadTask = nil
+                    self.activeRangeReloadToken = nil
+                }
+            }
+            await self.reload(service, refreshing: false)
+        }
+        rangeReloadTask = task
+        return task
+    }
+
+    /// Cancels any in-flight range reload task (e.g. when the Usage screen disappears).
+    public func cancelPendingLoad() {
+        rangeReloadTask?.cancel()
+        rangeReloadTask = nil
+        activeRangeReloadToken = nil
     }
 
     /// The clock now, for limits: freshness and countdowns follow the minute (RN useNowMinuteMs), while the
@@ -285,12 +312,15 @@ public final class UsageViewModel {
     }
 
     public func loadIfNeeded() async {
-        guard let service, !isLoading, loadError == nil, snapshot.environments.isEmpty else { return }
+        guard let service, !isLoading, rangeReloadTask == nil, loadError == nil, snapshot.environments.isEmpty else { return }
         await reload(service, refreshing: false)
     }
 
     public func refresh() async {
         guard let service else { return }
+        rangeReloadTask?.cancel()
+        rangeReloadTask = nil
+        activeRangeReloadToken = nil
         now = clock()
         await reload(service, refreshing: true)
     }
@@ -308,6 +338,7 @@ public final class UsageViewModel {
     }
 
     private func reload(_ service: any UsageServiceProtocol, refreshing: Bool) async {
+        guard !Task.isCancelled else { return }
         reloadGeneration += 1
         let generation = reloadGeneration
         if refreshing {
@@ -317,10 +348,29 @@ public final class UsageViewModel {
         }
         do {
             let result = try await service.loadUsage(window: window, forceRefresh: refreshing)
-            guard generation == reloadGeneration else { return }
+            guard !Task.isCancelled, generation == reloadGeneration else {
+                if generation == reloadGeneration {
+                    isLoading = false
+                    isRefreshing = false
+                }
+                return
+            }
             snapshot = result
             loadError = nil
+        } catch is CancellationError {
+            if generation == reloadGeneration {
+                isLoading = false
+                isRefreshing = false
+            }
+            return
         } catch {
+            if Task.isCancelled {
+                if generation == reloadGeneration {
+                    isLoading = false
+                    isRefreshing = false
+                }
+                return
+            }
             guard generation == reloadGeneration else { return }
             loadError = error.localizedDescription
         }

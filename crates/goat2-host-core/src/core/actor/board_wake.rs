@@ -270,8 +270,9 @@ impl BoardEffects for Listener {
 impl Actor {
     /// [Msg::BoardWake]: automatic, admitted once per request id, never releasing a Stop or usage-limit
     /// hold. A board with a wake still queued keeps that one row (made urgent by an urgent wake).
-    /// Urgent deliveries (including direct owner updates) and goal wakes may steer. Any other
-    /// waits for the turn to end, so a working turn is not interrupted.
+    /// Urgent deliveries (including direct owner updates) and goal wakes may steer unless a pending
+    /// non-board-wake `Followup` turn sits ahead of them in the queue. Any other waits for the turn
+    /// to end, so a working turn is not interrupted and queued follow-up turns preserve FIFO order.
     pub(super) async fn board_wake(
         &mut self,
         mut input: NewInput,
@@ -282,19 +283,23 @@ impl Actor {
         }
         // Local and peer deliveries share the same automatic queue and restart marker.
         input.creation_source = Some(CreationSource::Server);
-        let mut queued = self.pending().into_iter();
-        let joins = queued.find(|q| thread_rules::same_board_wake(q, &input.text));
+        let pending = self.pending();
+        let joins = pending
+            .iter()
+            .find(|q| thread_rules::same_board_wake(q, &input.text))
+            .cloned();
         if let Some(q) = joins.filter(|_| !self.bot_conversation) {
-            if urgent {
+            if urgent && !self.urgent_wakes.contains(&q.input_id) {
                 self.urgent_wakes.push(q.input_id.clone());
             }
-            self.steer_board_wakes().await; // the row goes in now if it may and nothing holds it
+            self.steer_board_wakes().await; // steers only if no pending Followup barrier sits ahead
             return Ok(InputAck {
                 input_id: q.input_id,
                 run_id: None,
             });
         }
-        let steer = (urgent || self.goal_run()) && self.wake_may_steer();
+        let blocked_by_followup = pending.iter().any(thread_rules::is_followup_barrier);
+        let steer = (urgent || self.goal_run()) && self.wake_may_steer() && !blocked_by_followup;
         input.mode = Some(if steer {
             InputMode::Steer
         } else {
@@ -304,7 +309,9 @@ impl Actor {
         self.steering_watch_wake = steer;
         let accepted = self.accept_with(input, Vec::new(), true).await;
         self.steering_watch_wake = false;
-        if let (true, Ok(ack)) = (urgent, &accepted) {
+        if let (true, Ok(ack)) = (urgent, &accepted)
+            && !self.urgent_wakes.contains(&ack.input_id)
+        {
             self.urgent_wakes.push(ack.input_id.clone());
         }
         accepted
@@ -328,16 +335,16 @@ impl Actor {
     }
 
     /// At each finished item or usage report of the running turn: queued board wakes that may steer
-    /// (urgent ones; all of them in a goal run) and are no longer held go in, oldest first.
+    /// (urgent ones; all of them in a goal run) and sit ahead of any pending `Followup` barrier go
+    /// in, oldest first.
     pub(super) async fn steer_board_wakes(&mut self) {
         if !self.wake_may_steer() {
             return;
         }
-        let (all, mut wakes) = (self.goal_run(), self.pending());
+        let (all, pending) = (self.goal_run(), self.pending());
         self.urgent_wakes
-            .retain(|id| wakes.iter().any(|q| &q.input_id == id));
-        let urgent = &self.urgent_wakes;
-        wakes.retain(|q| thread_rules::is_board_wake(q) && (all || urgent.contains(&q.input_id)));
+            .retain(|id| pending.iter().any(|q| &q.input_id == id));
+        let wakes = thread_rules::steerable_wakes_before_barrier(&pending, all, &self.urgent_wakes);
         for wake in &wakes {
             self.steering_watch_wake = true;
             let steered = self.wake_may_steer()

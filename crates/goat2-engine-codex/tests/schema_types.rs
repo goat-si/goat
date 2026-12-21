@@ -1,4 +1,4 @@
-//! The hand-written types serialize to frames the pinned codex 0.167.0 schema accepts, and
+//! The hand-written types serialize to frames the pinned codex 0.179.0 schema accepts, and
 //! deliberately wrong frames fail (so the validator and the definition paths are live).
 
 mod support;
@@ -6,8 +6,8 @@ mod support;
 use std::path::PathBuf;
 
 use goat2_engine_codex::protocol::client::{
-    InitializeParams, ThreadOptions, ThreadTurnsListParams, TurnInterruptParams, UserInput,
-    turn_start_params, turn_steer_params,
+    InitializeParams, ThreadMetadataListParams, ThreadOptions, ThreadTurnsListParams,
+    TurnInterruptParams, UserInput, turn_start_params, turn_steer_params,
 };
 use goat2_engine_codex::protocol::server::{
     CommandApprovalResponse, CommandDecision, ElicitationAction, ElicitationResponse,
@@ -15,6 +15,10 @@ use goat2_engine_codex::protocol::server::{
     PermissionsApprovalResponse, UserInputResponse,
 };
 use goat2_engine_codex::protocol::{RpcId, methods, notification_frame, request_frame};
+use goat2_engine_codex::realtime::{
+    RealtimeConversationVersion, RealtimeOutputModality, ThreadRealtimeListVoicesParams,
+    ThreadRealtimeStartParams, ThreadRealtimeStartTransport,
+};
 use serde_json::{Value, json};
 use support::schema::SchemaBook;
 
@@ -55,12 +59,25 @@ fn every_outbound_request_type_is_schema_valid() {
             options(true).resume_params("01a22232-ada4-7c81-9bb6-b71d391de842"),
         ),
         as_request(
+            methods::THREAD_FORK,
+            options(true).fork_params("01a22232-ada4-7c81-9bb6-b71d391de842"),
+        ),
+        as_request(
             methods::THREAD_TURNS_LIST,
             ThreadTurnsListParams::recent("t"),
         ),
         as_request(
+            methods::THREAD_METADATA_LIST,
+            ThreadMetadataListParams::new("t", Some("u"), Some("cur_1"), Some(64)),
+        ),
+        as_request(
+            "thread/items/read",
+            json!({"threadId": "t", "turnId": "u", "itemIds": ["item_1"]}),
+        ),
+        as_request(
             methods::TURN_START,
             goat2_engine_codex::protocol::client::TurnStartParams {
+                client_turn_id: Some("run-1".into()),
                 additional_context: goat2_engine_codex::context::additional_context(
                     "## GOAT rules\n\nBe careful.",
                 ),
@@ -97,6 +114,50 @@ fn every_outbound_request_type_is_schema_valid() {
             },
         ),
         as_request("config/read", json!({"cwd": null, "includeLayers": false})),
+        as_request("hooks/list", json!({"cwds": ["/tmp/goat2"]})),
+        as_request(
+            methods::THREAD_REALTIME_LIST_VOICES,
+            ThreadRealtimeListVoicesParams {},
+        ),
+        as_request(
+            methods::THREAD_REALTIME_START,
+            ThreadRealtimeStartParams {
+                thread_id: "t".into(),
+                output_modality: RealtimeOutputModality::Audio,
+                version: Some(RealtimeConversationVersion::V3),
+                transport: Some(ThreadRealtimeStartTransport::Webrtc {
+                    sdp: "v=0\r\n".into(),
+                }),
+                voice: None,
+                model: None,
+                prompt: None,
+                realtime_session_id: None,
+                voice_session_id: Some("vs_1".into()),
+                initial_items: None,
+                backend_reasoning_status: None,
+                include_startup_context: Some(true),
+            },
+        ),
+        // 0.167.0 compatibility: sending `voice` still passes 0.179.0 schema validation.
+        as_request(
+            methods::THREAD_REALTIME_START,
+            ThreadRealtimeStartParams {
+                thread_id: "t".into(),
+                output_modality: RealtimeOutputModality::Audio,
+                version: Some(RealtimeConversationVersion::V3),
+                transport: Some(ThreadRealtimeStartTransport::Webrtc {
+                    sdp: "v=0\r\n".into(),
+                }),
+                voice: Some("marin".into()),
+                model: None,
+                prompt: None,
+                realtime_session_id: None,
+                voice_session_id: Some("vs_2".into()),
+                initial_items: None,
+                backend_reasoning_status: None,
+                include_startup_context: Some(true),
+            },
+        ),
     ];
     for frame in frames {
         book.validate("ClientRequest", &frame)

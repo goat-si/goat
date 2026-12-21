@@ -256,6 +256,10 @@ internal class CutoverGatedGoatCoreClientDelegates(
         override suspend fun updateEnvironmentServer(environmentId: String, targetVersion: String) = gatedM4c { it.settingsSuite.updateEnvironmentServer(environmentId, targetVersion) }
         override suspend fun refreshEnvironmentProviders(environmentId: String) = gatedM4c { it.settingsSuite.refreshEnvironmentProviders(environmentId) }
         override suspend fun updateEnvironmentProvider(environmentId: String, driver: String, instanceId: String) = gatedM4c { it.settingsSuite.updateEnvironmentProvider(environmentId, driver, instanceId) }
+        override suspend fun updateEnvironmentConnectionDetails(environmentId: String, label: String, displayUrl: String?) = gatedM4c { it.settingsSuite.updateEnvironmentConnectionDetails(environmentId, label, displayUrl) }
+        override suspend fun probeEnvironmentDirectConnection(environmentId: String) = gatedM4c { it.settingsSuite.probeEnvironmentDirectConnection(environmentId) }
+        override suspend fun addEnvironmentDirectAddress(environmentId: String, address: String) = gatedM4c { it.settingsSuite.addEnvironmentDirectAddress(environmentId, address) }
+        override suspend fun removeEnvironmentDirectAddress(environmentId: String, address: String) = gatedM4c { it.settingsSuite.removeEnvironmentDirectAddress(environmentId, address) }
         override suspend fun loadScheduledTaskEditorData() = gatedM4c { it.settingsSuite.loadScheduledTaskEditorData() }
         override suspend fun loadScheduledTaskBranches(environmentId: String, projectId: String, query: String) = gatedM4c { it.settingsSuite.loadScheduledTaskBranches(environmentId, projectId, query) }
         override suspend fun upsertScheduledTask(environmentId: String, input: ScheduledTaskUpsertRequest) = gatedM4c { it.settingsSuite.upsertScheduledTask(environmentId, input) }

@@ -3,7 +3,6 @@ package si.goat.mobile.features.artifacts
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.media.ArtifactRecord
-import java.util.Locale
 
 /** Canonical 6 artifact export formats matching `goat2-contracts` `ArtifactKind`. */
 enum class ArtifactExportFormat(
@@ -35,31 +34,21 @@ data class ArtifactExportPayload(
     val text: String,
     val bytes: ByteArray,
 ) {
-    override fun equals(other: Any?): Boolean {
-        if (this === other) return true
-        if (other !is ArtifactExportPayload) return false
-        return format == other.format &&
-            fileName == other.fileName &&
-            mimeType == other.mimeType &&
-            text == other.text &&
-            bytes.contentEquals(other.bytes)
-    }
+    override fun equals(other: Any?): Boolean =
+        this === other || (other is ArtifactExportPayload && format == other.format &&
+            fileName == other.fileName && mimeType == other.mimeType && text == other.text &&
+            bytes.contentEquals(other.bytes))
 
     override fun hashCode(): Int {
-        var result = format.hashCode()
-        result = 31 * result + fileName.hashCode()
-        result = 31 * result + mimeType.hashCode()
-        result = 31 * result + text.hashCode()
-        result = 31 * result + bytes.contentHashCode()
-        return result
+        var r = format.hashCode()
+        r = 31 * r + fileName.hashCode()
+        r = 31 * r + mimeType.hashCode()
+        r = 31 * r + text.hashCode()
+        return 31 * r + bytes.contentHashCode()
     }
 }
 
-private val EXPORT_NON_FILENAME_CHAR = Regex("[^\\p{L}\\p{N}._-]+")
-
-/**
- * 6-format artifact exporter (`html`, `markdown`, `svg`, `mermaid`, `chart_json`, `code`).
- */
+/** 6-format artifact exporter backed by [RustWave2ArtifactsAdapter.resolveExportSpec]. */
 object ArtifactExporter {
 
     fun export(
@@ -69,15 +58,14 @@ object ArtifactExporter {
         standaloneHtml: Boolean = false,
     ): ArtifactExportPayload {
         val format = ArtifactExportFormat.fromWireKind(artifact.kind)
+        val spec = RustWave2ArtifactsAdapter.resolveExportSpec(artifact.title, artifact.kind)
         val normalizedText = normalizeContent(format, text, prettyPrintJson, standaloneHtml)
-        val fileName = buildFileName(artifact, format)
-        val bytes = normalizedText.toByteArray(Charsets.UTF_8)
         return ArtifactExportPayload(
             format = format,
-            fileName = fileName,
-            mimeType = format.mimeType,
+            fileName = spec.filename,
+            mimeType = spec.mimeType,
             text = normalizedText,
-            bytes = bytes,
+            bytes = normalizedText.toByteArray(Charsets.UTF_8),
         )
     }
 
@@ -87,57 +75,20 @@ object ArtifactExporter {
         prettyPrintJson: Boolean,
         standaloneHtml: Boolean,
     ): String = when (format) {
-        ArtifactExportFormat.HTML -> {
-            if (!standaloneHtml) {
-                rawText
-            } else {
-                val trimmed = rawText.trimStart('\uFEFF').trimStart()
-                if (trimmed.startsWith("<!doctype", ignoreCase = true) || trimmed.startsWith("<html", ignoreCase = true)) {
-                    rawText
-                } else {
-                    "<!doctype html><html><head><meta charset=\"utf-8\"></head><body>$rawText</body></html>"
-                }
-            }
+        ArtifactExportFormat.HTML -> if (!standaloneHtml) rawText else {
+            val t = rawText.trimStart('\uFEFF').trimStart()
+            if (t.startsWith("<!doctype", true) || t.startsWith("<html", true)) rawText
+            else "<!doctype html><html><head><meta charset=\"utf-8\"></head><body>$rawText</body></html>"
         }
-        ArtifactExportFormat.MARKDOWN -> rawText.replace("\r\n", "\n")
         ArtifactExportFormat.SVG -> rawText.trim()
-        ArtifactExportFormat.MERMAID -> rawText.replace("\r\n", "\n")
-        ArtifactExportFormat.CHART_JSON -> {
-            if (!prettyPrintJson) {
-                rawText
-            } else {
-                val trimmed = rawText.trim()
-                runCatching {
-                    when {
-                        trimmed.startsWith("{") -> JSONObject(trimmed).toString(2)
-                        trimmed.startsWith("[") -> JSONArray(trimmed).toString(2)
-                        else -> rawText
-                    }
-                }.getOrDefault(rawText)
+        ArtifactExportFormat.CHART_JSON -> if (!prettyPrintJson) rawText else runCatching {
+            val t = rawText.trim()
+            when {
+                t.startsWith("{") -> JSONObject(t).toString(2)
+                t.startsWith("[") -> JSONArray(t).toString(2)
+                else -> rawText
             }
-        }
-        ArtifactExportFormat.CODE -> rawText.replace("\r\n", "\n")
-    }
-
-    private fun buildFileName(artifact: ArtifactRecord, format: ArtifactExportFormat): String {
-        val ext = if (format == ArtifactExportFormat.CODE) {
-            val lang = artifactLanguage(artifact.kind, artifact.title).lowercase(Locale.ROOT)
-            if (lang != "code" && lang.isNotBlank()) lang else format.defaultExtension
-        } else {
-            format.defaultExtension
-        }
-        val rawBase = artifact.title.trim()
-        val baseWithoutSameExt = if (rawBase.lowercase(Locale.ROOT).endsWith(".$ext")) {
-            rawBase.dropLast(ext.length + 1)
-        } else {
-            rawBase
-        }
-        val sanitized = EXPORT_NON_FILENAME_CHAR.replace(baseWithoutSameExt, "_")
-            .replace(Regex("\\.{2,}"), "_")
-            .trim('_', '.', '-')
-            .take(100)
-            .trim('_', '.', '-')
-            .ifEmpty { "artifact" }
-        return "$sanitized.$ext"
+        }.getOrDefault(rawText)
+        else -> rawText.replace("\r\n", "\n")
     }
 }

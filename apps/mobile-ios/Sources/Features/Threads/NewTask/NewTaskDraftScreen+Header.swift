@@ -28,6 +28,15 @@ public enum NewTaskDraftPresentation: Sendable {
         public let compactProjectAccessibilityLabel: String
     }
 
+    /// Optical tracking for the 24pt new-task hero headline: preserves subtle `-0.4` tight tracking
+    /// for Latin copy while enforcing `0` tracking on Korean locales or Hangul text (`DESIGN.md` §8.1).
+    public static func heroTracking(
+        for text: String,
+        locale: Locale = GoatL10n.activeLocale
+    ) -> CGFloat {
+        GoatTypography.tracking(-0.4, text: text, locale: locale)
+    }
+
     public static func hero(isScratch: Bool, projectTitle: String?) -> HeroContent {
         if isScratch {
             return HeroContent(
@@ -248,18 +257,28 @@ public enum NewTaskDraftPresentation: Sendable {
 
 struct NewTaskDraftHeroView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let hero: NewTaskDraftPresentation.HeroContent
     let environment: NewTaskDraftPresentation.EnvironmentControlContent
     let isLocked: Bool
     let onChooseProject: () -> Void
     let onChooseEnvironment: () -> Void
 
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+    }
+
+    private var heroFont: Font {
+        .system(size: 24, weight: GoatL10n.fontWeight(for: .medium, locale: effectiveLocale))
+    }
+
     var body: some View {
         if hero.isScratch {
             VStack(spacing: 8) {
                 Text(hero.headline)
-                    .font(.system(size: 24, weight: .medium))
-                    .tracking(-0.4)
+                    .font(heroFont)
+                    .tracking(NewTaskDraftPresentation.heroTracking(for: hero.headline, locale: effectiveLocale))
+                    .lineSpacing(GoatTypography.hangulLineSpacing(for: hero.headline, locale: effectiveLocale))
                     .foregroundStyle(palette.foreground.color)
                     .multilineTextAlignment(.center)
 
@@ -285,23 +304,25 @@ struct NewTaskDraftHeroView: View {
             VStack(spacing: 24) {
                 VStack(spacing: 6) {
                     Text(hero.headline)
-                        .font(.system(size: 24, weight: .medium))
-                        .tracking(-0.4)
+                        .font(heroFont)
+                        .tracking(NewTaskDraftPresentation.heroTracking(for: hero.headline, locale: effectiveLocale))
+                        .lineSpacing(GoatTypography.hangulLineSpacing(for: hero.headline, locale: effectiveLocale))
                         .foregroundStyle(palette.foreground.color)
                         .multilineTextAlignment(.center)
 
                     HStack(alignment: .firstTextBaseline, spacing: 0) {
                         if let prefix = hero.projectPrefix {
-                            Text("\(prefix) ")
-                                .font(.system(size: 24, weight: .medium))
-                                .tracking(-0.4)
+                            let prefixText = "\(prefix) "
+                            Text(prefixText)
+                                .font(heroFont)
+                                .tracking(NewTaskDraftPresentation.heroTracking(for: prefixText, locale: effectiveLocale))
                                 .foregroundStyle(palette.foreground.color)
                         }
                         NewTaskMaxWidthLayout(maxWidth: 250) {
                             Button(action: onChooseProject) {
                                 Text(hero.projectButtonLabel)
-                                    .font(.system(size: 24, weight: .medium))
-                                    .tracking(-0.4)
+                                    .font(heroFont)
+                                    .tracking(NewTaskDraftPresentation.heroTracking(for: hero.projectButtonLabel, locale: effectiveLocale))
                                     .foregroundStyle(palette.foreground.color)
                                     .lineLimit(1)
                                     .truncationMode(.tail)
@@ -323,8 +344,8 @@ struct NewTaskDraftHeroView: View {
 
                         if let suffix = hero.projectSuffix {
                             Text(suffix)
-                                .font(.system(size: 24, weight: .medium))
-                                .tracking(-0.4)
+                                .font(heroFont)
+                                .tracking(NewTaskDraftPresentation.heroTracking(for: suffix, locale: effectiveLocale))
                                 .foregroundStyle(palette.foreground.color)
                         }
                     }

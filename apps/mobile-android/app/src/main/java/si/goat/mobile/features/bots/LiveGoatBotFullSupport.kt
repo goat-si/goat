@@ -72,107 +72,25 @@ internal object LiveGoatBotFullSupport {
         botId: String?,
         rosterEnvironmentId: String?,
         runtime: LiveGoatCoreClientRuntime,
-    ): BotTargetRoute {
-        val requested = rosterEnvironmentId?.takeIf { it.isNotBlank() } ?: runtime.activeEnvironmentId
-        val cleanBotId = botId?.trim()?.takeIf { it.isNotEmpty() }
-        if (requested != null && runtime.isConnected(requested)) {
-            val status = runtime.frames.fleetState.hostStatus(requested)
-            val poolOwner = status?.poolOwner
-            val poolMain = status?.poolMain
-            // P1-16: check `poolOwner.roster` even when `botId` is non-blank!
-            val rosterOwnsBot = cleanBotId != null && poolOwner != null && (
-                poolOwner.roster.containsKey(cleanBotId) ||
-                    (cleanBotId == "goat" && poolMain?.nodeId == poolOwner.nodeId) ||
-                    (poolMain != null && poolMain.botId == cleanBotId && poolMain.nodeId == poolOwner.nodeId)
-                )
-            if (poolOwner != null && poolOwner.nodeId != requested && (cleanBotId == null || rosterOwnsBot)) {
-                return BotTargetRoute(
-                    transportEnvId = requested,
-                    targetNodeId = poolOwner.nodeId,
-                    isRemoteHub = true,
-                    expectedPoolOwner = poolOwner.takeIf { it.isReady },
-                    hostStatus = status,
-                )
-            }
-            if (poolMain != null && poolMain.nodeId != requested && (cleanBotId == null || cleanBotId == "goat" || cleanBotId == poolMain.botId)) {
-                return BotTargetRoute(
-                    transportEnvId = requested,
-                    targetNodeId = poolMain.nodeId,
-                    isRemoteHub = true,
-                    expectedPoolOwner = poolOwner?.takeIf { it.isReady && it.nodeId == poolMain.nodeId },
-                    hostStatus = status,
-                )
-            }
-            return BotTargetRoute(
-                transportEnvId = requested,
-                targetNodeId = requested,
-                isRemoteHub = false,
-                expectedPoolOwner = poolOwner?.takeIf { it.isReady && it.nodeId == requested },
-                hostStatus = status,
-            )
-        }
-        if (requested != null) {
-            val relay = runtime.frames.fleetState.findTransportForPoolHub(requested, runtime::isConnected)
-            if (relay != null) {
-                val (transportEnv, status) = relay
-                val poolOwner = status.poolOwner?.takeIf { it.isReady && it.nodeId == requested }
-                return BotTargetRoute(
-                    transportEnvId = transportEnv,
-                    targetNodeId = requested,
-                    isRemoteHub = true,
-                    expectedPoolOwner = poolOwner,
-                    hostStatus = status,
-                )
-            }
-            return BotTargetRoute(
-                transportEnvId = requested,
-                targetNodeId = requested,
-                isRemoteHub = false,
-                expectedPoolOwner = null,
-                hostStatus = runtime.frames.fleetState.hostStatus(requested),
-            )
-        }
-        val fallbackEnv = runtime.resolveAttachedSocket(null)?.environmentId
-        val status = fallbackEnv?.let { runtime.frames.fleetState.hostStatus(it) }
-        return BotTargetRoute(
-            transportEnvId = fallbackEnv,
-            targetNodeId = fallbackEnv,
-            isRemoteHub = false,
-            expectedPoolOwner = status?.poolOwner?.takeIf { it.isReady && it.nodeId == fallbackEnv },
-            hostStatus = status,
-        )
-    }
+    ): BotTargetRoute = LiveGoatBotRouting.resolveRoute(botId, rosterEnvironmentId, runtime)
+
+    fun matchWorkspaceBot(
+        bots: List<si.goat.mobile.core.models.BotSummary>,
+        botId: String?,
+        effectiveEnvId: String?,
+    ): si.goat.mobile.core.models.BotSummary? = LiveGoatBotRouting.matchWorkspaceBot(bots, botId, effectiveEnvId)
 
     /**
      * Strips host-scope (`env::`) and canonical remote wrapper (`goat2-remote:<percentEncodedNodeId>:<rawThreadId>`)
      * into the raw wire thread id (`P1-16`).
      */
-    fun stripRawThreadId(raw: String): String {
-        val trimmed = raw.trim()
-        val unscoped = HostScopedThreadId.parse(trimmed).threadId
-        decodeRemoteMachineThreadId(unscoped)?.let { return it.threadId }
-        if (unscoped.startsWith("remote:")) {
-            val secondColon = unscoped.indexOf(':', startIndex = "remote:".length)
-            if (secondColon > 0 && secondColon + 1 < unscoped.length) {
-                return unscoped.substring(secondColon + 1)
-            }
-        }
-        return unscoped
-    }
+    fun stripRawThreadId(raw: String): String = LiveGoatBotRouting.stripRawThreadId(raw)
 
     fun JSONObject.withRoute(
         route: BotTargetRoute,
         runtime: LiveGoatCoreClientRuntime,
         includeExpectedPoolOwner: Boolean,
-    ): JSONObject {
-        if (route.isRemoteHub && !route.targetNodeId.isNullOrBlank()) {
-            put("machine", runtime.machineRefJson(route.targetNodeId))
-        }
-        if (includeExpectedPoolOwner && route.expectedPoolOwner != null) {
-            put("expectedPoolOwner", route.expectedPoolOwner.toExpectedPoolOwnerJson())
-        }
-        return this
-    }
+    ): JSONObject = with(LiveGoatBotRouting) { withRoute(route, runtime, includeExpectedPoolOwner) }
 
     fun resolveSelectedModel(
         scopedKey: String?,
@@ -671,218 +589,25 @@ internal object LiveGoatBotFullSupport {
         }
     }
 
-    fun parseRoutines(rawJson: String): List<GoatBotRoutine> {
-        val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return emptyList()
-        val arr = root.optJSONArray("scheduledTasks")
-            ?: root.optJSONObject("value")?.optJSONArray("scheduledTasks")
-            ?: root.optJSONArray("tasks")
-            ?: return emptyList()
-        return buildList(arr.length()) {
-            for (i in 0 until arr.length()) {
-                val r = arr.optJSONObject(i) ?: continue
-                val id = r.string("scheduledTaskId") ?: r.string("id") ?: continue
-                val schedule = parseRoutineSchedule(r.optJSONObject("schedule"))
-                val lastRunObj = r.optJSONObject("lastRun")
-                val lastStatus = r.string("lastRunStatus")?.lowercase()
-                    ?: lastRunObj?.string("status")?.lowercase()
-                val lastFailed = lastStatus == "failed" || r.optBoolean("lastFailed", false)
-                val lastRunLabel = when (lastStatus) {
-                    "succeeded" -> "Completed"
-                    "failed" -> "Failed"
-                    "running" -> "Running"
-                    "never", null, "" -> r.string("lastRunLabel")
-                    else -> lastStatus.replaceFirstChar { it.uppercaseChar() }
-                }
-                val nextRunAtMs = parseIsoMillis(r.string("nextRunAt"))
-                    ?: r.optLong("nextRunAtMillis", -1L).takeIf { it > 0L }
-                val lastRunAtMs = parseIsoMillis(r.string("lastRunAt"))
-                    ?: parseIsoMillis(lastRunObj?.string("completedAt"))
-                    ?: parseIsoMillis(lastRunObj?.string("requestedAt"))
-                    ?: r.optLong("lastRunAtMillis", -1L).takeIf { it > 0L }
-                val lastError = r.string("lastRunError") ?: lastRunObj?.string("error") ?: r.string("lastError")
-                add(
-                    GoatBotRoutine(
-                        id = id,
-                        title = r.optString("title"),
-                        prompt = r.optString("prompt"),
-                        enabled = r.optBoolean("enabled", true),
-                        schedule = schedule,
-                        nextRunAtMillis = nextRunAtMs,
-                        lastRunAtMillis = lastRunAtMs,
-                        lastRunLabel = lastRunLabel,
-                        lastFailed = lastFailed,
-                        lastError = lastError,
-                        workTrigger = r.string("routineMode") == "work_trigger",
-                    ),
-                )
-            }
-        }
-    }
-
-    internal fun parseRoutineSchedule(obj: JSONObject?): GoatBotRoutineSchedule {
-        if (obj == null) return GoatBotRoutineSchedule.Calendar(emptySet(), 9, 0)
-        return when (obj.string("type")?.lowercase()) {
-            "webhook", "app_event" -> GoatBotRoutineSchedule.Webhook
-            "interval" -> {
-                val everyMs = obj.optLong("everyMs", 3_600_000L).coerceAtLeast(60_000L)
-                GoatBotRoutineSchedule.Interval(everyMs)
-            }
-            "fixed_time" -> {
-                val timeParts = obj.optString("timeOfDay", "09:00").split(':')
-                val hour = timeParts.getOrNull(0)?.toIntOrNull()?.coerceIn(0, 23) ?: 9
-                val minute = timeParts.getOrNull(1)?.toIntOrNull()?.coerceIn(0, 59) ?: 0
-                val weekdaysArr = obj.optJSONArray("weekdays")
-                val weekdays = buildSet {
-                    if (weekdaysArr != null) {
-                        for (i in 0 until weekdaysArr.length()) {
-                            val d = weekdaysArr.optInt(i, -1)
-                            // Rust ScheduledTaskSchedule weekdays: 0=Sun, 1=Mon..6=Sat (or 7=Sun).
-                            when (d) {
-                                0, 7 -> add(DayOfWeek.SUNDAY)
-                                1 -> add(DayOfWeek.MONDAY)
-                                2 -> add(DayOfWeek.TUESDAY)
-                                3 -> add(DayOfWeek.WEDNESDAY)
-                                4 -> add(DayOfWeek.THURSDAY)
-                                5 -> add(DayOfWeek.FRIDAY)
-                                6 -> add(DayOfWeek.SATURDAY)
-                            }
-                        }
-                    }
-                }
-                GoatBotRoutineSchedule.Calendar(weekdays = weekdays, hour = hour, minute = minute)
-            }
-            else -> GoatBotRoutineSchedule.Calendar(emptySet(), 9, 0)
-        }
-    }
-
-    fun parseProposals(rawJson: String): List<GoatBotProposal> {
-        val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return emptyList()
-        val arr = root.optJSONArray("botProposals")
-            ?: root.optJSONObject("value")?.optJSONArray("botProposals")
-            ?: root.optJSONArray("proposals")
-            ?: root.optJSONObject("botProposals")?.optJSONArray("proposals")
-            ?: root.optJSONObject("value")?.optJSONArray("proposals")
-            ?: return emptyList()
-        return buildList(arr.length()) {
-            for (i in 0 until arr.length()) {
-                val p = arr.optJSONObject(i) ?: continue
-                val proposalId = p.string("proposalId") ?: continue
-                val status = when (p.string("status")?.lowercase()) {
-                    "accepted" -> GoatBotProposalStatus.ACCEPTED
-                    "dismissed" -> GoatBotProposalStatus.DISMISSED
-                    else -> GoatBotProposalStatus.PENDING
-                }
-                val expiresMs = parseIsoMillis(p.string("expiresAt"))
-                    ?: p.optLong("expiresAtMillis", 0L)
-                add(
-                    GoatBotProposal(
-                        proposalId = proposalId,
-                        name = p.optString("name", "Member bot"),
-                        purpose = p.string("purpose"),
-                        why = p.string("reason") ?: p.string("why").orEmpty(),
-                        instructions = p.string("instructions"),
-                        status = status,
-                        expiresAtMillis = expiresMs,
-                    ),
-                )
-            }
-        }
-    }
-
-    fun parseProactiveResult(rawJson: String, current: GoatBotProactiveState): GoatBotProactiveState {
-        val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return current
-        val payload = root.optJSONObject("proactive")
-            ?: root.optJSONObject("value")?.optJSONObject("proactive")
-            ?: root
-        val briefings = payload.optJSONArray("briefings")?.let { arr ->
-            buildList(arr.length()) {
-                for (i in 0 until arr.length()) {
-                    val b = arr.optJSONObject(i) ?: continue
-                    val id = b.string("id") ?: b.string("briefingId") ?: continue
-                    val itemsArr = b.optJSONArray("items") ?: JSONArray()
-                    val items = buildList(itemsArr.length()) {
-                        for (j in 0 until itemsArr.length()) {
-                            val it = itemsArr.optJSONObject(j) ?: continue
-                            add(
-                                GoatBotProactiveBriefingItem(
-                                    id = it.string("id") ?: "item-$j",
-                                    title = it.optString("title"),
-                                    summary = it.optString("summary"),
-                                    source = it.optString("sourceLabel").ifBlank { it.optString("source") },
-                                    causeKey = it.string("causeKey"),
-                                    draftId = it.string("draftId"),
-                                ),
-                            )
-                        }
-                    }
-                    val status = b.string("status")?.lowercase().orEmpty()
-                    add(
-                        GoatBotProactiveBriefing(
-                            id = id,
-                            title = b.optString("title", "Morning briefing"),
-                            summary = b.optString("summary"),
-                            createdAtMs = b.optLong("createdAtMs", 0L),
-                            read = status == "read" || b.optBoolean("read", false),
-                            dismissed = status == "dismissed" || b.optBoolean("dismissed", false),
-                            items = items,
-                        ),
-                    )
-                }
-            }
-        } ?: current.briefings
-
-        val draftsMap = current.drafts.associateBy { it.id }.toMutableMap()
-        payload.optJSONArray("drafts")?.let { arr ->
-            for (i in 0 until arr.length()) {
-                arr.optJSONObject(i)?.let(::parseProactiveDraft)?.let { draftsMap[it.id] = it }
-            }
-        }
-        payload.optJSONObject("draft")?.let(::parseProactiveDraft)?.let { draftsMap[it.id] = it }
-
-        val outcome = payload.string("runOutcome") ?: current.lastOutcome
-        return GoatBotProactiveState(
-            briefings = briefings,
-            drafts = draftsMap.values.toList(),
-            lastOutcome = outcome,
+    fun parseRoutines(
+        rawJson: String,
+        sessionAdapter: RustWave2BotSessionAdapter = RustWave2BotSessionAdapter.create(),
+        environmentId: String = "default",
+    ): List<GoatBotRoutine> =
+        RustWave2BotSessionAdapter.decodeRoutinesEnvelope(
+            sessionAdapter.ingestRoutinesJson(environmentId, rawJson),
         )
-    }
 
-    fun parseProactiveDraftChallenge(rawJson: String): GoatBotProactiveDraftChallenge? {
-        val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return null
-        val payload = root.optJSONObject("proactive")
-            ?: root.optJSONObject("value")?.optJSONObject("proactive")
-            ?: root
-        val obj = payload.optJSONObject("draftChallenge") ?: return null
-        val draftId = obj.string("draftId") ?: return null
-        val nonce = obj.string("approvalNonce") ?: return null
-        val channelId = obj.string("channelId") ?: return null
-        return GoatBotProactiveDraftChallenge(
-            draftId = draftId,
-            approvalNonce = nonce,
-            expiresAtMs = obj.optLong("expiresAtMs", 0L),
-            channelId = channelId,
-            threadTs = obj.string("threadTs"),
-        )
-    }
+    internal fun parseRoutineSchedule(obj: JSONObject?): GoatBotRoutineSchedule =
+        RustWave2BotSessionAdapter.decodeRoutineSchedule(obj)
 
-    private fun parseProactiveDraft(obj: JSONObject): GoatBotProactiveDraft? {
-        val id = obj.string("id") ?: return null
-        return GoatBotProactiveDraft(
-            id = id,
-            briefingId = obj.optString("briefingId"),
-            platform = obj.optString("platform", "slack"),
-            connectionId = obj.optString("connectionId"),
-            channelId = obj.optString("channelId"),
-            channelName = obj.optString("channelName"),
-            threadTs = obj.string("threadTs"),
-            authorLabel = obj.optString("authorLabel"),
-            sourceExcerpt = obj.optString("sourceExcerpt"),
-            draftText = obj.optString("draftText"),
-            status = obj.optString("status", "pending"),
-            errorMessage = obj.string("errorMessage"),
-            createdAtMs = obj.optLong("createdAtMs", 0L),
-        )
-    }
+    fun parseProposals(rawJson: String): List<GoatBotProposal> = LiveGoatBotProactiveParsers.parseProposals(rawJson)
+
+    fun parseProactiveResult(rawJson: String, current: GoatBotProactiveState): GoatBotProactiveState =
+        LiveGoatBotProactiveParsers.parseProactiveResult(rawJson, current)
+
+    fun parseProactiveDraftChallenge(rawJson: String): GoatBotProactiveDraftChallenge? =
+        LiveGoatBotProactiveParsers.parseProactiveDraftChallenge(rawJson)
 
     fun parseIsoMillis(iso: String?): Long? {
         val trimmed = iso?.trim().orEmpty()

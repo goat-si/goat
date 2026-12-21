@@ -158,9 +158,16 @@ public final class SettingsHubViewModel {
     }
 
     public var sections: [SettingsHubSection] {
-        SettingsHubModel.sections(SettingsHubInput(
-            machines: machines, capabilities: resolvedCapabilities, scope: scope, preferences: preferences.document
-        )).compactMap { section in
+        sections(locale: nil)
+    }
+
+    public func sections(locale: Locale? = nil) -> [SettingsHubSection] {
+        SettingsHubModel.sections(
+            SettingsHubInput(
+                machines: machines, capabilities: resolvedCapabilities, scope: scope, preferences: preferences.document
+            ),
+            locale: locale
+        ).compactMap { section in
             let rows = section.rows.filter { canOpen($0.request.name) }
             return rows.isEmpty ? nil : SettingsHubSection(id: section.id, title: section.title, rows: rows)
         }

@@ -159,11 +159,14 @@ pub(crate) fn trivial_seed(card: &ThreadCard) -> bool {
 /// message with a task still replaces ([trivial_seed]).
 pub(crate) fn initial_title_request(
     card: &ThreadCard,
-    first_message: &str,
+    accepted: &goat2_contracts::InputAccepted,
     request_id: &RequestId,
     now: &str,
 ) -> Option<ThreadChanged> {
-    let trivial = goat2_host_kit::title_prompt::trivial_first_message(first_message);
+    let summary = goat2_host_kit::media_turn::input_summary(accepted);
+    let first_message = summary.as_str();
+    let trivial = accepted.attachments.is_empty()
+        && goat2_host_kit::title_prompt::trivial_first_message(first_message);
     let wanted = card.kind != ThreadKind::Bot
         && card.title_regeneration.is_none()
         && !first_message.trim().is_empty()

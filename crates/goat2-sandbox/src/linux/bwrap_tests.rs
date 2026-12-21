@@ -1,6 +1,15 @@
+use std::ffi::OsStr;
 use std::path::Path;
 
 use super::*;
+
+fn has_os_window(args: &[OsString], expected: &[&str]) -> bool {
+    args.windows(expected.len()).any(|w| {
+        w.iter()
+            .zip(expected.iter())
+            .all(|(a, b)| a == OsStr::new(b))
+    })
+}
 
 #[test]
 fn proc_self_fd_path_rejects_stdio_and_negative_fds() {
@@ -28,7 +37,7 @@ fn encode_bwrap_args_fd_uses_nul_delimiters_and_rejects_interior_nul() {
         })
     ));
     assert!(matches!(
-        encode_bwrap_args_fd(&[]),
+        encode_bwrap_args_fd::<OsString>(&[]),
         Err(SandboxError::EnforcementFailed {
             stage: "linux_bwrap_args",
             ..
@@ -50,7 +59,7 @@ fn bwrap_plan_masks_dirs_with_tmpfs_files_with_ro_bind_data_and_preserves_worktr
     let plan = build_bwrap_plan_for_homes(&policy, SeccompArch::X86_64, &homes, false).unwrap();
 
     assert!(plan.unshare_net);
-    assert!(!plan.args.windows(3).any(|w| w == ["--ro-bind", "/", "/"]));
+    assert!(!has_os_window(&plan.args, &["--ro-bind", "/", "/"]));
     assert!(
         plan.masked_dirs
             .contains(&PathBuf::from("/home/alice/.ssh"))
@@ -59,21 +68,15 @@ fn bwrap_plan_masks_dirs_with_tmpfs_files_with_ro_bind_data_and_preserves_worktr
         plan.masked_dirs
             .contains(&PathBuf::from("/home/alice/.goat2/secrets"))
     );
-    assert!(
-        plan.args
-            .windows(2)
-            .any(|w| w == ["--tmpfs", "/home/alice/.ssh"])
-    );
+    assert!(has_os_window(&plan.args, &["--tmpfs", "/home/alice/.ssh"]));
     assert!(
         plan.masked_files
             .contains(&PathBuf::from("/home/alice/.netrc"))
     );
-    assert!(
-        !plan
-            .args
-            .windows(2)
-            .any(|w| w == ["--tmpfs", "/home/alice/.netrc"])
-    );
+    assert!(!has_os_window(
+        &plan.args,
+        &["--tmpfs", "/home/alice/.netrc"]
+    ));
     assert!(plan.fd_bindings.iter().any(|b| {
         b.fd >= 5
             && b.proc_fd_path == format!("/proc/self/fd/{}", b.fd)
@@ -126,7 +129,7 @@ fn bwrap_plan_skips_status_fd_and_emits_explicit_masked_paths_after_worktree_bin
     assert!(plan.fd_bindings.iter().all(|b| b.fd != 4));
     assert_eq!(plan.fd_bindings[0].fd, 3);
     assert_eq!(plan.fd_bindings[1].fd, 5);
-    assert!(plan.args.windows(2).any(|w| w == ["--seccomp", "5"]));
+    assert!(has_os_window(&plan.args, &["--seccomp", "5"]));
 
     let wt_pos = plan
         .args
@@ -159,11 +162,10 @@ fn bwrap_plan_supports_proxy_only_uds_and_fails_closed_on_tcp_port() {
         plan.proxy_socket_bind,
         Some(PathBuf::from("/run/goat2/egress.sock"))
     );
-    assert!(
-        plan.args
-            .windows(3)
-            .any(|w| w == ["--bind", "/run/goat2/egress.sock", "/run/goat2/egress.sock"])
-    );
+    assert!(has_os_window(
+        &plan.args,
+        &["--bind", "/run/goat2/egress.sock", "/run/goat2/egress.sock"]
+    ));
 
     let tcp = SandboxPolicy {
         network: NetworkPolicy::ProxyOnly {
@@ -282,4 +284,333 @@ fn bwrap_plan_existing_only_records_and_verifies_parent_dev_ino_for_file_masks()
         .find(|e| e.target == netrc)
         .expect("existing_only bwrap plan must record parent (dev, ino) for masked file");
     assert!(verify_file_mask_parent_identity(&entry.target, entry.parent_identity).is_ok());
+}
+
+#[test]
+fn bwrap_fd_pinned_mode_emits_bind_fd_and_ro_bind_fd_with_fallback() {
+    let mut policy = SandboxPolicy::default();
+    policy.read_paths.push(PathBuf::from("/usr/bin"));
+    policy.write_paths.push(PathBuf::from("/tmp/work-fd-test"));
+    policy.working_dir = Some(PathBuf::from("/tmp/work-fd-test"));
+
+    let pinned = build_bwrap_plan_for_homes_with_options(
+        &policy,
+        SeccompArch::X86_64,
+        &[],
+        false,
+        Some(4),
+        BwrapBindMode::FdPinned,
+    )
+    .unwrap();
+    assert_eq!(pinned.bind_mode, BwrapBindMode::FdPinned);
+    assert!(pinned.fd_bindings.iter().all(|b| b.fd != 4));
+    assert!(!has_os_window(
+        &pinned.args,
+        &["--ro-bind", "/usr/bin", "/usr/bin"]
+    ));
+    assert!(!has_os_window(
+        &pinned.args,
+        &["--bind", "/tmp/work-fd-test", "/tmp/work-fd-test"]
+    ));
+
+    let ro_binding = pinned
+        .fd_bindings
+        .iter()
+        .find(|b| matches!(&b.kind, BwrapFdKind::BindMount { dest, read_only: true, .. } if dest == Path::new("/usr/bin")))
+        .expect("read path must emit ro BindMount fd binding");
+    let rw_binding = pinned
+        .fd_bindings
+        .iter()
+        .find(|b| matches!(&b.kind, BwrapFdKind::BindMount { dest, read_only: false, .. } if dest == Path::new("/tmp/work-fd-test")))
+        .expect("write path must emit rw BindMount fd binding");
+    assert!(has_os_window(
+        &pinned.args,
+        &["--ro-bind-fd", &ro_binding.fd.to_string(), "/usr/bin"]
+    ));
+    assert!(has_os_window(
+        &pinned.args,
+        &["--bind-fd", &rw_binding.fd.to_string(), "/tmp/work-fd-test"]
+    ));
+
+    // Safe fallback when bwrap lacks --bind-fd emits path-based --ro-bind / --bind.
+    let fallback = build_bwrap_plan_for_homes_with_options(
+        &policy,
+        SeccompArch::X86_64,
+        &[],
+        false,
+        None,
+        BwrapBindMode::PathFallback,
+    )
+    .unwrap();
+    assert_eq!(fallback.bind_mode, BwrapBindMode::PathFallback);
+    assert!(has_os_window(
+        &fallback.args,
+        &["--ro-bind", "/usr/bin", "/usr/bin"]
+    ));
+    assert!(has_os_window(
+        &fallback.args,
+        &["--bind", "/tmp/work-fd-test", "/tmp/work-fd-test"]
+    ));
+    assert!(
+        fallback
+            .fd_bindings
+            .iter()
+            .all(|b| !matches!(b.kind, BwrapFdKind::BindMount { .. }))
+    );
+}
+
+#[test]
+fn bwrap_enforces_immutable_safety_gate_directly() {
+    let policy = SandboxPolicy {
+        mask_credentials: false,
+        ..Default::default()
+    };
+    let err = build_bwrap_plan_for_homes(&policy, SeccompArch::X86_64, &[], false)
+        .expect_err("bwrap plan must enforce ImmutableSafetyGate when mask_credentials=false");
+    assert!(matches!(err, SandboxError::SafetyGateDenied { .. }));
+}
+
+#[test]
+fn bwrap_bind_fd_probe_detects_tokens_across_chunks_and_degrades_on_missing_or_unreadable() {
+    assert!(bwrap_help_supports_bind_fd(
+        "  --bind-fd FD DEST\n  --ro-bind-fd FD DEST\n"
+    ));
+    assert!(!bwrap_help_supports_bind_fd(
+        "  --bind SRC DEST\n  --ro-bind SRC DEST\n"
+    ));
+    assert!(!bwrap_binary_supports_bind_fd(b"\0--bind-fd\0only-one\0"));
+    assert!(bwrap_binary_supports_bind_fd(
+        b"ELF\0--bind-fd\0padding\0--ro-bind-fd\0tail"
+    ));
+
+    let tmp = tempfile::tempdir().unwrap();
+    // Place `--bind-fd` right across the 64 KiB chunk boundary to verify overlap scanning.
+    let fake_supported = tmp.path().join("bwrap-new");
+    let mut payload = vec![b'A'; 65_532];
+    payload.extend_from_slice(b"\0--bind-fd\0");
+    payload.extend_from_slice(&vec![b'B'; 4096]);
+    payload.extend_from_slice(b"\0--ro-bind-fd\0");
+    std::fs::write(&fake_supported, payload).unwrap();
+    assert!(probe_bwrap_bind_fd_support(&fake_supported));
+
+    let fake_old = tmp.path().join("bwrap-old");
+    std::fs::write(&fake_old, b"ELF\0--bind\0--ro-bind\0--seccomp\0").unwrap();
+    assert!(!probe_bwrap_bind_fd_support(&fake_old));
+    assert!(!probe_bwrap_bind_fd_support(&tmp.path().join("missing")));
+}
+
+#[cfg(unix)]
+#[test]
+fn bwrap_plan_in_memory_preserves_raw_non_utf8_osstring_paths_and_blocks_ssh_escape() {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+
+    let read_bytes = b"/tmp/bwrap-mem-read-\xff-dir".to_vec();
+    let write_bytes = b"/tmp/bwrap-mem-write-\xfe-dir".to_vec();
+    let mask_bytes = b"/tmp/bwrap-mem-write-\xfe-dir/secret-\xfd.env".to_vec();
+
+    let mut policy = SandboxPolicy::default();
+    policy
+        .read_paths
+        .push(PathBuf::from(OsString::from_vec(read_bytes.clone())));
+    policy
+        .write_paths
+        .push(PathBuf::from(OsString::from_vec(write_bytes.clone())));
+    policy
+        .masked_paths
+        .push(PathBuf::from(OsString::from_vec(mask_bytes.clone())));
+    policy.working_dir = Some(PathBuf::from(OsString::from_vec(write_bytes.clone())));
+
+    let plan = build_bwrap_plan_for_homes_with_options(
+        &policy,
+        SeccompArch::X86_64,
+        &[],
+        false,
+        None,
+        BwrapBindMode::FdPinned,
+    )
+    .unwrap();
+
+    assert!(plan.args.iter().any(|a| a.as_bytes() == read_bytes));
+    assert!(plan.args.iter().any(|a| a.as_bytes() == write_bytes));
+    assert!(plan.args.iter().any(|a| a.as_bytes() == mask_bytes));
+    let args_payload = &plan.fd_bindings[0].payload;
+    assert!(
+        args_payload
+            .windows(read_bytes.len())
+            .any(|w| w == read_bytes)
+    );
+    assert!(
+        args_payload
+            .windows(write_bytes.len())
+            .any(|w| w == write_bytes)
+    );
+    assert!(
+        args_payload
+            .windows(mask_bytes.len())
+            .any(|w| w == mask_bytes)
+    );
+    assert!(!args_payload.windows(3).any(|w| w == [0xef, 0xbf, 0xbd]));
+
+    // Non-UTF-8 write_path inside `$HOME/.ssh` must fail closed without touching the filesystem.
+    let mut bad_policy = SandboxPolicy::default();
+    bad_policy
+        .write_paths
+        .push(PathBuf::from(OsString::from_vec(
+            b"/home/alice/.ssh/sub-\xff".to_vec(),
+        )));
+    assert!(matches!(
+        build_bwrap_plan_for_homes(
+            &bad_policy,
+            SeccompArch::X86_64,
+            &["/home/alice".into()],
+            false
+        ),
+        Err(SandboxError::InvalidPath {
+            field: "write_paths",
+            ..
+        })
+    ));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn bwrap_preserves_raw_non_utf8_osstring_mount_paths_and_blocks_non_utf8_escapes() {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().as_os_str().as_bytes();
+    let mut read_bytes = base.to_vec();
+    read_bytes.extend_from_slice(b"/read-\xff-dir");
+    let mut write_bytes = base.to_vec();
+    write_bytes.extend_from_slice(b"/write-\xfe-dir");
+    let mut mask_bytes = write_bytes.clone();
+    mask_bytes.extend_from_slice(b"/secret-\xfd.env");
+
+    let read_path = PathBuf::from(OsString::from_vec(read_bytes.clone()));
+    let write_path = PathBuf::from(OsString::from_vec(write_bytes.clone()));
+    let mask_path = PathBuf::from(OsString::from_vec(mask_bytes.clone()));
+    std::fs::create_dir(&read_path).unwrap();
+    std::fs::create_dir(&write_path).unwrap();
+    std::fs::write(&mask_path, b"SECRET").unwrap();
+
+    let mut policy = SandboxPolicy::default();
+    policy.read_paths.push(read_path.clone());
+    policy.write_paths.push(write_path.clone());
+    policy.masked_paths.push(mask_path.clone());
+    policy.working_dir = Some(write_path.clone());
+
+    let plan = build_bwrap_plan_for_homes_with_options(
+        &policy,
+        SeccompArch::X86_64,
+        &[],
+        true,
+        None,
+        BwrapBindMode::FdPinned,
+    )
+    .unwrap();
+
+    // Verify exact raw bytes appear in args and NUL-delimited --args payload without U+FFFD mangling.
+    assert!(plan.args.iter().any(|a| a.as_bytes() == read_bytes));
+    assert!(plan.args.iter().any(|a| a.as_bytes() == write_bytes));
+    assert!(plan.args.iter().any(|a| a.as_bytes() == mask_bytes));
+    assert!(plan.masked_files.contains(&mask_path));
+
+    let args_payload = &plan.fd_bindings[0].payload;
+    assert!(
+        args_payload
+            .windows(read_bytes.len())
+            .any(|w| w == read_bytes)
+    );
+    assert!(
+        args_payload
+            .windows(write_bytes.len())
+            .any(|w| w == write_bytes)
+    );
+    assert!(
+        args_payload
+            .windows(mask_bytes.len())
+            .any(|w| w == mask_bytes)
+    );
+    // Must never contain UTF-8 replacement character U+FFFD (`\xef\xbf\xbd`).
+    assert!(!args_payload.windows(3).any(|w| w == [0xef, 0xbf, 0xbd]));
+
+    // Non-UTF-8 write_path inside `$HOME/.ssh` must fail closed.
+    let mut ssh_escape = b"/home/alice/.ssh/sub-\xff".to_vec();
+    let mut bad_policy = SandboxPolicy::default();
+    bad_policy
+        .write_paths
+        .push(PathBuf::from(OsString::from_vec(ssh_escape.clone())));
+    assert!(matches!(
+        build_bwrap_plan_for_homes(
+            &bad_policy,
+            SeccompArch::X86_64,
+            &["/home/alice".into()],
+            false
+        ),
+        Err(SandboxError::InvalidPath {
+            field: "write_paths",
+            ..
+        })
+    ));
+
+    // Non-UTF-8 symlink pointing to `/etc` in write_paths must also fail closed.
+    ssh_escape.clear();
+    let mut link_bytes = base.to_vec();
+    link_bytes.extend_from_slice(b"/escape-\xff");
+    let link_path = PathBuf::from(OsString::from_vec(link_bytes));
+    std::os::unix::fs::symlink("/etc", &link_path).unwrap();
+    let mut sym_policy = SandboxPolicy::default();
+    sym_policy.write_paths.push(link_path);
+    assert!(matches!(
+        build_bwrap_plan_for_homes(&sym_policy, SeccompArch::X86_64, &[], false),
+        Err(SandboxError::InvalidPath {
+            field: "write_paths",
+            ..
+        })
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn bwrap_open_pinned_mount_fd_verifies_ancestors_and_rejects_swap_or_symlink() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let canon_root = std::fs::canonicalize(tmp.path()).unwrap();
+    let parent_a = canon_root.join("parent_a");
+    let parent_b = canon_root.join("parent_b");
+    std::fs::create_dir(&parent_a).unwrap();
+    std::fs::create_dir(&parent_b).unwrap();
+    let leaf = parent_a.join("workspace");
+    std::fs::create_dir(&leaf).unwrap();
+
+    // Clean canonical directory opens and verifies its ancestor chain.
+    let (fd, chain) = open_pinned_mount_fd(&leaf).unwrap();
+    assert!(fd >= 3);
+    assert!(verify_ancestor_chain(&chain).is_ok());
+    unsafe { libc::close(fd) };
+
+    // Swap `parent_a` with `parent_b` (different inode at same path) -> verify_ancestor_chain fails closed.
+    let moved_a = canon_root.join("parent_a_moved");
+    std::fs::rename(&parent_a, &moved_a).unwrap();
+    std::fs::rename(&parent_b, &parent_a).unwrap();
+    std::fs::create_dir(parent_a.join("workspace")).unwrap();
+    assert!(matches!(
+        verify_ancestor_chain(&chain),
+        Err(SandboxError::EnforcementFailed {
+            stage: "linux_bwrap_fd_bind",
+            ..
+        })
+    ));
+
+    // Symlink in intermediate ancestor fails closed before/during open_pinned_mount_fd.
+    let link_parent = canon_root.join("link_parent");
+    symlink(&moved_a, &link_parent).unwrap();
+    assert!(matches!(
+        open_pinned_mount_fd(&link_parent.join("workspace")),
+        Err(SandboxError::EnforcementFailed {
+            stage: "linux_bwrap_fd_bind",
+            ..
+        })
+    ));
 }

@@ -2,6 +2,23 @@ import Foundation
 import CryptoKit
 import Security
 
+/// P-256 public JWK coordinates produced by `MobileCloudDpopSigner` (matching Rust `FfiDpopPublicJwk`).
+struct MobileCloudDpopPublicJWK: Equatable, Sendable {
+    let kty: String
+    let crv: String
+    let x: String
+    let y: String
+}
+
+/// Network and lifecycle state vocabulary accepted by Rust `PenPairingService::update_account_room_network_state`.
+enum CloudRoomNetworkState: String, CaseIterable, Equatable, Sendable {
+    case wifi
+    case cellular
+    case offline
+    case background
+    case foreground
+}
+
 /// Keychain storage for native mobile cloud sessions and DPoP signing keys.
 ///
 /// Uses the target's explicit `kSecAttrAccessGroup` first, and falls back to the app's own default
@@ -36,24 +53,55 @@ final class MobileCloudKeychainStorage: @unchecked Sendable {
         lock.withLock { usedDefaultAccessGroupFallback ? nil : accessGroup }
     }
 
-    private func markDefaultGroupFallback() {
+    private func markDefaultGroupFallback(_ operation: String) {
         lock.withLock { usedDefaultAccessGroupFallback = true }
+        GoatCoreLog.warning("MobileCloudKeychainStorage \(operation) fell back to default access group after OSStatus=\(errSecMissingEntitlement)")
     }
 
     private func query(_ key: String, accessGroup group: String?) -> LegacyKeychainLookupQuery {
         LegacyKeychainLookupQuery(service: service, logicalKey: key, accessGroup: group)
     }
 
+    private func writeItem(key: String, data: Data, accessGroup group: String?) -> NativeKeychainWriteItem {
+        NativeKeychainWriteItem(
+            service: service,
+            logicalKey: key,
+            valueData: data,
+            accessGroup: group,
+            accessibility: .whenUnlockedThisDeviceOnly
+        )
+    }
+
+    private func throwForStatus(_ status: OSStatus, operation: String) throws {
+        if status == errSecInteractionNotAllowed {
+            throw MobileLoginError.keychainLocked
+        }
+        throw MobileLoginError.keychainFailed(operation: operation, status: status)
+    }
+
+    private func writeWithFallback(
+        operation: String,
+        accepted: Set<OSStatus>,
+        _ perform: (String?) -> OSStatus
+    ) throws {
+        let initialGroup = preferredGroup()
+        var status = perform(initialGroup)
+        if status == errSecMissingEntitlement, initialGroup != nil {
+            markDefaultGroupFallback(operation)
+            status = perform(nil)
+        }
+        guard accepted.contains(status) else {
+            try throwForStatus(status, operation: operation)
+            return
+        }
+    }
+
     func getSecret(key: String) throws -> String? {
         let initialGroup = preferredGroup()
-        let firstOutcome = backend.copyMatching(query(key, accessGroup: initialGroup))
-        let outcome: KeychainLookupOutcome
-        if case .osError(errSecMissingEntitlement) = firstOutcome, initialGroup != nil {
-            markDefaultGroupFallback()
-            GoatCoreLog.warning("MobileCloudKeychainStorage read fell back to default access group after OSStatus=\(errSecMissingEntitlement)")
+        var outcome = backend.copyMatching(query(key, accessGroup: initialGroup))
+        if case .osError(errSecMissingEntitlement) = outcome, initialGroup != nil {
+            markDefaultGroupFallback("read")
             outcome = backend.copyMatching(query(key, accessGroup: nil))
-        } else {
-            outcome = firstOutcome
         }
         switch outcome {
         case .notFound:
@@ -72,66 +120,14 @@ final class MobileCloudKeychainStorage: @unchecked Sendable {
 
     func setSecret(key: String, value: String) throws {
         let data = Data(value.utf8)
-        let initialGroup = preferredGroup()
-        var status = backend.upsert(
-            NativeKeychainWriteItem(
-                service: service,
-                logicalKey: key,
-                valueData: data,
-                accessGroup: initialGroup,
-                accessibility: .whenUnlockedThisDeviceOnly
-            )
-        )
-        if status == errSecMissingEntitlement, initialGroup != nil {
-            markDefaultGroupFallback()
-            GoatCoreLog.warning("MobileCloudKeychainStorage write fell back to default access group after OSStatus=\(errSecMissingEntitlement)")
-            status = backend.upsert(
-                NativeKeychainWriteItem(
-                    service: service,
-                    logicalKey: key,
-                    valueData: data,
-                    accessGroup: nil,
-                    accessibility: .whenUnlockedThisDeviceOnly
-                )
-            )
-        }
-        guard status == errSecSuccess else {
-            if status == errSecInteractionNotAllowed {
-                throw MobileLoginError.keychainLocked
-            }
-            throw MobileLoginError.keychainFailed(operation: "write", status: status)
+        try writeWithFallback(operation: "write", accepted: [errSecSuccess]) { group in
+            backend.upsert(writeItem(key: key, data: data, accessGroup: group))
         }
     }
 
     func addSecretIfAbsent(key: String, valueData: Data) throws {
-        let initialGroup = preferredGroup()
-        var status = backend.addIfAbsent(
-            NativeKeychainWriteItem(
-                service: service,
-                logicalKey: key,
-                valueData: valueData,
-                accessGroup: initialGroup,
-                accessibility: .whenUnlockedThisDeviceOnly
-            )
-        )
-        if status == errSecMissingEntitlement, initialGroup != nil {
-            markDefaultGroupFallback()
-            GoatCoreLog.warning("MobileCloudKeychainStorage add fell back to default access group after OSStatus=\(errSecMissingEntitlement)")
-            status = backend.addIfAbsent(
-                NativeKeychainWriteItem(
-                    service: service,
-                    logicalKey: key,
-                    valueData: valueData,
-                    accessGroup: nil,
-                    accessibility: .whenUnlockedThisDeviceOnly
-                )
-            )
-        }
-        guard status == errSecSuccess || status == errSecDuplicateItem else {
-            if status == errSecInteractionNotAllowed {
-                throw MobileLoginError.keychainLocked
-            }
-            throw MobileLoginError.keychainFailed(operation: "write", status: status)
+        try writeWithFallback(operation: "write", accepted: [errSecSuccess, errSecDuplicateItem]) { group in
+            backend.addIfAbsent(writeItem(key: key, data: valueData, accessGroup: group))
         }
     }
 
@@ -139,58 +135,95 @@ final class MobileCloudKeychainStorage: @unchecked Sendable {
         if let group = accessGroup {
             let explicitStatus = backend.delete(query(key, accessGroup: group))
             if explicitStatus == errSecMissingEntitlement {
-                markDefaultGroupFallback()
+                markDefaultGroupFallback("delete")
             } else if explicitStatus != errSecSuccess && explicitStatus != errSecItemNotFound {
-                if explicitStatus == errSecInteractionNotAllowed {
-                    throw MobileLoginError.keychainLocked
-                }
-                throw MobileLoginError.keychainFailed(operation: "delete", status: explicitStatus)
+                try throwForStatus(explicitStatus, operation: "delete")
             }
         }
-        // Always sweep the default access group as well so sign-out never leaves an orphan
+        // Always sweep the default access group so sign-out never leaves an orphan
         // written under a prior fallback build even after entitlements change.
-        try deleteFromDefaultGroup(key: key)
-    }
-
-    private func deleteFromDefaultGroup(key: String) throws {
         let status = backend.delete(query(key, accessGroup: nil))
         guard status == errSecSuccess || status == errSecItemNotFound else {
-            if status == errSecInteractionNotAllowed {
-                throw MobileLoginError.keychainLocked
-            }
-            throw MobileLoginError.keychainFailed(operation: "delete", status: status)
+            try throwForStatus(status, operation: "delete")
+            return
         }
+    }
+}
+
+/// Platform CryptoKit P-256 ES256 signer backing Rust `DpopSignerBridge` (`dpop_signer_ffi.rs`).
+/// Kept outside `#if canImport(GoatClientCore)` so JWK coordinate formatting, 64-byte IEEE P1363
+/// signature verification, Keychain persistence, and locked-device failure are unit-tested in SwiftPM.
+struct MobileCloudDpopSigner: Sendable {
+    static let defaultSigningKey = "dpop-signing.v1"
+
+    let storage: MobileCloudKeychainStorage
+    let signingKey: String
+
+    init(storage: MobileCloudKeychainStorage, signingKey: String = MobileCloudDpopSigner.defaultSigningKey) {
+        self.storage = storage
+        self.signingKey = signingKey
+    }
+
+    private func loadOrCreateKey() throws -> P256.Signing.PrivateKey {
+        if try storage.getSecret(key: signingKey) == nil {
+            let generated = P256.Signing.PrivateKey()
+            try storage.addSecretIfAbsent(
+                key: signingKey,
+                valueData: generated.rawRepresentation.base64EncodedData()
+            )
+        }
+        guard let encoded = try storage.getSecret(key: signingKey),
+              let data = Data(base64Encoded: encoded) else {
+            throw MobileLoginError.keychainFailed(operation: "read-signer", status: errSecDecode)
+        }
+        return try P256.Signing.PrivateKey(rawRepresentation: data)
+    }
+
+    func publicKeyJWK() throws -> MobileCloudDpopPublicJWK {
+        let x963 = try loadOrCreateKey().publicKey.x963Representation
+        return MobileCloudDpopPublicJWK(
+            kty: "EC",
+            crv: "P-256",
+            x: CloudMobileLogin.encoded(x963[1..<33]),
+            y: CloudMobileLogin.encoded(x963.suffix(32))
+        )
+    }
+
+    func signES256(signingInput: Data) throws -> Data {
+        try loadOrCreateKey().signature(for: signingInput).rawRepresentation
     }
 }
 
 #if canImport(GoatClientCore)
 import GoatClientCore
 
-/// Storage for the native mobile flow. Separate from the RN service and the provisioned phone record.
+/// Storage and Rust `CloudAuthManagerHandle` + `DpopSignerBridge` bridge for the native mobile flow.
+/// Separate from the RN service and the provisioned phone record.
 final class MobileCloudVault: SecretStoreBridge, DpopSignerBridge, @unchecked Sendable {
     let accessGroup: String
     private let storage: MobileCloudKeychainStorage
-    private let signingKey = "dpop-signing.v1"
+    private let dpopSigner: MobileCloudDpopSigner
+    private let stateDirLock = NSLock()
+    private var cachedStateDirPath: String?
 
     init(
         group: String,
         backend: any KeychainStorageBackend = SecurityFrameworkKeychainBackend()
     ) {
         accessGroup = group
-        storage = MobileCloudKeychainStorage(group: group, backend: backend)
+        let keychain = MobileCloudKeychainStorage(group: group, backend: backend)
+        storage = keychain
+        dpopSigner = MobileCloudDpopSigner(storage: keychain)
     }
 
-    /// Direct mobile-session Keychain read preserving typed `MobileLoginError` diagnostics.
     func readMobileSecret(key: String) throws -> String? {
         try storage.getSecret(key: key)
     }
 
-    /// Direct mobile-session Keychain write preserving typed `MobileLoginError` diagnostics.
     func writeMobileSecret(key: String, value: String) throws {
         try storage.setSecret(key: key, value: value)
     }
 
-    /// Direct mobile-session Keychain delete preserving typed `MobileLoginError` diagnostics.
     func removeMobileSecret(key: String) throws {
         try storage.deleteSecret(key: key)
     }
@@ -226,25 +259,10 @@ final class MobileCloudVault: SecretStoreBridge, DpopSignerBridge, @unchecked Se
         }
     }
 
-    private func signer() throws -> P256.Signing.PrivateKey {
-        if try storage.getSecret(key: signingKey) == nil {
-            let generated = P256.Signing.PrivateKey()
-            try storage.addSecretIfAbsent(
-                key: signingKey,
-                valueData: generated.rawRepresentation.base64EncodedData()
-            )
-        }
-        guard let encoded = try storage.getSecret(key: signingKey), let data = Data(base64Encoded: encoded) else {
-            throw MobileLoginError.keychainFailed(operation: "read-signer", status: errSecDecode)
-        }
-        return try P256.Signing.PrivateKey(rawRepresentation: data)
-    }
-
     func publicKeyJwk() throws -> FfiDpopPublicJwk {
         do {
-            let data = try signer().publicKey.x963Representation
-            return FfiDpopPublicJwk(kty: "EC", crv: "P-256",
-                x: CloudMobileLogin.encoded(data[1..<33]), y: CloudMobileLogin.encoded(data.suffix(32)))
+            let jwk = try dpopSigner.publicKeyJWK()
+            return FfiDpopPublicJwk(kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y)
         } catch MobileLoginError.keychainLocked {
             throw FfiDpopSignerError.Locked(reason: "Device is locked")
         } catch {
@@ -254,7 +272,7 @@ final class MobileCloudVault: SecretStoreBridge, DpopSignerBridge, @unchecked Se
 
     func signEs256(signingInput: Data) throws -> Data {
         do {
-            return try signer().signature(for: signingInput).rawRepresentation
+            return try dpopSigner.signES256(signingInput: signingInput)
         } catch MobileLoginError.keychainLocked {
             throw FfiDpopSignerError.Locked(reason: "Device is locked")
         } catch {
@@ -262,13 +280,29 @@ final class MobileCloudVault: SecretStoreBridge, DpopSignerBridge, @unchecked Se
         }
     }
 
-    func manager() throws -> CloudAuthManagerHandle {
-        var config = defaultCloudAuthConfig()
-        let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                                                  appropriateFor: nil, create: true)
+    private func resolveStateDirPath() throws -> String {
+        if let existing = stateDirLock.withLock({ cachedStateDirPath }) {
+            return existing
+        }
+        let support = try FileManager.default.url(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask,
+            appropriateFor: nil,
+            create: true
+        )
         let directory = support.appendingPathComponent("mobile-cloud-auth", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        config.stateDirPath = directory.path
+        let path = directory.path
+        stateDirLock.withLock { cachedStateDirPath = path }
+        return path
+    }
+
+    /// Constructs a Rust `CloudAuthManagerHandle` bound to `self` without retaining a cycle.
+    /// Callers (e.g. `LiveCloudAccountClient`) retain the returned handle for the lifetime of the
+    /// session so Rust's `Weak<BoundVault>` registry preserves in-memory `dpop_nonces` and state.
+    func manager() throws -> CloudAuthManagerHandle {
+        var config = defaultCloudAuthConfig()
+        config.stateDirPath = try resolveStateDirPath()
         config.vaultNamespace = "goat.mobile.ios"
         return try CloudAuthManagerHandle(secretStore: self, dpopSigner: self, config: config)
     }

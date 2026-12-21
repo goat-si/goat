@@ -19,8 +19,8 @@ use crate::error::CacheError;
 /// Sibling SQLite database filename for `M1-C` shell/KV/FTS/outbox tables.
 pub const SHELL_STORE_FILENAME: &str = "shell-store.sqlite";
 
-/// Schema version of `conversations.sqlite` (v2 with OPT-20 unified shell store tables).
-pub const CONVERSATION_SCHEMA_VERSION: i64 = 2;
+/// Schema version of `conversations.sqlite` (v3 with conditional CJK FTS5 bigram index).
+pub const CONVERSATION_SCHEMA_VERSION: i64 = 3;
 
 /// Maximum `PRAGMA user_version` accepted by SQLite's signed 32-bit header slot (`i32::MAX`).
 pub const MAX_SIBLING_SCHEMA_VERSION: i64 = i32::MAX as i64;

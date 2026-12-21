@@ -5,6 +5,7 @@ import SwiftUI
 /// `.onScrollGeometryChange` + `.onScrollPhaseChange` (zero `List`, zero `scaleY: -1`).
 public struct ThreadDetailView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Environment(\.threadHeaderLayout) private var headerLayoutOverride
     @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
     @Environment(\.openURL) private var openURL
@@ -207,9 +208,10 @@ public struct ThreadDetailView: View {
             isPresented: Binding(get: { chrome.pendingTerminalClose != nil }, set: { if !$0 { chrome.cancelTerminalClose() } }),
             presenting: chrome.pendingTerminalClose
         ) { request in
+            let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
             // The alert's dismissal clears the pending request before this task runs, so it carries the request.
-            Button("Confirm", role: .destructive) { Task { await chrome.confirmTerminalClose(request) } }
-            Button("Cancel", role: .cancel) { chrome.cancelTerminalClose() }
+            Button(GoatL10n.string(.actionConfirm, locale: effectiveLocale), role: .destructive) { Task { await chrome.confirmTerminalClose(request) } }
+            Button(GoatL10n.string(.actionCancel, locale: effectiveLocale), role: .cancel) { chrome.cancelTerminalClose() }
         } message: { request in
             Text(request.message)
         }

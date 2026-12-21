@@ -1,5 +1,6 @@
 package si.goat.mobile.designsystem.theme
 
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -7,6 +8,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.util.Locale
 
 /*
  * Chrome tokens mirrored from the native iOS trunk (owner decision 2026-12-19: Android follows the
@@ -220,16 +222,39 @@ object GoatComposerStyle {
     fun surface(colors: GoatColorTokens): Color = if (colors.isDark) colors.groupedCard else colors.card
 }
 
-/** Type scale (iOS `GoatTokens.Typography`, GoatTokens.swift:232-239) on the platform font. */
+/** Locale-resolved chrome type scale with Hangul-safe line heights (>= 1.35x) and Korean >= 600 emphasis. */
+@Immutable
+data class GoatTypeScale(
+    val headerTitle: TextStyle,
+    val sectionTitle: TextStyle,
+    val rowTitle: TextStyle,
+    val body: TextStyle,
+    val caption: TextStyle,
+    val badge: TextStyle,
+    val pill: TextStyle,
+    val mono: TextStyle,
+    val chip: TextStyle,
+    val dockLabel: TextStyle,
+    val dockComposer: TextStyle,
+    val segment: TextStyle,
+    val input: TextStyle,
+    val avatar: TextStyle,
+)
+
+/**
+ * Type scale (iOS `GoatTokens.Typography`, GoatTokens.swift:232-239) on the platform font.
+ * Every line height meets >= 1.35x fontSize so Hangul glyphs never clip vertically; call
+ * [forLocale] / [scaleForLocale] (or `GoatTheme.type`) for Korean `>= 600` emphasis lift (`INV-07`).
+ */
 object GoatType {
     private fun style(size: Int, weight: FontWeight, lineHeight: Int, family: FontFamily = FontFamily.SansSerif) =
         TextStyle(fontFamily = family, fontWeight = weight, fontSize = size.sp, lineHeight = lineHeight.sp)
 
     /** GoatTokens.swift:232 */
-    val HeaderTitle: TextStyle = style(18, FontWeight.SemiBold, 24)
+    val HeaderTitle: TextStyle = style(18, FontWeight.SemiBold, 26)
 
     /** GoatTokens.swift:233 */
-    val SectionTitle: TextStyle = style(15, FontWeight.SemiBold, 20)
+    val SectionTitle: TextStyle = style(15, FontWeight.SemiBold, 22)
 
     /** GoatTokens.swift:234 */
     val RowTitle: TextStyle = style(16, FontWeight.Medium, 22)
@@ -241,7 +266,7 @@ object GoatType {
     val Caption: TextStyle = style(13, FontWeight.Normal, 18)
 
     /** GoatTokens.swift:237 */
-    val Badge: TextStyle = style(12, FontWeight.SemiBold, 16).copy(fontFeatureSettings = "tnum")
+    val Badge: TextStyle = style(12, FontWeight.SemiBold, 18).copy(fontFeatureSettings = "tnum")
 
     /** GoatTokens.swift:238 */
     val Pill: TextStyle = style(13, FontWeight.Medium, 18)
@@ -253,10 +278,10 @@ object GoatType {
     val Chip: TextStyle = style(14, FontWeight.Medium, 20)
 
     /** Dock tab label (medium when selected), WorkspaceRetainedSlots.swift:80. */
-    val DockLabel: TextStyle = style(12, FontWeight.Normal, 16)
+    val DockLabel: TextStyle = style(12, FontWeight.Normal, 18)
 
     /** Dock composer placeholder, WorkspaceMuseDock.swift:28. */
-    val DockComposer: TextStyle = style(15, FontWeight.Normal, 20)
+    val DockComposer: TextStyle = style(15, FontWeight.Normal, 22)
 
     /** Segment label (semibold when active), LibraryTabView.swift:117. */
     val Segment: TextStyle = style(14, FontWeight.Medium, 20)
@@ -265,7 +290,47 @@ object GoatType {
     val Input: TextStyle = style(16, FontWeight.Normal, 22)
 
     /** Header account initials, WorkspaceTabHeader.swift:37. */
-    val Avatar: TextStyle = style(16, FontWeight.SemiBold, 20)
+    val Avatar: TextStyle = style(16, FontWeight.SemiBold, 22)
+
+    fun forLocale(style: TextStyle, locale: Locale = Locale.getDefault()): TextStyle =
+        GoatTokens.applyKoreanTypography(style, locale)
+
+    val DefaultScale: GoatTypeScale = GoatTypeScale(
+        headerTitle = HeaderTitle,
+        sectionTitle = SectionTitle,
+        rowTitle = RowTitle,
+        body = Body,
+        caption = Caption,
+        badge = Badge,
+        pill = Pill,
+        mono = Mono,
+        chip = Chip,
+        dockLabel = DockLabel,
+        dockComposer = DockComposer,
+        segment = Segment,
+        input = Input,
+        avatar = Avatar,
+    )
+
+    fun scaleForLocale(locale: Locale = Locale.getDefault()): GoatTypeScale {
+        if (!GoatTokens.isKoreanLocale(locale)) return DefaultScale
+        return GoatTypeScale(
+            headerTitle = forLocale(HeaderTitle, locale),
+            sectionTitle = forLocale(SectionTitle, locale),
+            rowTitle = forLocale(RowTitle, locale),
+            body = forLocale(Body, locale),
+            caption = forLocale(Caption, locale),
+            badge = forLocale(Badge, locale),
+            pill = forLocale(Pill, locale),
+            mono = forLocale(Mono, locale),
+            chip = forLocale(Chip, locale),
+            dockLabel = forLocale(DockLabel, locale),
+            dockComposer = forLocale(DockComposer, locale),
+            segment = forLocale(Segment, locale),
+            input = forLocale(Input, locale),
+            avatar = forLocale(Avatar, locale),
+        )
+    }
 }
 
 /*

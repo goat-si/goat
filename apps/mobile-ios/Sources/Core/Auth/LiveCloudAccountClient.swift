@@ -4,26 +4,13 @@ import Security
 /// Strict, fail-closed Google/Cloud OAuth callback verifier shared between production
 /// `LiveCloudAccountClient` and SwiftPM unit tests (independent of `#if canImport(GoatClientCore)`).
 ///
-/// Root cause of real-iPhone/Simulator `"Could not verify the Google sign-in callback (invalid OAuth callback URL)"`
-/// at `LiveCloudAccountClient.swift:242 -> vault.manager().verifyOauthCallback(...)`:
-/// 1. `crates/goat2-client-core/src/cloud_auth/validator.rs:364-368` rejects benign browser/server
-///    redirect quirks that JS `new URL(u)` in RN accepts:
-///    - Bare empty trailing fragment `#` (`parsed.fragment() == Some("")` -> `.is_some() == true`,
-///      whereas JS `new URL(u).hash` is `""`, falsy — Google OAuth / Safari frequently leaves `#`).
-///    - Trailing slash on `/callback/` (`parsed.path() != "/callback"`).
-/// 2. `crates/goat2-client-ffi/src/cloud_auth_ffi/types.rs:17,63` collapses every
-///    `CloudAuthError::InvalidCallback` branch (including older `GoatClientCoreFFI.xcframework`
-///    builds lacking `goat2-native`/`goat2-native-dev` in `ALLOWED_OAUTH_SCHEMES`, as well as
-///    `state mismatch`, `error=access_denied`, or `missing handoff code`) into one opaque
-///    `"invalid OAuth callback URL"` string.
-///
-/// This verifier canonicalizes ONLY the two harmless redirect quirks (bare empty `#` fragment and
-/// exact `/callback/` trailing slash, while strictly rejecting any non-empty fragment or extra path
-/// segment), enforces the exact allowlist + constant-time `state` + duplicate-param + control-char
-/// invariants, surfaces exact secret-free diagnostic reasons, and cross-checks with Rust FFI.
+/// Canonicalizes ONLY two benign browser/server redirect artifacts that Rust `validator.rs`
+/// rejects (`#` empty trailing fragment and `/callback/` trailing slash), delegates query/state
+/// validation to `CloudMobileLogin.verifyCallbackURL` (single Swift source of truth), enforces
+/// C0/C1/LS/PS control-char and 16 KiB token bounds, and cross-checks with Rust
+/// `CloudAuthManagerHandle.verifyOauthCallback` (with stale-xcframework scheme parity fallback).
 enum CloudOAuthCallbackVerifier {
     private static let maxTokenBytes = 16 * 1024
-    private static let minStateLength = 16
     private static let nativePreviewSchemes: Set<String> = ["goat2-native", "goat2-native-dev"]
 
     struct VerifiedCallback: Equatable, Sendable {
@@ -47,24 +34,14 @@ enum CloudOAuthCallbackVerifier {
             return nil
         }
         if let fragment = components.fragment {
-            if !fragment.isEmpty {
-                return (trimmed, true)
-            }
+            guard fragment.isEmpty else { return (trimmed, true) }
             // Strip bare trailing `#` (empty fragment) to match JS `URL.hash == ""` in RN `mobileOAuth.ts:350`.
             components.fragment = nil
         }
-        if let scheme = components.scheme {
-            components.scheme = scheme.lowercased()
-        }
-        if let host = components.host {
-            components.host = host.lowercased()
-        }
-        if components.path == "/callback/" {
-            components.path = "/callback"
-        }
-        guard let normalized = components.string else {
-            return nil
-        }
+        if let scheme = components.scheme { components.scheme = scheme.lowercased() }
+        if let host = components.host { components.host = host.lowercased() }
+        if components.path == "/callback/" { components.path = "/callback" }
+        guard let normalized = components.string else { return nil }
         return (normalized, false)
     }
 
@@ -75,98 +52,24 @@ enum CloudOAuthCallbackVerifier {
         expectedRedirectURI: String,
         expectedState: String
     ) throws -> VerifiedCallback {
-        guard expectedState.count >= minStateLength,
-              !hasControlChar(expectedState),
-              let expected = URLComponents(string: expectedRedirectURI),
-              let expectedScheme = expected.scheme?.lowercased(),
-              CloudMobileLogin.allowedSchemes.contains(expectedScheme),
-              expected.host?.lowercased() == "oauth",
-              expected.path == "/callback",
-              expected.user == nil,
-              expected.password == nil,
-              expected.port == nil,
-              expected.query == nil,
-              expected.fragment == nil else {
+        guard !hasControlChar(expectedState),
+              let expectedScheme = URLComponents(string: expectedRedirectURI)?.scheme?.lowercased() else {
             throw MobileLoginError.callbackVerificationFailed(reason: "invalid expected session parameters")
         }
-
         guard let canonicalized = canonicalizeCallbackURL(callbackURL) else {
             throw MobileLoginError.callbackVerificationFailed(reason: "malformed callback URL")
         }
         guard !canonicalized.hasNonEmptyFragment else {
             throw MobileLoginError.callbackVerificationFailed(reason: "unexpected URL fragment")
         }
-        guard let parsed = URLComponents(string: canonicalized.url) else {
-            throw MobileLoginError.callbackVerificationFailed(reason: "malformed callback URL")
-        }
-        guard parsed.scheme?.lowercased() == expectedScheme,
-              parsed.host?.lowercased() == "oauth",
-              parsed.path == "/callback",
-              parsed.user == nil,
-              parsed.password == nil,
-              parsed.port == nil,
-              parsed.fragment == nil else {
-            throw MobileLoginError.callbackVerificationFailed(reason: "redirect URI mismatch")
-        }
-
-        var returnedState: String?
-        var seenError = false
-        var returnedError = false
-        var handoff: String?
-        var code: String?
-        var handoffCode: String?
-        for item in parsed.queryItems ?? [] {
-            let value = item.value ?? ""
-            switch item.name {
-            case "state":
-                guard returnedState == nil else {
-                    throw MobileLoginError.callbackVerificationFailed(reason: "duplicate state parameter")
-                }
-                returnedState = value
-            case "error":
-                guard !seenError else {
-                    throw MobileLoginError.callbackVerificationFailed(reason: "duplicate error parameter")
-                }
-                seenError = true
-                if !value.isEmpty { returnedError = true }
-            case "handoff":
-                guard handoff == nil else {
-                    throw MobileLoginError.callbackVerificationFailed(reason: "duplicate handoff parameter")
-                }
-                handoff = value
-            case "code":
-                guard code == nil else {
-                    throw MobileLoginError.callbackVerificationFailed(reason: "duplicate code parameter")
-                }
-                code = value
-            case "handoff_code":
-                guard handoffCode == nil else {
-                    throw MobileLoginError.callbackVerificationFailed(reason: "duplicate handoff_code parameter")
-                }
-                handoffCode = value
-            default:
-                break
-            }
-        }
-
-        guard let returnedState, !returnedState.isEmpty else {
-            throw MobileLoginError.callbackVerificationFailed(reason: "missing state parameter")
-        }
-        guard CloudMobileLogin.constantTimeEqual(returnedState, expectedState) else {
-            throw MobileLoginError.callbackVerificationFailed(reason: "state mismatch")
-        }
-        guard !returnedError else {
-            throw MobileLoginError.callbackVerificationFailed(reason: "sign-in was declined")
-        }
-
-        let resolved = (handoff ?? code ?? handoffCode ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !resolved.isEmpty else {
-            throw MobileLoginError.callbackVerificationFailed(reason: "missing handoff code")
-        }
+        let resolved = try CloudMobileLogin.verifyCallbackURL(
+            canonicalized.url,
+            expectedRedirect: expectedRedirectURI,
+            expectedState: expectedState
+        )
         guard resolved.utf8.count <= maxTokenBytes, !hasControlChar(resolved) else {
             throw MobileLoginError.callbackVerificationFailed(reason: "invalid handoff code format")
         }
-
         return VerifiedCallback(
             handoffCode: resolved,
             canonicalCallbackURL: canonicalized.url,
@@ -174,9 +77,6 @@ enum CloudOAuthCallbackVerifier {
         )
     }
 
-    /// Rewrites only an already-verified native scheme (`goat2-native` / `goat2-native-dev`) to `goat2`
-    /// for FFI parity verification against older `GoatClientCoreFFI.xcframework` binaries whose
-    /// `ALLOWED_OAUTH_SCHEMES` predated `#6662`.
     private static func schemeMappedToProduction(canonicalURL: String, verifiedScheme: String) -> String? {
         guard var components = URLComponents(string: canonicalURL),
               components.scheme?.lowercased() == verifiedScheme else {
@@ -186,11 +86,9 @@ enum CloudOAuthCallbackVerifier {
         return components.string
     }
 
-    /// Runs strict Swift verification first (canonicalizing bare `#` and `/callback/` and surfacing
-    /// actionable diagnostics), then cross-checks with Rust FFI `verifyOauthCallback`.
-    /// If FFI throws `isInvalidCallbackError(error) == true` on an already-verified `goat2-native`
-    /// or `goat2-native-dev` callback, checks whether FFI accepts the exact same query & state under
-    /// `goat2://oauth/callback` (handling stale xcframeworks without weakening validation).
+    /// Runs strict Swift canonicalization & diagnostics first, then cross-checks with Rust FFI
+    /// `CloudAuthManagerHandle.verifyOauthCallback` (with canonical `goat2://` parity fallback for
+    /// older xcframework builds predating `#6662` `goat2-native` / `goat2-native-dev` allowlist).
     static func verifyWithFFIBridge(
         callbackURL: String,
         expectedRedirectURI: String,
@@ -284,6 +182,10 @@ actor LiveCloudAccountClient: CloudAccountClient {
     private weak var client: CutoverGatedGoatCoreClient?
     private var service: GoatClientCore.PenPairingService?
     private var vault: MobileCloudVault?
+    /// Retained on the actor (never inside `MobileCloudVault`) so ownership stays strictly acyclic
+    /// (`LiveCloudAccountClient -> CloudAuthManagerHandle -> MobileCloudVault`) while keeping
+    /// Rust's `Weak<BoundVault>` registry and in-memory `dpop_nonces` cache alive across calls.
+    private var cloudAuthManager: CloudAuthManagerHandle?
     private var session: MobileSession?
     private var assertion: String?
     private var pending: CloudPendingApproval?
@@ -311,14 +213,10 @@ actor LiveCloudAccountClient: CloudAccountClient {
 
     /// Extracts constant, secret-free diagnostic text from a `PenServiceError`.
     private static func penServiceDetail(_ error: any Error) -> String? {
-        if case let PenServiceError.Failed(code: _, detail: detail) = error {
-            let trimmed = detail.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.hasPrefix("login: ") {
-                return String(trimmed.dropFirst("login: ".count))
-            }
-            return trimmed.isEmpty ? nil : trimmed
-        }
-        return nil
+        guard case let PenServiceError.Failed(code: _, detail: detail) = error else { return nil }
+        let trimmed = detail.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("login: ") { return String(trimmed.dropFirst("login: ".count)) }
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     /// No Keychain, database, or FFI access at construction or during a synchronous capability read.
@@ -348,10 +246,17 @@ actor LiveCloudAccountClient: CloudAccountClient {
             )
         }
         let (state, availability) = room?.events.current() ?? (.disconnected, [:])
-        return CloudAccountSnapshot(status: pending == nil ? .signedIn : .awaitingApproval, roomState: state,
-            email: session.email, accountId: session.accountId,
-            machines: session.members.map { CloudAccountMachine(nodeId: $0.nodeId, name: $0.name,
-                online: availability[$0.nodeId] ?? true) }, pendingApproval: pending, supportsAppleSignIn: false)
+        return CloudAccountSnapshot(
+            status: pending == nil ? .signedIn : .awaitingApproval,
+            roomState: state,
+            email: session.email,
+            accountId: session.accountId,
+            machines: session.members.map {
+                CloudAccountMachine(nodeId: $0.nodeId, name: $0.name, online: availability[$0.nodeId] ?? true)
+            },
+            pendingApproval: pending,
+            supportsAppleSignIn: false
+        )
     }
 
     private func save(_ value: MobileSession, _ vault: MobileCloudVault) throws {
@@ -410,36 +315,15 @@ actor LiveCloudAccountClient: CloudAccountClient {
         }
 
         do {
-            let identity: PenPhoneIdentityRecord
-            do {
-                identity = try restoring.map { try live.bridge.phoneIdentity(fromNoiseKeyB64: $0.phoneKey) }
-                    ?? live.bridge.newPhoneIdentity()
-            } catch {
-                GoatCoreLog.warning("Google sign-in failed at stage=phone_identity error=\(type(of: error))")
-                throw MobileLoginError.deviceStartFailed(detail: "phone identity unavailable")
-            }
-
+            let identity = try resolvePhoneIdentity(restoring: restoring, bridge: live.bridge)
             let scheme = CloudMobileLogin.normalizedScheme(live.identity.urlScheme)
             let deviceName = LiveGoatCoreClientPairing.sanitizedDeviceName()
             let serviceBox = UncheckedSendableBox(value: service)
-            let started: String
-            do {
-                started = try await Self.runBlockingFFI {
-                    try serviceBox.value.startDeviceLogin(
-                        noiseKeyB64: identity.noiseKeyB64,
-                        loginUrl: CloudMobileLogin.origin,
-                        provider: "google",
-                        deviceName: deviceName,
-                        timeoutMs: 20_000
-                    )
-                }
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                let detail = Self.penServiceDetail(error)
-                GoatCoreLog.warning("Google sign-in failed at stage=device_start detail=\(detail ?? "unknown")")
-                throw MobileLoginError.deviceStartFailed(detail: detail)
-            }
+            let started = try await startRustDeviceLogin(
+                serviceBox: serviceBox,
+                noiseKeyB64: identity.noiseKeyB64,
+                deviceName: deviceName
+            )
             try fence.check(token)
 
             let login = try CloudMobileLogin(start: started, scheme: scheme)
@@ -454,9 +338,7 @@ actor LiveCloudAccountClient: CloudAccountClient {
                 try fence.check(token)
                 self.browser = nil
                 authInFlight = false
-                if restoring == nil {
-                    return snapshot()
-                }
+                if restoring == nil { return snapshot() }
                 throw CancellationError()
             } catch let loginError as MobileLoginError {
                 GoatCoreLog.warning("Google sign-in failed at stage=browser error=\(loginError)")
@@ -465,62 +347,23 @@ actor LiveCloudAccountClient: CloudAccountClient {
             try fence.check(token)
             self.browser = nil
 
-            let handoffCode: String
-            do {
-                handoffCode = try CloudOAuthCallbackVerifier.verifyWithFFIBridge(
-                    callbackURL: callback.absoluteString,
-                    expectedRedirectURI: login.redirect,
-                    expectedState: login.state,
-                    isInvalidCallbackError: { error in
-                        if case FfiCloudAuthError.InvalidCallback = error { return true }
-                        return false
-                    },
-                    ffiVerify: { canonicalCallback, redirectURI, state in
-                        try vault.manager().verifyOauthCallback(
-                            callbackUrl: canonicalCallback,
-                            expectedRedirectUri: redirectURI,
-                            expectedState: state
-                        ).code()
-                    }
-                )
-            } catch let loginError as MobileLoginError {
-                GoatCoreLog.warning("Google sign-in failed at stage=callback_verify error=\(loginError)")
-                throw loginError
-            } catch let ffiError as FfiCloudAuthError {
-                if case .SecretStoreLocked = ffiError {
-                    GoatCoreLog.warning("Google sign-in failed at stage=callback_verify reason=keychain_locked")
-                    throw MobileLoginError.keychainLocked
-                }
-                let reason = Self.callbackFailureReason(ffiError)
-                GoatCoreLog.warning("Google sign-in failed at stage=callback_verify reason=\(reason)")
-                throw MobileLoginError.callbackVerificationFailed(reason: reason)
-            } catch {
-                GoatCoreLog.warning("Google sign-in failed at stage=callback_verify error=\(type(of: error))")
-                throw MobileLoginError.callbackVerificationFailed(reason: "callback verification error")
-            }
+            let handoffCode = try verifyOAuthCallbackWithRust(
+                callbackURL: callback.absoluteString,
+                redirectURI: login.redirect,
+                state: login.state,
+                vault: vault
+            )
 
             try await login.redeem(handoffCode)
             try fence.check(token)
 
             var interval = login.interval
             while ContinuousClock.now < login.deadline {
-                let raw: String
-                do {
-                    raw = try await Self.runBlockingFFI {
-                        try serviceBox.value.pollDeviceToken(
-                            noiseKeyB64: identity.noiseKeyB64,
-                            loginUrl: CloudMobileLogin.origin,
-                            deviceCode: login.deviceCode,
-                            timeoutMs: 15_000
-                        )
-                    }
-                } catch is CancellationError {
-                    throw CancellationError()
-                } catch {
-                    let detail = Self.penServiceDetail(error)
-                    GoatCoreLog.warning("Google sign-in failed at stage=token_poll detail=\(detail ?? "unknown")")
-                    throw MobileLoginError.tokenPollFailed(detail: detail)
-                }
+                let raw = try await pollRustDeviceToken(
+                    serviceBox: serviceBox,
+                    noiseKeyB64: identity.noiseKeyB64,
+                    deviceCode: login.deviceCode
+                )
                 try fence.check(token)
 
                 let answer = try CloudDeviceTokenPollResponse.decode(raw)
@@ -535,13 +378,8 @@ actor LiveCloudAccountClient: CloudAccountClient {
                     GoatCoreLog.warning("Google sign-in failed at stage=token_poll reason=missing_assertion")
                     throw MobileLoginError.tokenPollFailed(detail: "incomplete sign-in assertion")
                 }
-                guard ContinuousClock.now < login.deadline else {
-                    throw MobileLoginError.tokenPollTimedOut
-                }
-                // The signed-device protocol supplies a machine-admission assertion, never an OAuth bearer token.
-                guard restoring == nil || restoring?.accountId == account else {
-                    throw MobileLoginError.accountMismatch
-                }
+                guard ContinuousClock.now < login.deadline else { throw MobileLoginError.tokenPollTimedOut }
+                guard restoring == nil || restoring?.accountId == account else { throw MobileLoginError.accountMismatch }
                 let value = MobileSession(
                     accountId: account,
                     email: answer.email ?? "",
@@ -568,20 +406,124 @@ actor LiveCloudAccountClient: CloudAccountClient {
         }
     }
 
+    private func resolvePhoneIdentity(
+        restoring: MobileSession?,
+        bridge: any NativeClientBridgeProtocol
+    ) throws -> PenPhoneIdentityRecord {
+        do {
+            return try restoring.map { try bridge.phoneIdentity(fromNoiseKeyB64: $0.phoneKey) }
+                ?? bridge.newPhoneIdentity()
+        } catch {
+            GoatCoreLog.warning("Google sign-in failed at stage=phone_identity error=\(type(of: error))")
+            throw MobileLoginError.deviceStartFailed(detail: "phone identity unavailable")
+        }
+    }
+
+    private func startRustDeviceLogin(
+        serviceBox: UncheckedSendableBox<GoatClientCore.PenPairingService>,
+        noiseKeyB64: String,
+        deviceName: String
+    ) async throws -> String {
+        do {
+            return try await Self.runBlockingFFI {
+                try serviceBox.value.startDeviceLogin(
+                    noiseKeyB64: noiseKeyB64,
+                    loginUrl: CloudMobileLogin.origin,
+                    provider: "google",
+                    deviceName: deviceName,
+                    timeoutMs: 20_000
+                )
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            let detail = Self.penServiceDetail(error)
+            GoatCoreLog.warning("Google sign-in failed at stage=device_start detail=\(detail ?? "unknown")")
+            throw MobileLoginError.deviceStartFailed(detail: detail)
+        }
+    }
+
+    private func pollRustDeviceToken(
+        serviceBox: UncheckedSendableBox<GoatClientCore.PenPairingService>,
+        noiseKeyB64: String,
+        deviceCode: String
+    ) async throws -> String {
+        do {
+            return try await Self.runBlockingFFI {
+                try serviceBox.value.pollDeviceToken(
+                    noiseKeyB64: noiseKeyB64,
+                    loginUrl: CloudMobileLogin.origin,
+                    deviceCode: deviceCode,
+                    timeoutMs: 15_000
+                )
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            let detail = Self.penServiceDetail(error)
+            GoatCoreLog.warning("Google sign-in failed at stage=token_poll detail=\(detail ?? "unknown")")
+            throw MobileLoginError.tokenPollFailed(detail: detail)
+        }
+    }
+
+    private func cloudAuthHandle(using vault: MobileCloudVault) throws -> CloudAuthManagerHandle {
+        if let cloudAuthManager { return cloudAuthManager }
+        let created = try vault.manager()
+        cloudAuthManager = created
+        return created
+    }
+
+    private func verifyOAuthCallbackWithRust(
+        callbackURL: String,
+        redirectURI: String,
+        state: String,
+        vault: MobileCloudVault
+    ) throws -> String {
+        do {
+            let manager = try cloudAuthHandle(using: vault)
+            return try CloudOAuthCallbackVerifier.verifyWithFFIBridge(
+                callbackURL: callbackURL,
+                expectedRedirectURI: redirectURI,
+                expectedState: state,
+                isInvalidCallbackError: { error in
+                    if case FfiCloudAuthError.InvalidCallback = error { return true }
+                    return false
+                },
+                ffiVerify: { canonicalCallback, expectedRedirect, expectedState in
+                    try manager
+                        .verifyOauthCallback(
+                            callbackUrl: canonicalCallback,
+                            expectedRedirectUri: expectedRedirect,
+                            expectedState: expectedState
+                        )
+                        .code()
+                }
+            )
+        } catch let loginError as MobileLoginError {
+            GoatCoreLog.warning("Google sign-in failed at stage=callback_verify error=\(loginError)")
+            throw loginError
+        } catch let ffiError as FfiCloudAuthError {
+            if case .SecretStoreLocked = ffiError {
+                GoatCoreLog.warning("Google sign-in failed at stage=callback_verify reason=keychain_locked")
+                throw MobileLoginError.keychainLocked
+            }
+            let reason = Self.callbackFailureReason(ffiError)
+            GoatCoreLog.warning("Google sign-in failed at stage=callback_verify reason=\(reason)")
+            throw MobileLoginError.callbackVerificationFailed(reason: reason)
+        } catch {
+            GoatCoreLog.warning("Google sign-in failed at stage=callback_verify error=\(type(of: error))")
+            throw MobileLoginError.callbackVerificationFailed(reason: "callback verification error")
+        }
+    }
+
     private static func callbackFailureReason(_ error: FfiCloudAuthError) -> String {
         switch error {
-        case .InvalidCallback(reason: let reason):
-            return reason
-        case .Conflict:
-            return "auth vault conflict"
-        case .SecretStoreLocked:
-            return "device is locked"
-        case .SecretStoreFailed:
-            return "keychain unavailable"
-        case .OriginRejected:
-            return "origin rejected"
-        case .InvalidInput:
-            return "invalid callback parameters"
+        case .InvalidCallback(reason: let reason): return reason
+        case .Conflict: return "auth vault conflict"
+        case .SecretStoreLocked: return "device is locked"
+        case .SecretStoreFailed: return "keychain unavailable"
+        case .OriginRejected: return "origin rejected"
+        case .InvalidInput: return "invalid callback parameters"
         case .Internal, .Poisoned, .SignedOut, .DpopFailed, .TokenRefreshFailed, .DpopSignerLocked, .DpopSignerFailed:
             return "invalid callback"
         }
@@ -603,9 +545,59 @@ actor LiveCloudAccountClient: CloudAccountClient {
 
     func startAppleSignIn() async throws -> CloudAccountSnapshot { throw MobileLoginError.refused }
 
+    /// Forwards network/lifecycle transitions to Rust `PenPairingService.updateAccountRoomNetworkState`.
+    func updateRoomNetworkState(_ state: CloudRoomNetworkState) {
+        guard let room, let service else { return }
+        try? service.updateAccountRoomNetworkState(roomId: room.id, state: state.rawValue)
+    }
+
+    /// Computes RFC 7638 DPoP key thumbprint (`jkt`) through the retained Rust `CloudAuthManagerHandle`.
+    func dpopPublicKeyThumbprint() async throws -> String {
+        let (_, vault, _) = try await context()
+        let managerBox = UncheckedSendableBox(value: try cloudAuthHandle(using: vault))
+        return try await Self.runBlockingFFI { try managerBox.value.publicKeyThumbprint() }
+    }
+
+    /// Records a server-issued `DPoP-Nonce` header for the target origin inside the retained Rust `CloudAuthManagerHandle`.
+    func recordDpopNonce(targetURL: String, nonce: String) async throws -> String {
+        let (_, vault, _) = try await context()
+        let managerBox = UncheckedSendableBox(value: try cloudAuthHandle(using: vault))
+        return try await Self.runBlockingFFI {
+            try managerBox.value.recordDpopNonce(targetUrl: targetURL, nonce: nonce)
+        }
+    }
+
+    /// Mints an RFC 9449 DPoP proof JWT signed by `DpopSignerBridge` through the retained Rust `CloudAuthManagerHandle`.
+    func mintDpopProofJWT(
+        httpMethod: String,
+        targetURL: String,
+        nonce: String? = nil,
+        issuedAtSecs: UInt64 = UInt64(max(0, Date().timeIntervalSince1970)),
+        bindAccessToken: Bool = false
+    ) async throws -> String {
+        let (_, vault, _) = try await context()
+        let managerBox = UncheckedSendableBox(value: try cloudAuthHandle(using: vault))
+        return try await Self.runBlockingFFI {
+            try managerBox.value.mintDpopProof(
+                httpMethod: httpMethod,
+                targetUrl: targetURL,
+                nonce: nonce,
+                issuedAtSecs: issuedAtSecs,
+                bindAccessToken: bindAccessToken
+            ).proofJwt()
+        }
+    }
+
     private func dial(_ member: CloudOfferedComputer, in session: MobileSession) -> PenServiceDial {
-        PenServiceDial(nodeId: member.nodeId, remoteNoisePubB64: member.noisePub, localNoiseKeyB64: session.phoneKey,
-            relays: member.relays, direct: [], service: "goat2", timeoutMs: 15_000)
+        PenServiceDial(
+            nodeId: member.nodeId,
+            remoteNoisePubB64: member.noisePub,
+            localNoiseKeyB64: session.phoneKey,
+            relays: member.relays,
+            direct: [],
+            service: "goat2",
+            timeoutMs: 15_000
+        )
     }
 
     func requestMachineApproval(nodeId: String) async throws -> CloudAccountSnapshot {
@@ -614,7 +606,6 @@ actor LiveCloudAccountClient: CloudAccountClient {
             throw MobileLoginError.refused
         }
         if assertion == nil {
-            // The admission assertion is session-only. Refresh it with the same phone and account.
             _ = try await authenticate(restoring: saved)
         }
         guard let session, session.keyRef == saved.keyRef, !fence.signingOut,
@@ -639,14 +630,18 @@ actor LiveCloudAccountClient: CloudAccountClient {
             guard result.nodeId == nodeId, result.noisePub == member.noisePub, !result.requestId.isEmpty,
                   let expiry, expiry.timeIntervalSinceNow > 0, result.code.count == 6,
                   result.code.utf8.allSatisfy({ (48...57).contains($0) }) else { throw MobileLoginError.refused }
-            pending = CloudPendingApproval(requestId: result.requestId, nodeId: nodeId, machineName: member.name,
-                code: result.code, expiresAtMs: Int64(expiry.timeIntervalSince1970 * 1000), startedAtMs: Self.now)
+            pending = CloudPendingApproval(
+                requestId: result.requestId,
+                nodeId: nodeId,
+                machineName: member.name,
+                code: result.code,
+                expiresAtMs: Int64(expiry.timeIntervalSince1970 * 1000),
+                startedAtMs: Self.now
+            )
             return snapshot()
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            // The transport intentionally does not expose a structured assertion-expired code.
-            // Reauthenticate on the next explicit Connect instead of replaying a refused assertion.
             self.assertion = nil
             throw MobileLoginError.refused
         }
@@ -683,8 +678,14 @@ actor LiveCloudAccountClient: CloudAccountClient {
         guard let key = session.roomKey, let relay = session.relay else { throw MobileLoginError.refused }
         let events = RoomPresence(account: session.accountId)
         do {
-            let id = try service.subscribeAccountRoom(noiseKeyB64: session.phoneKey, accountId: session.accountId,
-                roomKeyB64: key, relayUrl: relay, entitlement: session.entitlement ?? "", events: events)
+            let id = try service.subscribeAccountRoom(
+                noiseKeyB64: session.phoneKey,
+                accountId: session.accountId,
+                roomKeyB64: key,
+                relayUrl: relay,
+                entitlement: session.entitlement ?? "",
+                events: events
+            )
             room = (id, events)
         } catch { throw MobileLoginError.refused }
     }
@@ -704,7 +705,30 @@ actor LiveCloudAccountClient: CloudAccountClient {
         if let session {
             try await live.forgetMobileAccountHosts(keyRef: session.keyRef)
         }
+        let activeManager = self.cloudAuthManager
+        self.cloudAuthManager = nil
+        do {
+            let manager = try activeManager ?? vault.manager()
+            let managerBox = UncheckedSendableBox(value: manager)
+            try await Self.runBlockingFFI { try managerBox.value.signOut() }
+        } catch let ffiError as FfiCloudAuthError {
+            if case .SecretStoreLocked = ffiError {
+                GoatCoreLog.warning("Cloud auth vault sign-out failed reason=keychain_locked")
+                throw MobileLoginError.keychainLocked
+            }
+            GoatCoreLog.warning("Cloud auth vault sign-out failed reason=\(Self.callbackFailureReason(ffiError))")
+        } catch {
+            GoatCoreLog.warning("Cloud auth vault sign-out failed error=\(type(of: error))")
+        }
         try vault.removeMobileSecret(key: Self.sessionKey)
+        let serviceBox = UncheckedSendableBox(value: service)
+        self.service = nil
+        await withCheckedContinuation { continuation in
+            Self.ffiQueue.async {
+                serviceBox.value.shutdown()
+                continuation.resume()
+            }
+        }
         assertion = nil
         session = nil
         pending = nil

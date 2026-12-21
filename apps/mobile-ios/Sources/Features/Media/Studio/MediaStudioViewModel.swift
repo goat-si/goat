@@ -7,6 +7,7 @@ import Observation
 public final class MediaStudioViewModel {
     public let environmentId: String
     public private(set) var client: any MediaStudioClientProtocol
+    public let rustStore: RustMediaStudioStoreBridge
     private let nowProvider: @Sendable () -> Int64
     private let pageSize: Int
     private let requestIdGenerator: @Sendable () -> String
@@ -42,6 +43,7 @@ public final class MediaStudioViewModel {
     private var listTask: Task<Void, Never>?
     private var capabilitiesTask: Task<Void, Never>?
     private var generationTasks: [String: Task<Void, Never>] = [:]
+    private var rustJobIDByLocalID: [String: String] = [:]
     var uploadTasks: [UUID: Task<Bool, Never>] = [:]
     var reservedReferenceSlots: Int = 0
     private var resolvedFileURLsByPath: [String: URL] = [:]
@@ -56,6 +58,7 @@ public final class MediaStudioViewModel {
     ) {
         self.environmentId = environmentId
         self.client = client
+        self.rustStore = RustMediaStudioStoreBridge(environmentID: environmentId)
         self.pageSize = pageSize
         self.nowProvider = nowProvider
         self.requestIdGenerator = requestIdGenerator
@@ -220,6 +223,7 @@ public final class MediaStudioViewModel {
     public func setFilter(_ nextFilter: MediaLibraryFilter) {
         if nextFilter == filter && status != .idle { return }
         filter = nextFilter
+        rustStore.setFilter(nextFilter)
         items = items.filter { MediaStudioLogic.itemMatchesFilter($0, filter: nextFilter) }
         nextCursor = nil
         status = .loading
@@ -279,6 +283,7 @@ public final class MediaStudioViewModel {
             )
             guard expectedEpoch == listEpoch, !disposed else { return }
             items = MediaStudioLogic.mergeLibraryItems(current: items, incoming: page.items)
+            rustStore.syncAssets(page.items)
             nextCursor = page.nextCursor
             total = page.total
             loadingMore = false
@@ -311,6 +316,8 @@ public final class MediaStudioViewModel {
             )
             guard expectedEpoch == listEpoch, !Task.isCancelled, !disposed else { return }
             items = page.items
+            rustStore.syncAssets(page.items)
+            rustStore.setFilter(requestedFilter)
             nextCursor = page.nextCursor
             total = page.total
             status = .ready
@@ -353,6 +360,7 @@ public final class MediaStudioViewModel {
         do {
             let fresh = try await client.updateMediaLibraryItem(environmentId: environmentId, itemId: itemId, saved: saved)
             guard !disposed else { return }
+            rustStore.upsertAsset(fresh)
             if MediaStudioLogic.itemMatchesFilter(fresh, filter: filter),
                let idx = items.firstIndex(where: { $0.id == itemId })
             {
@@ -376,10 +384,13 @@ public final class MediaStudioViewModel {
             items.removeAll { $0.id == itemId }
             total = max(0, total - 1)
         }
+        let deletePlan = rustStore.planDelete(assetID: itemId)
         do {
             try await client.deleteMediaLibraryItem(environmentId: environmentId, itemId: itemId)
+            _ = deletePlan
         } catch {
             guard !disposed, let before else { return }
+            rustStore.upsertAsset(before)
             if expectedEpoch == listEpoch && MediaStudioLogic.itemMatchesFilter(before, filter: filter) {
                 items = MediaStudioLogic.mergeLibraryItems(current: items, incoming: [before])
                 total += 1
@@ -409,6 +420,9 @@ public final class MediaStudioViewModel {
 
     public func cancelJob(id: String) {
         generationTasks.removeValue(forKey: id)?.cancel()
+        if let rustID = rustJobIDByLocalID.removeValue(forKey: id) {
+            try? rustStore.cancelJob(jobID: rustID, nowMs: nowProvider())
+        }
         pendingJobs.removeAll { $0.id == id }
     }
 
@@ -442,13 +456,37 @@ public final class MediaStudioViewModel {
             error: nil
         )
         pendingJobs.insert(job, at: 0)
+        let (providerName, modelName): (String, String) = {
+            switch request {
+            case .generateImage(let a): return (a.provider ?? "host", a.model)
+            case .editImage(let a): return (a.provider ?? "host", a.model)
+            case .generateVideo(let a): return (a.provider ?? "host", a.model)
+            }
+        }()
+        if let enqueued = try? rustStore.enqueueAndStartJob(
+            provider: providerName,
+            modelID: modelName,
+            kind: request.kind,
+            aspectRatio: request.aspectRatio,
+            prompt: request.prompt,
+            nowMs: startedAt
+        ) {
+            rustJobIDByLocalID[jobId] = enqueued.jobID
+        }
 
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
             do {
                 let result = try await self.client.generateMedia(environmentId: self.environmentId, request: sentRequest)
                 self.generationTasks.removeValue(forKey: jobId)
-                guard !Task.isCancelled, !self.disposed else { return }
+                let rustID = self.rustJobIDByLocalID.removeValue(forKey: jobId)
+                guard !Task.isCancelled, !self.disposed else {
+                    if let rustID { try? self.rustStore.cancelJob(jobID: rustID, nowMs: self.nowProvider()) }
+                    return
+                }
+                if let rustID {
+                    try? self.rustStore.completeJob(jobID: rustID, outputAssetID: result.libraryItemId, nowMs: self.nowProvider())
+                }
                 self.pendingJobs.removeAll { $0.id == jobId }
                 if let createdId = result.libraryItemId {
                     self.lastCreatedId = createdId
@@ -456,16 +494,23 @@ public final class MediaStudioViewModel {
                 await self.refresh()
             } catch is CancellationError {
                 self.generationTasks.removeValue(forKey: jobId)
+                if let rustID = self.rustJobIDByLocalID.removeValue(forKey: jobId) {
+                    try? self.rustStore.cancelJob(jobID: rustID, nowMs: self.nowProvider())
+                }
                 return
             } catch {
                 self.generationTasks.removeValue(forKey: jobId)
+                let sanitized = MediaStudioLogic.sanitizeError(
+                    error.localizedDescription,
+                    fallback: "Generation failed"
+                )
+                if let rustID = self.rustJobIDByLocalID.removeValue(forKey: jobId) {
+                    try? self.rustStore.failJob(jobID: rustID, errorMessage: sanitized, nowMs: self.nowProvider())
+                }
                 guard !Task.isCancelled, !self.disposed else { return }
                 if let idx = self.pendingJobs.firstIndex(where: { $0.id == jobId }) {
                     self.pendingJobs[idx].status = .failed
-                    self.pendingJobs[idx].error = MediaStudioLogic.sanitizeError(
-                        error.localizedDescription,
-                        fallback: "Generation failed"
-                    )
+                    self.pendingJobs[idx].error = sanitized
                 }
             }
         }
@@ -565,6 +610,9 @@ public final class MediaStudioViewModel {
         capabilitiesTask?.cancel()
         for task in generationTasks.values { task.cancel() }
         generationTasks.removeAll()
+        let now = nowProvider()
+        for rustID in rustJobIDByLocalID.values { try? rustStore.cancelJob(jobID: rustID, nowMs: now) }
+        rustJobIDByLocalID.removeAll()
         for task in uploadTasks.values { task.cancel() }
         uploadTasks.removeAll()
     }

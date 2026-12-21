@@ -194,9 +194,12 @@ pub fn proc_self_fd_path(fd: i32) -> Result<String, SandboxError> {
 
 /// Encode `bwrap` CLI arguments into the NUL-delimited byte stream expected by `bwrap --args <fd>`.
 ///
-/// Rejects empty argument lists and any argument containing an interior NUL byte (which would
-/// inject unintended `bwrap` flags).
-pub fn encode_bwrap_args_fd(args: &[String]) -> Result<Vec<u8>, SandboxError> {
+/// Accepts raw [`std::ffi::OsStr`] arguments (preserving non-UTF-8 Unix mount paths verbatim with
+/// zero `to_string_lossy()`), rejecting empty argument lists and any argument containing an
+/// interior NUL byte (which would inject unintended `bwrap` flags).
+pub fn encode_bwrap_args_fd<S: AsRef<std::ffi::OsStr>>(
+    args: &[S],
+) -> Result<Vec<u8>, SandboxError> {
     if args.is_empty() {
         return Err(SandboxError::EnforcementFailed {
             stage: "linux_bwrap_args",
@@ -205,13 +208,27 @@ pub fn encode_bwrap_args_fd(args: &[String]) -> Result<Vec<u8>, SandboxError> {
     }
     let mut out = Vec::new();
     for arg in args {
-        if arg.as_bytes().contains(&0) {
+        let os = arg.as_ref();
+        #[cfg(unix)]
+        let bytes = {
+            use std::os::unix::ffi::OsStrExt;
+            os.as_bytes()
+        };
+        #[cfg(not(unix))]
+        let bytes = os
+            .to_str()
+            .ok_or_else(|| SandboxError::EnforcementFailed {
+                stage: "linux_bwrap_args",
+                detail: "bwrap argument must be valid UTF-8 on non-Unix platforms".to_string(),
+            })?
+            .as_bytes();
+        if bytes.contains(&0) {
             return Err(SandboxError::EnforcementFailed {
                 stage: "linux_bwrap_args",
                 detail: "bwrap argument contains forbidden interior NUL byte".to_string(),
             });
         }
-        out.extend_from_slice(arg.as_bytes());
+        out.extend_from_slice(bytes);
         out.push(0);
     }
     Ok(out)

@@ -1,0 +1,308 @@
+import SwiftUI
+
+struct ThreadFeedTopEdgeEffectModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        if #available(iOS 26.0, *) {
+            content.scrollEdgeEffectHidden(true, for: .top)
+        } else {
+            content
+        }
+        #else
+        content
+        #endif
+    }
+}
+
+/// Quiet top-edge gradient fade that softens scrolled prose before the top clip boundary beneath the glass header.
+struct ThreadFeedTopEdgeFadeOverlay: View {
+    nonisolated static let fadeHeight: CGFloat = 14
+    let canvas: Color
+    let topScrolledOffset: CGFloat
+
+    static func opacity(for topScrolledOffset: CGFloat) -> Double {
+        min(1, max(0, Double(topScrolledOffset) / Double(fadeHeight)))
+    }
+
+    var body: some View {
+        let alpha = Self.opacity(for: topScrolledOffset)
+        if alpha > 0.001 {
+            LinearGradient(
+                colors: [canvas, canvas.opacity(0)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .frame(height: Self.fadeHeight)
+            .opacity(alpha)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+}
+
+/// Top-of-feed older history indicator / manual fallback trigger matching RN's scroll-up history pagination.
+struct ThreadFeedOlderHistoryHeader: View {
+    @Environment(\.goatPalette) private var palette
+    let isLoading: Bool
+    let errorMessage: String?
+    let onLoadEarlier: () -> Void
+
+    var body: some View {
+        HStack {
+            Spacer(minLength: 0)
+            if isLoading {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("Loading earlier messages…")
+                        .font(.caption)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                }
+                .padding(.vertical, 10)
+            } else if errorMessage != nil {
+                Button(action: onLoadEarlier) {
+                    Text("Couldn't load earlier messages · Tap to retry")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(palette.danger.color)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                }
+                .buttonStyle(.plain)
+            } else {
+                Button(action: onLoadEarlier) {
+                    Text("Load earlier messages")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                }
+                .buttonStyle(.plain)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.bottom, 6)
+    }
+}
+
+/// One feed row (RN `renderFeedEntry`, `features/threads/thread-feed/renderFeedEntry.tsx:34-345`).
+public struct ThreadFeedRowView: View {
+    @Environment(\.goatOpenFeedFile) private var openFeedFile
+    public let row: ThreadFeedRow
+    @Bindable public var viewModel: ThreadDetailViewModel
+    public let disclose: (() -> Void) -> Void
+    public let onOpenThread: ((String) -> Void)?
+    public let onOpenTurnDiff: ((ThreadFeedCheckpoint) -> Void)?
+    public let onOpenArtifact: ((GoatTurnArtifactItem) -> Void)?
+    public let onLoadDeferredWork: ((String) -> Void)?
+
+    public init(
+        row: ThreadFeedRow,
+        viewModel: ThreadDetailViewModel,
+        disclose: @escaping (() -> Void) -> Void,
+        onOpenThread: ((String) -> Void)?,
+        onOpenTurnDiff: ((ThreadFeedCheckpoint) -> Void)?,
+        onOpenArtifact: ((GoatTurnArtifactItem) -> Void)? = nil,
+        onLoadDeferredWork: ((String) -> Void)? = nil
+    ) {
+        self.row = row
+        self.viewModel = viewModel
+        self.disclose = disclose
+        self.onOpenThread = onOpenThread
+        self.onOpenTurnDiff = onOpenTurnDiff
+        self.onOpenArtifact = onOpenArtifact
+        self.onLoadDeferredWork = onLoadDeferredWork
+    }
+
+    private var feedState: ThreadFeedState { viewModel.feedState }
+
+    public var body: some View {
+        switch row {
+        case .message(let model):
+            messageRow(model)
+        case .runFold(let model):
+            ThreadRunFoldRowView(
+                model: model,
+                onToggle: {
+                    let willExpand = !model.isExpanded
+                    disclose { feedState.toggleRunFold(model.runID) }
+                    if willExpand, model.loadsDeferredWork {
+                        onLoadDeferredWork?(model.runID)
+                    }
+                },
+                onOpenTurnDiff: onOpenTurnDiff
+            )
+        case .workToggle(let model):
+            ThreadWorkToggleRowView(
+                model: model,
+                onToggle: { disclose { feedState.toggleWorkGroup(model.groupID) } },
+                onOpenTurnDiff: onOpenTurnDiff
+            )
+            .padding(.bottom, model.continuesWorkLog ? 0 : ThreadWorkLogMetrics.blockBottomMargin)
+        case .workLog(let model):
+            workLog(model)
+                .padding(.bottom, model.continuesWorkLog ? 0 : ThreadWorkLogMetrics.blockBottomMargin)
+        case .subagents(let model):
+            ThreadSubagentGroupView(
+                model: model,
+                isExpanded: feedState.isRowExpanded(model.id),
+                onToggle: { disclose { feedState.toggleWorkRow(model.id, standInGroupID: nil) } },
+                onOpenThread: onOpenThread
+            )
+        case .thinking(_, let label):
+            ThreadThinkingRowView(label: label)
+        case .item(let item):
+            ThreadFeedRetainedItemView(item: item)
+        }
+    }
+
+    @ViewBuilder
+    private func workLog(_ model: ThreadWorkLogRowsModel) -> some View {
+        // RN `ThreadWorkLog` (`thread-work-log.tsx:582-598`): an expanded reasoning-only group renders
+        // its indented reasoning markdown directly under the "Thought" toggle instead of nesting a
+        // second collapsed reasoning row.
+        if model.isGroupDetail, !model.rows.isEmpty, model.rows.allSatisfy({ $0.activity.kind == .reasoning }) {
+            ThreadFeedScrollBox(maxHeight: ThreadWorkLogMetrics.reasoningGroupMaxHeight) {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(model.rows) { row in
+                        if let detail = row.activity.detail,
+                           !detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            ThreadMarkdownRendererView(
+                                blocks: MarkdownBlockParser.parseCached(detail),
+                                isMutedProse: true,
+                                trailingFenceOpen: (row.activity.isStreaming || row.activity.lifecycle == .inProgress)
+                                    && ThreadRichFenceRoute.endsInsideOpenFence(detail)
+                            )
+                            .environment(\.genUiHost, GenUiHostActions(openFile: openFeedFile))
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.trailing, 8)
+            }
+            .padding(.leading, ThreadWorkLogMetrics.detailIndent)
+            .padding(.vertical, 4)
+        } else if model.isGroupDetail {
+            ThreadWorkGroupDetailList(
+                groupID: model.id,
+                initialOffset: feedState.groupScrollOffsets[model.id] ?? 0,
+                onSaveOffset: { feedState.groupScrollOffsets[model.id] = $0 }
+            ) {
+                ForEach(model.rows) { activityRow($0) }
+            }
+        } else {
+            VStack(alignment: .leading, spacing: ThreadWorkLogMetrics.rowGap) {
+                ForEach(model.rows) { activityRow($0) }
+            }
+        }
+    }
+
+    private func activityRow(_ row: ThreadWorkActivityRow) -> some View {
+        ThreadWorkActivityRowView(
+            row: row,
+            isExpanded: feedState.isRowExpanded(row.id),
+            isCopied: feedState.copiedRowID == row.id,
+            onToggle: { disclose { feedState.toggleWorkRow(row.id, standInGroupID: row.standInGroupID) } },
+            onCopied: { feedState.markCopied(row.id) },
+            onOpenThread: onOpenThread
+        )
+    }
+
+    private func forkAction(for model: ThreadFeedMessageRow) -> (@MainActor @Sendable () -> Void)? {
+        let message = model.message.item
+        guard message.role == .assistant,
+              !message.isStreaming,
+              model.showsAssistantMeta,
+              let runID = model.message.runID,
+              !runID.isEmpty,
+              viewModel.canForkThread else { return nil }
+        let vm = viewModel
+        return {
+            Task { @MainActor in
+                await vm.forkThread(runID: runID)
+            }
+        }
+    }
+
+    private func editQueuedAction(for message: ThreadMessageItem) -> (@MainActor @Sendable () -> Void)? {
+        guard case .queued(let entry) = message.localTime,
+              entry.status != .sending,
+              !viewModel.inFlightOutboxIDs.contains(entry.id) else { return nil }
+        let vm = viewModel
+        return {
+            vm.beginEditingQueuedMessage(entry)
+        }
+    }
+
+    private func cancelQueuedAction(for message: ThreadMessageItem) -> (@MainActor @Sendable () -> Void)? {
+        guard case .queued(let entry) = message.localTime else { return nil }
+        let vm = viewModel
+        let entryID = entry.id
+        return {
+            Task { @MainActor in
+                await vm.cancelOutboxEntry(id: entryID)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func messageRow(_ model: ThreadFeedMessageRow) -> some View {
+        let message = model.message.item
+        let askDecisionID = message.askRequest?.decisionID ?? message.id
+        let isForkBusy = model.message.runID != nil && viewModel.forkingRunID == model.message.runID
+        VStack(alignment: .leading, spacing: 0) {
+            ThreadMessageCardView(
+                message: message,
+                streamingTail: message.isStreaming ? viewModel.streamingTail : nil,
+                askDraftText: Binding(
+                    get: { viewModel.inlineAskDrafts[askDecisionID] ?? "" },
+                    set: { viewModel.inlineAskDrafts[askDecisionID] = $0 }
+                ),
+                showsAssistantMeta: model.showsAssistantMeta,
+                canReadResponse: model.canReadResponse,
+                onResolveApproval: { decisionID, action in
+                    Task { await viewModel.resolveInlineApproval(decisionID: decisionID, action: action) }
+                },
+                onAnswerAsk: { decisionID, answer in
+                    Task { await viewModel.answerInlineAsk(decisionID: decisionID, answer: answer) }
+                },
+                onRetryQueued: { outboxID in
+                    Task { await viewModel.retryOutboxEntry(id: outboxID) }
+                }
+            )
+            .equatable()
+            .environment(\.threadMessageForkAction, forkAction(for: model))
+            .environment(\.threadMessageForkBusy, isForkBusy)
+            .environment(\.threadMessageEditQueuedAction, editQueuedAction(for: message))
+            .environment(\.threadMessageCancelQueuedAction, cancelQueuedAction(for: message))
+            // Role-qualified identity prevents LazyVStack from reusing trailing user-bubble layout state
+            // for a leading assistant/system message (or vice versa) during scroll recycling.
+            .id("\(message.id)::\(message.role.rawValue)")
+            if model.showsAssistantMeta, let checkpoint = model.checkpoint {
+                ThreadTurnDiffStatView(checkpoint: checkpoint, onOpen: onOpenTurnDiff)
+            }
+            if model.showsAssistantMeta, !model.artifacts.isEmpty, let onOpenArtifact {
+                // RN mounts the turn's artifact chips under its last reply (`renderMessageEntry.tsx:691`).
+                TurnArtifactCardsStackView(
+                    items: model.artifacts.map { ref in
+                        GoatTurnArtifactItem(
+                            id: ref.id,
+                            artifactId: ref.artifactID,
+                            title: ref.title,
+                            version: ref.version,
+                            threadId: viewModel.threadID,
+                            pendingSourceItemId: ref.pendingSourceItemID
+                        )
+                    },
+                    threadId: viewModel.threadID,
+                    resolveOutput: { [client = viewModel.client, threadID = viewModel.threadID] itemID in
+                        try? await client.loadKeptItemOutput(threadID: threadID, itemID: itemID)
+                    },
+                    onOpen: onOpenArtifact
+                )
+            }
+        }
+        .padding(.top, message.role == .user ? 8 : 0)
+        .padding(.bottom, message.role == .user || model.showsAssistantMeta ? 20 : 4)
+    }
+
+}

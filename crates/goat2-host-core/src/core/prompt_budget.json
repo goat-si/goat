@@ -1,17 +1,17 @@
 {
   "profiles": {
     "minimal": 852,
-    "codex": 5096,
-    "claude-code-mode": 5378,
-    "antigravity": 5304,
-    "bot": 4869
+    "codex": 5167,
+    "claude-code-mode": 5517,
+    "antigravity": 5375,
+    "bot": 4940
   },
   "computerUseCoreMax": 713,
   "tools": {
     "goat_describe": 826,
     "goat_call": 479,
     "goat_screen_run": 1701,
-    "goat_run": 1692
+    "goat_run": 1587
   },
   "listedContractSchemaSha256": {
     "goat_screen_run": "de27f18a9c8683fdd6583ad26c593e38a144761645f1d0e23488c95f99fb1a7c",

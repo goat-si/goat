@@ -82,6 +82,8 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
     }
 
     private let lock = NSLock()
+    private var _perfFallbackEncodeJSONCount = 0
+    var perfFallbackEncodeJSONCount: Int { lock.withLock { _perfFallbackEncodeJSONCount } }
     let terminalOutput = LiveTerminalOutputBroker()
     let terminalSessions = LiveTerminalSessionStore()
     var onTerminalStateChanged: (@Sendable (_ environmentID: String, _ terminalID: String, _ status: TerminalStatus, _ exitCode: Int?) -> Void)?
@@ -503,8 +505,22 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
         }
     }
 
+    private func resolvedFrameJSON(frameType: String, rawJSON: String?, root: [String: Any]) -> String {
+        let rootType = root["type"] as? String
+        if let rawJSON, !rawJSON.isEmpty, rootType == frameType {
+            return rawJSON
+        }
+        if rootType != frameType {
+            var normalized = root
+            normalized["type"] = frameType
+            return LiveGoatCoreClientProjections.encodeJSON(normalized)
+        }
+        lock.withLock { _perfFallbackEncodeJSONCount &+= 1 }
+        return LiveGoatCoreClientProjections.encodeJSON(root)
+    }
+
     @discardableResult
-    func handleFrame(_ frameType: String, root: [String: Any], environmentID: String) -> Bool {
+    func handleFrame(_ frameType: String, root: [String: Any], rawJSON: String? = nil, environmentID: String) -> Bool {
         let nowMs = Int64(Date().timeIntervalSince1970 * 1_000)
         switch frameType {
         case "phone_hello":
@@ -525,7 +541,7 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
             )
             _ = sessionStore.ingestHostFrameJSON(
                 environmentID: environmentID,
-                rawFrameJSON: LiveGoatCoreClientProjections.encodeJSON(root),
+                rawFrameJSON: resolvedFrameJSON(frameType: frameType, rawJSON: rawJSON, root: root),
                 nowMs: nowMs
             )
             lock.withLock {
@@ -597,7 +613,7 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
             if let machine = root["machine"], !(machine is NSNull) { return false }
             _ = sessionStore.ingestHostFrameJSON(
                 environmentID: environmentID,
-                rawFrameJSON: LiveGoatCoreClientProjections.encodeJSON(root),
+                rawFrameJSON: resolvedFrameJSON(frameType: frameType, rawJSON: rawJSON, root: root),
                 nowMs: nowMs
             )
             lock.withLock {
@@ -614,7 +630,7 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
             if frameType == "card_changed" || frameType == "cards_changed" || frameType == "card_removed" {
                 _ = sessionStore.ingestHostFrameJSON(
                     environmentID: environmentID,
-                    rawFrameJSON: LiveGoatCoreClientProjections.encodeJSON(root),
+                    rawFrameJSON: resolvedFrameJSON(frameType: frameType, rawJSON: rawJSON, root: root),
                     nowMs: nowMs
                 )
             }
@@ -626,7 +642,7 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
             let encoded = LiveGoatCoreClientProjections.encodeJSON(botObj)
             _ = sessionStore.ingestHostFrameJSON(
                 environmentID: environmentID,
-                rawFrameJSON: LiveGoatCoreClientProjections.encodeJSON(root),
+                rawFrameJSON: resolvedFrameJSON(frameType: frameType, rawJSON: rawJSON, root: root),
                 nowMs: nowMs
             )
             let (waiters, tasks): ([CheckedContinuation<Bool, Never>], [Task<Void, Never>]) = lock.withLock {
@@ -643,7 +659,7 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
             guard let botID = Self.nonEmpty(root["botId"]) else { return false }
             _ = sessionStore.ingestHostFrameJSON(
                 environmentID: environmentID,
-                rawFrameJSON: LiveGoatCoreClientProjections.encodeJSON(root),
+                rawFrameJSON: resolvedFrameJSON(frameType: frameType, rawJSON: rawJSON, root: root),
                 nowMs: nowMs
             )
             lock.withLock {
@@ -656,7 +672,7 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
         case "cards_caught_up":
             _ = sessionStore.ingestHostFrameJSON(
                 environmentID: environmentID,
-                rawFrameJSON: LiveGoatCoreClientProjections.encodeJSON(root),
+                rawFrameJSON: resolvedFrameJSON(frameType: frameType, rawJSON: rawJSON, root: root),
                 nowMs: nowMs
             )
             let (waiters, tasks): ([CheckedContinuation<Bool, Never>], [Task<Void, Never>]) = lock.withLock {

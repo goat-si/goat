@@ -213,7 +213,11 @@ fn registry_schema_fields_match_structs() {
                     "runLimit": 1, "maxCharsPerItem": 1}),
             ),
             "thread.turn_diff" => fields_host::<api::ThreadTurnDiffArgs>(e),
-            "thread.list" => fields::<api::ThreadListArgs>(e),
+            "thread.list" => {
+                let mut full = e.clone();
+                full["examples"][0]["args"]["clientRequestId"] = json!("req-1");
+                fields::<api::ThreadListArgs>(&full);
+            }
             "thread.replies_inbox" => fields::<api::ThreadRepliesInboxArgs>(e),
             "mailbox.register" => fields::<api::MailboxRegisterArgs>(e),
             "mailbox.send" => fields_of::<api::MailboxSendArgs>(
@@ -569,6 +573,7 @@ fn registry_schema_fields_match_structs() {
             "worktree.restore" => fields::<part5_ops::WorktreeRestoreArgs>(e),
             "project.clone" => fields::<part5_ops::ProjectCloneArgs>(e),
             "project.delete" => fields::<part5_ops::ProjectDeleteArgs>(e),
+            "thread.delete" => fields::<part5_ops::ThreadDeleteArgs>(e),
             "thread.diff" => fields_host::<part5_ops::ThreadDiffArgs>(e),
             "queue.promote_to_steer" => fields_host::<part5_ops::QueuePromoteToSteerArgs>(e),
             "device.list" => fields::<device_dispatch::DeviceListArgs>(e),

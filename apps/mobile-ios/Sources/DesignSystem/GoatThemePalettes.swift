@@ -603,7 +603,7 @@ public enum GoatTypography {
     /// Promotes `.medium` emphasis to `.semibold` (`>= 600`) in Korean locales (`DESIGN.md` §8.1).
     public static func resolvedWeight(
         for role: GoatTypographyRole,
-        locale: Locale = .current,
+        locale: Locale = GoatL10n.activeLocale,
         isEmphasized: Bool = false
     ) -> Font.Weight {
         if isEmphasized {
@@ -615,22 +615,69 @@ public enum GoatTypography {
         return role.baseWeight
     }
 
-    /// Optical tracking (`letter-spacing: 0` on Korean prose per `DESIGN.md` §8.1).
+    /// Optical tracking (`letter-spacing: 0` on Korean copy per `DESIGN.md` §8.1).
     public static func tracking(
         for role: GoatTypographyRole,
-        locale: Locale = .current
+        locale: Locale = GoatL10n.activeLocale
     ) -> CGFloat {
-        if isKoreanLocale(locale) {
+        isKoreanLocale(locale) ? 0 : 0
+    }
+
+    /// Returns `true` when `text` contains any Hangul scalar (Syllables or Jamo).
+    public static func containsHangul(_ text: String) -> Bool {
+        for scalar in text.unicodeScalars {
+            let v = scalar.value
+            if (0xAC00...0xD7AF).contains(v)
+                || (0x1100...0x11FF).contains(v)
+                || (0x3130...0x318F).contains(v)
+                || (0xA960...0xA97F).contains(v)
+                || (0xD7B0...0xD7FF).contains(v)
+            {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Optical tracking helper enforcing `letter-spacing: 0` on Korean copy (`DESIGN.md` §8.1).
+    public static func tracking(
+        _ baseTracking: CGFloat,
+        locale: Locale = GoatL10n.activeLocale
+    ) -> CGFloat {
+        guard baseTracking.isFinite else { return 0 }
+        return isKoreanLocale(locale) ? 0 : baseTracking
+    }
+
+    /// Content-aware optical tracking helper: forces `0` tracking on Korean locales OR whenever `text`
+    /// contains Hangul glyphs (preventing negative tracking from cramping Korean project/thread titles
+    /// even when the app locale is English).
+    public static func tracking(
+        _ baseTracking: CGFloat,
+        text: String,
+        locale: Locale = GoatL10n.activeLocale
+    ) -> CGFloat {
+        guard baseTracking.isFinite else { return 0 }
+        if isKoreanLocale(locale) || containsHangul(text) {
             return 0
         }
-        return 0
+        return baseTracking
+    }
+
+    /// Extra line spacing for Hangul-bearing multi-line copy so dense Korean syllable blocks stay legible.
+    public static func hangulLineSpacing(
+        for text: String,
+        locale: Locale = GoatL10n.activeLocale,
+        baseSpacing: CGFloat = 2
+    ) -> CGFloat {
+        guard baseSpacing.isFinite, baseSpacing > 0 else { return 0 }
+        return (isKoreanLocale(locale) || containsHangul(text)) ? baseSpacing : 0
     }
 
     /// Builds a Dynamic Type-safe SwiftUI `Font` for a role at an explicit `DynamicTypeSize`.
     public static func font(
         for role: GoatTypographyRole,
         dynamicTypeSize: DynamicTypeSize,
-        locale: Locale = .current,
+        locale: Locale = GoatL10n.activeLocale,
         isEmphasized: Bool = false,
         maximumPointSize: CGFloat? = nil
     ) -> Font {
@@ -654,17 +701,20 @@ public struct GoatScaledTypographyModifier: ViewModifier {
     public let role: GoatTypographyRole
     public let isEmphasized: Bool
     public let tabularDigits: Bool
+    public let baseTracking: CGFloat
     public let maximumPointSize: CGFloat?
 
     public init(
         role: GoatTypographyRole,
         isEmphasized: Bool = false,
         tabularDigits: Bool = false,
+        tracking: CGFloat = 0,
         maximumPointSize: CGFloat? = nil
     ) {
         self.role = role
         self.isEmphasized = isEmphasized
         self.tabularDigits = tabularDigits
+        self.baseTracking = tracking
         self.maximumPointSize = maximumPointSize
         self._scaledSize = ScaledMetric(
             wrappedValue: role.basePointSize,
@@ -673,7 +723,7 @@ public struct GoatScaledTypographyModifier: ViewModifier {
     }
 
     public func body(content: Content) -> some View {
-        let effectiveLocale = GoatTypography.isKoreanLocale(locale) ? locale : GoatL10n.activeLocale
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         let clamped = GoatTypography.clampedPointSize(
             scaledSize,
             minimum: GoatTypography.minimumPointSize,
@@ -684,17 +734,17 @@ public struct GoatScaledTypographyModifier: ViewModifier {
             locale: effectiveLocale,
             isEmphasized: isEmphasized
         )
-        let tracking = GoatTypography.tracking(for: role, locale: effectiveLocale)
+        let resolvedTracking = GoatTypography.tracking(baseTracking, locale: effectiveLocale)
         let font = Font.system(size: clamped, weight: weight, design: role.fontDesign)
         if tabularDigits {
             content
                 .font(font)
-                .tracking(tracking)
+                .tracking(resolvedTracking)
                 .monospacedDigit()
         } else {
             content
                 .font(font)
-                .tracking(tracking)
+                .tracking(resolvedTracking)
         }
     }
 }
@@ -706,6 +756,7 @@ public extension View {
         _ role: GoatTypographyRole,
         emphasized: Bool = false,
         tabularDigits: Bool = false,
+        tracking: CGFloat = 0,
         maximumPointSize: CGFloat? = nil
     ) -> some View {
         modifier(
@@ -713,6 +764,7 @@ public extension View {
                 role: role,
                 isEmphasized: emphasized,
                 tabularDigits: tabularDigits,
+                tracking: tracking,
                 maximumPointSize: maximumPointSize
             )
         )

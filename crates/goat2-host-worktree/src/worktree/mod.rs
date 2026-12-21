@@ -38,6 +38,7 @@ pub mod home_path;
 pub mod include;
 pub mod index_refresh;
 pub mod inventory_core;
+pub mod isolated_index;
 pub mod lease;
 pub mod lease_registry;
 pub mod list;

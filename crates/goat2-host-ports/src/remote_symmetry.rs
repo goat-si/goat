@@ -168,6 +168,141 @@ pub fn surface_args(path: &str, mut args: Value) -> Value {
     args
 }
 
+/// What a remote `repo.map` call targets on the owning machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemoteRepoMapTarget {
+    Thread(ThreadId),
+    Project(goat2_contracts::ProjectId),
+    ExternalPath,
+}
+
+/// Decodes and classifies a remote `repo.map` call (without `host`):
+/// - `threadId`: maps that thread's workspace (served under `MESH_CAP_REMOTE_REPO_MAP`),
+/// - `projectId` (with optional `path` inside it): maps a registered project on the peer
+///   (full peer only; served under `MESH_CAP_REMOTE_REPO_MAP_EXTERNAL`),
+/// - explicit absolute `path` (Unix `/...` or Windows `C:\...`, no UNC/`..`, neither `threadId`
+///   nor `projectId`): maps an external repository on the peer (full peer only; served under
+///   `MESH_CAP_REMOTE_REPO_MAP_EXTERNAL`).
+pub fn remote_repo_map_target(args: &Value) -> Result<RemoteRepoMapTarget, String> {
+    if args.get("host").is_some() {
+        return Err("a peer's call cannot target another machine".into());
+    }
+    let d = decode::<crate::mcp::repo_map::RepoMapArgs>(args.clone())?;
+    d.validate()?;
+    if let Some(thread) = d.thread_id {
+        return Ok(RemoteRepoMapTarget::Thread(thread));
+    }
+    if let Some(project) = d.project_id {
+        return Ok(RemoteRepoMapTarget::Project(project));
+    }
+    if d.path
+        .as_deref()
+        .is_some_and(crate::mcp::repo_map_policy::is_remote_absolute_path)
+    {
+        return Ok(RemoteRepoMapTarget::ExternalPath);
+    }
+    Err(
+        "pass threadId, projectId, or an absolute path (without parent traversal) for repo.map on another machine"
+            .into(),
+    )
+}
+
+/// The mesh capability required on the owning machine for a remote `repo.map` call.
+pub fn remote_repo_map_capability(args: &Value) -> Result<&'static str, String> {
+    remote_repo_map_target_and_cap(args).map(|(_, cap)| cap)
+}
+
+/// Decodes a remote `repo.map` call into `(target, capability)` in one pass.
+pub fn remote_repo_map_target_and_cap(
+    args: &Value,
+) -> Result<(RemoteRepoMapTarget, &'static str), String> {
+    let target = remote_repo_map_target(args)?;
+    let cap = match target {
+        RemoteRepoMapTarget::Thread(_) => goat2_host_peer::peer::MESH_CAP_REMOTE_REPO_MAP,
+        RemoteRepoMapTarget::Project(_) | RemoteRepoMapTarget::ExternalPath => {
+            goat2_host_peer::peer::MESH_CAP_REMOTE_REPO_MAP_EXTERNAL
+        }
+    };
+    Ok((target, cap))
+}
+
+/// Returns `(capability, optional_external_repo_map_target)` for an already-validated surface call.
+pub fn surface_capability_and_repo_target(
+    path: &str,
+    default_cap: &'static str,
+    args: &Value,
+) -> (&'static str, Option<RemoteRepoMapTarget>) {
+    if path == "repo.map"
+        && let Ok((target, cap)) = remote_repo_map_target_and_cap(args)
+    {
+        let recheck = (!matches!(target, RemoteRepoMapTarget::Thread(_))).then_some(target);
+        return (cap, recheck);
+    }
+    (default_cap, None)
+}
+
+/// Human-readable `(changes, reconcile)` labels for a remote surface call.
+pub fn surface_op_labels(path: &str) -> (&'static str, &'static str) {
+    if path == "thread.set_model" {
+        (
+            "another machine's thread model",
+            "read it with thread.status and host",
+        )
+    } else {
+        (
+            "another machine's scheduled tasks",
+            "read them with schedule.list and host",
+        )
+    }
+}
+
+/// Dispatches a local thread-scoped read for `caller` through `tools` (used by owning-machine
+/// remote surface handling so `goat2-host-core` delegates pure `McpHost` routing here).
+pub async fn dispatch_thread_read(
+    tools: &dyn crate::api::McpHost,
+    caller: &crate::api::Caller,
+    path: &str,
+    args: Value,
+) -> crate::api::SurfaceResult {
+    use crate::api::{ErrorCode, SurfaceResult};
+    let bad = |e: serde_json::Error| {
+        SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "invalid_params",
+            e.to_string(),
+            false,
+        )
+    };
+    match path {
+        "thread.diff" | "worktree.status" => tools.dispatch_part5(caller, path, args).await,
+        "thread.turn_diff" => match serde_json::from_value(args) {
+            Ok(a) => Some(tools.thread_turn_diff(caller, a).await),
+            Err(e) => Some(bad(e)),
+        },
+        "workspace.list" => match serde_json::from_value(args) {
+            Ok(a) => Some(tools.workspace_list(caller, a).await),
+            Err(e) => Some(bad(e)),
+        },
+        "workspace.read" => match serde_json::from_value(args) {
+            Ok(a) => Some(tools.workspace_read(caller, a).await),
+            Err(e) => Some(bad(e)),
+        },
+        "workspace.search" => match serde_json::from_value(args) {
+            Ok(a) => Some(tools.workspace_search(caller, a).await),
+            Err(e) => Some(bad(e)),
+        },
+        _ => tools.dispatch_extra(caller, path, args).await,
+    }
+    .unwrap_or_else(|| {
+        SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "invalid_params",
+            format!("{path} is not a thread read"),
+            false,
+        )
+    })
+}
+
 /// Checks a remote surface call (`PeerRpcBody::SurfaceRead`/`SurfaceWrite`) as the owning machine
 /// gets it, with the path's own argument type, and answers the thread a thread-scoped path names.
 /// Refused: an unknown path, a read sent as a write or the reverse, a machine argument inside (a
@@ -222,9 +357,10 @@ pub fn decode_surface_call(
             (d.thread_id, d.project_id)
         }
         "repo.map" => {
-            let d = decode::<crate::mcp::repo_map::RepoMapArgs>(a())?;
-            d.validate()?;
-            (d.thread_id, d.project_id)
+            return match remote_repo_map_target(args)? {
+                RemoteRepoMapTarget::Thread(thread) => Ok(Some(thread)),
+                RemoteRepoMapTarget::Project(_) | RemoteRepoMapTarget::ExternalPath => Ok(None),
+            };
         }
         "pull_request.read" => (decode::<PullRequestReadArgs>(a())?.thread_id, None),
         "pull_request.checks" => (decode::<PullRequestChecksArgs>(a())?.thread_id, None),
@@ -506,6 +642,49 @@ mod tests {
             surface_args("thread.diff", json!({"threadId": "t1", "host": "m-b"})),
             json!({"threadId": "t1"})
         );
+
+        // repo.map supports threadId, projectId (+ optional relative path), or remote-absolute path.
+        assert_eq!(
+            ok("repo.map", false, json!({"threadId": "t1"})),
+            Ok(Some(ThreadId::new("t1".to_owned())))
+        );
+        assert_eq!(ok("repo.map", false, json!({"projectId": "p1"})), Ok(None));
+        assert_eq!(
+            ok(
+                "repo.map",
+                false,
+                json!({"projectId": "p1", "path": "crates/app"})
+            ),
+            Ok(None)
+        );
+        assert_eq!(
+            ok("repo.map", false, json!({"path": "/srv/repos/app"})),
+            Ok(None)
+        );
+        assert_eq!(
+            remote_repo_map_capability(&json!({"threadId": "t1"})),
+            Ok(goat2_host_peer::peer::MESH_CAP_REMOTE_REPO_MAP)
+        );
+        assert_eq!(
+            remote_repo_map_capability(&json!({"projectId": "p1"})),
+            Ok(goat2_host_peer::peer::MESH_CAP_REMOTE_REPO_MAP_EXTERNAL)
+        );
+        assert_eq!(
+            remote_repo_map_capability(&json!({"path": "/srv/repos/app"})),
+            Ok(goat2_host_peer::peer::MESH_CAP_REMOTE_REPO_MAP_EXTERNAL)
+        );
+        for bad in [
+            json!({}),
+            json!({"path": "src"}),
+            json!({"path": "../other"}),
+            json!({"path": "/srv/../etc"}),
+            json!({"path": "//server/share/repo"}),
+            json!({"threadId": "t1", "projectId": "p1"}),
+            json!({"projectId": "p1", "host": "m-c"}),
+            json!({"projectId": "   "}),
+        ] {
+            assert!(ok("repo.map", false, bad.clone()).is_err(), "{bad}");
+        }
     }
 
     #[tokio::test]

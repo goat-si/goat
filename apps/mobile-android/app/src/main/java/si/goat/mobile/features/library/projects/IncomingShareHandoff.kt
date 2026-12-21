@@ -1,5 +1,8 @@
 package si.goat.mobile.features.library.projects
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -186,12 +189,12 @@ fun IncomingShareHandoff(
         text = { Text(message, color = colors.foreground, style = MaterialTheme.typography.bodyMedium) },
         dismissButton = {
             TextButton(onClick = viewModel::dismissShareError, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("Dismiss", color = colors.foregroundMuted, style = MaterialTheme.typography.labelMedium)
+                Text(stringResource(R.string.action_dismiss), color = colors.foregroundMuted, style = MaterialTheme.typography.labelMedium)
             }
         },
         confirmButton = {
             TextButton(onClick = viewModel::retryShareImport, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("Retry", color = colors.foreground, style = MaterialTheme.typography.labelMedium)
+                Text(stringResource(R.string.action_retry), color = colors.foreground, style = MaterialTheme.typography.labelMedium)
             }
         },
     )

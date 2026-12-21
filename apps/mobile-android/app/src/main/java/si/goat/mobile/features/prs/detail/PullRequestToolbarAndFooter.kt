@@ -1,5 +1,8 @@
 package si.goat.mobile.features.prs.detail
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -296,7 +299,7 @@ internal fun PullRequestActionToolbar(
                 }
                 PullRequestCircleButton(
                     icon = Icons.Rounded.Description,
-                    contentDescription = "Changed files",
+                    contentDescription = stringResource(R.string.a8_git_changed_files),
                     onClick = onOpenFiles,
                 )
             }
@@ -308,12 +311,13 @@ internal fun PullRequestActionToolbar(
 @Composable
 internal fun PullRequestOverviewLoading(modifier: Modifier = Modifier) {
     val colors = GoatTheme.colors
+    val loadingStateLabel = stringResource(R.string.common_loading)
     Column(
         modifier = modifier
             .fillMaxWidth()
             .semantics {
                 contentDescription = "Loading pull request details"
-                stateDescription = "Loading"
+                stateDescription = loadingStateLabel
             },
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {

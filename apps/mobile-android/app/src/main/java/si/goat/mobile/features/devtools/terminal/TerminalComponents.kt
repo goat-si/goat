@@ -1,5 +1,8 @@
 package si.goat.mobile.features.devtools.terminal
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
@@ -176,7 +179,7 @@ fun TerminalScreenHeader(
     ) {
         GoatHeaderCircleButton(
             icon = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
-            contentDescription = "Back",
+            contentDescription = stringResource(R.string.library_rn_d894f6cb29f7a3ea),
             onClick = onBack,
         )
 
@@ -185,7 +188,7 @@ fun TerminalScreenHeader(
             verticalArrangement = Arrangement.spacedBy(1.dp),
         ) {
             Text(
-                text = "Terminal",
+                text = stringResource(R.string.terminal_title),
                 style = GoatType.HeaderTitle,
                 color = colors.foreground,
                 maxLines = 1,
@@ -326,7 +329,7 @@ fun TerminalSessionTabsBar(
             }
         }
         IconButton(onClick = onCreate, modifier = Modifier.size(GoatTokens.MinTouchTarget)) {
-            Icon(Icons.Rounded.Add, contentDescription = "New terminal session", tint = colors.foreground)
+            Icon(Icons.Rounded.Add, contentDescription = stringResource(R.string.terminal_new_session), tint = colors.foreground)
         }
     }
 }
@@ -768,43 +771,24 @@ private fun TerminalAccessoryKeyButton(
 ) {
     val colors = GoatTheme.colors
     val container = if (active) colors.primary else colors.card
-    val ink = when {
-        !enabled -> colors.foregroundTertiary
-        active -> colors.onPrimary
-        else -> colors.foreground
-    }
+    val ink = when { !enabled -> colors.foregroundTertiary; active -> colors.onPrimary; else -> colors.foreground }
     Box(
         modifier = Modifier
             .heightIn(min = GoatTokens.MinTouchTarget)
             .widthIn(min = if (isCircle) GoatTokens.MinTouchTarget else 56.dp)
             .clip(CircleShape)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .semantics {
-                this.contentDescription = contentDescription
-                if (stateText != null) this.stateDescription = stateText
-            },
+            .semantics { this.contentDescription = contentDescription; if (stateText != null) this.stateDescription = stateText },
         contentAlignment = Alignment.Center,
     ) {
         Surface(
             shape = CircleShape,
             color = container,
             border = if (active) null else BorderStroke(GoatTokens.BorderWidth, colors.border),
-            modifier = if (isCircle) {
-                Modifier.size(42.dp)
-            } else {
-                Modifier.heightIn(min = 42.dp).widthIn(min = 56.dp)
-            },
+            modifier = if (isCircle) Modifier.size(42.dp) else Modifier.heightIn(min = 42.dp).widthIn(min = 56.dp),
         ) {
-            Box(
-                modifier = if (isCircle) Modifier else Modifier.padding(horizontal = 14.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
-                    color = ink,
-                    maxLines = 1,
-                )
+            Box(modifier = if (isCircle) Modifier else Modifier.padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
+                Text(label, style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium), color = ink, maxLines = 1)
             }
         }
     }

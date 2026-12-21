@@ -13,7 +13,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import si.goat.mobile.R
-import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.media.MediaCapabilitiesResponse
 import si.goat.mobile.core.media.MediaHostCalls
 import si.goat.mobile.core.media.MediaKind
@@ -23,29 +22,12 @@ import si.goat.mobile.core.media.MediaLibraryQuery
 import si.goat.mobile.core.media.MediaLibraryUpdateArgs
 import si.goat.mobile.core.media.MediaStudioGenerateRequest
 import si.goat.mobile.core.media.MediaStudioMode
+import si.goat.mobile.features.devtools.CoreValueResult
 
-/**
- * State and controller for Media (`useMobileMediaStudio.ts`, `mediaStudioStore.ts`,
- * `capabilitiesStore.ts`, `events.ts`).
- */
-enum class MediaLibraryStatus {
-    IDLE,
-    LOADING,
-    READY,
-    ERROR,
-}
-
-enum class MediaPendingStatus {
-    RUNNING,
-    FAILED,
-}
-
-enum class MediaCapabilitiesStatus {
-    IDLE,
-    LOADING,
-    READY,
-    ERROR,
-}
+/** State and controller for Media Studio backed by Rust `MediaStudioStoreHandle`. */
+enum class MediaLibraryStatus { IDLE, LOADING, READY, ERROR }
+enum class MediaPendingStatus { RUNNING, FAILED }
+enum class MediaCapabilitiesStatus { IDLE, LOADING, READY, ERROR }
 
 data class MediaPendingJob(
     val id: String,
@@ -130,6 +112,7 @@ class MediaStudioController(
     private val now: () -> Long = { System.currentTimeMillis() },
     private val pageSize: Int = 60,
     private val newRequestId: () -> String = { "mg-${System.currentTimeMillis().toString(36)}-${fallbackRequestSeq.getAndIncrement()}" },
+    val rustStore: RustMediaStudioStoreAdapter = RustMediaStudioStoreAdapter.create(environmentId),
 ) {
     private val _state = MutableStateFlow(MediaStudioState())
     val state: StateFlow<MediaStudioState> = _state.asStateFlow()
@@ -145,6 +128,7 @@ class MediaStudioController(
     private var listEpoch: Long = 0L
     private var disposed: Boolean = false
     private val pendingJobs = ConcurrentHashMap<String, Job>()
+    private val rustJobIdByUiId = ConcurrentHashMap<String, String>()
 
     fun setDraft(update: (MediaStudioDraft) -> MediaStudioDraft) {
         draftFlow.update(update)
@@ -153,6 +137,7 @@ class MediaStudioController(
     fun setFilter(filter: MediaLibraryFilter) {
         val cur = _state.value
         if (filter == cur.filter && cur.status != MediaLibraryStatus.IDLE) return
+        rustStore.setFilter(toRustGalleryFilter(filter))
         _state.update {
             it.copy(
                 filter = filter,
@@ -181,10 +166,10 @@ class MediaStudioController(
             )
         }
         val job = scope.launch {
-            val query = queryForFilter(filter, cursor = null, limit = limit)
-            when (val res = hostCalls.fetchMediaLibrary(environmentId, query)) {
+            when (val res = hostCalls.fetchMediaLibrary(environmentId, queryForFilter(filter, null, limit))) {
                 is CoreValueResult.Success -> {
                     if (epoch != listEpoch || disposed) return@launch
+                    res.value.items.forEach { rustStore.upsertLibraryItem(it) }
                     _state.update {
                         it.copy(
                             items = res.value.items,
@@ -201,8 +186,7 @@ class MediaStudioController(
                     _state.update {
                         it.copy(
                             status = MediaLibraryStatus.ERROR,
-                            error = res.message.takeIf { it.isNotBlank() }?.let(MediaText::Raw)
-                                ?: MediaText.Res(R.string.a8_media_err_load_library),
+                            error = errorText(res.message, R.string.a8_media_err_load_library),
                             loadingMore = false,
                         )
                     }
@@ -224,6 +208,7 @@ class MediaStudioController(
             when (val res = hostCalls.fetchMediaLibrary(environmentId, queryForFilter(filter, cursor, pageSize))) {
                 is CoreValueResult.Success -> {
                     if (epoch != listEpoch || disposed) return@launch
+                    res.value.items.forEach { rustStore.upsertLibraryItem(it) }
                     _state.update {
                         it.copy(
                             items = mergeMediaLibraryItems(it.items, res.value.items),
@@ -238,8 +223,7 @@ class MediaStudioController(
                     _state.update {
                         it.copy(
                             loadingMore = false,
-                            error = res.message.takeIf { it.isNotBlank() }?.let(MediaText::Raw)
-                                ?: MediaText.Res(R.string.a8_media_err_load_more),
+                            error = errorText(res.message, R.string.a8_media_err_load_more),
                         )
                     }
                 }
@@ -258,33 +242,18 @@ class MediaStudioController(
         val current = _capabilities.value
         if (!force && (current.status == MediaCapabilitiesStatus.READY || capabilitiesJob?.isActive == true)) return
         capabilitiesJob?.cancel()
-        setCapabilitiesState(
-            MediaCapabilitiesState(
-                status = MediaCapabilitiesStatus.LOADING,
-                data = current.data,
-                error = null,
-            ),
-        )
+        setCapabilitiesState(MediaCapabilitiesState(MediaCapabilitiesStatus.LOADING, current.data, null))
         capabilitiesJob = scope.launch {
             when (val res = hostCalls.fetchMediaCapabilities(environmentId)) {
-                is CoreValueResult.Success -> {
-                    if (disposed) return@launch
-                    setCapabilitiesState(
-                        MediaCapabilitiesState(
-                            status = MediaCapabilitiesStatus.READY,
-                            data = res.value,
-                            error = null,
-                        ),
-                    )
+                is CoreValueResult.Success -> if (!disposed) {
+                    setCapabilitiesState(MediaCapabilitiesState(MediaCapabilitiesStatus.READY, res.value, null))
                 }
-                is CoreValueResult.Failure -> {
-                    if (disposed) return@launch
+                is CoreValueResult.Failure -> if (!disposed) {
                     setCapabilitiesState(
                         MediaCapabilitiesState(
                             status = MediaCapabilitiesStatus.ERROR,
                             data = null,
-                            error = res.message.takeIf { it.isNotBlank() }?.let(MediaText::Raw)
-                                ?: MediaText.Res(R.string.a8_media_err_load_capabilities),
+                            error = errorText(res.message, R.string.a8_media_err_load_capabilities),
                         ),
                     )
                 }
@@ -295,15 +264,13 @@ class MediaStudioController(
     fun setSaved(id: String, saved: Boolean) {
         val cur = _state.value
         val before = cur.items.firstOrNull { it.id == id } ?: return
-        if (cur.filter == MediaLibraryFilter.SAVED && !saved) {
-            removeItemLocally(id)
-        } else {
-            updateItemLocally(id) { it.copy(saved = saved) }
-        }
+        if (cur.filter == MediaLibraryFilter.SAVED && !saved) removeItemLocally(id)
+        else updateItemLocally(id) { it.copy(saved = saved) }
         scope.launch {
             when (val res = hostCalls.updateMediaItem(environmentId, id, MediaLibraryUpdateArgs(saved = saved))) {
                 is CoreValueResult.Success -> {
                     if (disposed) return@launch
+                    rustStore.upsertLibraryItem(res.value)
                     val after = _state.value
                     if (mediaItemMatchesFilter(res.value, after.filter) && after.items.any { it.id == id }) {
                         updateItemLocally(id) { res.value }
@@ -316,8 +283,7 @@ class MediaStudioController(
                         after.copy(
                             items = mergeMediaLibraryItems(after.items.filterNot { it.id == id }, listOf(before)),
                             total = if (wasRemoved) after.total + 1 else after.total,
-                            error = res.message.takeIf { it.isNotBlank() }?.let(MediaText::Raw)
-                                ?: MediaText.Res(R.string.a8_media_err_update_item),
+                            error = errorText(res.message, R.string.a8_media_err_update_item),
                         )
                     }
                 }
@@ -328,17 +294,18 @@ class MediaStudioController(
     fun remove(id: String) {
         val before = _state.value.items.firstOrNull { it.id == id }
         removeItemLocally(id)
+        rustStore.buildDeleteAssetPlan(id)
         scope.launch {
             when (val res = hostCalls.deleteMediaItem(environmentId, id)) {
                 is CoreValueResult.Success -> Unit
                 is CoreValueResult.Failure -> {
                     if (disposed || before == null) return@launch
+                    rustStore.upsertLibraryItem(before)
                     _state.update { after ->
                         after.copy(
                             items = mergeMediaLibraryItems(after.items, listOf(before)),
                             total = after.total + 1,
-                            error = res.message.takeIf { it.isNotBlank() }?.let(MediaText::Raw)
-                                ?: MediaText.Res(R.string.a8_media_err_delete_item),
+                            error = errorText(res.message, R.string.a8_media_err_delete_item),
                         )
                     }
                 }
@@ -352,79 +319,77 @@ class MediaStudioController(
         return when (val built = buildMediaStudioRequest(currentDraft, model)) {
             is MediaStudioBuildResult.Error -> MediaGenerateOutcome.Rejected(built.code)
             is MediaStudioBuildResult.Ok -> {
-                val n = if (built.request is MediaStudioGenerateRequest.GenerateVideo) {
-                    1
-                } else {
-                    built.count.coerceIn(1, MAX_PARALLEL_JOBS)
-                }
-                val ids = List(n) { startPendingJob(built.request, reuseId = null) }
-                MediaGenerateOutcome.Ok(ids)
+                val n = if (built.request is MediaStudioGenerateRequest.GenerateVideo) 1 else built.count.coerceIn(1, MAX_PARALLEL_JOBS)
+                MediaGenerateOutcome.Ok(List(n) { startPendingJob(built.request, reuseId = null) })
             }
         }
     }
 
     fun cancel(jobId: String) {
         pendingJobs.remove(jobId)?.cancel()
+        rustJobIdByUiId.remove(jobId)?.let { rustJobId ->
+            rustStore.updateJobProgress(rustJobId, FfiMediaJobStatus.CANCELLED, 0, null, "cancelled", now())
+        }
         _state.update { it.copy(pending = it.pending.filterNot { p -> p.id == jobId }) }
     }
 
     fun dismiss(jobId: String) {
+        rustJobIdByUiId.remove(jobId)
         _state.update { it.copy(pending = it.pending.filterNot { p -> p.id == jobId }) }
     }
 
     fun retry(jobId: String): String? {
-        val job = _state.value.pending.firstOrNull { it.id == jobId && it.status == MediaPendingStatus.FAILED }
-            ?: return null
+        val job = _state.value.pending.firstOrNull { it.id == jobId && it.status == MediaPendingStatus.FAILED } ?: return null
         _state.update { it.copy(pending = it.pending.filterNot { p -> p.id == jobId }) }
         return startPendingJob(job.request, reuseId = job.id)
     }
 
+    fun recordPreviewCached(
+        assetId: String,
+        relativeCachePath: String,
+        byteSize: Long,
+        mimeType: String,
+        pinned: Boolean = false,
+    ): Result<List<String>> = rustStore.putPreviewCache(
+        FfiMediaPreviewCacheEntry(assetId, relativeCachePath, byteSize, mimeType, now(), pinned),
+    )
+
+    fun beginExport(assetId: String, destination: String): Result<FfiMediaRpcRequestSpec> =
+        rustStore.buildExportRequest(assetId, destination)
+
+    fun finishExport(assetId: String, exportedDestination: String?, errorReason: String?): Result<Unit> =
+        rustStore.completeExport(assetId, exportedDestination, errorReason)
+
     suspend fun addReferenceBytes(bytes: ByteArray, mimeType: String, localPreviewUri: String): Boolean {
-        if (mimeType !in ALLOWED_REFERENCE_MIMES) return false
-        if (bytes.isEmpty() || bytes.size > MEDIA_MAX_IMAGE_BYTES) return false
+        if (mimeType !in ALLOWED_REFERENCE_MIMES || bytes.isEmpty() || bytes.size > MEDIA_MAX_IMAGE_BYTES) return false
         return when (val res = hostCalls.uploadMediaInput(environmentId, bytes, mimeType)) {
             is CoreValueResult.Success -> {
-                setDraft { cur ->
-                    cur.copy(references = cur.references + MediaStudioReference(path = res.value.path, previewUrl = localPreviewUri))
-                }
+                setDraft { cur -> cur.copy(references = cur.references + MediaStudioReference(res.value.path, localPreviewUri)) }
                 true
             }
             is CoreValueResult.Failure -> false
         }
     }
 
-    suspend fun toggleProvider(provider: String, enabled: Boolean): String? {
-        val activeBefore = resolveMediaStudioModel(_capabilities.value.data, draftFlow.value)
-        return when (val res = hostCalls.setMediaProviderEnabled(environmentId, provider, enabled)) {
-            is CoreValueResult.Success -> {
-                applyCapabilities(res.value)
-                if (!enabled && activeBefore?.provider == provider) {
-                    pinModelIfImplicit(activeBefore.provider, activeBefore.modelId)
-                }
-                null
-            }
-            is CoreValueResult.Failure -> res.message
-        }
-    }
+    suspend fun toggleProvider(provider: String, enabled: Boolean): String? =
+        mutateProvider(provider, pinWhen = !enabled) { hostCalls.setMediaProviderEnabled(environmentId, provider, enabled) }
 
-    suspend fun saveProviderKey(provider: String, apiKey: String): String? {
-        return when (val res = hostCalls.saveMediaProviderKey(environmentId, provider, apiKey)) {
-            is CoreValueResult.Success -> {
-                applyCapabilities(res.value)
-                null
-            }
-            is CoreValueResult.Failure -> res.message
-        }
-    }
+    suspend fun saveProviderKey(provider: String, apiKey: String): String? =
+        mutateProvider(provider, pinWhen = false) { hostCalls.saveMediaProviderKey(environmentId, provider, apiKey) }
 
-    suspend fun deleteProviderKey(provider: String): String? {
+    suspend fun deleteProviderKey(provider: String): String? =
+        mutateProvider(provider, pinWhen = true) { hostCalls.deleteMediaProviderKey(environmentId, provider) }
+
+    private suspend fun mutateProvider(
+        provider: String,
+        pinWhen: Boolean,
+        call: suspend () -> CoreValueResult<MediaCapabilitiesResponse>,
+    ): String? {
         val activeBefore = resolveMediaStudioModel(_capabilities.value.data, draftFlow.value)
-        return when (val res = hostCalls.deleteMediaProviderKey(environmentId, provider)) {
+        return when (val res = call()) {
             is CoreValueResult.Success -> {
                 applyCapabilities(res.value)
-                if (activeBefore?.provider == provider) {
-                    pinModelIfImplicit(activeBefore.provider, activeBefore.modelId)
-                }
+                if (pinWhen && activeBefore?.provider == provider) pinModelIfImplicit(activeBefore.provider, activeBefore.modelId)
                 null
             }
             is CoreValueResult.Failure -> res.message
@@ -432,7 +397,7 @@ class MediaStudioController(
     }
 
     fun applyCapabilities(data: MediaCapabilitiesResponse) {
-        setCapabilitiesState(MediaCapabilitiesState(status = MediaCapabilitiesStatus.READY, data = data, error = null))
+        setCapabilitiesState(MediaCapabilitiesState(MediaCapabilitiesStatus.READY, data, null))
     }
 
     fun dispose() {
@@ -441,35 +406,43 @@ class MediaStudioController(
         capabilitiesJob?.cancel()
         pendingJobs.values.forEach { it.cancel() }
         pendingJobs.clear()
+        rustJobIdByUiId.clear()
     }
 
     private fun startPendingJob(request: MediaStudioGenerateRequest, reuseId: String?): String {
         val id = reuseId ?: newRequestId()
-        val pendingJob = MediaPendingJob(
-            id = id,
-            kind = request.kind,
-            request = request,
+        val startedAt = now()
+        val (provider, modelId) = requestProviderAndModel(request)
+        val rustKind = if (request.kind == MediaKind.VIDEO) FfiMediaAssetKind.VIDEO else FfiMediaAssetKind.IMAGE
+        val rustJobId = rustStore.enqueueGenerationJob(
+            provider = provider,
+            modelId = modelId,
+            kind = rustKind,
+            aspectRatio = RustMediaStudioStoreAdapter.normalizeAspectRatioForRust(request.aspectRatio),
             prompt = request.prompt,
-            aspectRatio = request.aspectRatio,
-            startedAtMs = now(),
-            status = MediaPendingStatus.RUNNING,
-            error = null,
-        )
+            nowMs = startedAt,
+        ).getOrNull()?.job?.jobId
+        if (rustJobId != null) {
+            rustJobIdByUiId[id] = rustJobId
+            rustStore.updateJobProgress(rustJobId, FfiMediaJobStatus.RUNNING, 10, null, null, startedAt)
+        }
+        val pendingJob = MediaPendingJob(id, request.kind, request, request.prompt, request.aspectRatio, startedAt, MediaPendingStatus.RUNNING)
         _state.update { it.copy(pending = listOf(pendingJob) + it.pending) }
         val coroutine = scope.launch {
             try {
                 val res = when (request) {
-                    is MediaStudioGenerateRequest.GenerateImage ->
-                        hostCalls.generateMediaImage(environmentId, request.args.copy(clientRequestId = id))
-                    is MediaStudioGenerateRequest.EditImage ->
-                        hostCalls.editMediaImage(environmentId, request.args.copy(clientRequestId = id))
-                    is MediaStudioGenerateRequest.GenerateVideo ->
-                        hostCalls.generateMediaVideo(environmentId, request.args.copy(clientRequestId = id))
+                    is MediaStudioGenerateRequest.GenerateImage -> hostCalls.generateMediaImage(environmentId, request.args.copy(clientRequestId = id))
+                    is MediaStudioGenerateRequest.EditImage -> hostCalls.editMediaImage(environmentId, request.args.copy(clientRequestId = id))
+                    is MediaStudioGenerateRequest.GenerateVideo -> hostCalls.generateMediaVideo(environmentId, request.args.copy(clientRequestId = id))
                 }
                 pendingJobs.remove(id)
+                val trackedRustId = rustJobIdByUiId.remove(id)
                 if (disposed) return@launch
                 when (res) {
                     is CoreValueResult.Success -> {
+                        if (trackedRustId != null) {
+                            rustStore.updateJobProgress(trackedRustId, FfiMediaJobStatus.COMPLETED, 100, res.value.libraryItemId, null, now())
+                        }
                         _state.update { cur ->
                             cur.copy(
                                 pending = cur.pending.filterNot { it.id == id },
@@ -479,18 +452,18 @@ class MediaStudioController(
                         refresh()
                     }
                     is CoreValueResult.Failure -> {
+                        if (trackedRustId != null) {
+                            rustStore.updateJobProgress(trackedRustId, FfiMediaJobStatus.FAILED, 0, null, res.message, now())
+                        }
                         _state.update { cur ->
                             cur.copy(
                                 pending = cur.pending.map { p ->
                                     if (p.id == id) {
                                         p.copy(
                                             status = MediaPendingStatus.FAILED,
-                                            error = res.message.takeIf { it.isNotBlank() }?.let(MediaText::Raw)
-                                                ?: MediaText.Res(R.string.a8_media_err_generation_failed_period),
+                                            error = errorText(res.message, R.string.a8_media_err_generation_failed_period),
                                         )
-                                    } else {
-                                        p
-                                    }
+                                    } else p
                                 },
                             )
                         }
@@ -498,6 +471,9 @@ class MediaStudioController(
                 }
             } catch (ce: CancellationException) {
                 pendingJobs.remove(id)
+                rustJobIdByUiId.remove(id)?.let { trackedRustId ->
+                    rustStore.updateJobProgress(trackedRustId, FfiMediaJobStatus.CANCELLED, 0, null, "cancelled", now())
+                }
                 throw ce
             }
         }
@@ -505,54 +481,58 @@ class MediaStudioController(
         return id
     }
 
-    /**
-     * Port of `capabilitiesStore.ts:29-46`: pins an implicit default `(provider, modelId)` before
-     * replacing or clearing capabilities so a subsequent refresh can never silently switch to
-     * another (potentially paid) route.
-     */
+    /** Pins an implicit default `(provider, modelId)` before replacing/clearing capabilities (`capabilitiesStore.ts:29-46`). */
     private fun setCapabilitiesState(next: MediaCapabilitiesState) {
         val prev = _capabilities.value.data
         if (prev != null && (next.status == MediaCapabilitiesStatus.READY || next.status == MediaCapabilitiesStatus.ERROR)) {
             val currentDraft = draftFlow.value
             if (currentDraft.modelId == null) {
-                val active = resolveMediaStudioModel(prev, currentDraft)
-                if (active != null) {
-                    pinModelIfImplicit(active.provider, active.modelId)
-                }
+                resolveMediaStudioModel(prev, currentDraft)?.let { pinModelIfImplicit(it.provider, it.modelId) }
             }
         }
         _capabilities.value = next
     }
 
     private fun pinModelIfImplicit(provider: String, modelId: String) {
-        draftFlow.update { current ->
-            if (current.modelId == null) current.copy(provider = provider, modelId = modelId) else current
-        }
+        draftFlow.update { current -> if (current.modelId == null) current.copy(provider = provider, modelId = modelId) else current }
     }
 
     private fun removeItemLocally(id: String) {
         _state.update { cur ->
-            val beforeCount = cur.items.size
             val remaining = cur.items.filterNot { it.id == id }
-            cur.copy(items = remaining, total = max(0, cur.total - (beforeCount - remaining.size)))
+            cur.copy(items = remaining, total = max(0, cur.total - (cur.items.size - remaining.size)))
         }
     }
 
     private fun updateItemLocally(id: String, transform: (MediaLibraryItem) -> MediaLibraryItem) {
-        _state.update { cur ->
-            cur.copy(items = cur.items.map { if (it.id == id) transform(it) else it })
-        }
+        _state.update { cur -> cur.copy(items = cur.items.map { if (it.id == id) transform(it) else it }) }
     }
 
-    private fun queryForFilter(filter: MediaLibraryFilter, cursor: String?, limit: Int): MediaLibraryQuery =
-        MediaLibraryQuery(
-            kind = when (filter) {
-                MediaLibraryFilter.IMAGES -> MediaKind.IMAGE
-                MediaLibraryFilter.VIDEOS -> MediaKind.VIDEO
-                else -> null
-            },
-            saved = if (filter == MediaLibraryFilter.SAVED) true else null,
-            cursor = cursor,
-            limit = limit,
-        )
+    private fun errorText(message: String, fallbackRes: Int): MediaText =
+        message.takeIf { it.isNotBlank() }?.let(MediaText::Raw) ?: MediaText.Res(fallbackRes)
+
+    private fun requestProviderAndModel(request: MediaStudioGenerateRequest): Pair<String, String> = when (request) {
+        is MediaStudioGenerateRequest.GenerateImage -> (request.args.provider ?: "default") to request.args.model
+        is MediaStudioGenerateRequest.EditImage -> (request.args.provider ?: "default") to request.args.model
+        is MediaStudioGenerateRequest.GenerateVideo -> (request.args.provider ?: "default") to request.args.model
+    }
+
+    private fun toRustGalleryFilter(filter: MediaLibraryFilter): FfiMediaGalleryFilter = FfiMediaGalleryFilter(
+        kind = when (filter) {
+            MediaLibraryFilter.IMAGES -> FfiMediaAssetKind.IMAGE
+            MediaLibraryFilter.VIDEOS -> FfiMediaAssetKind.VIDEO
+            else -> null
+        },
+    )
+
+    private fun queryForFilter(filter: MediaLibraryFilter, cursor: String?, limit: Int): MediaLibraryQuery = MediaLibraryQuery(
+        kind = when (filter) {
+            MediaLibraryFilter.IMAGES -> MediaKind.IMAGE
+            MediaLibraryFilter.VIDEOS -> MediaKind.VIDEO
+            else -> null
+        },
+        saved = if (filter == MediaLibraryFilter.SAVED) true else null,
+        cursor = cursor,
+        limit = limit,
+    )
 }

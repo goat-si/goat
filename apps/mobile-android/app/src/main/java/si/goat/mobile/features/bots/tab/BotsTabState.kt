@@ -115,7 +115,13 @@ internal class BotsTabState(
     fun pin(computer: String, entries: List<BotRosterEntry>, id: String) { pins.pin(computer, entries, id); revision++ }
     fun unpin(computer: String, entries: List<BotRosterEntry>, id: String) { pins.unpin(computer, entries, id); revision++ }
     fun openBot(bot: BotRosterEntry, roster: BotRosterSnapshot) {
-        when (val action = botTapAction(bot, roster.error, roster.environmentId)) {
+        val ws = client.workspace.value
+        val effectiveEnvId = roster.environmentId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: ws.bots.firstOrNull { it.id == bot.id && !it.rosterEnvironmentId.isNullOrBlank() }?.rosterEnvironmentId
+            ?: fleetState.selectedMachineId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: ws.hosts.firstOrNull { it.isActive && it.isOnline }?.id
+            ?: ws.hosts.firstOrNull { it.isOnline }?.id
+        when (val action = botTapAction(bot, roster.error, effectiveEnvId)) {
             is BotTapAction.Alert -> alert = BotsAlert.Member(action.title, action.message)
             is BotTapAction.Open -> if (canOpenBot()) onOpenBot(action.botId, action.rosterEnvironmentId)
         }

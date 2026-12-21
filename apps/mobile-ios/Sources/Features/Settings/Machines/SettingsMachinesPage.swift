@@ -6,6 +6,7 @@ import SwiftUI
 /// The diagnostics banner is omitted: MachineSummary has no connectionError string (:179-188). Try again stays for an auth-expired machine.
 public struct SettingsMachinesPage: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable private var model: SettingsMachinesViewModel
     private let fleet: SettingsFleetSheetPresenter?
     private let fleetSheet: SettingsFleetSheetBuilder?
@@ -115,7 +116,7 @@ public struct SettingsMachinesPage: View {
         #endif
         .scrollContentBackground(.hidden)
         .background(palette.screen.color)
-        .navigationTitle(SettingsRouteName.settingsEnvironments.title)
+        .navigationTitle(SettingsRouteName.settingsEnvironments.localizedTitle(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
         .toolbar {
             if model.showsPairing {
                 ToolbarItem(placement: .primaryAction) {

@@ -198,6 +198,11 @@ impl PresenceRegistry {
         entries.values().filter(|e| e.is_live(now)).count()
     }
 
+    /// Whether any interactive UI or mobile client currently holds a live presence snapshot.
+    pub fn has_live_client(&self) -> bool {
+        self.live_count_at(Instant::now()) > 0
+    }
+
     /// Whether any active desktop/web connection currently has voice capture active.
     pub fn any_voice_active_at(&self, now: Instant) -> bool {
         let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());

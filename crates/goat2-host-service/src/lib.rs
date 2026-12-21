@@ -9,11 +9,18 @@
 //! themselves.
 
 pub mod app_host_lifecycle;
+pub use goat2_host_kit::archive_teardown::{
+    ArchiveTeardownScheduler, CancelOutcome, DEFAULT_ARCHIVE_TEARDOWN_BATCH_SIZE,
+    DEFAULT_ARCHIVE_TEARDOWN_GRACE, DEFAULT_ARCHIVE_TEARDOWN_STEP_TIMEOUT, DueTeardown,
+    MAX_PENDING_ARCHIVE_TEARDOWNS, ScheduleOutcome,
+};
+pub use goat2_host_kit::cancel::CancellationToken;
 pub mod config;
 pub mod decommission;
 pub mod group_feed;
 pub mod host_process;
 pub(crate) mod lock_retry;
+pub mod offload;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod process_identity;
 pub mod service;

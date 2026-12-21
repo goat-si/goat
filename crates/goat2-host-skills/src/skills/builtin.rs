@@ -403,7 +403,7 @@ iPhone/iPad, iOS Simulator, Android emulator/device: drive all UI via `device.op
 
 /// Compact resident pointer for Universal Code Mode (`goat_run`; < 400 bytes).
 pub const CODE_MODE_SKILL_CORE: &str = "<code_mode>\n\
-`goat_run` chains GOAT tools: `goat.call`, `goat.describe`, `goat.parallel` (<=32 read-only), `goat.task` (async), `goat.store/load/delete`, `goat.notify`. On `needs_human`, resume with `lineageId`.\n\
+Default to `goat_run` for >=2 calls, `goat.parallel` (<=32 read-only) fan-outs, or read-filter-act (return compact JSON): `goat.call`, `goat.describe`, `goat.task`, `goat.store/load/delete`, `goat.notify`. Resume `needs_human` with `lineageId`.\n\
 </code_mode>";
 
 /// Formats `CODE_MODE_SKILL_CORE` and, when `skill_path` is a non-empty single-line path,

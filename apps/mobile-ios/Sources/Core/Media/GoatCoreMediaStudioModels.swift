@@ -1,10 +1,7 @@
 import Foundation
 
 /// Media kind supported by RN Media Studio (`@goat2/contracts-rs` `MediaKind`).
-public enum MediaKind: String, Sendable, Equatable, Hashable, Codable, CaseIterable {
-    case image
-    case video
-}
+public enum MediaKind: String, Sendable, Equatable, Hashable, Codable, CaseIterable { case image, video }
 
 /// Media generation operation (`@goat2/contracts-rs` `MediaOperation`).
 public enum MediaOperation: String, Sendable, Equatable, Hashable, Codable, CaseIterable {
@@ -28,20 +25,10 @@ public enum MediaCliAuthState: String, Sendable, Equatable, Hashable, Codable, C
 
 /// Library filter tabs matching RN `MEDIA_LIBRARY_FILTERS` (`mediaLibrary.ts:5-7`).
 public enum MediaLibraryFilter: String, Sendable, Equatable, Hashable, Codable, CaseIterable, Identifiable {
-    case all
-    case images
-    case videos
-    case saved
-
+    case all, images, videos, saved
     public var id: String { rawValue }
-
     public var label: String {
-        switch self {
-        case .all: return "All"
-        case .images: return "Images"
-        case .videos: return "Videos"
-        case .saved: return "Saved"
-        }
+        switch self { case .all: "All"; case .images: "Images"; case .videos: "Videos"; case .saved: "Saved" }
     }
 }
 
@@ -52,22 +39,13 @@ public struct MediaLibraryQuery: Sendable, Equatable, Hashable {
     public let limit: Int
 
     public init(filter: MediaLibraryFilter = .all, cursor: String? = nil, limit: Int = 60) {
-        self.filter = filter
-        self.cursor = cursor
-        self.limit = max(1, min(100, limit))
+        self.filter = filter; self.cursor = cursor; self.limit = max(1, min(100, limit))
     }
 
     public var kindFilter: MediaKind? {
-        switch filter {
-        case .images: return .image
-        case .videos: return .video
-        case .all, .saved: return nil
-        }
+        switch filter { case .images: .image; case .videos: .video; case .all, .saved: nil }
     }
-
-    public var savedOnly: Bool? {
-        filter == .saved ? true : nil
-    }
+    public var savedOnly: Bool? { filter == .saved ? true : nil }
 }
 
 /// One generated or saved item in the Media Studio library (`@goat2/contracts-rs` `MediaLibraryItem`).
@@ -96,49 +74,20 @@ public struct MediaLibraryItem: Identifiable, Sendable, Equatable, Hashable {
     public let previewImageData: Data?
 
     public init(
-        id: String,
-        kind: MediaKind,
-        operation: MediaOperation = .generateImage,
-        prompt: String,
-        revisedPrompt: String? = nil,
-        provider: String = "",
-        model: String = "",
-        aspectRatio: String? = nil,
-        width: Int? = nil,
-        height: Int? = nil,
-        durationMs: Int? = nil,
-        saved: Bool = false,
-        createdAtMs: Int64 = 0,
-        fileName: String = "",
-        mimeType: String? = nil,
-        inputPath: String = "",
-        url: String? = nil,
-        thumbUrl: String? = nil,
-        urlsExpireAtMs: Int64? = nil,
-        sourceItemId: String? = nil,
-        previewImageData: Data? = nil
+        id: String, kind: MediaKind, operation: MediaOperation = .generateImage, prompt: String,
+        revisedPrompt: String? = nil, provider: String = "", model: String = "", aspectRatio: String? = nil,
+        width: Int? = nil, height: Int? = nil, durationMs: Int? = nil, saved: Bool = false,
+        createdAtMs: Int64 = 0, fileName: String = "", mimeType: String? = nil, inputPath: String = "",
+        url: String? = nil, thumbUrl: String? = nil, urlsExpireAtMs: Int64? = nil,
+        sourceItemId: String? = nil, previewImageData: Data? = nil
     ) {
-        self.id = id
-        self.kind = kind
-        self.operation = operation
-        self.prompt = prompt
-        self.revisedPrompt = revisedPrompt
-        self.provider = provider
-        self.model = model
-        self.aspectRatio = aspectRatio
-        self.width = width
-        self.height = height
-        self.durationMs = durationMs
-        self.saved = saved
-        self.createdAtMs = createdAtMs
-        self.fileName = fileName
-        self.mimeType = mimeType
-        self.inputPath = inputPath
-        self.url = url
-        self.thumbUrl = thumbUrl
-        self.urlsExpireAtMs = urlsExpireAtMs
-        self.sourceItemId = sourceItemId
-        self.previewImageData = previewImageData
+        self.id = id; self.kind = kind; self.operation = operation; self.prompt = prompt
+        self.revisedPrompt = revisedPrompt; self.provider = provider; self.model = model
+        self.aspectRatio = aspectRatio; self.width = width; self.height = height
+        self.durationMs = durationMs; self.saved = saved; self.createdAtMs = createdAtMs
+        self.fileName = fileName; self.mimeType = mimeType; self.inputPath = inputPath
+        self.url = url; self.thumbUrl = thumbUrl; self.urlsExpireAtMs = urlsExpireAtMs
+        self.sourceItemId = sourceItemId; self.previewImageData = previewImageData
     }
 }
 
@@ -147,11 +96,8 @@ public struct MediaLibraryPage: Sendable, Equatable {
     public let items: [MediaLibraryItem]
     public let nextCursor: String?
     public let total: Int
-
     public init(items: [MediaLibraryItem], nextCursor: String? = nil, total: Int) {
-        self.items = items
-        self.nextCursor = nextCursor
-        self.total = total
+        self.items = items; self.nextCursor = nextCursor; self.total = total
     }
 }
 
@@ -161,11 +107,8 @@ public struct MediaDownloadedFile: Sendable, Equatable, Identifiable {
     public let localFileURL: URL
     public let fileName: String
     public let mimeType: String?
-
     public init(localFileURL: URL, fileName: String, mimeType: String? = nil) {
-        self.localFileURL = localFileURL
-        self.fileName = fileName
-        self.mimeType = mimeType
+        self.localFileURL = localFileURL; self.fileName = fileName; self.mimeType = mimeType
     }
 }
 
@@ -188,35 +131,18 @@ public struct MediaModelCapability: Identifiable, Sendable, Equatable, Hashable 
     public let r2vMaxResolution: String?
 
     public init(
-        provider: String,
-        modelId: String,
-        displayName: String,
-        routeKind: MediaRouteKind? = nil,
-        configured: Bool,
-        operations: [MediaOperation],
-        aspectRatios: [String] = [],
-        resolutions: [String] = [],
-        durationsSeconds: [Int] = [],
-        maxReferenceImages: Int = 4,
-        supportsFirstFrame: Bool = false,
-        supportsMask: Bool = false,
-        supportsAudio: Bool = false,
+        provider: String, modelId: String, displayName: String, routeKind: MediaRouteKind? = nil,
+        configured: Bool, operations: [MediaOperation], aspectRatios: [String] = [],
+        resolutions: [String] = [], durationsSeconds: [Int] = [], maxReferenceImages: Int = 4,
+        supportsFirstFrame: Bool = false, supportsMask: Bool = false, supportsAudio: Bool = false,
         r2vMaxResolution: String? = nil
     ) {
-        self.provider = provider
-        self.modelId = modelId
-        self.displayName = displayName
-        self.routeKind = routeKind
-        self.configured = configured
-        self.operations = operations
-        self.aspectRatios = aspectRatios
-        self.resolutions = resolutions
-        self.durationsSeconds = durationsSeconds
-        self.maxReferenceImages = maxReferenceImages
-        self.supportsFirstFrame = supportsFirstFrame
-        self.supportsMask = supportsMask
-        self.supportsAudio = supportsAudio
-        self.r2vMaxResolution = r2vMaxResolution
+        self.provider = provider; self.modelId = modelId; self.displayName = displayName
+        self.routeKind = routeKind; self.configured = configured; self.operations = operations
+        self.aspectRatios = aspectRatios; self.resolutions = resolutions
+        self.durationsSeconds = durationsSeconds; self.maxReferenceImages = maxReferenceImages
+        self.supportsFirstFrame = supportsFirstFrame; self.supportsMask = supportsMask
+        self.supportsAudio = supportsAudio; self.r2vMaxResolution = r2vMaxResolution
     }
 }
 
@@ -232,21 +158,11 @@ public struct MediaProviderStatus: Identifiable, Sendable, Equatable, Hashable {
     public var cliAuth: MediaCliAuthState?
 
     public init(
-        provider: String,
-        displayName: String,
-        routeKind: MediaRouteKind,
-        enabled: Bool,
-        detected: Bool,
-        hasStoredKey: Bool = false,
-        cliAuth: MediaCliAuthState? = nil
+        provider: String, displayName: String, routeKind: MediaRouteKind, enabled: Bool,
+        detected: Bool, hasStoredKey: Bool = false, cliAuth: MediaCliAuthState? = nil
     ) {
-        self.provider = provider
-        self.displayName = displayName
-        self.routeKind = routeKind
-        self.enabled = enabled
-        self.detected = detected
-        self.hasStoredKey = hasStoredKey
-        self.cliAuth = cliAuth
+        self.provider = provider; self.displayName = displayName; self.routeKind = routeKind
+        self.enabled = enabled; self.detected = detected; self.hasStoredKey = hasStoredKey; self.cliAuth = cliAuth
     }
 }
 
@@ -254,10 +170,8 @@ public struct MediaProviderStatus: Identifiable, Sendable, Equatable, Hashable {
 public struct MediaCapabilitiesResponse: Sendable, Equatable {
     public let models: [MediaModelCapability]
     public let providers: [MediaProviderStatus]
-
     public init(models: [MediaModelCapability] = [], providers: [MediaProviderStatus] = []) {
-        self.models = models
-        self.providers = providers
+        self.models = models; self.providers = providers
     }
 }
 
@@ -275,27 +189,14 @@ public struct MediaGenerateImageArgs: Sendable, Equatable, Hashable {
     public var clientRequestId: String?
 
     public init(
-        prompt: String,
-        model: String,
-        provider: String? = nil,
-        referenceImages: [String] = [],
-        aspectRatio: String? = nil,
-        resolution: String? = nil,
-        outputFormat: String? = nil,
-        transparentBackground: Bool = false,
-        outputPath: String? = nil,
-        clientRequestId: String? = nil
+        prompt: String, model: String, provider: String? = nil, referenceImages: [String] = [],
+        aspectRatio: String? = nil, resolution: String? = nil, outputFormat: String? = nil,
+        transparentBackground: Bool = false, outputPath: String? = nil, clientRequestId: String? = nil
     ) {
-        self.prompt = prompt
-        self.model = model
-        self.provider = provider
-        self.referenceImages = referenceImages
-        self.aspectRatio = aspectRatio
-        self.resolution = resolution
-        self.outputFormat = outputFormat
-        self.transparentBackground = transparentBackground
-        self.outputPath = outputPath
-        self.clientRequestId = clientRequestId
+        self.prompt = prompt; self.model = model; self.provider = provider
+        self.referenceImages = referenceImages; self.aspectRatio = aspectRatio; self.resolution = resolution
+        self.outputFormat = outputFormat; self.transparentBackground = transparentBackground
+        self.outputPath = outputPath; self.clientRequestId = clientRequestId
     }
 }
 
@@ -314,28 +215,15 @@ public struct MediaEditImageArgs: Sendable, Equatable, Hashable {
     public var clientRequestId: String?
 
     public init(
-        prompt: String,
-        model: String,
-        provider: String? = nil,
-        referenceImages: [String] = [],
-        aspectRatio: String? = nil,
-        resolution: String? = nil,
-        maskPath: String? = nil,
-        outputFormat: String? = nil,
-        transparentBackground: Bool = false,
-        outputPath: String? = nil,
-        clientRequestId: String? = nil
+        prompt: String, model: String, provider: String? = nil, referenceImages: [String] = [],
+        aspectRatio: String? = nil, resolution: String? = nil, maskPath: String? = nil,
+        outputFormat: String? = nil, transparentBackground: Bool = false,
+        outputPath: String? = nil, clientRequestId: String? = nil
     ) {
-        self.prompt = prompt
-        self.model = model
-        self.provider = provider
-        self.referenceImages = referenceImages
-        self.aspectRatio = aspectRatio
-        self.resolution = resolution
-        self.maskPath = maskPath
-        self.outputFormat = outputFormat
-        self.transparentBackground = transparentBackground
-        self.outputPath = outputPath
+        self.prompt = prompt; self.model = model; self.provider = provider
+        self.referenceImages = referenceImages; self.aspectRatio = aspectRatio; self.resolution = resolution
+        self.maskPath = maskPath; self.outputFormat = outputFormat
+        self.transparentBackground = transparentBackground; self.outputPath = outputPath
         self.clientRequestId = clientRequestId
     }
 }
@@ -355,29 +243,14 @@ public struct MediaGenerateVideoArgs: Sendable, Equatable, Hashable {
     public var clientRequestId: String?
 
     public init(
-        prompt: String,
-        model: String,
-        provider: String? = nil,
-        imagePath: String? = nil,
-        referenceImages: [String] = [],
-        durationSeconds: Int? = nil,
-        aspectRatio: String? = nil,
-        resolution: String? = nil,
-        audio: Bool? = nil,
-        outputPath: String? = nil,
-        clientRequestId: String? = nil
+        prompt: String, model: String, provider: String? = nil, imagePath: String? = nil,
+        referenceImages: [String] = [], durationSeconds: Int? = nil, aspectRatio: String? = nil,
+        resolution: String? = nil, audio: Bool? = nil, outputPath: String? = nil, clientRequestId: String? = nil
     ) {
-        self.prompt = prompt
-        self.model = model
-        self.provider = provider
-        self.imagePath = imagePath
-        self.referenceImages = referenceImages
-        self.durationSeconds = durationSeconds
-        self.aspectRatio = aspectRatio
-        self.resolution = resolution
-        self.audio = audio
-        self.outputPath = outputPath
-        self.clientRequestId = clientRequestId
+        self.prompt = prompt; self.model = model; self.provider = provider; self.imagePath = imagePath
+        self.referenceImages = referenceImages; self.durationSeconds = durationSeconds
+        self.aspectRatio = aspectRatio; self.resolution = resolution; self.audio = audio
+        self.outputPath = outputPath; self.clientRequestId = clientRequestId
     }
 }
 
@@ -388,44 +261,20 @@ public enum MediaGenerateRequest: Sendable, Equatable, Hashable {
     case generateVideo(MediaGenerateVideoArgs)
 
     public var operation: MediaOperation {
-        switch self {
-        case .generateImage: return .generateImage
-        case .editImage: return .editImage
-        case .generateVideo: return .generateVideo
-        }
+        switch self { case .generateImage: .generateImage; case .editImage: .editImage; case .generateVideo: .generateVideo }
     }
-
-    public var kind: MediaKind {
-        operation == .generateVideo ? .video : .image
-    }
-
+    public var kind: MediaKind { operation == .generateVideo ? .video : .image }
     public var prompt: String {
-        switch self {
-        case .generateImage(let args): return args.prompt
-        case .editImage(let args): return args.prompt
-        case .generateVideo(let args): return args.prompt
-        }
+        switch self { case .generateImage(let a): a.prompt; case .editImage(let a): a.prompt; case .generateVideo(let a): a.prompt }
     }
-
     public var aspectRatio: String? {
-        switch self {
-        case .generateImage(let args): return args.aspectRatio
-        case .editImage(let args): return args.aspectRatio
-        case .generateVideo(let args): return args.aspectRatio
-        }
+        switch self { case .generateImage(let a): a.aspectRatio; case .editImage(let a): a.aspectRatio; case .generateVideo(let a): a.aspectRatio }
     }
-
     public func withClientRequestId(_ id: String) -> MediaGenerateRequest {
         switch self {
-        case .generateImage(var args):
-            args.clientRequestId = id
-            return .generateImage(args)
-        case .editImage(var args):
-            args.clientRequestId = id
-            return .editImage(args)
-        case .generateVideo(var args):
-            args.clientRequestId = id
-            return .generateVideo(args)
+        case .generateImage(var a): a.clientRequestId = id; return .generateImage(a)
+        case .editImage(var a): a.clientRequestId = id; return .editImage(a)
+        case .generateVideo(var a): a.clientRequestId = id; return .generateVideo(a)
         }
     }
 }
@@ -435,11 +284,8 @@ public struct MediaGenerationResult: Sendable, Equatable, Hashable {
     public let libraryItemId: String?
     public let attachmentId: String?
     public let url: String?
-
     public init(libraryItemId: String? = nil, attachmentId: String? = nil, url: String? = nil) {
-        self.libraryItemId = libraryItemId
-        self.attachmentId = attachmentId
-        self.url = url
+        self.libraryItemId = libraryItemId; self.attachmentId = attachmentId; self.url = url
     }
 }
 
@@ -448,10 +294,7 @@ public struct MediaInputUploadResult: Sendable, Equatable, Hashable {
     public let path: String
     public let mimeType: String
     public let sizeBytes: Int
-
     public init(path: String, mimeType: String, sizeBytes: Int) {
-        self.path = path
-        self.mimeType = mimeType
-        self.sizeBytes = sizeBytes
+        self.path = path; self.mimeType = mimeType; self.sizeBytes = sizeBytes
     }
 }

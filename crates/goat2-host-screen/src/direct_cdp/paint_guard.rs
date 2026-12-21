@@ -1,0 +1,620 @@
+//! Unpainted-tab guard for browser interactive input and visual capture.
+//!
+//! Tracks backend-reported paint, visibility, discard, and viewport readiness on each tab so
+//! interactive input and screenshot/live-frame capture fail closed with a typed, actionable
+//! `unpainted_tab` diagnostic instead of dispatching blind input or returning blank frames.
+
+use super::lifecycle::ExternalTabSummary;
+use super::outcome::refused;
+use super::tab::{OpError, TabHandle};
+use serde_json::Value;
+
+/// Wire refusal reason emitted when an unpainted, hidden, discarded, or zero-viewport tab is gated.
+pub const UNPAINTED_TAB_CODE: &str = "unpainted_tab";
+
+/// Isolated-world probe reading document visibility, paint entries, and viewport dimensions.
+pub(crate) const PAINT_READINESS_FN: &str = "(function () { var paints = 0; try { if (typeof performance !== 'undefined' && typeof performance.getEntriesByType === 'function') { paints = performance.getEntriesByType('paint').length; } } catch (_) {} return { visibilityState: String(document.visibilityState || ''), readyState: String(document.readyState || ''), innerWidth: Number(window.innerWidth || 0), innerHeight: Number(window.innerHeight || 0), paintEntries: paints, hasBody: Boolean(document.body) }; })";
+
+/// Paint lifecycle state reported by the browser backend for the current document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PaintReadiness {
+    /// Backend has not emitted a negative or positive paint signal yet (e.g., freshly attached legacy tab).
+    #[default]
+    Unknown,
+    /// Document started loading/navigating or was explicitly reported unpainted; no paint confirmed yet.
+    Unpainted,
+    /// Browser confirmed a paint event (`firstPaint` / `firstContentfulPaint` / `firstMeaningfulPaint`)
+    /// or a visibility/layout probe confirmed a painted visible document.
+    Painted,
+}
+
+/// Per-tab paint, visibility, discard, and viewport state stored on [`super::tab::TabEntry`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TabPaintState {
+    pub readiness: PaintReadiness,
+    pub hidden: Option<bool>,
+    pub window_minimized: bool,
+    pub discarded: bool,
+    pub viewport: Option<(u32, u32)>,
+}
+
+impl TabPaintState {
+    /// Derives initial paint/visibility readiness from an external browser tab summary.
+    ///
+    /// Non-discarded, non-minimized background tabs (`active: false`) keep `hidden: None` so
+    /// multi-tab extension flows are not falsely rejected solely for being non-foreground, while
+    /// minimized windows and discarded tabs fail closed immediately.
+    pub fn from_external_summary(summary: &ExternalTabSummary) -> Self {
+        let hidden = if summary.window_minimized {
+            Some(true)
+        } else if summary.active {
+            Some(false)
+        } else {
+            None
+        };
+        Self {
+            readiness: PaintReadiness::Unknown,
+            hidden,
+            window_minimized: summary.window_minimized,
+            discarded: summary.discarded,
+            viewport: None,
+        }
+    }
+
+    /// Marks that the current document has painted.
+    pub fn mark_painted(&mut self) {
+        self.readiness = PaintReadiness::Painted;
+    }
+
+    /// Resets paint readiness (and clears stale document viewport/visibility probes) for a new
+    /// navigation or crash recovery.
+    pub fn mark_unpainted(&mut self) {
+        self.readiness = PaintReadiness::Unpainted;
+        self.viewport = None;
+        if !self.window_minimized {
+            self.hidden = None;
+        }
+    }
+
+    /// Records explicit visibility state (`true` = hidden/minimized, `false` = visible).
+    pub fn mark_hidden(&mut self, hidden: bool) {
+        self.hidden = Some(hidden);
+    }
+
+    /// Records live discard and window-minimized flags from external tab update events.
+    pub fn update_external_flags(&mut self, discarded: bool, minimized: bool) {
+        self.discarded = discarded;
+        self.window_minimized = minimized;
+        if minimized {
+            self.hidden = Some(true);
+        } else if self.hidden == Some(true) {
+            self.hidden = Some(false);
+        }
+    }
+
+    /// Records reported CSS viewport dimensions (preserving 0 so collapsed viewports fail closed).
+    pub fn record_viewport(&mut self, width: u32, height: u32) {
+        self.viewport = Some((width, height));
+    }
+
+    /// Produces an immutable readiness snapshot paired with the tab's navigation phase.
+    pub fn snapshot(&self, nav_phase: &str) -> TabPaintSnapshot {
+        TabPaintSnapshot {
+            readiness: self.readiness,
+            hidden: self.hidden,
+            discarded: self.discarded,
+            viewport: self.viewport,
+            nav_phase: nav_phase.to_owned(),
+        }
+    }
+}
+
+/// Immutable paint/visibility readiness snapshot evaluated by [`evaluate_paint_readiness`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TabPaintSnapshot {
+    pub readiness: PaintReadiness,
+    pub hidden: Option<bool>,
+    pub discarded: bool,
+    pub viewport: Option<(u32, u32)>,
+    pub nav_phase: String,
+}
+
+/// Structured cause explaining why a tab failed the unpainted-tab guard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnpaintedReason {
+    /// Browser discarded/unloaded the tab to reclaim memory.
+    TabDiscarded,
+    /// Document visibility is hidden or the host browser window is minimized.
+    TabHidden,
+    /// Viewport has zero width or zero height.
+    ZeroViewport,
+    /// Document has not completed a paint yet.
+    NotPainted,
+}
+
+/// Typed, actionable diagnostic returned when an unpainted tab is rejected.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{message}")]
+pub struct UnpaintedTabError {
+    pub code: &'static str,
+    pub reason: UnpaintedReason,
+    pub message: String,
+}
+
+impl UnpaintedTabError {
+    pub fn new(reason: UnpaintedReason, message: impl Into<String>) -> Self {
+        Self {
+            code: UNPAINTED_TAB_CODE,
+            reason,
+            message: message.into(),
+        }
+    }
+}
+
+/// Evaluates whether a tab snapshot is visually painted and eligible for input or capture.
+///
+/// When `require_confirmed_paint` is `false` (default runtime mode), any explicit negative signal
+/// (discarded, hidden, zero viewport, or `PaintReadiness::Unpainted`) fails closed while
+/// `PaintReadiness::Unknown` passes through for backends that do not emit paint lifecycle events.
+/// When `require_confirmed_paint` is `true`, the tab must positively prove painted state, visible
+/// state (`hidden == Some(false)`), and a non-zero viewport.
+pub fn evaluate_paint_readiness(
+    snapshot: &TabPaintSnapshot,
+    require_confirmed_paint: bool,
+) -> Result<(), UnpaintedTabError> {
+    if snapshot.discarded {
+        return Err(UnpaintedTabError::new(
+            UnpaintedReason::TabDiscarded,
+            "tab is discarded/unloaded; reload or activate it before interacting or capturing",
+        ));
+    }
+    if snapshot.hidden == Some(true) {
+        return Err(UnpaintedTabError::new(
+            UnpaintedReason::TabHidden,
+            "tab is hidden or its window is minimized; make it visible before interacting or capturing",
+        ));
+    }
+    if let Some((w, h)) = snapshot.viewport
+        && (w == 0 || h == 0)
+    {
+        return Err(UnpaintedTabError::new(
+            UnpaintedReason::ZeroViewport,
+            format!(
+                "tab viewport is collapsed ({w}x{h}); wait for layout before interacting or capturing"
+            ),
+        ));
+    }
+    if snapshot.readiness == PaintReadiness::Unpainted {
+        return Err(UnpaintedTabError::new(
+            UnpaintedReason::NotPainted,
+            format!(
+                "tab has not painted yet (nav_phase={}); wait for first paint before interacting or capturing",
+                snapshot.nav_phase
+            ),
+        ));
+    }
+    if require_confirmed_paint {
+        if snapshot.hidden != Some(false) {
+            return Err(UnpaintedTabError::new(
+                UnpaintedReason::TabHidden,
+                "tab visibility is not confirmed visible",
+            ));
+        }
+        if snapshot.viewport.is_none() {
+            return Err(UnpaintedTabError::new(
+                UnpaintedReason::ZeroViewport,
+                "tab viewport dimensions are not confirmed non-zero",
+            ));
+        }
+        if snapshot.readiness != PaintReadiness::Painted {
+            return Err(UnpaintedTabError::new(
+                UnpaintedReason::NotPainted,
+                "tab has not confirmed a paint frame yet",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Parses raw `Page.getLayoutMetrics` viewport dimensions WITHOUT filtering out `0.0`, so
+/// collapsed `0x0` viewports are detected and rejected rather than masked by fallback defaults.
+pub fn parse_layout_viewport_metrics(metrics: &Value) -> Option<(u32, u32)> {
+    let pick = |ptr: &str| {
+        metrics
+            .pointer(ptr)
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .map(|v| v.round().min(f64::from(u32::MAX)) as u32)
+    };
+    let w = pick("/cssLayoutViewport/clientWidth").or_else(|| pick("/layoutViewport/clientWidth"));
+    let h =
+        pick("/cssLayoutViewport/clientHeight").or_else(|| pick("/layoutViewport/clientHeight"));
+    match (w, h) {
+        (Some(w), Some(h)) => Some((w, h)),
+        _ => None,
+    }
+}
+
+/// Parses the JSON returned by [`PAINT_READINESS_FN`] into a [`TabPaintSnapshot`].
+pub fn parse_paint_probe_result(raw: &Value, nav_phase: &str) -> Option<TabPaintSnapshot> {
+    let obj = raw.as_object()?;
+    let visibility = obj.get("visibilityState").and_then(Value::as_str)?;
+    let ready_state = obj
+        .get("readyState")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let width = obj
+        .get("innerWidth")
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .map(|v| v.round().min(f64::from(u32::MAX)) as u32)?;
+    let height = obj
+        .get("innerHeight")
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .map(|v| v.round().min(f64::from(u32::MAX)) as u32)?;
+    let paint_entries = obj.get("paintEntries").and_then(Value::as_u64).unwrap_or(0);
+    let has_body = obj.get("hasBody").and_then(Value::as_bool).unwrap_or(false);
+
+    let hidden = match visibility {
+        "hidden" => Some(true),
+        "visible" => Some(false),
+        _ => None,
+    };
+    let readiness = if paint_entries > 0 {
+        PaintReadiness::Painted
+    } else if ready_state == "loading" || !has_body {
+        PaintReadiness::Unpainted
+    } else if hidden == Some(false) && width > 0 && height > 0 {
+        // Minimal pages (e.g. about:blank or empty body after load) may emit zero PerformancePaintTiming
+        // entries even after layout/load completes; treat visible, laid-out, non-loading documents with a
+        // body as painted.
+        PaintReadiness::Painted
+    } else {
+        PaintReadiness::Unpainted
+    };
+
+    Some(TabPaintSnapshot {
+        readiness,
+        hidden,
+        discarded: false,
+        viewport: Some((width, height)),
+        nav_phase: nav_phase.to_owned(),
+    })
+}
+
+/// Checks whether a tab is painted and visible before executing interactive input or capture.
+///
+/// Fails closed with `{"kind": "refused", "reason": "unpainted_tab"}` when discarded, hidden,
+/// collapsed (`0x0`), or still unpainted. If a tab is marked `Unpainted` after navigation has
+/// settled (`nav_phase != "loading"`) and no modal JS dialog is blocking the renderer, runs a
+/// bounded isolated-world probe once so pages that finished loading before `firstPaint` arrived
+/// can promote to `Painted` cleanly.
+pub(crate) async fn verify_tab_painted(handle: &TabHandle) -> Result<(), Value> {
+    let Some((mut snapshot, has_dialog, doc_generation, window_minimized)) = handle.with_tab(|t| {
+        (
+            t.paint_state.snapshot(t.nav_phase),
+            t.dialog.is_some(),
+            t.doc_generation,
+            t.paint_state.window_minimized,
+        )
+    }) else {
+        return Err(refused("tab_closed"));
+    };
+
+    let err = match evaluate_paint_readiness(&snapshot, false) {
+        Ok(()) => return Ok(()),
+        Err(err) => err,
+    };
+
+    // Discarded tabs and externally minimized windows always fail closed immediately without
+    // issuing renderer probes.
+    if err.reason == UnpaintedReason::TabDiscarded
+        || (err.reason == UnpaintedReason::TabHidden && window_minimized)
+    {
+        return Err(refused(err.code));
+    }
+
+    // Re-check collapsed viewports via Page.getLayoutMetrics so a transient 0x0 resize/restore
+    // recovers cleanly once the window regains non-zero dimensions.
+    if err.reason == UnpaintedReason::ZeroViewport {
+        let metrics = match handle
+            .cdp("Page.getLayoutMetrics", serde_json::json!({}))
+            .await
+        {
+            Ok(m) => m,
+            Err(OpError::Closed) => return Err(refused("tab_closed")),
+            Err(OpError::Expired) => return Err(refused("expired")),
+            Err(OpError::Failed) => return Err(refused(UNPAINTED_TAB_CODE)),
+        };
+        let Some((w, h)) = parse_layout_viewport_metrics(&metrics) else {
+            return Err(refused(UNPAINTED_TAB_CODE));
+        };
+        let refreshed = handle.with_tab(|t| {
+            if t.doc_generation == doc_generation && !t.paint_state.discarded {
+                t.paint_state.record_viewport(w, h);
+            }
+            t.paint_state.snapshot(t.nav_phase)
+        });
+        let Some(fresh) = refreshed else {
+            return Err(refused("tab_closed"));
+        };
+        if w == 0 || h == 0 {
+            return Err(refused(UNPAINTED_TAB_CODE));
+        }
+        snapshot = fresh;
+        match evaluate_paint_readiness(&snapshot, false) {
+            Ok(()) => return Ok(()),
+            Err(next)
+                if next.reason == UnpaintedReason::TabDiscarded
+                    || next.reason == UnpaintedReason::ZeroViewport =>
+            {
+                return Err(refused(next.code));
+            }
+            Err(_) => {}
+        }
+    }
+
+    // While actively loading or blocked on a modal JS dialog (which pauses the renderer),
+    // never stall waiting for an isolated-world script: fail closed immediately.
+    if snapshot.nav_phase == "loading" || has_dialog {
+        return Err(refused(UNPAINTED_TAB_CODE));
+    }
+
+    let probed = match handle.call_world(PAINT_READINESS_FN, &[]).await {
+        Ok(raw) => parse_paint_probe_result(&raw, &snapshot.nav_phase),
+        Err(OpError::Closed) => return Err(refused("tab_closed")),
+        Err(OpError::Expired) => return Err(refused("expired")),
+        Err(OpError::Failed) => None,
+    };
+    let Some(probed) = probed else {
+        return Err(refused(UNPAINTED_TAB_CODE));
+    };
+
+    // Guard against TOCTOU across `.await`: never let a stale probe overwrite a newer navigation,
+    // discard, or external window-minimize transition.
+    let updated_snapshot = handle.with_tab(|t| {
+        if t.doc_generation == doc_generation
+            && t.nav_phase != "loading"
+            && !t.paint_state.discarded
+            && !t.paint_state.window_minimized
+        {
+            if let Some((w, h)) = probed.viewport {
+                t.paint_state.record_viewport(w, h);
+            }
+            if let Some(hidden) = probed.hidden {
+                t.paint_state.mark_hidden(hidden);
+            }
+            if probed.readiness == PaintReadiness::Painted {
+                t.paint_state.mark_painted();
+            }
+        }
+        t.paint_state.snapshot(t.nav_phase)
+    });
+    let Some(final_snapshot) = updated_snapshot else {
+        return Err(refused("tab_closed"));
+    };
+    evaluate_paint_readiness(&final_snapshot, false).map_err(|e| refused(e.code))
+}
+
+/// Validates raw layout metrics and updates `TabEntry.paint_state`. Fails closed with
+/// `unpainted_tab` when the backend reports a zero-width or zero-height viewport.
+pub(crate) fn check_and_record_layout_viewport(
+    handle: &TabHandle,
+    metrics: Option<&Value>,
+) -> Result<Option<(u32, u32)>, Value> {
+    let Some(metrics) = metrics else {
+        return Ok(None);
+    };
+    let Some((w, h)) = parse_layout_viewport_metrics(metrics) else {
+        return Ok(None);
+    };
+    handle.with_tab(|t| t.paint_state.record_viewport(w, h));
+    if w == 0 || h == 0 {
+        return Err(refused(UNPAINTED_TAB_CODE));
+    }
+    Ok(Some((w, h)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn unpainted_hidden_discarded_and_zero_viewport_are_rejected() {
+        let discarded = TabPaintSnapshot {
+            readiness: PaintReadiness::Painted,
+            hidden: Some(false),
+            discarded: true,
+            viewport: Some((1280, 720)),
+            nav_phase: "loaded".into(),
+        };
+        let err = evaluate_paint_readiness(&discarded, false).expect_err("discarded");
+        assert_eq!(err.code, UNPAINTED_TAB_CODE);
+        assert_eq!(err.reason, UnpaintedReason::TabDiscarded);
+
+        let hidden = TabPaintSnapshot {
+            readiness: PaintReadiness::Painted,
+            hidden: Some(true),
+            discarded: false,
+            viewport: Some((1280, 720)),
+            nav_phase: "loaded".into(),
+        };
+        let err = evaluate_paint_readiness(&hidden, false).expect_err("hidden");
+        assert_eq!(err.code, UNPAINTED_TAB_CODE);
+        assert_eq!(err.reason, UnpaintedReason::TabHidden);
+
+        let zero_w = TabPaintSnapshot {
+            readiness: PaintReadiness::Painted,
+            hidden: Some(false),
+            discarded: false,
+            viewport: Some((0, 720)),
+            nav_phase: "loaded".into(),
+        };
+        let err = evaluate_paint_readiness(&zero_w, false).expect_err("zero width");
+        assert_eq!(err.reason, UnpaintedReason::ZeroViewport);
+
+        let zero_h = TabPaintSnapshot {
+            readiness: PaintReadiness::Painted,
+            hidden: Some(false),
+            discarded: false,
+            viewport: Some((1280, 0)),
+            nav_phase: "loaded".into(),
+        };
+        let err = evaluate_paint_readiness(&zero_h, false).expect_err("zero height");
+        assert_eq!(err.reason, UnpaintedReason::ZeroViewport);
+
+        let unpainted = TabPaintSnapshot {
+            readiness: PaintReadiness::Unpainted,
+            hidden: Some(false),
+            discarded: false,
+            viewport: Some((1280, 720)),
+            nav_phase: "loading".into(),
+        };
+        let err = evaluate_paint_readiness(&unpainted, false).expect_err("unpainted");
+        assert_eq!(err.reason, UnpaintedReason::NotPainted);
+    }
+
+    #[test]
+    fn painted_visible_non_zero_viewport_passes_through() {
+        let painted = TabPaintSnapshot {
+            readiness: PaintReadiness::Painted,
+            hidden: Some(false),
+            discarded: false,
+            viewport: Some((1440, 900)),
+            nav_phase: "loaded".into(),
+        };
+        assert!(evaluate_paint_readiness(&painted, false).is_ok());
+        assert!(evaluate_paint_readiness(&painted, true).is_ok());
+
+        // Strict mode rejects Unknown even when no explicit negative signal is present.
+        let unknown = TabPaintSnapshot {
+            readiness: PaintReadiness::Unknown,
+            hidden: None,
+            discarded: false,
+            viewport: None,
+            nav_phase: "loaded".into(),
+        };
+        assert!(evaluate_paint_readiness(&unknown, false).is_ok());
+        assert!(evaluate_paint_readiness(&unknown, true).is_err());
+    }
+
+    #[test]
+    fn layout_viewport_parser_preserves_zero_dimensions() {
+        assert_eq!(
+            parse_layout_viewport_metrics(&json!({
+                "cssLayoutViewport": {"clientWidth": 0, "clientHeight": 900}
+            })),
+            Some((0, 900))
+        );
+        assert_eq!(
+            parse_layout_viewport_metrics(&json!({
+                "layoutViewport": {"clientWidth": 1280, "clientHeight": 0}
+            })),
+            Some((1280, 0))
+        );
+        assert_eq!(
+            parse_layout_viewport_metrics(&json!({
+                "cssLayoutViewport": {"clientWidth": 1440, "clientHeight": 900}
+            })),
+            Some((1440, 900))
+        );
+    }
+
+    #[test]
+    fn paint_probe_parser_distinguishes_hidden_unpainted_and_painted() {
+        let hidden = parse_paint_probe_result(
+            &json!({
+                "visibilityState": "hidden",
+                "readyState": "complete",
+                "innerWidth": 1280,
+                "innerHeight": 720,
+                "paintEntries": 2,
+                "hasBody": true
+            }),
+            "loaded",
+        )
+        .expect("parse hidden");
+        assert_eq!(
+            evaluate_paint_readiness(&hidden, true)
+                .expect_err("hidden")
+                .reason,
+            UnpaintedReason::TabHidden
+        );
+
+        let loading = parse_paint_probe_result(
+            &json!({
+                "visibilityState": "visible",
+                "readyState": "loading",
+                "innerWidth": 1280,
+                "innerHeight": 720,
+                "paintEntries": 0,
+                "hasBody": false
+            }),
+            "loading",
+        )
+        .expect("parse loading");
+        assert_eq!(
+            evaluate_paint_readiness(&loading, true)
+                .expect_err("unpainted")
+                .reason,
+            UnpaintedReason::NotPainted
+        );
+
+        let painted = parse_paint_probe_result(
+            &json!({
+                "visibilityState": "visible",
+                "readyState": "complete",
+                "innerWidth": 1440,
+                "innerHeight": 900,
+                "paintEntries": 1,
+                "hasBody": true
+            }),
+            "loaded",
+        )
+        .expect("parse painted");
+        assert!(evaluate_paint_readiness(&painted, true).is_ok());
+    }
+
+    #[test]
+    fn external_summary_tracks_discarded_and_minimized_without_blocking_normal_background() {
+        let base = ExternalTabSummary {
+            external_tab_id: 7,
+            window_id: 1,
+            url: "https://example.com".into(),
+            title: "Example".into(),
+            active: false,
+            pinned: false,
+            incognito: false,
+            discarded: false,
+            window_minimized: false,
+            group_id: None,
+            agent_owned: false,
+        };
+        let bg = TabPaintState::from_external_summary(&base);
+        assert!(evaluate_paint_readiness(&bg.snapshot("loaded"), false).is_ok());
+
+        let minimized = TabPaintState::from_external_summary(&ExternalTabSummary {
+            window_minimized: true,
+            ..base.clone()
+        });
+        assert_eq!(
+            evaluate_paint_readiness(&minimized.snapshot("loaded"), false)
+                .expect_err("minimized")
+                .reason,
+            UnpaintedReason::TabHidden
+        );
+
+        let discarded = TabPaintState::from_external_summary(&ExternalTabSummary {
+            discarded: true,
+            ..base
+        });
+        assert_eq!(
+            evaluate_paint_readiness(&discarded.snapshot("loaded"), false)
+                .expect_err("discarded")
+                .reason,
+            UnpaintedReason::TabDiscarded
+        );
+    }
+}

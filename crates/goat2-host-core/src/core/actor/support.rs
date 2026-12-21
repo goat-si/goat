@@ -240,56 +240,16 @@ pub(super) fn cut_off_item(
     now: &str,
 ) -> Option<ItemCompleted> {
     let _ = stream.gate_emit(None);
-    if stream.text.trim().is_empty() {
-        return None;
-    }
-    let id = stream.item_id;
-    let body = match stream.kind {
-        ContentStreamKind::AssistantText => TurnItemBody::AssistantMessage {
-            phase: None,
-            delivery: None,
-            message_id: MessageId::new(id.as_str()),
-            text: stream.text,
-            attachments: None,
-            streaming: false,
-        },
-        ContentStreamKind::ReasoningText | ContentStreamKind::ReasoningSummaryText => {
-            TurnItemBody::Reasoning {
-                text: stream.text,
-                streaming: false,
-            }
-        }
-        ContentStreamKind::PlanText => TurnItemBody::ProposedPlan {
-            plan_id: PlanId::new(id.as_str()),
-            markdown: stream.text,
-            streaming: false,
-        },
-        ContentStreamKind::CommandOutput
-        | ContentStreamKind::FileChangeOutput
-        | ContentStreamKind::WidgetHtml
-        | ContentStreamKind::Unknown => return None,
-    };
-    Some(ItemCompleted {
-        run_id: run.run_id.clone(),
-        item: TurnItem {
-            id,
-            thread_id: thread.clone(),
-            run_id: Some(run.run_id.clone()),
-            provider_thread_id: None,
-            provider_turn_id: (!run.turn_id.is_empty()).then(|| run.turn_id.clone()),
-            native_item_ref: None,
-            parent_item_id: None,
-            ordinal: 0,
-            status: TurnItemStatus::Interrupted,
-            title: None,
-            started_at: (!stream.at.is_empty()).then_some(stream.at),
-            completed_at: Some(now.to_owned()),
-            updated_at: now.to_owned(),
-            body,
-        },
-        engine_locator: None,
-        blob: None,
-    })
+    goat2_host_kit::stream_retry_recovery::cut_off_stream_item(
+        thread,
+        &run.run_id,
+        &run.turn_id,
+        stream.item_id,
+        stream.kind,
+        stream.text,
+        (!stream.at.is_empty()).then_some(stream.at),
+        now,
+    )
 }
 
 /// v1's worker profile `maxLanes` (packages/contracts/src/permissionProfiles.ts:43 @ 916b5ccc1b2):

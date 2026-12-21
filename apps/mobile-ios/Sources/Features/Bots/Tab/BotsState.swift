@@ -16,21 +16,62 @@ public enum BotRosterKind: String, Sendable, Equatable {
 public struct BotRosterEntry: Sendable, Equatable, Identifiable {
     public let id: String
     public let kind: BotRosterKind
+    public let machineID: String
 
-    public init(id: String, kind: BotRosterKind) {
+    public init(id: String, kind: BotRosterKind, machineID: String = "") {
         self.id = id
         self.kind = kind
+        self.machineID = machineID
     }
 
-    /// Native BotRosterItem has no role field. bot-main is main, otherwise the first entry is.
-    /// RN BotsTabScreen.tsx:509-511.
+    /// True when this roster entry refers to `bot` on its owning machine.
+    public func matches(_ bot: BotRosterItem) -> Bool {
+        if !machineID.isEmpty && bot.machineID != machineID {
+            return false
+        }
+        if id == bot.id {
+            return true
+        }
+        if let scoped = HostScopedThreadID.parse(id) {
+            return scoped.environmentID == bot.machineID && scoped.threadID == bot.id
+        }
+        return false
+    }
+
+    /// Deduplicates by `(machineID, bot.id)` so distinct machines sharing raw bot IDs (e.g. `"goat"` or
+    /// `"reviewer"`) never overwrite or drop each other. Single-occurrence raw IDs stay unscoped for
+    /// pin-store compatibility; colliding raw IDs across machines use canonical `machineID::botID` keys.
     public static func entries(from bots: [BotRosterItem]) -> [BotRosterEntry] {
-        var seen: Set<String> = []
-        let unique = bots.filter { seen.insert($0.id).inserted }
-        guard let mainID = bots.first(where: { $0.id == "bot-main" })?.id ?? bots.first?.id else {
+        var seenCanonical: Set<String> = []
+        let unique = bots.filter { bot in
+            let key = "\(bot.machineID)::\(bot.id)"
+            return seenCanonical.insert(key).inserted
+        }
+        guard let mainBot = unique.first(where: { $0.id == "bot-main" }) ?? unique.first else {
             return []
         }
-        return unique.map { BotRosterEntry(id: $0.id, kind: $0.id == mainID ? .main : .member) }
+        let mainCanonicalKey = "\(mainBot.machineID)::\(mainBot.id)"
+        var rawIDCounts: [String: Int] = [:]
+        rawIDCounts.reserveCapacity(unique.count)
+        for bot in unique {
+            rawIDCounts[bot.id, default: 0] += 1
+        }
+        return unique.map { bot in
+            let canonicalKey = "\(bot.machineID)::\(bot.id)"
+            let entryID: String
+            if (rawIDCounts[bot.id] ?? 0) > 1,
+               !bot.machineID.isEmpty,
+               HostScopedThreadID.parse(bot.id) == nil {
+                entryID = HostScopedThreadID.format(environmentID: bot.machineID, threadID: bot.id)
+            } else {
+                entryID = bot.id
+            }
+            return BotRosterEntry(
+                id: entryID,
+                kind: canonicalKey == mainCanonicalKey ? .main : .member,
+                machineID: bot.machineID
+            )
+        }
     }
 }
 

@@ -132,7 +132,7 @@ pub struct ThreadSendArgs {
     pub thread_id: ThreadId,
     #[serde(default)]
     pub host: Option<String>,
-    #[serde(alias = "message")]
+    #[serde(default, alias = "message")]
     pub text: String,
     /// Only the modes this build knows: an unknown one is `invalid_params` at decode, before the
     /// host sees the call (P0 2026-12-03: `mode: "queue"` reached the store and fenced the thread).
@@ -449,6 +449,8 @@ pub struct ThreadListArgs {
     pub include_subagents: Option<bool>,
     #[serde(default)]
     pub detail: Option<ListDetail>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_request_id: Option<String>,
 }
 
 /// `thread.wait`.

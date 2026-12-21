@@ -9,8 +9,18 @@ impl ForgeHost {
         self: &Arc<Self>,
         input: PublishRepositoryInput,
     ) -> Result<goat2_contracts::PublishRepositoryResult, ForgeHostError> {
+        self.publish_repository_cancellable(input, None).await
+    }
+
+    /// Publish a local repository to GitHub with optional cooperative cancellation of the `git push`
+    /// step (preserving `intent.stage == RemoteAdded` for safe resume if cancelled).
+    pub async fn publish_repository_cancellable(
+        self: &Arc<Self>,
+        input: PublishRepositoryInput,
+        cancel: Option<crate::worktree::git::CancellationToken>,
+    ) -> Result<goat2_contracts::PublishRepositoryResult, ForgeHostError> {
         let host = Arc::clone(self);
-        tokio::spawn(async move { host.publish_repository_inner(input).await })
+        tokio::spawn(async move { host.publish_repository_inner(input, cancel).await })
             .await
             .map_err(|_| {
                 ForgeHostError::Failed(
@@ -23,6 +33,7 @@ impl ForgeHost {
     pub(super) async fn publish_repository_inner(
         &self,
         input: PublishRepositoryInput,
+        cancel: Option<crate::worktree::git::CancellationToken>,
     ) -> Result<goat2_contracts::PublishRepositoryResult, ForgeHostError> {
         use crate::worktree::git::{GitOptions, NON_INTERACTIVE_ENV};
         use goat2_contracts::PublishProtocol;
@@ -386,16 +397,21 @@ impl ForgeHost {
             });
         }
         let refspec = format!("refs/heads/{branch}:refs/heads/{branch}");
+        let mut push_opts = options();
+        push_opts.cancel = cancel.clone();
         let mut push = self
             .git
             .run(
                 "publish.push",
                 &input.cwd,
                 &["push", "--set-upstream", "--", &input.remote_name, &refspec],
-                options(),
+                push_opts,
             )
             .await;
-        if matches!(input.protocol, PublishProtocol::Auto)
+        if !cancel
+            .as_ref()
+            .is_some_and(crate::worktree::git::CancellationToken::is_cancelled)
+            && matches!(input.protocol, PublishProtocol::Auto)
             && push.as_ref().err().is_some_and(|e| {
                 let detail = e.detail.to_ascii_lowercase();
                 e.reason == GitFailureReason::NonZeroExit
@@ -418,17 +434,31 @@ impl ForgeHost {
                     ))
                 })?;
             remote_url = https;
+            let mut https_push_opts = options();
+            https_push_opts.cancel = cancel.clone();
             push = self
                 .git
                 .run(
                     "publish.push_https",
                     &input.cwd,
                     &["push", "--set-upstream", "--", &input.remote_name, &refspec],
-                    options(),
+                    https_push_opts,
                 )
                 .await;
         }
-        push.map_err(|_| ForgeHostError::Failed(format!("Repository {} and remote were created, but the push failed. Check the remote before retrying.", input.repository)))?;
+        push.map_err(|err| {
+            if err.reason == GitFailureReason::Cancelled {
+                ForgeHostError::Failed(format!(
+                    "Repository {} and remote were created, but the push was cancelled. Check the remote before retrying.",
+                    input.repository
+                ))
+            } else {
+                ForgeHostError::Failed(format!(
+                    "Repository {} and remote were created, but the push failed. Check the remote before retrying.",
+                    input.repository
+                ))
+            }
+        })?;
         intent.remote_url = remote_url.clone();
         intent.stage = publish_fence::Stage::Pushed;
         publish_fence::write(&common, &intent, false).map_err(ForgeHostError::Failed)?;

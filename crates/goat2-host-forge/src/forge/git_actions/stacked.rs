@@ -295,6 +295,7 @@ async fn run_push_step(
         &details,
         pinned_destination,
         input.validated_fork_target.as_ref(),
+        ctx.options.cancel.as_ref(),
     )
     .await
     {

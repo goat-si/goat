@@ -339,6 +339,7 @@ async fn leak_free_oopif_detach_cleans_sessions_frame_sessions_and_frames() {
             pending_file_chooser: None,
             screenshot_scale: None,
             op_lock: Arc::new(tokio::sync::Mutex::new(())),
+            paint_state: Default::default(),
             changed: Arc::new(Notify::new()),
             load_fired: true,
         },
