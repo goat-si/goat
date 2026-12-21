@@ -67,4 +67,11 @@
     <plurals name="bot_roster_asks">
         <item quantity="other">확인 필요 %1$d건</item>
     </plurals>
+    <string name="bot_chat_receipt_queued">전송 대기 중</string>
+    <string name="bot_chat_receipt_sending">전송 중…</string>
+    <string name="bot_chat_receipt_sent">전송됨</string>
+    <string name="bot_chat_receipt_delivered">전달됨</string>
+    <string name="bot_chat_receipt_read">읽음</string>
+    <string name="bot_chat_receipt_read_time">읽음 · %1$s</string>
+    <string name="bot_chat_loading_earlier">이전 메시지 불러오는 중…</string>
 </resources>

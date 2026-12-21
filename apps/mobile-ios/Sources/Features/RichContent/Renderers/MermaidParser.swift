@@ -1,16 +1,15 @@
 import Foundation
 
-
 /// Pure-Swift Mermaid detector and structured offline parser (flowchart, sequence, state, class, ER, xychart).
-/// Preserves chained edges (`A --> B --> C`), mixed XY series (`bar` + `line`), and flow direction,
-/// and falls back cleanly to raw source when unsupported block constructs would otherwise be misrepresented.
+/// Delegates flowchart/graph parsing to `MermaidGraphParser` for full Unicode/Korean label and
+/// inline-labeled arrow coverage, preserves sequence/state/class/ER/xychart support, and falls back
+/// cleanly to raw source when unsupported block constructs or size budgets are exceeded.
 public enum MermaidParser {
     // Keep the long sequence-message case supported. Check bytes before making
     // trimmed copies, line arrays or Character buffers, even for comment lines.
     private static let maxSourceBytes = 640 * 1024
-    private static let maxStatements = 1_024
-    private static let maxFlowNodes = 128
-    private static let maxFlowEdges = 256
+    static let maxSequenceParticipants = 64
+    static let maxSequenceMessages = 256
 
     public static func parse(_ rawSource: String) -> ParsedMermaidDiagram {
         guard rawSource.utf8.count <= maxSourceBytes else {
@@ -27,8 +26,13 @@ public enum MermaidParser {
         }
 
         // Preserve any semicolon-separated statements on the directive header line (e.g. `flowchart LR; A --> B;`).
-        guard let headerParts = splitTopLevelStatements(rawFirstLine, separator: ";", limit: maxStatements + 1),
-              let firstLine = headerParts.first else {
+        guard let headerParts = MermaidGraphParser.splitTopLevelStatements(
+            rawFirstLine,
+            separator: ";",
+            limit: MermaidGraphParser.maxStatements + 1
+        ),
+              let firstLine = headerParts.first
+        else {
             return ParsedMermaidDiagram(diagramType: .unknown, rawSource: rawSource, isFallback: true)
         }
         let headerLower = firstLine.lowercased()
@@ -36,14 +40,14 @@ public enum MermaidParser {
 
         if headerLower.hasPrefix("flowchart") || headerLower.hasPrefix("graph") {
             let direction = parseDirection(from: firstLine)
-            let (nodes, edges, unsupported) = parseFlowchart(lines: bodyLines)
+            let parsed = MermaidGraphParser.parseFlowchart(lines: bodyLines)
             return ParsedMermaidDiagram(
                 diagramType: .flowchart,
                 direction: direction,
-                nodes: nodes,
-                edges: edges,
+                nodes: parsed.nodes,
+                edges: parsed.edges,
                 rawSource: rawSource,
-                isFallback: unsupported || (nodes.isEmpty && edges.isEmpty)
+                isFallback: parsed.hasUnsupportedBlock || (parsed.nodes.isEmpty && parsed.edges.isEmpty)
             )
         }
 
@@ -59,9 +63,10 @@ public enum MermaidParser {
         }
 
         if headerLower.hasPrefix("statediagram") {
-            let (nodes, edges, unsupported) = parseStateDiagram(lines: bodyLines)
+            let (direction, nodes, edges, unsupported) = parseStateDiagram(lines: bodyLines)
             return ParsedMermaidDiagram(
                 diagramType: .state,
+                direction: direction,
                 nodes: nodes,
                 edges: edges,
                 rawSource: rawSource,
@@ -155,259 +160,8 @@ public enum MermaidParser {
         return .topDown
     }
 
-    /// Parses flowchart statements using quote- and bracket-aware scanning:
-    /// - Splits semicolon-separated statements (`A --> B; B --> C`).
-    /// - Ignores arrow sequences inside quoted labels or node brackets (`A["foo --> bar"] --> B`).
-    /// - Expands chained arrows (`A --> B --> C`) sequentially without dropping links.
-    private static func parseFlowchart(lines: [String]) -> ([MermaidNode], [MermaidEdge], Bool) {
-        var nodesByID: [String: MermaidNode] = [:]
-        var nodeOrder: [String] = []
-        var edges: [MermaidEdge] = []
-        var hasUnsupportedBlock = false
-
-        func register(_ node: MermaidNode) -> Bool {
-            if let existing = nodesByID[node.id] {
-                if existing.label == existing.id && node.label != node.id {
-                    nodesByID[node.id] = node
-                }
-            } else {
-                guard nodesByID.count < maxFlowNodes else { return false }
-                nodesByID[node.id] = node
-                nodeOrder.append(node.id)
-            }
-            return true
-        }
-
-        // Repeated declarations of one ID consume work but no new nodes.
-        var statements: [String] = []
-        for line in lines {
-            guard let parts = splitTopLevelStatements(line, separator: ";", limit: maxStatements - statements.count) else {
-                return ([], [], true)
-            }
-            statements.append(contentsOf: parts)
-        }
-
-        for line in statements {
-            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { continue }
-            let lower = trimmed.lowercased()
-            if lower.hasPrefix("subgraph") {
-                hasUnsupportedBlock = true
-                continue
-            }
-            if lower == "end" || lower.hasPrefix("classdef ") || lower.hasPrefix("style ") || lower.hasPrefix("linkstyle ") || lower.hasPrefix("direction ") {
-                continue
-            }
-
-            guard let tokenized = scanTopLevelArrows(in: trimmed, remaining: maxFlowEdges - edges.count) else {
-                return ([], [], true)
-            }
-            if !tokenized.ops.isEmpty {
-                guard tokenized.segments.count == tokenized.ops.count + 1 else { continue }
-                for step in 0..<tokenized.ops.count {
-                    // Each occurrence counts, even when IDs repeat. Check the entire
-                    // Cartesian product without multiplying or constructing any edges.
-                    let remaining = maxFlowEdges - edges.count
-                    guard let lhsGroup = splitTopLevelStatements(tokenized.segments[step], separator: "&", limit: remaining),
-                          !lhsGroup.isEmpty,
-                          let rhsGroup = splitTopLevelStatements(tokenized.segments[step + 1], separator: "&", limit: remaining / lhsGroup.count),
-                          !rhsGroup.isEmpty else {
-                        return ([], [], true)
-                    }
-                    // Preserve encounter order: first left, all rights, then the remaining lefts.
-                    let leftNodes = lhsGroup.map(parseNodeToken)
-                    let rightNodes = rhsGroup.map(parseNodeToken)
-                    guard register(leftNodes[0]), rightNodes.allSatisfy(register),
-                          leftNodes.dropFirst().allSatisfy(register) else { return ([], [], true) }
-                    for leftNode in leftNodes {
-                        for rightNode in rightNodes {
-                            edges.append(
-                                MermaidEdge(
-                                    id: "edge-\(edges.count)",
-                                    fromID: leftNode.id,
-                                    toID: rightNode.id,
-                                    label: tokenized.ops[step].label,
-                                    isDashed: tokenized.ops[step].isDashed
-                                )
-                            )
-                        }
-                    }
-                }
-            } else if !trimmed.contains(" ") || trimmed.contains("[") || trimmed.contains("(") || trimmed.contains("{") {
-                let node = parseNodeToken(trimmed)
-                if !node.id.isEmpty, !register(node) { return ([], [], true) }
-            }
-        }
-
-        let orderedNodes = nodeOrder.compactMap { nodesByID[$0] }
-        return (orderedNodes, edges, hasUnsupportedBlock)
-    }
-
-    private struct ScannedArrowOp {
-        let isDashed: Bool
-        let label: String?
-    }
-
-    /// Scans arrow operators (`-.->`, `-->`, `==>`, `---`) ONLY when outside quotes and node label brackets.
-    private static func scanTopLevelArrows(in line: String, remaining: Int) -> (segments: [String], ops: [ScannedArrowOp])? {
-        let chars = Array(line)
-        let count = chars.count
-        var segments: [String] = []
-        var ops: [ScannedArrowOp] = []
-
-        var current = ""
-        var quote: Character?
-        var bracketDepth = 0
-        var idx = 0
-
-        func matchOperator(at pos: Int) -> (length: Int, isDashed: Bool)? {
-            if pos + 4 <= count, chars[pos] == "-", chars[pos + 1] == ".", chars[pos + 2] == "-", chars[pos + 3] == ">" {
-                return (4, true)
-            }
-            if pos + 3 <= count, chars[pos] == "-", chars[pos + 1] == "-", chars[pos + 2] == ">" {
-                return (3, false)
-            }
-            if pos + 3 <= count, chars[pos] == "=", chars[pos + 1] == "=", chars[pos + 2] == ">" {
-                return (3, false)
-            }
-            if pos + 3 <= count, chars[pos] == "-", chars[pos + 1] == "-", chars[pos + 2] == "-" {
-                return (3, false)
-            }
-            return nil
-        }
-
-        while idx < count {
-            let ch = chars[idx]
-            if let q = quote {
-                current.append(ch)
-                if ch == "\\" && idx + 1 < count {
-                    idx += 1
-                    current.append(chars[idx])
-                } else if ch == q {
-                    quote = nil
-                }
-                idx += 1
-                continue
-            }
-
-            if ch == "\"" || ch == "'" {
-                quote = ch
-                current.append(ch)
-                idx += 1
-                continue
-            }
-
-            if ch == "[" || ch == "(" || ch == "{" {
-                bracketDepth += 1
-                current.append(ch)
-                idx += 1
-                continue
-            }
-            if ch == "]" || ch == ")" || ch == "}" {
-                bracketDepth = max(0, bracketDepth - 1)
-                current.append(ch)
-                idx += 1
-                continue
-            }
-
-            if bracketDepth == 0, let matched = matchOperator(at: idx) {
-                guard ops.count < remaining else { return nil }
-                segments.append(current.trimmingCharacters(in: .whitespaces))
-                current = ""
-                idx += matched.length
-                while idx < count && chars[idx].isWhitespace {
-                    idx += 1
-                }
-                var edgeLabel: String?
-                if idx < count && chars[idx] == "|" {
-                    idx += 1
-                    var lbl = ""
-                    while idx < count && chars[idx] != "|" {
-                        lbl.append(chars[idx])
-                        idx += 1
-                    }
-                    if idx < count && chars[idx] == "|" {
-                        idx += 1
-                    }
-                    let cleaned = lbl.trimmingCharacters(in: .whitespaces)
-                    if !cleaned.isEmpty {
-                        edgeLabel = cleaned
-                    }
-                }
-                ops.append(ScannedArrowOp(isDashed: matched.isDashed, label: edgeLabel))
-                continue
-            }
-
-            current.append(ch)
-            idx += 1
-        }
-
-        segments.append(current.trimmingCharacters(in: .whitespaces))
-        return (segments, ops)
-    }
-
-    /// Stop at the first excess nonempty part, before materializing the rest of a wide group.
-    private static func splitTopLevelStatements(_ raw: String, separator: Character, limit: Int) -> [String]? {
-        var parts: [String] = []
-        var current = ""
-        func finishPart() -> Bool {
-            let part = current.trimmingCharacters(in: .whitespaces)
-            current = ""
-            if part.isEmpty { return true }
-            guard parts.count < limit else { return false }
-            parts.append(part)
-            return true
-        }
-        var quote: Character?
-        var depth = 0
-        let chars = Array(raw)
-        var idx = 0
-
-        while idx < chars.count {
-            let ch = chars[idx]
-            if let q = quote {
-                current.append(ch)
-                if ch == "\\" && idx + 1 < chars.count {
-                    idx += 1
-                    current.append(chars[idx])
-                } else if ch == q {
-                    quote = nil
-                }
-                idx += 1
-                continue
-            }
-            if ch == "\"" || ch == "'" {
-                quote = ch
-                current.append(ch)
-                idx += 1
-                continue
-            }
-            if ch == "[" || ch == "(" || ch == "{" { depth += 1 }
-            else if ch == "]" || ch == ")" || ch == "}" { depth = max(0, depth - 1) }
-
-            if ch == separator && depth == 0 {
-                guard finishPart() else { return nil }
-            } else {
-                current.append(ch)
-            }
-            idx += 1
-        }
-        return finishPart() ? parts : nil
-    }
-
-    private static let nodeShapeRegexes: [(regex: NSRegularExpression, shape: MermaidNodeShape)] = [
-        (#"^([A-Za-z0-9_.-]+)\(\[([^\]]+)\]\)$"#, .stadium),
-        (#"^([A-Za-z0-9_.-]+)\(\(([^)]+)\)\)$"#, .circle),
-        (#"^([A-Za-z0-9_.-]+)\[([^\]]+)\]$"#, .rectangle),
-        (#"^([A-Za-z0-9_.-]+)\(([^)]+)\)$"#, .rounded),
-        (#"^([A-Za-z0-9_.-]+)\{([^}]+)\}$"#, .diamond),
-    ].compactMap { pattern, shape in
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
-        return (regex, shape)
-    }
-
     private static let stateTransitionRegex = try? NSRegularExpression(
-        pattern: #"^(\[\*\]|[A-Za-z0-9_.-]+)\s*-->\s*(\[\*\]|[A-Za-z0-9_.-]+)(?:\s*:\s*(.+))?$"#
+        pattern: #"^(\[\*\]|[^\s:\-\{][^\s:\{]*?)\s*-->\s*(\[\*\]|[^\s:\{]+?)(?:\s*:\s*(.+))?$"#
     )
 
     private static let classRelationRegex = try? NSRegularExpression(
@@ -418,34 +172,20 @@ public enum MermaidParser {
         pattern: #"^([A-Za-z0-9_-]+)\s+([|o}\]{]+[\-\.]+[|o}\]{]+)\s+([A-Za-z0-9_-]+)(?:\s*:\s*(.+))?$"#
     )
 
-    private static func parseNodeToken(_ raw: String) -> MermaidNode {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            .trimmingCharacters(in: CharacterSet(charactersIn: ";"))
-
-        for (regex, shape) in nodeShapeRegexes {
-            if let match = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
-               let idRange = Range(match.range(at: 1), in: trimmed),
-               let labelRange = Range(match.range(at: 2), in: trimmed) {
-                let id = String(trimmed[idRange])
-                let label = String(trimmed[labelRange])
-                    .trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
-                return MermaidNode(id: id, label: label.isEmpty ? id : label, shape: shape)
-            }
-        }
-
-        let cleanID = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
-        return MermaidNode(id: cleanID, label: cleanID, shape: .rectangle)
-    }
-
     private static func parseSequence(lines: [String]) -> ([String], [MermaidSequenceMessage], Bool) {
         var participants: [String] = []
+        var participantSet: Set<String> = []
         var messages: [MermaidSequenceMessage] = []
         var hasUnsupportedBlock = false
 
-        func addParticipant(_ name: String) {
+        func addParticipant(_ name: String) -> Bool {
             let trimmed = name.trimmingCharacters(in: .whitespaces)
-            guard !trimmed.isEmpty, !participants.contains(trimmed) else { return }
+            guard !trimmed.isEmpty else { return true }
+            if participantSet.contains(trimmed) { return true }
+            guard participants.count < maxSequenceParticipants else { return false }
+            participantSet.insert(trimmed)
             participants.append(trimmed)
+            return true
         }
 
         for line in lines {
@@ -457,19 +197,25 @@ public enum MermaidParser {
             if lower.hasPrefix("participant ") || lower.hasPrefix("actor ") {
                 let rest = line.split(maxSplits: 1, whereSeparator: \.isWhitespace).dropFirst().first.map(String.init) ?? ""
                 let aliasParts = rest.components(separatedBy: " as ")
-                addParticipant(aliasParts.first ?? rest)
+                if !addParticipant(aliasParts.first ?? rest) {
+                    return ([], [], true)
+                }
                 continue
             }
             // ^([^:\-\s]+)\s*(-->>|->>|-->|->)\s*([^:\-\s]+)\s*:\s*(.+)$ as a scan: the regex ran out of ICU's
             // backtracking stack on a long line and dropped the message.
             var counter = MarkdownScanCounter()
             if let match = RichLineScanners.sequenceMessage(in: line, counter: &counter) {
+                guard messages.count < maxSequenceMessages else {
+                    return ([], [], true)
+                }
                 let sender = match.sender.trimmingCharacters(in: .whitespaces)
                 let op = match.arrow
                 let receiver = match.receiver.trimmingCharacters(in: .whitespaces)
                 let label = match.label.trimmingCharacters(in: .whitespaces)
-                addParticipant(sender)
-                addParticipant(receiver)
+                guard addParticipant(sender), addParticipant(receiver) else {
+                    return ([], [], true)
+                }
                 messages.append(
                     MermaidSequenceMessage(
                         id: "seq-\(messages.count)",
@@ -485,7 +231,8 @@ public enum MermaidParser {
         return (participants, messages, hasUnsupportedBlock)
     }
 
-    private static func parseStateDiagram(lines: [String]) -> ([MermaidNode], [MermaidEdge], Bool) {
+    private static func parseStateDiagram(lines: [String]) -> (MermaidFlowDirection, [MermaidNode], [MermaidEdge], Bool) {
+        var direction: MermaidFlowDirection = .topDown
         var nodesByID: [String: MermaidNode] = [:]
         var order: [String] = []
         var edges: [MermaidEdge] = []
@@ -503,6 +250,11 @@ public enum MermaidParser {
         let regex = stateTransitionRegex
 
         for line in lines {
+            let lower = line.lowercased()
+            if lower.hasPrefix("direction ") {
+                direction = parseDirection(from: line)
+                continue
+            }
             if line.contains("{") {
                 hasUnsupportedBlock = true
                 continue
@@ -521,7 +273,7 @@ public enum MermaidParser {
             }
         }
 
-        return (order.compactMap { nodesByID[$0] }, edges, hasUnsupportedBlock)
+        return (direction, order.compactMap { nodesByID[$0] }, edges, hasUnsupportedBlock)
     }
 
     private static func parseClassDiagram(lines: [String]) -> ([MermaidNode], [MermaidEdge]) {
@@ -655,7 +407,8 @@ public enum MermaidParser {
     private static func extractBracketList(from line: String) -> [String]? {
         guard let open = line.firstIndex(of: "["),
               let close = line[open...].firstIndex(of: "]"),
-              open < close else {
+              open < close
+        else {
             return nil
         }
         let inner = line[line.index(after: open)..<close]

@@ -99,6 +99,16 @@ describe("GOAT 2 shell projection", () => {
       const raw = snap.projects[0]!;
       expect(raw).toMatchObject({ id: "goat2-folder:" + cwd, title: "goat-1234567890abcdef", workspaceRoot: cwd });
       expect(scopeProject(EnvironmentId.make("host"), raw).title).toBe("goat2");
+
+      // Managed bare-repo cache paths (`<repo>--<sha256_12>.git`) strip the hash suffix for display only.
+      const bareRoot = "/home/ubuntu/.goat2/repos/github.com/goat-si/goat--daba010135ed.git";
+      const bareSnap = projectShellSnapshot(
+        [inCheckout("bare", bareRoot, bareRoot)],
+        [],
+        "host",
+      );
+      valid(bareSnap);
+      expect(scopeProject(EnvironmentId.make("host"), bareSnap.projects[0]!).title).toBe("goat");
     });
 
     it("presents the same registered name in snapshots and live updates without changing the stored title", () => {

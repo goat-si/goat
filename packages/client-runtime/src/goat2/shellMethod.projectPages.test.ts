@@ -3,7 +3,11 @@ import { ORCHESTRATION_V2_WS_METHODS, ProjectId, type OrchestrationV2ShellStream
 import type { ClientFrame, ThreadCard } from "@goat2/contracts-rs";
 import { Deferred, Effect, Fiber, Queue, Stream } from "effect";
 import { projectCardPagerFor } from "@goat2/client-runtime/goat2/projectPages";
-import { GOAT2_FLEET_THREAD_PAGES_CAPABILITY } from "@goat2/client";
+import {
+  GOAT2_CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY,
+  GOAT2_FLEET_THREAD_PAGES_CAPABILITY,
+  GOAT2_LAUNCH_PAGES_CAPABILITY,
+} from "@goat2/client";
 import { ensureGoat2BotsSnapshot } from "./botMethods.ts";
 import { getGoat2RecordedCard } from "./threadRegistry.ts";
 import { createGoat2ShellCursorStore, registerGoat2Methods, subscribeGoat2Shell, type SubscribeGoat2ShellOptions } from "./shellMethod.ts";
@@ -103,7 +107,7 @@ describe("GOAT 2 mobile project pages", () => {
     Effect.gen(function* () {
       const host = makeHostDouble({
         subscriptions: peers,
-        hello: { type: "phone_hello", hello: { protocolVersion: 1, minProtocolVersion: 1, capabilities: ["launch_pages/1"], hostVersion: "test" },
+        hello: { type: "phone_hello", hello: { protocolVersion: 1, minProtocolVersion: 1, capabilities: [GOAT2_LAUNCH_PAGES_CAPABILITY], hostVersion: "test" },
           environmentId: "machine", label: "Machine", phoneId: "abcdefghijklmnopqrstuvwxyz" },
         onSend(frame, { push }) {
           if (frame.type !== "subscribe_cards") return;
@@ -116,7 +120,50 @@ describe("GOAT 2 mobile project pages", () => {
       expect(host.sent.filter(frame => frame.type === "subscribe_cards")).toEqual([
         expect.objectContaining({ after: null, projectPage: { kind: "initial", sort: "settled", launchChildren: true } }),
       ]);
+      expect(host.sent.find(frame => frame.type === "subscribe_cards")?.projectPage).not.toHaveProperty("crossMachineLaunchChildren");
       expect(projectCardPagerFor("machine").launchPage("first")).toMatchObject({ totalCount: 1344, remaining: 1334 });
+      expect(projectCardPagerFor("machine").crossMachineLaunchSupported).toBe(false);
+    }));
+
+  it.effect("opts into crossMachineLaunchChildren when phone_hello advertises launch_pages/2", () =>
+    Effect.gen(function* () {
+      const host = makeHostDouble({
+        subscriptions: peers,
+        hello: {
+          type: "phone_hello",
+          hello: {
+            protocolVersion: 1,
+            minProtocolVersion: 1,
+            capabilities: [GOAT2_LAUNCH_PAGES_CAPABILITY, GOAT2_CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY],
+            hostVersion: "test",
+          },
+          environmentId: "machine",
+          label: "Machine",
+          phoneId: "abcdefghijklmnopqrstuvwxyz",
+        },
+        onSend(frame, { push }) {
+          if (frame.type !== "subscribe_cards") return;
+          push({ type: "card_changed", subId: frame.subId, card: card("GOAT2GOAT") });
+          push({
+            type: "card_page",
+            subId: frame.subId,
+            pages: [{ projectId: null, parentThreadId: "GOAT2GOAT", totalCount: 1000, remaining: 990, before: "launch-x-ten" }],
+          });
+          push({ ...caught, subId: frame.subId });
+        },
+      });
+      const { fiber } = yield* open(host);
+      expect(host.sent.filter(frame => frame.type === "subscribe_cards")).toEqual([
+        expect.objectContaining({
+          after: null,
+          projectPage: { kind: "initial", sort: "settled", launchChildren: true, crossMachineLaunchChildren: true },
+        }),
+      ]);
+      const pager = projectCardPagerFor("machine");
+      expect(pager.launchPage("GOAT2GOAT")).toMatchObject({ totalCount: 1000, remaining: 990 });
+      expect(pager.crossMachineLaunchSupported).toBe(true);
+      yield* Fiber.interrupt(fiber);
+      expect(pager.crossMachineLaunchSupported).toBe(false);
     }));
 
   it.effect("hydrates a remote body hit before folder filtering despite a same-id local card", () =>

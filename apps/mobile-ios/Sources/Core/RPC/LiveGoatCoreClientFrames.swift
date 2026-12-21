@@ -34,7 +34,7 @@ struct LiveProjectRecord: Sendable {
     let workspaceRoot: String?
 }
 
-struct LiveThreadCardMetadata: Sendable {
+struct LiveThreadCardMetadata: Sendable, Equatable {
     let projectID: String?
     let workspaceRoot: String?
     let currentBranch: String?
@@ -55,7 +55,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         var items: [[String: Any]]
     }
 
-    struct CardEntry {
+    struct CardEntry: Equatable {
         let summary: ThreadSummary
         let updatedMs: Int64
         let appliedSeq: UInt64
@@ -107,6 +107,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     var baselineRawCardBytesByEnv: [String: Int] = [:]
     var baselineOverflowedEnvs: Set<String> = []
     private var cardsRevision: UInt64 = 0
+    private var _workspaceDataRevision: UInt64 = 0
     private var cachedAllLiveThreads: (revision: UInt64, threads: [ThreadSummary])?
     private var cachedLiveThreadsByEnv: [String: (revision: UInt64, threads: [ThreadSummary])] = [:]
     private var cachedLiveThreadsIndex: (
@@ -118,10 +119,13 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     var inboxByEnv: [String: [InboxDecisionItem]] = [:]
     var inboxMetaByID: [String: InboxResolutionMeta] = [:]
     private var threadRequestTargetsByID: [String: (environmentID: String, threadID: String)] = [:]
+    private var threadRequestTargetOrder: [String] = []
+    private static let maxThreadRequestTargets = 512
     var pendingInboxParts: [String: PendingInboxParts] = [:]
     var hostLabelsByEnv: [String: String] = [:]
     var phoneIDByEnv: [String: String] = [:]
     var phoneAlertsSupportedByEnv: [String: Bool] = [:]
+    var pushCoalesceSupportedByEnv: [String: Bool] = [:]
     var cardsCaughtUpEnvs: Set<String> = []
     var bufferedPhoneAlerts: [(environmentID: String, socketID: String, event: HostPhoneAlertEvent)] = []
     var _onPhoneAlert: (@Sendable (_ environmentID: String, _ socketID: String, _ event: HostPhoneAlertEvent) -> Void)?
@@ -191,11 +195,23 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         cachedLiveThreadsIndex = nil
     }
 
+    var workspaceDataRevision: UInt64 {
+        lock.withLock { _workspaceDataRevision }
+    }
+
+    func bumpWorkspaceDataRevision() {
+        lock.withLock { _workspaceDataRevision &+= 1 }
+    }
+
     var onPhoneHello: (@Sendable (_ environmentID: String, _ socketID: String) -> Void)?
+    var onPushCapabilityAdvertised: (@Sendable (_ environmentID: String, _ socketID: String) -> Void)?
+    var onInboundActivity: (@Sendable (_ environmentID: String) -> Void)?
     var onWorkspaceChanged: (@Sendable () -> Void)?
     /// Coalesced burst workspace change callback for high-frequency `card_changed`/`cards_changed`/`card_removed`
     /// frames; falls back to `onWorkspaceChanged` when unset.
     var onWorkspaceChangedBurst: (@Sendable () -> Void)?
+    /// Short-window urgent coalesced callback for `bot_changed`, `cards_caught_up`, and `inbox` updates.
+    var onWorkspaceChangedUrgent: (@Sendable () -> Void)?
     /// Fired when `fleet`, `fleet_delta`, or `cards_caught_up` changes offline/cached summary freshness.
     var onOfflineSummaryInvalidated: (@Sendable () -> Void)?
     /// Optional predicate gating per-card `.goatLiveThreadDidChange` emission so initial multi-host
@@ -233,6 +249,10 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         lock.withLock { phoneAlertsSupportedByEnv[environmentID] ?? false }
     }
 
+    func supportsPushCoalescing(for environmentID: String) -> Bool {
+        lock.withLock { pushCoalesceSupportedByEnv[environmentID] ?? false }
+    }
+
     static func buildPongReplyIfPing(root: [String: Any]) -> String? {
         guard (root["type"] as? String) == "ping" else { return nil }
         let at = (root["at"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? currentRFC3339UTC()
@@ -260,6 +280,13 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         let tid = threadID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !req.isEmpty, !tid.isEmpty else { return }
         lock.withLock {
+            if threadRequestTargetsByID[req] == nil {
+                threadRequestTargetOrder.append(req)
+                if threadRequestTargetOrder.count > Self.maxThreadRequestTargets {
+                    let evicted = threadRequestTargetOrder.removeFirst()
+                    threadRequestTargetsByID.removeValue(forKey: evicted)
+                }
+            }
             threadRequestTargetsByID[req] = (environmentID: environmentID, threadID: tid)
         }
     }
@@ -616,12 +643,15 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
             pendingInboxParts.removeValue(forKey: environmentID)
             phoneIDByEnv.removeValue(forKey: environmentID)
             phoneAlertsSupportedByEnv.removeValue(forKey: environmentID)
+            pushCoalesceSupportedByEnv.removeValue(forKey: environmentID)
             cardsCaughtUpEnvs.remove(environmentID)
             parsedBotProfilesByEnv.removeValue(forKey: environmentID)
             parsedBotBundlesByKey.removeValue(forKey: "env:\(environmentID)")
             parsedBotBundlesByKey.removeValue(forKey: "hub:\(environmentID)")
             inboxMetaByID = inboxMetaByID.filter { $0.value.environmentID != environmentID }
             threadRequestTargetsByID = threadRequestTargetsByID.filter { $0.value.environmentID != environmentID }
+            threadRequestTargetOrder.removeAll { threadRequestTargetsByID[$0] == nil }
+            _workspaceDataRevision &+= 1
             let alertPrefix = "\(environmentID)\u{0000}"
             seenPhoneAlertKeys = seenPhoneAlertKeys.filter { !$0.hasPrefix(alertPrefix) }
             seenPhoneAlertOrder.removeAll { $0.hasPrefix(alertPrefix) }

@@ -5,8 +5,11 @@ import { useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent }
 import "./recessedOnboarding.css";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
-import { openSafeExternalUrl, sanitizeExternalUrl } from "../settings/AccountSignInSheet.tsx";
-import { formatEarlyAccessInputChange, isValidEarlyAccessCode, normalizeEarlyAccessCode } from "../settings/EarlyAccessRedeemCard.tsx";
+import { openSafeExternalUrl, sanitizeExternalUrl } from "../settings/safeExternalUrl.ts";
+import { formatEarlyAccessInputChange, isValidEarlyAccessCode, normalizeEarlyAccessCode } from "../settings/earlyAccessCode.ts";
+import { shouldShowCloudAuthGate } from "./shouldShowCloudAuthGate.ts";
+
+export { shouldShowCloudAuthGate };
 import { OnboardingDiagnosticsBanner } from "../settings/onboarding/OnboardingDiagnosticsBanner.tsx";
 import { StatusPill } from "../settings/projects/styles.tsx";
 import { deferredSurface } from "../deferredSurface.ts";
@@ -158,20 +161,6 @@ function formatCountdown(expiresAtMs: number, nowMs: number): string {
   const mins = Math.floor(remainingSec / 60);
   const secs = remainingSec % 60;
   return `${mins}:${String(secs).padStart(2, "0")}`;
-}
-
-export function shouldShowCloudAuthGate(
-  snap: CloudAccountStoreSnapshot,
-  forceVisible: boolean,
-): boolean {
-  if (forceVisible) return true;
-  if (snap.skippedLocal === true) return false;
-  if (snap.data?.authenticated === true && snap.meshJoinCompleted === true) return true;
-  if (snap.data === null) return snap.phase === "error";
-  if (isBlockingMeshJoinState(snap.data.meshJoin?.state)) return true;
-  if (!snap.data.authGateRequired) return false;
-  if (!snap.data.authenticated) return true;
-  return snap.data.earlyAccess?.tier === "waitlist" && snap.data.earlyAccess.relayAllowed === false;
 }
 
 const FOCUSABLE_SELECTOR =

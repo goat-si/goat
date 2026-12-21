@@ -1,7 +1,7 @@
 //! UniFFI `ConversationCache` methods for OPT-20 unified shell store (`kv_entries`, indexed
 //! `shell_cards`, and O(machines) `shell_summary`).
 
-use goat2_client_cache::{CacheWrite, CardQueryCursor, CardQueryFilter};
+use goat2_client_cache::{CacheWrite, CardQueryCursor, CardQueryFilter, ShellCardKey};
 
 use crate::cache::{
     CacheReadClass, CacheWriteClass, CacheWriteReceipt, ConversationCache, ConversationCacheError,
@@ -263,7 +263,8 @@ impl ConversationCache {
         Ok(FfiShellCardsPage::from(stamped.value))
     }
 
-    /// Global and per-machine shell card counts in O(machines) from `shell_machine_counts`.
+    /// Global, per-machine, per-launcher, and per-project shell card counts in
+    /// O(machines + launchers + projects).
     pub fn shell_summary(
         &self,
         generation: u64,
@@ -272,5 +273,22 @@ impl ConversationCache {
         let cache = self.cache_for(generation, kind == CacheReadClass::Required)?;
         let stamped = cache.shell_summary(generation, kind.into())?;
         Ok(FfiShellSummary::from(stamped.value))
+    }
+
+    /// Batched primary-key lookup of shell cards by `(machine_id, thread_id)` in O(K log N).
+    pub fn get_shell_cards(
+        &self,
+        generation: u64,
+        kind: CacheReadClass,
+        keys: Vec<FfiCacheShellCardKey>,
+    ) -> Result<Vec<FfiShellCardRecord>, ConversationCacheError> {
+        let cache = self.cache_for(generation, kind == CacheReadClass::Required)?;
+        let cache_keys: Vec<ShellCardKey> = keys.into_iter().map(Into::into).collect();
+        let stamped = cache.get_shell_cards(generation, kind.into(), &cache_keys)?;
+        Ok(stamped
+            .value
+            .into_iter()
+            .map(FfiShellCardRecord::from)
+            .collect())
     }
 }

@@ -348,3 +348,290 @@ fn burst_1000_card_and_status_frames_plus_rpc_completes_without_on2_scan() {
         "offloaded shell card writes must commit cleanly"
     );
 }
+
+#[test]
+fn off_tokio_ingest_dispatches_shell_persist_async_preserving_fifo_and_quiesce_durability() {
+    use std::sync::{Condvar, Mutex, mpsc};
+    use std::time::Duration;
+
+    use crate::cache::CacheReadClass;
+    use goat2_client_core::pipeline::types::SHELL_SNAPSHOT_NAMESPACE;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let handle = test_handle(&dir);
+    let epoch = handle
+        .attach_socket("env-off".into(), "sock-off".into(), 100)
+        .expect("attach")
+        .attachment_epoch;
+
+    // 1. Block `goat-shell-writer` inside a gate job so any synchronous `run_serialized_sync`
+    //    caller would block on `serial` until the gate releases.
+    let gate = Arc::new((Mutex::new((false, false)), Condvar::new()));
+    let g_worker = Arc::clone(&gate);
+    handle.shell_cache().shell_write_queue().enqueue(move || {
+        let (lock, cv) = &*g_worker;
+        let mut st = lock.lock().expect("gate lock");
+        st.0 = true; // started
+        cv.notify_all();
+        while !st.1 {
+            let (next, _) = cv.wait_timeout(st, Duration::from_secs(5)).expect("wait");
+            st = next;
+        }
+    });
+    // Wait until gate job is strictly in-flight (holding `serial`).
+    {
+        let (lock, cv) = &*gate;
+        let mut st = lock.lock().expect("gate lock");
+        while !st.0 {
+            st = cv.wait(st).expect("wait started");
+        }
+    }
+
+    // 2. Call `ingest_raw_frame` with a `cards` frame from a plain `std::thread::spawn` (NO Tokio
+    //    runtime!). It MUST return asynchronously without blocking behind the held `serial` lock.
+    let (done_tx, done_rx) = mpsc::channel();
+    let h_ingest = Arc::clone(&handle);
+    let ingest_thread = std::thread::spawn(move || {
+        assert!(
+            tokio::runtime::Handle::try_current().is_err(),
+            "test thread must be off-Tokio"
+        );
+        let cards_frame = json!({
+            "type": "cards",
+            "subId": "s-off",
+            "cards": [
+                {"id": "thr-async-1", "title": "Async Card", "status": "idle", "updatedAt": "2026-12-20T00:00:00Z"}
+            ]
+        })
+        .to_string();
+        h_ingest
+            .ingest_raw_frame("env-off".into(), "sock-off".into(), epoch, cards_frame, 200)
+            .expect("off-tokio cards ingest");
+        let _ = done_tx.send(());
+    });
+
+    let returned_async = done_rx.recv_timeout(Duration::from_millis(250)).is_ok();
+
+    // Always release the gate before asserting so the test never hangs on failure.
+    {
+        let (lock, cv) = &*gate;
+        let mut st = lock.lock().expect("gate lock");
+        st.1 = true;
+        cv.notify_all();
+    }
+    ingest_thread.join().expect("join ingest thread");
+    assert!(
+        returned_async,
+        "off-Tokio ingest_raw_frame must dispatch apply_shell_persist_actions asynchronously onto shell_write_queue without blocking on serial"
+    );
+
+    // 3. Verify strict FIFO ordering on plain `std::thread::spawn` (off-Tokio):
+    //    text_append -> cards_reset -> post-reset text_append must NEVER resurrect deleted cards.
+    let h_fifo = Arc::clone(&handle);
+    std::thread::spawn(move || {
+        assert!(tokio::runtime::Handle::try_current().is_err());
+        for iter in 0..10u64 {
+            let ts = 300 + iter * 50;
+            h_fifo
+                .ingest_raw_frame(
+                    "env-off".into(),
+                    "sock-off".into(),
+                    epoch,
+                    json!({
+                        "type": "text_append",
+                        "threadId": format!("thr-del-{iter}"),
+                        "itemId": "a1",
+                        "offset": 0,
+                        "text": "will be reset",
+                        "isFinal": true
+                    })
+                    .to_string(),
+                    ts,
+                )
+                .expect("pre-reset text_append");
+            h_fifo
+                .ingest_raw_frame(
+                    "env-off".into(),
+                    "sock-off".into(),
+                    epoch,
+                    json!({
+                        "type": "cards_reset",
+                        "subId": "s-off",
+                        "reason": "epoch_changed",
+                        "epoch": format!("ep-off-{iter}")
+                    })
+                    .to_string(),
+                    ts + 10,
+                )
+                .expect("off-tokio cards_reset");
+            h_fifo
+                .ingest_raw_frame(
+                    "env-off".into(),
+                    "sock-off".into(),
+                    epoch,
+                    json!({
+                        "type": "text_append",
+                        "threadId": format!("thr-keep-{iter}"),
+                        "itemId": "a2",
+                        "offset": 0,
+                        "text": "survives reset",
+                        "isFinal": true
+                    })
+                    .to_string(),
+                    ts + 20,
+                )
+                .expect("post-reset text_append");
+        }
+    })
+    .join()
+    .expect("join fifo thread");
+
+    let summary = handle.shell_cards_summary().expect("shell_cards_summary");
+    assert_eq!(
+        summary.total, 1,
+        "only the final post-reset card must exist after off-Tokio FIFO sequence"
+    );
+    let shell_gen = handle.shell_cache().generation();
+    assert!(
+        handle
+            .shell_cache()
+            .cards_get(
+                shell_gen,
+                CacheReadClass::Required,
+                "env-off".into(),
+                "thr-del-9".into(),
+            )
+            .expect("cards_get del")
+            .is_none(),
+        "deleted card must not resurrect"
+    );
+    assert!(
+        handle
+            .shell_cache()
+            .cards_get(
+                shell_gen,
+                CacheReadClass::Required,
+                "env-off".into(),
+                "thr-keep-9".into(),
+            )
+            .expect("cards_get keep")
+            .is_some(),
+        "post-reset card must survive"
+    );
+
+    // 4. Verify `quiesce_and_close` flush durability for queued off-Tokio `apply_shell_persist_actions`:
+    //    hold the queue briefly with a barrier, enqueue `card_changed` + `inbox` off-Tokio, release
+    //    the barrier concurrently right as `quiesce_and_close(500, ...)` starts, and assert both
+    //    `safe_to_suspend == true` (0 open FDs) AND durable persistence across resume!
+    let q_gate = Arc::new((Mutex::new((false, false)), Condvar::new()));
+    let q_worker = Arc::clone(&q_gate);
+    handle.shell_cache().shell_write_queue().enqueue(move || {
+        let (lock, cv) = &*q_worker;
+        let mut st = lock.lock().expect("q_gate lock");
+        st.0 = true;
+        cv.notify_all();
+        while !st.1 {
+            let (next, _) = cv.wait_timeout(st, Duration::from_secs(5)).expect("wait");
+            st = next;
+        }
+    });
+    {
+        let (lock, cv) = &*q_gate;
+        let mut st = lock.lock().expect("q_gate lock");
+        while !st.0 {
+            st = cv.wait(st).expect("wait q_gate started");
+        }
+    }
+
+    let h_dur = Arc::clone(&handle);
+    std::thread::spawn(move || {
+        assert!(tokio::runtime::Handle::try_current().is_err());
+        h_dur
+            .ingest_raw_frame(
+                "env-off".into(),
+                "sock-off".into(),
+                epoch,
+                json!({
+                    "type": "card_changed",
+                    "subId": "s-off",
+                    "card": {
+                        "id": "thr-durable",
+                        "title": "Durable Card Before Quiesce",
+                        "status": "idle",
+                        "updatedAt": "2026-12-20T01:00:00Z"
+                    }
+                })
+                .to_string(),
+                900,
+            )
+            .expect("ingest durable card");
+        h_dur
+            .ingest_raw_frame(
+                "env-off".into(),
+                "sock-off".into(),
+                epoch,
+                json!({
+                    "type": "inbox",
+                    "subId": "s-in",
+                    "items": [{"id": "ask-durable"}]
+                })
+                .to_string(),
+                910,
+            )
+            .expect("ingest durable inbox");
+    })
+    .join()
+    .expect("join dur thread");
+
+    // Release the barrier shortly after `quiesce_and_close` begins so queued jobs are guaranteed
+    // to be pending in `shell_write_queue` when `quiesce_and_close` is entered.
+    let q_rel = Arc::clone(&q_gate);
+    let releaser = std::thread::spawn(move || {
+        // discipline-allow: test-fixed-sleep deterministic 15ms overlap so quiesce_and_close enters while shell_write_queue still holds queued jobs
+        std::thread::sleep(Duration::from_millis(15));
+        let (lock, cv) = &*q_rel;
+        let mut st = lock.lock().expect("q_rel lock");
+        st.1 = true;
+        cv.notify_all();
+    });
+
+    let q_rep = handle
+        .quiesce_and_close(500, 950)
+        .expect("quiesce_and_close");
+    releaser.join().expect("join releaser");
+    assert!(
+        q_rep.safe_to_suspend,
+        "quiesce_and_close must close cleanly with 0 open FDs: {q_rep:?}"
+    );
+    assert_eq!(q_rep.total_open_connections_after, 0);
+
+    let _ = handle.resume_writes(1_000).expect("resume_writes");
+    let gen_after = handle.shell_cache().generation();
+    let durable_card = handle
+        .shell_cache()
+        .cards_get(
+            gen_after,
+            CacheReadClass::Required,
+            "env-off".into(),
+            "thr-durable".into(),
+        )
+        .expect("cards_get durable");
+    assert!(
+        durable_card.is_some(),
+        "queued off-Tokio card_changed must be durably flushed on quiesce_and_close"
+    );
+    let durable_kv = handle
+        .shell_cache()
+        .kv_get(
+            gen_after,
+            CacheReadClass::Required,
+            SHELL_SNAPSHOT_NAMESPACE.into(),
+            "inbox:env-off".into(),
+            1_100,
+        )
+        .expect("kv_get durable");
+    assert!(
+        durable_kv.is_some(),
+        "queued off-Tokio inbox KV must be durably flushed on quiesce_and_close"
+    );
+}

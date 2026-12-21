@@ -73,6 +73,16 @@ macro_rules! client_frame_host_settings {
                 #[ts(optional)]
                 #[schemars(with = "bool")]
                 keep_awake_while_agents_work: Option<bool>,
+                /// Sets [crate::HostSettings::keep_awake_display]. Absent leaves it; null is invalid.
+                /// A person's setting: this frame is the only way to change it.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "bool")]
+                keep_awake_display: Option<bool>,
                 /// Sets [crate::HostSettings::lan_connections] (docs/design/pen-lan-off.md). Absent leaves it; null is
                 /// invalid. A person's setting: this frame is the only way to change it.
                 #[serde(

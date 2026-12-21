@@ -45,8 +45,8 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
             if let Some(Err(reason)) = options.as_ref().map(|o| o.check(after.is_some())) { error(&tx,Some(sub_id),None,"bad_frame",reason); return; }
             let pages = match project_page {
                 None => None,
-                Some(goat2_contracts::ProjectCardRequest::Initial { sort, launch_children }) => {
-                    match project_pages::ProjectFeed::new(sort.as_deref(), launch_children) {
+                Some(goat2_contracts::ProjectCardRequest::Initial { sort, launch_children, cross_machine_launch_children }) => {
+                    match project_pages::ProjectFeed::new(sort.as_deref(), launch_children, cross_machine_launch_children, app.host.this_machine().map(|m| m.node_id)) {
                         Ok(pages) => Some(pages),
                         Err(reason) => { error(tx,Some(sub_id),None,"bad_frame",reason); return; }
                     }

@@ -129,6 +129,45 @@ pub(crate) fn plan_thread_baseline_evictions(
     evicted
 }
 
+pub const PRIORITY_FLAG_NEEDS_YOU: u32 = 1 << 0;
+pub const PRIORITY_FLAG_RUNNING: u32 = 1 << 1;
+pub const PRIORITY_FLAG_UNREAD: u32 = 1 << 2;
+pub const PRIORITY_FLAG_PINNED: u32 = 1 << 3;
+pub const PRIORITY_FLAG_ACTIVE_OVERRIDE: u32 = 1 << 4;
+pub const PRIORITY_FLAG_PROVIDER_WAIT: u32 = 1 << 5;
+pub const PRIORITY_FLAG_WOKE: u32 = 1 << 6;
+pub const PRIORITY_FLAG_REMOTE_DELEGATED: u32 = 1 << 7;
+pub const PRIORITY_RESCUE_MASK: u32 = 0x7F;
+
+/// Computes effective priority flags by merging explicit `priority_flags` with `needs_you` and `running`.
+pub const fn effective_priority_flags(priority_flags: u32, needs_you: bool, running: bool) -> u32 {
+    priority_flags
+        | if needs_you {
+            PRIORITY_FLAG_NEEDS_YOU
+        } else {
+            0
+        }
+        | if running { PRIORITY_FLAG_RUNNING } else { 0 }
+}
+
+/// Returns whether a card belongs in the priority rescue slice (`!archived && (effective & PRIORITY_RESCUE_MASK) != 0`).
+pub const fn card_is_priority(archived: bool, effective_flags: u32) -> bool {
+    !archived && (effective_flags & PRIORITY_RESCUE_MASK) != 0
+}
+
+/// Computes deterministic active-first sort rank (`0..=3`) for folded launcher children.
+pub const fn card_child_sort_rank(effective_flags: u32) -> u8 {
+    if (effective_flags & PRIORITY_FLAG_NEEDS_YOU) != 0 {
+        0
+    } else if (effective_flags & (PRIORITY_FLAG_RUNNING | PRIORITY_FLAG_PROVIDER_WAIT)) != 0 {
+        1
+    } else if (effective_flags & (PRIORITY_FLAG_UNREAD | PRIORITY_FLAG_WOKE)) != 0 {
+        2
+    } else {
+        3
+    }
+}
+
 /// Whether a write may still be admitted while the app resigns active (`Quiescing`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WriteClass {
@@ -184,6 +223,9 @@ pub struct ShellCardRecord {
     pub updated_at_ms: i64,
     pub card_seq: u64,
     pub payload: Vec<u8>,
+    pub launcher_key: Option<String>,
+    pub is_root: bool,
+    pub priority_flags: u32,
 }
 
 /// Filter predicates for indexed `query_cards`.
@@ -196,14 +238,19 @@ pub struct CardQueryFilter {
     pub running: Option<bool>,
     pub search_query: Option<String>,
     pub archived: Option<bool>,
+    pub root_only: Option<bool>,
+    pub priority_only: Option<bool>,
+    pub launcher_key: Option<String>,
 }
 
-/// Deterministic keyset cursor for `query_cards` (`updated_at_ms DESC, thread_id ASC, machine_id ASC`).
+/// Deterministic keyset cursor for `query_cards` (`updated_at_ms DESC, thread_id ASC, machine_id ASC`,
+/// or `child_sort_rank ASC, updated_at_ms DESC, thread_id ASC, machine_id ASC` when `launcher_key` is set).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CardQueryCursor {
     pub updated_at_ms: i64,
     pub thread_id: String,
     pub machine_id: String,
+    pub sort_rank: Option<u8>,
 }
 
 /// One cursor-paged slice of indexed shell cards.
@@ -223,9 +270,30 @@ pub struct MachineCardSummary {
     pub running_cards: u64,
     pub needs_you_cards: u64,
     pub latest_updated_at_ms: i64,
+    pub root_cards: u64,
 }
 
-/// Global and per-machine shell card counts (`shell_summary`).
+/// Per-launcher folded child counts served in O(1) per launcher from `shell_launcher_counts`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LauncherCardSummary {
+    pub launcher_key: String,
+    pub total_cards: u64,
+    pub running_cards: u64,
+    pub needs_you_cards: u64,
+    pub unread_cards: u64,
+    pub lift_running_cards: u64,
+    pub latest_updated_at_ms: i64,
+}
+
+/// Per-(machine, project) non-archived root counts served in O(1) per project from `shell_project_counts`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectRootSummary {
+    pub machine_id: String,
+    pub project_id: String,
+    pub root_cards: u64,
+}
+
+/// Global, per-machine, per-launcher, and per-project shell card counts (`shell_summary`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ShellSummary {
     pub total_cards: u64,
@@ -233,6 +301,9 @@ pub struct ShellSummary {
     pub total_running: u64,
     pub total_needs_you: u64,
     pub machines: Vec<MachineCardSummary>,
+    pub total_roots: u64,
+    pub launchers: Vec<LauncherCardSummary>,
+    pub projects: Vec<ProjectRootSummary>,
 }
 
 /// One cache write. Each runs in one `BEGIN IMMEDIATE` transaction: it commits whole or not at all.
@@ -399,6 +470,7 @@ impl CacheWrite {
                         .saturating_add(card.thread_id.len())
                         .saturating_add(card.project_id.len())
                         .saturating_add(card.parent_thread_id.as_ref().map_or(0, String::len))
+                        .saturating_add(card.launcher_key.as_ref().map_or(0, String::len))
                         .saturating_add(card.title.len())
                         .saturating_add(card.status.len())
                         .saturating_add(card.payload.len());

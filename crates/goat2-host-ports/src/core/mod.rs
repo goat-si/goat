@@ -1,6 +1,8 @@
 //! The parts of goat2-host `core/` that the shared MCP model and the routers name without the
 //! host (PART_HOT Wave 2 W2-ports). goat2-host re-exports each at its old `crate::core::...` path.
 
+/// Host-free attachment upload command helpers (moved from goat2-host-core).
+pub mod attachment_uploads;
 /// Durable bot memory-reset fence preventing resumption of pre-wipe engine refs.
 pub mod bot_reset_fence;
 /// Pure in-thread conversation rewind & turn branching (`< 1/2 >`) logic.

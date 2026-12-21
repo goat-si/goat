@@ -61,8 +61,12 @@ pub use fleet_projector::{FleetChange, FleetCounts, FleetDeltaProjector, FleetMa
 pub use indexes::{
     CardIndexes, CardKey, CardQueryCursor, CardQueryFilter, ChildCard, ChildCardsPage,
     ChildCardsSummary, FollowedThread, FollowedThreadKey, HeldCard, IndexNotifications, IndexSizes,
-    LaunchedBy, MAX_CHILD_CARDS_PAGE, MAX_SHELL_CARDS_PAGE, MachineCardSummary, NodeCardCount,
-    ShellCardKey, ShellCardRecord, ShellCardsPage, ShellSummary, select_child_cards,
+    LaunchedBy, LauncherCardSummary, MAX_CHILD_CARDS_PAGE, MAX_SHELL_CARDS_PAGE,
+    MachineCardSummary, NodeCardCount, PRIORITY_FLAG_ACTIVE_OVERRIDE, PRIORITY_FLAG_NEEDS_YOU,
+    PRIORITY_FLAG_PINNED, PRIORITY_FLAG_PROVIDER_WAIT, PRIORITY_FLAG_REMOTE_DELEGATED,
+    PRIORITY_FLAG_RUNNING, PRIORITY_FLAG_UNREAD, PRIORITY_FLAG_WOKE, PRIORITY_RESCUE_MASK,
+    ProjectRootSummary, ShellCardKey, ShellCardRecord, ShellCardsPage, ShellSummary,
+    card_child_sort_rank, card_is_priority, effective_priority_flags, select_child_cards,
 };
 pub use projection::{
     DrainBoundsError, DrainLimits, EntryRow, FeedAppliedBatch, FeedApplyOutcome, FeedEntry,

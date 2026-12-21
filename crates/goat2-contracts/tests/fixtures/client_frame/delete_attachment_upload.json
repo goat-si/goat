@@ -1,0 +1,6 @@
+{
+  "type": "delete_attachment_upload",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "attachmentId": "att_1"
+}

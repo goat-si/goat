@@ -121,7 +121,8 @@ pub use row_batch_ffi::{
 pub use secret_store_ffi::{FfiSecretStoreError, SecretStoreBridge, SecretStoreBridgeAdapter};
 pub use shell_store_ffi::{
     FfiCacheKvEntry, FfiCacheShellCardKey, FfiCardQueryCursor, FfiCardQueryFilter,
-    FfiMachineCardSummary, FfiShellCardRecord, FfiShellCardsPage, FfiShellSummary,
+    FfiLauncherCardSummary, FfiMachineCardSummary, FfiProjectRootSummary, FfiShellCardRecord,
+    FfiShellCardsPage, FfiShellSummary,
 };
 
 /// The default limits (see [EngineConfig]).

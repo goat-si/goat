@@ -523,6 +523,20 @@ pub struct InterruptArgs {
     pub client_request_id: Option<String>,
 }
 
+impl InterruptArgs {
+    /// Builds a non-cascading person-initiated stop request for `thread_id`.
+    pub fn person_stop(thread_id: ThreadId, reason: String) -> Self {
+        Self {
+            thread_id,
+            run_id: None,
+            reason: Some(reason),
+            stopped_by: Some(goat2_contracts::StoppedBy::Person),
+            stop_cascade: false,
+            client_request_id: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InterruptStatus {

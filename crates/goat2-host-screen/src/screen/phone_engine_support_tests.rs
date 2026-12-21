@@ -711,3 +711,67 @@ fn confirmed_observe_receipt_preserves_structured_diagnostic_fields() {
         true
     );
 }
+
+#[test]
+fn issue_6686_and_6588_policy_denied_embedded_subcodes_preserve_actionable_codes() {
+    for (subcode, expected_code) in [
+        ("protected_surface", "protected_surface"),
+        ("approval_prompt_blocked", "approval_prompt_blocked"),
+        ("target_covered", "target_covered"),
+        ("window_offscreen_transition", "window_offscreen_transition"),
+        ("secure_element_blocked", "secure_screen_detected"),
+    ] {
+        let rec = CommandReceipt {
+            verdict: CommandVerdict::Refused,
+            effect: ActionEffect::NotSent,
+            snapshot_id: None,
+            error_code: Some("policy_denied".into()),
+            nothing_sent: true,
+            detail: json!({
+                "error": format!("policy denied ({subcode}): detail"),
+            }),
+        };
+        let err = map_receipt(rec, true).unwrap_err();
+        assert_eq!(
+            err.code(),
+            expected_code,
+            "policy_denied with embedded {subcode} must map to {expected_code}, got {err:?}"
+        );
+        assert!(
+            err.next_step().is_some(),
+            "mapped error for {subcode} must include actionable next_step"
+        );
+        assert!(err.nothing_sent());
+    }
+}
+
+#[test]
+fn issue_6793_pause_refusal_names_each_pause_source() {
+    for (src, needle, detail_tok) in [
+        (goat2_phone::PauseSource::Operator, "operator", "operator"),
+        (
+            goat2_phone::PauseSource::HumanTakeover,
+            "human takeover",
+            "human_takeover",
+        ),
+        (
+            goat2_phone::PauseSource::EmergencyStop,
+            "emergency stop",
+            "emergency_stop",
+        ),
+        (
+            goat2_phone::PauseSource::SidecarTransition,
+            "sidecar transition",
+            "sidecar_transition",
+        ),
+    ] {
+        let err = pause_refusal("control_paused", Some(src));
+        assert_eq!(err.code(), "control_paused");
+        assert!(
+            err.message().to_ascii_lowercase().contains(needle),
+            "message {:?} must name {needle}",
+            err.message()
+        );
+        assert_eq!(err.detail().map(|d| d.as_str()), Some(detail_tok));
+    }
+}

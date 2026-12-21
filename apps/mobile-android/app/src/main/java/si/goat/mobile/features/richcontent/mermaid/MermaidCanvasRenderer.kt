@@ -67,6 +67,7 @@ private fun drawGraph(
     }
     val arrowFill = fillPaint(theme.line.toArgb())
     val labelBg = fillPaint(theme.background.toArgb())
+    val labelBorder = strokePaint(theme.border.toArgb(), 1f)
     val labelText = textPaint(theme.muted.toArgb(), 11.5f, Paint.Align.CENTER)
 
     for (edge in layout.edges) {
@@ -76,20 +77,24 @@ private fun drawGraph(
         }
         canvas.drawPath(path, if (edge.edge.isDashed) dashedPaint else linePaint)
         drawArrowHead(canvas, edge.control, edge.end, arrowFill)
+    }
 
+    // Draw edge label pills in a second pass after all strokes so crossing edges never strike through pills.
+    for (edge in layout.edges) {
         val lbl = edge.edge.label
         val center = edge.labelCenter
         if (!lbl.isNullOrBlank() && center != null) {
             val textW = labelText.measureText(lbl)
-            val padX = 5f
-            val padY = 3f
+            val padX = 6f
+            val padY = 3.5f
             val bgRect = RectF(
                 center.x - textW / 2f - padX,
                 center.y - 8f - padY,
                 center.x + textW / 2f + padX,
                 center.y + 6f + padY,
             )
-            canvas.drawRoundRect(bgRect, 4f, 4f, labelBg)
+            canvas.drawRoundRect(bgRect, 6f, 6f, labelBg)
+            canvas.drawRoundRect(bgRect, 6f, 6f, labelBorder)
             drawCenteredText(canvas, lbl, center.x, center.y, labelText)
         }
     }

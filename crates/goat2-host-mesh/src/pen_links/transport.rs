@@ -37,6 +37,25 @@ pub fn pen_binary_name(channel: PenChannel) -> String {
     goat2_mesh::pen::impl_selection().binary_name(channel)
 }
 
+/// Whether `path` (following symlinks) is an existing regular file that is executable on Unix.
+pub(crate) fn is_executable_file(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
 /// [pen_binary] without the process environment, so tests can drive it.
 pub(super) fn resolve_pen_binary(
     name: &str,
@@ -44,17 +63,20 @@ pub(super) fn resolve_pen_binary(
     path_var: Option<std::ffi::OsString>,
     home: Option<PathBuf>,
 ) -> Option<PathBuf> {
-    if let Some(bundled) = exe_dir.map(|dir| dir.join(name)).filter(|p| p.is_file()) {
+    if let Some(bundled) = exe_dir
+        .map(|dir| dir.join(name))
+        .filter(|p| is_executable_file(p))
+    {
         return Some(bundled);
     }
     let on_path = path_var.and_then(|paths| {
         goat2_engine_api::path_env::executable_folders(&paths)
             .map(|d| d.join(name))
-            .find(|p| p.is_file())
+            .find(|p| is_executable_file(p))
     });
     on_path.or_else(|| {
         let p = home?.join(".local").join("bin").join(name);
-        p.is_file().then_some(p)
+        is_executable_file(&p).then_some(p)
     })
 }
 

@@ -79,8 +79,11 @@ fun NewTaskThreadSettingsScreen(flow: NewTaskFlow) {
     val state = settingsDraft(flow) ?: return
     val baseSelection = state.resolveEffectiveSelection(state.project) ?: return
     val selection = baseSelection.copy(runtimeMode = state.runtimeMode.label)
-    val model = state.availableModels.firstOrNull { it.matchesSelection(selection) }
-        ?: state.availableModels.firstOrNull { it.id == selection.modelId }
+    val model = si.goat.mobile.features.threads.ComposerModelOption.resolve(
+        models = state.availableModels,
+        modelId = selection.modelId,
+        providerInstanceId = selection.providerInstanceId,
+    )
     val picker = ModelPickerState.open(selection)
     fun apply(next: ModelPickerState) = flow.controller.setSelection(state.requestId, next.draft)
     Column(Modifier.fillMaxWidth().background(colors.card).navigationBarsPadding()) {
@@ -121,9 +124,11 @@ fun NewTaskModelPickerScreen(flow: NewTaskFlow) {
             ).openModelList(),
         )
     }
-    val activeModel = state.availableModels.firstOrNull { it.matchesSelection(picker.draft) }
-        ?: state.availableModels.firstOrNull { it.id == picker.draft.modelId }
-        ?: state.availableModels.firstOrNull()
+    val activeModel = si.goat.mobile.features.threads.ComposerModelOption.resolve(
+        models = state.availableModels,
+        modelId = picker.draft.modelId,
+        providerInstanceId = picker.draft.providerInstanceId,
+    ) ?: if (picker.draft.modelId.isBlank()) state.availableModels.firstOrNull() else null
     fun commitDraft(next: ModelPickerState) {
         picker = next
         flow.controller.setSelection(state.requestId, next.draft)

@@ -591,25 +591,27 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
             let poolBrainPrimaryNodeID = Self.parseNodeID(poolObj?["primary"])
             let poolBrainAnsweringNodeID = Self.parseNodeID(poolObj?["answering"])
             let parsedPoolOwner = LiveBotPoolOwner.parse(from: root)
-            let (waiters, tasks): ([CheckedContinuation<Bool, Never>], [Task<Void, Never>]) = lock.withLock {
-                mutateEnvLocked(environmentID) { entry in
-                    entry.hostStatusReceived = true
-                    entry.mobileRoutineCrud = mobileRoutineCrud
-                    entry.timeZone = root["timeZone"] as? String
-                    entry.botChannels = botChannels
-                    entry.slackChannel = slackChannel
-                    entry.botModelPolicy = botModelPolicy
-                    entry.poolBrainSupported = poolBrainSupported
-                    entry.poolBrainPrimarySetNodeID = poolBrainPrimarySetNodeID
-                    entry.poolBrainPrimaryNodeID = poolBrainPrimaryNodeID
-                    entry.poolBrainAnsweringNodeID = poolBrainAnsweringNodeID
+            let (waiters, tasks, changed): ([CheckedContinuation<Bool, Never>], [Task<Void, Never>], Bool) = lock.withLock {
+                let didChange = mutateEnvLocked(environmentID) { entry -> Bool in
+                    let tz = root["timeZone"] as? String
+                    let mut = !entry.hostStatusReceived || entry.mobileRoutineCrud != mobileRoutineCrud || entry.timeZone != tz
+                        || entry.botChannels != botChannels || entry.slackChannel != slackChannel || entry.botModelPolicy != botModelPolicy
+                        || entry.poolBrainSupported != poolBrainSupported || entry.poolBrainPrimarySetNodeID != poolBrainPrimarySetNodeID
+                        || entry.poolBrainPrimaryNodeID != poolBrainPrimaryNodeID || entry.poolBrainAnsweringNodeID != poolBrainAnsweringNodeID
+                        || entry.poolOwner != parsedPoolOwner
+                    entry.hostStatusReceived = true; entry.mobileRoutineCrud = mobileRoutineCrud; entry.timeZone = tz
+                    entry.botChannels = botChannels; entry.slackChannel = slackChannel; entry.botModelPolicy = botModelPolicy
+                    entry.poolBrainSupported = poolBrainSupported; entry.poolBrainPrimarySetNodeID = poolBrainPrimarySetNodeID
+                    entry.poolBrainPrimaryNodeID = poolBrainPrimaryNodeID; entry.poolBrainAnsweringNodeID = poolBrainAnsweringNodeID
                     entry.poolOwner = parsedPoolOwner
+                    return mut
                 }
-                return drainWaitersLocked(from: &hostStatusWaitersByEnv, environmentID: environmentID)
+                let drained = drainWaitersLocked(from: &hostStatusWaitersByEnv, environmentID: environmentID)
+                return (drained.0, drained.1, didChange)
             }
             for task in tasks { task.cancel() }
             for waiter in waiters { waiter.resume(returning: true) }
-            return true
+            return changed
 
         case "cards_reset":
             runtimeStore.handleFrame(frameType, root: root, environmentID: environmentID)

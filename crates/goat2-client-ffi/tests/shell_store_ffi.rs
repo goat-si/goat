@@ -37,6 +37,9 @@ fn card(machine_idx: usize, idx: usize) -> FfiShellCardRecord {
         updated_at_ms: 1_700_000_000_000 + (idx as i64) * 1_000,
         card_seq: idx as u64 + 1,
         payload: Vec::new(),
+        launcher_key: None,
+        is_root: true,
+        priority_flags: 0,
     }
 }
 
@@ -255,4 +258,194 @@ fn background_suspend_and_trim_memory_keep_zero_leaked_locks_and_preserve_10k_ca
             .expect("verify")
             .is_empty()
     );
+}
+
+#[test]
+fn ffi_cache_and_indexes_agree_on_roots_priority_launchers_and_get_shell_cards() {
+    use goat2_client_cache::{
+        PRIORITY_FLAG_ACTIVE_OVERRIDE, PRIORITY_FLAG_NEEDS_YOU, PRIORITY_FLAG_PINNED,
+        PRIORITY_FLAG_PROVIDER_WAIT, PRIORITY_FLAG_REMOTE_DELEGATED, PRIORITY_FLAG_RUNNING,
+        PRIORITY_FLAG_UNREAD, PRIORITY_FLAG_WOKE,
+    };
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("ffi-v3-parity.sqlite");
+    let cache = ConversationCache::new(
+        db.to_string_lossy().into_owned(),
+        default_conversation_cache_config(),
+    )
+    .expect("new cache");
+    let indexes = CardIndexes::new(None);
+    let gen_id = cache.generation();
+
+    let launcher_key = "env-hub:thr-goat2goat".to_owned();
+    let mut records: Vec<FfiShellCardRecord> = Vec::new();
+    records.push(FfiShellCardRecord {
+        machine_id: "env-hub".into(),
+        thread_id: "thr-goat2goat".into(),
+        project_id: "proj-orch".into(),
+        parent_thread_id: None,
+        title: "GOAT2GOAT".into(),
+        status: "idle".into(),
+        running: false,
+        needs_you: false,
+        archived: false,
+        updated_at_ms: 1_600_000_000_000,
+        card_seq: 1,
+        payload: br#"{"quiet":true}"#.to_vec(),
+        launcher_key: None,
+        is_root: true,
+        priority_flags: 0,
+    });
+
+    for i in 0..80usize {
+        let flags = match i % 8 {
+            0 => PRIORITY_FLAG_NEEDS_YOU,
+            1 => PRIORITY_FLAG_RUNNING,
+            2 => PRIORITY_FLAG_UNREAD,
+            3 => PRIORITY_FLAG_PINNED,
+            4 => PRIORITY_FLAG_ACTIVE_OVERRIDE,
+            5 => PRIORITY_FLAG_PROVIDER_WAIT,
+            6 => PRIORITY_FLAG_WOKE,
+            _ => 0,
+        };
+        records.push(FfiShellCardRecord {
+            machine_id: format!("env-{:02}", i % 5),
+            thread_id: format!("thr-root-{i:03}"),
+            project_id: format!("proj-{:02}", i % 3),
+            parent_thread_id: None,
+            title: format!("Root #{i}"),
+            status: "idle".into(),
+            running: (flags & PRIORITY_FLAG_RUNNING) != 0,
+            needs_you: (flags & PRIORITY_FLAG_NEEDS_YOU) != 0,
+            archived: false,
+            updated_at_ms: 1_700_000_000_000 + (i as i64) * 1_000,
+            card_seq: (i as u64) + 2,
+            payload: Vec::new(),
+            launcher_key: None,
+            is_root: true,
+            priority_flags: flags,
+        });
+    }
+
+    for i in 0..120usize {
+        let is_remote = i % 3 != 0;
+        let base_flags = match i % 6 {
+            0 => PRIORITY_FLAG_NEEDS_YOU | PRIORITY_FLAG_RUNNING,
+            1 => PRIORITY_FLAG_RUNNING,
+            2 => PRIORITY_FLAG_PROVIDER_WAIT,
+            3 => PRIORITY_FLAG_UNREAD,
+            4 => PRIORITY_FLAG_WOKE,
+            _ => 0,
+        };
+        let flags = base_flags
+            | if is_remote {
+                PRIORITY_FLAG_REMOTE_DELEGATED
+            } else {
+                0
+            };
+        records.push(FfiShellCardRecord {
+            machine_id: if is_remote {
+                format!("env-remote-{:02}", i % 3)
+            } else {
+                "env-hub".into()
+            },
+            thread_id: format!("thr-child-{i:03}"),
+            project_id: "proj-orch".into(),
+            parent_thread_id: None,
+            title: format!("Child #{i}"),
+            status: "idle".into(),
+            running: (flags & PRIORITY_FLAG_RUNNING) != 0,
+            needs_you: (flags & PRIORITY_FLAG_NEEDS_YOU) != 0,
+            archived: false,
+            updated_at_ms: 1_800_000_000_000 + (i as i64) * 1_000,
+            card_seq: (i as u64) + 100,
+            payload: Vec::new(),
+            launcher_key: Some(launcher_key.clone()),
+            is_root: false,
+            priority_flags: flags,
+        });
+    }
+
+    cache
+        .upsert_shell_cards(gen_id, CacheWriteClass::Essential, records.clone())
+        .expect("cache upsert");
+    indexes.upsert_shell_cards(records).expect("index upsert");
+
+    // 1. Summary parity (total_roots, machines[*].root_cards, launchers, projects).
+    let cache_summary = cache
+        .shell_summary(gen_id, CacheReadClass::Required)
+        .expect("cache summary");
+    let index_summary = indexes.shell_summary().expect("index summary");
+    assert_eq!(cache_summary, index_summary);
+    assert_eq!(cache_summary.total_roots, 81);
+    assert_eq!(cache_summary.launchers.len(), 1);
+    assert_eq!(cache_summary.launchers[0].total_cards, 120);
+    assert_eq!(cache_summary.launchers[0].needs_you_cards, 20);
+    assert_eq!(cache_summary.launchers[0].running_cards, 40);
+    assert_eq!(cache_summary.launchers[0].lift_running_cards, 0);
+    assert_eq!(cache_summary.launchers[0].unread_cards, 20);
+
+    // 2. Paged parity across root_only, root_only + priority_only, and launcher_key (active-first).
+    let filters = [
+        FfiCardQueryFilter {
+            archived: Some(false),
+            root_only: Some(true),
+            ..FfiCardQueryFilter::default()
+        },
+        FfiCardQueryFilter {
+            archived: Some(false),
+            root_only: Some(true),
+            priority_only: Some(true),
+            ..FfiCardQueryFilter::default()
+        },
+        FfiCardQueryFilter {
+            archived: Some(false),
+            launcher_key: Some(launcher_key),
+            ..FfiCardQueryFilter::default()
+        },
+    ];
+    for filter in &filters {
+        let mut cur_c: Option<FfiCardQueryCursor> = None;
+        let mut cur_i: Option<FfiCardQueryCursor> = None;
+        loop {
+            let p_c = cache
+                .query_cards(gen_id, CacheReadClass::Required, filter.clone(), cur_c, 19)
+                .expect("cache page");
+            let p_i = indexes
+                .query_cards(filter.clone(), cur_i, 19)
+                .expect("index page");
+            assert_eq!(p_c, p_i);
+            cur_c = p_c.next_cursor;
+            cur_i = p_i.next_cursor;
+            if !p_c.has_more {
+                break;
+            }
+        }
+    }
+
+    // 3. `get_shell_cards` parity.
+    let lookup_keys = vec![
+        FfiCacheShellCardKey {
+            machine_id: "env-hub".into(),
+            thread_id: "thr-goat2goat".into(),
+        },
+        FfiCacheShellCardKey {
+            machine_id: "env-00".into(),
+            thread_id: "thr-root-000".into(),
+        },
+        FfiCacheShellCardKey {
+            machine_id: "env-hub".into(),
+            thread_id: "missing".into(),
+        },
+    ];
+    let got_cache = cache
+        .get_shell_cards(gen_id, CacheReadClass::Required, lookup_keys.clone())
+        .expect("cache get_shell_cards");
+    let got_index = indexes
+        .get_shell_cards(lookup_keys)
+        .expect("index get_shell_cards");
+    assert_eq!(got_cache, got_index);
+    assert_eq!(got_cache.len(), 2);
+    assert!(cache.verify_consistency(gen_id).expect("verify").is_empty());
 }

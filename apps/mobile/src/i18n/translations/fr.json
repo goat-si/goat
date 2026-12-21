@@ -4894,6 +4894,7 @@
   "f7f0aad8fbb4e498": "Cette version ne peut pas utiliser le relais de ce code QR. Vérifiez que GOAT Desktop et cette app utilisent le même canal et sont à jour.",
   "f7f8f978ca8711fa": "Relais",
   "f7f92bd9664ac542": "Archiver le projet",
+  "f811db5996f1302c": "Désactivé par défaut. Activez-le pour empêcher les agents de coller dans les apps et pour vérifier d'abord l'envoi de messages de chat, les clics hors de la fenêtre et la modification des cellules de tableau. Modifiable dans l'app de bureau de l'hôte.",
   "f8263b35697ea2de": "Aucune vérification signalée",
   "f84879ada73428c9": "Installé",
   "f84a568a46203b5d": "Filtrer les environnements d'utilisation",

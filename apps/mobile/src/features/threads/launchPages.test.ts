@@ -73,4 +73,55 @@ describe("launchPagesByRowKey", () => {
       "home:saved-open",
     ]);
   });
+
+  it("exposes crossMachine capability per row key and subtracts unfolded counts when checking SQLite availability", () => {
+    const v1Pager = new ProjectCardPager(async () => ({ cards: [], pages: [] }), () => undefined);
+    const v2Pager = new ProjectCardPager(async () => ({ cards: [], pages: [] }), () => undefined);
+    Object.defineProperty(v2Pager, "crossMachineLaunchSupported", { value: true, configurable: true });
+    const env1 = "env-1" as EnvironmentId;
+    const env2 = "env-2" as EnvironmentId;
+    const result = launchPagesByRowKey([
+      {
+        id: env1,
+        pager: v1Pager,
+        launches: [
+          { projectId: null, parentThreadId: "l1", totalCount: 100, remaining: 90, before: "c1", loading: false, failed: false, sort: "settled" },
+        ],
+      },
+      {
+        id: env2,
+        pager: v2Pager,
+        launches: [
+          { projectId: null, parentThreadId: "l2", totalCount: 100, remaining: 90, before: "c2", loading: false, failed: false, sort: "settled" },
+        ],
+      },
+    ]);
+    expect(result.crossMachine.get("env-1:l1")).toBe(false);
+    expect(result.crossMachine.get("env-2:l2")).toBe(true);
+
+    // Rollup says 26 total cards in SQLite, but 5 unfolded into top-level roots -> only 21 folded remain (< 25 page) -> needs initial read!
+    const markers = [
+      { afterIndex: 0, entry: { kind: "launch-group" as const, parentKey: "env-2:l2", depth: 0, label: "100 threads", states: [], expanded: true, loaded: 0 } },
+    ];
+    const rollup = new Map([
+      [
+        "env-2:l2",
+        {
+          launcherKey: "env-2:l2",
+          totalCards: 26,
+          runningCards: 0,
+          needsYouCards: 0,
+          unreadCards: 0,
+          liftRunningCards: 0,
+          latestUpdatedAtMs: 1_000,
+        },
+      ],
+    ]);
+    expect(expandedGroupsNeedingInitialRead(markers, result.targets, rollup)).toEqual([]);
+    expect(
+      expandedGroupsNeedingInitialRead(markers, result.targets, rollup, new Map([["env-2:l2", 5]])).map(
+        (entry) => entry.rowKey,
+      ),
+    ).toEqual(["env-2:l2"]);
+  });
 });

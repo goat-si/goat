@@ -47,6 +47,7 @@ internal object LiveGoatCoreClientFeedParser {
         val coveredInputIds = HashSet<String>()
         val suppressedInputIds = HashSet<String>()
         val inputHumanByInputId = LinkedHashMap<String, Boolean>()
+        val readAtMsByInputId = LinkedHashMap<String, Long>()
         val runStartMsById = LinkedHashMap<String, Long>()
         val runFinishMsById = LinkedHashMap<String, Long>()
         val openRunIds = LinkedHashSet<String>()
@@ -73,6 +74,17 @@ internal object LiveGoatCoreClientFeedParser {
                             runStartMsById[rid] = tsMs
                         }
                     }
+                    if (tsMs != null && tsMs > 0L) {
+                        val inputIds = obj.optJSONArray("inputIds")
+                        if (inputIds != null) {
+                            for (k in 0 until inputIds.length()) {
+                                val iid = inputIds.optString(k, "").trim()
+                                if (iid.isNotEmpty() && !readAtMsByInputId.containsKey(iid)) {
+                                    readAtMsByInputId[iid] = tsMs
+                                }
+                            }
+                        }
+                    }
                 }
                 tag == "run.finished" -> {
                     sawRunLifecycle = true
@@ -91,9 +103,27 @@ internal object LiveGoatCoreClientFeedParser {
                     val itemId = obj.optNonNullString("itemId").trim()
                     if (reqId.isNotEmpty() && itemId.isNotEmpty()) hostRequestIdByItemId[itemId] = reqId
                 }
+                tag == "input.delivered" -> {
+                    val inputId = obj.optNonNullString("inputId").trim()
+                        .ifEmpty { obj.optNonNullString("id").trim() }
+                    val outcome = obj.optNonNullString("outcome")
+                    if (inputId.isNotEmpty()) {
+                        if (outcome.equals("refused", ignoreCase = true)) {
+                            suppressedInputIds.add(inputId)
+                        } else if (outcome.equals("accepted", ignoreCase = true) && tsMs != null && tsMs > 0L) {
+                            readAtMsByInputId.putIfAbsent(inputId, tsMs)
+                        }
+                    }
+                }
+                tag == "input.steer_read" -> {
+                    val inputId = obj.optNonNullString("inputId").trim()
+                        .ifEmpty { obj.optNonNullString("id").trim() }
+                    if (inputId.isNotEmpty() && tsMs != null && tsMs > 0L) {
+                        readAtMsByInputId.putIfAbsent(inputId, tsMs)
+                    }
+                }
                 tag == "input.cancelled" || tag == "input.dropped" ||
-                    (tag == "input.changed" && obj.optBoolean("cancelled", false)) ||
-                    (tag == "input.delivered" && obj.optNonNullString("outcome").equals("refused", ignoreCase = true)) -> {
+                    (tag == "input.changed" && obj.optBoolean("cancelled", false)) -> {
                     val inputId = obj.optNonNullString("inputId").trim()
                         .ifEmpty { obj.optNonNullString("id").trim() }
                     if (inputId.isNotEmpty()) suppressedInputIds.add(inputId)
@@ -126,7 +156,7 @@ internal object LiveGoatCoreClientFeedParser {
                 applyRequestResolution(obj, result)
                 continue
             }
-            parseLogLine(obj, i, hostRequestIdByItemId, runStartMsById, inputHumanByInputId)?.let {
+            parseLogLine(obj, i, hostRequestIdByItemId, runStartMsById, inputHumanByInputId, readAtMsByInputId)?.let {
                 insertOrDeduplicateDecisionItem(it, result, prepend = false)
             }
         }
@@ -371,7 +401,8 @@ internal object LiveGoatCoreClientFeedParser {
         }
         val sameIdIdx = target.indexOfLast { it.id == item.id }
         if (sameIdIdx >= 0) {
-            target[sameIdIdx] = item
+            val preservedReadAt = item.readAtEpochMs ?: target[sameIdIdx].readAtEpochMs
+            target[sameIdIdx] = if (preservedReadAt != item.readAtEpochMs) item.copy(readAtEpochMs = preservedReadAt) else item
         } else if (prepend) {
             target.add(0, item)
         } else {
@@ -385,6 +416,7 @@ internal object LiveGoatCoreClientFeedParser {
         hostRequestIdByItemId: Map<String, String> = emptyMap(),
         runStartMsById: Map<String, Long> = emptyMap(),
         inputHumanByInputId: Map<String, Boolean> = emptyMap(),
+        readAtMsByInputId: Map<String, Long> = emptyMap(),
     ): ThreadFeedItem? {
         val lineType = obj.optNonNullString("type").lowercase()
         if (lineType in IGNORED_LOG_LINE_TYPES || lineType == "run.started" || lineType == "run.finished") {
@@ -447,6 +479,7 @@ internal object LiveGoatCoreClientFeedParser {
                 item = itemObj, seq = seq, index = index, timestampLabel = timestampLabel,
                 runId = runId, tsMs = tsMs, hostRequestIdByItemId = hostRequestIdByItemId,
                 runStartMsById = runStartMsById, inputHumanByInputId = inputHumanByInputId,
+                readAtMsByInputId = readAtMsByInputId,
             )
         }
         if (lineType == "request.opened") {
@@ -579,7 +612,7 @@ internal object LiveGoatCoreClientFeedParser {
                 }
             }
         }
-        return LiveGoatCoreClientItemParser.parseFlatFeedItem(obj, index, timestampLabel, runId, tsMs)
+        return LiveGoatCoreClientItemParser.parseFlatFeedItem(obj, index, timestampLabel, runId, tsMs, readAtMsByInputId)
     }
 
     /**

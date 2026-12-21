@@ -87,4 +87,17 @@
     <string name="threads_hub_recovery_offline">%1$s はオフラインです。復帰すると、この端末は自動的に戻ります。</string>
     <string name="threads_hub_recovery_checking">%1$s が復帰したか確認しています。この端末は自動的に戻ります。</string>
     <string name="threads_hub_recovery_back">%1$s が復帰しました。まもなく切り替えます。</string>
+    <string name="thread_delivery_report">リモートレポート</string>
+    <string name="thread_delivery_sent_by">%1$sから送信</string>
+    <string name="thread_delivery_cross_thread">他スレッドからのメッセージ</string>
+    <string name="thread_delivery_watchdog">ウォッチドッグ</string>
+    <string name="thread_delivery_runtime_note">ランタイムメモ</string>
+    <string name="thread_delivery_decision">決定</string>
+    <string name="thread_delivery_system">システム通知</string>
+    <string name="thread_remote_report_completed">完了</string>
+    <string name="thread_remote_report_in_progress">進行中</string>
+    <string name="thread_remote_report_needs_input">入力が必要</string>
+    <string name="thread_remote_report_failed">失敗</string>
+    <string name="thread_remote_report_fallback">レポート</string>
+    <string name="thread_remote_report_observed_by_goat">GOATが確認済み</string>
 </resources>

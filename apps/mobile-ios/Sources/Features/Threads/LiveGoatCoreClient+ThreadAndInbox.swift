@@ -564,8 +564,17 @@ extension LiveGoatCoreClient {
             params["machine"] = machine
         }
         if !enriched.modelID.isEmpty, enriched.modelID != "default" {
-            let instanceID = frames.catalog.providerInstanceID(forModelID: enriched.modelID, environmentID: envID) ?? "default"
-            let matchedModel = availableModels.first(where: { $0.id == enriched.modelID })
+            let preferredInstance = enriched.providerInstanceID ?? priorEngine?.providerInstanceID
+            let instanceID = frames.catalog.providerInstanceID(
+                forModelID: enriched.modelID,
+                preferredInstanceID: preferredInstance,
+                environmentID: envID
+            ) ?? "default"
+            let matchedModel = ComposerModelOption.resolve(
+                in: availableModels,
+                modelID: enriched.modelID,
+                providerInstanceID: instanceID
+            )
             var selection: [String: Any] = [
                 "instanceId": instanceID,
                 "model": enriched.modelID,

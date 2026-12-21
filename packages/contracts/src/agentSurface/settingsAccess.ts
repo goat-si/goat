@@ -74,6 +74,7 @@ export const SETTINGS_ACCESS = {
   responseStreamingMode: agent,
   enableProviderUpdateChecks: agent,
   keepAwakeWhileAgentsWork: person("A person controls whether this machine is allowed to sleep."),
+  keepAwakeDisplay: person("A person controls whether this machine keeps its display awake."),
   continueThreadsAfterServerUpdate: agent,
   codexTurnsSurviveServerStop: agent,
   codexAppServerIsolation: agent,

@@ -518,4 +518,78 @@ describe("mobile thread list launch folds", () => {
     ]);
     expect(moved).not.toBe(first);
   });
+
+  it("P2-2 & P2-6: caps synthesized dots and running+attention to summary.count, and excludes collapsed rollup-lifted launchers from manual reorder", () => {
+    const plain = shell("plain");
+    const launcher = shell("collapsed-lifted");
+    const rollup = new Map([
+      [
+        key("collapsed-lifted"),
+        {
+          launcherKey: key("collapsed-lifted"),
+          totalCards: 2,
+          // Deliberately inflated rollup counts (3 running + 2 needsYou > 2 totalCards) to verify clamping!
+          runningCards: 3,
+          needsYouCards: 2,
+          unreadCards: 0,
+          liftRunningCards: 3,
+          latestUpdatedAtMs: Date.parse(NOW),
+        },
+      ],
+    ]);
+
+    const layout = buildThreadListV2Items({
+      threads: [plain, launcher],
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+      settlementEnvironmentIds: environments,
+      snoozeEnvironmentIds: environments,
+      launcherRollup: rollup,
+    });
+    const marker = layout.launchMarkers?.find(
+      (m) => m.entry.kind === "launch-group" && m.entry.parentKey === key("collapsed-lifted"),
+    );
+    expect(marker?.entry.kind).toBe("launch-group");
+    if (marker?.entry.kind === "launch-group") {
+      // Total count is 2 -> dots capped to 2, attention takes 2, running clamped to 0!
+      expect(marker.entry.states).toEqual(["attention", "attention"]);
+      expect(marker.entry.label).toBe("2 threads · 2 need you");
+    }
+
+    // P2-6: collapsed quiet launcher lifted via `launcherRollup` (direct or propagated subtree lift) is excluded from manual reorder!
+    const excludedDirect = threadListV2ReorderExcludedKeys({
+      threads: [plain, launcher],
+      now: NOW,
+      settlementEnvironmentIds: environments,
+      snoozeEnvironmentIds: environments,
+      launcherRollup: rollup,
+    });
+    expect(excludedDirect.has(key("collapsed-lifted"))).toBe(true);
+    expect(excludedDirect.has(key("plain"))).toBe(false);
+
+    const propagatedRollup = new Map([
+      [
+        key("collapsed-lifted"),
+        {
+          launcherKey: key("collapsed-lifted"),
+          totalCards: 1,
+          runningCards: 0,
+          needsYouCards: 0,
+          unreadCards: 0,
+          liftRunningCards: 0,
+          latestUpdatedAtMs: Date.parse(NOW),
+          liftedAttention: true,
+        },
+      ],
+    ]);
+    const excludedSubtree = threadListV2ReorderExcludedKeys({
+      threads: [plain, launcher],
+      now: NOW,
+      settlementEnvironmentIds: environments,
+      snoozeEnvironmentIds: environments,
+      launcherRollup: propagatedRollup,
+    });
+    expect(excludedSubtree.has(key("collapsed-lifted"))).toBe(true);
+  });
 });

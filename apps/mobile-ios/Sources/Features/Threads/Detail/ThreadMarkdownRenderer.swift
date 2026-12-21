@@ -121,260 +121,103 @@ public struct ThreadMarkdownRendererView: View {
         let blocks = precomputedBlocks ?? rustDoc?.blocks ?? []
         let lastFenceOpen = precomputedBlocks == nil ? (rustDoc?.trailingFenceOpen ?? false) : trailingFenceOpen
         let lastBlockID = blocks.last?.id
-        let proseColor = isMutedProse ? palette.foregroundMuted.color : palette.foreground.color
         // One GenUI budget for the message, in document order (RN assistantMarkdownGenUi.ts). A settled message is final
         // even when its last fence never closed (RN isFinal = closed || !streaming).
         let genUiPlan = genUiHost == nil || !GenUiBlockPlan.mayHoldCards(blocks) ? nil
             : GenUiBlockPlan(blocks: blocks, lastBlockOpen: precomputedBlocks != nil && trailingFenceOpen)
         let tableAlignmentsByBlockID: [Int: [MarkdownTableAlignment]] = rustDoc?.tableAlignmentsByBlockID ?? [:]
+        let segments = ThreadMarkdownProseGroupBuilder.group(blocks: blocks)
 
         VStack(alignment: .leading, spacing: 8) {
-            ForEach(blocks) { block in
-                switch block {
-                case .heading(let id, let level, let text):
-                    let font = ThreadInlineMarkdownRenderer.headingFont(for: level)
-                    ThreadInlineProseView(
-                        source: text,
-                        precomputedSpans: rustDoc?.inlineSpansByBlockID[id],
-                        baseFont: font,
-                        baseColor: proseColor,
-                        lineSpacing: 3,
+            ForEach(segments) { segment in
+                switch segment {
+                case .proseGroup(_, let entries):
+                    ThreadMarkdownProseSegmentView(
+                        entries: entries,
+                        rustDoc: rustDoc,
+                        isMutedProse: isMutedProse,
                         insideBorderedSurface: insideBorderedSurface,
                         onOpenThreadReference: onOpenThreadReference
                     )
-                    .padding(.top, level <= 2 ? 4 : 2)
-                    .accessibilityAddTraits(.isHeader)
 
-                case .paragraph(let id, let text):
-                    if let images = ThreadMarkdownImage.imagesOnly(in: text) {
-                        ThreadMarkdownImageGallery(images: images)
-                    } else if let segments = ThreadArtifactTemplate.segments(in: text) {
-                        // RN splits artifact templates out as cards (AssistantMarkdownBlocks.tsx:186-196).
-                        VStack(alignment: .leading, spacing: 0) {
-                            ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
-                                switch segment {
-                                case .template(let template):
-                                    ThreadArtifactTemplateCard(template: template)
-                                case .markdown(let markdown):
-                                    ThreadInlineProseView(
-                                        source: markdown, baseFont: ThreadRNFeedStyle.bodyFont, baseColor: proseColor,
-                                        lineSpacing: ThreadRNFeedStyle.bodyLineSpacing, insideBorderedSurface: insideBorderedSurface,
-                                        onOpenThreadReference: onOpenThreadReference
-                                    )
-                                }
+                case .images(_, let images):
+                    ThreadMarkdownImageGallery(images: images)
+
+                case .artifactTemplate(_, let template):
+                    ThreadArtifactTemplateCard(template: template)
+
+                case .block(let block):
+                    switch block {
+                    case .codeBlock(let id, let language, let code):
+                        if let card = genUiPlan?.cards[id] {
+                            // A settled card that does not validate shows its fence as a code block (RN fencedCodeBlock).
+                            GenUiCardView(code: code, isFinal: card.isFinal, title: card.title) {
+                                ThreadFencedBlockView(language: card.language, code: code, isClosed: true,
+                                                      insideBorderedSurface: insideBorderedSurface)
                             }
+                        } else {
+                            ThreadFencedBlockView(
+                                language: language,
+                                code: code,
+                                isClosed: !(lastFenceOpen && id == lastBlockID),
+                                insideBorderedSurface: insideBorderedSurface
+                            )
                         }
-                    } else {
-                        ThreadInlineProseView(
-                            source: text,
-                            precomputedSpans: rustDoc?.inlineSpansByBlockID[id],
-                            baseFont: ThreadRNFeedStyle.bodyFont,
-                            baseColor: proseColor,
-                            lineSpacing: ThreadRNFeedStyle.bodyLineSpacing,
+
+                    case .table(let id, let headers, let rows):
+                        let resolvedAlignments = tableAlignmentsByBlockID[id]
+                            ?? MarkdownBlockParser.cachedTableAlignments(headers: headers, rows: rows)
+                            ?? Array(repeating: .leading, count: headers.count)
+                        ThreadMarkdownTableView(
+                            headers: headers,
+                            alignments: resolvedAlignments,
+                            rows: rows,
+                            precomputedCellSpans: rustDoc?.tableCellSpansByBlockID[id],
                             insideBorderedSurface: insideBorderedSurface,
                             onOpenThreadReference: onOpenThreadReference
                         )
-                    }
 
-                case .bulletList(let id, let items):
-                    let itemSpans = rustDoc?.listItemSpansByBlockID[id]
-                    VStack(alignment: .leading, spacing: 4) {
-                        ForEach(Array(items.enumerated()), id: \.offset) { offset, item in
-                            HStack(alignment: .top, spacing: 6) {
-                                Text("•")
-                                    .font(ThreadRNFeedStyle.bodyFont)
-                                    .foregroundStyle(palette.foregroundMuted.color)
-                                ThreadInlineProseView(
-                                    source: item,
-                                    precomputedSpans: itemSpans.flatMap { offset < $0.count ? $0[offset] : nil },
-                                    baseFont: ThreadRNFeedStyle.bodyFont,
-                                    baseColor: proseColor,
-                                    lineSpacing: ThreadRNFeedStyle.bodyLineSpacing,
-                                    insideBorderedSurface: insideBorderedSurface,
-                                    onOpenThreadReference: onOpenThreadReference
-                                )
+                    case .details(let id, let summary, let body, let initiallyOpen):
+                        let childDocument: RustRichMarkdownParsedDocument? = rustDoc.flatMap { doc in
+                            guard let childBlocks = doc.detailsChildBlocksByBlockID[id], !childBlocks.isEmpty else {
+                                return nil
                             }
+                            return RustRichMarkdownParsedDocument(
+                                blocks: childBlocks,
+                                tableAlignmentsByBlockID: doc.tableAlignmentsByBlockID,
+                                inlineSpansByBlockID: doc.inlineSpansByBlockID,
+                                listItemSpansByBlockID: doc.listItemSpansByBlockID,
+                                listItemMarkersByBlockID: doc.listItemMarkersByBlockID,
+                                tableCellSpansByBlockID: doc.tableCellSpansByBlockID,
+                                detailsChildBlocksByBlockID: doc.detailsChildBlocksByBlockID,
+                                blockquoteAlertByBlockID: doc.blockquoteAlertByBlockID,
+                                trailingFenceOpen: false
+                            )
                         }
-                    }
-
-                case .nestedBulletList(let id, let items):
-                    let itemSpans = rustDoc?.listItemSpansByBlockID[id]
-                    let itemMarkers = rustDoc?.listItemMarkersByBlockID[id]
-                    VStack(alignment: .leading, spacing: 4) {
-                        ForEach(Array(items.enumerated()), id: \.offset) { offset, item in
-                            let marker = itemMarkers.flatMap { offset < $0.count ? $0[offset] : nil }
-                                ?? (item.indentLevel % 2 == 0 ? "•" : "◦")
-                            HStack(alignment: .top, spacing: 6) {
-                                Text(marker)
-                                    .font(ThreadRNFeedStyle.bodyFont)
-                                    .foregroundStyle(palette.foregroundMuted.color)
-                                    .goatTabularDigits()
-                                ThreadInlineProseView(
-                                    source: item.text,
-                                    precomputedSpans: itemSpans.flatMap { offset < $0.count ? $0[offset] : nil },
-                                    baseFont: ThreadRNFeedStyle.bodyFont,
-                                    baseColor: proseColor,
-                                    lineSpacing: ThreadRNFeedStyle.bodyLineSpacing,
-                                    insideBorderedSurface: insideBorderedSurface,
-                                    onOpenThreadReference: onOpenThreadReference
-                                )
-                            }
-                            .padding(.leading, CGFloat(min(item.indentLevel, 4)) * 14)
-                        }
-                    }
-
-                case .orderedList(let id, let startIndex, let items):
-                    let itemSpans = rustDoc?.listItemSpansByBlockID[id]
-                    VStack(alignment: .leading, spacing: 4) {
-                        ForEach(Array(items.enumerated()), id: \.offset) { offset, item in
-                            HStack(alignment: .top, spacing: 6) {
-                                Text("\(startIndex + offset).")
-                                    .font(ThreadRNFeedStyle.bodyFont)
-                                    .foregroundStyle(palette.foregroundMuted.color)
-                                    .goatTabularDigits()
-                                ThreadInlineProseView(
-                                    source: item,
-                                    precomputedSpans: itemSpans.flatMap { offset < $0.count ? $0[offset] : nil },
-                                    baseFont: ThreadRNFeedStyle.bodyFont,
-                                    baseColor: proseColor,
-                                    lineSpacing: ThreadRNFeedStyle.bodyLineSpacing,
-                                    insideBorderedSurface: insideBorderedSurface,
-                                    onOpenThreadReference: onOpenThreadReference
-                                )
-                            }
-                        }
-                    }
-
-                case .nestedOrderedList(let id, let items):
-                    let itemSpans = rustDoc?.listItemSpansByBlockID[id]
-                    let itemMarkers = rustDoc?.listItemMarkersByBlockID[id]
-                    VStack(alignment: .leading, spacing: 4) {
-                        ForEach(Array(items.enumerated()), id: \.offset) { offset, item in
-                            let fallbackMarker = item.number > 0
-                                ? "\(item.number)."
-                                : (item.indentLevel % 2 == 0 ? "•" : "◦")
-                            let marker = itemMarkers.flatMap { offset < $0.count ? $0[offset] : nil }
-                                ?? fallbackMarker
-                            HStack(alignment: .top, spacing: 6) {
-                                Text(marker)
-                                    .font(ThreadRNFeedStyle.bodyFont)
-                                    .foregroundStyle(palette.foregroundMuted.color)
-                                    .goatTabularDigits()
-                                ThreadInlineProseView(
-                                    source: item.text,
-                                    precomputedSpans: itemSpans.flatMap { offset < $0.count ? $0[offset] : nil },
-                                    baseFont: ThreadRNFeedStyle.bodyFont,
-                                    baseColor: proseColor,
-                                    lineSpacing: ThreadRNFeedStyle.bodyLineSpacing,
-                                    insideBorderedSurface: insideBorderedSurface,
-                                    onOpenThreadReference: onOpenThreadReference
-                                )
-                            }
-                            .padding(.leading, CGFloat(min(item.indentLevel, 4)) * 14)
-                        }
-                    }
-
-                case .blockquote(let id, let text):
-                    // 1:1 RN FeedTextView.setQuoteStyle: 8pt radius, subtle 1pt uniform border/fill, 8pt x 10pt inset (zero left bar)
-                    VStack(alignment: .leading, spacing: 4) {
-                        if let alert = rustDoc?.blockquoteAlertByBlockID[id] {
-                            Text(alert.label)
-                                .font(GoatTokens.Typography.badge)
-                                .foregroundStyle(palette.foreground.color)
-                        }
-                        ThreadInlineProseView(
-                            source: text,
-                            precomputedSpans: rustDoc?.inlineSpansByBlockID[id],
-                            baseFont: ThreadRNFeedStyle.bodyFont,
-                            baseColor: palette.foregroundMuted.color,
-                            lineSpacing: ThreadRNFeedStyle.bodyLineSpacing,
-                            insideBorderedSurface: true,
+                        MarkdownDetailsFoldView(
+                            summary: summary,
+                            summarySpans: rustDoc?.inlineSpansByBlockID[id],
+                            bodyMarkdown: body,
+                            childDocument: childDocument,
+                            initiallyOpen: initiallyOpen,
+                            insideBorderedSurface: insideBorderedSurface,
                             onOpenThreadReference: onOpenThreadReference
                         )
-                    }
-                    .padding(.vertical, ThreadRNFeedStyle.blockquoteVerticalPadding)
-                    .padding(.horizontal, ThreadRNFeedStyle.blockquoteHorizontalPadding)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        insideBorderedSurface
-                            ? palette.card.color
-                            : ThreadRNFeedStyle.blockquoteBg(for: palette).color
-                    )
-                    .clipShape(RoundedRectangle(cornerRadius: ThreadRNFeedStyle.blockquoteCornerRadius, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: ThreadRNFeedStyle.blockquoteCornerRadius, style: .continuous)
-                            .strokeBorder(
-                                insideBorderedSurface ? Color.clear : ThreadRNFeedStyle.subtleBorder(for: palette).color,
-                                lineWidth: ThreadRNFeedStyle.blockquoteBorderWidth
-                            )
-                    )
 
-                case .codeBlock(let id, let language, let code):
-                    if let card = genUiPlan?.cards[id] {
-                        // A settled card that does not validate shows its fence as a code block (RN fencedCodeBlock).
-                        GenUiCardView(code: code, isFinal: card.isFinal, title: card.title) {
-                            ThreadFencedBlockView(language: card.language, code: code, isClosed: true,
-                                                  insideBorderedSurface: insideBorderedSurface)
-                        }
-                    } else {
-                        ThreadFencedBlockView(
-                            language: language,
-                            code: code,
-                            isClosed: !(lastFenceOpen && id == lastBlockID),
+                    case .mathBlock(_, let latex):
+                        MarkdownMathBlockView(
+                            latex: latex,
                             insideBorderedSurface: insideBorderedSurface
                         )
+
+                    case .horizontalRule(_):
+                        Divider()
+                            .overlay(palette.border.color)
+                            .padding(.vertical, 4)
+
+                    case .heading, .paragraph, .bulletList, .nestedBulletList, .orderedList, .nestedOrderedList, .blockquote:
+                        EmptyView()
                     }
-
-                case .table(let id, let headers, let rows):
-                    let resolvedAlignments = tableAlignmentsByBlockID[id]
-                        ?? MarkdownBlockParser.cachedTableAlignments(headers: headers, rows: rows)
-                        ?? Array(repeating: .leading, count: headers.count)
-                    ThreadMarkdownTableView(
-                        headers: headers,
-                        alignments: resolvedAlignments,
-                        rows: rows,
-                        precomputedCellSpans: rustDoc?.tableCellSpansByBlockID[id],
-                        insideBorderedSurface: insideBorderedSurface,
-                        onOpenThreadReference: onOpenThreadReference
-                    )
-
-                case .details(let id, let summary, let body, let initiallyOpen):
-                    let childDocument: RustRichMarkdownParsedDocument? = rustDoc.flatMap { doc in
-                        guard let childBlocks = doc.detailsChildBlocksByBlockID[id], !childBlocks.isEmpty else {
-                            return nil
-                        }
-                        return RustRichMarkdownParsedDocument(
-                            blocks: childBlocks,
-                            tableAlignmentsByBlockID: doc.tableAlignmentsByBlockID,
-                            inlineSpansByBlockID: doc.inlineSpansByBlockID,
-                            listItemSpansByBlockID: doc.listItemSpansByBlockID,
-                            listItemMarkersByBlockID: doc.listItemMarkersByBlockID,
-                            tableCellSpansByBlockID: doc.tableCellSpansByBlockID,
-                            detailsChildBlocksByBlockID: doc.detailsChildBlocksByBlockID,
-                            blockquoteAlertByBlockID: doc.blockquoteAlertByBlockID,
-                            trailingFenceOpen: false
-                        )
-                    }
-                    MarkdownDetailsFoldView(
-                        summary: summary,
-                        summarySpans: rustDoc?.inlineSpansByBlockID[id],
-                        bodyMarkdown: body,
-                        childDocument: childDocument,
-                        initiallyOpen: initiallyOpen,
-                        insideBorderedSurface: insideBorderedSurface,
-                        onOpenThreadReference: onOpenThreadReference
-                    )
-
-                case .mathBlock(_, let latex):
-                    MarkdownMathBlockView(
-                        latex: latex,
-                        insideBorderedSurface: insideBorderedSurface
-                    )
-
-                case .horizontalRule(_):
-                    Divider()
-                        .overlay(palette.border.color)
-                        .padding(.vertical, 4)
                 }
             }
         }

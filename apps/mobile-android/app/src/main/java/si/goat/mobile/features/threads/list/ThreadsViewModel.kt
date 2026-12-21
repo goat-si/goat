@@ -127,7 +127,7 @@ class ThreadsViewModel(
         seams.map { it.projects }.distinctUntilChanged(),
     ) { metadata, drafts, projects ->
         ThreadsPartitionSeamInputs(metadata, drafts, projects)
-    }.distinctUntilChanged()
+    }
 
     private val projectOptionsCache = ThreadsProjectOptionsCache()
     private val priorityHoldTracker = ThreadsPriorityHoldTracker()
@@ -142,7 +142,7 @@ class ThreadsViewModel(
             workspace = workspace,
             filters = filters,
             localState = localState,
-            seamInputs = seamInputs,
+            seamInputs = seamInputs.copy(metadata = metadataFlow.value),
             hasPrioritySeam = listClient != null,
             availableActionCalls = actionsController.availableActionCalls,
             nowEpochMs = clockEpochMs(),

@@ -331,6 +331,27 @@ pub(super) fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str
             goat2_phone::recovery_next_step("ax_timeout")
                 .unwrap_or("Wait briefly and retry phone.observe()."),
         ),
+        "target_covered" => (
+            "target_covered",
+            "Another UI element covers the target; nothing was sent.",
+            goat2_phone::recovery_next_step("target_covered").unwrap_or(
+                "Dismiss the overlapping overlay or call phone.observe() and target a clear element.",
+            ),
+        ),
+        "protected_surface" => (
+            "protected_surface",
+            "Phone Use classified the current screen or preview as a protected surface; nothing was sent.",
+            goat2_phone::recovery_next_step("protected_surface").unwrap_or(
+                "Dismiss the protected preview/sheet or ask the person to handle it, then call phone.observe().",
+            ),
+        ),
+        "approval_prompt_blocked" => (
+            "approval_prompt_blocked",
+            "Phone Use policy blocked tapping this approval control; nothing was sent.",
+            goat2_phone::recovery_next_step("approval_prompt_blocked").unwrap_or(
+                "Ask the person to review and confirm on the device, or navigate to the permitted screen and call phone.observe().",
+            ),
+        ),
         "target_obscured_by_ime" => (
             "target_obscured_by_ime",
             "The on-screen keyboard obscures the target element; nothing was sent.",
@@ -505,6 +526,42 @@ pub(super) fn map_lock_denied(denied: ControlLockDenied) -> PhoneError {
         .with_next_step(next_step)
         .with_raw_code(token.clone())
         .with_detail(token)
+}
+
+pub(super) fn pause_refusal(
+    raw_code: &str,
+    source: Option<goat2_phone::PauseSource>,
+) -> PhoneError {
+    let (message, next_step, detail) = match source {
+        Some(goat2_phone::PauseSource::Operator) => (
+            "Phone is paused by operator pause; nothing was sent.",
+            "Ask the person to click Resume in the Devices panel, then call phone.observe() and phone.claimControl().",
+            "operator",
+        ),
+        Some(goat2_phone::PauseSource::HumanTakeover) => (
+            "Phone is paused due to human takeover; nothing was sent.",
+            "Wait for the person to finish interacting or click Resume in the Devices panel, then call phone.observe() and phone.claimControl().",
+            "human_takeover",
+        ),
+        Some(goat2_phone::PauseSource::EmergencyStop) => (
+            "Phone is paused by emergency stop; nothing was sent.",
+            "Ask the person to resume from the emergency stop banner, then call phone.observe() and phone.claimControl().",
+            "emergency_stop",
+        ),
+        Some(goat2_phone::PauseSource::SidecarTransition) => (
+            "Phone is paused by a sidecar transition lock (e.g. emulator teardown/reconnect); nothing was sent.",
+            "Resume the device in the Devices panel or reopen the emulator session, then call phone.observe() and phone.claimControl().",
+            "sidecar_transition",
+        ),
+        None => {
+            let (_, msg, step) = static_refusal_info(raw_code);
+            (msg, step, raw_code)
+        }
+    };
+    PhoneError::new("control_paused", message, Effect::NotSent)
+        .with_next_step(next_step)
+        .with_raw_code(SafeRefusalCode::parse_or_unknown(raw_code))
+        .with_detail(SafeRefusalCode::parse_or_unknown(detail))
 }
 
 pub(super) fn refusal(raw: &str) -> PhoneError {

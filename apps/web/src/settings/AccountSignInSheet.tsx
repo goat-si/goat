@@ -1,6 +1,5 @@
 // Inline browser / device-code sign-in handoff sheet used inside Settings › Account.
 import { useState, type CSSProperties } from "react";
-import { openExternalUrl } from "../surfaces.shell.ts";
 import { useWebLocale, useWebT, type WebLocale } from "../i18n/index.ts";
 import { FAINT, INK, MUTED, text } from "../providers/ui.tsx";
 import { CheckIcon, CopyIcon, ExternalLinkIcon } from "../solarEntry.ts";
@@ -11,6 +10,9 @@ import {
   SUBTLE_BOX_STYLE,
   disabledStyle,
 } from "./projects/styles.tsx";
+import { openSafeExternalUrl, sanitizeExternalUrl } from "./safeExternalUrl.ts";
+
+export { openSafeExternalUrl, sanitizeExternalUrl };
 
 export interface AccountSignInFlow {
   readonly mode: "browser" | "device_code";
@@ -79,42 +81,8 @@ async function writeClipboardText(code: string): Promise<void> {
   await navigator.clipboard.writeText(code);
 }
 
-function isLoopbackHostname(hostname: string): boolean {
-  const lower = hostname.toLowerCase();
-  return lower === "localhost" || lower === "127.0.0.1" || lower === "::1" || lower === "[::1]";
-}
-
 export function accountSignInFlowKey(flow: AccountSignInFlow): string {
   return `${flow.mode}|${flow.userCode ?? ""}|${flow.verificationUrl ?? ""}|${flow.expiresAt ?? ""}`;
-}
-
-export function sanitizeExternalUrl(url: string | null | undefined): string | null {
-  if (!url) return null;
-  const trimmed = url.trim();
-  if (trimmed.length === 0) return null;
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol === "https:") return parsed.toString();
-    if (parsed.protocol === "http:" && isLoopbackHostname(parsed.hostname)) return parsed.toString();
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-export function openSafeExternalUrl(url: string, onOpenExternalUrl?: (url: string) => void): boolean {
-  const safeUrl = sanitizeExternalUrl(url);
-  if (safeUrl === null) return false;
-  if (onOpenExternalUrl) {
-    onOpenExternalUrl(safeUrl);
-    return true;
-  }
-  void openExternalUrl(safeUrl).catch(() => {
-    if (typeof window !== "undefined") {
-      window.open(safeUrl, "_blank", "noopener,noreferrer");
-    }
-  });
-  return true;
 }
 
 export function formatExpiryDisplay(expiresAt: string, locale: WebLocale): string {

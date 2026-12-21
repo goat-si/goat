@@ -92,6 +92,10 @@ final class M3IntiOSPairingSupersedeSecurityTests: XCTestCase {
         let result2 = try await service.pair(payload: qr2) { views2.append($0) }
         XCTAssertEqual(result2, .paired(machineNodeId: "env-fresh"))
         XCTAssertTrue(
+            bridge.pairHttpCalls.contains(where: { $0.method == "POST" && $0.path == "/api/pen/pair/cancel" }),
+            "Superseded pairing handle pair-1 must send POST /api/pen/pair/cancel before closing (#6752)"
+        )
+        XCTAssertTrue(
             bridge.closedPairingHandles.contains("pair-1"),
             "Superseded pairing handle pair-1 must be closed on the host via pairClose"
         )
@@ -159,6 +163,10 @@ final class M3IntiOSPairingSupersedeSecurityTests: XCTestCase {
         XCTAssertTrue(reachedPoll, "Attempt 1 must reach poll wait")
 
         await service.cancelActivePairing(discardPending: true)
+        XCTAssertTrue(
+            bridge.pairHttpCalls.contains(where: { $0.method == "POST" && $0.path == "/api/pen/pair/cancel" }),
+            "cancelActivePairing must send POST /api/pen/pair/cancel before closing (#6752)"
+        )
         XCTAssertTrue(
             bridge.closedPairingHandles.contains("pair-1"),
             "cancelActivePairing must immediately call bridge.pairClose(handleID: pair-1)"

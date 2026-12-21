@@ -360,6 +360,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::BotChatTab { .. }
         | ClientFrame::CreateAssetUrl { .. }
         | ClientFrame::CreateAttachmentUploadUrl { .. }
+        | ClientFrame::DeleteAttachmentUpload { .. }
         | ClientFrame::AnswerSecretRequest { .. }
         | ClientFrame::UpdateProject { .. }
         | ClientFrame::DeleteProject { .. }
@@ -583,6 +584,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             snooze_limited_threads,
             auto_resume_limited_threads,
             keep_awake_while_agents_work,
+            keep_awake_display,
             lan_connections,
             direct_mode,
             pen_impl,
@@ -654,6 +656,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
                 && snooze_limited_threads.is_none()
                 && auto_resume_limited_threads.is_none()
                 && keep_awake_while_agents_work.is_none()
+                && keep_awake_display.is_none()
                 && lan_connections.is_none()
                 && direct_mode.is_none()
                 && pen_impl.is_none()

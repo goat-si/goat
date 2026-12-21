@@ -87,4 +87,17 @@
     <string name="threads_hub_recovery_offline">%1$s est hors ligne. Ce téléphone y reviendra automatiquement dès son retour.</string>
     <string name="threads_hub_recovery_checking">Vérification du retour de %1$s. Ce téléphone y reviendra automatiquement.</string>
     <string name="threads_hub_recovery_back">%1$s est de retour. Retour vers celui-ci dans un instant.</string>
+    <string name="thread_delivery_report">Rapport distant</string>
+    <string name="thread_delivery_sent_by">Envoyé par %1$s</string>
+    <string name="thread_delivery_cross_thread">Message inter-fil</string>
+    <string name="thread_delivery_watchdog">Supervision</string>
+    <string name="thread_delivery_runtime_note">Note d\'exécution</string>
+    <string name="thread_delivery_decision">Décision</string>
+    <string name="thread_delivery_system">Notification système</string>
+    <string name="thread_remote_report_completed">Terminé</string>
+    <string name="thread_remote_report_in_progress">En cours</string>
+    <string name="thread_remote_report_needs_input">Action requise</string>
+    <string name="thread_remote_report_failed">Échec</string>
+    <string name="thread_remote_report_fallback">Rapport</string>
+    <string name="thread_remote_report_observed_by_goat">Observé par GOAT</string>
 </resources>

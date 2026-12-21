@@ -116,6 +116,11 @@ impl PhoneEngine for Goat2PhoneEngine {
                         {
                             self.screenshot_cache.evict_device(dev_id);
                         }
+                        let err = if err.code() == "control_paused" && err.nothing_sent() {
+                            pause_refusal("control_paused", self.adapter.pause_source(dev_id))
+                        } else {
+                            err
+                        };
                         let e = self.diagnostics.enrich_error_candidates(dev_id, err);
                         self.diagnostics.record_action(
                             dev_id,
@@ -188,6 +193,10 @@ impl PhoneEngine for Goat2PhoneEngine {
 
     async fn revoke_device_control(&self, device_id: &str) {
         self.sync_device_control_disabled(device_id).await;
+    }
+
+    async fn clear_ephemeral_pause(&self, device_id: &str) {
+        self.sync_clear_ephemeral_pause(device_id).await;
     }
 
     async fn control_lease(&self, device_id: &str) -> Option<super::super::PhoneControlLease> {

@@ -11,6 +11,7 @@ final class LiveHostCatalogStore: @unchecked Sendable {
     private static let maxOpenedFleetProjectNodes = 8
     private var modelsByEnv: [String: NewTaskEnvironmentModels] = [:]
     private var providerInstanceByEnvAndModel: [String: [String: String]] = [:]
+    private var providerInstancesByEnvAndModel: [String: [String: Set<String>]] = [:]
     private var fleetPeersByTransport: [String: [String: LiveFleetPeerRecord]] = [:]
     private var fleetSummarySeqByTransport: [String: UInt64] = [:]
     private var hasFleetSummaryByTransport: Set<String> = []
@@ -26,6 +27,7 @@ final class LiveHostCatalogStore: @unchecked Sendable {
             projectsByEnv.removeValue(forKey: environmentID)
             modelsByEnv.removeValue(forKey: environmentID)
             providerInstanceByEnvAndModel.removeValue(forKey: environmentID)
+            providerInstancesByEnvAndModel.removeValue(forKey: environmentID)
             fleetPeersByTransport.removeValue(forKey: environmentID)
             fleetSummarySeqByTransport.removeValue(forKey: environmentID)
             hasFleetSummaryByTransport.remove(environmentID)
@@ -43,16 +45,25 @@ final class LiveHostCatalogStore: @unchecked Sendable {
         }
     }
 
-    func updateBotChatTabsSupport(from root: [String: Any], environmentID: String) {
+    @discardableResult
+    func updateBotChatTabsSupport(from root: [String: Any], environmentID: String) -> Bool {
         if let supported = root["botChatTabs"] as? Bool {
-            lock.withLock { botChatTabsSupportedByEnv[environmentID] = supported }
-            return
+            return lock.withLock {
+                let changed = botChatTabsSupportedByEnv[environmentID] != supported
+                botChatTabsSupportedByEnv[environmentID] = supported
+                return changed
+            }
         }
         let helloObj = root["hello"] as? [String: Any]
         if let caps = (helloObj?["capabilities"] as? [String]) ?? (root["capabilities"] as? [String]),
            caps.contains("bot_chat_tabs") {
-            lock.withLock { botChatTabsSupportedByEnv[environmentID] = true }
+            return lock.withLock {
+                let changed = botChatTabsSupportedByEnv[environmentID] != true
+                botChatTabsSupportedByEnv[environmentID] = true
+                return changed
+            }
         }
+        return false
     }
 
     func botChatTabsSupported(for environmentID: String) -> Bool {
@@ -84,24 +95,22 @@ final class LiveHostCatalogStore: @unchecked Sendable {
         }
     }
 
-    func updatePoolOwner(from root: [String: Any], environmentID: String) {
+    @discardableResult
+    func updatePoolOwner(from root: [String: Any], environmentID: String) -> Bool {
         guard let ownerObj = root["poolOwner"] as? [String: Any],
               (ownerObj["phase"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "ready",
               let ownerNodeID = Self.nonEmpty(ownerObj["nodeId"]) else {
-            lock.withLock { _ = poolOwnerByEnv.removeValue(forKey: environmentID) }
-            return
+            return lock.withLock { poolOwnerByEnv.removeValue(forKey: environmentID) != nil }
         }
         if ownerObj["v"] != nil, Self.intValue(ownerObj["v"]) != 1 {
-            lock.withLock { _ = poolOwnerByEnv.removeValue(forKey: environmentID) }
-            return
+            return lock.withLock { poolOwnerByEnv.removeValue(forKey: environmentID) != nil }
         }
         // Per `crates/goat2-contracts/src/bot.rs:697`, `host_status.poolMain` is omitted on the Pool Owner itself.
         // When present, verify `poolMain.nodeId == poolOwner.nodeId`; when omitted, still record the ready owner.
         let mainObj = root["poolMain"] as? [String: Any]
         let mainNodeID = Self.nonEmpty(mainObj?["nodeId"])
         if let mainNodeID, mainNodeID != ownerNodeID {
-            lock.withLock { _ = poolOwnerByEnv.removeValue(forKey: environmentID) }
-            return
+            return lock.withLock { poolOwnerByEnv.removeValue(forKey: environmentID) != nil }
         }
         let record = LivePoolOwnerRecord(
             nodeID: ownerNodeID,
@@ -110,8 +119,10 @@ final class LiveHostCatalogStore: @unchecked Sendable {
             rosterRevision: LiveGoatCoreClientProjections.uint64Value(ownerObj["rosterRevision"]) ?? 0,
             remoteBotRevision: LiveGoatCoreClientProjections.uint64Value(root["remoteBotRevision"]) ?? 0
         )
-        lock.withLock {
+        return lock.withLock {
+            let changed = poolOwnerByEnv[environmentID] != record
             poolOwnerByEnv[environmentID] = record
+            return changed
         }
     }
 
@@ -123,8 +134,9 @@ final class LiveHostCatalogStore: @unchecked Sendable {
         lock.withLock { _ = poolOwnerByEnv.removeValue(forKey: environmentID) }
     }
 
-    func updateProjects(from root: [String: Any], environmentID: String) {
-        guard let rawProjects = root["projects"] as? [[String: Any]] else { return }
+    @discardableResult
+    func updateProjects(from root: [String: Any], environmentID: String) -> Bool {
+        guard let rawProjects = root["projects"] as? [[String: Any]] else { return false }
         var details: [LiveProjectDetail] = []
         details.reserveCapacity(rawProjects.count)
         for obj in rawProjects {
@@ -160,8 +172,10 @@ final class LiveHostCatalogStore: @unchecked Sendable {
                 repositoryActionsEnabled: repositoryActionsEnabled
             ))
         }
-        lock.withLock {
+        return lock.withLock {
+            let changed = projectsByEnv[environmentID] != details
             projectsByEnv[environmentID] = details
+            return changed
         }
     }
 
@@ -215,12 +229,15 @@ final class LiveHostCatalogStore: @unchecked Sendable {
         }
     }
 
-    func updateProviders(from root: [String: Any], environmentID: String) {
-        guard let providers = root["providers"] as? [[String: Any]] else { return }
+    @discardableResult
+    func updateProviders(from root: [String: Any], environmentID: String) -> Bool {
+        guard let providers = root["providers"] as? [[String: Any]] else { return false }
         let targetEnv = Self.nonEmpty((root["machine"] as? [String: Any])?["nodeId"]) ?? environmentID
         var models: [ComposerModelOption] = []
         var traits: [String: ComposerModelTraits] = [:]
         var instanceMap: [String: String] = [:]
+        var instancesByModel: [String: Set<String>] = [:]
+        var seenProviderAndSlug = Set<String>()
 
         for provider in providers {
             if let enabled = provider["enabled"] as? Bool, !enabled { continue }
@@ -249,14 +266,19 @@ final class LiveHostCatalogStore: @unchecked Sendable {
                 let canHide = (rawModel["canHide"] as? Bool) ?? true
                 let isUnavailable = (rawModel["isUnavailable"] as? Bool) ?? false
 
-                if !instanceID.isEmpty, instanceMap[slug] == nil {
-                    instanceMap[slug] = instanceID
+                if !instanceID.isEmpty {
+                    if instanceMap[slug] == nil {
+                        instanceMap[slug] = instanceID
+                    }
+                    instancesByModel[slug, default: []].insert(instanceID)
                 }
-                if !models.contains(where: { $0.id == slug }) {
-                    models.append(ComposerModelOption(
+                let dedupKey = "\(instanceID.isEmpty ? providerLabel : instanceID)\u{0000}\(slug)"
+                if seenProviderAndSlug.insert(dedupKey).inserted {
+                    let option = ComposerModelOption(
                         id: slug,
                         displayName: displayName,
                         providerLabel: providerLabel,
+                        providerInstanceID: instanceID.isEmpty ? nil : instanceID,
                         supportsReasoningEffort: supportsReasoning,
                         optionDescriptors: optionDescriptors,
                         supportedRuntimeModes: supportedModes,
@@ -267,25 +289,37 @@ final class LiveHostCatalogStore: @unchecked Sendable {
                         isHidden: isHidden,
                         canHide: canHide,
                         isUnavailable: isUnavailable
-                    ))
+                    )
+                    models.append(option)
                     let efforts: [ReasoningEffortLevel] = supportsReasoning ? ReasoningEffortLevel.allCases : []
-                    traits[slug] = ComposerModelTraits(
+                    let modelTraits = ComposerModelTraits(
                         effortLevels: efforts,
                         defaultEffort: supportsReasoning ? .high : nil,
                         isDefault: isDefault
                     )
+                    traits[option.selectionKey] = modelTraits
+                    if traits[slug] == nil {
+                        traits[slug] = modelTraits
+                    }
                 }
             }
         }
-        lock.withLock {
-            modelsByEnv[targetEnv] = NewTaskEnvironmentModels(models: models, traits: traits)
+        let nextEnvModels = NewTaskEnvironmentModels(models: models, traits: traits)
+        return lock.withLock {
+            let changed = modelsByEnv[targetEnv] != nextEnvModels
+                || providerInstanceByEnvAndModel[targetEnv] != instanceMap
+                || providerInstancesByEnvAndModel[targetEnv] != instancesByModel
+            modelsByEnv[targetEnv] = nextEnvModels
             providerInstanceByEnvAndModel[targetEnv] = instanceMap
+            providerInstancesByEnvAndModel[targetEnv] = instancesByModel
+            return changed
         }
     }
 
-    func updateFleet(from root: [String: Any], transportEnvironmentID: String) {
+    @discardableResult
+    func updateFleet(from root: [String: Any], transportEnvironmentID: String) -> Bool {
         let snapshot = (root["snapshot"] as? [String: Any]) ?? root
-        guard let machines = snapshot["machines"] as? [[String: Any]] else { return }
+        guard let machines = snapshot["machines"] as? [[String: Any]] else { return false }
         let homeNodeID = Self.nonEmpty((snapshot["home"] as? [String: Any])?["nodeId"])
             ?? Self.nonEmpty((snapshot["controlPlane"] as? [String: Any])?["homeNodeId"])
             ?? Self.nonEmpty(root["homeNodeId"])
@@ -338,25 +372,29 @@ final class LiveHostCatalogStore: @unchecked Sendable {
                 runningCount: running
             )
         }
-        lock.withLock {
+        return lock.withLock {
             if let detectedLocalNodeID {
                 _ = localNodeIDsByTransport[transportEnvironmentID, default: []].insert(detectedLocalNodeID)
             }
             // Once `fleet_summary` + `fleet_delta` have answered for this transport, keep the
             // monotonic compact feed authoritative so independent `subscribe_fleet` frames never
             // clobber delta state or seq ordering.
-            guard !hasFleetSummaryByTransport.contains(transportEnvironmentID) else { return }
+            guard !hasFleetSummaryByTransport.contains(transportEnvironmentID) else { return false }
+            let changed = fleetHomeNodeIDByTransport[transportEnvironmentID] != homeNodeID
+                || fleetPeersByTransport[transportEnvironmentID] != discovered
             if let homeNodeID {
                 fleetHomeNodeIDByTransport[transportEnvironmentID] = homeNodeID
             } else {
                 fleetHomeNodeIDByTransport.removeValue(forKey: transportEnvironmentID)
             }
             fleetPeersByTransport[transportEnvironmentID] = discovered
+            return changed
         }
     }
 
-    func updateFleetSummary(from root: [String: Any], transportEnvironmentID: String) {
-        guard let machines = root["machines"] as? [[String: Any]] else { return }
+    @discardableResult
+    func updateFleetSummary(from root: [String: Any], transportEnvironmentID: String) -> Bool {
+        guard let machines = root["machines"] as? [[String: Any]] else { return false }
         let seq = LiveGoatCoreClientProjections.uint64Value(root["seq"]) ?? 0
         let homeNodeID = Self.nonEmpty(root["homeNodeId"])
         var discovered: [String: LiveFleetPeerRecord] = [:]
@@ -368,7 +406,9 @@ final class LiveHostCatalogStore: @unchecked Sendable {
             ) else { continue }
             discovered[record.nodeID] = record
         }
-        lock.withLock {
+        return lock.withLock {
+            let changed = fleetHomeNodeIDByTransport[transportEnvironmentID] != homeNodeID
+                || fleetPeersByTransport[transportEnvironmentID] != discovered
             hasFleetSummaryByTransport.insert(transportEnvironmentID)
             if seq > 0 {
                 fleetSummarySeqByTransport[transportEnvironmentID] = seq
@@ -381,24 +421,29 @@ final class LiveHostCatalogStore: @unchecked Sendable {
                 fleetHomeNodeIDByTransport.removeValue(forKey: transportEnvironmentID)
             }
             fleetPeersByTransport[transportEnvironmentID] = discovered
+            return changed
         }
     }
 
-    func updateFleetDelta(from root: [String: Any], transportEnvironmentID: String) {
+    @discardableResult
+    func updateFleetDelta(from root: [String: Any], transportEnvironmentID: String) -> Bool {
         let seq = LiveGoatCoreClientProjections.uint64Value(root["seq"]) ?? 0
         let hasHomeKey = root.keys.contains("homeNodeId")
         let explicitHome = Self.nonEmpty(root["homeNodeId"])
         let removed = (root["removed"] as? [String]) ?? []
         let updated = (root["updated"] as? [[String: Any]]) ?? []
-        lock.withLock {
+        return lock.withLock {
             if seq > 0, let lastSeq = fleetSummarySeqByTransport[transportEnvironmentID], seq <= lastSeq {
-                return
+                return false
             }
             hasFleetSummaryByTransport.insert(transportEnvironmentID)
             if seq > 0 {
                 fleetSummarySeqByTransport[transportEnvironmentID] = seq
             }
+            var changed = false
             if hasHomeKey {
+                let prevHome = fleetHomeNodeIDByTransport[transportEnvironmentID]
+                if prevHome != explicitHome { changed = true }
                 if let explicitHome {
                     fleetHomeNodeIDByTransport[transportEnvironmentID] = explicitHome
                 } else {
@@ -413,7 +458,7 @@ final class LiveHostCatalogStore: @unchecked Sendable {
                 guard let machineObj = entry["machine"] as? [String: Any],
                       let nodeID = Self.nonEmpty(machineObj["nodeId"]) else { continue }
                 if (entry["hidden"] as? Bool) == true {
-                    peers.removeValue(forKey: nodeID)
+                    if peers.removeValue(forKey: nodeID) != nil { changed = true }
                     continue
                 }
                 if let record = Self.parseCompactFleetMachine(
@@ -421,13 +466,14 @@ final class LiveHostCatalogStore: @unchecked Sendable {
                     transportEnvironmentID: transportEnvironmentID,
                     homeNodeID: activeHome
                 ) {
+                    if peers[nodeID] != record { changed = true }
                     peers[nodeID] = record
                 }
             }
             for nodeID in removed {
                 let trimmed = nodeID.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty {
-                    peers.removeValue(forKey: trimmed)
+                if !trimmed.isEmpty, peers.removeValue(forKey: trimmed) != nil {
+                    changed = true
                 }
             }
             if hasHomeKey {
@@ -435,9 +481,11 @@ final class LiveHostCatalogStore: @unchecked Sendable {
                     let shouldBeHub = (activeHome == nodeID)
                     if record.isHub != shouldBeHub {
                         peers[nodeID] = record.withIsHub(shouldBeHub)
+                        changed = true
                     }
                 }
             }
+            return changed
         }
     }
 
@@ -480,8 +528,20 @@ final class LiveHostCatalogStore: @unchecked Sendable {
         lock.withLock { modelsByEnv }
     }
 
-    func providerInstanceID(forModelID modelID: String, environmentID: String) -> String? {
+    func providerInstanceID(
+        forModelID modelID: String,
+        preferredInstanceID: String? = nil,
+        environmentID: String
+    ) -> String? {
         lock.withLock {
+            if let preferred = preferredInstanceID?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !preferred.isEmpty {
+                if let instances = providerInstancesByEnvAndModel[environmentID]?[modelID],
+                   instances.contains(preferred) {
+                    return preferred
+                }
+                return preferred
+            }
             if let direct = providerInstanceByEnvAndModel[environmentID]?[modelID] {
                 return direct
             }
