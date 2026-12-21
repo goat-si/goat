@@ -3,18 +3,6 @@
   "description": "Open super-linear regexes in rich-content text code (scripts/check-regex-linear.ts). Entries only go down: fix one with a linear scanner and run node scripts/check-regex-linear.ts --update-baseline.",
   "findings": [
     {
-      "file": "apps/mobile/src/features/threads/new-task-project-picker.ts",
-      "pattern": "/(.)[\\\\/]+$/",
-      "count": 1,
-      "family": "unanchored-scan"
-    },
-    {
-      "file": "apps/mobile/src/features/threads/new-task-start-locations.ts",
-      "pattern": "/[/\\\\]+$/",
-      "count": 1,
-      "family": "trailing-run-trim"
-    },
-    {
       "file": "packages/goat2-client/src/shared/composerTrigger.ts",
       "pattern": "/^\\.?[0-9][0-9,._]*(?:[kKmMbBtT]|[eE][0-9]+)?[.,;:!?)]*$/",
       "count": 1,
@@ -25,30 +13,6 @@
       "pattern": "/\\(.*?\\)/g",
       "count": 1,
       "family": "unanchored-scan"
-    },
-    {
-      "file": "packages/goat2-client/src/shared/path.ts",
-      "pattern": "/-+$/",
-      "count": 1,
-      "family": "trailing-run-trim"
-    },
-    {
-      "file": "packages/goat2-client/src/shared/projectFavicon.ts",
-      "pattern": "/\\/+$/u",
-      "count": 1,
-      "family": "trailing-run-trim"
-    },
-    {
-      "file": "packages/goat2-client/src/shared/providerInstanceIds.ts",
-      "pattern": "/^_+|_+$/g",
-      "count": 1,
-      "family": "trailing-run-trim"
-    },
-    {
-      "file": "packages/shared/src/composerContextReferences.ts",
-      "pattern": "/^-+|-+$/g",
-      "count": 1,
-      "family": "trailing-run-trim"
     },
     {
       "file": "packages/shared/src/paletteSearch.ts",

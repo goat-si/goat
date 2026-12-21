@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 #if canImport(GoatClientCore)
 import GoatClientCore
@@ -26,6 +27,61 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
         let socketEpoch = activeSocketID.flatMap { attachmentEpochsBySocket[$0] } ?? 0
         let envEpoch = latestEpochByEnv[environmentID] ?? 0
         return max(socketEpoch, envEpoch, 1)
+    }
+
+    /// Resolves the authoritative attachment epoch for `socketID` on `environmentID`, never falling
+    /// back to stale epoch `1` after a reconnect (`epoch >= 2`) when `latestAttachmentEpochByEnv`
+    /// already advanced (`P0-5`).
+    static func resolvedSocketAttachmentEpoch(
+        environmentID: String,
+        socketID: String,
+        fence: SocketFenceTracker
+    ) -> UInt64 {
+        if let direct = fence.attachmentEpochsBySocket[socketID], direct > 0 {
+            return direct
+        }
+        return max(fence.latestAttachmentEpochByEnv[environmentID] ?? 1, 1)
+    }
+
+    /// Formats a deterministic, collision-resistant subscription `scopeId` strictly `<= 128` UTF-8
+    /// bytes (well under `MAX_RPC_IDENTIFIER_BYTES = 256` in `crates/goat2-host-ws/src/codec.rs:120`)
+    /// so long remote `subscribe_thread` `paramsJSON` payloads never fail codec validation (`P0-5`).
+    static func boundedSubscriptionScopeID(
+        environmentID: String,
+        topic: String,
+        paramsJSON: String?
+    ) -> String {
+        let rawSuffix = paramsJSON ?? topic
+        let candidate = "\(environmentID):\(topic):\(rawSuffix)"
+        if rawSuffix.utf8.count <= 64, candidate.utf8.count <= 128 {
+            return candidate
+        }
+        let envPart = compactScopeSegment(environmentID, maxBytes: 32)
+        let topicPart = compactScopeSegment(topic, maxBytes: 32)
+        let suffixHash = sha256HexPrefix(rawSuffix, bytes: 16)
+        let compact = "\(envPart):\(topicPart):h:\(suffixHash)"
+        if compact.utf8.count <= 128 {
+            return compact
+        }
+        return "sub:\(sha256HexPrefix("\(environmentID)\u{0000}\(topic)\u{0000}\(rawSuffix)", bytes: 24))"
+    }
+
+    private static func compactScopeSegment(_ value: String, maxBytes: Int) -> String {
+        if value.utf8.count <= maxBytes { return value }
+        let digest = sha256HexPrefix(value, bytes: 6)
+        let prefixBudget = max(4, maxBytes - digest.utf8.count - 1)
+        var prefix = ""
+        for ch in value {
+            let next = prefix + String(ch)
+            if next.utf8.count > prefixBudget { break }
+            prefix = next
+        }
+        return "\(prefix)-\(digest)"
+    }
+
+    private static func sha256HexPrefix(_ text: String, bytes: Int) -> String {
+        let digest = SHA256.hash(data: Data(text.utf8))
+        return digest.prefix(bytes).map { String(format: "%02x", $0) }.joined()
     }
 
     /// Classifies whether an inbound `VisibleThreadDelta.streamKind` carries assistant text
@@ -285,11 +341,12 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
 
     func recordAttachmentEpoch(environmentID: String, socketID: String, epoch: UInt64) {
         lock.withLock {
+            // Never resurrect a socket already marked closed by a racing `closeManagedSocket` (`P2-3`).
             socketFence.recordOpen(
                 environmentID: environmentID,
                 socketID: socketID,
                 epoch: epoch,
-                allowReopenFromClosed: true
+                allowReopenFromClosed: false
             )
         }
     }

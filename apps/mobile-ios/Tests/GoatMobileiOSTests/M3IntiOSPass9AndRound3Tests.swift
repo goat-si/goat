@@ -290,16 +290,22 @@ final class M3IntiOSPass9AndRound3Tests: XCTestCase {
         }}
         """
         bridge.emitInboundFrame(environmentID: "env-demo-mac", socketID: sock, rawJSON: cardJSON)
+        bridge.emitInboundFrame(
+            environmentID: "env-demo-mac",
+            socketID: sock,
+            rawJSON: #"{"type":"bot_changed","bot":{"botId":"bot-1","name":"Reviewer","purpose":"Reviews PRs","sessionThreadId":"thr-codex-1","defaultModelSelection":{"instanceId":"codex-main","model":"gpt-6.1-terra"}}}"#
+        )
+        bridge.emitInboundFrame(
+            environmentID: "env-demo-mac",
+            socketID: sock,
+            rawJSON: #"{"type":"bot_changed","bot":{"botId":"bot-archived","name":"Old Bot","purpose":"Retired","sessionThreadId":"thr-old","archivedAt":"2026-12-01T00:00:00Z"}}"#
+        )
+        bridge.emitInboundFrame(
+            environmentID: "env-demo-mac",
+            socketID: sock,
+            rawJSON: #"{"type":"cards_caught_up","subId":"sc-l903"}"#
+        )
         bridge.rpcResponder = { method, _ in
-            if method == "list_bots" {
-                let botsJSON = """
-                {"bots":[
-                  {"botId":"bot-1","name":"Reviewer","purpose":"Reviews PRs","sessionThreadId":"thr-codex-1","defaultModelSelection":{"instanceId":"codex-main","model":"gpt-6.1-terra"}},
-                  {"botId":"bot-archived","name":"Old Bot","purpose":"Retired","sessionThreadId":"thr-old","archivedAt":"2026-12-01T00:00:00Z"}
-                ]}
-                """
-                return (true, botsJSON, nil)
-            }
             if method == "send_input" {
                 return (true, #"{"inputId":"in-steer-1"}"#, nil)
             }
@@ -438,13 +444,17 @@ final class M3IntiOSPass9AndRound3Tests: XCTestCase {
     /// `latestAnswerExcerpt`, `activeRunStartedAt` (`workingStartedAt`), and `ownedAskCount` (excluding `routedToParent`).
     func testBotRosterDynamicallyReprojectsLiveExcerptWorkingStartedAtAndOwnedAsks() async throws {
         let (client, bridge, sock) = try await Self.makePairedClient()
-        bridge.rpcResponder = { method, _ in
-            if method == "list_bots" {
-                return (true, #"{"bots":[{"botId":"bot-dyn","name":"Ops","purpose":"Deploys","sessionThreadId":"thr-bot-1"}]}"#, nil)
-            }
-            return (true, "{}", nil)
-        }
-        // First snapshot fetches `list_bots` BEFORE cards/inbox arrive.
+        // Local bots arrive via `subscribe_cards` (`bot_changed` + `cards_caught_up`) before thread cards/inbox arrive.
+        bridge.emitInboundFrame(
+            environmentID: "env-demo-mac",
+            socketID: sock,
+            rawJSON: #"{"type":"bot_changed","bot":{"botId":"bot-dyn","name":"Ops","purpose":"Deploys","sessionThreadId":"thr-bot-1"}}"#
+        )
+        bridge.emitInboundFrame(
+            environmentID: "env-demo-mac",
+            socketID: sock,
+            rawJSON: #"{"type":"cards_caught_up","subId":"sc-init"}"#
+        )
         let initialWS = try await client.loadWorkspaceSnapshot()
         XCTAssertEqual(initialWS.bots.count, 1)
         let firstInitialBot = try XCTUnwrap(initialWS.bots.first)
@@ -501,9 +511,9 @@ final class M3IntiOSPass9AndRound3Tests: XCTestCase {
         XCTAssertEqual(fromOpenedItem.questions.first?.options.map(\.label), ["Dev"])
     }
 
-    /// Regression for `-j 4` flaky bot-roster race: an earlier connect-triggered `refreshBotsAsync`
-    /// returning an empty payload after a newer `loadWorkspaceSnapshot` `list_bots` must never
-    /// overwrite the newer cached roster.
+    /// Regression for `-j 4` flaky bot-roster race: Build 11 P1-1 eliminates connect-triggered
+    /// local `list_bots {}` RPCs so an early connect path can never race or clobber a newer live
+    /// `subscribe_cards` bot roster.
     func testStaleConnectRefreshBotsCannotClobberNewerWorkspaceBotList() async throws {
         let bridge = FakeNativeClientBridge()
         let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
@@ -519,43 +529,28 @@ final class M3IntiOSPass9AndRound3Tests: XCTestCase {
                 bodyText: #"{"deviceId":"dev-ios","environmentId":"env-race","label":"Race Mac"}"#
             )
         }
-        // Leave `rpcResponder` nil so connect-triggered `refreshBotsAsync` sends `list_bots` (req-1) and stays pending.
         bridge.rpcResponder = nil
         _ = try await client.pairMachine(input: .pairingURI("goat2-native-dev://pair?pen=\(Self.buildSamplePenQrV2Base64URL())"))
         await client.waitForDrainIdle()
-        for _ in 0..<500 where !bridge.recordedRPCs.contains(where: { $0.method == "list_bots" }) {
-            await Task.yield()
-        }
-        let staleReqIndex = try XCTUnwrap(bridge.recordedRPCs.firstIndex(where: { $0.method == "list_bots" }))
-        let staleReqID = "req-\(staleReqIndex + 1)"
+        XCTAssertEqual(
+            bridge.recordedRPCs.filter { $0.method == "list_bots" }.count,
+            0,
+            "Connect must never send LocalUiOnly list_bots {} that could race live subscribe_cards bots"
+        )
 
-        // Now `loadWorkspaceSnapshot` sends a newer `list_bots` that succeeds with a real bot.
-        bridge.rpcResponder = { method, _ in
-            if method == "list_bots" {
-                return (true, #"{"bots":[{"botId":"bot-fresh","name":"Fresh Bot","purpose":"Live","sessionThreadId":"thr-f"}]}"#, nil)
-            }
-            return (true, "{}", nil)
-        }
+        let sock = try XCTUnwrap(client.lock.withLock { client.socketIDByEnv["env-race"] })
+        bridge.emitInboundFrame(
+            environmentID: "env-race",
+            socketID: sock,
+            rawJSON: #"{"type":"bot_changed","bot":{"botId":"bot-fresh","name":"Fresh Bot","purpose":"Live","sessionThreadId":"thr-f"}}"#
+        )
+        bridge.emitInboundFrame(
+            environmentID: "env-race",
+            socketID: sock,
+            rawJSON: #"{"type":"cards_caught_up","subId":"sc-fresh"}"#
+        )
+
         let ws = try await client.loadWorkspaceSnapshot()
         XCTAssertEqual(ws.bots.map(\.id), ["bot-fresh"])
-
-        // Deliver the stale empty response for the earlier `refreshBotsAsync` request.
-        bridge.triggerWake(with: NativeChangeBatch(
-            changes: [.rpcResponseReceived(
-                environmentID: "env-race",
-                requestID: staleReqID,
-                ok: true,
-                resultJSON: "{}",
-                errorCode: nil,
-                errorMessage: nil
-            )],
-            hasMore: false
-        ))
-        await client.waitForDrainIdle()
-        // Yield so the resumed `refreshBotsAsync` task finishes its generation check.
-        for _ in 0..<20 { await Task.yield() }
-
-        let wsAfter = try await client.loadWorkspaceSnapshot()
-        XCTAssertEqual(wsAfter.bots.map(\.id), ["bot-fresh"], "Stale connect refreshBotsAsync must never clobber newer bot roster")
     }
 }

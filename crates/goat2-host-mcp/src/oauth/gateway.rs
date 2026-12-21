@@ -694,17 +694,46 @@ fn sign_in_message(server: &str) -> String {
 }
 
 /// A JSON-RPC error for the request's id (or every id in a batch) when present, else 401.
-fn sign_in_required_with_reason(
+fn sign_in_required_with_challenge(
+    server: &str,
+    account_id: Option<&str>,
+    body: &[u8],
+    reason: &'static str,
+    message: String,
+    challenge: Option<&super::challenge::McpOAuthChallenge>,
+) -> Response {
+    let action = challenge
+        .map(|c| c.reauth_action(server, account_id))
+        .unwrap_or_else(|| super::challenge::McpOAuthReauthAction::sign_in(server, account_id));
+    gateway_auth_error_response(server, body, reason, message, Some(action), challenge)
+}
+
+fn gateway_auth_error_response(
     server: &str,
     body: &[u8],
     reason: &'static str,
     message: String,
+    action: Option<super::challenge::McpOAuthReauthAction>,
+    challenge: Option<&super::challenge::McpOAuthChallenge>,
 ) -> Response {
     let hint = goat2_host_ports::connectors::health::ConnectorHintEngine::classify_error_message(
         server,
         Some(GATEWAY_SIGN_IN_ERROR),
         &message,
     );
+    let mut data = json!({
+        "reason": reason,
+        "server": server,
+        "hint": hint,
+    });
+    if let Some(obj) = data.as_object_mut() {
+        if let Some(ref action) = action {
+            obj.insert("action".into(), json!(action));
+        }
+        if let Some(challenge) = challenge {
+            obj.insert("challenge".into(), json!(challenge));
+        }
+    }
     let make_err = |id: Value| {
         json!({
             "jsonrpc": "2.0",
@@ -712,7 +741,7 @@ fn sign_in_required_with_reason(
             "error": {
                 "code": GATEWAY_SIGN_IN_ERROR,
                 "message": message,
-                "data": { "reason": reason, "server": server, "hint": hint }
+                "data": data,
             }
         })
     };
@@ -724,21 +753,67 @@ fn sign_in_required_with_reason(
                 .map(make_err)
                 .collect();
             if !responses.is_empty() {
-                return (StatusCode::OK, axum::Json(Value::Array(responses))).into_response();
+                let mut resp =
+                    (StatusCode::OK, axum::Json(Value::Array(responses))).into_response();
+                resp.headers_mut()
+                    .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+                return resp;
             }
         } else if let Some(id) = parsed.get("id").filter(|id| !id.is_null()).cloned() {
-            return (StatusCode::OK, axum::Json(make_err(id))).into_response();
+            let mut resp = (StatusCode::OK, axum::Json(make_err(id))).into_response();
+            resp.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            return resp;
         }
     }
-    refusal(StatusCode::UNAUTHORIZED, reason, message)
+    let mut body_json = json!({
+        "error": reason,
+        "message": message,
+    });
+    if let Some(obj) = body_json.as_object_mut() {
+        if let Some(action) = action {
+            obj.insert("action".into(), json!(action));
+        }
+        if let Some(challenge) = challenge {
+            obj.insert("challenge".into(), json!(challenge));
+        }
+    }
+    let mut resp = (StatusCode::UNAUTHORIZED, axum::Json(body_json)).into_response();
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
+}
+
+fn sign_in_required_with_reason(
+    server: &str,
+    body: &[u8],
+    reason: &'static str,
+    message: String,
+) -> Response {
+    gateway_auth_error_response(server, body, reason, message, None, None)
+}
+
+fn insufficient_scope_message(server: &str, scopes: &[String]) -> String {
+    if scopes.is_empty() {
+        format!(
+            "The MCP server '{server}' requires additional OAuth permissions before this tool can run: re-authorize '{server}' in GOAT Settings > Skills & MCP and retry."
+        )
+    } else {
+        format!(
+            "The MCP server '{server}' requires additional OAuth scopes ({}) before this tool can run: re-authorize '{server}' in GOAT Settings > Skills & MCP and retry.",
+            scopes.join(" ")
+        )
+    }
 }
 
 fn sign_in_required(server: &str, body: &[u8]) -> Response {
-    sign_in_required_with_reason(
+    sign_in_required_with_challenge(
         server,
+        None,
         body,
         "mcp_oauth_sign_in_required",
         sign_in_message(server),
+        None,
     )
 }
 
@@ -1398,8 +1473,50 @@ async fn handle_gateway(
         Err(resp) => return resp,
     };
     let resp = if first.status() == reqwest::StatusCode::UNAUTHORIZED {
+        let first_challenge =
+            super::challenge::parse_bearer_challenge_headers(first.headers(), policy);
+        if first_challenge
+            .as_ref()
+            .is_some_and(|c| c.is_insufficient_scope())
+        {
+            let ch = first_challenge.as_ref();
+            if let Some(c) = ch {
+                broker.record_challenge(
+                    &server,
+                    active_account.as_deref(),
+                    &grant.upstream_url,
+                    c.clone(),
+                );
+                broker.note_change();
+            }
+            let scopes = ch.map(|c| c.scopes.as_slice()).unwrap_or(&[]);
+            return sign_in_required_with_challenge(
+                &server,
+                active_account.as_deref(),
+                &body,
+                "mcp_oauth_insufficient_scope",
+                insufficient_scope_message(&server, scopes),
+                ch,
+            );
+        }
         let Some(ref token) = token_opt else {
-            return sign_in_required(&server, &body);
+            if let Some(ref c) = first_challenge {
+                broker.record_challenge(
+                    &server,
+                    active_account.as_deref(),
+                    &grant.upstream_url,
+                    c.clone(),
+                );
+                broker.note_change();
+            }
+            return sign_in_required_with_challenge(
+                &server,
+                active_account.as_deref(),
+                &body,
+                "mcp_oauth_sign_in_required",
+                sign_in_message(&server),
+                first_challenge.as_ref(),
+            );
         };
         drop(first);
         let Ok(fresh) = broker
@@ -1411,7 +1528,22 @@ async fn handle_gateway(
             )
             .await
         else {
-            return sign_in_required(&server, &body);
+            if let Some(ref c) = first_challenge {
+                broker.record_challenge(
+                    &server,
+                    active_account.as_deref(),
+                    &grant.upstream_url,
+                    c.clone(),
+                );
+            }
+            return sign_in_required_with_challenge(
+                &server,
+                active_account.as_deref(),
+                &body,
+                "mcp_oauth_sign_in_required",
+                sign_in_message(&server),
+                first_challenge.as_ref(),
+            );
         };
         // Gate D-1 P1-3 invariant: ONLY auto-retry once on 401 when EVERY item in the body is
         // independently host-verified replay-safe. Never resend non-replayable writes or mixed batches!
@@ -1438,6 +1570,35 @@ async fn handle_gateway(
         }
         match up.send(Some(&fresh)).await {
             Ok(resp) if resp.status() == reqwest::StatusCode::UNAUTHORIZED => {
+                let retry_challenge =
+                    super::challenge::parse_bearer_challenge_headers(resp.headers(), policy)
+                        .or(first_challenge);
+                let is_step_up = retry_challenge
+                    .as_ref()
+                    .is_some_and(|c| c.is_insufficient_scope());
+                if let Some(ref c) = retry_challenge {
+                    broker.record_challenge(
+                        &server,
+                        active_account.as_deref(),
+                        &grant.upstream_url,
+                        c.clone(),
+                    );
+                }
+                if is_step_up {
+                    broker.note_change();
+                    let scopes = retry_challenge
+                        .as_ref()
+                        .map(|c| c.scopes.as_slice())
+                        .unwrap_or(&[]);
+                    return sign_in_required_with_challenge(
+                        &server,
+                        active_account.as_deref(),
+                        &body,
+                        "mcp_oauth_insufficient_scope",
+                        insufficient_scope_message(&server, scopes),
+                        retry_challenge.as_ref(),
+                    );
+                }
                 broker
                     .mark_rejected_for_account(
                         &server,
@@ -1446,11 +1607,63 @@ async fn handle_gateway(
                         &fresh,
                     )
                     .await;
-                return sign_in_required(&server, &body);
+                return sign_in_required_with_challenge(
+                    &server,
+                    active_account.as_deref(),
+                    &body,
+                    "mcp_oauth_sign_in_required",
+                    sign_in_message(&server),
+                    retry_challenge.as_ref(),
+                );
+            }
+            Ok(resp) if resp.status() == reqwest::StatusCode::FORBIDDEN => {
+                if let Some(challenge) =
+                    super::challenge::parse_bearer_challenge_headers(resp.headers(), policy)
+                        .filter(|c| c.is_insufficient_scope())
+                {
+                    broker.record_challenge(
+                        &server,
+                        active_account.as_deref(),
+                        &grant.upstream_url,
+                        challenge.clone(),
+                    );
+                    broker.note_change();
+                    return sign_in_required_with_challenge(
+                        &server,
+                        active_account.as_deref(),
+                        &body,
+                        "mcp_oauth_insufficient_scope",
+                        insufficient_scope_message(&server, &challenge.scopes),
+                        Some(&challenge),
+                    );
+                }
+                resp
             }
             Ok(resp) => resp,
             Err(resp) => return resp,
         }
+    } else if first.status() == reqwest::StatusCode::FORBIDDEN {
+        if let Some(challenge) =
+            super::challenge::parse_bearer_challenge_headers(first.headers(), policy)
+                .filter(|c| c.is_insufficient_scope())
+        {
+            broker.record_challenge(
+                &server,
+                active_account.as_deref(),
+                &grant.upstream_url,
+                challenge.clone(),
+            );
+            broker.note_change();
+            return sign_in_required_with_challenge(
+                &server,
+                active_account.as_deref(),
+                &body,
+                "mcp_oauth_insufficient_scope",
+                insufficient_scope_message(&server, &challenge.scopes),
+                Some(&challenge),
+            );
+        }
+        first
     } else {
         first
     };

@@ -84,19 +84,71 @@ public func inboxMachineGroups(
     }
 }
 
+public func inboxMachineScopedQueue(
+    items: [InboxDecisionItem],
+    machines: [MachineSummary],
+    machineID: String?
+) -> [InboxDecisionItem] {
+    guard let machineID, !machineID.isEmpty else { return items }
+    return items.filter { inboxMachineKey(for: $0, machines: machines).id == machineID }
+}
+
+public struct InboxNoMatchRecovery: Sendable, Equatable {
+    public let title: String
+    public let detail: String
+    public let buttonTitle: String
+    public let clearsMachineFilter: Bool
+
+    public init(title: String, detail: String, buttonTitle: String, clearsMachineFilter: Bool) {
+        self.title = title
+        self.detail = detail
+        self.buttonTitle = buttonTitle
+        self.clearsMachineFilter = clearsMachineFilter
+    }
+}
+
+public func inboxNoMatchRecoveryAction(
+    machineFilter: String?,
+    machineScopedCount: Int,
+    kindFilter: InboxKindFilter,
+    locale: Locale = GoatL10n.activeLocale
+) -> InboxNoMatchRecovery {
+    let isKorean = GoatSupportedLocale.resolve(from: locale) == .ko
+    let clearsMachine = (machineFilter != nil && !machineFilter!.isEmpty && machineScopedCount == 0)
+    let hasKindFilter = (kindFilter != .all)
+    if isKorean {
+        return InboxNoMatchRecovery(
+            title: "일치하는 요청 없음",
+            detail: clearsMachine
+                ? "선택한 기기에 대기 중인 요청이 없습니다."
+                : (hasKindFilter
+                    ? "선택한 유형의 대기 중인 요청이 없습니다."
+                    : "기기 또는 유형 필터를 초기화해 모든 대기 요청을 확인하세요."),
+            buttonTitle: clearsMachine ? "모든 기기 보기" : "필터 초기화",
+            clearsMachineFilter: clearsMachine
+        )
+    }
+    return InboxNoMatchRecovery(
+        title: "No matching requests",
+        detail: clearsMachine
+            ? "There are no pending requests on the selected machine."
+            : (hasKindFilter
+                ? "There are no pending requests matching this type filter."
+                : "Clear the machine or type filter to see all pending requests."),
+        buttonTitle: clearsMachine ? "Show all machines" : "Reset filter",
+        clearsMachineFilter: clearsMachine
+    )
+}
+
 public func inboxFilteredQueue(
     items: [InboxDecisionItem],
     machines: [MachineSummary],
     machineID: String?,
     kindID: String
 ) -> [InboxDecisionItem] {
-    items.filter { item in
-        if let machineID, !machineID.isEmpty {
-            guard inboxMachineKey(for: item, machines: machines).id == machineID else { return false }
-        }
-        if kindID == "all" || kindID.isEmpty { return true }
-        return inboxKindID(item.kind) == kindID
-    }
+    let scoped = inboxMachineScopedQueue(items: items, machines: machines, machineID: machineID)
+    if kindID == "all" || kindID.isEmpty { return scoped }
+    return scoped.filter { inboxKindID($0.kind) == kindID }
 }
 
 public func inboxKindID(_ kind: InboxDecisionKind) -> String {
@@ -143,10 +195,10 @@ public func inboxActionLabels(for item: InboxDecisionItem) -> [String] {
 }
 
 /// Row title (`InboxTabScreen.tsx` itemTitleOf).
-public func inboxItemTitle(_ item: InboxDecisionItem) -> String {
+public func inboxItemTitle(_ item: InboxDecisionItem, locale: Locale = GoatL10n.activeLocale) -> String {
     switch item.kind {
     case .approval:
-        return item.approval?.appName ?? item.approval?.detail ?? "Approval needed"
+        return item.approval?.appName ?? item.approval?.detail ?? GoatL10n.string(.inboxApprovalNeeded, locale: locale)
     case .userInput:
         return item.questions.first?.question ?? "Question waiting"
     case .decision:

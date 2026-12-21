@@ -1,5 +1,6 @@
 //! Verified staging for host updates.
 pub mod activation;
+pub mod delta_manifest;
 pub mod pq;
 pub mod release_source;
 pub mod relocation;

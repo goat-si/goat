@@ -86,7 +86,7 @@ public final class GoatAppDelegate: NSObject, UIApplicationDelegate {
     }
 
     public func applicationDidReceiveMemoryWarning(_ application: UIApplication) {
-        _ = bootstrap.handleMemoryWarning()
+        bootstrap.scheduleMemoryWarningTrim()
     }
 
     public func application(

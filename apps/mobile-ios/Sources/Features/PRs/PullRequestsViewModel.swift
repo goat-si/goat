@@ -6,7 +6,13 @@ import Observation
 public final class PullRequestsViewModel {
     public let coordinator: PullRequestCoordinatorStore
 
-    public var searchQuery: String = ""
+    public var searchQuery: String = "" {
+        didSet {
+            if searchQuery != oldValue {
+                scheduleOffMainActorFilter()
+            }
+        }
+    }
     public var selectedSavedViewID: String?
     public var pendingConfirmation: PendingPullRequestListConfirmation?
     public var activeAlert: PullRequestListAlert?
@@ -29,6 +35,20 @@ public final class PullRequestsViewModel {
     public private(set) var lastExecutedSearchQuery: String = ""
     public private(set) var lastLoadedFiltersDocument: PullRequestListFiltersDocument?
 
+    private struct FilterSignature: Equatable {
+        let entries: [PullRequestListEntry]
+        let controls: PullRequestListControls
+        let query: String
+        let environmentId: String?
+    }
+
+    private var cachedFilteredEntries: [PullRequestListEntry] = []
+    @ObservationIgnored private var cachedFilterSignature: FilterSignature?
+    @ObservationIgnored private var filterGeneration: UInt64 = 0
+    @ObservationIgnored private var filterTask: Task<Void, Never>?
+    @ObservationIgnored private var scheduledLoadTask: Task<Void, Never>?
+    @ObservationIgnored private var activeScheduledLoadToken: UInt64?
+    @ObservationIgnored private var nextScheduledLoadToken: UInt64 = 0
     @ObservationIgnored private var listGeneration: UInt64 = 0
     @ObservationIgnored private var facetsEnvironmentID: String?
 
@@ -38,9 +58,10 @@ public final class PullRequestsViewModel {
     ) {
         self.coordinator = coordinator
         if let initialPage {
-            applyPage(initialPage, appending: false)
+            applyPageLocally(initialPage, appending: false)
             hasLoadedOnce = true
             loadState = .loaded
+            scheduleOffMainActorSyncAndFilter(replacingAll: true)
         }
     }
 
@@ -69,12 +90,89 @@ public final class PullRequestsViewModel {
     }
 
     public var filteredEntries: [PullRequestListEntry] {
-        coordinator.prStore.filterEntries(
-            rawEntries,
+        let signature = currentFilterSignature()
+        if cachedFilterSignature == signature {
+            return cachedFilteredEntries
+        }
+        // Never invoke synchronous `PrStoreHandle` FFI or lock acquisition on MainActor during SwiftUI body evaluation;
+        // serve pure-Swift projection immediately while off-MainActor Rust reconciliation catches up (`P1-6`).
+        return PullRequestFilterRules.filterList(
+            signature.entries,
+            controls: signature.controls,
+            query: signature.query,
+            environmentId: signature.environmentId
+        )
+    }
+
+    private func currentFilterSignature() -> FilterSignature {
+        FilterSignature(
+            entries: rawEntries,
             controls: activeControls,
             query: searchQuery,
             environmentId: selectedEnvironmentId
         )
+    }
+
+    private func syncAndFilterOffMainActor(replacingAll: Bool) async {
+        filterGeneration &+= 1
+        let gen = filterGeneration
+        filterTask?.cancel()
+        filterTask = nil
+        let signature = currentFilterSignature()
+        let store = coordinator.prStore
+        let filtered = await store.syncAndFilterOffMainActor(
+            signature.entries,
+            replacingAll: replacingAll,
+            controls: signature.controls,
+            query: signature.query,
+            environmentId: signature.environmentId
+        )
+        guard !Task.isCancelled, gen == filterGeneration, signature == currentFilterSignature() else { return }
+        cachedFilteredEntries = filtered
+        cachedFilterSignature = signature
+    }
+
+    private func scheduleOffMainActorSyncAndFilter(replacingAll: Bool) {
+        filterGeneration &+= 1
+        let gen = filterGeneration
+        filterTask?.cancel()
+        let signature = currentFilterSignature()
+        let store = coordinator.prStore
+        filterTask = Task { @MainActor [weak self] in
+            let filtered = await store.syncAndFilterOffMainActor(
+                signature.entries,
+                replacingAll: replacingAll,
+                controls: signature.controls,
+                query: signature.query,
+                environmentId: signature.environmentId
+            )
+            guard let self, !Task.isCancelled, gen == self.filterGeneration, signature == self.currentFilterSignature() else {
+                return
+            }
+            self.cachedFilteredEntries = filtered
+            self.cachedFilterSignature = signature
+        }
+    }
+
+    private func scheduleOffMainActorFilter() {
+        filterGeneration &+= 1
+        let gen = filterGeneration
+        filterTask?.cancel()
+        let signature = currentFilterSignature()
+        let store = coordinator.prStore
+        filterTask = Task { @MainActor [weak self] in
+            let filtered = await store.filterEntriesOffMainActor(
+                signature.entries,
+                controls: signature.controls,
+                query: signature.query,
+                environmentId: signature.environmentId
+            )
+            guard let self, !Task.isCancelled, gen == self.filterGeneration, signature == self.currentFilterSignature() else {
+                return
+            }
+            self.cachedFilteredEntries = filtered
+            self.cachedFilterSignature = signature
+        }
     }
 
     public var visibleProjects: [PullRequestProjectOption] {
@@ -147,7 +245,49 @@ public final class PullRequestsViewModel {
 
     // MARK: - Loading & Pagination
 
+    /// Schedules a list reload, cancelling any superseded scheduled reload task first.
+    @discardableResult
+    public func scheduleLoad(refresh: Bool = false) -> Task<Void, Never> {
+        scheduledLoadTask?.cancel()
+        nextScheduledLoadToken &+= 1
+        let token = nextScheduledLoadToken
+        activeScheduledLoadToken = token
+        let task = Task { [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            defer {
+                if self.activeScheduledLoadToken == token {
+                    self.scheduledLoadTask = nil
+                    self.activeScheduledLoadToken = nil
+                }
+            }
+            await self.performLoad(refresh: refresh, scheduledToken: token)
+        }
+        scheduledLoadTask = task
+        return task
+    }
+
+    /// Cancels any pending scheduled reload or off-MainActor filter task (e.g. on view disappear).
+    public func cancelPendingLoad() {
+        scheduledLoadTask?.cancel()
+        scheduledLoadTask = nil
+        activeScheduledLoadToken = nil
+        filterTask?.cancel()
+        filterTask = nil
+    }
+
     public func load(refresh: Bool = false) async {
+        await performLoad(refresh: refresh, scheduledToken: nil)
+    }
+
+    private func performLoad(refresh: Bool, scheduledToken: UInt64?) async {
+        guard !Task.isCancelled else { return }
+        if let scheduledToken {
+            guard activeScheduledLoadToken == scheduledToken else { return }
+        } else {
+            scheduledLoadTask?.cancel()
+            scheduledLoadTask = nil
+            activeScheduledLoadToken = nil
+        }
         listGeneration &+= 1
         let gen = listGeneration
         let querySnapshot = searchQuery
@@ -175,7 +315,9 @@ public final class PullRequestsViewModel {
                 return
             }
             guard gen == listGeneration else { return }
-            applyPage(page, appending: false)
+            applyPageLocally(page, appending: false)
+            await syncAndFilterOffMainActor(replacingAll: true)
+            guard gen == listGeneration else { return }
             lastExecutedSearchQuery = querySnapshot
             hasLoadedOnce = true
             loadState = .loaded
@@ -194,6 +336,9 @@ public final class PullRequestsViewModel {
 
     public func pullToRefresh() async {
         guard !isRefreshing else { return }
+        scheduledLoadTask?.cancel()
+        scheduledLoadTask = nil
+        activeScheduledLoadToken = nil
         isRefreshing = true
         defer { isRefreshing = false }
 
@@ -226,7 +371,8 @@ public final class PullRequestsViewModel {
         do {
             let page = try await client.loadPullRequestList(request: request)
             guard gen == listGeneration else { return }
-            applyPage(page, appending: true)
+            applyPageLocally(page, appending: true)
+            await syncAndFilterOffMainActor(replacingAll: false)
         } catch is CancellationError {
             return
         } catch {
@@ -333,7 +479,7 @@ public final class PullRequestsViewModel {
                 return
             }
             let updated = try await client.runPullRequestAction(target: entry.target, action: action)
-            replaceEntry(updated.entry)
+            await replaceEntry(updated.entry)
             coordinator.bumpRefresh(for: entry.target)
         } catch {
             activeAlert = PullRequestListAlert(
@@ -361,6 +507,7 @@ public final class PullRequestsViewModel {
         let missing = Array(loadedEntries.filter { $0.additions == 0 && $0.deletions == 0 }.prefix(8))
         guard !missing.isEmpty else { return }
         let byEnv = Dictionary(grouping: missing, by: \.environmentId)
+        var didUpdateStats = false
         for (envID, envEntries) in byEnv {
             let refs = envEntries.map {
                 PullRequestReference(projectId: $0.projectId, repository: $0.repository, number: $0.number, host: $0.host)
@@ -377,10 +524,14 @@ public final class PullRequestsViewModel {
                     changedFiles: counts.changedFiles > 0 ? counts.changedFiles : item.changedFiles
                 )
             }
+            didUpdateStats = true
+        }
+        if didUpdateStats, generation == listGeneration {
+            scheduleOffMainActorSyncAndFilter(replacingAll: false)
         }
     }
 
-    private func applyPage(_ page: PullRequestListPage, appending: Bool) {
+    private func applyPageLocally(_ page: PullRequestListPage, appending: Bool) {
         if appending {
             var existingKeys = Set(rawEntries.map(\.id))
             for item in page.items where existingKeys.insert(item.id).inserted {
@@ -393,7 +544,14 @@ public final class PullRequestsViewModel {
             listErrors = page.errors
             hasProviders = page.hasProviders
         }
-        coordinator.prStore.syncEntries(rawEntries, replacingAll: !appending)
+        let signature = currentFilterSignature()
+        cachedFilteredEntries = PullRequestFilterRules.filterList(
+            signature.entries,
+            controls: signature.controls,
+            query: signature.query,
+            environmentId: signature.environmentId
+        )
+        cachedFilterSignature = nil
         nextCursor = page.nextCursor
         mergeFacets(from: page)
     }
@@ -435,11 +593,11 @@ public final class PullRequestsViewModel {
         labelColorsByLowercasedName = colors
     }
 
-    private func replaceEntry(_ updated: PullRequestListEntry) {
+    private func replaceEntry(_ updated: PullRequestListEntry) async {
         if let idx = rawEntries.firstIndex(where: { $0.id == updated.id }) {
             rawEntries[idx] = updated
         }
-        coordinator.prStore.syncEntries([updated], replacingAll: false)
+        await syncAndFilterOffMainActor(replacingAll: false)
     }
 
     // MARK: - PAR-11 Live PR Refresh Subscription

@@ -225,12 +225,18 @@ pub fn keep_any_local_files(keep_when: &WorktreeKeepWhen) -> bool {
 /// v1 `localChangesReason` (storageCleanup.ts:398-437), the GOAT 2 way for any-local-files: build
 /// output folders and `.worktreeinclude` copies are not "local files" (PRD decision).
 pub async fn local_changes(git: &Git, path: &Path, keep_when: &WorktreeKeepWhen) -> Option<String> {
+    let Ok(isolated) =
+        crate::worktree::isolated_index::IsolatedGitIndex::for_repo_async(path.to_path_buf()).await
+    else {
+        return Some("its index could not be isolated".into());
+    };
+    let index_env = vec![isolated.env_pair()];
     let untracked = if matches!(keep_when, WorktreeKeepWhen::TrackedChanges) {
         "--untracked-files=no"
     } else {
         "--untracked-files=all"
     };
-    let status = crate::worktree::remove_core::line(
+    let status = crate::worktree::remove_core::line_with_env(
         git,
         path,
         &[
@@ -240,6 +246,7 @@ pub async fn local_changes(git: &Git, path: &Path, keep_when: &WorktreeKeepWhen)
             "--ignore-submodules=none",
             untracked,
         ],
+        index_env.clone(),
         30,
     )
     .await;
@@ -267,7 +274,7 @@ pub async fn local_changes(git: &Git, path: &Path, keep_when: &WorktreeKeepWhen)
         return None;
     }
     // Fail closed if ignored local files cannot be read (never assume clean on git failure).
-    let Some(ignored) = crate::worktree::remove_core::line(
+    let Some(ignored) = crate::worktree::remove_core::line_with_env(
         git,
         path,
         &[
@@ -278,6 +285,7 @@ pub async fn local_changes(git: &Git, path: &Path, keep_when: &WorktreeKeepWhen)
             "--directory",
             "-z",
         ],
+        index_env,
         30,
     )
     .await

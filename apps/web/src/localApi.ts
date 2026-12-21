@@ -37,12 +37,16 @@ const api: Goat2LocalApi = {
       if (!safeUrl) throw new Error("Unable to open link.");
       const bridge = readGoat2DesktopBridge();
       if (bridge?.openExternal) {
+        let opened: boolean;
         try {
-          const opened = await bridge.openExternal(safeUrl);
-          if (opened) return;
+          opened = await bridge.openExternal(safeUrl);
         } catch {
           // Fall back to window.open if IPC bridge is unavailable.
+          window.open(safeUrl, "_blank", "noopener,noreferrer");
+          return;
         }
+        if (opened) return;
+        throw new Error("Unable to open link.");
       }
       window.open(safeUrl, "_blank", "noopener,noreferrer");
     },

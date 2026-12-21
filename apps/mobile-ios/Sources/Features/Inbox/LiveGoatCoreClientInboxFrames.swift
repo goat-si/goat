@@ -42,7 +42,9 @@ extension LiveGoatCoreClientFrames {
             .trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
         let remoteMachineName = (remoteMachine?["name"] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-        let resolvedMachineID = remoteMachineNodeID ?? environmentID
+        let canonicalPairedEnv = remoteMachineNodeID.flatMap { catalog.transportEnvironmentID(forLocalNodeID: $0) }
+        let resolvedMachineID = canonicalPairedEnv ?? remoteMachineNodeID ?? environmentID
+        let isDirectPairedHost = (resolvedMachineID == environmentID)
         let resolvedMachineName = remoteMachineName ?? envName
 
         let fromObj = obj["from"] as? [String: Any]
@@ -232,8 +234,8 @@ extension LiveGoatCoreClientFrames {
             requestKind: rawKind,
             firstQuestionID: firstQuestionID ?? (rawKind == "resend" ? "goat2:resend" : nil),
             options: options,
-            remoteMachineNodeID: remoteMachineNodeID,
-            remoteMachineName: remoteMachineName,
+            remoteMachineNodeID: isDirectPairedHost ? nil : remoteMachineNodeID,
+            remoteMachineName: isDirectPairedHost ? nil : remoteMachineName,
             secretRequestKind: secretRequest?.requestKind
         )
         return (item, meta)

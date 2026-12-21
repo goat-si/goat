@@ -463,45 +463,34 @@ impl McpSurface {
         {
             return *error;
         }
+        let child_cwd = match args.cwd.clone() {
+            Some(explicit) => explicit,
+            None => match crate::worktree::wiring::resolve_thread_cwd(&parent_card).await {
+                Ok(cwd) => cwd,
+                Err(e) => return err(ErrorCode::Unavailable, "worktree_missing", e.to_string()),
+            },
+        };
+        if args.isolation == Some(goat2_contracts::ThreadStartMcpIsolation::Worktree) {
+            let root = goat2_host_worktree::home_path::expand_home_path(&child_cwd);
+            if let Err(e) = crate::worktree::preflight::check_repository(
+                &crate::worktree::git::Git::default(),
+                &root,
+                "workspace",
+            )
+            .await
+            {
+                return goat2_host_ports::core::worktree_folder::worktree_task_repository_refusal(
+                    e, &root,
+                );
+            }
+        }
+        if let Some(refused) = crate::bot::pool_brain::call_deadline_refusal() {
+            return refused;
+        }
         let title = args
             .title
             .clone()
             .unwrap_or_else(|| clamp_chars(args.task.lines().next().unwrap_or("Task").trim(), 80));
-        // A worktree child needs a folder inside a Git repository: refused here, before the bot's
-        // ledger or any thread is touched, instead of a child whose preparation fails for good and
-        // stays in the Tasks list (#5893).
-        if args.isolation == Some(goat2_contracts::ThreadStartMcpIsolation::Worktree) {
-            let root = match args.cwd.clone() {
-                Some(explicit) => explicit,
-                None => match crate::worktree::wiring::resolve_thread_cwd(&parent_card).await {
-                    Ok(cwd) => cwd,
-                    Err(e) => {
-                        return err(ErrorCode::Unavailable, "worktree_missing", e.to_string());
-                    }
-                },
-            };
-            let given = if args.cwd.is_some() {
-                "the cwd you passed"
-            } else {
-                "this thread's folder (no cwd was passed)"
-            };
-            // The folder the thread is created in: `~` expanded on this host, as creation does.
-            let root = goat2_host_worktree::home_path::expand_home_path(&root);
-            let shown = root.display();
-            if let Some(refusal) =
-                goat2_host_ports::core::worktree_folder::worktree_folder_refusal(
-                    &root,
-                    &format!("isolation \"worktree\" checks out {given}."),
-                    "not_a_git_repository",
-                    || format!(
-                        "isolation \"worktree\" needs a folder inside a Git repository, and {given}, {shown}, is not one. Nothing was started. Pass a cwd inside a repository, or leave out isolation to work in the folder itself."
-                    ),
-                )
-                .await
-            {
-                return refusal;
-            }
-        }
         // A bot's own delegation (GOAT2_BOT_WATCHDOG, on by default): its work ledger decides first
         // (maxLanes FIFO, STOPPED_AGAIN, JOINED_NOTE, fan-out pause). The lane is freed on any
         // return before the child accepted its task.
@@ -536,16 +525,7 @@ impl McpSurface {
                 .clone()
                 .unwrap_or_else(|| new_id("call"))
         ));
-        let child_cwd = match args.cwd.clone() {
-            Some(explicit) => explicit,
-            None => match crate::worktree::wiring::resolve_thread_cwd(&parent).await {
-                Ok(cwd) => cwd,
-                Err(e) => {
-                    return err(ErrorCode::Unavailable, "worktree_missing", e.to_string());
-                }
-            },
-        };
-        let child_root = std::path::PathBuf::from(&child_cwd);
+        let child_root = goat2_host_worktree::home_path::expand_home_path(&child_cwd);
         // An explicit cwd files the child under the project that holds it (MCP-T3 S6).
         let child_project =
             match crate::mcp::remote_dispatch::place_project(self, None, args.cwd.as_deref()) {

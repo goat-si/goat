@@ -642,7 +642,7 @@ impl Inner {
         }
     }
 
-    pub(super) fn on_line(&self, generation: u64, line: &str) {
+    pub(super) fn on_line(self: &Arc<Self>, generation: u64, line: &str) {
         if generation != self.generation.load(Ordering::SeqCst) {
             return;
         }

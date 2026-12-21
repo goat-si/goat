@@ -1,6 +1,18 @@
 package si.goat.mobile.navigation
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import si.goat.mobile.core.models.CoreConnectionState
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.models.LibrarySectionId
+import si.goat.mobile.core.models.WorkspaceSnapshot
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -294,4 +306,79 @@ private fun rowIcon(row: AccountMenuRow): Painter = when (row) {
     AccountMenuRow.USAGE -> painterResource(R.drawable.ic_goat_usage)
     AccountMenuRow.SETTINGS -> painterResource(R.drawable.ic_goat_settings)
     AccountMenuRow.PAIR_MACHINE -> rememberVectorPainter(Icons.Outlined.QrCodeScanner)
+}
+
+/** RN AccountMenuPopover over the whole workspace (AccountMenuPopover.tsx:109-355). */
+@Composable
+internal fun WorkspaceAccountMenu(
+    open: Boolean,
+    onClose: () -> Unit,
+    navigator: GoatNavigator,
+    coreClient: GoatCoreClient,
+    hooks: WorkspaceComposerHooks,
+) {
+    var pickingMachine by rememberSaveable { mutableStateOf(false) }
+    val close = {
+        pickingMachine = false
+        onClose()
+    }
+    val topKey = navigator.stack.lastOrNull()?.key
+    var openedOver by remember { mutableStateOf(topKey) }
+    LaunchedEffect(open) { if (open) openedOver = topKey }
+    LaunchedEffect(topKey) { if (open && topKey != openedOver) close() }
+    if (!open) return
+    val snapshot by coreClient.workspace.collectAsStateWithLifecycle()
+    BackHandler { close() }
+    val hosts = snapshot.hosts
+    val openPrCount = snapshot.librarySections.firstOrNull { it.id == LibrarySectionId.PULL_REQUESTS }?.itemCount ?: 0
+    AccountMenuPopover(
+        rows = accountMenuRows(navigator::canOpen, hosts.size),
+        status = machineStatus(hosts),
+        hosts = hosts,
+        mediaStudioBadge = mediaStudioBadge(hosts, hooks.selectedMachineId),
+        pairedHostsBadge = hosts.size,
+        pickingMachine = pickingMachine,
+        onPickingMachineChange = { pickingMachine = it },
+        onClose = close,
+        onRow = { row ->
+            val mediaTarget = mediaStudioTarget(hosts, hooks.selectedMachineId)
+            if (row == AccountMenuRow.MEDIA_STUDIO && mediaTarget == null) {
+                pickingMachine = true
+            } else {
+                close()
+                openAccountMenuRow(navigator, row, mediaTarget)
+            }
+        },
+        onPickMachine = { host ->
+            close()
+            navigator.navigate(GoatRoute.MediaStudio(host.id))
+        },
+        pullRequestsBadge = openPrCount,
+    )
+}
+
+private fun openAccountMenuRow(navigator: GoatNavigator, row: AccountMenuRow, mediaTarget: String?) {
+    fun page(name: GoatRouteName) = openSettingsPage(navigator, name)
+    when (row) {
+        AccountMenuRow.ACCOUNT -> page(GoatRouteName.SettingsAccount)
+        AccountMenuRow.PAIRED_HOSTS -> page(GoatRouteName.SettingsEnvironments)
+        AccountMenuRow.PULL_REQUESTS -> navigator.navigate(GoatRoute.PullRequests)
+        AccountMenuRow.MEDIA_STUDIO -> mediaTarget?.let { navigator.navigate(GoatRoute.MediaStudio(it)) }
+        AccountMenuRow.USAGE -> page(GoatRouteName.SettingsUsage)
+        AccountMenuRow.SETTINGS -> navigator.navigate(GoatRoute.Settings)
+        AccountMenuRow.PAIR_MACHINE -> page(GoatRouteName.SettingsEnvironmentNew)
+    }
+}
+
+/** RN thread routes name the machine; preserve environmentId even for archived/remote threads (`S1-04`). */
+internal fun threadRefFor(threadId: String, snapshot: WorkspaceSnapshot): GoatThreadRef {
+    val matched = snapshot.threads.firstOrNull { it.id == threadId }
+    val parsed = RustWave2WireAndFindAdapter.parseHostScopedId(threadId)
+    val resolvedEnv = matched?.environmentId?.takeIf { it.isNotBlank() }
+        ?: parsed.environmentId?.takeIf { it.isNotBlank() }
+        ?: (snapshot.connectionState as? CoreConnectionState.Connected)?.environmentId?.takeIf { it.isNotBlank() }
+        ?: snapshot.hosts.firstOrNull { it.isActive }?.id
+        ?: ""
+    val resolvedTid = if (parsed.isScoped && parsed.threadId.isNotBlank()) parsed.threadId else threadId
+    return GoatThreadRef(environmentId = resolvedEnv, threadId = resolvedTid)
 }

@@ -30,6 +30,7 @@ pub mod webhook_dry_run;
 mod webhook_model;
 pub mod webhook_routing;
 pub mod webhook_template;
+pub mod webhook_transfer;
 pub mod ws_app_events;
 pub mod ws_webhooks;
 

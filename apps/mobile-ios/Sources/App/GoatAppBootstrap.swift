@@ -246,6 +246,7 @@ public final class GoatAppBootstrap: @unchecked Sendable {
     public let suspensionCoordinator: SerialSuspensionCoordinator
     public let suspensionDriver: GoatSuspensionDriver
     public let crashCaptureManager: CrashCaptureManager
+    public private(set) var memoryPressureHandler: GoatMemoryPressureHandler!
 
     private let keychainBackend: any KeychainStorageBackend
     private let localCatalogMetadataProvider: any LocalCatalogMetadataProvider
@@ -303,7 +304,9 @@ public final class GoatAppBootstrap: @unchecked Sendable {
         lowPowerModeProvider: @escaping @Sendable () -> Bool = { ProcessInfo.processInfo.isLowPowerModeEnabled },
         onQuiesceMark: (@Sendable (_ markMs: Int, _ lowPowerMode: Bool) -> Void)? = nil,
         onLowPowerModeChanged: (@Sendable (_ lowPowerMode: Bool) -> Void)? = nil,
-        crashCaptureManager: CrashCaptureManager? = nil
+        crashCaptureManager: CrashCaptureManager? = nil,
+        threadSessionBridge: RustThreadSessionBridge = .shared,
+        memoryWarningNotificationName: Notification.Name? = GoatMemoryPressureHandler.defaultMemoryWarningNotificationName
     ) {
         self.identity = identity
         self.protectedDataGate = protectedDataGate
@@ -356,6 +359,17 @@ public final class GoatAppBootstrap: @unchecked Sendable {
             onLowPowerModeChanged: { [weak self] lowPowerMode in
                 self?.handleLowPowerModeChanged(lowPowerMode)
             }
+        )
+        self.memoryPressureHandler = GoatMemoryPressureHandler(
+            threadSessionBridge: threadSessionBridge,
+            liveClientTrim: { [weak self] in
+                guard let live = self?.existingLiveClientIfInitialized() as? any LiveMemoryTrimClient else {
+                    return NativeTrimReport(freedBytes: 0)
+                }
+                return live.trimMemoryForSystemWarning()
+            },
+            notificationCenter: notificationCenter,
+            memoryWarningNotificationName: memoryWarningNotificationName
         )
     }
 
@@ -429,33 +443,28 @@ public final class GoatAppBootstrap: @unchecked Sendable {
         suspensionCoordinator.backgroundTimeExpiring()
     }
 
+    /// Schedules an off-`@MainActor`, deduplicated memory-warning trim for UIKit lifecycle callbacks.
+    public func scheduleMemoryWarningTrim(urlCache: URLCache = .shared) {
+        memoryPressureHandler.scheduleMemoryWarningTrim(urlCache: urlCache)
+    }
+
     /// Responds to iOS `applicationDidReceiveMemoryWarning` (Cat 7 P0):
     /// - Calls `bridge.trimMemory()` + attachment preview eviction ONLY if `LiveGoatCoreClient` is
     ///   already initialized (never opens SQLite pre-cutover).
-    /// - Evicts `URLCache` cached responses.
-    /// - Clears volatile markdown/inline/attributed parser caches and bot avatar image cache.
+    /// - Evicts inactive `RustThreadSessionBridge` sessions while preserving the active foreground surface.
+    /// - Evicts `URLCache` cached responses, decoded images, volatile markdown/inline/attributed
+    ///   parser caches, scrollback caches, and bot avatar / sent attachment caches.
     @discardableResult
     public func handleMemoryWarning(urlCache: URLCache = .shared) -> NativeTrimReport {
-        let report: NativeTrimReport
-        if let live = existingLiveClientIfInitialized() as? any LiveMemoryTrimClient {
-            report = live.trimMemoryForSystemWarning()
-        } else {
-            report = NativeTrimReport(freedBytes: 0)
-        }
-        urlCache.removeAllCachedResponses()
-        Self.clearVolatileParserCaches()
-        Task {
-            await BotAvatarImageCache.shared.clear()
-        }
-        GoatCoreLog.info("Memory warning handled: trimmed=\(report.freedBytes) urlCacheCleared=true parserCachesCleared=true")
-        return report
+        let report = memoryPressureHandler.handleMemoryWarning(urlCache: urlCache)
+        return NativeTrimReport(freedBytes: report.nativeTrimFreedBytes)
     }
 
     /// Clears process-wide volatile markdown and attributed-string parser caches.
     public static func clearVolatileParserCaches() {
-        InlineMarkdownParser.resetCacheForTesting()
-        MarkdownBlockParser.resetCacheForTesting()
-        ThreadInlineMarkdownRenderer.resetAttributedCacheForTesting()
+        InlineMarkdownParser.trimMemory()
+        MarkdownBlockParser.trimMemory()
+        ThreadInlineMarkdownRenderer.trimMemory()
     }
 
     private func handleQuiesceMark(markMs: Int, lowPowerMode: Bool) {

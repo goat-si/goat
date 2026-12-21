@@ -24,6 +24,21 @@ pub(crate) async fn dispatch(
     request: &Map<String, Value>,
     upload_roots: &[PathBuf],
 ) -> Value {
+    if matches!(
+        op,
+        "click"
+            | "hover"
+            | "type_text"
+            | "press_key"
+            | "scroll"
+            | "set_value"
+            | "drag"
+            | "select"
+            | "select_text"
+    ) && let Err(refusal) = super::paint_guard::verify_tab_painted(handle).await
+    {
+        return refusal;
+    }
     super::witness::with_action_witness(
         handle,
         op,

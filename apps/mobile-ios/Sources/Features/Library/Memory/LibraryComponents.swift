@@ -3,6 +3,7 @@ import SwiftUI
 /// Connected machines management inset-grouped section (`cornerRadius: 24`, `groupedCard`, `1px` outer border).
 public struct ConnectedMachinesSettingsCard: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     public let machines: [MachineSummary]
     public let activeMachineID: String?
     public let onManageHosts: () -> Void
@@ -21,10 +22,11 @@ public struct ConnectedMachinesSettingsCard: View {
     }
 
     public var body: some View {
-        RNInsetListSection(title: "Connected machines") {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        RNInsetListSection(title: GoatL10n.string(.libraryConnectedMachines, locale: effectiveLocale)) {
             VStack(alignment: .leading, spacing: 0) {
                 if machines.isEmpty {
-                    Text("No paired machines yet. Pair a computer to sync bots and threads.")
+                    Text(GoatL10n.string(.libraryNoPairedMachines, locale: effectiveLocale))
                         .font(GoatTokens.Typography.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .padding(16)
@@ -66,8 +68,8 @@ public struct ConnectedMachinesSettingsCard: View {
                     .frame(height: 1)
 
                 HStack(spacing: 8) {
-                    GoatPrimaryButton("Pair machine", systemImage: "plus", action: onPairNew)
-                    GoatCardActionButton("Switch / Manage", systemImage: "desktopcomputer", action: onManageHosts)
+                    GoatPrimaryButton(GoatL10n.string(.actionPairMachine, locale: effectiveLocale), systemImage: "plus", action: onPairNew)
+                    GoatCardActionButton(GoatL10n.string(.librarySwitchManage, locale: effectiveLocale), systemImage: "desktopcomputer", action: onManageHosts)
                     Spacer(minLength: 0)
                 }
                 .padding(14)
@@ -128,6 +130,7 @@ public struct NotificationPrivacySettingsCard: View {
 /// Appearance preference inset-grouped section (`System` / `Light` / `Dark`).
 public struct AppearanceSettingsCard: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     public let selectedPreference: AppearancePreference
     public let onSelect: (AppearancePreference) -> Void
 
@@ -140,10 +143,16 @@ public struct AppearanceSettingsCard: View {
     }
 
     public var body: some View {
-        RNInsetListSection(title: "Appearance") {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        RNInsetListSection(title: GoatL10n.string(.settingsAppearance, locale: effectiveLocale)) {
             ForEach(Array(AppearancePreference.allCases.enumerated()), id: \.element.id) { index, preference in
+                let preferenceTitle: String = switch preference {
+                case .system: GoatL10n.string(.settingsThemeSystem, locale: effectiveLocale)
+                case .light: GoatL10n.string(.settingsThemeLight, locale: effectiveLocale)
+                case .dark: GoatL10n.string(.settingsThemeDark, locale: effectiveLocale)
+                }
                 GoatFlatChoiceRow(
-                    title: preference.rawValue,
+                    title: preferenceTitle,
                     isSelected: selectedPreference == preference
                 ) {
                     onSelect(preference)

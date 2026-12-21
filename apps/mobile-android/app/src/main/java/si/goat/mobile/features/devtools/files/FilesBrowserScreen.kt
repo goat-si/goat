@@ -1,5 +1,8 @@
 package si.goat.mobile.features.devtools.files
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -231,7 +234,7 @@ fun FilesBrowserScreen(
                             icon = Icons.Rounded.Search,
                             headline = "No files found",
                             detail = "Try a different search.",
-                            primaryLabel = "Clear search",
+                            primaryLabel = stringResource(R.string.fleet_clear),
                             onPrimaryClick = { viewModel.updateSearchQuery("") },
                         )
                     }
@@ -304,7 +307,7 @@ fun FilesBrowserScreen(
                             icon = Icons.Rounded.Warning,
                             headline = "Files unavailable",
                             detail = tState.message,
-                            primaryLabel = "Try again",
+                            primaryLabel = stringResource(R.string.bot_roster_retry),
                             onPrimaryClick = viewModel::load,
                         )
                     }
@@ -346,7 +349,7 @@ fun FilesBrowserScreen(
                                         icon = Icons.Rounded.Warning,
                                         headline = "Preview failed",
                                         detail = pState.message,
-                                        primaryLabel = "Retry",
+                                        primaryLabel = stringResource(R.string.library_rn_1c79d42e902ff431),
                                         onPrimaryClick = viewModel::retryFilePreview,
                                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                                     )
@@ -495,12 +498,12 @@ fun FilesBrowserScreen(
                         }
                     },
                 ) {
-                    Text("Create", color = colors.foreground)
+                    Text(stringResource(R.string.bot_roster_create), color = colors.foreground)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { newFolderDialogOpen = false }) {
-                    Text("Cancel", color = colors.foregroundMuted)
+                    Text(stringResource(R.string.bot_roster_cancel), color = colors.foregroundMuted)
                 }
             },
         )

@@ -14,9 +14,15 @@ public struct BotStatusLine: Sendable, Equatable {
         self.subtitle = subtitle
     }
 
-    public static func resolve(_ bot: BotRosterItem, isMain: Bool, now: Date, machines: [MachineSummary]) -> BotStatusLine {
+    public static func resolve(
+        _ bot: BotRosterItem,
+        isMain: Bool,
+        now: Date,
+        machines: [MachineSummary],
+        locale: Locale = GoatL10n.activeLocale
+    ) -> BotStatusLine {
         let machineName = machineLabel(bot.machineID, machines: machines)
-        return resolve(bot, isMain: isMain, now: now, resolvedMachineName: machineName)
+        return resolve(bot, isMain: isMain, now: now, resolvedMachineName: machineName, locale: locale)
     }
 
     /// O(1) machine-name lookup overload for multi-machine rosters (avoids O(B × M) scans across 19+ machines).
@@ -24,25 +30,27 @@ public struct BotStatusLine: Sendable, Equatable {
         _ bot: BotRosterItem,
         isMain: Bool,
         now: Date,
-        machineNamesByID: [String: String]
+        machineNamesByID: [String: String],
+        locale: Locale = GoatL10n.activeLocale
     ) -> BotStatusLine {
         let raw = machineNamesByID[bot.machineID]
         let machineName = (raw?.isEmpty == false) ? raw! : "Paired machine"
-        return resolve(bot, isMain: isMain, now: now, resolvedMachineName: machineName)
+        return resolve(bot, isMain: isMain, now: now, resolvedMachineName: machineName, locale: locale)
     }
 
     private static func resolve(
         _ bot: BotRosterItem,
         isMain: Bool,
         now: Date,
-        resolvedMachineName: String
+        resolvedMachineName: String,
+        locale: Locale
     ) -> BotStatusLine {
         let waiting = bot.needsYou || bot.activityState == .needsAttention
         let needsYou = waiting || bot.ownedAskCount > 0
         let working = !needsYou && bot.activityState == .working
         let subtitle: String
         if waiting {
-            subtitle = "Needs you · \(resolvedMachineName)"
+            subtitle = "\(GoatL10n.string(.inboxNeedsYou, locale: locale)) · \(resolvedMachineName)"
         } else if bot.ownedAskCount > 0 {
             subtitle = bot.ownedAskCount == 1 ? "1 item needs you" : "\(bot.ownedAskCount) items need you"
         } else if working {

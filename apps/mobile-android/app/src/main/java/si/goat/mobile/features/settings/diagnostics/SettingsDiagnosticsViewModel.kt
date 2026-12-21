@@ -8,6 +8,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import si.goat.mobile.core.models.ThreadSummary
+import si.goat.mobile.features.settings.RustWave2SettingsAdapter
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -63,13 +65,29 @@ object SettingsThreadStreamDiagnosticsRegistry : SettingsStreamDiagnosticsSource
     private val entries = LinkedHashMap<String, String>()
 
     fun record(threadId: String, formattedBlock: String) {
+        val scrubbed = RustWave2SettingsAdapter.redactDiagnosticsText(formattedBlock)
         synchronized(lock) {
             entries.remove(threadId)
-            entries[threadId] = formattedBlock
+            entries[threadId] = scrubbed
             while (entries.size > 20) {
                 val oldest = entries.keys.firstOrNull() ?: break
                 entries.remove(oldest)
             }
+        }
+    }
+
+    fun recordWorkspaceThreads(threads: List<ThreadSummary>) {
+        for (thread in threads.take(20)) {
+            val env = thread.environmentId.ifBlank { "local" }
+            val status = when {
+                thread.isRunning -> "running"
+                thread.isArchived -> "archived"
+                else -> "idle"
+            }
+            record(
+                thread.id,
+                "thread=${thread.id} env=$env state=$status unread=${thread.unreadCount} updatedMs=${thread.updatedEpochMs}",
+            )
         }
     }
 
@@ -114,7 +132,7 @@ object SettingsDiagnosticsCopy {
             "The system crash history could not be read."
     }
 
-    /** RN crash-log-model.ts:72-84. */
+    /** RN crash-log-model.ts:72-84, scrubbed through Rust `wire_redact_diagnostics_text`. */
     fun formatCrashReport(
         records: List<SettingsCrashRecord>,
         version: String,
@@ -122,7 +140,7 @@ object SettingsDiagnosticsCopy {
     ): String {
         val header = "GOAT $version ($build)"
         if (records.isEmpty()) return "$header\nNo startup crashes recorded."
-        return buildString {
+        val raw = buildString {
             append(header)
             records.forEach { record ->
                 append("\n\n--- ")
@@ -131,9 +149,10 @@ object SettingsDiagnosticsCopy {
                 append(record.detail)
             }
         }
+        return RustWave2SettingsAdapter.redactDiagnosticsText(raw)
     }
 
-    /** RN SettingsDiagnosticsRouteScreen.tsx:112. */
+    /** RN SettingsDiagnosticsRouteScreen.tsx:112, scrubbed through Rust `wire_redact_diagnostics_text`. */
     fun formatStreamReport(
         streamLines: List<String>,
         version: String,
@@ -141,8 +160,12 @@ object SettingsDiagnosticsCopy {
         copiedAtIso: String,
     ): String {
         val body = if (streamLines.isEmpty()) "No active thread streams." else streamLines.joinToString("\n\n")
-        return "GOAT $version ($build), copied $copiedAtIso\n\n$body"
+        return RustWave2SettingsAdapter.redactDiagnosticsText("GOAT $version ($build), copied $copiedAtIso\n\n$body")
     }
+
+    /** Scrubs structured JSON diagnostics payloads through Rust `wire_redact_diagnostics_json`. */
+    fun formatRedactedJsonReport(rawJson: String): String =
+        RustWave2SettingsAdapter.redactDiagnosticsJson(rawJson)
 
     fun isoUtc(timestampMillis: Long): String {
         val format = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)

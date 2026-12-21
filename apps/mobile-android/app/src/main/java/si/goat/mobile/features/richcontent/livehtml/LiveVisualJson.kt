@@ -1,9 +1,12 @@
 package si.goat.mobile.features.richcontent.livehtml
 
+import si.goat.mobile.features.richcontent.genui.GenUiJsonValue
+import si.goat.mobile.features.richcontent.genui.parseStrictGenUiJson
+
 /**
- * Pure-Kotlin strict RFC 8259 JSON parser & inline-script-safe JSON serializer so bridge message
- * parsing, patch script escaping, and theme script serialization run identically in JVM unit tests
- * and on Android without `org.json` leniency or Android stub failures.
+ * Inline-script-safe JSON serializer + strict RFC 8259 JSON object reader delegating to the
+ * shared iterative [parseStrictGenUiJson] parser so bridge message parsing, patch script escaping,
+ * and Wave-2 FFI JSON envelopes run identically in JVM tests and on Android with zero reflection.
  */
 internal fun serializeScriptValue(value: Any?): String {
     val sb = StringBuilder()
@@ -89,175 +92,32 @@ private fun appendEscapedScriptJsonString(sb: StringBuilder, value: String) {
 }
 
 internal fun parseStrictJsonObject(raw: String): Map<String, Any?>? {
-    val parser = StrictJsonParser(raw)
-    val value = parser.parseRootObject() ?: return null
-    parser.skipWhitespace()
-    return if (parser.isAtEnd()) value else null
+    val root = runCatching {
+        parseStrictGenUiJson(raw, maxBytes = Int.MAX_VALUE, maxDepth = 32)
+    }.getOrNull() as? GenUiJsonValue.Obj ?: return null
+    @Suppress("UNCHECKED_CAST")
+    return toPlainJsonValue(root) as? Map<String, Any?>
 }
 
-private class StrictJsonParser(private val text: String) {
-    private var pos = 0
+private val NON_FINITE_SENTINEL = Any()
 
-    fun isAtEnd(): Boolean = pos >= text.length
-
-    fun skipWhitespace() {
-        while (pos < text.length) {
-            when (text[pos]) {
-                ' ', '\t', '\r', '\n' -> pos++
-                else -> return
-            }
+private fun toPlainJsonValue(value: GenUiJsonValue): Any? = when (value) {
+    GenUiJsonValue.Null -> null
+    is GenUiJsonValue.Bool -> value.value
+    is GenUiJsonValue.Num -> value.value ?: NON_FINITE_SENTINEL
+    is GenUiJsonValue.Str -> value.value
+    is GenUiJsonValue.Arr -> ArrayList<Any?>(value.items.size).apply {
+        for (item in value.items) {
+            val converted = toPlainJsonValue(item)
+            if (converted === NON_FINITE_SENTINEL) return NON_FINITE_SENTINEL
+            add(converted)
         }
     }
-
-    fun parseRootObject(): Map<String, Any?>? {
-        skipWhitespace()
-        if (pos >= text.length || text[pos] != '{') return null
-        return parseObject(depth = 0)
-    }
-
-    private fun parseValue(depth: Int): Any? {
-        if (depth > 32) return PARSE_ERROR
-        skipWhitespace()
-        if (pos >= text.length) return PARSE_ERROR
-        return when (text[pos]) {
-            '{' -> parseObject(depth + 1) ?: PARSE_ERROR
-            '[' -> parseArray(depth + 1) ?: PARSE_ERROR
-            '"' -> parseString() ?: PARSE_ERROR
-            't' -> parseLiteral("true", true)
-            'f' -> parseLiteral("false", false)
-            'n' -> parseLiteral("null", null)
-            '-', in '0'..'9' -> parseNumber() ?: PARSE_ERROR
-            else -> PARSE_ERROR
+    is GenUiJsonValue.Obj -> LinkedHashMap<String, Any?>(value.entries.size).apply {
+        for ((k, v) in value.entries) {
+            val converted = toPlainJsonValue(v)
+            if (converted === NON_FINITE_SENTINEL) return NON_FINITE_SENTINEL
+            put(k, converted)
         }
-    }
-
-    private fun parseObject(depth: Int): Map<String, Any?>? {
-        if (depth > 32 || pos >= text.length || text[pos] != '{') return null
-        pos++ // '{'
-        skipWhitespace()
-        val result = LinkedHashMap<String, Any?>()
-        if (pos < text.length && text[pos] == '}') {
-            pos++
-            return result
-        }
-        while (true) {
-            skipWhitespace()
-            if (pos >= text.length || text[pos] != '"') return null
-            val key = parseString() ?: return null
-            skipWhitespace()
-            if (pos >= text.length || text[pos] != ':') return null
-            pos++
-            val value = parseValue(depth + 1)
-            if (value === PARSE_ERROR) return null
-            result[key] = value
-            skipWhitespace()
-            if (pos >= text.length) return null
-            when (text[pos]) {
-                ',' -> pos++
-                '}' -> {
-                    pos++
-                    return result
-                }
-                else -> return null
-            }
-        }
-    }
-
-    private fun parseArray(depth: Int): List<Any?>? {
-        if (depth > 32 || pos >= text.length || text[pos] != '[') return null
-        pos++ // '['
-        skipWhitespace()
-        val result = mutableListOf<Any?>()
-        if (pos < text.length && text[pos] == ']') {
-            pos++
-            return result
-        }
-        while (true) {
-            val value = parseValue(depth + 1)
-            if (value === PARSE_ERROR) return null
-            result.add(value)
-            skipWhitespace()
-            if (pos >= text.length) return null
-            when (text[pos]) {
-                ',' -> pos++
-                ']' -> {
-                    pos++
-                    return result
-                }
-                else -> return null
-            }
-        }
-    }
-
-    private fun parseString(): String? {
-        if (pos >= text.length || text[pos] != '"') return null
-        pos++ // opening quote
-        val sb = StringBuilder()
-        while (pos < text.length) {
-            val ch = text[pos++]
-            when {
-                ch == '"' -> return sb.toString()
-                ch == '\\' -> {
-                    if (pos >= text.length) return null
-                    when (val esc = text[pos++]) {
-                        '"' -> sb.append('"')
-                        '\\' -> sb.append('\\')
-                        '/' -> sb.append('/')
-                        'b' -> sb.append('\b')
-                        'f' -> sb.append('\u000C')
-                        'n' -> sb.append('\n')
-                        'r' -> sb.append('\r')
-                        't' -> sb.append('\t')
-                        'u' -> {
-                            if (pos + 4 > text.length) return null
-                            val hex = text.substring(pos, pos + 4)
-                            val code = hex.toIntOrNull(16) ?: return null
-                            pos += 4
-                            sb.append(code.toChar())
-                        }
-                        else -> return null
-                    }
-                }
-                ch.code < 0x20 -> return null
-                else -> sb.append(ch)
-            }
-        }
-        return null
-    }
-
-    private fun parseLiteral(literal: String, value: Any?): Any? {
-        if (!text.regionMatches(pos, literal, 0, literal.length)) return PARSE_ERROR
-        pos += literal.length
-        return value
-    }
-
-    private fun parseNumber(): Double? {
-        val start = pos
-        if (pos < text.length && text[pos] == '-') pos++
-        if (pos >= text.length) return null
-        if (text[pos] == '0') {
-            pos++
-        } else if (text[pos] in '1'..'9') {
-            while (pos < text.length && text[pos] in '0'..'9') pos++
-        } else {
-            return null
-        }
-        if (pos < text.length && text[pos] == '.') {
-            pos++
-            if (pos >= text.length || text[pos] !in '0'..'9') return null
-            while (pos < text.length && text[pos] in '0'..'9') pos++
-        }
-        if (pos < text.length && (text[pos] == 'e' || text[pos] == 'E')) {
-            pos++
-            if (pos < text.length && (text[pos] == '+' || text[pos] == '-')) pos++
-            if (pos >= text.length || text[pos] !in '0'..'9') return null
-            while (pos < text.length && text[pos] in '0'..'9') pos++
-        }
-        val parsed = text.substring(start, pos).toDoubleOrNull() ?: return null
-        return if (parsed.isFinite()) parsed else null
-    }
-
-    private companion object {
-        val PARSE_ERROR = Any()
     }
 }

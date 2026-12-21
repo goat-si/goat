@@ -1,6 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { analyzeRustSource, analyzePlaceholderSource, analyzeSource, staleAllowlistFindings, stalePlaceholderWaitStateFindings } from './ratchets.ts';
+import { RATCHET_DESCRIPTIONS, RATCHET_IDS, analyzeRustSource, analyzePlaceholderSource, analyzeSource, staleAllowlistFindings, stalePlaceholderWaitStateFindings } from './ratchets.ts';
+import {
+  ANDROID_GLYPH_EXCLUDED_FILES,
+  IOS_GLYPH_EXCLUDED_FILES,
+  NATIVE_MOBILE_DESCRIPTIONS,
+  NATIVE_MOBILE_MAX_FILE_LINES,
+  NATIVE_MOBILE_RATCHET_IDS,
+  analyzeNativeMobileSource,
+} from './ratchet-native-mobile.ts';
 import { analyzeMobileSource, rustModuleDeclarations, rustTestOnlyFiles } from './ratchet-source.ts';
 import { SPAWN_GUARD_ALLOWLIST } from './spawn-guard-allowlist.ts';
 import { windowsSpawnFindings } from './ratchet-windows-spawns.ts';
@@ -465,5 +473,175 @@ test('prompt-budget listed contract schemas equal the Rust catalog listing (prom
     assert.equal(sha, snapshot.listedContractSchemaSha256[name], `${name}: TS listed schema differs from the Rust catalog`);
     const bytes = measured.find(f => f.detail.startsWith(`${name} (`))?.weight;
     assert.equal(bytes, snapshot.tools[name], `${name}: ratchet bytes differ from prompt_budget.json`);
+  }
+});
+
+test('ios-swift-file-lines-over-800 flags non-glyph Swift files >= 800 lines under apps/mobile-ios/Sources', () => {
+  const check = (file: string, lines: number) =>
+    analyzeNativeMobileSource(file, 'let x = 1\n'.repeat(lines))
+      .filter(f => f.ratchet === 'ios-swift-file-lines-over-800')
+      .map(f => [f.file, f.line]);
+
+  assert.equal(NATIVE_MOBILE_MAX_FILE_LINES, 800);
+  assert.deepEqual(check('apps/mobile-ios/Sources/Features/Threads/BigView.swift', 799), []);
+  assert.deepEqual(check('apps/mobile-ios/Sources/Features/Threads/BigView.swift', 800), [
+    ['apps/mobile-ios/Sources/Features/Threads/BigView.swift', 800],
+  ]);
+  assert.deepEqual(check('apps/mobile-ios/Sources/Core/BigClient.swift', 950), [
+    ['apps/mobile-ios/Sources/Core/BigClient.swift', 950],
+  ]);
+  // Excluded pure vector glyph files never trigger even when >= 800 lines.
+  for (const glyphFile of IOS_GLYPH_EXCLUDED_FILES) {
+    assert.deepEqual(check(glyphFile, 1900), [], glyphFile);
+  }
+  assert.equal(IOS_GLYPH_EXCLUDED_FILES.has('apps/mobile-ios/Sources/DesignSystem/GoatProviderGlyph.swift'), true);
+  assert.equal(IOS_GLYPH_EXCLUDED_FILES.has('apps/mobile-ios/Sources/DesignSystem/GoatFileEntryGlyph.swift'), true);
+  // A file with a glyph basename placed outside the exact allowlisted path still counts.
+  assert.equal(check('apps/mobile-ios/Sources/Features/Fake/GoatProviderGlyph.swift', 800).length, 1);
+  // Tests, non-Swift files, and paths outside Sources/ are out of scope.
+  for (const outOfScope of [
+    'apps/mobile-ios/Tests/BigTest.swift',
+    'apps/mobile-ios/Sources/DesignSystem/Readme.md',
+    'apps/mobile/src/Big.swift',
+  ]) {
+    assert.deepEqual(check(outOfScope, 1200), [], outOfScope);
+  }
+});
+
+test('android-kotlin-file-lines-over-800 flags non-glyph Kotlin files >= 800 lines under si/goat/mobile', () => {
+  const check = (file: string, lines: number) =>
+    analyzeNativeMobileSource(file, 'val x = 1\n'.repeat(lines))
+      .filter(f => f.ratchet === 'android-kotlin-file-lines-over-800')
+      .map(f => [f.file, f.line]);
+
+  assert.deepEqual(check('apps/mobile-android/app/src/main/java/si/goat/mobile/features/threads/BigScreen.kt', 799), []);
+  assert.deepEqual(check('apps/mobile-android/app/src/main/java/si/goat/mobile/features/threads/BigScreen.kt', 800), [
+    ['apps/mobile-android/app/src/main/java/si/goat/mobile/features/threads/BigScreen.kt', 800],
+  ]);
+  // Excluded pure vector glyph file never triggers even when >= 800 lines.
+  for (const glyphFile of ANDROID_GLYPH_EXCLUDED_FILES) {
+    assert.deepEqual(check(glyphFile, 1700), [], glyphFile);
+  }
+  assert.equal(
+    ANDROID_GLYPH_EXCLUDED_FILES.has(
+      'apps/mobile-android/app/src/main/java/si/goat/mobile/designsystem/components/GoatProviderGlyph.kt',
+    ),
+    true,
+  );
+  // A file with the same basename outside the exact excluded path still counts.
+  assert.equal(
+    check('apps/mobile-android/app/src/main/java/si/goat/mobile/features/Fake/GoatProviderGlyph.kt', 800).length,
+    1,
+  );
+  // Tests and files outside si/goat/mobile/ are out of scope.
+  for (const outOfScope of [
+    'apps/mobile-android/app/src/test/java/si/goat/mobile/BigTest.kt',
+    'apps/mobile-android/app/src/androidTest/java/si/goat/mobile/BigTest.kt',
+    'apps/mobile-android/app/src/main/java/other/pkg/Big.kt',
+    'apps/mobile-android/app/src/main/java/si/goat/mobile/Big.java',
+  ]) {
+    assert.deepEqual(check(outOfScope, 1200), [], outOfScope);
+  }
+});
+
+test('android-prod-java-util-base64 flags java.util.Base64 in main Kotlin/Java code, handles templates and Java comments/text blocks', () => {
+  const lines = (file: string, source: string) =>
+    analyzeNativeMobileSource(file, source)
+      .filter(f => f.ratchet === 'android-prod-java-util-base64')
+      .map(f => f.line);
+
+  const sample = [
+    'package si.goat.mobile.core.transport',
+    'import java.util.Base64',
+    '// Avoid java.util.Base64 on minSdk 24',
+    '/** Pure Kotlin encoder (no java.util.Base64). */',
+    'val note = "java.util.Base64 is API 26+"',
+    'val raw = """java.util.Base64"""',
+    'val msg = "error: ${describe("java.util.Base64 is unsupported")}"',
+    'val escaped = "\\${java.util.Base64.getEncoder()}"',
+    'fun encode(b: ByteArray): String = java.util.Base64.getUrlEncoder().encodeToString(b)',
+    'fun decode(s: String): ByteArray = java . util . Base64.getDecoder().decode(s)',
+    'fun inTemplate(b: ByteArray) = "${java.util.Base64.getEncoder().encodeToString(b)}"',
+    'fun inRawTemplate(b: ByteArray) = """prefix ${Base64.getMimeDecoder().decode("")} suffix"""',
+    'fun wildcard(b: ByteArray) = Base64.getEncoder().encodeToString(b)',
+    'fun androidSafe(b: ByteArray) = android.util.Base64.encodeToString(b, android.util.Base64.NO_WRAP)',
+  ].join('\n');
+
+  assert.deepEqual(
+    lines('apps/mobile-android/app/src/main/java/si/goat/mobile/core/transport/Codec.kt', sample),
+    [2, 9, 10, 11, 12, 13],
+  );
+  // Java non-nested block comments containing /* and Java 17 text blocks with escaped \""" must not hide subsequent code.
+  const javaSample = [
+    '/* glob: foo/* */',
+    'import java.util.Base64;',
+    'class Legacy {',
+    '  String s = """',
+    '    escaped \\""" text with java.util.Base64',
+    '    """;',
+    '  void f() { java.util.Base64.getEncoder(); }',
+    '}',
+  ].join('\n');
+  assert.deepEqual(lines('apps/mobile-android/app/src/main/java/other/Legacy.java', javaSample), [2, 7]);
+  // Android tests and non-code assets are out of scope.
+  assert.deepEqual(lines('apps/mobile-android/app/src/test/java/si/goat/mobile/CodecTest.kt', sample), []);
+  assert.deepEqual(lines('apps/mobile-android/app/src/main/res/values/strings.xml', 'java.util.Base64'), []);
+});
+
+test('android-prod-reflection flags java.lang.reflect and Class.forName in si/goat/mobile code, handles templates and Java comments/text blocks', () => {
+  const lines = (file: string, source: string) =>
+    analyzeNativeMobileSource(file, source)
+      .filter(f => f.ratchet === 'android-prod-reflection')
+      .map(f => f.line);
+
+  const sample = [
+    'package si.goat.mobile.core.ffi',
+    'import java.lang.reflect.Proxy',
+    '// Do not call Class.forName on hot paths',
+    '/* Nested /* java.lang.reflect.Method */ comment */',
+    'val doc = "Class.forName and java.lang.reflect.Field"',
+    'val raw = """Class.forName("x")"""',
+    'val msg = "error: ${describe("Class.forName failed")}"',
+    'fun load(name: String) = Class.forName(name)',
+    'fun multiline(name: String) = Class',
+    '  .forName(name)',
+    'fun unwrap(e: Throwable) = (e as? java.lang.reflect.InvocationTargetException)?.targetException',
+    'fun inTemplate(name: String) = "${Class.forName(name)}"',
+    'fun inRawTemplate(name: String) = """prefix ${items.map { Class.forName(it) }} suffix"""',
+    'fun safe() = MyClass.forName("not java.lang.Class") + Class.forNameHelper("x")',
+  ].join('\n');
+
+  assert.deepEqual(
+    lines('apps/mobile-android/app/src/main/java/si/goat/mobile/core/ffi/Bridge.kt', sample),
+    [2, 8, 9, 11, 12, 13],
+  );
+  const javaSample = [
+    '/* path/* */',
+    'class Helper {',
+    '  String tb = """',
+    '    escaped \\""" Class.forName("ignored")',
+    '    """;',
+    '  Class<?> f() throws Exception { return Class.forName("a"); }',
+    '}',
+  ].join('\n');
+  assert.deepEqual(lines('apps/mobile-android/app/src/main/java/si/goat/mobile/core/ffi/Helper.java', javaSample), [6]);
+  // Tests and packages outside si/goat/mobile are out of scope.
+  assert.deepEqual(lines('apps/mobile-android/app/src/test/java/si/goat/mobile/BridgeTest.kt', sample), []);
+  assert.deepEqual(lines('apps/mobile-android/app/src/main/java/other/pkg/Bridge.kt', sample), []);
+});
+
+test('native mobile ratchets are registered in RATCHET_IDS, RATCHET_DESCRIPTIONS, and scripts/ratchets.json', () => {
+  const repoRoot = NodePath.resolve(NodePath.dirname(fileURLToPath(import.meta.url)), '..', '..');
+  const config = JSON.parse(NodeFS.readFileSync(NodePath.join(repoRoot, 'scripts/ratchets.json'), 'utf8')) as {
+    ratchets: Record<string, { max: number; description: string }>;
+  };
+  for (const id of NATIVE_MOBILE_RATCHET_IDS) {
+    assert.equal(RATCHET_IDS.includes(id), true, `${id} missing from RATCHET_IDS`);
+    assert.equal(RATCHET_DESCRIPTIONS[id], NATIVE_MOBILE_DESCRIPTIONS[id], `${id} description mismatch`);
+    assert.equal(config.ratchets[id]?.description, NATIVE_MOBILE_DESCRIPTIONS[id], `${id} ratchets.json description mismatch`);
+    assert.equal(typeof config.ratchets[id]?.max, 'number', `${id} missing numeric ceiling in scripts/ratchets.json`);
+  }
+  for (const glyph of [...IOS_GLYPH_EXCLUDED_FILES, ...ANDROID_GLYPH_EXCLUDED_FILES]) {
+    assert.equal(NodeFS.existsSync(NodePath.join(repoRoot, glyph)), true, `excluded glyph missing: ${glyph}`);
   }
 });

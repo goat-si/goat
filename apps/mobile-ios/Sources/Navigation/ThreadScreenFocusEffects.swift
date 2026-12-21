@@ -17,8 +17,11 @@ final class ThreadScreenFocusState {
     private(set) var visit: ThreadVisitTracker?
     private var surfaceClaim: UUID?
     private var isFocused = false
+    private var isDraftSession = false
     private var isCatchingUp = false
+    private var refreshGeneration: UInt64 = 0
     private var refreshTask: Task<Void, Never>?
+    private var wakeTask: Task<Void, Never>?
     private var wakeTimer: ThreadFocusTimer?
 
     init(clock: any ThreadFocusClock = ThreadFocusSystemClock.shared, claims: ThreadFocusSurfaceClaims = .shared) {
@@ -34,6 +37,7 @@ final class ThreadScreenFocusState {
     func gain(viewModel: ThreadDetailViewModel, isDraft: Bool, landAtLatest: @escaping @MainActor () -> Void) {
         guard !isFocused else { return }
         isFocused = true
+        isDraftSession = isDraft
         if let returnLanding {
             returnLanding.returned(.screen)
             if viewModel.isDetailLoaded { refreshOnReturn(viewModel) }
@@ -66,6 +70,7 @@ final class ThreadScreenFocusState {
     func lose() {
         guard isFocused else { return }
         isFocused = false
+        cancelPendingFocusTasks()
         returnLanding?.leave(.screen)
         if let surfaceClaim {
             claims.release(surfaceClaim)
@@ -73,11 +78,18 @@ final class ThreadScreenFocusState {
         }
     }
 
-    func appLeft() { returnLanding?.leave(.app) }
+    func appLeft() {
+        cancelPendingFocusTasks()
+        returnLanding?.leave(.app)
+    }
     func appReturned(_ viewModel: ThreadDetailViewModel) {
         returnLanding?.returned(.app)
-        if isFocused, viewModel.isDetailLoaded {
+        guard isFocused else { return }
+        if viewModel.isDetailLoaded {
             refreshOnReturn(viewModel)
+        }
+        if !isDraftSession, let list = ThreadListClientResolver.resolve(viewModel.client) {
+            scheduleWake(list: list, threadID: viewModel.threadID)
         }
     }
     func shellChanged(_ viewModel: ThreadDetailViewModel) { visit?.shellChanged(Self.visitShell(viewModel)) }
@@ -85,13 +97,30 @@ final class ThreadScreenFocusState {
     /// The reader scrolled or jumped to a find match: their own move wins over the return.
     func readerMoved() { returnLanding?.cancel() }
 
+    private func cancelPendingFocusTasks() {
+        refreshGeneration &+= 1
+        refreshTask?.cancel()
+        refreshTask = nil
+        if isCatchingUp {
+            isCatchingUp = false
+            returnLanding?.catchingUpChanged()
+        }
+        wakeTask?.cancel()
+        wakeTask = nil
+        wakeTimer?.cancel()
+        wakeTimer = nil
+    }
+
     private func refreshOnReturn(_ viewModel: ThreadDetailViewModel) {
+        refreshGeneration &+= 1
+        let gen = refreshGeneration
         refreshTask?.cancel()
         isCatchingUp = true
         returnLanding?.catchingUpChanged()
         refreshTask = Task { [weak self, weak viewModel] in
             await viewModel?.refreshSilently(afterSave: false)
-            guard let self else { return }
+            guard let self, !Task.isCancelled, self.refreshGeneration == gen else { return }
+            self.refreshTask = nil
             self.isCatchingUp = false
             self.returnLanding?.catchingUpChanged()
         }
@@ -100,16 +129,30 @@ final class ThreadScreenFocusState {
     /// RN schedules a refresh of the visited shell for a snooze that ends while the thread is shown, so the wake is
     /// visited when it takes effect (`threadVisitTracker.ts:8-27`).
     private func scheduleWake(list: any ThreadListActionsClient, threadID: String) {
-        Task { [weak self] in
-            guard let snapshot = try? await list.loadThreadListLifecycle(threadIDs: [threadID]),
-                  let wake = snapshot.lifecycle(for: threadID).snoozedUntil,
-                  let self else { return }
+        wakeTask?.cancel()
+        wakeTimer?.cancel()
+        wakeTimer = nil
+        wakeTask = Task { [weak self] in
+            let snapshot: ThreadListLifecycleSnapshot
+            do {
+                snapshot = try await list.loadThreadListLifecycle(threadIDs: [threadID])
+            } catch is CancellationError {
+                return
+            } catch {
+                GoatCoreLog.info("Thread wake schedule skipped for \(threadID): \(error.localizedDescription)")
+                return
+            }
+            guard !Task.isCancelled,
+                  let self,
+                  self.isFocused,
+                  let wake = snapshot.lifecycle(for: threadID).snoozedUntil else { return }
             let delay = wake.timeIntervalSince(self.clock.now)
             guard delay > 0 else { return }
             self.wakeTimer?.cancel()
             self.wakeTimer = self.clock.schedule(after: delay + 0.05) { [weak self] in
-                self?.wakeTimer = nil
-                self?.visit?.woke(at: wake)
+                guard let self, self.isFocused else { return }
+                self.wakeTimer = nil
+                self.visit?.woke(at: wake)
             }
         }
     }

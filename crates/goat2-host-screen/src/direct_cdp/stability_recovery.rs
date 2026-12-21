@@ -177,6 +177,7 @@ pub(crate) async fn reattach_session_once(
             tab.frame_sessions.clear();
             tab.surface_generation = tab.surface_generation.saturating_add(1);
             tab.needs_fresh_observe = true;
+            tab.paint_state.mark_unpainted();
             tab.changed.notify_waiters();
             state.sessions.remove(stale_session_id);
             state

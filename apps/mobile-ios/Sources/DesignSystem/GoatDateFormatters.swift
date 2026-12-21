@@ -101,10 +101,10 @@ public enum GoatDateFormatters {
             to: calendar.startOfDay(for: now)
         ).day ?? 0
         if days == 0 {
-            return GoatTypography.isKoreanLocale(effectiveLocale) ? "오늘" : "Today"
+            return GoatL10n.string(.commonToday, locale: effectiveLocale)
         }
         if days == 1 {
-            return GoatTypography.isKoreanLocale(effectiveLocale) ? "어제" : "Yesterday"
+            return GoatL10n.string(.commonYesterday, locale: effectiveLocale)
         }
         let template = (days > 1 && days <= 6) ? "EEEE" : "EEEMMMd"
         return cachedDayString(

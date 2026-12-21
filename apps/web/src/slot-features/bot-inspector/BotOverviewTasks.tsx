@@ -4,6 +4,8 @@
 import { lazy, Suspense, useEffect, useId, useState, type ReactNode } from "react";
 import { botTaskPullRequestsSpokenLabel, V1BotTaskPullRequestChips } from "../../surfaces.ts";
 import { HintTooltip } from "../../HintTooltip.tsx";
+import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from "../../components/ui/menu.tsx";
+import { botTaskCanDelete, deleteBotTask } from "../../host/botTaskDelete.ts";
 import { botTaskBucket, sortBotTasks, type BotTaskBucket } from "../../host/cardSelectors.ts";
 import { threadKey } from "../../host/threadIdentity.ts";
 import type { BotWorkRow } from "@goat2/contracts-rs";
@@ -17,7 +19,7 @@ import { useBotHomeCopy } from "../../bot-home/copy.ts";
 import type { TaskListState } from "../../bot-home/taskListState.ts";
 import type { TaskRowMenu } from "../../feature-sdk/slots.ts";
 import { VisibleSpin } from "./VisibleSpin.tsx";
-import { ArrowRightLeftIcon } from "../../components/solar/index.tsx";
+import { ArrowRightLeftIcon, EllipsisIcon } from "../../components/solar/index.tsx";
 import "../../bot-home/botHome.css";
 import type { HostClient } from "../../host/client.ts";
 import "../../i18n/groups/board.ts";
@@ -124,10 +126,13 @@ export function BotOverviewTasks({
   headingIcon,
   onTaskMenu,
   handoffs, client, botThreadId,
+  recoveryEnabled = false,
 }: {
   readonly handoffs?: ReadonlyMap<string, string>;
   readonly client?: HostClient;
   readonly botThreadId?: string | null;
+  /** True when this host keeps a deleted thread for 7 days, so a local task can also be removed for good. */
+  readonly recoveryEnabled?: boolean | undefined;
   readonly tasks: ReadonlyArray<ThreadCard>;
   /** The bot's work ledger rows (goat2_p7_host_events S5), only when the host keeps the ledger (host_status.botWorkLedger):
    * they name states a card cannot (queued, no progress, waiting for a usage reset) and the deliverables done. */
@@ -149,6 +154,7 @@ export function BotOverviewTasks({
   const copy = useBotHomeCopy();
   const titleId = useId();
   const [showAllDone, setShowAllDone] = useState(false);
+  const [deleteFeedback, setDeleteFeedback] = useState<string | null>(null);
   const [selected, setSelected] = useState<{ key: string; memberId: string; button: HTMLButtonElement } | null>(null);
 
   const sorted = sortBotTasks(tasks);
@@ -263,6 +269,7 @@ export function BotOverviewTasks({
         </div>
         {!loadingEmpty && total > 0 ? <span className="bh-section-count">{total}</span> : null}
       </div>
+      {deleteFeedback ? <div role="alert" className="bh-group-status-bar">{deleteFeedback}</div> : null}
       {loadingEmpty ? (
         <TasksSkeleton label={copy.tasksLoading} />
       ) : listState === "offline" && total === 0 ? (
@@ -312,13 +319,11 @@ export function BotOverviewTasks({
                   ? "var(--goat2-danger, #D83A3A)"
                   : "var(--goat2-muted, #5D5D5D)";
             return (
-              <div key={key} style={!card.machine && handoffs?.has(card.id) ? { display: "flex", alignItems: "center" } : { display: "contents" }}>
+              <div key={key} className="bh-task-action-row" data-divider={ledgerOnly.length > 0 || idx > 0 ? "true" : undefined}>
               <HintTooltip label={card.title}>
                 <button
                   type="button"
                   className="bh-group-row"
-                  style={!card.machine && handoffs?.has(card.id) ? { flex: "1 1 0%", minWidth: 0 } : undefined}
-                  data-divider={ledgerOnly.length > 0 || idx > 0 ? "true" : undefined}
                   data-task={key}
                   data-task-status={bucket}
                   aria-label={[card.title, label, peerName, botTaskPullRequestsSpokenLabel((card as TaskCardWithPullRequests).pullRequests)].filter(Boolean).join(", ")}
@@ -416,6 +421,23 @@ export function BotOverviewTasks({
                   </button>
                 </HintTooltip>
               ) : null}
+              {client ? <DropdownMenu>
+                <DropdownMenuTrigger className="bh-task-actions" aria-label={webT("botHome.tasks.actions", { title: card.title })} data-task-actions={key}><EllipsisIcon aria-hidden="true" /></DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem data-task-delete={key} onClick={() => {
+                    setDeleteFeedback(null);
+                    void deleteBotTask({ client, card, mode: "recover" }).then((result) => {
+                      if (result.status === "error" || result.status === "stop") setDeleteFeedback(result.message);
+                    });
+                  }}>{webT("botHome.tasks.delete")}</DropdownMenuItem>
+                  {recoveryEnabled && !card.machine && botTaskCanDelete(card) ? <DropdownMenuItem data-task-delete-permanent={key} onClick={() => {
+                    setDeleteFeedback(null);
+                    void deleteBotTask({ client, card, mode: "permanent" }).then((result) => {
+                      if (result.status === "error" || result.status === "stop") setDeleteFeedback(result.message);
+                    });
+                  }}>{webT("botHome.tasks.deletePermanent")}</DropdownMenuItem> : null}
+                </DropdownMenuContent>
+              </DropdownMenu> : null}
               </div>
             );
           })}

@@ -209,7 +209,7 @@ public struct GoatPrimaryButton: View {
                         .font(.system(size: 14, weight: .semibold))
                 }
                 Text(title)
-                    .font(GoatTokens.Typography.pill)
+                    .goatFont(.pill)
                     .lineLimit(1)
                     .minimumScaleFactor(GoatChromeMetrics.pillMinimumScaleFactor)
                     .allowsTightening(true)
@@ -283,7 +283,7 @@ public struct GoatSecondaryButton: View {
                         .font(.system(size: 14, weight: .medium))
                 }
                 Text(title)
-                    .font(GoatTokens.Typography.pill)
+                    .goatFont(.pill)
                     .lineLimit(1)
                     .minimumScaleFactor(GoatChromeMetrics.pillMinimumScaleFactor)
                     .allowsTightening(true)
@@ -379,6 +379,7 @@ public struct GoatIconButton: View {
 public struct GoatSearchField: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.isEnabled) private var environmentIsEnabled
+    @Environment(\.locale) private var locale
     @FocusState private var isFieldFocused: Bool
     public let placeholder: String
     @Binding public var text: String
@@ -404,7 +405,7 @@ public struct GoatSearchField: View {
                 prompt: Text(placeholder)
                     .foregroundStyle(style.placeholder.color)
             )
-            .font(GoatTokens.Typography.body)
+            .goatFont(.body)
             .foregroundStyle(style.text.color)
             .textFieldStyle(.plain)
             .background(Color.clear)
@@ -422,7 +423,10 @@ public struct GoatSearchField: View {
                         .goatMinTouchTarget()
                 }
                 .buttonStyle(GoatPlainChromeButtonStyle())
-                .accessibilityLabel("Clear search")
+                .accessibilityLabel(
+                    GoatL10n.isKoreanLocale(GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+                        ? "검색어 지우기" : "Clear search"
+                )
             }
         }
         .padding(.leading, 12)
@@ -557,12 +561,11 @@ public struct GoatFilterChip: View {
         Button(action: action) {
             HStack(spacing: 5) {
                 Text(title)
-                    .font(GoatTokens.Typography.pill)
+                    .goatFont(.pill)
                     .lineLimit(1)
                 if let count {
                     Text("\(count)")
-                        .font(GoatTokens.Typography.badge)
-                        .goatTabularDigits()
+                        .goatFont(.badge, tabularDigits: true)
                         .lineLimit(1)
                 }
             }
@@ -609,14 +612,13 @@ public struct GoatRouteBadge: View {
                 .font(.system(size: GoatChromeMetrics.minimumFontSize, weight: .semibold))
                 .foregroundStyle(routeColor)
             Text(routeKind.rawValue)
-                .font(GoatTokens.Typography.badge)
+                .goatFont(.badge)
                 .foregroundStyle(palette.foreground.color)
                 .lineLimit(1)
             if let latencyMillis {
                 Text("\(latencyMillis)ms")
-                    .font(GoatTokens.Typography.badge)
+                    .goatFont(.badge, tabularDigits: true)
                     .foregroundStyle(palette.foregroundMuted.color)
-                    .goatTabularDigits()
                     .lineLimit(1)
             }
         }
@@ -661,7 +663,7 @@ public struct GoatLoadingSkeletonView: View {
                 HStack(spacing: 8) {
                     ProgressView().tint(palette.primary.color)
                     Text(label)
-                        .font(GoatTokens.Typography.caption)
+                        .goatFont(.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
                 .padding(.bottom, 4)
@@ -705,7 +707,7 @@ public struct GoatErrorStateView: View {
         symbolName: String = "exclamationmark.triangle",
         title: String,
         message: String,
-        retryTitle: String = "Retry",
+        retryTitle: String = GoatL10n.string(.actionRetry),
         onRetry: @escaping () -> Void,
         secondaryTitle: String? = nil,
         onSecondary: (() -> Void)? = nil
@@ -725,10 +727,10 @@ public struct GoatErrorStateView: View {
                 .font(.system(size: 26, weight: .medium))
                 .foregroundStyle(palette.warning.color)
             Text(title)
-                .font(GoatTokens.Typography.rowTitle)
+                .goatFont(.rowTitle)
                 .foregroundStyle(palette.foreground.color)
             Text(message)
-                .font(GoatTokens.Typography.caption)
+                .goatFont(.caption)
                 .foregroundStyle(palette.foregroundMuted.color)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 310)
@@ -773,10 +775,10 @@ public struct GoatEmptyStateView: View {
                 .font(.system(size: 28, weight: .regular))
                 .foregroundStyle(palette.iconMuted.color)
             Text(title)
-                .font(GoatTokens.Typography.rowTitle)
+                .goatFont(.rowTitle)
                 .foregroundStyle(palette.foreground.color)
             Text(subtitle)
-                .font(GoatTokens.Typography.caption)
+                .goatFont(.caption)
                 .foregroundStyle(palette.foregroundMuted.color)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 290)

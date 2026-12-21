@@ -149,10 +149,15 @@ struct ArtifactExportFile: Transferable {
 /// The Share, More and Versions sheets (`ArtifactsBrowser.tsx:755-810`) as native sheets with detents.
 struct ArtifactViewerSheet: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Environment(\.dismiss) private var dismiss
     @Bindable var model: ArtifactViewerModel
     let sheet: ArtifactViewerModel.Sheet
     let onDeleted: () -> Void
+
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+    }
 
     var body: some View {
         NavigationStack {
@@ -166,7 +171,7 @@ struct ArtifactViewerSheet: View {
                     Text(error).foregroundStyle(palette.foreground.color)
                 }
                 if sheet == .versions, model.actionError != nil, model.connected {
-                    Button("Refresh") { Task { await model.refreshAfterError() } }
+                    Button(GoatL10n.string(.actionRefresh, locale: effectiveLocale)) { Task { await model.refreshAfterError() } }
                 }
             }
             .navigationTitle(sheetTitle)
@@ -192,7 +197,7 @@ struct ArtifactViewerSheet: View {
 
     private var sheetTitle: String {
         switch sheet {
-        case .share: return "Share"
+        case .share: return GoatL10n.string(.actionShare, locale: effectiveLocale)
         case .more: return "More"
         case .versions: return "Versions"
         }
@@ -215,7 +220,7 @@ struct ArtifactViewerSheet: View {
         if let text = readyText {
             ShareLink(item: text) { Text("Share text") }
                 .accessibilityIdentifier("artifact-share-text")
-            Button("Copy") { copy(text) }
+            Button(GoatL10n.string(.actionCopy, locale: effectiveLocale)) { copy(text) }
                 .accessibilityIdentifier("artifact-copy")
             ShareLink(
                 item: ArtifactExportFile(
@@ -250,13 +255,13 @@ struct ArtifactViewerSheet: View {
                 Text("Enter a title of 1 to 200 characters without control characters.")
                     .foregroundStyle(palette.foreground.color)
             }
-            Button("Save") { Task { await model.performRename() } }
+            Button(GoatL10n.string(.actionSave, locale: effectiveLocale)) { Task { await model.performRename() } }
                 .disabled(!model.writable || busy)
-            Button("Cancel") { model.renameOpen = false }
+            Button(GoatL10n.string(.actionCancel, locale: effectiveLocale)) { model.renameOpen = false }
         } else if model.confirmDelete {
             let count = model.artifact?.versionCount ?? model.versions.count
-            Text("Delete \(model.artifact?.title ?? "") and its \(count) versions?")
-            Button("Delete", role: .destructive) {
+            Text(GoatL10n.format(.diagnosticsDeleteVersionsConfirm, locale: effectiveLocale, model.artifact?.title ?? "", Int64(count)))
+            Button(GoatL10n.string(.actionDelete, locale: effectiveLocale), role: .destructive) {
                 Task {
                     if await model.performDelete() {
                         dismiss()
@@ -265,13 +270,13 @@ struct ArtifactViewerSheet: View {
                 }
             }
             .disabled(!model.writable || busy)
-            Button("Cancel") { model.confirmDelete = false }
+            Button(GoatL10n.string(.actionCancel, locale: effectiveLocale)) { model.confirmDelete = false }
         } else {
             Button("Rename") { model.beginRename() }
                 .disabled(!model.writable || busy)
             Button(model.artifact?.starred == true ? "Unstar" : "Star") { Task { await model.performStar() } }
                 .disabled(!model.writable || busy)
-            Button("Delete") { model.confirmDelete = true }
+            Button(GoatL10n.string(.actionDelete, locale: effectiveLocale)) { model.confirmDelete = true }
                 .disabled(!model.writable || busy || model.detailSource != .live)
         }
     }
@@ -286,7 +291,9 @@ struct ArtifactViewerSheet: View {
                     .buttonStyle(.borderless)
                     .monospacedDigit()
                 Spacer(minLength: 0)
-                Button(version.pinned ? "Unpin" : "Pin") {
+                Button(version.pinned
+                    ? GoatL10n.string(.threadsUnpin, locale: effectiveLocale)
+                    : GoatL10n.string(.threadsPin, locale: effectiveLocale)) {
                     Task { await model.togglePin(version: version.version, pinned: !version.pinned) }
                 }
                 .buttonStyle(.borderless)
@@ -294,7 +301,7 @@ struct ArtifactViewerSheet: View {
                     ArtifactsModel.pinToggle(model.versions, version: version.version, connected: model.writable).disabled
                         || model.actionBusy || model.pinBusy
                 )
-                Button("Restore") { Task { await model.performRestore(version: version.version) } }
+                Button(GoatL10n.string(.genuiRestore, locale: effectiveLocale)) { Task { await model.performRestore(version: version.version) } }
                     .buttonStyle(.borderless)
                     .disabled(!model.writable || model.actionBusy)
                     .accessibilityIdentifier("artifact-restore-\(version.version)")

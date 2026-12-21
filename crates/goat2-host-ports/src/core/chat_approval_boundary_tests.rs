@@ -118,6 +118,10 @@ fn irreversible_deletes_and_teardown_always_need_a_tap() {
             "The agent wants to soft-delete project 'Atlas' (prj_1, workspace '/w') via project.delete (clientRequestId 'c1'). Approve: this exact single delete call only.",
         ),
         with_context(
+            engine_approval("req_td", Some("run_1"), "Delete thread 'Worker' (thr_1)?"),
+            "Approve this exact deletion of thread 'Worker' (thr_1) via thread.delete (clientRequestId 'c2').",
+        ),
+        with_context(
             engine_approval(
                 "req_sc",
                 Some("run_1"),
@@ -143,6 +147,10 @@ fn irreversible_deletes_and_teardown_always_need_a_tap() {
             "project.delete",
         ),
         in_code_cell(
+            engine_approval("req_ctd", Some("run_1"), "Approve step 2"),
+            "thread.delete",
+        ),
+        in_code_cell(
             engine_approval("req_csc", Some("run_1"), "Approve step 2"),
             "storage.clean",
         ),
@@ -151,6 +159,7 @@ fn irreversible_deletes_and_teardown_always_need_a_tap() {
             "machine.decommission",
         ),
         engine_approval("req_tpd", Some("run_1"), "Allow goat_project_delete?"),
+        engine_approval("req_ttd", Some("run_1"), "Allow goat_thread_delete?"),
         engine_approval(
             "req_tsc",
             Some("run_1"),

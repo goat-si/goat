@@ -441,11 +441,17 @@ async fn retries_report_the_childs_engine_and_unserved_fields_are_refused() {
     );
     assert_eq!(w.host.store().cards().len(), before, "no child was created");
     // role prefixes the child prompt (GOAT 1 parity) and isolation:'worktree' binds a worktree.
-    // Its folder is inside a Git repository: a worktree from any other is refused (#5893).
-    let repo_dir = tempfile::tempdir().unwrap();
-    std::fs::create_dir(repo_dir.path().join(".git")).unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    assert!(
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .arg(repo.path())
+            .status()
+            .unwrap()
+            .success()
+    );
     let review_worktree: ThreadStartMcpInput = serde_json::from_value(
-        serde_json::json!({"task": "review diff", "role": "review", "isolation": "worktree", "cwd": repo_dir.path()}),
+        serde_json::json!({"task": "review diff", "role": "review", "isolation": "worktree", "cwd": repo.path()}),
     )
     .unwrap();
     let review_res = w.host.mcp().thread_start(&me, review_worktree).await;

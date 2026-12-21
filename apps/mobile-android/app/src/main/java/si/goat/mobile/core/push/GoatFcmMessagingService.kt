@@ -13,8 +13,8 @@ import org.json.JSONObject
 import si.goat.mobile.BuildConfig
 import si.goat.mobile.app.GoatNativeApplication
 import java.lang.reflect.Proxy
-import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.auth.NotificationPrivacyMode
+import si.goat.mobile.navigation.RustWave2WireAndFindAdapter
 
 /**
  * Android messaging service registered for `com.google.firebase.MESSAGING_EVENT` (`P0-16` / `S4-01`).
@@ -179,12 +179,7 @@ object GoatPushMessageHandler {
                 .toString()
         }
         if (threadId.isNotEmpty()) {
-            val rawTid = when {
-                threadId.startsWith("::$") -> HostScopedThreadId.parse(threadId, envId)
-                    .takeIf { it.environmentId == envId }?.threadId ?: threadId
-                threadId.startsWith("$envId::") -> threadId.removePrefix("$envId::").ifEmpty { threadId }
-                else -> threadId
-            }
+            val rawTid = RustWave2WireAndFindAdapter.unwrapThreadId(threadId, envId)
             return android.net.Uri.parse("${BuildConfig.APP_SCHEME}://threads").buildUpon()
                 .appendPath(envId)
                 .appendPath(rawTid)

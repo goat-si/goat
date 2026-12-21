@@ -190,16 +190,15 @@ internal class SettingsNotificationPrivacyController(
 
     /** The app preference write; the page then shows what the preference holds, with the reason when it was refused. */
     private fun setLockScreenPreview(mode: NotificationPrivacyMode) {
-        state.update { current ->
-            val nextLoadState = (current.loadState as? SettingsSuiteLoadState.Loaded)?.let { loaded ->
+        fun SettingsSuiteLoadState.withLockScreen(hide: Boolean): SettingsSuiteLoadState =
+            (this as? SettingsSuiteLoadState.Loaded)?.let { loaded ->
                 SettingsSuiteLoadState.Loaded(
-                    loaded.snapshot.copy(
-                        notifications = loaded.snapshot.notifications.copy(lockScreenHideContent = mode != NotificationPrivacyMode.FULL),
-                    ),
+                    loaded.snapshot.copy(notifications = loaded.snapshot.notifications.copy(lockScreenHideContent = hide)),
                 )
-            } ?: current.loadState
-            current.copy(lockScreenPreview = mode, loadState = nextLoadState)
-        }
+            } ?: this
+
+        val hide = mode != NotificationPrivacyMode.FULL
+        state.update { it.copy(lockScreenPreview = mode, loadState = it.loadState.withLockScreen(hide)) }
         scope.launch {
             val error = when (val result = store.setPreview(mode)) {
                 CoreActionResult.Accepted, is CoreActionResult.QueuedOffline -> null
@@ -207,16 +206,10 @@ internal class SettingsNotificationPrivacyController(
                 is CoreActionResult.Rejected -> result.message
             }
             state.update { current ->
-                val nextLoadState = (current.loadState as? SettingsSuiteLoadState.Loaded)?.let { loaded ->
-                    SettingsSuiteLoadState.Loaded(
-                        loaded.snapshot.copy(
-                            notifications = loaded.snapshot.notifications.copy(lockScreenHideContent = mode != NotificationPrivacyMode.FULL),
-                        ),
-                    )
-                } ?: current.loadState
+                val actualHide = store.current != NotificationPrivacyMode.FULL
                 current.copy(
                     lockScreenPreview = store.current,
-                    loadState = nextLoadState,
+                    loadState = current.loadState.withLockScreen(actualHide),
                     actionErrorMessage = error ?: current.actionErrorMessage,
                 )
             }

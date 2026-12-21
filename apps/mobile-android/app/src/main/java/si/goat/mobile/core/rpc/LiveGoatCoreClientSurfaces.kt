@@ -13,6 +13,7 @@ import si.goat.mobile.features.library.projects.CheckoutKey
 import si.goat.mobile.features.library.projects.CloudAccountSnapshot
 import si.goat.mobile.features.library.projects.CloudRunCard
 import si.goat.mobile.features.library.projects.IncomingShareDraft
+import si.goat.mobile.features.library.projects.IncomingShareIntentInbox
 import si.goat.mobile.features.library.projects.MeshApprovalRequest
 import si.goat.mobile.features.library.projects.MeshInspect
 import si.goat.mobile.features.library.projects.PhoneApprovalContext
@@ -531,8 +532,16 @@ internal class LiveGoatCoreClientSurfaces :
     override suspend fun approveMeshJoinQr(nodeId: String, body: MeshApprovalRequest): CoreActionResult = cloudAndNewTask.approveMeshJoinQr(nodeId, body)
     override suspend fun approveTempWebQr(body: TempWebApprovalRequest): CoreActionResult = cloudAndNewTask.approveTempWebQr(body)
     override suspend fun requestApprovalKeyBinding(nodeId: String, body: BindApprovalKeyRequest): CoreValueResult<ApprovalKeyBindResult> = cloudAndNewTask.requestApprovalKeyBinding(nodeId, body)
-    override suspend fun loadPendingIncomingShares(ingestNative: Boolean): CoreValueResult<List<IncomingShareDraft>> = cloudAndNewTask.loadPendingIncomingShares(ingestNative)
-    override suspend fun consumeIncomingShare(id: String): CoreActionResult = cloudAndNewTask.consumeIncomingShare(id)
+    override suspend fun loadPendingIncomingShares(ingestNative: Boolean): CoreValueResult<List<IncomingShareDraft>> {
+        val nativeShares = IncomingShareIntentInbox.pending()
+        val base = (cloudAndNewTask.loadPendingIncomingShares(ingestNative) as? CoreValueResult.Success)?.value.orEmpty()
+        return CoreValueResult.Success((nativeShares + base).distinctBy { it.id })
+    }
+
+    override suspend fun consumeIncomingShare(id: String): CoreActionResult {
+        IncomingShareIntentInbox.consume(id)
+        return cloudAndNewTask.consumeIncomingShare(id)
+    }
 
     // ComposerAttachHostCalls
     override suspend fun getComposerFileAttachmentCapability(environmentId: String) = cloudAndNewTask.getComposerFileAttachmentCapability(environmentId)

@@ -5,11 +5,13 @@ import SwiftUI
 /// The shell removes it while the keyboard is up. No tab is selected and no pill shows while Settings is open.
 struct WorkspaceMuseDock: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let viewModel: WorkspaceViewModel
 
     var body: some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         let navigator = viewModel.navigator
-        let placeholder = viewModel.dockComposerPlaceholder
+        let placeholder = viewModel.localizedDockComposerPlaceholder(locale: effectiveLocale)
         let isDark = RNWorkspaceSurfaces.isDark(palette)
 
         WorkspaceGlassGroup(spacing: 6) {

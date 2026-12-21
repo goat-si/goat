@@ -125,7 +125,7 @@ public struct ThreadWorkActivityRowView: View {
             HStack(spacing: 1) {
                 if isCopied {
                     Text("Copied")
-                        .font(.caption2.weight(.medium))
+                        .goatFont(.badge, emphasized: true)
                         .foregroundStyle(palette.statusOnline.color)
                         .padding(.trailing, 4)
                 }
@@ -274,7 +274,7 @@ public struct ThreadWorkActivityRowView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if isCopied {
                     Text("Copied")
-                        .font(.caption2.weight(.medium))
+                        .goatFont(.badge, emphasized: true)
                         .foregroundStyle(palette.statusOnline.color)
                 }
                 Text(activity.createdAt, format: .dateTime.month(.abbreviated).day().hour().minute())

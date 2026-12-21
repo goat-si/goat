@@ -68,3 +68,13 @@ export function useLocalNodeId(enabled = true): string | null {
     () => null,
   );
 }
+
+export function useLocalMachineName(): string | null {
+  const client = useOptionalHostClient();
+  const watching = client !== null && typeof client.watchFleet === "function";
+  return useSyncExternalStore(
+    watching ? watchFleetSnapshot(client) : NO_SUBSCRIBE,
+    () => (watching ? (findLocalFleetMachine(readFleetSnapshot(client))?.status.machine.name ?? null) : null),
+    () => null,
+  );
+}

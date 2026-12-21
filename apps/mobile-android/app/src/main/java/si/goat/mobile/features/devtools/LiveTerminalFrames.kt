@@ -490,9 +490,8 @@ internal class LiveTerminalFrameState(
     }
 
     fun handleTerminalStatus(environmentId: String, root: JSONObject) {
-        val terminalId = root.optString("terminalId", "").trim()
-        if (terminalId.isEmpty()) return
-        val wireStatus = root.optString("status", "").trim().lowercase()
+        val terminalId = root.optNonNullString("terminalId") ?: return
+        val wireStatus = root.optNonNullString("status")?.lowercase().orEmpty()
         val live = root.optBoolean("live", true)
         val exitCode = if (root.has("exitCode") && !root.isNull("exitCode")) root.optInt("exitCode") else null
         val programMeta = parseProgramMeta(root)
@@ -511,10 +510,9 @@ internal class LiveTerminalFrameState(
     }
 
     fun handleTerminalExited(environmentId: String, root: JSONObject) {
-        val terminalId = root.optString("terminalId", "").trim()
-        if (terminalId.isEmpty()) return
+        val terminalId = root.optNonNullString("terminalId") ?: return
         val exitCode = if (root.has("exitCode") && !root.isNull("exitCode")) root.optInt("exitCode") else null
-        val reason = root.optString("reason", "").trim()
+        val reason = root.optNonNullString("reason").orEmpty()
         val (updated, gen) = synchronized(lock) {
             val buf = getOrCreateBufferLocked(environmentId, terminalId, root)
             flushBufferOutputLocked(buf, clockMs())
@@ -534,8 +532,7 @@ internal class LiveTerminalFrameState(
     }
 
     fun handleTerminalResized(environmentId: String, root: JSONObject) {
-        val terminalId = root.optString("terminalId", "").trim()
-        if (terminalId.isEmpty()) return
+        val terminalId = root.optNonNullString("terminalId") ?: return
         val cols = root.optInt("cols", 0)
         val rows = root.optInt("rows", 0)
         if (cols <= 0 || rows <= 0) return
@@ -579,9 +576,9 @@ internal class LiveTerminalFrameState(
         root: JSONObject,
     ): TerminalBuffer {
         buffers[terminalId]?.let { return it }
-        val threadId = root.optString("threadId", "").trim()
-        val cwd = root.optString("cwd", "~").ifBlank { "~" }
-        val title = root.optString("title", "Shell").ifBlank { "Shell" }
+        val threadId = root.optNonNullString("threadId").orEmpty()
+        val cwd = root.optNonNullString("cwd") ?: "~"
+        val title = root.optNonNullString("title") ?: "Shell"
         val initial = TerminalSessionItem(
             sessionId = terminalId,
             environmentId = environmentId,
@@ -603,14 +600,21 @@ internal class LiveTerminalFrameState(
         else -> if (live) TerminalStatus.RUNNING else TerminalStatus.ERROR
     }
 
+    private fun JSONObject.optNonNullString(key: String): String? {
+        if (!has(key) || isNull(key)) return null
+        val raw = opt(key) as? String ?: return null
+        return raw.trim().takeIf { it.isNotEmpty() }
+    }
+
     private fun parseProgramMeta(root: JSONObject): ProgramMeta {
         val psObj = root.optJSONObject("programState")
         if (psObj != null) {
-            val state = psObj.optString("state", psObj.optString("kind", "")).trim().ifEmpty { null }
-            val title = psObj.optString("title", "").trim().ifEmpty { null }
-            val message = psObj.optString("message", "").trim().ifEmpty { null }
-            val needsYou = psObj.optBoolean("needsYou", state == "blocked" || state == "waiting_for_input")
-            val hasSub = psObj.optBoolean("hasRunningSubprocess", state == "running" || state == "busy")
+            val state = (psObj.optNonNullString("state") ?: psObj.optNonNullString("kind"))?.lowercase()
+            val title = psObj.optNonNullString("title")
+            val message = psObj.optNonNullString("message")
+            val blockedKind = psObj.optNonNullString("blockedKind")
+            val needsYou = psObj.optBoolean("needsYou", state == "blocked" || state == "waiting_for_input" || blockedKind != null)
+            val hasSub = psObj.optBoolean("hasRunningSubprocess", state == "running" || state == "busy" || state == "working")
             return ProgramMeta(
                 needsYou = needsYou,
                 programState = state,
@@ -619,14 +623,14 @@ internal class LiveTerminalFrameState(
                 programStateMessage = message,
             )
         }
-        val psStr = root.optString("programState", "").trim().ifEmpty { null }
+        val psStr = root.optNonNullString("programState")?.lowercase()
         val needsYou = root.optBoolean("needsYou", psStr == "blocked" || psStr == "waiting_for_input")
         return ProgramMeta(
             needsYou = needsYou,
             programState = psStr,
-            hasRunningSubprocess = root.optBoolean("hasRunningSubprocess", psStr == "running" || psStr == "busy"),
-            programStateTitle = root.optString("programStateTitle", "").trim().ifEmpty { null },
-            programStateMessage = root.optString("programStateMessage", "").trim().ifEmpty { null },
+            hasRunningSubprocess = root.optBoolean("hasRunningSubprocess", psStr == "running" || psStr == "busy" || psStr == "working"),
+            programStateTitle = root.optNonNullString("programStateTitle"),
+            programStateMessage = root.optNonNullString("programStateMessage"),
         )
     }
 

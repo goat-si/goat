@@ -13,8 +13,10 @@ public enum BotsOpenRouting {
     /// member through that session's machine (BotsTabScreen.tsx:500-508); the native GoatBot screen has no session
     /// lookup and matches by id, so without the machine two machines' same-id bots could swap.
     public static func goatBotRoute(kind: BotRosterKind, bot: BotRosterItem) -> GoatRoute {
-        guard kind == .member else { return .goatBot(botId: nil) }
-        return .goatBot(botId: bot.id, rosterEnvironmentId: bot.machineID.isEmpty ? nil : bot.machineID)
+        let machineID = bot.machineID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let envID = machineID.isEmpty ? nil : machineID
+        guard kind == .member else { return .goatBot(botId: nil, rosterEnvironmentId: envID) }
+        return .goatBot(botId: bot.id, rosterEnvironmentId: envID)
     }
 }
 

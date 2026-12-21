@@ -48,9 +48,10 @@ extension LiveGoatCoreClient: ThreadFocusSurfaceClient {
         guard let environmentID = try? resolveEnvironmentID(
             explicit: machineID ?? HostScopedThreadID.environmentID(from: threadID)
         ) else { return }
+        let rawThreadID = HostScopedThreadID.rawThreadID(from: threadID)
         let surface = NativeClientSurface.thread(
             environmentID: environmentID,
-            threadID: HostScopedThreadID.rawThreadID(from: threadID)
+            threadID: rawThreadID
         )
         // Under the surface lock, as in `loadThreadDetail`, so a load can never publish a surface a claim just replaced.
         surfaceLock.withLock {
@@ -58,6 +59,9 @@ extension LiveGoatCoreClient: ThreadFocusSurfaceClient {
             bridge.setActiveSurface(surface)
             suspensionParticipant.recordForegroundSurface(surface)
         }
+        try? RustThreadSessionBridge.shared.setActiveSurface(
+            .thread(environmentID: environmentID, threadID: rawThreadID)
+        )
     }
 
     public func releaseThreadSurface() {
@@ -66,6 +70,7 @@ extension LiveGoatCoreClient: ThreadFocusSurfaceClient {
             bridge.setActiveSurface(.workspace)
             suspensionParticipant.recordForegroundSurface(.workspace)
         }
+        try? RustThreadSessionBridge.shared.setActiveSurface(.workspace)
     }
 }
 

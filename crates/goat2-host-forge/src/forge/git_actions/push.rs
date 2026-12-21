@@ -194,7 +194,13 @@ async fn contains_head(git: &Git, cwd: &Path, d: &Destination) -> bool {
 // GitVcsDriverCore.ts:2171-2173 @ 064e2b2814d refreshes the upstream before a
 // push. Refresh exactly the refs that inform a skip; a failed fetch cannot
 // turn stale local tracking data into a skip.
-async fn refresh_branch(git: &Git, cwd: &Path, remote: &str, branch: &str) -> bool {
+async fn refresh_branch(
+    git: &Git,
+    cwd: &Path,
+    remote: &str,
+    branch: &str,
+    cancel: Option<&crate::worktree::git::CancellationToken>,
+) -> bool {
     if validate_ref_name(remote, "remote").is_err() || validate_ref_name(branch, "branch").is_err()
     {
         return false;
@@ -215,6 +221,7 @@ async fn refresh_branch(git: &Git, cwd: &Path, remote: &str, branch: &str) -> bo
             allow_non_zero_exit: true,
             env: non_interactive_env(),
             timeout: Some(PUSH_TIMEOUT),
+            cancel: cancel.cloned(),
             ..Default::default()
         },
     )
@@ -368,6 +375,7 @@ async fn run_push(
     args: &[&str],
     pinned: Option<(&str, &str)>,
     target: Option<&ValidatedForkTarget>,
+    cancel: Option<&crate::worktree::git::CancellationToken>,
 ) -> Result<(), GitActionError> {
     let env = non_interactive_env();
     // Use the pinned URL directly: older Git treats an empty pushurl as an actual target.
@@ -447,13 +455,16 @@ async fn run_push(
             allow_non_zero_exit: true,
             env,
             timeout: Some(PUSH_TIMEOUT),
+            cancel: cancel.cloned(),
             ..Default::default()
         },
         false,
     )
     .await
     .map_err(|error| {
-        if pinned.is_some() {
+        if error.reason == crate::worktree::git::GitFailureReason::Cancelled {
+            map_git_error(error)
+        } else if pinned.is_some() {
             GitActionError::GitFailed("Git push could not complete.".into())
         } else {
             map_git_error(error)
@@ -614,6 +625,7 @@ pub(super) async fn execute(
     details: &GitStatusResult,
     pinned_destination: Option<PinnedDestination>,
     target: Option<&ValidatedForkTarget>,
+    cancel: Option<&crate::worktree::git::CancellationToken>,
 ) -> Result<(GitPushStep, String, String), PushFailure> {
     let (dest, pinned_url) = match pinned_destination {
         Some(pinned) => (Some(pinned.destination), Some(pinned.push_url)),
@@ -639,14 +651,17 @@ pub(super) async fn execute(
             if upstream.remote != "."
                 && (upstream.remote != d.remote || upstream.branch != d.branch)
             {
-                refresh_branch(git, cwd, &upstream.remote, &upstream.branch).await
+                refresh_branch(git, cwd, &upstream.remote, &upstream.branch, cancel).await
             } else {
                 true
             }
         } else {
             true
         };
-        let destination_fresh = refresh_branch(git, cwd, &d.remote, &d.branch).await;
+        let destination_fresh = refresh_branch(git, cwd, &d.remote, &d.branch, cancel).await;
+        if cancel.is_some_and(crate::worktree::git::CancellationToken::is_cancelled) {
+            return Err(GitActionError::Cancelled("git push was cancelled.".into()).into());
+        }
         let comparable = if details.has_upstream {
             true
         } else {
@@ -720,6 +735,7 @@ pub(super) async fn execute(
         &["push", "--", &d.remote, &refspec],
         pinned_url.as_deref().map(|url| (d.remote.as_str(), url)),
         target,
+        cancel,
     )
     .await?;
     if let (Some(head), Some((reference, previous))) = (pinned_head.as_deref(), tracking) {
@@ -775,6 +791,10 @@ pub(super) async fn execute(
         head_branch,
     ))
 }
+
+#[cfg(test)]
+#[path = "push_cancel_tests.rs"]
+mod cancel_tests;
 
 #[cfg(test)]
 mod pinned_url_tests {
@@ -859,6 +879,7 @@ mod pinned_url_tests {
             &["push", "--", "origin", "HEAD:refs/heads/main"],
             Some(("origin", bare.to_str().unwrap())),
             None,
+            None,
         )
         .await
         .unwrap();
@@ -884,6 +905,7 @@ mod pinned_url_tests {
                 dir.path(),
                 &["push", "--", "origin", "HEAD:refs/heads/main"],
                 Some(("origin", url)),
+                None,
                 None,
             )
             .await;
@@ -916,6 +938,7 @@ mod pinned_url_tests {
                 dir.path(),
                 &["push", "--", "origin", "HEAD:refs/heads/main"],
                 Some(("origin", url)),
+                None,
                 None,
             )
             .await;
@@ -950,6 +973,7 @@ mod pinned_url_tests {
             dir.path(),
             &["push", "--", "origin", "HEAD:refs/heads/main"],
             Some(("origin", url)),
+            None,
             None,
         )
         .await;
