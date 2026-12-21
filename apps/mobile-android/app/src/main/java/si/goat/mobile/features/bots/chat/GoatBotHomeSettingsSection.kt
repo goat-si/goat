@@ -75,7 +75,7 @@ internal fun GoatBotHomeSettingsAndComputers(
     val purpose = snapshot.botPurpose?.trim()?.takeIf { it.isNotEmpty() }
     val notesCount = snapshot.memoryNotes.size
     val filesCount = snapshot.libraryFiles.size
-    val hasProfileInfo = modelLabel != null || purpose != null || onOpenSettings != null
+    val hasProfileInfo = modelLabel != null || purpose != null || onOpenSettings != null || notesCount > 0 || filesCount > 0
 
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         if (hasProfileInfo) {
@@ -348,7 +348,7 @@ internal fun GoatBotRoutineRecentRunsStrip(
                     val outcomeWord = localizedRoutineOutcomeLabel(outcome, quiet = run.quiet && outcome == GoatBotRoutineRunOutcome.COMPLETED)
                     Box(
                         modifier = Modifier
-                            .size(28.dp)
+                            .size(GoatTokens.MinTouchTarget)
                             .clip(CircleShape)
                             .background(if (isSelected) colors.card else colors.groupedCard.copy(alpha = 0f))
                             .clickable(role = Role.Button) {
@@ -365,7 +365,7 @@ internal fun GoatBotRoutineRecentRunsStrip(
         if (selected != null) {
             val outcome = GoatBotRoutineFormat.resolveRecentRunOutcome(selected)
             val word = localizedRoutineOutcomeLabel(outcome, quiet = selected.quiet && outcome == GoatBotRoutineRunOutcome.COMPLETED)
-            val ago = selected.requestedAtMillis?.let { GoatBotRoutineFormat.agoTextPublic(it, nowMillis) }
+            val ago = selected.requestedAtMillis?.let { localizedRoutineAgoText(it, nowMillis) }
             val detail = buildList {
                 add(word)
                 if (!ago.isNullOrBlank()) add(ago)

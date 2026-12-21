@@ -116,9 +116,14 @@ interface RustWave2BotSessionAdapter {
                     val lastMs = parseIsoTimestamp(r.string("lastRunAt")) ?: parseIsoTimestamp(lastRun?.string("completedAt"))
                         ?: parseIsoTimestamp(lastRun?.string("requestedAt")) ?: r.optLong("lastRunAtMillis", -1L).takeIf { it > 0L }
                     val lastFailed = status == "failed" || lastRun?.optBoolean("dispatchFailed", false) == true || r.optBoolean("lastFailed", false)
-                    val lastError = r.string("lastRunError") ?: lastRun?.string("error") ?: r.string("lastError")
-                    val unconfirmed = GoatBotRoutineFormat.isUnconfirmedMessage(lastError?.lowercase(Locale.ROOT).orEmpty()) ||
-                        status in setOf("unconfirmed", "interrupted", "rolled_back", "unknown")
+                    val statusUnconfirmed = status in UNCONFIRMED_RUN_STATUSES
+                    val replyText = lastRun?.string("replyText")
+                    val replyAsError = replyText?.takeIf { text ->
+                        lastFailed || statusUnconfirmed || GoatBotRoutineFormat.isUnconfirmedMessage(text.lowercase(Locale.ROOT))
+                    }
+                    val lastError = r.string("lastRunError") ?: lastRun?.string("error") ?: r.string("lastError") ?: replyAsError
+                    val unconfirmed = statusUnconfirmed ||
+                        GoatBotRoutineFormat.isUnconfirmedMessage(lastError?.lowercase(Locale.ROOT).orEmpty())
                     val effectiveLabel = if (unconfirmed) "Unconfirmed" else lastLabel
                     val recentRuns = decodeRecentRuns(r.optJSONArray("recentRuns"))
                     add(
@@ -135,6 +140,8 @@ interface RustWave2BotSessionAdapter {
             }
         }
 
+        private val UNCONFIRMED_RUN_STATUSES = setOf("unconfirmed", "interrupted", "rolled_back", "unknown")
+
         private fun decodeRecentRuns(arr: JSONArray?): List<GoatBotRoutineRecentRun> {
             if (arr == null || arr.length() == 0) return emptyList()
             return buildList(arr.length()) {
@@ -142,18 +149,28 @@ interface RustWave2BotSessionAdapter {
                     val run = arr.optJSONObject(i) ?: continue
                     val firingId = run.string("firingId") ?: run.string("id") ?: "run-$i"
                     val status = run.string("status") ?: "unknown"
+                    val lowerStatus = status.lowercase(Locale.ROOT)
+                    val dispatchFailed = run.optBoolean("dispatchFailed", false)
+                    val runReply = run.string("replyText")
+                    val runError = run.string("error") ?: runReply?.takeIf { text ->
+                        dispatchFailed ||
+                            lowerStatus == "failed" ||
+                            lowerStatus == "error" ||
+                            lowerStatus in UNCONFIRMED_RUN_STATUSES ||
+                            GoatBotRoutineFormat.isUnconfirmedMessage(text.lowercase(Locale.ROOT))
+                    }
                     add(
                         GoatBotRoutineRecentRun(
                             firingId = firingId,
                             status = status,
                             quiet = run.optBoolean("quiet", false),
-                            dispatchFailed = run.optBoolean("dispatchFailed", false),
+                            dispatchFailed = dispatchFailed,
                             requestedAtMillis = parseIsoTimestamp(run.string("requestedAt"))
                                 ?: run.optLong("requestedAtMillis", -1L).takeIf { it > 0L },
                             completedAtMillis = parseIsoTimestamp(run.string("completedAt"))
                                 ?: run.optLong("completedAtMillis", -1L).takeIf { it > 0L },
                             origin = run.string("origin"),
-                            error = run.string("error"),
+                            error = runError,
                         ),
                     )
                 }

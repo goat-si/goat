@@ -131,7 +131,7 @@ internal fun GoatBotHomeWorkSection(
                         contentAlignment = Alignment.CenterStart,
                     ) {
                         Text(
-                            text = "$botName is waiting for your answer in the chat. Open the chat",
+                            text = stringResource(R.string.bot_home_waiting_in_chat, botName),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.foreground,
                         )
@@ -141,14 +141,14 @@ internal fun GoatBotHomeWorkSection(
                 if (snapshot?.workErrorMessage != null) {
                     if (snapshot.workAccessDenied) {
                         Text(
-                            text = "This device can't read $botName's work.",
+                            text = stringResource(R.string.bot_home_work_access_denied, botName),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.foregroundMuted,
                         )
                     } else {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
-                                text = "Couldn't load $botName's tasks.",
+                                text = stringResource(R.string.bot_home_work_load_failed, botName),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.danger,
                             )
@@ -181,7 +181,7 @@ internal fun GoatBotHomeWorkSection(
                                     color = colors.foreground,
                                 )
                                 Text(
-                                    text = "Ask $botName in chat to start work. Unpinned tasks that finished more than three days ago aren't listed here.",
+                                    text = stringResource(R.string.bot_home_no_recent_tasks_detail, botName),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.foregroundMuted,
                                 )
@@ -242,7 +242,7 @@ private fun GoatBotFollowedThreadsBlock(
             if (index > 0) HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
             val key = "${row.environmentId}:${row.threadId}"
             val stopping = key in stoppingKeys
-            val label = row.title?.takeIf { it.isNotBlank() } ?: "Open followed thread"
+            val label = row.title?.takeIf { it.isNotBlank() } ?: stringResource(R.string.bot_home_open_followed_thread)
             val openable = onOpenThread != null && canOpenThread(row.environmentId, row.threadId)
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (openable) {
@@ -293,7 +293,7 @@ private fun GoatBotFollowedThreadsBlock(
                         modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                     ) {
                         Text(
-                            text = if (stopping) stringResource(R.string.w11f_remote_stopping_ellipsis) else "Stop following",
+                            text = if (stopping) stringResource(R.string.w11f_remote_stopping_ellipsis) else stringResource(R.string.bot_home_stop_following),
                             style = MaterialTheme.typography.labelLarge,
                             color = colors.foreground,
                         )
@@ -339,6 +339,7 @@ private fun GoatBotTaskSearchBlock(
                         color = colors.foregroundMuted,
                     )
                 }
+                val searchA11y = stringResource(R.string.bot_home_search_tasks_a11y, botName)
                 BasicTextField(
                     value = search.query,
                     onValueChange = onQueryChange,
@@ -348,7 +349,7 @@ private fun GoatBotTaskSearchBlock(
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .semantics { contentDescription = "Search $botName's tasks" },
+                        .semantics { contentDescription = searchA11y },
                 )
             }
             if (search.query.isNotEmpty()) {
@@ -377,7 +378,7 @@ private fun GoatBotTaskSearchBlock(
                 contentAlignment = Alignment.CenterStart,
             ) {
                 Text(
-                    text = "Couldn't search tasks. Try again",
+                    text = stringResource(R.string.bot_home_search_tasks_failed),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.danger,
                 )
@@ -510,10 +511,11 @@ private fun GoatBotWorkTaskRow(
                             .background(colors.attention),
                     )
                 }
+                val unreadWord = stringResource(R.string.bot_home_task_unread)
                 val meta = buildList {
                     add(task.statusLabel)
                     if (task.lastActivityLabel.isNotBlank()) add(task.lastActivityLabel)
-                    if (task.unread) add("Unread")
+                    if (task.unread) add(unreadWord)
                 }.joinToString(" · ")
                 Text(
                     text = meta,

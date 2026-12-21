@@ -50,7 +50,15 @@ private fun CheckInForm(edits: RoutineEdits, state: RoutineEditState) {
         Text(stringResource(R.string.bot_routine_check_in), style = MaterialTheme.typography.titleMedium)
         ScheduledTaskTimeRow(time, null, !state.busy) { time = it }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            val names = listOf("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
+            val names = listOf(
+                stringResource(R.string.bot_routine_weekday_sun),
+                stringResource(R.string.bot_routine_weekday_mon),
+                stringResource(R.string.bot_routine_weekday_tue),
+                stringResource(R.string.bot_routine_weekday_wed),
+                stringResource(R.string.bot_routine_weekday_thu),
+                stringResource(R.string.bot_routine_weekday_fri),
+                stringResource(R.string.bot_routine_weekday_sat),
+            )
             for (day in listOf(1, 2, 3, 4, 5, 6, 0)) {
                 FilterChip(
                     selected = day in days,
@@ -64,7 +72,9 @@ private fun CheckInForm(edits: RoutineEdits, state: RoutineEditState) {
                 )
             }
         }
-        state.createError?.let { Text("Couldn't save the check-in: $it", color = GoatTheme.colors.danger) }
+        state.createError?.let {
+            Text(stringResource(R.string.bot_routine_checkin_save_failed, it), color = GoatTheme.colors.danger)
+        }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             TextButton(enabled = !state.busy, onClick = { edits.cancel(); open = false }) { Text(stringResource(R.string.bot_roster_cancel)) }
             TextButton(enabled = !state.busy, onClick = { edits.createCheckIn(time, days) }) { Text(stringResource(R.string.library_rn_762fcce45b65eea9)) }

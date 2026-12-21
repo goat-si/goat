@@ -30,6 +30,9 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
+import si.goat.mobile.core.models.WorkspaceSnapshot
+import si.goat.mobile.features.liveview.overlay.Wave11FBoardBinding
 import si.goat.mobile.features.threads.ThreadFeedSubagentStatus
 import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.core.media.TurnArtifactTarget
@@ -62,6 +65,9 @@ data class ThreadFeedActions(
     val onFork: ((messageId: String) -> Unit)?,
     val onOpenThread: ((threadId: String) -> Unit)?,
     val onOpenBoard: (() -> Unit)? = null,
+    val boardFlow: StateFlow<Wave11FBoardBinding?>? = null,
+    val workspaceFlow: StateFlow<WorkspaceSnapshot>? = null,
+    val currentEnvironmentId: String? = null,
     val resolveDeliverySource: ((threadId: String?, machine: String?) -> ThreadDeliverySourceResolution?)? = null,
 )
 
@@ -199,6 +205,8 @@ private fun ThreadFeedRowView(
                     parsed = remoteReports,
                     onCopy = { onCopy(row.key, it) },
                     onOpenThreadLink = actions.onOpenThread,
+                    workspaceFlow = actions.workspaceFlow,
+                    currentEnvironmentId = actions.currentEnvironmentId,
                     resolveSource = actions.resolveDeliverySource,
                     attachments = item.attachments,
                 )
@@ -222,6 +230,7 @@ private fun ThreadFeedRowView(
                     onCopy = { onCopy(row.key, it) },
                     onOpenThreadLink = actions.onOpenThread,
                     onOpenBoard = actions.onOpenBoard,
+                    boardFlow = actions.boardFlow,
                     attachments = item.attachments,
                 )
                 deliveryNotice != null -> ThreadInternalDeliveryCard(
@@ -231,6 +240,8 @@ private fun ThreadFeedRowView(
                     attachments = item.attachments,
                     onCopy = { onCopy(row.key, it) },
                     onOpenThreadLink = actions.onOpenThread,
+                    workspaceFlow = actions.workspaceFlow,
+                    currentEnvironmentId = actions.currentEnvironmentId,
                     resolveSource = actions.resolveDeliverySource,
                 )
                 item.kind == ThreadMessageKind.USER -> ThreadUserMessageRow(

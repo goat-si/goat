@@ -46,9 +46,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.StateFlow
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.liveview.overlay.Wave11FBoardBinding
 import si.goat.mobile.features.threads.ComposerAttachment
 
 private val EventCardRadius = 18.dp
@@ -115,7 +118,7 @@ internal fun ThreadPrWatchEventRow(
                 if (primaryItem != null && primaryOpenA11y != null) {
                     Box(
                         modifier = Modifier
-                            .size(32.dp)
+                            .size(GoatTokens.MinTouchTarget)
                             .clip(CircleShape)
                             .testTag("thread-pr-watch-open-$id")
                             .clickable(role = Role.Button) { onOpenUrl(primaryItem.url) }
@@ -297,7 +300,11 @@ private fun PrWatchEventLines(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Box(modifier = Modifier.weight(1f)) {
-                            if (detail.text.contains("```") || detail.text.contains("~~~") || detail.text.contains('\n')) {
+                            if (event.kind == PrWatchEventKind.COMMENT ||
+                                detail.text.contains("```") ||
+                                detail.text.contains("~~~") ||
+                                detail.text.contains('\n')
+                            ) {
                                 MarkdownMessageBody(
                                     markdown = detail.text,
                                     onCopyCode = onCopy,
@@ -315,7 +322,7 @@ private fun PrWatchEventLines(
                         if (!detail.url.isNullOrBlank()) {
                             Box(
                                 modifier = Modifier
-                                    .size(28.dp)
+                                    .size(GoatTokens.MinTouchTarget)
                                     .clickable(role = Role.Button) { onOpenUrl(detail.url) }
                                     .semantics { contentDescription = openLinkDesc },
                                 contentAlignment = Alignment.Center,
@@ -324,7 +331,7 @@ private fun PrWatchEventLines(
                                     imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
                                     contentDescription = null,
                                     tint = colors.foregroundMuted,
-                                    modifier = Modifier.size(13.dp),
+                                    modifier = Modifier.size(14.dp),
                                 )
                             }
                         }
@@ -348,12 +355,21 @@ internal fun ThreadBoardWakeEventRow(
     onCopy: (String) -> Unit,
     onOpenThreadLink: ((String) -> Unit)?,
     onOpenBoard: (() -> Unit)? = null,
+    boardFlow: StateFlow<Wave11FBoardBinding?>? = null,
     attachments: List<ComposerAttachment> = emptyList(),
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
     var expanded by rememberSaveable(id) { mutableStateOf(false) }
     val openBoardLabel = stringResource(R.string.thread_board_wake_open_board)
+    val activeBoardId = boardFlow?.collectAsStateWithLifecycle()?.value?.boardId
+    val effectiveOpenBoard: (() -> Unit)? = when {
+        onOpenBoard == null -> null
+        boardFlow == null -> onOpenBoard
+        !activeBoardId.isNullOrBlank() && !wake.boardId.isNullOrBlank() && activeBoardId == wake.boardId -> onOpenBoard
+        else -> null
+    }
+    val hasExpandableBody = wake.body.isNotBlank() || attachments.isNotEmpty()
 
     Surface(
         shape = RoundedCornerShape(EventCardRadius),
@@ -381,13 +397,14 @@ internal fun ThreadBoardWakeEventRow(
                     tint = colors.foregroundMuted,
                     modifier = Modifier.size(15.dp),
                 )
-                if (onOpenBoard != null) {
+                if (effectiveOpenBoard != null) {
                     Row(
                         modifier = Modifier
                             .weight(1f)
+                            .heightIn(min = GoatTokens.MinTouchTarget)
                             .clip(RoundedCornerShape(6.dp))
                             .testTag("thread-board-wake-open-$id")
-                            .clickable(role = Role.Button, onClick = onOpenBoard)
+                            .clickable(role = Role.Button, onClick = effectiveOpenBoard)
                             .semantics { contentDescription = openBoardLabel }
                             .padding(horizontal = 2.dp, vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -417,7 +434,9 @@ internal fun ThreadBoardWakeEventRow(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
                             .weight(1f)
-                            .clickable(role = Role.Button) { expanded = !expanded },
+                            .then(
+                                if (hasExpandableBody) Modifier.clickable(role = Role.Button) { expanded = !expanded } else Modifier,
+                            ),
                     )
                 }
                 if (timestampLabel.isNotBlank()) {
@@ -428,20 +447,22 @@ internal fun ThreadBoardWakeEventRow(
                         maxLines = 1,
                     )
                 }
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .testTag("thread-board-wake-card-$id")
-                        .clickable(role = Role.Button) { expanded = !expanded },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = null,
-                        tint = colors.foregroundMuted,
-                        modifier = Modifier.size(16.dp),
-                    )
+                if (hasExpandableBody) {
+                    Box(
+                        modifier = Modifier
+                            .size(GoatTokens.MinTouchTarget)
+                            .clip(CircleShape)
+                            .testTag("thread-board-wake-card-$id")
+                            .clickable(role = Role.Button) { expanded = !expanded },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = null,
+                            tint = colors.foregroundMuted,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
                 }
             }
             if (!expanded && wake.summary.isNotBlank()) {

@@ -373,11 +373,17 @@ data class ThreadBoardWake(
 
 object ThreadBoardWakeParser {
     private const val PREFIX = "[board wake] "
-    private val BOARD_ID_RE = Regex("""^\[board wake\] (?:Board (\S+) has event |Your board\.wait on board (\S+) has )""")
-    private val HEADER_LINE_RE = Regex("""^\[board wake\]\s*(?:Board \S+ has event #\d+(?: from [^:\n]+)?:?|Your board\.wait on board \S+ has [^\n]*:?)?\s*""")
+    private val BOARD_ID_RE = Regex(
+        """^\[board wake\]\s*(?:Board (\S+) has event |Your board\.wait on board (\S+) (?:has |timed out ))""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val HEADER_LINE_RE = Regex(
+        """^\[board wake\]\s*(?:Board \S+ has event (?:#\d+(?: from [^:\n]+)?:?|\S+ for you\.?(?:\s*Read it with board\.read\.?)?)|Your board\.wait on board \S+ (?:has|timed out)[^\n]*)\s*""",
+        RegexOption.IGNORE_CASE,
+    )
     private val FENCE_OPEN_RE = Regex("""^[ \t]{0,3}(`{3,}|~{3,})""")
     private val AGENT_BOILERPLATE_RE = Regex(
-        """^(?:Call |Use )?(?:goat_)?board[._](?:read|post|ack|wait)\b.*|(?:End your turn when you are done|Do not poll the board).*""",
+        """^(?:Call |Use )?(?:goat_)?board[._](?:read|post|ack|wait)\b.*|^Read it with board\.read\.?$|(?:End your turn when you are done|Do not poll the board).*""",
         RegexOption.IGNORE_CASE,
     )
 
@@ -392,10 +398,19 @@ object ThreadBoardWakeParser {
         val trimmed = rawText.replace("\r\n", "\n").replace('\r', '\n').trim()
         if (!trimmed.startsWith(PREFIX)) return null
         val extractedBoardId = boardId(trimmed)
-        val withoutPrefix = HEADER_LINE_RE.replaceFirst(trimmed, "").trim()
-        val cleanBody = stripAgentBoilerplateOutsideFences(withoutPrefix)
+        val matchedHostHeader = HEADER_LINE_RE.containsMatchIn(trimmed)
+        val withoutPrefix = if (matchedHostHeader) {
+            HEADER_LINE_RE.replaceFirst(trimmed, "").trim()
+        } else {
+            trimmed.removePrefix(PREFIX).trim()
+        }
+        val stripped = stripAgentBoilerplateOutsideFences(withoutPrefix)
             .let(ThreadRemoteReportsParser::sanitizeLeakedProtocolTags)
-            .ifBlank { trimmed.removePrefix(PREFIX).trim() }
+        val cleanBody = if (matchedHostHeader) {
+            stripped
+        } else {
+            stripped.ifBlank { trimmed.removePrefix(PREFIX).trim() }
+        }
         val summary = cleanBody.lineSequence()
             .map { it.trim() }
             .firstOrNull { it.isNotEmpty() && !it.startsWith("```") && !it.startsWith("~~~") }

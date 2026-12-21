@@ -142,7 +142,8 @@ internal fun ScheduledTaskRecord.toBotRoutine(previous: GoatBotRoutine? = null):
         }
     }
     return GoatBotRoutine(id, title, prompt, enabled, timing, previous?.nextRunAtMillis, previous?.lastRunAtMillis,
-        previous?.lastRunLabel, previous?.lastFailed ?: false, previous?.lastError, previous?.workTrigger ?: false)
+        previous?.lastRunLabel, previous?.lastFailed ?: false, previous?.lastError, previous?.workTrigger ?: false,
+        previous?.recentRuns.orEmpty())
 }
 
 /** The Preview roster and pairing fixtures use different identifiers for the same Preview machines. */

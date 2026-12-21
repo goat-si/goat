@@ -61,11 +61,19 @@ object ThreadDeliverySourceResolver {
             val candidateRawId = remoteDecoded?.threadId ?: scoped.threadId
             val isRemoteEncoded = remoteDecoded != null
             val envId = scoped.environmentId.ifBlank { summary.environmentId }
-            val envName = summary.environmentName.ifBlank { hostNameById[envId].orEmpty() }
+            val hubName = hostNameById[envId].orEmpty()
             val candidateMachines = buildSet {
-                addAll(normalizedMachineTokens(envName))
-                addAll(normalizedMachineTokens(envId))
-                addAll(normalizedMachineTokens(remoteDecoded?.nodeId))
+                if (isRemoteEncoded) {
+                    val remoteLabel = summary.environmentName.trim()
+                    if (remoteLabel.isNotEmpty() && !remoteLabel.equals(hubName, ignoreCase = true) && !remoteLabel.equals(envId, ignoreCase = true)) {
+                        addAll(normalizedMachineTokens(remoteLabel))
+                    }
+                    addAll(normalizedMachineTokens(remoteDecoded?.nodeId))
+                } else {
+                    val envName = summary.environmentName.ifBlank { hubName }
+                    addAll(normalizedMachineTokens(envName))
+                    addAll(normalizedMachineTokens(envId))
+                }
             }
             if (isRemoteEncoded || (currentEnvironmentId != null && envId.isNotBlank() && envId != currentEnvironmentId)) {
                 otherMachineNames.addAll(candidateMachines)
