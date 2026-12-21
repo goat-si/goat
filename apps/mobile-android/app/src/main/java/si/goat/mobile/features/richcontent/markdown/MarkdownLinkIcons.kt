@@ -296,7 +296,7 @@ fun extractHttpUrlHost(href: String): String? {
     var authorityEnd = afterScheme.length
     for (idx in afterScheme.indices) {
         when (afterScheme[idx]) {
-            '/', '?', '#' -> {
+            '/', '\\', '?', '#' -> {
                 authorityEnd = idx
                 break
             }

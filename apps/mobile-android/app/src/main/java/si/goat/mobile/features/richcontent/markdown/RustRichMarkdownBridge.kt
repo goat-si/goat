@@ -380,7 +380,56 @@ internal object RustRichMarkdownBridge {
     ): Boolean = when (link.blockedReason) {
         null -> isOpenableMarkdownHref(link.href, allowFileLinks, canOpenAppLink, canOpenThreadLink)
         "UNSUPPORTED_SCHEME" -> GoatDeepLink.parse(link.href)?.let(canOpenAppLink) == true
+        // Rust `markdown_ffi::security::classify_link_strict` blocks `file:` as `DANGEROUS_SCHEME`
+        // for generic web/image safety; permit clean `file:` workspace links only when `allowFileLinks`
+        // is active and zero raw/percent-encoded control or invisible obfuscation chars are present.
+        "DANGEROUS_SCHEME" -> allowFileLinks && isSafeWorkspaceFileUrlFromRust(link.href)
         else -> false
+    }
+
+    private fun isSafeWorkspaceFileUrlFromRust(href: String): Boolean {
+        val trimmed = href.trim().let {
+            if (it.startsWith('<') && it.endsWith('>') && it.length >= 2) it.substring(1, it.length - 1) else it
+        }
+        if (!trimmed.startsWith("file:", ignoreCase = true)) return false
+        if (containsControlOrInvisibleChar(trimmed)) return false
+        val decoded = percentDecodeWithoutControls(trimmed) ?: return false
+        if (containsControlOrInvisibleChar(decoded)) return false
+        return parseMarkdownFileLink(trimmed)?.let { resolveFileLinkPath(it.path) } != null
+    }
+
+    private fun containsControlOrInvisibleChar(value: String): Boolean = value.any { ch ->
+        ch.isISOControl() || isInvisibleFormatChar(ch)
+    }
+
+    private fun isInvisibleFormatChar(ch: Char): Boolean = when (ch) {
+        '\u00AD', '\u034F', '\u061C', '\u180E', '\uFEFF' -> true
+        in '\u200B'..'\u200F', in '\u202A'..'\u202E', in '\u2060'..'\u206F' -> true
+        else -> false
+    }
+
+    /** Percent-decodes UTF-8 bytes, returning null immediately if any `%XX` decodes to a control byte (`<0x20` or `0x7F`). */
+    private fun percentDecodeWithoutControls(raw: String): String? {
+        if (!raw.contains('%')) return raw
+        val bytes = raw.toByteArray(Charsets.UTF_8)
+        val out = java.io.ByteArrayOutputStream(bytes.size)
+        var i = 0
+        while (i < bytes.size) {
+            if (bytes[i] == '%'.code.toByte() && i + 2 < bytes.size) {
+                val hi = Character.digit(bytes[i + 1].toInt() and 0xFF, 16)
+                val lo = Character.digit(bytes[i + 2].toInt() and 0xFF, 16)
+                if (hi >= 0 && lo >= 0) {
+                    val value = (hi shl 4) or lo
+                    if (value < 0x20 || value == 0x7F) return null
+                    out.write(value)
+                    i += 3
+                    continue
+                }
+            }
+            out.write(bytes[i].toInt() and 0xFF)
+            i++
+        }
+        return String(out.toByteArray(), Charsets.UTF_8)
     }
 
     private fun appendRustRichText(

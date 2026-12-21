@@ -306,34 +306,40 @@ private fun isLinearSpacedPathBody(body: String): Boolean {
     val n = body.length
     var segmentStart = true
     while (i < n) {
-        val ch = body[i]
+        val cp = body.codePointAt(i)
+        val step = Character.charCount(cp)
         when {
-            ch == '/' || ch == '\\' -> {
+            cp == '/'.code || cp == '\\'.code -> {
                 if (segmentStart) return false
                 segmentStart = true
             }
-            ch == ' ' -> {
-                if (segmentStart || i + 1 >= n) return false
-                val next = body[i + 1]
-                if (next == ' ' || next == '/' || next == '\\') return false
+            cp == ' '.code -> {
+                if (segmentStart || i + step >= n) return false
+                val next = body.codePointAt(i + step)
+                if (next == ' '.code || next == '/'.code || next == '\\'.code) return false
                 // Reject CLI flags like ` -m` or ` --flag`
-                if (next == '-') {
-                    var j = i + 1
+                if (next == '-'.code) {
+                    var j = i + step
                     while (j < n && body[j] == '-') j++
-                    if (j < n && body[j].isLetter()) return false
+                    if (j < n && Character.isLetter(body.codePointAt(j))) return false
                 }
             }
-            isAllowedSpacedPathChar(ch) -> segmentStart = false
+            isAllowedSpacedPathCodePoint(cp) -> segmentStart = false
             else -> return false
         }
-        i++
+        i += step
     }
     return true
 }
 
-private fun isAllowedSpacedPathChar(ch: Char): Boolean =
-    ch.isLetterOrDigit() ||
-        Character.getType(ch) == Character.NON_SPACING_MARK.toInt() ||
-        Character.getType(ch) == Character.COMBINING_SPACING_MARK.toInt() ||
-        Character.getType(ch) == Character.ENCLOSING_MARK.toInt() ||
-        ch in "._\$+@()[]-"
+private fun isAllowedSpacedPathCodePoint(cp: Int): Boolean {
+    if (Character.isLetterOrDigit(cp)) return true
+    val type = Character.getType(cp)
+    if (type == Character.NON_SPACING_MARK.toInt() ||
+        type == Character.COMBINING_SPACING_MARK.toInt() ||
+        type == Character.ENCLOSING_MARK.toInt()
+    ) {
+        return true
+    }
+    return cp < 128 && cp.toChar() in "._\$+@()[]-"
+}
