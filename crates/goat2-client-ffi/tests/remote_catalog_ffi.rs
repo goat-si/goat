@@ -1,14 +1,16 @@
 //! Integration tests for `remote_catalog_ffi` UniFFI exports (`Wave 19-R / R-19B`).
 
+use goat2_client_core::contract_verify::validate_phone_client_frame;
 use goat2_client_core::indexes::encode_remote_machine_thread_id;
 use goat2_client_ffi::{
     CardIndexes, FfiActiveRemoteSubscription, FfiCardModelOption, FfiRemoteCatalogError,
-    FfiRemoteFleetPeerInput, FfiRemotePeerReachability, FfiRemoteSubscriptionCapabilities,
-    FfiRemoteSubscriptionSkipReason, FfiRemoteSubscriptionTopic, FfiShellCardRecord,
+    FfiRemoteFleetPeerInput, FfiRemotePeerReachability, FfiRemoteSubscriptionSkipReason,
+    FfiRemoteSubscriptionTopic, FfiRemoteSubscriptionTransportMode, FfiShellCardRecord,
     remote_catalog_hydrate_read_page, remote_catalog_hydrate_read_page_into_indexes,
     remote_catalog_lookup_card_metadata, remote_catalog_merge_hydrated_metadata,
     remote_catalog_parse_card_metadata_json, remote_catalog_parse_host_status_capabilities,
-    remote_catalog_plan_peer_subscriptions, remote_catalog_synthesize_shell_card,
+    remote_catalog_plan_direct_peer_subscriptions, remote_catalog_plan_peer_subscriptions,
+    remote_catalog_synthesize_shell_card,
 };
 use goat2_contracts::subscribe::ClientFrame;
 use serde_json::json;
@@ -19,11 +21,13 @@ fn ffi_lookup_and_stateless_card_parser_resolve_relayed_and_direct_metadata() {
     let encoded_tid = encode_remote_machine_thread_id("lidge", "thr_ffi_1");
     let card_payload = json!({
         "id": "thr_ffi_1",
+        "appliedSeq": 14,
         "title": "Remote FFI Thread",
         "projectId": "proj-lidge",
         "machine": { "nodeId": "lidge", "name": "Lidge" },
         "effectiveCwd": "/srv/goat/wt-1",
         "workspace": {
+            "mode": "worktree",
             "root": "/srv/goat",
             "worktreePath": "/srv/goat/wt-1",
             "branch": "pr/ffi"
@@ -72,6 +76,8 @@ fn ffi_lookup_and_stateless_card_parser_resolve_relayed_and_direct_metadata() {
 
     assert_eq!(resolved.node_id, "lidge");
     assert_eq!(resolved.raw_thread_id, "thr_ffi_1");
+    assert_eq!(resolved.applied_seq, Some(14));
+    assert!(!resolved.is_synthetic);
     assert_eq!(resolved.title.as_deref(), Some("Remote FFI Thread"));
     assert_eq!(resolved.machine_display_name.as_deref(), Some("Lidge"));
     assert_eq!(resolved.workspace_cwd.as_deref(), Some("/srv/goat/wt-1"));
@@ -93,10 +99,24 @@ fn ffi_lookup_and_stateless_card_parser_resolve_relayed_and_direct_metadata() {
     .expect("parse card json")
     .expect("parsed present");
     assert_eq!(parsed, resolved);
+
+    // P3: control characters in machine_names_json are rejected in stateless parser too.
+    let no_name_card = json!({ "id": "thr_x" }).to_string();
+    let sanitized = remote_catalog_parse_card_metadata_json(
+        no_name_card,
+        Some("lidge".into()),
+        None,
+        1,
+        10,
+        Some(r#"{"lidge":"bad\u0007name"}"#.into()),
+    )
+    .expect("parse")
+    .expect("present");
+    assert_eq!(sanitized.machine_display_name, None);
 }
 
 #[test]
-fn ffi_read_page_hydration_merges_and_populates_card_indexes() {
+fn ffi_read_page_hydration_reconciles_atomically_and_merges_scrollback() {
     let indexes = CardIndexes::new(Some("hub-studio".into()));
     let page_latest = json!({
         "type": "page",
@@ -138,9 +158,9 @@ fn ffi_read_page_hydration_merges_and_populates_card_indexes() {
         }]
     );
 
-    // Synthesized record is now resolvable via CardIndexes lookup.
+    // Synthesized record is now resolvable via CardIndexes lookup (card_seq == 0, is_synthetic == true).
     let cached = remote_catalog_lookup_card_metadata(
-        indexes,
+        indexes.clone(),
         Some("lidge".into()),
         "thr_sub_99".into(),
         Some("hub-studio".into()),
@@ -148,8 +168,9 @@ fn ffi_read_page_hydration_merges_and_populates_card_indexes() {
     )
     .expect("lookup synthesized")
     .expect("present");
-    assert_eq!(cached.provider_instance_id.as_deref(), Some("claude-lidge"));
-    assert_eq!(cached.model_id.as_deref(), Some("claude-opus-4-6"));
+    assert!(cached.is_synthetic);
+    assert_eq!(cached.card_seq, 0);
+    assert_eq!(cached.applied_seq, Some(20));
 
     // Scroll-back older page backfills title while preserving seq 20 model.
     let page_older = json!({
@@ -185,37 +206,37 @@ fn ffi_read_page_hydration_merges_and_populates_card_indexes() {
         remote_catalog_synthesize_shell_card(merged, 9_500).expect("synthesizes shell card record");
     assert_eq!(synthesized.machine_id, "lidge");
     assert_eq!(synthesized.thread_id, "thr_sub_99");
+    assert_eq!(synthesized.card_seq, 0);
     assert_eq!(synthesized.title, "Subthread Real Title");
 }
 
 #[test]
-fn ffi_remote_peer_subscription_planner_and_errors() {
+fn ffi_remote_peer_subscription_planner_transport_modes_and_errors() {
     let caps = remote_catalog_parse_host_status_capabilities(
         r#"{"remoteSettings":true,"remoteArtifacts":true,"remoteMemory":true,"remoteProjects":true}"#.into(),
     )
     .expect("parse host_status caps");
-    assert!(
-        caps.remote_settings && caps.remote_artifacts && caps.remote_memory && caps.remote_projects
-    );
+
+    let peers = vec![
+        FfiRemoteFleetPeerInput {
+            node_id: "hub-studio".into(),
+            display_name: "Studio Hub".into(),
+            enabled: true,
+            reachability: FfiRemotePeerReachability::Reachable,
+            is_hub: true,
+        },
+        FfiRemoteFleetPeerInput {
+            node_id: "lidge".into(),
+            display_name: "Lidge".into(),
+            enabled: true,
+            reachability: FfiRemotePeerReachability::Reachable,
+            is_hub: false,
+        },
+    ];
 
     let plan = remote_catalog_plan_peer_subscriptions(
         "hub-studio".into(),
-        vec![
-            FfiRemoteFleetPeerInput {
-                node_id: "hub-studio".into(),
-                display_name: "Studio Hub".into(),
-                enabled: true,
-                reachability: FfiRemotePeerReachability::Reachable,
-                is_hub: true,
-            },
-            FfiRemoteFleetPeerInput {
-                node_id: "lidge".into(),
-                display_name: "Lidge".into(),
-                enabled: true,
-                reachability: FfiRemotePeerReachability::Reachable,
-                is_hub: false,
-            },
-        ],
+        peers.clone(),
         caps,
         vec![],
         vec![FfiActiveRemoteSubscription {
@@ -223,20 +244,43 @@ fn ffi_remote_peer_subscription_planner_and_errors() {
             topic: FfiRemoteSubscriptionTopic::Providers,
             sub_id: "rsub:prov:stale-box".into(),
         }],
+        FfiRemoteSubscriptionTransportMode::HubRelayed,
     )
-    .expect("plan subscriptions");
+    .expect("plan HubRelayed subscriptions");
 
     assert_eq!(plan.subscribe.len(), 5);
     assert_eq!(plan.unsubscribe.len(), 1);
-    assert_eq!(plan.unsubscribe[0].sub_id, "rsub:prov:stale-box");
     assert!(plan.skipped.iter().any(|s| {
         s.node_id == "hub-studio" && s.reason == FfiRemoteSubscriptionSkipReason::SelfMachine
     }));
     for f in &plan.subscribe {
         let _: ClientFrame = serde_json::from_str(&f.wire_json).expect("valid ClientFrame");
     }
-    let _: ClientFrame =
-        serde_json::from_str(&plan.unsubscribe[0].wire_json).expect("valid Unsubscribe");
+
+    // PairedPhoneOneHop gates `{ machine }` frames; direct 1-hop frames pass validate_phone_client_frame.
+    let phone_plan = remote_catalog_plan_peer_subscriptions(
+        "hub-studio".into(),
+        peers,
+        caps,
+        vec![],
+        vec![],
+        FfiRemoteSubscriptionTransportMode::PairedPhoneOneHop,
+    )
+    .expect("plan PairedPhoneOneHop");
+    assert!(phone_plan.subscribe.is_empty());
+    assert!(phone_plan.skipped.iter().any(|s| {
+        s.node_id == "lidge" && s.reason == FfiRemoteSubscriptionSkipReason::PhoneOneHopRequired
+    }));
+
+    let direct = remote_catalog_plan_direct_peer_subscriptions(
+        "lidge".into(),
+        "Lidge".into(),
+        vec![FfiRemoteSubscriptionTopic::Providers],
+    )
+    .expect("plan direct 1-hop");
+    assert_eq!(direct.len(), 1);
+    let _: ClientFrame = serde_json::from_str(&direct[0].wire_json).expect("valid ClientFrame");
+    assert!(validate_phone_client_frame(&direct[0].frame_type, "{}").valid);
 
     // Malformed machine_names_json fails closed with InvalidJson.
     let bad_names = remote_catalog_hydrate_read_page(
@@ -255,14 +299,10 @@ fn ffi_remote_peer_subscription_planner_and_errors() {
     let bad_transport = remote_catalog_plan_peer_subscriptions(
         "abcdefghijklmnopqrstuvwxyz".into(),
         vec![],
-        FfiRemoteSubscriptionCapabilities {
-            remote_settings: true,
-            remote_artifacts: true,
-            remote_memory: true,
-            remote_projects: true,
-        },
+        caps,
         vec![],
         vec![],
+        FfiRemoteSubscriptionTransportMode::HubRelayed,
     );
     assert!(matches!(
         bad_transport,

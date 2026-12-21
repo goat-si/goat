@@ -10,7 +10,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::Bound;
 
-use crate::indexes::remote_id::encode_remote_machine_thread_id;
+use crate::indexes::remote_id::{decode_remote_machine_thread_id, encode_remote_machine_thread_id};
 use crate::ingest::parser_cards::{
     build_resolved_card_metadata, is_better_card_candidate, normalize_thread_lookup_key,
     parse_card_metadata_bytes,
@@ -364,20 +364,18 @@ impl ShellCardIndex {
         let mut best: Option<ResolvedCardMetadata> = None;
         let mut consider = |card: &ShellCardRecord, expected_node: Option<&str>| {
             let parsed = parse_card_metadata_bytes(&card.payload).unwrap_or_default();
-            let resolved_node = parsed
+            let decoded_key_node =
+                decode_remote_machine_thread_id(&card.thread_id).map(|r| r.node_id);
+            let actual_owner = parsed
                 .machine_node_id
                 .clone()
-                .or_else(|| expected_node.map(str::to_owned))
+                .or(decoded_key_node)
                 .unwrap_or_else(|| card.machine_id.clone());
-            if let Some(exp) = expected_node
-                && card.machine_id != exp
-                && parsed.machine_node_id.as_deref() != Some(exp)
-                && card.thread_id == raw_tid
-            {
+            if expected_node.is_some_and(|exp| actual_owner != exp) {
                 return;
             }
             let cand =
-                build_resolved_card_metadata(card, parsed, resolved_node, raw_tid, machine_names);
+                build_resolved_card_metadata(card, parsed, actual_owner, raw_tid, machine_names);
             if best
                 .as_ref()
                 .is_none_or(|prev| is_better_card_candidate(&cand, prev))

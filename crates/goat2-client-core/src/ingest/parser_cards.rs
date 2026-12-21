@@ -8,7 +8,7 @@ use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::indexes::{ShellCardRecord, decode_remote_machine_thread_id, js_trim};
 use crate::routing::is_valid_host_environment_id;
@@ -19,7 +19,10 @@ pub const MAX_CARD_PAYLOAD_BYTES: usize = 2 * 1024 * 1024;
 /// Maximum number of model options retained per thread card or log line.
 pub const MAX_MODEL_OPTIONS: usize = 32;
 
-/// Maximum UTF-8 byte length for extracted display strings (titles, paths, model IDs).
+/// Internal payload marker written by `synthesize_shell_card_record` so any real direct or
+/// Hub-relayed card always outranks a `read_page`-synthesized placeholder card.
+pub(crate) const SYNTHETIC_HYDRATED_MARKER: &str = "_hydratedFromReadPage";
+
 const MAX_FIELD_BYTES: usize = 4096;
 
 /// One normalized option inside `ModelSelection.options` (e.g. `reasoningEffort = "xhigh"` or
@@ -64,18 +67,52 @@ pub struct ParsedCardMetadata {
     pub model_options: Vec<CardModelOption>,
     pub interaction_mode: Option<String>,
     pub runtime_mode: Option<String>,
+    /// Per-thread `goat.jsonl` sequence folded into the card (`ThreadCard.appliedSeq`).
+    pub applied_seq: Option<u64>,
     /// `true` when the wire card carried a forwarding `machine` origin block.
     pub has_machine_origin: bool,
+    /// `true` when this payload was synthesized locally from `read_page` lines rather than
+    /// received as an authoritative host `ThreadCard`.
+    pub is_synthetic: bool,
+}
+
+/// Canonical metadata resolved for a `(node_id, raw_thread_id)` pair across direct and
+/// Hub-relayed shell cards (real always beats synthetic, direct always beats relayed; tie-breaks
+/// by `card_seq DESC`, `updated_at_ms DESC`, `transport_environment_id ASC`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolvedCardMetadata {
+    pub node_id: String,
+    pub raw_thread_id: String,
+    pub title: Option<String>,
+    pub machine_display_name: Option<String>,
+    pub project_id: Option<String>,
+    pub parent_thread_id: Option<String>,
+    pub workspace_cwd: Option<String>,
+    pub workspace_root: Option<String>,
+    pub worktree_path: Option<String>,
+    pub branch: Option<String>,
+    pub provider_instance_id: Option<String>,
+    pub model_id: Option<String>,
+    pub model_options: Vec<CardModelOption>,
+    pub interaction_mode: Option<String>,
+    pub runtime_mode: Option<String>,
+    pub is_relayed: bool,
+    pub is_synthetic: bool,
+    pub transport_environment_id: String,
+    pub applied_seq: Option<u64>,
+    pub card_seq: u64,
+    pub updated_at_ms: i64,
 }
 
 /// Normalizes `(node_id, thread_id)` from any client ID encoding:
 /// - `goat2-remote:<encodeURIComponent(nodeId)>:<rawThreadId>` (takes precedence over any Hub
 ///   `node_id` mistakenly passed by the caller)
 /// - `<envId>::goat2-remote:<encodeURIComponent(nodeId)>:<rawThreadId>`
-/// - `<envId>::<rawThreadId>`
+/// - `<envId>::<rawThreadId>` (scoped `<envId>` takes precedence over fallback `node_id`)
 /// - bare `<rawThreadId>`
 ///
-/// Returns `None` when the resulting `raw_thread_id` is empty.
+/// Returns `None` when the resulting `raw_thread_id` is empty (including `"env::"`).
 pub fn normalize_thread_lookup_key(
     node_id: Option<&str>,
     thread_id: &str,
@@ -102,25 +139,26 @@ pub fn normalize_thread_lookup_key(
     if let Some((prefix, suffix)) = trimmed_tid.split_once("::") {
         let trimmed_prefix = clean_ident(Some(prefix));
         let trimmed_suffix = js_trim(suffix);
-        if !trimmed_suffix.is_empty() {
-            if let Some(remote) = decode_remote_machine_thread_id(trimmed_suffix) {
-                let raw = js_trim(&remote.thread_id);
-                let node = clean_ident(Some(&remote.node_id));
-                if raw.is_empty() {
-                    return None;
-                }
-                return Some(NormalizedThreadLookupKey {
-                    node_id: node.or(explicit_node).or(trimmed_prefix),
-                    raw_thread_id: raw.to_owned(),
-                    decoded_remote: true,
-                });
+        if trimmed_suffix.is_empty() {
+            return None;
+        }
+        if let Some(remote) = decode_remote_machine_thread_id(trimmed_suffix) {
+            let raw = js_trim(&remote.thread_id);
+            let node = clean_ident(Some(&remote.node_id));
+            if raw.is_empty() {
+                return None;
             }
             return Some(NormalizedThreadLookupKey {
-                node_id: explicit_node.or(trimmed_prefix),
-                raw_thread_id: trimmed_suffix.to_owned(),
-                decoded_remote: false,
+                node_id: node.or(trimmed_prefix).or(explicit_node),
+                raw_thread_id: raw.to_owned(),
+                decoded_remote: true,
             });
         }
+        return Some(NormalizedThreadLookupKey {
+            node_id: trimmed_prefix.or(explicit_node),
+            raw_thread_id: trimmed_suffix.to_owned(),
+            decoded_remote: false,
+        });
     }
 
     Some(NormalizedThreadLookupKey {
@@ -131,8 +169,6 @@ pub fn normalize_thread_lookup_key(
 }
 
 /// Parses wire `ThreadCard` JSON bytes into [`ParsedCardMetadata`].
-/// Returns `None` when `payload` is empty, exceeds [`MAX_CARD_PAYLOAD_BYTES`], or is not a JSON
-/// object.
 pub fn parse_card_metadata_bytes(payload: &[u8]) -> Option<ParsedCardMetadata> {
     if payload.is_empty() || payload.len() > MAX_CARD_PAYLOAD_BYTES {
         return None;
@@ -149,7 +185,17 @@ pub fn parse_card_metadata_json(raw_json: &str) -> Option<ParsedCardMetadata> {
 /// Extracts [`ParsedCardMetadata`] from a parsed wire `ThreadCard` JSON [`Value`].
 pub fn parse_card_metadata_value(value: &Value) -> Option<ParsedCardMetadata> {
     let obj = value.as_object()?;
-    let mut out = ParsedCardMetadata::default();
+    let mut out = ParsedCardMetadata {
+        applied_seq: obj
+            .get("appliedSeq")
+            .and_then(Value::as_u64)
+            .filter(|&s| s > 0),
+        is_synthetic: obj
+            .get(SYNTHETIC_HYDRATED_MARKER)
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        ..ParsedCardMetadata::default()
+    };
 
     if let Some(raw_id) = clean_text(obj.get("id").and_then(Value::as_str)) {
         if let Some(remote) = decode_remote_machine_thread_id(&raw_id) {
@@ -181,7 +227,8 @@ pub fn parse_card_metadata_value(value: &Value) -> Option<ParsedCardMetadata> {
         .and_then(Value::as_object)
         .and_then(|parent| clean_text(parent.get("threadId").and_then(Value::as_str)));
 
-    if let Some(workspace) = obj.get("workspace").and_then(Value::as_object) {
+    let ws_obj = obj.get("workspace").and_then(Value::as_object);
+    if let Some(workspace) = ws_obj {
         out.workspace_root = clean_text(workspace.get("root").and_then(Value::as_str));
         out.worktree_path = clean_text(workspace.get("worktreePath").and_then(Value::as_str));
         out.branch = clean_text(workspace.get("branch").and_then(Value::as_str));
@@ -208,17 +255,46 @@ pub fn parse_card_metadata_value(value: &Value) -> Option<ParsedCardMetadata> {
         }
     }
 
-    // Top-level effective `interactionMode` (host-projected) takes precedence over `engine.interactionMode`.
     if let Some(top_mode) = clean_text(obj.get("interactionMode").and_then(Value::as_str)) {
         out.interaction_mode = Some(top_mode);
     }
 
-    out.workspace_cwd = effective_cwd
-        .or(engine_cwd)
-        .or_else(|| out.worktree_path.clone())
-        .or_else(|| out.workspace_root.clone());
-
+    out.workspace_cwd = resolve_effective_cwd(effective_cwd, ws_obj, engine_cwd);
     Some(out)
+}
+
+/// Resolves effective working directory matching `goat2_contracts::ThreadCard::resolved_cwd`:
+/// - `effectiveCwd` (host-populated) wins when present.
+/// - For `workspace.mode == "worktree"`: returns `worktreePath` only when preparation is not
+///   `"preparing"` or `"failed"`; never falls back to `workspace.root` or `engine.cwd`.
+/// - For non-worktree workspaces: `worktreePath` > `workspace.root` > `engine.cwd`.
+/// - Without `workspace`: `engine.cwd`.
+pub(crate) fn resolve_effective_cwd(
+    effective_cwd: Option<String>,
+    workspace: Option<&Map<String, Value>>,
+    engine_cwd: Option<String>,
+) -> Option<String> {
+    if effective_cwd.is_some() {
+        return effective_cwd;
+    }
+    if let Some(ws) = workspace {
+        let mode = clean_text(ws.get("mode").and_then(Value::as_str));
+        let wt = clean_text(ws.get("worktreePath").and_then(Value::as_str));
+        if mode.as_deref() == Some("worktree") {
+            let prep = clean_text(ws.get("preparation").and_then(Value::as_str));
+            if matches!(prep.as_deref(), Some("preparing" | "failed")) {
+                return None;
+            }
+            return wt;
+        }
+        if wt.is_some() {
+            return wt;
+        }
+        if let Some(root) = clean_text(ws.get("root").and_then(Value::as_str)) {
+            return Some(root);
+        }
+    }
+    engine_cwd
 }
 
 /// Parses `ModelSelection.options` (either the canonical array `[{ id, value }]` or a legacy/policy
@@ -282,7 +358,7 @@ pub(crate) fn clean_text(raw: Option<&str>) -> Option<String> {
     }
 }
 
-pub(crate) fn clean_display_name(raw: Option<&str>) -> Option<String> {
+pub fn clean_display_name(raw: Option<&str>) -> Option<String> {
     let trimmed = js_trim(raw?);
     if trimmed.is_empty()
         || trimmed.encode_utf16().count() > 256
@@ -309,45 +385,21 @@ pub(crate) fn clean_host_node_id(raw: Option<&str>) -> Option<String> {
     is_valid_host_environment_id(trimmed).then(|| trimmed.to_owned())
 }
 
-/// Canonical metadata resolved for a `(node_id, raw_thread_id)` pair across direct and
-/// Hub-relayed shell cards (direct always beats relayed; tie-breaks by `card_seq DESC`,
-/// `updated_at_ms DESC`, `transport_environment_id ASC`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ResolvedCardMetadata {
-    pub node_id: String,
-    pub raw_thread_id: String,
-    pub title: Option<String>,
-    pub machine_display_name: Option<String>,
-    pub project_id: Option<String>,
-    pub parent_thread_id: Option<String>,
-    pub workspace_cwd: Option<String>,
-    pub workspace_root: Option<String>,
-    pub worktree_path: Option<String>,
-    pub branch: Option<String>,
-    pub provider_instance_id: Option<String>,
-    pub model_id: Option<String>,
-    pub model_options: Vec<CardModelOption>,
-    pub interaction_mode: Option<String>,
-    pub runtime_mode: Option<String>,
-    pub is_relayed: bool,
-    pub transport_environment_id: String,
-    pub card_seq: u64,
-    pub updated_at_ms: i64,
-}
-
-/// Deterministic candidate precedence: direct ALWAYS beats relayed, then higher `card_seq`,
-/// newer `updated_at_ms`, and lexicographically smallest `transport_environment_id`.
+/// Deterministic candidate precedence: real (non-synthetic) ALWAYS beats synthetic, direct ALWAYS
+/// beats relayed, then higher `card_seq`, newer `updated_at_ms`, and lexicographically smallest
+/// `transport_environment_id`.
 pub(crate) fn is_better_card_candidate(
     cand: &ResolvedCardMetadata,
     prev: &ResolvedCardMetadata,
 ) -> bool {
     (
+        !cand.is_synthetic,
         !cand.is_relayed,
         cand.card_seq,
         cand.updated_at_ms,
         Reverse(cand.transport_environment_id.as_str()),
     ) > (
+        !prev.is_synthetic,
         !prev.is_relayed,
         prev.card_seq,
         prev.updated_at_ms,
@@ -393,8 +445,93 @@ pub(crate) fn build_resolved_card_metadata(
         interaction_mode: parsed.interaction_mode,
         runtime_mode: parsed.runtime_mode,
         is_relayed,
+        is_synthetic: parsed.is_synthetic,
         transport_environment_id: card.machine_id.clone(),
+        applied_seq: parsed.applied_seq,
         card_seq: card.card_seq,
         updated_at_ms: card.updated_at_ms,
+    }
+}
+
+/// Decoded fallback execution fields from `run.accepted.actualExecution`.
+pub(crate) struct FallbackExecution {
+    pub(crate) machine_node_id: Option<String>,
+    pub(crate) provider_instance_id: Option<String>,
+    pub(crate) model_id: Option<String>,
+    pub(crate) model_options: Vec<CardModelOption>,
+}
+
+/// Decodes `goat2_contracts::model_policy::ActualExecution`:
+/// - `machine`, `provider`, `model`: `ExecutionText` (`{"status":"confirmed","value":"..."}` | `{"status":"unknown"}`)
+/// - `options`: `ExecutionOptions` (`{"status":"confirmed","value":[...]}` | `{"status":"unknown"}`)
+/// - `fallbackReason.defaultSelection`: preferred over `requested` when present so a transient
+///   one-reply override (`reply_override` / `fast_route` / `approved_fallback`) never overwrites
+///   the thread's own model selection.
+pub(crate) fn extract_actual_execution(line: &Map<String, Value>) -> Option<FallbackExecution> {
+    let exec = line.get("actualExecution")?.as_object()?;
+    let machine_node_id =
+        clean_host_node_id(extract_execution_text(exec.get("machine")).as_deref());
+
+    let default_sel = exec
+        .get("fallbackReason")
+        .and_then(Value::as_object)
+        .and_then(|fb| fb.get("defaultSelection"))
+        .and_then(Value::as_object);
+    let requested = exec.get("requested").and_then(Value::as_object);
+    let primary_sel = default_sel.or(requested);
+
+    let confirmed_provider = extract_execution_text(exec.get("provider"));
+    let confirmed_model = extract_execution_text(exec.get("model"));
+    let confirmed_options = extract_execution_options(exec.get("options"));
+
+    let provider_instance_id = primary_sel
+        .and_then(|s| clean_text(s.get("instanceId").and_then(Value::as_str)))
+        .or(confirmed_provider);
+    let model_id = primary_sel
+        .and_then(|s| clean_text(s.get("model").and_then(Value::as_str)))
+        .or(confirmed_model);
+    let model_options = if let Some(sel) = primary_sel {
+        sel.get("options")
+            .map(parse_model_options_value)
+            .unwrap_or_default()
+    } else {
+        confirmed_options
+    };
+
+    Some(FallbackExecution {
+        machine_node_id,
+        provider_instance_id,
+        model_id,
+        model_options,
+    })
+}
+
+fn extract_execution_text(val: Option<&Value>) -> Option<String> {
+    match val? {
+        Value::Object(obj) => {
+            if obj.get("status").and_then(Value::as_str) == Some("confirmed") {
+                clean_text(obj.get("value").and_then(Value::as_str))
+            } else {
+                None
+            }
+        }
+        Value::String(s) => clean_text(Some(s.as_str())),
+        _ => None,
+    }
+}
+
+fn extract_execution_options(val: Option<&Value>) -> Vec<CardModelOption> {
+    match val {
+        Some(Value::Object(obj)) => {
+            if obj.get("status").and_then(Value::as_str) == Some("confirmed") {
+                obj.get("value")
+                    .map(parse_model_options_value)
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            }
+        }
+        Some(other) => parse_model_options_value(other),
+        None => Vec::new(),
     }
 }

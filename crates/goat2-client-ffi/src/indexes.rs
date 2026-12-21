@@ -127,7 +127,10 @@ impl std::fmt::Debug for CardIndexes {
 }
 
 impl CardIndexes {
-    fn with<R>(&self, call: impl FnOnce(&mut CoreCardIndexes) -> R) -> Result<R, ClientCoreError> {
+    pub(crate) fn with<R>(
+        &self,
+        call: impl FnOnce(&mut CoreCardIndexes) -> R,
+    ) -> Result<R, ClientCoreError> {
         let mut inner = self.inner.lock().map_err(|_| ClientCoreError::Poisoned)?;
         Ok(call(&mut inner))
     }

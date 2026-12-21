@@ -11,15 +11,16 @@ use std::sync::Arc;
 
 use goat2_client_core::indexes::{ResolvedCardMetadata, js_trim};
 use goat2_client_core::ingest::{
-    CardModelOption, HydratedThreadMetadata, ReadPageHydrationError,
+    CardModelOption, HydratedThreadMetadata, ReadPageHydrationError, clean_display_name,
     hydrate_thread_metadata_from_read_page, merge_hydrated_thread_metadata,
-    parse_card_metadata_json, synthesize_shell_card_record,
+    parse_card_metadata_json, reconcile_hydrated_into_index, synthesize_shell_card_record,
 };
 use goat2_client_core::supervisor::catalog::{
     ActiveRemoteSubscription, PlannedRemoteSubscriptionFrame, PlannedRemoteUnsubscribeFrame,
     RemoteFleetPeerInput, RemoteSubscriptionCapabilities, RemoteSubscriptionPlan,
-    RemoteSubscriptionSkipReason, RemoteSubscriptionTopic, SkippedRemoteSubscription,
-    plan_remote_peer_subscriptions,
+    RemoteSubscriptionSkipReason, RemoteSubscriptionTopic, RemoteSubscriptionTransportMode,
+    SkippedRemoteSubscription, plan_direct_peer_subscriptions,
+    plan_remote_peer_subscriptions_for_transport,
 };
 use goat2_client_core::supervisor::{PeerReachability, SupervisorError};
 use serde_json::Value;
@@ -127,7 +128,9 @@ pub struct FfiResolvedCardMetadata {
     pub interaction_mode: Option<String>,
     pub runtime_mode: Option<String>,
     pub is_relayed: bool,
+    pub is_synthetic: bool,
     pub transport_environment_id: String,
+    pub applied_seq: Option<u64>,
     pub card_seq: u64,
     pub updated_at_ms: i64,
 }
@@ -151,7 +154,9 @@ impl From<ResolvedCardMetadata> for FfiResolvedCardMetadata {
             interaction_mode: v.interaction_mode,
             runtime_mode: v.runtime_mode,
             is_relayed: v.is_relayed,
+            is_synthetic: v.is_synthetic,
             transport_environment_id: v.transport_environment_id,
+            applied_seq: v.applied_seq,
             card_seq: v.card_seq,
             updated_at_ms: v.updated_at_ms,
         }
@@ -177,7 +182,9 @@ impl From<FfiResolvedCardMetadata> for ResolvedCardMetadata {
             interaction_mode: v.interaction_mode,
             runtime_mode: v.runtime_mode,
             is_relayed: v.is_relayed,
+            is_synthetic: v.is_synthetic,
             transport_environment_id: v.transport_environment_id,
+            applied_seq: v.applied_seq,
             card_seq: v.card_seq,
             updated_at_ms: v.updated_at_ms,
         }
@@ -204,6 +211,7 @@ pub struct FfiHydratedThreadMetadata {
     pub runtime_mode: Option<String>,
     pub title_seq: Option<u64>,
     pub engine_seq: Option<u64>,
+    pub mode_seq: Option<u64>,
     pub workspace_seq: Option<u64>,
     pub highest_line_seq: Option<u64>,
     pub hydrated_from_read_page: bool,
@@ -230,6 +238,7 @@ impl From<HydratedThreadMetadata> for FfiHydratedThreadMetadata {
             runtime_mode: v.runtime_mode,
             title_seq: v.title_seq,
             engine_seq: v.engine_seq,
+            mode_seq: v.mode_seq,
             workspace_seq: v.workspace_seq,
             highest_line_seq: v.highest_line_seq,
             hydrated_from_read_page: v.hydrated_from_read_page,
@@ -258,6 +267,7 @@ impl From<FfiHydratedThreadMetadata> for HydratedThreadMetadata {
             runtime_mode: v.runtime_mode,
             title_seq: v.title_seq,
             engine_seq: v.engine_seq,
+            mode_seq: v.mode_seq,
             workspace_seq: v.workspace_seq,
             highest_line_seq: v.highest_line_seq,
             hydrated_from_read_page: v.hydrated_from_read_page,
@@ -436,6 +446,22 @@ impl From<PlannedRemoteUnsubscribeFrame> for FfiPlannedRemoteUnsubscribeFrame {
     }
 }
 
+/// Transport policy for remote peer subscriptions (`phone_policy.rs` 1-hop vs Hub-relayed).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiRemoteSubscriptionTransportMode {
+    HubRelayed,
+    PairedPhoneOneHop,
+}
+
+impl From<FfiRemoteSubscriptionTransportMode> for RemoteSubscriptionTransportMode {
+    fn from(v: FfiRemoteSubscriptionTransportMode) -> Self {
+        match v {
+            FfiRemoteSubscriptionTransportMode::HubRelayed => Self::HubRelayed,
+            FfiRemoteSubscriptionTransportMode::PairedPhoneOneHop => Self::PairedPhoneOneHop,
+        }
+    }
+}
+
 /// Reason a peer or `(peer, topic)` pair was skipped during remote subscription planning.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiRemoteSubscriptionSkipReason {
@@ -443,6 +469,7 @@ pub enum FfiRemoteSubscriptionSkipReason {
     Disabled,
     NotReachable,
     CapabilityUnsupported,
+    PhoneOneHopRequired,
     InvalidNodeId,
     ConflatedPenNodeId,
     InvalidDisplayName,
@@ -455,6 +482,7 @@ impl From<RemoteSubscriptionSkipReason> for FfiRemoteSubscriptionSkipReason {
             RemoteSubscriptionSkipReason::Disabled => Self::Disabled,
             RemoteSubscriptionSkipReason::NotReachable => Self::NotReachable,
             RemoteSubscriptionSkipReason::CapabilityUnsupported => Self::CapabilityUnsupported,
+            RemoteSubscriptionSkipReason::PhoneOneHopRequired => Self::PhoneOneHopRequired,
             RemoteSubscriptionSkipReason::InvalidNodeId => Self::InvalidNodeId,
             RemoteSubscriptionSkipReason::ConflatedPenNodeId => Self::ConflatedPenNodeId,
             RemoteSubscriptionSkipReason::InvalidDisplayName => Self::InvalidDisplayName,
@@ -590,9 +618,11 @@ pub fn remote_catalog_parse_card_metadata_json(
     };
     let transport_environment_id = transport_env.unwrap_or_else(|| node_id.clone());
     let is_relayed = parsed.has_machine_origin || transport_environment_id != node_id;
-    let machine_display_name = parsed
-        .machine_display_name
-        .or_else(|| machine_names.get(&node_id).cloned());
+    let machine_display_name = parsed.machine_display_name.or_else(|| {
+        machine_names
+            .get(&node_id)
+            .and_then(|n| clean_display_name(Some(n)))
+    });
     Ok(Some(FfiResolvedCardMetadata {
         node_id,
         raw_thread_id,
@@ -610,7 +640,9 @@ pub fn remote_catalog_parse_card_metadata_json(
         interaction_mode: parsed.interaction_mode,
         runtime_mode: parsed.runtime_mode,
         is_relayed,
+        is_synthetic: parsed.is_synthetic,
         transport_environment_id,
+        applied_seq: parsed.applied_seq,
         card_seq,
         updated_at_ms,
     }))
@@ -639,9 +671,10 @@ pub fn remote_catalog_hydrate_read_page(
     Ok(hydrated.into())
 }
 
-/// Hydrates a `read_page` JSON payload against [`CardIndexes`] and, when no cached card existed
-/// yet, synthesizes and upserts a canonical [`FfiShellCardRecord`] into `indexes` so subsequent
-/// lookups resolve immediately without falling back to `"Thread"` / Hub-name / `"Pi default"`.
+/// Hydrates a `read_page` JSON payload outside the lock, then atomically re-checks
+/// [`CardIndexes`] under the resolved `(machine_node_id, raw_thread_id)`, merges with any
+/// existing card, and upserts a synthesized [`FfiShellCardRecord`] ONLY when no authoritative
+/// card exists (zero TOCTOU race).
 #[uniffi::export]
 pub fn remote_catalog_hydrate_read_page_into_indexes(
     indexes: Arc<CardIndexes>,
@@ -653,39 +686,23 @@ pub fn remote_catalog_hydrate_read_page_into_indexes(
     updated_at_ms: i64,
 ) -> Result<FfiHydratedThreadMetadata, FfiRemoteCatalogError> {
     let machine_names = parse_machine_names_json(machine_names_json)?;
-    let existing = indexes.with_core(|core| {
-        core.resolve_card_metadata(
-            requested_node_id.as_deref(),
-            &requested_thread_id,
-            transport_environment_id.as_deref(),
-            &machine_names,
-        )
-    })?;
     let hydrated = hydrate_thread_metadata_from_read_page(
         &read_page_json,
         requested_node_id.as_deref(),
         &requested_thread_id,
-        existing.as_ref(),
+        None,
         &machine_names,
     )?;
-    if existing.is_none()
-        && hydrated.hydrated_from_read_page
-        && let Some(record) = synthesize_shell_card_record(&hydrated, updated_at_ms)
-    {
-        let still_missing = indexes.with_core(|core| {
-            core.resolve_card_metadata(
-                Some(&record.machine_id),
-                &record.thread_id,
-                transport_environment_id.as_deref(),
-                &machine_names,
-            )
-            .is_none()
-        })?;
-        if still_missing {
-            let _ = indexes.upsert_shell_cards(vec![record.into()])?;
-        }
-    }
-    Ok(hydrated.into())
+    let reconciled = indexes.with(|core| {
+        reconcile_hydrated_into_index(
+            core,
+            hydrated,
+            transport_environment_id.as_deref(),
+            &machine_names,
+            updated_at_ms,
+        )
+    })?;
+    Ok(reconciled.into())
 }
 
 /// Merges an incoming `read_page` hydration result (e.g., an earlier scroll-back page) into a
@@ -720,8 +737,9 @@ pub fn remote_catalog_parse_host_status_capabilities(
 }
 
 /// Plans canonical `{ machine }` subscription frames (`subscribe_providers`, `subscribe_settings`,
-/// `subscribe_artifacts`, `subscribe_memory`, `subscribe_projects`) and stale `unsubscribe` frames
-/// for discovered remote fleet peers.
+/// `subscribe_artifacts`, `subscribe_memory`, `subscribe_projects`) and stale/duplicate
+/// `unsubscribe` frames for discovered remote fleet peers, respecting `transport_mode`
+/// (`HubRelayed` vs `PairedPhoneOneHop` `phone_policy.rs` gating).
 #[uniffi::export]
 pub fn remote_catalog_plan_peer_subscriptions(
     transport_environment_id: String,
@@ -729,18 +747,34 @@ pub fn remote_catalog_plan_peer_subscriptions(
     capabilities: FfiRemoteSubscriptionCapabilities,
     requested_topics: Vec<FfiRemoteSubscriptionTopic>,
     active_subscriptions: Vec<FfiActiveRemoteSubscription>,
+    transport_mode: FfiRemoteSubscriptionTransportMode,
 ) -> Result<FfiRemoteSubscriptionPlan, FfiRemoteCatalogError> {
     let core_peers: Vec<RemoteFleetPeerInput> = peers.into_iter().map(Into::into).collect();
     let core_topics: Vec<RemoteSubscriptionTopic> =
         requested_topics.into_iter().map(Into::into).collect();
     let core_active: Vec<ActiveRemoteSubscription> =
         active_subscriptions.into_iter().map(Into::into).collect();
-    let plan = plan_remote_peer_subscriptions(
+    let plan = plan_remote_peer_subscriptions_for_transport(
         &transport_environment_id,
         &core_peers,
         capabilities.into(),
         &core_topics,
         &core_active,
+        transport_mode.into(),
     )?;
     Ok(plan.into())
+}
+
+/// Plans direct 1-hop subscription frames (without `{ machine }`) for a paired phone connected
+/// directly to `peer_node_id`, satisfying `phone_policy.rs` (`orchestration:read` / `memory:read`).
+#[uniffi::export]
+pub fn remote_catalog_plan_direct_peer_subscriptions(
+    peer_node_id: String,
+    display_name: String,
+    requested_topics: Vec<FfiRemoteSubscriptionTopic>,
+) -> Result<Vec<FfiPlannedRemoteSubscriptionFrame>, FfiRemoteCatalogError> {
+    let core_topics: Vec<RemoteSubscriptionTopic> =
+        requested_topics.into_iter().map(Into::into).collect();
+    let frames = plan_direct_peer_subscriptions(&peer_node_id, &display_name, &core_topics)?;
+    Ok(frames.into_iter().map(Into::into).collect())
 }

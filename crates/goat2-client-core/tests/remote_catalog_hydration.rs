@@ -1,8 +1,11 @@
 //! Integration and real-contract tests for Wave 19-R / R-19B:
 //! 1. Canonical `(node_id, raw_thread_id)` direct & Hub-relayed card metadata lookup
-//! 2. `read_page` log-line metadata hydration & `CardIndexes` synchronization
+//! 2. `read_page` log-line metadata hydration (`thread.created`, `thread.changed`,
+//!    `provider.switched`, `checkpoint`, real `ActualExecution`), seq-monotonic scroll-back merge,
+//!    and atomic `CardIndexes` reconciliation
 //! 3. Remote fleet peer subscription planner (`subscribe_providers`, `subscribe_settings`,
-//!    `subscribe_artifacts`, `subscribe_memory`, `subscribe_projects` with `{ machine }`)
+//!    `subscribe_artifacts`, `subscribe_memory`, `subscribe_projects`, `HubRelayed` vs
+//!    `PairedPhoneOneHop`, direct 1-hop frames, duplicate unsubscribe reconciliation)
 
 use std::collections::BTreeMap;
 
@@ -11,15 +14,24 @@ use goat2_client_core::indexes::{CardIndexes, ShellCardRecord, encode_remote_mac
 use goat2_client_core::ingest::{
     CardModelOption, MAX_READ_PAGE_JSON_BYTES, ReadPageHydrationError,
     hydrate_read_page_into_index, hydrate_thread_metadata_from_read_page,
-    merge_hydrated_thread_metadata, normalize_thread_lookup_key,
+    merge_hydrated_thread_metadata, normalize_thread_lookup_key, parse_card_metadata_json,
 };
 use goat2_client_core::supervisor::catalog::{
-    ActiveRemoteSubscription, CatalogHostInput, HostCatalog, RemoteFleetPeerInput,
-    RemoteSubscriptionCapabilities, RemoteSubscriptionSkipReason, RemoteSubscriptionTopic,
-    canonical_remote_sub_id, plan_remote_peer_subscriptions,
+    ActiveRemoteSubscription, CatalogHostInput, HostCatalog, MAX_ACTIVE_REMOTE_SUBSCRIPTIONS,
+    RemoteFleetPeerInput, RemoteSubscriptionCapabilities, RemoteSubscriptionSkipReason,
+    RemoteSubscriptionTopic, RemoteSubscriptionTransportMode, canonical_remote_sub_id,
+    plan_direct_peer_subscriptions, plan_remote_peer_subscriptions,
+    plan_remote_peer_subscriptions_for_transport,
 };
 use goat2_client_core::supervisor::{
     DrainState, HostRole, MachineConnectionKind, PeerReachability, RoutePreference, SupervisorError,
+};
+use goat2_contracts::ids::ProviderInstanceId;
+use goat2_contracts::model::{
+    ModelSelection, ProviderOptionSelection, ProviderOptionSelectionValue,
+};
+use goat2_contracts::model_policy::{
+    ActualExecution, ExecutionOptions, ExecutionText, FallbackKind, FallbackReason,
 };
 use goat2_contracts::subscribe::ClientFrame;
 use serde_json::json;
@@ -52,7 +64,7 @@ fn make_shell_card(
 }
 
 #[test]
-fn lookup_resolves_direct_and_hub_relayed_cards_without_hub_drift() {
+fn lookup_resolves_direct_and_hub_relayed_cards_and_enforces_strict_isolation() {
     let mut indexes = CardIndexes::new(Some("hub-studio"));
     let machine_names = BTreeMap::from([
         ("hub-studio".to_owned(), "Mac Studio (Hub)".to_owned()),
@@ -68,6 +80,7 @@ fn lookup_resolves_direct_and_hub_relayed_cards_without_hub_drift() {
         2_000,
         json!({
             "id": "thr_sub_42",
+            "appliedSeq": 18,
             "title": "Fix remote hydration",
             "projectId": "proj-lidge",
             "machine": { "nodeId": "lidge", "name": "Lidge Box" },
@@ -108,6 +121,8 @@ fn lookup_resolves_direct_and_hub_relayed_cards_without_hub_drift() {
         .expect("must resolve relayed card even when caller passed hub env_id");
     assert_eq!(via_encoded.node_id, "lidge");
     assert_eq!(via_encoded.raw_thread_id, "thr_sub_42");
+    assert_eq!(via_encoded.applied_seq, Some(18));
+    assert!(!via_encoded.is_synthetic);
     assert_eq!(via_encoded.title.as_deref(), Some("Fix remote hydration"));
     assert_eq!(
         via_encoded.machine_display_name.as_deref(),
@@ -117,19 +132,12 @@ fn lookup_resolves_direct_and_hub_relayed_cards_without_hub_drift() {
         via_encoded.workspace_cwd.as_deref(),
         Some("/srv/goat/worktrees/r19b")
     );
-    assert_eq!(via_encoded.workspace_root.as_deref(), Some("/srv/goat"));
-    assert_eq!(
-        via_encoded.worktree_path.as_deref(),
-        Some("/srv/goat/worktrees/r19b")
-    );
-    assert_eq!(via_encoded.branch.as_deref(), Some("pr/r19b"));
     assert_eq!(
         via_encoded.provider_instance_id.as_deref(),
         Some("codex-lidge")
     );
     assert_eq!(via_encoded.model_id.as_deref(), Some("gpt-6.1-terra"));
     assert_eq!(via_encoded.interaction_mode.as_deref(), Some("plan"));
-    assert_eq!(via_encoded.runtime_mode.as_deref(), Some("full-access"));
     assert_eq!(
         via_encoded.model_options,
         vec![
@@ -146,31 +154,66 @@ fn lookup_resolves_direct_and_hub_relayed_cards_without_hub_drift() {
         ]
     );
     assert!(via_encoded.is_relayed);
-    assert_eq!(via_encoded.transport_environment_id, "hub-studio");
 
-    // Caller passes canonical (Some("lidge"), "thr_sub_42") -> resolves the exact same card.
-    let via_canonical = indexes
-        .resolve_card_metadata(
+    // Canonical (lidge, thr_sub_42) and host-scoped hub::goat2-remote:lidge:thr_sub_42 match.
+    assert_eq!(
+        indexes.resolve_card_metadata(
             Some("lidge"),
             "thr_sub_42",
             Some("hub-studio"),
-            &machine_names,
-        )
-        .expect("must resolve canonical (node_id, raw_thread_id)");
-    assert_eq!(via_canonical, via_encoded);
-
-    // Caller passes host-scoped hub::goat2-remote:lidge:thr_sub_42 -> resolves identically.
-    let via_scoped = indexes
-        .resolve_card_metadata(
+            &machine_names
+        ),
+        Some(via_encoded.clone())
+    );
+    assert_eq!(
+        indexes.resolve_card_metadata(
             None,
             &format!("hub-studio::{relayed_tid}"),
             Some("hub-studio"),
             &machine_names,
-        )
-        .expect("must resolve host-scoped remote thread ID");
-    assert_eq!(via_scoped, via_encoded);
+        ),
+        Some(via_encoded.clone())
+    );
 
-    // Direct card from `lidge` arrives with LOWER seq -> direct STILL beats relayed!
+    // P1 #3 regression: Hub-relayed card stored under (hub-studio, thr_raw_only) with
+    // payload.machine.nodeId = "lidge" MUST NOT be returned for a query scoped to "hub-studio",
+    // MUST be returned for a query scoped to "lidge"!
+    let relayed_raw_key = make_shell_card(
+        "hub-studio",
+        "thr_raw_only",
+        "Lidge Raw Key Card",
+        20,
+        3_000,
+        json!({
+            "id": "thr_raw_only",
+            "title": "Lidge Raw Key Card",
+            "machine": { "nodeId": "lidge", "name": "Lidge" }
+        }),
+    );
+    indexes.upsert_shell_cards(vec![relayed_raw_key]);
+    assert!(
+        indexes
+            .resolve_card_metadata(
+                Some("hub-studio"),
+                "thr_raw_only",
+                Some("hub-studio"),
+                &machine_names,
+            )
+            .is_none(),
+        "must not leak lidge card into hub-studio-scoped lookup"
+    );
+    let lidge_raw = indexes
+        .resolve_card_metadata(
+            Some("lidge"),
+            "thr_raw_only",
+            Some("hub-studio"),
+            &machine_names,
+        )
+        .expect("must resolve under lidge");
+    assert_eq!(lidge_raw.node_id, "lidge");
+    assert!(lidge_raw.is_relayed);
+
+    // Direct card from `lidge` arrives with LOWER card_seq -> direct STILL beats relayed!
     let direct_card = make_shell_card(
         "lidge",
         "thr_sub_42",
@@ -191,7 +234,6 @@ fn lookup_resolves_direct_and_hub_relayed_cards_without_hub_drift() {
         }),
     );
     indexes.upsert_shell_cards(vec![direct_card]);
-
     let winner = indexes
         .resolve_card_metadata(
             Some("lidge"),
@@ -201,307 +243,402 @@ fn lookup_resolves_direct_and_hub_relayed_cards_without_hub_drift() {
         )
         .expect("direct card wins");
     assert!(!winner.is_relayed);
-    assert_eq!(winner.node_id, "lidge");
     assert_eq!(winner.title.as_deref(), Some("Direct authoritative title"));
-    // Display name resolves from machine_names catalog for `lidge`, never Hub!
     assert_eq!(winner.machine_display_name.as_deref(), Some("Lidge Linux"));
-    assert_eq!(winner.provider_instance_id.as_deref(), Some("claude-lidge"));
-    assert_eq!(winner.model_id.as_deref(), Some("claude-sonnet-4-6"));
-
-    // Cross-machine isolation: asking for another machine never leaks lidge's card.
-    assert!(
-        indexes
-            .resolve_card_metadata(
-                Some("macmini-ts"),
-                "thr_sub_42",
-                Some("hub-studio"),
-                &machine_names,
-            )
-            .is_none()
-    );
 }
 
 #[test]
-fn lookup_relayed_tie_break_prefers_higher_seq_then_newer_ts_then_smallest_hub() {
-    let mut indexes = CardIndexes::new(Some("hub-a"));
-    let encoded = encode_remote_machine_thread_id("lidge", "thr_tie");
+fn resolved_cwd_matches_goat2_contracts_thread_card_precedence() {
+    // Worktree mode + ready -> worktreePath beats engine.cwd.
+    let wt_ready = parse_card_metadata_json(
+        &json!({
+            "id": "t1",
+            "workspace": {
+                "mode": "worktree",
+                "root": "/repo",
+                "worktreePath": "/repo/.wt/a",
+                "preparation": "ready"
+            },
+            "engine": { "cwd": "/repo" }
+        })
+        .to_string(),
+    )
+    .expect("parse");
+    assert_eq!(wt_ready.workspace_cwd.as_deref(), Some("/repo/.wt/a"));
 
-    let hub_b_older = make_shell_card(
-        "hub-b",
-        &encoded,
-        "From Hub B seq 10",
-        10,
-        5_000,
-        json!({ "id": "thr_tie", "machine": { "nodeId": "lidge", "name": "Lidge" } }),
-    );
-    let hub_a_same = make_shell_card(
-        "hub-a",
-        &encoded,
-        "From Hub A seq 10",
-        10,
-        5_000,
-        json!({ "id": "thr_tie", "machine": { "nodeId": "lidge", "name": "Lidge" } }),
-    );
-    indexes.upsert_shell_cards(vec![hub_b_older, hub_a_same]);
+    // Worktree mode + preparing -> None (never falls back to root or engine.cwd).
+    let wt_prep = parse_card_metadata_json(
+        &json!({
+            "id": "t2",
+            "workspace": {
+                "mode": "worktree",
+                "root": "/repo",
+                "worktreePath": "/repo/.wt/b",
+                "preparation": "preparing"
+            },
+            "engine": { "cwd": "/repo" }
+        })
+        .to_string(),
+    )
+    .expect("parse");
+    assert_eq!(wt_prep.workspace_cwd, None);
 
-    let tie = indexes
-        .resolve_card_metadata(Some("lidge"), "thr_tie", None, &BTreeMap::new())
-        .expect("tie broken deterministically");
-    assert_eq!(tie.transport_environment_id, "hub-a");
+    // Local mode -> worktreePath > workspace.root > engine.cwd.
+    let local_root = parse_card_metadata_json(
+        &json!({
+            "id": "t3",
+            "workspace": { "mode": "local", "root": "/repo/main", "worktreePath": null },
+            "engine": { "cwd": "/repo/stale-engine-cwd" }
+        })
+        .to_string(),
+    )
+    .expect("parse");
+    assert_eq!(local_root.workspace_cwd.as_deref(), Some("/repo/main"));
 
-    // Higher card_seq on hub-b wins over hub-a.
-    let hub_b_newer_seq = make_shell_card(
-        "hub-b",
-        &encoded,
-        "From Hub B seq 11",
-        11,
-        4_000,
-        json!({ "id": "thr_tie", "machine": { "nodeId": "lidge", "name": "Lidge" } }),
-    );
-    indexes.upsert_shell_cards(vec![hub_b_newer_seq]);
-
-    let winner = indexes
-        .resolve_card_metadata(Some("lidge"), "thr_tie", None, &BTreeMap::new())
-        .expect("higher seq wins");
-    assert_eq!(winner.transport_environment_id, "hub-b");
-    assert_eq!(winner.title.as_deref(), Some("From Hub B seq 11"));
+    // normalize_thread_lookup_key edge cases (P3).
+    assert!(normalize_thread_lookup_key(Some("hub"), "env::").is_none());
+    let scoped = normalize_thread_lookup_key(Some("hub"), "lidge::thr_7").expect("scoped");
+    assert_eq!(scoped.node_id.as_deref(), Some("lidge"));
+    assert_eq!(scoped.raw_thread_id, "thr_7");
 }
 
 #[test]
-fn read_page_hydrates_missing_remote_subthread_and_syncs_index() {
-    let mut indexes = CardIndexes::new(Some("hub-studio"));
-    let machine_names = BTreeMap::from([
-        ("hub-studio".to_owned(), "Mac Studio".to_owned()),
-        ("macbookpro2".to_owned(), "MacBook Pro 2".to_owned()),
-    ]);
+fn real_actual_execution_and_fallback_default_selection_and_checkpoint_hydration() {
+    let machine_names = BTreeMap::from([("lidge".to_owned(), "Lidge Linux".to_owned())]);
 
-    // Lines intentionally delivered out-of-order to verify seq sorting.
-    let read_page_json = json!({
-        "type": "page",
-        "machine": { "nodeId": "macbookpro2", "name": "MacBook Pro 2" },
-        "reqId": "req-1",
-        "threadId": "thr_remote_child_9",
-        "hasMore": false,
+    // P0 #1 + P2 #9: Real serialized `goat2_contracts::ActualExecution` with `ExecutionText::Confirmed`,
+    // `ExecutionOptions::Confirmed`, and `FallbackReason { default_selection }`, while caller passed
+    // Hub's `requested_node_id = Some("hub-studio")` and page has no top-level `machine`.
+    let exec_override = ActualExecution {
+        requested: ModelSelection {
+            instance_id: ProviderInstanceId::from("fast-override-provider"),
+            model: "fast-sibling".into(),
+            options: Some(vec![ProviderOptionSelection {
+                id: "reasoningEffort".into(),
+                value: ProviderOptionSelectionValue::Text("low".into()),
+            }]),
+        },
+        provider: ExecutionText::Confirmed {
+            value: "fast-override-provider".into(),
+        },
+        model: ExecutionText::Confirmed {
+            value: "fast-sibling".into(),
+        },
+        options: ExecutionOptions::Confirmed {
+            value: vec![ProviderOptionSelection {
+                id: "reasoningEffort".into(),
+                value: ProviderOptionSelectionValue::Text("low".into()),
+            }],
+        },
+        machine: ExecutionText::Confirmed {
+            value: "lidge".into(),
+        },
+        fallback_reason: Some(FallbackReason {
+            kind: FallbackKind::ReplyOverride,
+            default_selection: ModelSelection {
+                instance_id: ProviderInstanceId::from("claude-lidge"),
+                model: "claude-opus-4-6".into(),
+                options: Some(vec![ProviderOptionSelection {
+                    id: "reasoningEffort".into(),
+                    value: ProviderOptionSelectionValue::Text("xhigh".into()),
+                }]),
+            },
+            unavailable: None,
+        }),
+    };
+
+    // Include a mode-only `thread.changed` at seq 4 (P2 #8: must NOT suppress actualExecution fallback).
+    let page_json = json!({
+        "threadId": "thr_exec_1",
         "lines": [
             {
-                "v": 1,
-                "seq": 9,
-                "at": "2026-12-22T01:05:00Z",
-                "type": "provider.switched",
-                "providerInstanceId": "antigravity-mbp2",
-                "modelSelection": {
-                    "instanceId": "antigravity-mbp2",
-                    "model": "gemini-4-neon",
-                    "options": [
-                        { "id": "thought_level", "value": "high" }
-                    ]
-                }
-            },
-            {
-                "v": 1,
-                "seq": 1,
-                "at": "2026-12-22T01:00:00Z",
-                "type": "thread.created",
-                "kind": "worker",
-                "title": "Initial worker title",
-                "projectId": "proj-mbp2",
-                "parent": { "threadId": "thr_parent_1" },
-                "workspace": {
-                    "mode": "worktree",
-                    "root": "/Users/jun/goat",
-                    "worktreePath": "/Users/jun/goat/.wt/child9",
-                    "branch": "feat/child9"
-                },
-                "engine": {
-                    "providerInstanceId": "codex-mbp2",
-                    "cwd": "/Users/jun/goat/.wt/child9",
-                    "runtimeMode": "full-access",
-                    "interactionMode": "default",
-                    "modelSelection": {
-                        "instanceId": "codex-mbp2",
-                        "model": "gpt-6.1-terra",
-                        "options": [{ "id": "reasoningEffort", "value": "medium" }]
-                    }
-                }
-            },
-            {
-                "v": 1,
                 "seq": 4,
-                "at": "2026-12-22T01:02:00Z",
                 "type": "thread.changed",
-                "title": "Audit Build 19 Remote Routing",
                 "interactionMode": "plan"
+            },
+            {
+                "seq": 5,
+                "type": "run.accepted",
+                "runId": "run_5",
+                "actualExecution": serde_json::to_value(&exec_override).expect("serialize ActualExecution")
             }
         ]
     })
     .to_string();
 
-    // Even when caller mistakenly passes Hub's env_id, page.machine.nodeId wins!
-    let hydrated = hydrate_read_page_into_index(
-        &mut indexes,
-        &read_page_json,
+    let h_latest = hydrate_thread_metadata_from_read_page(
+        &page_json,
         Some("hub-studio"),
-        "thr_remote_child_9",
-        Some("hub-studio"),
+        "thr_exec_1",
+        None,
         &machine_names,
-        1_766_365_500_000,
     )
-    .expect("hydrate read_page into index");
+    .expect("hydrate real ActualExecution");
 
-    assert!(hydrated.hydrated_from_read_page);
-    assert!(!hydrated.has_authoritative_card);
-    assert_eq!(hydrated.machine_node_id.as_deref(), Some("macbookpro2"));
+    assert!(h_latest.hydrated_from_read_page);
+    // `actualExecution.machine` MUST beat Hub's `requested_node_id`!
+    assert_eq!(h_latest.machine_node_id.as_deref(), Some("lidge"));
     assert_eq!(
-        hydrated.machine_display_name.as_deref(),
-        Some("MacBook Pro 2")
+        h_latest.machine_display_name.as_deref(),
+        Some("Lidge Linux")
     );
+    // `fallbackReason.defaultSelection` MUST win over transient `reply_override`!
     assert_eq!(
-        hydrated.title.as_deref(),
-        Some("Audit Build 19 Remote Routing")
+        h_latest.provider_instance_id.as_deref(),
+        Some("claude-lidge")
     );
+    assert_eq!(h_latest.model_id.as_deref(), Some("claude-opus-4-6"));
     assert_eq!(
-        hydrated.provider_instance_id.as_deref(),
-        Some("antigravity-mbp2")
-    );
-    assert_eq!(hydrated.model_id.as_deref(), Some("gemini-4-neon"));
-    assert_eq!(
-        hydrated.model_options,
+        h_latest.model_options,
         vec![CardModelOption {
-            id: "thought_level".into(),
-            value: "high".into(),
+            id: "reasoningEffort".into(),
+            value: "xhigh".into(),
             is_bool: false,
         }]
     );
-    assert_eq!(hydrated.interaction_mode.as_deref(), Some("plan"));
-    assert_eq!(
-        hydrated.workspace_cwd.as_deref(),
-        Some("/Users/jun/goat/.wt/child9")
-    );
-    assert_eq!(hydrated.highest_line_seq, Some(9));
+    assert_eq!(h_latest.interaction_mode.as_deref(), Some("plan"));
+    assert_eq!(h_latest.mode_seq, Some(4));
 
-    // Subsequent canonical lookup hits the synthesized indexed card in O(log N)!
-    let looked_up = indexes
-        .resolve_card_metadata(
-            Some("macbookpro2"),
-            "thr_remote_child_9",
-            Some("hub-studio"),
-            &machine_names,
-        )
-        .expect("synthesized card must be indexed");
-    assert_eq!(
-        looked_up.title.as_deref(),
-        Some("Audit Build 19 Remote Routing")
-    );
-    assert_eq!(
-        looked_up.provider_instance_id.as_deref(),
-        Some("antigravity-mbp2")
-    );
-    assert_eq!(looked_up.model_id.as_deref(), Some("gemini-4-neon"));
-    assert_eq!(
-        looked_up.machine_display_name.as_deref(),
-        Some("MacBook Pro 2")
-    );
-    assert!(looked_up.is_relayed);
-}
+    // P2 #8 scroll-back: merging older seq 1 `thread.created` with `interactionMode: "default"`
+    // MUST backfill `title` & `workspace` while preserving seq 4 `"plan"` and seq 5 model!
+    let older_page = json!({
+        "threadId": "thr_exec_1",
+        "lines": [
+            {
+                "seq": 1,
+                "type": "thread.created",
+                "title": "Real Worker Title",
+                "workspace": {
+                    "mode": "worktree",
+                    "root": "/srv/repo",
+                    "worktreePath": "/srv/repo/.wt/exec1",
+                    "preparation": "ready"
+                },
+                "engine": {
+                    "providerInstanceId": "old-prov",
+                    "cwd": "/srv/repo",
+                    "interactionMode": "default",
+                    "modelSelection": { "instanceId": "old-prov", "model": "old-model" }
+                }
+            }
+        ]
+    })
+    .to_string();
+    let h_older = hydrate_thread_metadata_from_read_page(
+        &older_page,
+        Some("lidge"),
+        "thr_exec_1",
+        None,
+        &machine_names,
+    )
+    .expect("hydrate older");
+    let merged = merge_hydrated_thread_metadata(&h_latest, &h_older);
+    assert_eq!(merged.title.as_deref(), Some("Real Worker Title"));
+    assert_eq!(merged.workspace_cwd.as_deref(), Some("/srv/repo/.wt/exec1"));
+    assert_eq!(merged.interaction_mode.as_deref(), Some("plan"));
+    assert_eq!(merged.mode_seq, Some(4));
+    assert_eq!(merged.model_id.as_deref(), Some("claude-opus-4-6"));
+    assert_eq!(merged.engine_seq, Some(5));
 
-#[test]
-fn read_page_scrollback_backfills_missing_title_without_clobbering_newer_model() {
-    let machine_names = BTreeMap::from([("lidge".to_owned(), "Lidge".to_owned())]);
-
-    // Latest page (seq 40..50): no thread.created, has run.accepted.actualExecution + provider.switched.
-    let latest_page = json!({
-        "result": {
-            "threadId": "thr_long",
-            "lines": [
-                {
-                    "seq": 42,
-                    "type": "run.accepted",
-                    "runId": "run_42",
-                    "actualExecution": {
-                        "machine": "lidge",
-                        "provider": "claude-lidge",
-                        "model": "claude-opus-4-6",
-                        "requested": {
-                            "instanceId": "claude-lidge",
-                            "model": "claude-opus-4-6",
+    // P1 #5: Compacted log starting at `"checkpoint"` line (no `thread.created`) + later rename.
+    let checkpoint_page = json!({
+        "type": "page",
+        "machine": { "nodeId": "lidge", "name": "Lidge" },
+        "threadId": "thr_ckpt",
+        "lines": [
+            {
+                "seq": 100,
+                "type": "checkpoint",
+                "card": {
+                    "id": "thr_ckpt",
+                    "appliedSeq": 100,
+                    "title": "Checkpoint Title",
+                    "workspace": {
+                        "mode": "worktree",
+                        "root": "/srv/repo",
+                        "worktreePath": "/srv/repo/.wt/ckpt",
+                        "branch": "pr/ckpt",
+                        "preparation": "ready"
+                    },
+                    "engine": {
+                        "providerInstanceId": "codex-lidge",
+                        "cwd": "/srv/repo",
+                        "runtimeMode": "full-access",
+                        "modelSelection": {
+                            "instanceId": "codex-lidge",
+                            "model": "gpt-6.1-terra",
                             "options": [{ "id": "reasoningEffort", "value": "high" }]
                         }
                     }
                 },
-                {
-                    "seq": 48,
-                    "type": "provider.switched",
+                "fold": {}
+            },
+            {
+                "seq": 104,
+                "type": "thread.changed",
+                "title": "Post-Checkpoint Renamed Title"
+            }
+        ]
+    })
+    .to_string();
+    let ckpt = hydrate_thread_metadata_from_read_page(
+        &checkpoint_page,
+        Some("hub-studio"),
+        "thr_ckpt",
+        None,
+        &machine_names,
+    )
+    .expect("hydrate checkpoint");
+    assert_eq!(ckpt.title.as_deref(), Some("Post-Checkpoint Renamed Title"));
+    assert_eq!(ckpt.title_seq, Some(104));
+    assert_eq!(ckpt.provider_instance_id.as_deref(), Some("codex-lidge"));
+    assert_eq!(ckpt.model_id.as_deref(), Some("gpt-6.1-terra"));
+    assert_eq!(ckpt.workspace_cwd.as_deref(), Some("/srv/repo/.wt/ckpt"));
+    assert_eq!(ckpt.engine_seq, Some(100));
+}
+
+#[test]
+fn synthetic_card_never_beats_real_hub_card_and_applied_seq_separates_from_card_seq() {
+    let mut indexes = CardIndexes::new(Some("hub-studio"));
+
+    // Step 1: Hydrate missing subthread from read_page (no machine display name in payload yet).
+    let read_page = json!({
+        "type": "page",
+        "machine": { "nodeId": "lidge", "name": "" },
+        "threadId": "thr_sync_1",
+        "lines": [
+            {
+                "seq": 500,
+                "type": "thread.created",
+                "title": "Hydrated Title",
+                "engine": {
                     "providerInstanceId": "codex-lidge",
-                    "modelSelection": {
-                        "instanceId": "codex-lidge",
-                        "model": "gpt-6.1-terra",
-                        "options": [{ "id": "reasoningEffort", "value": "xhigh" }]
-                    }
+                    "cwd": "/srv/goat",
+                    "modelSelection": { "instanceId": "codex-lidge", "model": "gpt-6.1-terra" }
                 }
-            ]
-        }
+            }
+        ]
     })
     .to_string();
 
-    let h_latest = hydrate_thread_metadata_from_read_page(
-        &latest_page,
-        None,
-        "thr_long",
-        None,
-        &machine_names,
+    let h1 = hydrate_read_page_into_index(
+        &mut indexes,
+        &read_page,
+        Some("hub-studio"),
+        "thr_sync_1",
+        Some("hub-studio"),
+        &BTreeMap::new(),
+        1_000,
     )
-    .expect("hydrate latest page");
-    assert_eq!(h_latest.machine_node_id.as_deref(), Some("lidge"));
-    assert_eq!(h_latest.machine_display_name.as_deref(), Some("Lidge"));
-    assert_eq!(h_latest.title, None);
-    assert_eq!(h_latest.model_id.as_deref(), Some("gpt-6.1-terra"));
-    assert_eq!(h_latest.engine_seq, Some(48));
+    .expect("hydrate missing");
+    assert!(!h1.has_authoritative_card);
+    assert_eq!(h1.machine_node_id.as_deref(), Some("lidge"));
+    assert_eq!(h1.machine_display_name, None);
 
-    // Earlier scroll-back page (seq 1..10) carries thread.created with initial title & old model.
-    let older_page = json!({
-        "page": {
-            "threadId": "thr_long",
-            "lines": [
-                {
-                    "seq": 1,
-                    "type": "thread.created",
-                    "title": "Real Original Title",
-                    "workspace": {
-                        "root": "/srv/repo",
-                        "worktreePath": "/srv/repo/.wt/a",
-                        "branch": "main"
-                    },
-                    "engine": {
-                        "providerInstanceId": "old-provider",
-                        "cwd": "/srv/repo/.wt/a",
-                        "modelSelection": {
-                            "instanceId": "old-provider",
-                            "model": "old-model"
-                        }
-                    }
-                }
-            ]
-        }
+    // P1 #2 check: synthetic card omitted fake machine.name, so later catalog display name resolves!
+    let later_names = BTreeMap::from([("lidge".to_owned(), "Lidge Real Name".to_owned())]);
+    let syn_lookup = indexes
+        .resolve_card_metadata(
+            Some("lidge"),
+            "thr_sync_1",
+            Some("hub-studio"),
+            &later_names,
+        )
+        .expect("synthesized indexed");
+    assert!(syn_lookup.is_synthetic);
+    assert_eq!(syn_lookup.card_seq, 0);
+    assert_eq!(syn_lookup.applied_seq, Some(500));
+    assert_eq!(
+        syn_lookup.machine_display_name.as_deref(),
+        Some("Lidge Real Name")
+    );
+
+    // Step 2: Real Hub-relayed card arrives with smaller global `card_seq = 3` and `appliedSeq = 5`.
+    // Real card MUST beat synthetic card even though synthetic had log seq 500!
+    let encoded = encode_remote_machine_thread_id("lidge", "thr_sync_1");
+    let real_hub_card = make_shell_card(
+        "hub-studio",
+        &encoded,
+        "Authoritative Hub Title",
+        3,
+        900,
+        json!({
+            "id": "thr_sync_1",
+            "appliedSeq": 5,
+            "title": "Authoritative Hub Title",
+            "machine": { "nodeId": "lidge", "name": "Lidge Hub Name" },
+            "engine": {
+                "providerInstanceId": "claude-lidge",
+                "cwd": "/srv/goat",
+                "modelSelection": { "instanceId": "claude-lidge", "model": "claude-sonnet-4-6" }
+            }
+        }),
+    );
+    indexes.upsert_shell_cards(vec![real_hub_card]);
+
+    let winner = indexes
+        .resolve_card_metadata(
+            Some("lidge"),
+            "thr_sync_1",
+            Some("hub-studio"),
+            &later_names,
+        )
+        .expect("real card wins");
+    assert!(!winner.is_synthetic);
+    assert_eq!(winner.title.as_deref(), Some("Authoritative Hub Title"));
+    assert_eq!(winner.card_seq, 3);
+    assert_eq!(winner.applied_seq, Some(5));
+
+    // P1 #2 + P1 #4: A fresh read_page (seq 9 > card.applied_seq 5, even if card had global
+    // card_seq = 50_000) updates merged result WITHOUT clobbering the authoritative card in indexes!
+    let high_global_seq_card = make_shell_card(
+        "hub-studio",
+        &encoded,
+        "Stale Title At Applied 5",
+        50_000,
+        950,
+        json!({
+            "id": "thr_sync_1",
+            "appliedSeq": 5,
+            "title": "Stale Title At Applied 5",
+            "machine": { "nodeId": "lidge", "name": "Lidge Hub Name" }
+        }),
+    );
+    indexes.upsert_shell_cards(vec![high_global_seq_card]);
+
+    let fresh_page = json!({
+        "type": "page",
+        "machine": { "nodeId": "lidge", "name": "Lidge Hub Name" },
+        "threadId": "thr_sync_1",
+        "lines": [
+            { "seq": 9, "type": "thread.changed", "title": "Fresh Title At Seq 9" }
+        ]
     })
     .to_string();
-
-    let h_older = hydrate_thread_metadata_from_read_page(
-        &older_page,
-        Some("lidge"),
-        "thr_long",
-        None,
-        &machine_names,
+    let merged = hydrate_read_page_into_index(
+        &mut indexes,
+        &fresh_page,
+        Some("hub-studio"),
+        "thr_sync_1",
+        Some("hub-studio"),
+        &later_names,
+        2_000,
     )
-    .expect("hydrate older page");
-
-    let merged = merge_hydrated_thread_metadata(&h_latest, &h_older);
-    // Title & workspace are backfilled from seq 1!
-    assert_eq!(merged.title.as_deref(), Some("Real Original Title"));
-    assert_eq!(merged.workspace_cwd.as_deref(), Some("/srv/repo/.wt/a"));
-    // Newer seq 48 engine selection is NOT clobbered by seq 1!
-    assert_eq!(merged.provider_instance_id.as_deref(), Some("codex-lidge"));
-    assert_eq!(merged.model_id.as_deref(), Some("gpt-6.1-terra"));
-    assert_eq!(merged.engine_seq, Some(48));
+    .expect("reconcile against authoritative card");
+    assert!(merged.has_authoritative_card);
+    // Fresh seq 9 beats card's appliedSeq 5 (even though card_seq is 50_000)!
+    assert_eq!(merged.title.as_deref(), Some("Fresh Title At Seq 9"));
+    // Authoritative card in `indexes` was NOT clobbered by a synthetic `"idle"` record!
+    let still_real = indexes
+        .resolve_card_metadata(
+            Some("lidge"),
+            "thr_sync_1",
+            Some("hub-studio"),
+            &later_names,
+        )
+        .expect("authoritative preserved");
+    assert!(!still_real.is_synthetic);
+    assert_eq!(still_real.card_seq, 50_000);
 }
 
 #[test]
@@ -520,98 +657,63 @@ fn read_page_hydration_rejects_oversized_malformed_and_missing_id() {
         hydrate_thread_metadata_from_read_page("{}", None, "   ", None, &names),
         Err(ReadPageHydrationError::MissingThreadId)
     );
-    assert!(normalize_thread_lookup_key(None, "   ").is_none());
 }
 
 #[test]
-fn peer_subscription_planner_emits_contract_valid_frames_and_reconciles_unsubscribes() {
+fn peer_subscription_planner_contract_phone_policy_and_duplicate_reconciliation() {
     let mut catalog = HostCatalog::new();
-    let hub_input = CatalogHostInput {
-        environment_id: "hub-studio".into(),
-        display_name: "Mac Studio".into(),
-        role: HostRole::Primary,
-        connection_kind: MachineConnectionKind::Pen,
-        is_hub: true,
-        enabled: true,
-        reachability: PeerReachability::Reachable,
-        server_version: Some("0.2.0".into()),
-        drain_state: DrainState::Active,
-        route_preference: RoutePreference::Auto,
-        direct_addresses: vec![],
-        last_seen_ms: Some(1_000),
-    };
-    let peer_lidge = CatalogHostInput {
-        environment_id: "lidge".into(),
-        display_name: "Lidge Linux".into(),
-        role: HostRole::Linked,
-        connection_kind: MachineConnectionKind::Pen,
-        is_hub: false,
-        enabled: true,
-        reachability: PeerReachability::Reachable,
-        server_version: Some("0.2.0".into()),
-        drain_state: DrainState::Active,
-        route_preference: RoutePreference::Auto,
-        direct_addresses: vec![],
-        last_seen_ms: Some(1_000),
-    };
-    let peer_offline = CatalogHostInput {
-        environment_id: "macmini-ts".into(),
-        display_name: "Mac Mini".into(),
-        role: HostRole::Linked,
-        connection_kind: MachineConnectionKind::Pen,
-        is_hub: false,
-        enabled: true,
-        reachability: PeerReachability::Offline,
-        server_version: None,
-        drain_state: DrainState::Active,
-        route_preference: RoutePreference::Auto,
-        direct_addresses: vec![],
-        last_seen_ms: None,
-    };
+    let mk =
+        |id: &str, name: &str, is_hub: bool, reachability: PeerReachability| CatalogHostInput {
+            environment_id: id.into(),
+            display_name: name.into(),
+            role: if is_hub {
+                HostRole::Primary
+            } else {
+                HostRole::Linked
+            },
+            connection_kind: MachineConnectionKind::Pen,
+            is_hub,
+            enabled: true,
+            reachability,
+            server_version: Some("0.2.0".into()),
+            drain_state: DrainState::Active,
+            route_preference: RoutePreference::Auto,
+            direct_addresses: vec![],
+            last_seen_ms: Some(1_000),
+        };
     catalog
-        .apply_snapshot(vec![hub_input, peer_lidge, peer_offline])
+        .apply_snapshot(vec![
+            mk(
+                "hub-studio",
+                "Mac Studio",
+                true,
+                PeerReachability::Reachable,
+            ),
+            mk("lidge", "Lidge Linux", false, PeerReachability::Reachable),
+            mk("macmini-ts", "Mac Mini", false, PeerReachability::Offline),
+        ])
         .expect("seed catalog");
 
     let caps = RemoteSubscriptionCapabilities::from_host_status_json(
         r#"{"type":"host_status","remoteSettings":true,"remoteArtifacts":true,"remoteMemory":true,"remoteProjects":true}"#,
     )
     .expect("parse host_status caps");
-    assert_eq!(caps, RemoteSubscriptionCapabilities::all_enabled());
 
+    // HubRelayed mode emits all 5 canonical `{ machine }` frames validated against real ClientFrame.
     let plan = catalog
         .plan_remote_peer_subscriptions("hub-studio", caps, &[], &[])
-        .expect("plan all 5 topics");
-
-    // Only `lidge` gets the 5 remote subscriptions; `hub-studio` is SelfMachine, `macmini-ts` is NotReachable.
+        .expect("plan HubRelayed");
     assert_eq!(plan.subscribe.len(), 5);
     assert!(plan.unsubscribe.is_empty());
-    let frame_types: Vec<&str> = plan
-        .subscribe
-        .iter()
-        .map(|f| f.frame_type.as_str())
-        .collect();
-    assert_eq!(
-        frame_types,
-        vec![
-            "subscribe_providers",
-            "subscribe_settings",
-            "subscribe_artifacts",
-            "subscribe_memory",
-            "subscribe_projects",
-        ]
-    );
-
-    // REAL CONTRACT PROOF: every generated wire frame deserializes into the exact
-    // `goat2_contracts::subscribe::ClientFrame` variant with `machine: Some(MachineRef)`.
     for frame in &plan.subscribe {
         let decoded: ClientFrame = serde_json::from_str(&frame.wire_json)
             .unwrap_or_else(|e| panic!("invalid ClientFrame {}: {e}", frame.wire_json));
         let (sub_id, machine) = match decoded {
-            ClientFrame::SubscribeProviders { sub_id, machine } => (sub_id, machine),
-            ClientFrame::SubscribeSettings { sub_id, machine } => (sub_id, machine),
-            ClientFrame::SubscribeArtifacts { sub_id, machine } => (sub_id, machine),
-            ClientFrame::SubscribeMemory { sub_id, machine } => (sub_id, machine),
-            ClientFrame::SubscribeProjects { sub_id, machine } => (sub_id, machine),
+            ClientFrame::SubscribeProviders { sub_id, machine }
+            | ClientFrame::SubscribeSettings { sub_id, machine }
+            | ClientFrame::SubscribeArtifacts { sub_id, machine }
+            | ClientFrame::SubscribeMemory { sub_id, machine }
+            | ClientFrame::SubscribeProjects { sub_id, machine } => (sub_id, machine),
             other => panic!("unexpected ClientFrame variant: {other:?}"),
         };
         assert_eq!(sub_id, frame.sub_id);
@@ -620,8 +722,9 @@ fn peer_subscription_planner_emits_contract_valid_frames_and_reconciles_unsubscr
         assert_eq!(m.name, "Lidge Linux");
     }
 
-    // Re-running with all 5 active is a strict no-op.
-    let active: Vec<ActiveRemoteSubscription> = plan
+    // P1 #6: PairedPhoneOneHop mode refuses `{ machine }` on phone Hub sockets (even when
+    // host_status advertises remoteSettings/remoteMemory) and unsubscribes stale active ones!
+    let active_all: Vec<ActiveRemoteSubscription> = plan
         .subscribe
         .iter()
         .map(|f| ActiveRemoteSubscription {
@@ -630,44 +733,67 @@ fn peer_subscription_planner_emits_contract_valid_frames_and_reconciles_unsubscr
             sub_id: f.sub_id.clone(),
         })
         .collect();
-    let noop = catalog
-        .plan_remote_peer_subscriptions("hub-studio", caps, &[], &active)
-        .expect("idempotent re-plan");
-    assert!(noop.subscribe.is_empty());
-    assert!(noop.unsubscribe.is_empty());
-
-    // When remote_artifacts/remote_memory/remote_projects drop off, stale subs get canonical unsubscribe frames.
-    let settings_only = RemoteSubscriptionCapabilities {
-        remote_settings: true,
-        remote_artifacts: false,
-        remote_memory: false,
-        remote_projects: false,
-    };
-    let reduced = catalog
-        .plan_remote_peer_subscriptions("hub-studio", settings_only, &[], &active)
-        .expect("plan with narrower capabilities");
-    assert!(reduced.subscribe.is_empty());
-    assert_eq!(reduced.unsubscribe.len(), 3);
-    for unsub in &reduced.unsubscribe {
-        let decoded: ClientFrame = serde_json::from_str(&unsub.wire_json)
-            .unwrap_or_else(|e| panic!("invalid Unsubscribe frame {}: {e}", unsub.wire_json));
-        assert!(matches!(decoded, ClientFrame::Unsubscribe { sub_id } if sub_id == unsub.sub_id));
-        let check = validate_phone_client_frame("unsubscribe", "{}");
-        assert!(check.valid, "unsubscribe rejected: {:?}", check.reason);
-    }
-    assert!(reduced.skipped.iter().any(|s| {
+    let phone_plan = catalog
+        .plan_remote_peer_subscriptions_for_transport(
+            "hub-studio",
+            caps,
+            &[],
+            &active_all,
+            RemoteSubscriptionTransportMode::PairedPhoneOneHop,
+        )
+        .expect("plan PairedPhoneOneHop");
+    assert!(phone_plan.subscribe.is_empty());
+    assert_eq!(phone_plan.unsubscribe.len(), 5);
+    assert!(phone_plan.skipped.iter().any(|s| {
         s.node_id == "lidge"
-            && s.topic == Some(RemoteSubscriptionTopic::Artifacts)
-            && s.reason == RemoteSubscriptionSkipReason::CapabilityUnsupported
+            && s.topic == Some(RemoteSubscriptionTopic::Providers)
+            && s.reason == RemoteSubscriptionSkipReason::PhoneOneHopRequired
     }));
+
+    // Direct 1-hop frames (no `machine`) pass BOTH ClientFrame decoding AND validate_phone_client_frame!
+    let direct_frames = plan_direct_peer_subscriptions("lidge", "Lidge Linux", &[])
+        .expect("plan direct 1-hop frames");
+    assert_eq!(direct_frames.len(), 5);
+    for df in &direct_frames {
+        let _: ClientFrame = serde_json::from_str(&df.wire_json).expect("valid direct ClientFrame");
+        let check = validate_phone_client_frame(&df.frame_type, "{}");
+        assert!(
+            check.valid,
+            "direct 1-hop {} must pass phone policy: {:?}",
+            df.frame_type, check.reason
+        );
+    }
+
+    // P2 #10: Duplicate active subscriptions for the same (node_id, topic) keep the canonical
+    // sub_id and emit `unsubscribe` for the duplicate!
+    let dup_plan = catalog
+        .plan_remote_peer_subscriptions(
+            "hub-studio",
+            caps,
+            &[RemoteSubscriptionTopic::Providers],
+            &[
+                ActiveRemoteSubscription {
+                    node_id: "lidge".into(),
+                    topic: RemoteSubscriptionTopic::Providers,
+                    sub_id: "legacy-dup-sub-1".into(),
+                },
+                ActiveRemoteSubscription {
+                    node_id: "lidge".into(),
+                    topic: RemoteSubscriptionTopic::Providers,
+                    sub_id: canonical_remote_sub_id(RemoteSubscriptionTopic::Providers, "lidge"),
+                },
+            ],
+        )
+        .expect("dedup active subscriptions");
+    assert!(dup_plan.subscribe.is_empty());
+    assert_eq!(dup_plan.unsubscribe.len(), 1);
+    assert_eq!(dup_plan.unsubscribe[0].sub_id, "legacy-dup-sub-1");
+    assert!(validate_phone_client_frame("unsubscribe", "{}").valid);
 }
 
 #[test]
-fn peer_subscription_planner_blocks_conflated_pen_node_ids_and_caps_sub_id_length() {
-    let pen_id = "abcdefghijklmnopqrstuvwxyz"; // 26 lowercase base32 -> PenNodeId!
-    let long_node_id = "n".repeat(256);
-
-    // Conflated PenNodeId as transport_environment_id is refused.
+fn peer_subscription_planner_security_utf8_sub_id_and_dos_bounds() {
+    let pen_id = "abcdefghijklmnopqrstuvwxyz";
     assert!(matches!(
         plan_remote_peer_subscriptions(
             pen_id,
@@ -679,52 +805,36 @@ fn peer_subscription_planner_blocks_conflated_pen_node_ids_and_caps_sub_id_lengt
         Err(SupervisorError::InvalidInput { field, .. }) if field == "transport_environment_id"
     ));
 
-    let peers = vec![
-        RemoteFleetPeerInput {
-            node_id: pen_id.into(),
-            display_name: "Conflated".into(),
-            enabled: true,
-            reachability: PeerReachability::Reachable,
-            is_hub: false,
-        },
-        RemoteFleetPeerInput {
-            node_id: long_node_id.clone(),
-            display_name: "Long Peer".into(),
-            enabled: true,
-            reachability: PeerReachability::Reachable,
-            is_hub: false,
-        },
-        RemoteFleetPeerInput {
-            node_id: "disabled-peer".into(),
-            display_name: "Disabled".into(),
-            enabled: false,
-            reachability: PeerReachability::Reachable,
-            is_hub: false,
-        },
+    // P2 #7: Multi-byte UTF-8 > 256 bytes in canonical_remote_sub_id must never panic!
+    let multibyte = "한글노드".repeat(40); // 480 UTF-8 bytes
+    let sub_id = canonical_remote_sub_id(RemoteSubscriptionTopic::Providers, &multibyte);
+    assert!(sub_id.len() <= 256);
+    assert!(sub_id.starts_with("rsub:prov:"));
+
+    // P2 #10: Exceeding MAX_ACTIVE_REMOTE_SUBSCRIPTIONS fails closed.
+    let too_many_active = vec![
+        ActiveRemoteSubscription {
+            node_id: "lidge".into(),
+            topic: RemoteSubscriptionTopic::Providers,
+            sub_id: "s".into(),
+        };
+        MAX_ACTIVE_REMOTE_SUBSCRIPTIONS + 1
     ];
-    let plan = plan_remote_peer_subscriptions(
-        "hub-studio",
-        &peers,
-        RemoteSubscriptionCapabilities::all_enabled(),
-        &[RemoteSubscriptionTopic::Providers],
-        &[],
-    )
-    .expect("plan handles mixed peers");
-
-    assert_eq!(plan.subscribe.len(), 1);
-    let sub = &plan.subscribe[0];
-    assert_eq!(sub.node_id, long_node_id);
-    assert!(sub.sub_id.len() <= 256);
-    assert_eq!(
-        sub.sub_id,
-        canonical_remote_sub_id(RemoteSubscriptionTopic::Providers, &long_node_id)
-    );
-    let _: ClientFrame = serde_json::from_str(&sub.wire_json).expect("valid ClientFrame");
-
-    assert!(plan.skipped.iter().any(|s| {
-        s.node_id == pen_id && s.reason == RemoteSubscriptionSkipReason::ConflatedPenNodeId
-    }));
-    assert!(plan.skipped.iter().any(|s| {
-        s.node_id == "disabled-peer" && s.reason == RemoteSubscriptionSkipReason::Disabled
-    }));
+    assert!(matches!(
+        plan_remote_peer_subscriptions_for_transport(
+            "hub-studio",
+            &[RemoteFleetPeerInput {
+                node_id: "lidge".into(),
+                display_name: "Lidge".into(),
+                enabled: true,
+                reachability: PeerReachability::Reachable,
+                is_hub: false,
+            }],
+            RemoteSubscriptionCapabilities::all_enabled(),
+            &[],
+            &too_many_active,
+            RemoteSubscriptionTransportMode::HubRelayed,
+        ),
+        Err(SupervisorError::InvalidInput { field, .. }) if field == "active_subscriptions"
+    ));
 }

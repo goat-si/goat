@@ -1,10 +1,10 @@
 //! `read_page` log-line metadata hydration and shell card synchronization (`Wave 19-R / R-19B`).
 //!
 //! When a remote subthread is opened without a cached `ThreadCard` in `CardIndexes`, scanning
-//! `thread.created`, `thread.changed`, `provider.switched`, and fallback `run.accepted`
-//! (`actualExecution`) lines in `read_page` recovers the real title, owning `machine_node_id`,
-//! `provider_instance_id`, `model_id`, `model_options`, and workspace paths — structurally
-//! preventing `"Thread"` + Hub-name + `"Pi default"` fallback drift.
+//! `thread.created`, `thread.changed`, `provider.switched`, `checkpoint`, and fallback
+//! `run.accepted` (`actualExecution`) lines in `read_page` recovers the real title, owning
+//! `machine_node_id`, `provider_instance_id`, `model_id`, `model_options`, and workspace paths —
+//! structurally preventing `"Thread"` + Hub-name + `"Pi default"` fallback drift.
 
 use std::collections::BTreeMap;
 
@@ -14,8 +14,10 @@ use thiserror::Error;
 
 use crate::indexes::{CardIndexes, ResolvedCardMetadata, ShellCardRecord};
 use crate::ingest::parser_cards::{
-    CardModelOption, ParsedCardMetadata, clean_display_name, clean_host_node_id, clean_text,
+    CardModelOption, FallbackExecution, ParsedCardMetadata, SYNTHETIC_HYDRATED_MARKER,
+    clean_display_name, clean_host_node_id, clean_text, extract_actual_execution,
     normalize_thread_lookup_key, parse_card_metadata_value, parse_model_options_value,
+    resolve_effective_cwd,
 };
 
 /// Maximum `read_page` JSON payload accepted for hydration (16 MiB).
@@ -57,6 +59,7 @@ pub struct HydratedThreadMetadata {
     pub runtime_mode: Option<String>,
     pub title_seq: Option<u64>,
     pub engine_seq: Option<u64>,
+    pub mode_seq: Option<u64>,
     pub workspace_seq: Option<u64>,
     pub highest_line_seq: Option<u64>,
     pub hydrated_from_read_page: bool,
@@ -64,9 +67,15 @@ pub struct HydratedThreadMetadata {
 }
 
 impl HydratedThreadMetadata {
-    /// Seeds a [`HydratedThreadMetadata`] baseline from an already-resolved [`ResolvedCardMetadata`].
+    /// Seeds a [`HydratedThreadMetadata`] baseline from a [`ResolvedCardMetadata`], using
+    /// `card.applied_seq` (per-thread log seq — NEVER global `card_seq`) for seq-monotonic merges.
     pub fn from_resolved_card(card: &ResolvedCardMetadata) -> Self {
-        let card_seq = (card.card_seq > 0).then_some(card.card_seq);
+        let log_seq = card.applied_seq.filter(|&s| s > 0);
+        let has_engine = card.model_id.is_some() || card.provider_instance_id.is_some();
+        let has_mode = card.interaction_mode.is_some() || card.runtime_mode.is_some();
+        let has_ws = card.workspace_cwd.is_some()
+            || card.workspace_root.is_some()
+            || card.worktree_path.is_some();
         Self {
             machine_node_id: Some(card.node_id.clone()),
             machine_display_name: card.machine_display_name.clone(),
@@ -83,22 +92,19 @@ impl HydratedThreadMetadata {
             model_options: card.model_options.clone(),
             interaction_mode: card.interaction_mode.clone(),
             runtime_mode: card.runtime_mode.clone(),
-            title_seq: card.title.as_ref().and(card_seq),
-            engine_seq: card
-                .model_id
-                .as_ref()
-                .or(card.provider_instance_id.as_ref())
-                .and(card_seq),
-            workspace_seq: card.workspace_cwd.as_ref().and(card_seq),
-            highest_line_seq: card_seq,
-            hydrated_from_read_page: false,
-            has_authoritative_card: true,
+            title_seq: card.title.as_ref().and(log_seq),
+            engine_seq: has_engine.then_some(log_seq).flatten(),
+            mode_seq: has_mode.then_some(log_seq).flatten(),
+            workspace_seq: has_ws.then_some(log_seq).flatten(),
+            highest_line_seq: log_seq,
+            hydrated_from_read_page: card.is_synthetic,
+            has_authoritative_card: !card.is_synthetic,
         }
     }
 }
 
 /// Extracts and hydrates thread metadata from a `read_page` JSON payload, optionally merging on
-/// top of an existing cached card (`existing_card`) with seq-monotonic precedence.
+/// top of an existing cached card (`existing_card`) with per-field seq-monotonic precedence.
 ///
 /// Accepts direct `HostFrame::Page` JSON (`{ type: "page", machine, threadId, lines }`),
 /// unwrapped RPC results (`{ lines, ... }`), or envelope-wrapped `{ page | result | value }`.
@@ -123,10 +129,6 @@ pub fn hydrate_thread_metadata_from_read_page(
             reason: "expected read_page JSON object".into(),
         })?;
 
-    // Resolve canonical (node_id, raw_thread_id) from:
-    // 1. Page's own `machine.nodeId`
-    // 2. Decoded `goat2-remote:` in `page.threadId` or `requested_thread_id`
-    // 3. Explicit `requested_node_id` or `existing_card.node_id`
     let page_machine = page_obj.get("machine").and_then(Value::as_object);
     let page_machine_node =
         page_machine.and_then(|m| clean_host_node_id(m.get("nodeId").and_then(Value::as_str)));
@@ -150,8 +152,9 @@ pub fn hydrate_thread_metadata_from_read_page(
         ..HydratedThreadMetadata::default()
     };
 
-    // Priority for owning `machine_node_id`:
-    // page.machine.nodeId > decoded remote threadId > requested_node_id > existing_card.node_id.
+    // High-confidence machine origin from page.machine or decoded `goat2-remote:` thread ID.
+    // Lower-confidence caller `requested_node_id` (often Hub) is applied ONLY after inspecting
+    // inline `card`, `checkpoint` lines, and `run.accepted.actualExecution.machine`.
     let decoded_remote_node = normalized_page
         .as_ref()
         .filter(|k| k.decoded_remote)
@@ -168,18 +171,13 @@ pub fn hydrate_thread_metadata_from_read_page(
         .and_then(|id| clean_host_node_id(Some(id)));
     let existing_node = existing_card.and_then(|c| clean_host_node_id(Some(&c.node_id)));
 
-    page_hydration.machine_node_id = page_machine_node
-        .or(decoded_remote_node)
-        .or(explicit_req_node)
-        .or(existing_node);
+    page_hydration.machine_node_id = page_machine_node.or(decoded_remote_node);
     page_hydration.machine_display_name = page_machine_name;
 
-    // Optional inline `card` object inside the page response acts as seq-0 baseline before lines.
     if let Some(inline_card) = page_obj.get("card").and_then(parse_card_metadata_value) {
-        apply_parsed_card_baseline(&mut page_hydration, &inline_card);
+        apply_parsed_card_at_seq(&mut page_hydration, &inline_card, inline_card.applied_seq);
     }
 
-    // Collect and sort log lines stably by ascending `seq` (lines without `seq` stay in order at 0).
     if let Some(lines) = page_obj.get("lines").and_then(Value::as_array) {
         let mut indexed: Vec<(u64, usize, &Map<String, Value>)> = lines
             .iter()
@@ -193,7 +191,7 @@ pub fn hydrate_thread_metadata_from_read_page(
             .collect();
         indexed.sort_by_key(|(seq, idx, _)| (*seq, *idx));
 
-        let mut saw_explicit_engine_event = false;
+        let mut saw_explicit_provider_model = false;
         let mut fallback_actual: Option<(u64, FallbackExecution)> = None;
 
         for (seq, _, line) in indexed {
@@ -209,16 +207,22 @@ pub fn hydrate_thread_metadata_from_read_page(
             };
             match line_type {
                 "thread.created" => {
-                    saw_explicit_engine_event |=
+                    saw_explicit_provider_model |=
                         apply_thread_created(&mut page_hydration, seq, line);
                 }
                 "thread.changed" => {
-                    saw_explicit_engine_event |=
+                    saw_explicit_provider_model |=
                         apply_thread_changed(&mut page_hydration, seq, line);
                 }
                 "provider.switched" => {
-                    saw_explicit_engine_event |=
+                    saw_explicit_provider_model |=
                         apply_provider_switched(&mut page_hydration, seq, line);
+                }
+                "checkpoint" => {
+                    if let Some(card) = line.get("card").and_then(parse_card_metadata_value) {
+                        saw_explicit_provider_model |=
+                            apply_parsed_card_at_seq(&mut page_hydration, &card, non_zero(seq));
+                    }
                 }
                 "run.accepted" => {
                     if let Some(exec) = extract_actual_execution(line) {
@@ -226,6 +230,7 @@ pub fn hydrate_thread_metadata_from_read_page(
                             && let Some(machine) = exec.machine_node_id.clone()
                         {
                             page_hydration.machine_node_id = Some(machine);
+                            page_hydration.hydrated_from_read_page = true;
                         }
                         fallback_actual = Some((seq, exec));
                     }
@@ -234,33 +239,24 @@ pub fn hydrate_thread_metadata_from_read_page(
             }
         }
 
-        if !saw_explicit_engine_event && let Some((seq, exec)) = fallback_actual {
+        if !saw_explicit_provider_model && let Some((seq, exec)) = fallback_actual {
             apply_fallback_execution(&mut page_hydration, seq, exec);
         }
     }
 
-    // Resolve machine display name from catalog map if not carried on the wire page.
-    if page_hydration.machine_display_name.is_none()
-        && let Some(node_id) = page_hydration.machine_node_id.as_deref()
-        && let Some(name) = machine_names
-            .get(node_id)
-            .and_then(|n| clean_display_name(Some(n)))
-    {
-        page_hydration.machine_display_name = Some(name);
+    // Only fall back to caller's requested_node_id / existing_card.node_id if page/card/log lines
+    // carried no stronger remote owning machine identity.
+    if page_hydration.machine_node_id.is_none() {
+        page_hydration.machine_node_id = explicit_req_node.or(existing_node);
     }
+
+    resolve_display_name_from_map(&mut page_hydration, machine_names);
 
     match existing_card {
         Some(existing) => {
             let base = HydratedThreadMetadata::from_resolved_card(existing);
             let mut merged = merge_hydrated_thread_metadata(&base, &page_hydration);
-            if merged.machine_display_name.is_none()
-                && let Some(node_id) = merged.machine_node_id.as_deref()
-                && let Some(name) = machine_names
-                    .get(node_id)
-                    .and_then(|n| clean_display_name(Some(n)))
-            {
-                merged.machine_display_name = Some(name);
-            }
+            resolve_display_name_from_map(&mut merged, machine_names);
             Ok(merged)
         }
         None => Ok(page_hydration),
@@ -268,11 +264,10 @@ pub fn hydrate_thread_metadata_from_read_page(
 }
 
 /// Merges `incoming` hydration metadata into `current` using per-field seq monotonicity:
-/// - Missing fields in `current` are ALWAYS backfilled by `incoming` (e.g., scrolling back to
-///   `thread.created` on page 1 fills in `title` and `workspace`).
-/// - Present fields in `current` are overwritten ONLY when `incoming` carries a strictly newer
-///   (or equal non-zero) field seq, so older scroll-back pages never clobber a newer rename or
-///   `provider.switched`.
+/// - Missing fields in `current` are ALWAYS backfilled by `incoming`.
+/// - Present fields in `current` are overwritten ONLY when `incoming` carries a newer-or-equal
+///   per-field seq (`title_seq`, `engine_seq`, `mode_seq`, `workspace_seq`), so older scroll-back
+///   pages never clobber a newer rename, model switch, or mode toggle.
 pub fn merge_hydrated_thread_metadata(
     current: &HydratedThreadMetadata,
     incoming: &HydratedThreadMetadata,
@@ -304,15 +299,9 @@ pub fn merge_hydrated_thread_metadata(
         out.title_seq = incoming.title_seq.or(out.title_seq);
     }
 
-    let current_has_engine = out.provider_instance_id.is_some() || out.model_id.is_some();
-    let incoming_has_engine =
-        incoming.provider_instance_id.is_some() || incoming.model_id.is_some();
-    if should_replace_field(
-        current_has_engine,
-        out.engine_seq,
-        incoming_has_engine,
-        incoming.engine_seq,
-    ) {
+    let cur_engine = out.provider_instance_id.is_some() || out.model_id.is_some();
+    let inc_engine = incoming.provider_instance_id.is_some() || incoming.model_id.is_some();
+    if should_replace_field(cur_engine, out.engine_seq, inc_engine, incoming.engine_seq) {
         if incoming.provider_instance_id.is_some() {
             out.provider_instance_id = incoming.provider_instance_id.clone();
         }
@@ -322,15 +311,8 @@ pub fn merge_hydrated_thread_metadata(
         } else if !incoming.model_options.is_empty() && out.model_options.is_empty() {
             out.model_options = incoming.model_options.clone();
         }
-        if incoming.interaction_mode.is_some() {
-            out.interaction_mode = incoming.interaction_mode.clone();
-        }
-        if incoming.runtime_mode.is_some() {
-            out.runtime_mode = incoming.runtime_mode.clone();
-        }
         out.engine_seq = incoming.engine_seq.or(out.engine_seq);
     } else {
-        // Backfill missing sub-fields without overwriting newer primary engine selection.
         if out.provider_instance_id.is_none() {
             out.provider_instance_id = incoming.provider_instance_id.clone();
         }
@@ -340,6 +322,19 @@ pub fn merge_hydrated_thread_metadata(
         if out.model_options.is_empty() && !incoming.model_options.is_empty() {
             out.model_options = incoming.model_options.clone();
         }
+    }
+
+    let cur_mode = out.interaction_mode.is_some() || out.runtime_mode.is_some();
+    let inc_mode = incoming.interaction_mode.is_some() || incoming.runtime_mode.is_some();
+    if should_replace_field(cur_mode, out.mode_seq, inc_mode, incoming.mode_seq) {
+        if incoming.interaction_mode.is_some() {
+            out.interaction_mode = incoming.interaction_mode.clone();
+        }
+        if incoming.runtime_mode.is_some() {
+            out.runtime_mode = incoming.runtime_mode.clone();
+        }
+        out.mode_seq = incoming.mode_seq.or(out.mode_seq);
+    } else {
         if out.interaction_mode.is_none() {
             out.interaction_mode = incoming.interaction_mode.clone();
         }
@@ -348,17 +343,12 @@ pub fn merge_hydrated_thread_metadata(
         }
     }
 
-    let current_has_ws =
+    let cur_ws =
         out.workspace_cwd.is_some() || out.workspace_root.is_some() || out.worktree_path.is_some();
-    let incoming_has_ws = incoming.workspace_cwd.is_some()
+    let inc_ws = incoming.workspace_cwd.is_some()
         || incoming.workspace_root.is_some()
         || incoming.worktree_path.is_some();
-    if should_replace_field(
-        current_has_ws,
-        out.workspace_seq,
-        incoming_has_ws,
-        incoming.workspace_seq,
-    ) {
+    if should_replace_field(cur_ws, out.workspace_seq, inc_ws, incoming.workspace_seq) {
         if incoming.workspace_cwd.is_some() {
             out.workspace_cwd = incoming.workspace_cwd.clone();
         }
@@ -397,10 +387,12 @@ pub fn merge_hydrated_thread_metadata(
 }
 
 /// Synthesizes a canonical [`ShellCardRecord`] from a [`HydratedThreadMetadata`] snapshot so a
-/// remote subthread missing a cached card can be indexed under `(machine_node_id, raw_thread_id)`
-/// and immediately resolved by `CardIndexes::resolve_card_metadata`.
+/// remote subthread missing a cached card can be indexed under `(machine_node_id, raw_thread_id)`.
 ///
-/// Returns `None` when `machine_node_id` or `raw_thread_id` is absent.
+/// Sets `card_seq = 0`, marks `_hydratedFromReadPage: true` (so any real direct or Hub-relayed
+/// card always outranks it), records `appliedSeq` from `highest_line_seq`, and omits
+/// `machine.name` when `machine_display_name` is unknown so future catalog lookups are never
+/// shadowed by a raw node ID.
 pub fn synthesize_shell_card_record(
     hydrated: &HydratedThreadMetadata,
     updated_at_ms: i64,
@@ -412,6 +404,10 @@ pub fn synthesize_shell_card_record(
 
     let mut payload = Map::new();
     payload.insert("id".into(), Value::String(hydrated.raw_thread_id.clone()));
+    payload.insert(SYNTHETIC_HYDRATED_MARKER.into(), Value::Bool(true));
+    if let Some(seq) = hydrated.highest_line_seq.filter(|&s| s > 0) {
+        payload.insert("appliedSeq".into(), Value::from(seq));
+    }
     if let Some(title) = &hydrated.title {
         payload.insert("title".into(), Value::String(title.clone()));
     }
@@ -421,14 +417,18 @@ pub fn synthesize_shell_card_record(
     if let Some(parent_id) = &hydrated.parent_thread_id {
         payload.insert("parent".into(), json!({ "threadId": parent_id }));
     }
-    let machine_name = hydrated
+
+    let mut machine_obj = Map::new();
+    machine_obj.insert("nodeId".into(), Value::String(node_id.clone()));
+    if let Some(display_name) = hydrated
         .machine_display_name
-        .clone()
-        .unwrap_or_else(|| node_id.clone());
-    payload.insert(
-        "machine".into(),
-        json!({ "nodeId": node_id, "name": machine_name }),
-    );
+        .as_deref()
+        .and_then(|n| clean_display_name(Some(n)))
+    {
+        machine_obj.insert("name".into(), Value::String(display_name));
+    }
+    payload.insert("machine".into(), Value::Object(machine_obj));
+
     if let Some(cwd) = &hydrated.workspace_cwd {
         payload.insert("effectiveCwd".into(), Value::String(cwd.clone()));
     }
@@ -514,7 +514,7 @@ pub fn synthesize_shell_card_record(
         needs_you: false,
         archived: false,
         updated_at_ms,
-        card_seq: hydrated.highest_line_seq.unwrap_or(0),
+        card_seq: 0,
         payload: payload_bytes,
         launcher_key: None,
         is_root: hydrated.parent_thread_id.is_none(),
@@ -522,9 +522,46 @@ pub fn synthesize_shell_card_record(
     })
 }
 
-/// Hydrates a `read_page` response against `indexes` and, when no cached card existed yet (and
-/// `read_page` recovered real metadata plus an owning `machine_node_id`), upserts a synthesized
-/// [`ShellCardRecord`] into `indexes` so subsequent lookups resolve in O(log N).
+/// Applies an already-parsed `read_page` hydration into `indexes` atomically:
+/// - Re-checks `indexes` under the resolved `(machine_node_id, raw_thread_id)` so an existing
+///   authoritative card is NEVER overwritten (even if the caller originally queried with Hub's ID).
+/// - Merges with any existing card (authoritative or prior synthetic).
+/// - Upserts a synthesized `ShellCardRecord` ONLY when no authoritative card exists for the
+///   resolved key.
+pub fn reconcile_hydrated_into_index(
+    indexes: &mut CardIndexes,
+    hydrated: HydratedThreadMetadata,
+    transport_environment_id: Option<&str>,
+    machine_names: &BTreeMap<String, String>,
+    updated_at_ms: i64,
+) -> HydratedThreadMetadata {
+    let existing = indexes.resolve_card_metadata(
+        hydrated.machine_node_id.as_deref(),
+        &hydrated.raw_thread_id,
+        transport_environment_id,
+        machine_names,
+    );
+    let mut final_meta = match &existing {
+        Some(card) => {
+            let base = HydratedThreadMetadata::from_resolved_card(card);
+            merge_hydrated_thread_metadata(&base, &hydrated)
+        }
+        None => hydrated,
+    };
+    resolve_display_name_from_map(&mut final_meta, machine_names);
+
+    let has_authoritative = existing.as_ref().is_some_and(|c| !c.is_synthetic);
+    if !has_authoritative
+        && final_meta.hydrated_from_read_page
+        && let Some(record) = synthesize_shell_card_record(&final_meta, updated_at_ms)
+    {
+        indexes.upsert_shell_cards(vec![record]);
+    }
+    final_meta
+}
+
+/// Hydrates a `read_page` response and reconciles it into `indexes` without ever clobbering an
+/// existing authoritative card.
 pub fn hydrate_read_page_into_index(
     indexes: &mut CardIndexes,
     raw_read_page_json: &str,
@@ -534,28 +571,20 @@ pub fn hydrate_read_page_into_index(
     machine_names: &BTreeMap<String, String>,
     updated_at_ms: i64,
 ) -> Result<HydratedThreadMetadata, ReadPageHydrationError> {
-    let existing = indexes.resolve_card_metadata(
-        requested_node_id,
-        requested_thread_id,
-        transport_environment_id,
-        machine_names,
-    );
     let hydrated = hydrate_thread_metadata_from_read_page(
         raw_read_page_json,
         requested_node_id,
         requested_thread_id,
-        existing.as_ref(),
+        None,
         machine_names,
     )?;
-
-    if existing.is_none()
-        && hydrated.hydrated_from_read_page
-        && let Some(record) = synthesize_shell_card_record(&hydrated, updated_at_ms)
-    {
-        indexes.upsert_shell_cards(vec![record]);
-    }
-
-    Ok(hydrated)
+    Ok(reconcile_hydrated_into_index(
+        indexes,
+        hydrated,
+        transport_environment_id,
+        machine_names,
+        updated_at_ms,
+    ))
 }
 
 fn unwrap_page_object(root: &Value) -> Option<&Map<String, Value>> {
@@ -571,69 +600,93 @@ fn unwrap_page_object(root: &Value) -> Option<&Map<String, Value>> {
     Some(obj)
 }
 
-fn apply_parsed_card_baseline(out: &mut HydratedThreadMetadata, card: &ParsedCardMetadata) {
-    let mut touched = false;
+fn resolve_display_name_from_map(
+    meta: &mut HydratedThreadMetadata,
+    machine_names: &BTreeMap<String, String>,
+) {
+    if meta.machine_display_name.is_none()
+        && let Some(node_id) = meta.machine_node_id.as_deref()
+        && let Some(name) = machine_names
+            .get(node_id)
+            .and_then(|n| clean_display_name(Some(n)))
+    {
+        meta.machine_display_name = Some(name);
+    }
+}
+
+fn apply_parsed_card_at_seq(
+    out: &mut HydratedThreadMetadata,
+    card: &ParsedCardMetadata,
+    seq: Option<u64>,
+) -> bool {
+    let mut touched_any = false;
+    let mut touched_provider_model = false;
+
     if out.machine_node_id.is_none()
         && let Some(node) = clean_host_node_id(card.machine_node_id.as_deref())
     {
         out.machine_node_id = Some(node);
-        touched = true;
+        touched_any = true;
     }
     if out.machine_display_name.is_none() && card.machine_display_name.is_some() {
         out.machine_display_name = card.machine_display_name.clone();
-        touched = true;
+        touched_any = true;
     }
-    if out.title.is_none() && card.title.is_some() {
-        out.title = card.title.clone();
-        touched = true;
+    if let Some(title) = &card.title {
+        out.title = Some(title.clone());
+        out.title_seq = seq.or(out.title_seq);
+        touched_any = true;
     }
-    if out.project_id.is_none() && card.project_id.is_some() {
-        out.project_id = card.project_id.clone();
-        touched = true;
+    if let Some(project_id) = &card.project_id {
+        out.project_id = Some(project_id.clone());
+        touched_any = true;
     }
-    if out.parent_thread_id.is_none() && card.parent_thread_id.is_some() {
-        out.parent_thread_id = card.parent_thread_id.clone();
-        touched = true;
+    if let Some(parent) = &card.parent_thread_id {
+        out.parent_thread_id = Some(parent.clone());
+        touched_any = true;
     }
-    if out.workspace_cwd.is_none() && card.workspace_cwd.is_some() {
+    if card.workspace_cwd.is_some()
+        || card.workspace_root.is_some()
+        || card.worktree_path.is_some()
+        || card.branch.is_some()
+    {
         out.workspace_cwd = card.workspace_cwd.clone();
-        touched = true;
-    }
-    if out.workspace_root.is_none() && card.workspace_root.is_some() {
         out.workspace_root = card.workspace_root.clone();
-        touched = true;
-    }
-    if out.worktree_path.is_none() && card.worktree_path.is_some() {
         out.worktree_path = card.worktree_path.clone();
-        touched = true;
-    }
-    if out.branch.is_none() && card.branch.is_some() {
         out.branch = card.branch.clone();
-        touched = true;
+        out.workspace_seq = seq.or(out.workspace_seq);
+        touched_any = true;
     }
-    if out.provider_instance_id.is_none() && card.provider_instance_id.is_some() {
-        out.provider_instance_id = card.provider_instance_id.clone();
-        touched = true;
+    if let Some(provider) = &card.provider_instance_id {
+        out.provider_instance_id = Some(provider.clone());
+        touched_provider_model = true;
     }
-    if out.model_id.is_none() && card.model_id.is_some() {
-        out.model_id = card.model_id.clone();
-        touched = true;
-    }
-    if out.model_options.is_empty() && !card.model_options.is_empty() {
+    if let Some(model) = &card.model_id {
+        out.model_id = Some(model.clone());
         out.model_options = card.model_options.clone();
-        touched = true;
+        touched_provider_model = true;
+    } else if !card.model_options.is_empty() && out.model_options.is_empty() {
+        out.model_options = card.model_options.clone();
+        touched_any = true;
     }
-    if out.interaction_mode.is_none() && card.interaction_mode.is_some() {
-        out.interaction_mode = card.interaction_mode.clone();
-        touched = true;
+    if touched_provider_model {
+        out.engine_seq = seq.or(out.engine_seq);
+        touched_any = true;
     }
-    if out.runtime_mode.is_none() && card.runtime_mode.is_some() {
-        out.runtime_mode = card.runtime_mode.clone();
-        touched = true;
+    if card.interaction_mode.is_some() || card.runtime_mode.is_some() {
+        if let Some(im) = &card.interaction_mode {
+            out.interaction_mode = Some(im.clone());
+        }
+        if let Some(rm) = &card.runtime_mode {
+            out.runtime_mode = Some(rm.clone());
+        }
+        out.mode_seq = seq.or(out.mode_seq);
+        touched_any = true;
     }
-    if touched {
+    if touched_any {
         out.hydrated_from_read_page = true;
     }
+    touched_provider_model
 }
 
 fn apply_thread_created(
@@ -642,7 +695,8 @@ fn apply_thread_created(
     line: &Map<String, Value>,
 ) -> bool {
     let mut touched_any = false;
-    let mut touched_engine = false;
+    let mut touched_provider_model = false;
+    let mut touched_mode = false;
 
     if let Some(title) = clean_text(line.get("title").and_then(Value::as_str)) {
         out.title = Some(title);
@@ -661,51 +715,56 @@ fn apply_thread_created(
         out.parent_thread_id = Some(parent_id);
         touched_any = true;
     }
-    if let Some(workspace) = line.get("workspace").and_then(Value::as_object) {
-        apply_workspace_obj(out, seq, workspace);
+
+    let ws_obj = line.get("workspace").and_then(Value::as_object);
+    if let Some(workspace) = ws_obj {
+        apply_workspace_fields(out, workspace);
+        out.workspace_seq = non_zero(seq);
         touched_any = true;
     }
+
+    let mut engine_cwd = None;
     if let Some(engine) = line.get("engine").and_then(Value::as_object) {
-        if let Some(cwd) = clean_text(engine.get("cwd").and_then(Value::as_str)) {
-            out.workspace_cwd = Some(cwd);
-            out.workspace_seq = non_zero(seq);
-            touched_any = true;
-        }
+        engine_cwd = clean_text(engine.get("cwd").and_then(Value::as_str));
         if let Some(provider) = clean_text(engine.get("providerInstanceId").and_then(Value::as_str))
         {
             out.provider_instance_id = Some(provider);
-            touched_engine = true;
+            touched_provider_model = true;
         }
         if let Some(runtime_mode) = clean_text(engine.get("runtimeMode").and_then(Value::as_str)) {
             out.runtime_mode = Some(runtime_mode);
-            touched_engine = true;
+            touched_mode = true;
         }
         if let Some(interaction_mode) =
             clean_text(engine.get("interactionMode").and_then(Value::as_str))
         {
             out.interaction_mode = Some(interaction_mode);
-            touched_engine = true;
+            touched_mode = true;
         }
         if let Some(selection) = engine.get("modelSelection").and_then(Value::as_object)
             && apply_model_selection(out, selection)
         {
-            touched_engine = true;
+            touched_provider_model = true;
         }
     }
-    if out.workspace_cwd.is_none() {
-        out.workspace_cwd = out
-            .worktree_path
-            .clone()
-            .or_else(|| out.workspace_root.clone());
+
+    if ws_obj.is_some() || engine_cwd.is_some() {
+        out.workspace_cwd = resolve_effective_cwd(None, ws_obj, engine_cwd);
+        out.workspace_seq = non_zero(seq);
+        touched_any = true;
     }
-    if touched_engine {
+    if touched_provider_model {
         out.engine_seq = non_zero(seq);
+        touched_any = true;
+    }
+    if touched_mode {
+        out.mode_seq = non_zero(seq);
         touched_any = true;
     }
     if touched_any {
         out.hydrated_from_read_page = true;
     }
-    touched_engine
+    touched_provider_model
 }
 
 fn apply_thread_changed(
@@ -714,7 +773,8 @@ fn apply_thread_changed(
     line: &Map<String, Value>,
 ) -> bool {
     let mut touched_any = false;
-    let mut touched_engine = false;
+    let mut touched_provider_model = false;
+    let mut touched_mode = false;
 
     if let Some(title) = clean_text(line.get("title").and_then(Value::as_str)) {
         out.title = Some(title);
@@ -723,25 +783,27 @@ fn apply_thread_changed(
     }
     if let Some(provider) = clean_text(line.get("providerInstanceId").and_then(Value::as_str)) {
         out.provider_instance_id = Some(provider);
-        touched_engine = true;
+        touched_provider_model = true;
     }
     if let Some(selection) = line.get("modelSelection").and_then(Value::as_object)
         && apply_model_selection(out, selection)
     {
-        touched_engine = true;
+        touched_provider_model = true;
     }
     if let Some(runtime_mode) = clean_text(line.get("runtimeMode").and_then(Value::as_str)) {
         out.runtime_mode = Some(runtime_mode);
-        touched_engine = true;
+        touched_mode = true;
     }
     if let Some(interaction_mode) = clean_text(line.get("interactionMode").and_then(Value::as_str))
     {
         out.interaction_mode = Some(interaction_mode);
-        touched_engine = true;
+        touched_mode = true;
     }
     if let Some(ws_val) = line.get("workspace") {
         if let Some(ws_obj) = ws_val.as_object() {
-            apply_workspace_obj(out, seq, ws_obj);
+            apply_workspace_fields(out, ws_obj);
+            out.workspace_cwd = resolve_effective_cwd(None, Some(ws_obj), None);
+            out.workspace_seq = non_zero(seq);
             touched_any = true;
         } else if ws_val.is_null() {
             out.workspace_root = None;
@@ -751,14 +813,18 @@ fn apply_thread_changed(
             touched_any = true;
         }
     }
-    if touched_engine {
+    if touched_provider_model {
         out.engine_seq = non_zero(seq);
+        touched_any = true;
+    }
+    if touched_mode {
+        out.mode_seq = non_zero(seq);
         touched_any = true;
     }
     if touched_any {
         out.hydrated_from_read_page = true;
     }
-    touched_engine
+    touched_provider_model
 }
 
 fn apply_provider_switched(
@@ -766,53 +832,21 @@ fn apply_provider_switched(
     seq: u64,
     line: &Map<String, Value>,
 ) -> bool {
-    let mut touched_engine = false;
+    let mut touched_provider_model = false;
     if let Some(provider) = clean_text(line.get("providerInstanceId").and_then(Value::as_str)) {
         out.provider_instance_id = Some(provider);
-        touched_engine = true;
+        touched_provider_model = true;
     }
     if let Some(selection) = line.get("modelSelection").and_then(Value::as_object)
         && apply_model_selection(out, selection)
     {
-        touched_engine = true;
+        touched_provider_model = true;
     }
-    if touched_engine {
+    if touched_provider_model {
         out.engine_seq = non_zero(seq);
         out.hydrated_from_read_page = true;
     }
-    touched_engine
-}
-
-struct FallbackExecution {
-    machine_node_id: Option<String>,
-    provider_instance_id: Option<String>,
-    model_id: Option<String>,
-    model_options: Vec<CardModelOption>,
-}
-
-fn extract_actual_execution(line: &Map<String, Value>) -> Option<FallbackExecution> {
-    let exec = line.get("actualExecution")?.as_object()?;
-    let machine_node_id = clean_host_node_id(exec.get("machine").and_then(Value::as_str));
-    let requested = exec.get("requested").and_then(Value::as_object);
-    let provider_instance_id = requested
-        .and_then(|r| clean_text(r.get("instanceId").and_then(Value::as_str)))
-        .or_else(|| clean_text(exec.get("provider").and_then(Value::as_str)));
-    let model_id = requested
-        .and_then(|r| clean_text(r.get("model").and_then(Value::as_str)))
-        .or_else(|| clean_text(exec.get("model").and_then(Value::as_str)));
-    let model_options = requested
-        .and_then(|r| r.get("options"))
-        .map(parse_model_options_value)
-        .filter(|v| !v.is_empty())
-        .or_else(|| exec.get("options").map(parse_model_options_value))
-        .unwrap_or_default();
-
-    Some(FallbackExecution {
-        machine_node_id,
-        provider_instance_id,
-        model_id,
-        model_options,
-    })
+    touched_provider_model
 }
 
 fn apply_fallback_execution(out: &mut HydratedThreadMetadata, seq: u64, exec: FallbackExecution) {
@@ -837,7 +871,7 @@ fn apply_fallback_execution(out: &mut HydratedThreadMetadata, seq: u64, exec: Fa
     }
 }
 
-fn apply_workspace_obj(out: &mut HydratedThreadMetadata, seq: u64, ws: &Map<String, Value>) {
+fn apply_workspace_fields(out: &mut HydratedThreadMetadata, ws: &Map<String, Value>) {
     if let Some(root) = clean_text(ws.get("root").and_then(Value::as_str)) {
         out.workspace_root = Some(root);
     }
@@ -855,33 +889,25 @@ fn apply_workspace_obj(out: &mut HydratedThreadMetadata, seq: u64, ws: &Map<Stri
             out.branch = Some(branch);
         }
     }
-    if let Some(wt) = &out.worktree_path {
-        out.workspace_cwd = Some(wt.clone());
-    } else if let Some(root) = &out.workspace_root {
-        out.workspace_cwd = Some(root.clone());
-    }
-    out.workspace_seq = non_zero(seq);
 }
 
 fn apply_model_selection(out: &mut HydratedThreadMetadata, selection: &Map<String, Value>) -> bool {
-    let mut touched = false;
+    let mut touched_provider_model = false;
     if let Some(instance) = clean_text(selection.get("instanceId").and_then(Value::as_str)) {
         out.provider_instance_id = Some(instance);
-        touched = true;
+        touched_provider_model = true;
     }
     if let Some(model) = clean_text(selection.get("model").and_then(Value::as_str)) {
         out.model_id = Some(model);
-        // When model changes without `options` key, clear stale options from the previous model.
         out.model_options = selection
             .get("options")
             .map(parse_model_options_value)
             .unwrap_or_default();
-        touched = true;
+        touched_provider_model = true;
     } else if let Some(opts) = selection.get("options") {
         out.model_options = parse_model_options_value(opts);
-        touched = true;
     }
-    touched
+    touched_provider_model
 }
 
 fn non_zero(seq: u64) -> Option<u64> {
