@@ -73,17 +73,6 @@ import si.goat.mobile.designsystem.components.GoatFeedbackBanner
 import si.goat.mobile.designsystem.theme.GoatTheme
 
 private const val MAX_COMPUTER_USE_HISTORY_ENTRIES = 100
-private val EmptyThreadMetadataFlow: StateFlow<Map<String, ThreadListItemMetadata>> = MutableStateFlow(emptyMap())
-
-private data class ThreadHeaderSlice(
-    val title: String,
-    val projectName: String,
-    val environmentName: String,
-    val hasSnapshot: Boolean,
-    val localWorkspaceAvailable: Boolean,
-    val isStreaming: Boolean = false,
-    val runBoundaries: List<ThreadRunBoundary> = emptyList(),
-)
 
 private data class ThreadFeedOverlaySlice(
     val environmentName: String,
@@ -241,8 +230,17 @@ fun ThreadDetailScreen(
             feedController.uiState.value.checkpointTurnByRunId,
         ),
     )
+    val branchDispatcher = remember(coreClient, threadKey, vmScope, resolvedOnOpenThread, viewModel) {
+        ThreadMessageBranchDispatcher(
+            coreClient = coreClient,
+            threadKey = threadKey,
+            scope = vmScope,
+            onOpenThread = resolvedOnOpenThread,
+            onFeedback = viewModel::showFeedback,
+        )
+    }
     val feedActions = remember(
-        feedController, viewModel, controlCoordinator, clipboard, onOpenThread, wave11f, coreClient,
+        feedController, viewModel, controlCoordinator, branchDispatcher, clipboard, resolvedOnOpenThread, wave11f, coreClient,
         environmentId, rawId, navigator, workspaceRoot, actionSlice,
     ) {
         ThreadFeedActions(
@@ -271,8 +269,8 @@ fun ThreadDetailScreen(
                     }
                 }
             } else null,
-            onFork = onOpenThread?.let { open -> { messageId -> feedController.fork(messageId, open) } },
-            onOpenThread = onOpenThread,
+            onFork = resolvedOnOpenThread?.let { open -> { messageId -> feedController.fork(messageId, open) } },
+            onOpenThread = resolvedOnOpenThread,
             onOpenBoard = { wave11f.openBoard() },
             onOpenAutomation = openAutomationSettings(navigator),
             onApprovePlan = {
@@ -294,6 +292,14 @@ fun ThreadDetailScreen(
             metadataFlow = (coreClient as? ThreadsListClient)?.threadsListMetadata,
             currentEnvironmentId = environmentId,
             onRetryFileChangeDiff = feedController::retryFileChangeDiff,
+            onQuoteReply = { quoted ->
+                viewModel.updateDraftText(
+                    ThreadMessageActionsResolver.mergeQuotedIntoDraft(viewModel.uiState.value.draftText, quoted),
+                )
+            },
+            onEditAndResend = if (branchDispatcher.isAvailable) branchDispatcher::editAndResend else null,
+            onSwitchBranch = if (branchDispatcher.isAvailable) branchDispatcher::switchBranch else null,
+            onPreCompactFork = if (branchDispatcher.isAvailable) branchDispatcher::preCompactFork else null,
         )
     }
 
@@ -344,7 +350,7 @@ fun ThreadDetailScreen(
             controlCoordinator = controlCoordinator,
             draftStore = draftStore,
             wave11f = wave11f,
-            onOpenThread = onOpenThread,
+            onOpenThread = resolvedOnOpenThread,
         )
     }
     Wave11FBoardSheetHost(wave11f) // Hook for Wave 11F (N5-201): RN MobileBoardHost.tsx
@@ -361,103 +367,6 @@ fun ThreadDetailScreen(
         ThreadComputerUseHistorySlot(
             viewModel = viewModel,
             onDismiss = { showComputerUseHistory = false },
-        )
-    }
-}
-
-@Composable
-private fun ThreadHeaderSlot(
-    ref: GoatThreadRef,
-    threadKey: String,
-    coreClient: GoatCoreClient,
-    viewModel: ThreadViewModel,
-    feedController: ThreadFeedController,
-    controlCoordinator: ThreadControlCoordinator,
-    wave11f: Wave11FThreadSurfaces,
-    onNavigateBack: (() -> Unit)?,
-    onOpenThread: ((String) -> Unit)?,
-    destinations: ThreadChromeDestinations?,
-    onOpenComputerUseHistory: () -> Unit,
-    onRequestRevertCheckpoint: (Int) -> Unit,
-) {
-    val workspace by coreClient.workspace.collectAsStateWithLifecycle()
-    val metadataFlow = remember(coreClient) {
-        (coreClient as? ThreadsListClient)?.threadsListMetadata ?: EmptyThreadMetadataFlow
-    }
-    val threadMetadata by metadataFlow.collectAsStateWithLifecycle()
-    val headerFlow = remember(viewModel) {
-        viewModel.uiState
-            .map {
-                ThreadHeaderSlice(
-                    title = it.title,
-                    projectName = it.projectName,
-                    environmentName = it.environmentName,
-                    hasSnapshot = it.hasSnapshot,
-                    localWorkspaceAvailable = it.localWorkspaceAvailable,
-                    isStreaming = it.isStreaming,
-                    runBoundaries = it.runBoundaries,
-                )
-            }
-            .distinctUntilChanged()
-    }
-    val initialHeader = remember(viewModel) {
-        val current = viewModel.uiState.value
-        ThreadHeaderSlice(
-            title = current.title,
-            projectName = current.projectName,
-            environmentName = current.environmentName,
-            hasSnapshot = current.hasSnapshot,
-            localWorkspaceAvailable = current.localWorkspaceAvailable,
-            isStreaming = current.isStreaming,
-            runBoundaries = current.runBoundaries,
-        )
-    }
-    val headerSlice by headerFlow.collectAsStateWithLifecycle(initialValue = initialHeader)
-    val headerFeedFlow = remember(feedController) {
-        feedController.uiState.map { it.presentation to it.latestCheckpointTurn }.distinctUntilChanged()
-    }
-    val (presentation, latestCheckpointTurn) = headerFeedFlow.collectAsStateWithLifecycle(
-        initialValue = feedController.uiState.value.presentation to feedController.uiState.value.latestCheckpointTurn,
-    ).value
-    val headerState = remember(headerSlice) {
-        ThreadUiState(
-            title = headerSlice.title,
-            projectName = headerSlice.projectName,
-            environmentName = headerSlice.environmentName,
-            hasSnapshot = headerSlice.hasSnapshot,
-            localWorkspaceAvailable = headerSlice.localWorkspaceAvailable,
-            isStreaming = headerSlice.isStreaming,
-            runBoundaries = headerSlice.runBoundaries,
-        )
-    }
-    val hasQueuedFlow = remember(viewModel) {
-        viewModel.uiState
-            .map { state -> state.outbox.any { ThreadControlCoordinator.isServerQueuedInputId(it.id) } }
-            .distinctUntilChanged()
-    }
-    val hasQueuedMessages by hasQueuedFlow.collectAsStateWithLifecycle(
-        initialValue = viewModel.uiState.value.outbox.any { ThreadControlCoordinator.isServerQueuedInputId(it.id) },
-    )
-    Box(modifier = Modifier.fillMaxWidth().zIndex(1f)) {
-        ThreadRouteHeader(
-            ref = ref,
-            state = headerState,
-            workspace = workspace,
-            presentation = presentation,
-            surfaces = wave11f,
-            onBack = onNavigateBack,
-            destinations = destinations,
-            onCopyThreadFeedback = viewModel::showFeedback,
-            onOpenComputerUseHistory = onOpenComputerUseHistory,
-            controlCoordinator = controlCoordinator,
-            hasQueuedMessages = hasQueuedMessages,
-            coreClient = coreClient,
-            threadKey = threadKey,
-            threadMetadata = threadMetadata,
-            onOpenThread = onOpenThread,
-            onFeedback = viewModel::showFeedback,
-            latestCheckpointTurn = latestCheckpointTurn,
-            onRequestRevertCheckpoint = onRequestRevertCheckpoint,
         )
     }
 }

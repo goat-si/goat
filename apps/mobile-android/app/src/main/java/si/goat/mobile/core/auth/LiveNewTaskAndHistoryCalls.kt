@@ -232,6 +232,7 @@ internal class LiveNewTaskAndHistoryCalls(
         branch: String?,
         startFromOrigin: Boolean,
         selection: ComposerSelection,
+        contextRecords: JSONArray? = null,
     ): JSONObject = JSONObject().apply {
         put("kind", "user")
         machineRef?.let { put("machine", it) }
@@ -241,6 +242,7 @@ internal class LiveNewTaskAndHistoryCalls(
         if (!effectiveCwd.isNullOrBlank()) put("cwd", effectiveCwd)
         if (text.isNotBlank()) put("text", text)
         if (attachments != null && attachments.length() > 0) put("attachments", attachments)
+        if (contextRecords != null && contextRecords.length() > 0) put("contextRecords", contextRecords)
         put("runtimeMode", runtimeModeWire)
         put("interactionMode", interactionModeWire)
         val cleanBranch = branch?.trim()?.takeIf { it.isNotEmpty() }
@@ -312,15 +314,12 @@ internal class LiveNewTaskAndHistoryCalls(
 
     suspend fun startNewTask(request: NewTaskStartRequest): CoreValueResult<NewTaskStarted> {
         val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(request.environmentId)
-        val baseText = request.text.trim()
-        val effectiveText = if (
-            request.workspaceMode == NewTaskWorkspaceMode.WORKTREE &&
-            !request.pullRequestReference.isNullOrBlank() &&
-            !baseText.contains(request.pullRequestReference.trim())
-        ) {
-            val ref = request.pullRequestReference.trim()
-            if (baseText.isEmpty()) ref else "$baseText\n\nPR: $ref"
-        } else baseText
+        val (effectiveText, contextRecords) = NewTaskContextWireCodec.prepareStartThreadTextAndContext(
+            requestKey = request.requestId,
+            rawText = request.text,
+            pullRequestReference = request.pullRequestReference,
+            appendPullRequestReference = request.workspaceMode == NewTaskWorkspaceMode.WORKTREE,
+        )
         val encoded = when (val uploaded = uploadOrEncodeAttachments(transportEnv, request.attachments)) {
             is CoreValueResult.Failure -> return uploaded
             is CoreValueResult.Success -> uploaded.value
@@ -340,6 +339,7 @@ internal class LiveNewTaskAndHistoryCalls(
             branch = request.branch,
             startFromOrigin = request.startFromOrigin,
             selection = request.selection,
+            contextRecords = contextRecords,
         )
         return when (val res = runtime.performCanonicalRpc(transportEnv, LiveGoatCoreClient.METHOD_START_THREAD, params, request.requestId)) {
             is CoreValueResult.Failure -> res
@@ -434,6 +434,8 @@ internal class LiveNewTaskAndHistoryCalls(
                 else if (att.attachmentId.isNotBlank()) put(JSONObject().put("type", "file").put("id", att.attachmentId).put("name", att.attachmentId))
             }
         }
+        val expandedText = NewTaskContextWireCodec.expandCapabilityMentionsForSend(request.text.trim())
+        val contextRecords = NewTaskContextWireCodec.resolveStartThreadContextRecords(request.commandId, expandedText)
         val params = buildStartThreadParams(
             environmentId = request.machineEnvironmentId,
             fallbackEnvId = request.transportEnvironmentId,
@@ -441,7 +443,7 @@ internal class LiveNewTaskAndHistoryCalls(
             projectId = request.projectId,
             worktreePath = request.worktreePath,
             workspaceRoot = request.workspaceRoot,
-            text = request.text.trim(),
+            text = expandedText,
             attachments = attachmentsArr,
             runtimeModeWire = request.runtimeMode.wire,
             interactionModeWire = resolveNewTaskInteractionMode(request.interactionMode).wire,
@@ -449,6 +451,7 @@ internal class LiveNewTaskAndHistoryCalls(
             branch = request.branch,
             startFromOrigin = request.startFromOrigin,
             selection = request.selection,
+            contextRecords = contextRecords,
         )
         return when (val res = runtime.performCanonicalRpc(request.transportEnvironmentId, LiveGoatCoreClient.METHOD_START_THREAD, params, request.commandId)) {
             is CoreValueResult.Failure -> if (res.isUnavailable) NewTaskFleetStartResult.UnknownOutcome(res.message) else NewTaskFleetStartResult.Refused(res.message)

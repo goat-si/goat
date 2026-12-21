@@ -223,6 +223,15 @@ fun threadActionsMenuItems(
         destinations.openFind?.let { find ->
             add(ThreadActionsMenuItem(id = "find-in-thread", title = "Find in thread", onClick = find))
         }
+        destinations.openHistorySearch?.let { searchHistory ->
+            add(
+                ThreadActionsMenuItem(
+                    id = "search-history",
+                    title = "Search history",
+                    onClick = { searchHistory("") },
+                ),
+            )
+        }
     }
     if (chrome == null) return@buildList
     if (chrome.hasOneTapTerminal && chrome.canOperateTerminal && destinations.runProjectScript != null) {

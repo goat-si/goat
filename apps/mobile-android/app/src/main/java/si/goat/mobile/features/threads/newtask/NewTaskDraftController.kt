@@ -3,7 +3,11 @@ package si.goat.mobile.features.threads.newtask
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.launch
+import si.goat.mobile.core.auth.NewTaskContextRecordsBridge
+import si.goat.mobile.core.auth.NewTaskContextWireCodec
+import si.goat.mobile.core.auth.NewTaskContextWireRecord
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.devtools.CoreValueResult
@@ -13,6 +17,7 @@ import si.goat.mobile.core.models.NewTaskConnectionPhase
 import si.goat.mobile.core.models.NewTaskFleetMachine
 import si.goat.mobile.core.models.NewTaskFleetStartRequest
 import si.goat.mobile.core.models.NewTaskFleetStartResult
+import si.goat.mobile.core.models.NewTaskInteractionMode
 import si.goat.mobile.core.models.NewTaskProject
 import si.goat.mobile.core.models.NewTaskProjectRef
 import si.goat.mobile.core.models.NewTaskRuntimeMode
@@ -39,6 +44,18 @@ class NewTaskDraftController(
     private val store: NewTaskFlowStore,
     private val scope: CoroutineScope,
 ) {
+    private val contextRecordsByRequest = ConcurrentHashMap<String, List<NewTaskContextWireRecord>>()
+
+    fun addContextRecord(requestId: String, record: NewTaskContextWireRecord) {
+        contextRecordsByRequest.compute(requestId) { _, existing ->
+            val current = existing.orEmpty().filterNot { it.mentionId == record.mentionId }
+            (current + record).takeLast(NewTaskContextWireCodec.MAX_COMPOSER_CONTEXT_RECORDS)
+        }
+    }
+
+    fun setInteractionMode(requestId: String, mode: NewTaskInteractionMode) {
+        store.update(requestId) { it.copy(interactionMode = mode) }
+    }
     /**
      * Loads the models and branches of [project] (RN loadBranches on project change). A load already running or
      * done for this project is kept; an idle, failed or abandoned one (its scope ended) is requested again.
@@ -231,6 +248,9 @@ class NewTaskDraftController(
         val draft = store.get(requestId)
         val envId = draft.project?.environmentId
         val attachments = draft.attachments
+        contextRecordsByRequest.remove(requestId)
+        NewTaskContextRecordsBridge.remove(requestId)
+        NewTaskContextRecordsBridge.remove(draft.commandId)
         store.remove(requestId)
         if (attachments.isNotEmpty()) {
             scope.launch {
@@ -385,6 +405,8 @@ class NewTaskDraftController(
 
     /** The thread is open: the draft is done (RN clearComposerDraftContent after the send). */
     fun finishStart(requestId: String) {
+        contextRecordsByRequest.remove(requestId)
+        NewTaskContextRecordsBridge.remove(requestId)
         store.remove(requestId)
     }
 
@@ -445,6 +467,10 @@ class NewTaskDraftController(
                 }
                 startOnFleetMachine(requestId, project, environment.label, fleet, selection, text, branch)
             } else {
+                val stagedRecords = contextRecordsByRequest[requestId].orEmpty()
+                if (stagedRecords.isNotEmpty()) {
+                    NewTaskContextRecordsBridge.stage(requestId, stagedRecords)
+                }
                 val result = coreClient.startNewTask(
                     NewTaskStartRequest(
                         requestId = requestId,
@@ -516,6 +542,10 @@ class NewTaskDraftController(
             return failure("Not all attachments could be uploaded. Check your attachments and try again.")
         }
         val localWorktreePath = state.worktreePath.takeIf { state.workspaceMode == NewTaskWorkspaceMode.LOCAL }
+        val stagedRecords = contextRecordsByRequest[requestId].orEmpty()
+        if (stagedRecords.isNotEmpty()) {
+            NewTaskContextRecordsBridge.stage(state.commandId, stagedRecords)
+        }
         val result = coreClient.startFleetThread(
             NewTaskFleetStartRequest(
                 transportEnvironmentId = fleet.transportEnvironmentId,

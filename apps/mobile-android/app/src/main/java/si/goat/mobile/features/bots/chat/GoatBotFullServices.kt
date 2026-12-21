@@ -160,6 +160,17 @@ interface GoatBotFullService {
 
     /** Rebuilds the snapshot from live in-memory state (thread events, deltas, roster) with zero extra RPCs. */
     suspend fun refreshFromLocalState(): M4CResult<GoatBotFullSnapshot> = loadSnapshot()
+
+    /** Forces a fresh host reload (`read_page` + roster/metadata) for Pull-to-Refresh (`S2-P1-13`). */
+    suspend fun refreshSnapshot(): M4CResult<GoatBotFullSnapshot> = loadSnapshot()
+
+    /** Lists real bot files via `list_bot_artifacts` (with hydrated `artifact_list`/`artifact_get` fallback, `S2-P1-8`). */
+    suspend fun loadBotFiles(): M4CResult<GoatBotFilesListingResult> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("loadBotFiles"))
+
+    /** Reads an inline preview for a bot file via `read_bot_artifact` or `artifact_read_text` (`S2-P1-8`). */
+    suspend fun readBotFilePreview(file: GoatBotLibraryFile): M4CResult<GoatBotFilePreview> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("readBotFilePreview"))
 }
 
 class UnconfiguredGoatBotFullService : GoatBotFullService {
@@ -613,6 +624,23 @@ open class PreviewGoatBotFullService(
             ),
         )
     }
+
+    override suspend fun loadBotFiles(): M4CResult<GoatBotFilesListingResult> =
+        M4CResult.Success(
+            GoatBotFilesListingResult(
+                files = current.libraryFiles,
+                truncated = current.libraryTruncated,
+                supported = current.librarySupported,
+            ),
+        )
+
+    override suspend fun readBotFilePreview(file: GoatBotLibraryFile): M4CResult<GoatBotFilePreview> =
+        M4CResult.Success(
+            GoatBotFilePreview.Text(
+                text = "Preview of ${file.relativePath} (${file.sizeLabel.ifBlank { "preview" }})",
+                truncated = false,
+            ),
+        )
 
     private fun approval(requestId: String): GoatBotEntry.Approval? =
         current.entries.filterIsInstance<GoatBotEntry.Approval>().firstOrNull { it.request.requestId == requestId }

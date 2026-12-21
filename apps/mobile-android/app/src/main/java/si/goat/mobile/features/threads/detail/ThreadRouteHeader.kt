@@ -3,9 +3,13 @@ package si.goat.mobile.features.threads.detail
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -222,6 +226,8 @@ internal fun headerProjection(
     loading: Boolean = false,
     metadata: Map<String, ThreadListItemMetadata> = emptyMap(),
     board: ThreadBoardEntrySummary? = null,
+    projectScripts: List<ThreadProjectScript> = emptyList(),
+    liveTerminalCount: Int = 0,
 ): ThreadChromeSnapshot {
     val summary = workspace.summaryFor(ref)
     val host = workspace.hosts.firstOrNull { it.id == ref.environmentId }
@@ -271,6 +277,8 @@ internal fun headerProjection(
         hasWorkspaceRoot = !summary?.workspaceRoot.isNullOrBlank(),
         canOpenTerminal = summary?.canOpenTerminal == true,
         canOperateTerminal = meta?.canOperate ?: true,
+        liveTerminalCount = liveTerminalCount.coerceAtLeast(0),
+        projectScripts = projectScripts,
         mergeTarget = resolveMergeBackTarget(ref, state, summary, meta),
         board = board,
         sideChat = sideChatRole,
@@ -293,6 +301,8 @@ internal fun resolveThreadRouteHeaderModel(
     loading: Boolean,
     metadata: Map<String, ThreadListItemMetadata> = emptyMap(),
     boardSummary: ThreadBoardEntrySummary? = null,
+    projectScripts: List<ThreadProjectScript> = emptyList(),
+    liveTerminalCount: Int = 0,
     routes: ThreadChromeDestinations = ThreadChromeDestinations.None,
     copyThread: (() -> Unit)? = null,
     onOpenBoard: (() -> Unit)? = null,
@@ -306,13 +316,16 @@ internal fun resolveThreadRouteHeaderModel(
     onFollowThread: (() -> Unit)? = null,
     onStopFollowing: (() -> Unit)? = null,
     onRestoreWorkspace: (() -> Unit)? = null,
+    onPauseGoal: (() -> Unit)? = null,
+    onResumeGoal: (() -> Unit)? = null,
+    onClearGoal: (() -> Unit)? = null,
     onResumeQueue: (() -> Unit)? = null,
     onRevertCheckpoint: (() -> Unit)? = null,
 ): ThreadRouteHeaderPresentation {
     val summary = workspace.summaryFor(ref)
     val meta = resolveThreadChromeMetadata(ref, metadata)
     val isBotSession = meta?.isBotSession == true || !summary?.botId.isNullOrBlank()
-    val baseChrome = headerProjection(ref, state, workspace, loading, metadata, boardSummary)
+    val baseChrome = headerProjection(ref, state, workspace, loading, metadata, boardSummary, projectScripts, liveTerminalCount)
 
     val resolvedCopy = routes.copyThread ?: copyThread
     val resolvedBoard = routes.openBoard ?: onOpenBoard
@@ -326,6 +339,9 @@ internal fun resolveThreadRouteHeaderModel(
     val resolvedFollow = if (isBotSession) null else (routes.followThread ?: onFollowThread)
     val resolvedStopFollowing = if (isBotSession) null else (routes.stopFollowing ?: onStopFollowing)
     val resolvedRestoreWorkspace = routes.restoreWorkspace ?: onRestoreWorkspace
+    val resolvedPauseGoal = if (isBotSession) null else (routes.pauseGoal ?: onPauseGoal)
+    val resolvedResumeGoal = if (isBotSession) null else (routes.resumeGoal ?: onResumeGoal)
+    val resolvedClearGoal = if (isBotSession) null else (routes.clearGoal ?: onClearGoal)
     val resolvedResumeQueue = routes.resumeQueue ?: onResumeQueue
     val resolvedRevertCheckpoint = routes.revertCheckpoint ?: onRevertCheckpoint
 
@@ -348,6 +364,9 @@ internal fun resolveThreadRouteHeaderModel(
         followThread = resolvedFollow,
         stopFollowing = resolvedStopFollowing,
         restoreWorkspace = resolvedRestoreWorkspace,
+        pauseGoal = resolvedPauseGoal,
+        resumeGoal = resolvedResumeGoal,
+        clearGoal = resolvedClearGoal,
         resumeQueue = resolvedResumeQueue,
         revertCheckpoint = resolvedRevertCheckpoint,
     )
@@ -504,6 +523,7 @@ internal fun ThreadRouteHeader(
     latestRunId: String? = null,
     onFollowThread: (() -> Unit)? = null,
     onStopFollowing: (() -> Unit)? = null,
+    goalState: ThreadGoalMenuState = ThreadGoalMenuState.NONE,
     latestCheckpointTurn: Int? = null,
     onRequestRevertCheckpoint: ((Int) -> Unit)? = null,
 ) {
@@ -530,7 +550,21 @@ internal fun ThreadRouteHeader(
     val meta = resolveThreadChromeMetadata(ref, threadMetadata)
     val parentRef = resolveSideChatParentRef(ref, meta, workspace)
     val loading = presentation == ThreadContentPresentation.Loading
-    val baseChrome = headerProjection(ref, state, workspace, loading, threadMetadata, boardSummary)
+    val summary = workspace.summaryFor(ref)
+    val isBotSession = meta?.isBotSession == true || !summary?.botId.isNullOrBlank()
+    var projectScripts by remember(effectiveThreadKey, summary?.workspaceRoot) { mutableStateOf<List<ThreadProjectScript>>(emptyList()) }
+    var liveTerminalCount by remember(effectiveThreadKey) { mutableIntStateOf(0) }
+    LaunchedEffect(coreClient, effectiveThreadKey, ref.environmentId, summary?.workspaceRoot) {
+        val client = coreClient ?: return@LaunchedEffect
+        projectScripts = loadThreadProjectScriptsCached(client, effectiveThreadKey, ref.environmentId, summary?.workspaceRoot)
+    }
+    LaunchedEffect(coreClient, effectiveThreadKey, summary?.canOpenTerminal) {
+        val client = coreClient ?: return@LaunchedEffect
+        if (summary?.canOpenTerminal == true) {
+            liveTerminalCount = loadThreadLiveTerminalCount(client, effectiveThreadKey)
+        }
+    }
+    val baseChrome = headerProjection(ref, state, workspace, loading, threadMetadata, boardSummary, projectScripts, liveTerminalCount)
     val routes = destinations ?: ThreadChromeDestinations.routed(
         navigator = navigator,
         ref = ref,
@@ -622,9 +656,6 @@ internal fun ThreadRouteHeader(
             onCopyThreadFeedback?.invoke(copiedLabel)
         }
     })
-    val defaultHistorySearch: ((String) -> Unit)? = surfaces.services.thread?.historySearch?.let {
-        { query -> surfaces.openFind(query = query) }
-    }
     val defaultRestoreWorkspace: (() -> Unit)? =
         if (baseChrome.hasWorkspaceRoot && !baseChrome.localWorkspaceAvailable && controlCoordinator?.isAvailable == true) {
             { controlCoordinator.restoreThreadWorkspace() }
@@ -649,6 +680,13 @@ internal fun ThreadRouteHeader(
             null
         }
 
+    val canControlGoal = controlCoordinator?.isAvailable == true && !isBotSession && meta?.canOperate != false
+    val goalActions = resolveDefaultGoalMenuActions(
+        canControlGoal = canControlGoal,
+        goalState = goalState,
+        onControl = { action -> controlCoordinator?.goalControl(action) },
+    )
+
     val model = resolveThreadRouteHeaderModel(
         ref = ref,
         state = state,
@@ -656,11 +694,13 @@ internal fun ThreadRouteHeader(
         loading = loading,
         metadata = threadMetadata,
         boardSummary = boardSummary,
+        projectScripts = projectScripts,
+        liveTerminalCount = liveTerminalCount,
         routes = routes,
         copyThread = copy,
         onOpenBoard = binding?.let { { surfaces.openBoard() } },
         onOpenFind = { surfaces.openFind() },
-        onOpenHistorySearch = defaultHistorySearch,
+        onOpenHistorySearch = null,
         onOpenSideChat = defaultOpenSideChat,
         onBackToMainThread = if (parentRef != null) resolvedBackToMainAction else null,
         onArchiveSideChat = defaultArchiveSideChat,
@@ -669,6 +709,9 @@ internal fun ThreadRouteHeader(
         onFollowThread = onFollowThread,
         onStopFollowing = onStopFollowing,
         onRestoreWorkspace = defaultRestoreWorkspace,
+        onPauseGoal = goalActions.onPauseGoal,
+        onResumeGoal = goalActions.onResumeGoal,
+        onClearGoal = goalActions.onClearGoal,
         onResumeQueue = defaultResumeQueue,
         onRevertCheckpoint = defaultRevertCheckpoint,
     )

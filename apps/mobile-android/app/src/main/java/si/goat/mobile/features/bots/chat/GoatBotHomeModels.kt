@@ -4,6 +4,7 @@ import java.time.Instant
 import java.time.ZoneId
 import java.util.Locale
 import si.goat.mobile.features.pairing.pairing.ConnectHubIntent
+import si.goat.mobile.features.threads.find.ConversationFindMatch
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatRouteParams
@@ -464,10 +465,14 @@ data class GoatBotFullUiState(
     val taskSearch: GoatBotTaskSearchUiState = GoatBotTaskSearchUiState(),
     val isSwitchingChat: Boolean = false,
     val isLoadingOlderHistory: Boolean = false,
+    val isRefreshing: Boolean = false,
     val findOpen: Boolean = false,
+    val findOpenId: Int = 0,
     val findQuery: String = "",
     val findMatchEntryIds: List<String> = emptyList(),
+    val findMatches: List<ConversationFindMatch> = emptyList(),
     val findSelectedIndex: Int = -1,
+    val focusedFindMatch: ConversationFindMatch? = null,
     val attachments: List<GoatBotDraftAttachment> = emptyList(),
     val pendingResetMemoryConfirmation: Boolean = false,
     val isResettingMemory: Boolean = false,
@@ -478,6 +483,15 @@ data class GoatBotFullUiState(
     val showsStopAction: Boolean = false,
     val composerMenuActions: List<GoatBotComposerMenuAction> = emptyList(),
     val sendGeneration: Int = 0,
+    val botFilesPhase: GoatBotFilesLoadPhase = GoatBotFilesLoadPhase.IDLE,
+    val botFiles: List<GoatBotLibraryFile> = emptyList(),
+    val botFilesTruncated: Boolean = false,
+    val botFilesSupported: Boolean = true,
+    val botFilesError: String? = null,
+    val botFilesFilter: GoatBotFilesFilter = GoatBotFilesFilter.ALL,
+    val botFilesSearchQuery: String = "",
+    val botFilesVisibleLimit: Int = GoatBotFilesFormatting.PAGE_SIZE,
+    val presentedFilePreview: GoatBotPresentedFilePreview? = null,
 ) {
     val snapshot: GoatBotFullSnapshot?
         get() = (loadState as? GoatBotLoadState.Loaded)?.snapshot
@@ -572,14 +586,22 @@ internal fun renderGoatBotUiState(
     val visibleEntries = GoatBotCleanView.filterEntries(snap)
     val sorted = GoatBotRoutineFormat.sort(snap?.routines.orEmpty())
     val findMatches = if (state.findOpen && state.findQuery.isNotBlank()) {
-        GoatBotFindMatches.matchingEntryIds(visibleEntries, state.findQuery)
+        GoatBotFindMatches.findMatches(visibleEntries, state.findQuery)
     } else {
         emptyList()
     }
+    val findMatchEntryIds = findMatches.map { it.entryId }
     val selectedFind = when {
         findMatches.isEmpty() -> -1
         state.findSelectedIndex in findMatches.indices -> state.findSelectedIndex
         else -> findMatches.lastIndex
+    }
+    val resolvedFocusedFind = if (!state.findOpen || findMatches.isEmpty()) {
+        null
+    } else {
+        state.focusedFindMatch?.takeIf { prev ->
+            findMatches.any { it.entryId == prev.entryId && it.occurrence == prev.occurrence }
+        } ?: findMatches.getOrNull(selectedFind)
     }
     val hasDraft = state.composerText.isNotBlank() || state.attachments.isNotEmpty()
     val hasActiveRun = !snap?.activeRunId.isNullOrBlank()
@@ -593,8 +615,10 @@ internal fun renderGoatBotUiState(
         canSubmit = chatReady &&
             GoatBotComposerRules.canSubmit(state.composerText, state.attachments.size, true),
         visibleRoutines = if (state.showAllRoutines) sorted else sorted.take(GoatBotRoutineFormat.VISIBLE_LIMIT),
-        findMatchEntryIds = findMatches,
+        findMatchEntryIds = findMatchEntryIds,
+        findMatches = findMatches,
         findSelectedIndex = selectedFind,
+        focusedFindMatch = resolvedFocusedFind,
         showsStopAction = !hasDraft && hasActiveRun,
         composerMenuActions = if (chatReady) GoatBotComposerMenuResolver.actions(snap) else emptyList(),
     )

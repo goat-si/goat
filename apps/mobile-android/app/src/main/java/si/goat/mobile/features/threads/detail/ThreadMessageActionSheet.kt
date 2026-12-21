@@ -1,0 +1,602 @@
+package si.goat.mobile.features.threads.detail
+
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.CallSplit
+import androidx.compose.material.icons.outlined.AccountTree
+import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.Compress
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.FormatQuote
+import androidx.compose.material.icons.outlined.SelectAll
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.threads.ThreadExtendedActionsClient
+import si.goat.mobile.features.threads.ThreadFeedItem
+
+/** Sibling branch target for `switch_branch` (`W5-P1-5`). */
+data class ThreadSiblingBranchOption(
+    val targetRunId: String,
+    val label: String,
+    val isActive: Boolean = false,
+)
+
+/**
+ * Long-press and action-bar actions for normal thread user and assistant messages (`W5-P1-5`),
+ * matching `GoatBotMessageActionSheet` plus branch rewind/switch and pre-compact fork RPCs.
+ */
+enum class ThreadMessageActionKind(
+    val label: String,
+    val destructive: Boolean = false,
+) {
+    COPY("Copy"),
+    COPY_MARKDOWN("Copy Markdown"),
+    SELECT_TEXT("Select text"),
+    SHARE("Share"),
+    QUOTE_REPLY("Quote reply"),
+    EDIT_AND_RESEND("Edit & resend"),
+    SWITCH_BRANCH("Switch branch"),
+    FORK_FROM_HERE("Fork from here"),
+    PRE_COMPACT_FORK("Compact & fork"),
+}
+
+internal data class ThreadMessageActionTarget(
+    val key: String,
+    val item: ThreadFeedItem,
+    val isUser: Boolean,
+    val rawMarkdown: String,
+    val runId: String?,
+)
+
+object ThreadMessageActionsResolver {
+    private const val MAX_QUOTE_CHARS = 400
+    private val mdLinkRegex = Regex("""!?\[([^\]\n]*)\]\([^)\n]+\)""")
+    private val mdBoldRegex = Regex("""\*\*([^*\n]+)\*\*|__([^_\n]+)__""")
+    private val mdItalicRegex = Regex("""\*([^*\n]+)\*|_([^_\n]+)_""")
+    private val mdInlineCodeRegex = Regex("""`([^`\n]+)`""")
+    private val mdHeadingPrefixRegex = Regex("""(?m)^#{1,6}\s+""")
+    private val mdQuotePrefixRegex = Regex("""(?m)^>\s?""")
+
+    fun actionsForUserMessage(
+        item: ThreadFeedItem,
+        canOperate: Boolean,
+        canEditAndResend: Boolean,
+        canSwitchBranch: Boolean,
+        canQuote: Boolean,
+    ): List<ThreadMessageActionKind> {
+        val hasText = item.body.isNotBlank()
+        return buildList {
+            if (hasText) {
+                add(ThreadMessageActionKind.COPY)
+                add(ThreadMessageActionKind.COPY_MARKDOWN)
+                add(ThreadMessageActionKind.SELECT_TEXT)
+                add(ThreadMessageActionKind.SHARE)
+                if (canQuote) add(ThreadMessageActionKind.QUOTE_REPLY)
+            }
+            if (canOperate && canEditAndResend && !item.runId.isNullOrBlank()) {
+                add(ThreadMessageActionKind.EDIT_AND_RESEND)
+            }
+            if (canOperate && canSwitchBranch) {
+                add(ThreadMessageActionKind.SWITCH_BRANCH)
+            }
+        }
+    }
+
+    fun actionsForAssistantMessage(
+        item: ThreadFeedItem,
+        responseText: String,
+        canOperate: Boolean,
+        canFork: Boolean,
+        canPreCompactFork: Boolean,
+        canSwitchBranch: Boolean,
+        canQuote: Boolean,
+    ): List<ThreadMessageActionKind> {
+        val hasText = responseText.isNotBlank()
+        return buildList {
+            if (hasText) {
+                add(ThreadMessageActionKind.COPY)
+                add(ThreadMessageActionKind.COPY_MARKDOWN)
+                add(ThreadMessageActionKind.SELECT_TEXT)
+                add(ThreadMessageActionKind.SHARE)
+                if (!item.isStreaming && canQuote) add(ThreadMessageActionKind.QUOTE_REPLY)
+            }
+            if (!item.isStreaming && canFork) {
+                add(ThreadMessageActionKind.FORK_FROM_HERE)
+            }
+            if (!item.isStreaming && canOperate && canPreCompactFork) {
+                add(ThreadMessageActionKind.PRE_COMPACT_FORK)
+            }
+            if (!item.isStreaming && canOperate && canSwitchBranch) {
+                add(ThreadMessageActionKind.SWITCH_BRANCH)
+            }
+        }
+    }
+
+    /** Strips common Markdown formatting for plain-text Copy while preserving readable prose. */
+    fun plainTextForCopy(markdown: String): String {
+        var text = markdown
+        text = mdLinkRegex.replace(text) { it.groupValues[1] }
+        text = mdBoldRegex.replace(text) { it.groupValues[1].ifEmpty { it.groupValues[2] } }
+        text = mdItalicRegex.replace(text) { it.groupValues[1].ifEmpty { it.groupValues[2] } }
+        text = mdInlineCodeRegex.replace(text) { it.groupValues[1] }
+        text = mdHeadingPrefixRegex.replace(text, "")
+        text = mdQuotePrefixRegex.replace(text, "")
+        return text.trim()
+    }
+
+    fun formatQuotedReply(text: String): String {
+        val normalized = text.trim()
+        if (normalized.isEmpty()) return ""
+        val excerpt = if (normalized.length > MAX_QUOTE_CHARS) {
+            normalized.take(MAX_QUOTE_CHARS).trimEnd() + "…"
+        } else {
+            normalized
+        }
+        return excerpt.lines().joinToString("\n") { line ->
+            if (line.isBlank()) ">" else "> $line"
+        } + "\n\n"
+    }
+
+    fun mergeQuotedIntoDraft(existingDraft: String, messageText: String): String {
+        val quote = formatQuotedReply(messageText)
+        if (quote.isEmpty()) return existingDraft
+        if (existingDraft.isBlank()) return quote
+        if (existingDraft.startsWith(quote)) return existingDraft
+        return quote + existingDraft
+    }
+}
+
+internal fun shareThreadMessage(context: Context, text: String): Boolean = runCatching {
+    val send = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_TEXT, text)
+    }
+    val chooser = Intent.createChooser(send, null).apply {
+        if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    context.startActivity(chooser)
+    true
+}.getOrDefault(false)
+
+/** Dispatches the 3 extended branch RPCs (`rewind_branch`, `switch_branch`, `pre_compact_fork`). */
+internal class ThreadMessageBranchDispatcher(
+    private val coreClient: GoatCoreClient,
+    private val threadKey: String,
+    private val scope: CoroutineScope,
+    private val onOpenThread: ((String) -> Unit)?,
+    private val onFeedback: (String) -> Unit,
+) {
+    private val extended: ThreadExtendedActionsClient? = coreClient as? ThreadExtendedActionsClient
+
+    val isAvailable: Boolean
+        get() = extended != null
+
+    fun editAndResend(targetRunId: String, newText: String) {
+        val client = extended ?: return
+        val cleanRun = targetRunId.trim()
+        val cleanText = newText.trim()
+        if (cleanRun.isEmpty() || cleanText.isEmpty()) return
+        scope.launch {
+            try {
+                when (val res = client.rewindThreadBranch(threadKey, cleanRun, cleanText)) {
+                    CoreActionResult.Accepted -> Unit
+                    is CoreActionResult.QueuedOffline -> onFeedback(res.message)
+                    is CoreActionResult.Unavailable -> onFeedback(res.reason)
+                    is CoreActionResult.Rejected -> onFeedback(res.message)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                onFeedback("Could not rewind and resend (${error::class.simpleName ?: "Error"}).")
+            }
+        }
+    }
+
+    fun switchBranch(targetRunId: String) {
+        val client = extended ?: return
+        val cleanRun = targetRunId.trim()
+        if (cleanRun.isEmpty()) return
+        scope.launch {
+            try {
+                when (val res = client.switchThreadBranch(threadKey, cleanRun)) {
+                    CoreActionResult.Accepted -> Unit
+                    is CoreActionResult.QueuedOffline -> onFeedback(res.message)
+                    is CoreActionResult.Unavailable -> onFeedback(res.reason)
+                    is CoreActionResult.Rejected -> onFeedback(res.message)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                onFeedback("Could not switch branch (${error::class.simpleName ?: "Error"}).")
+            }
+        }
+    }
+
+    fun preCompactFork() {
+        val client = extended ?: return
+        scope.launch {
+            try {
+                val (res, createdId) = client.preCompactForkThread(threadKey)
+                when (res) {
+                    CoreActionResult.Accepted -> {
+                        if (!createdId.isNullOrBlank()) {
+                            onOpenThread?.invoke(createdId)
+                        } else {
+                            onFeedback("Forked compacted thread.")
+                        }
+                    }
+                    is CoreActionResult.QueuedOffline -> onFeedback(res.message)
+                    is CoreActionResult.Unavailable -> onFeedback(res.reason)
+                    is CoreActionResult.Rejected -> onFeedback(res.message)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                onFeedback("Could not compact and fork thread (${error::class.simpleName ?: "Error"}).")
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ThreadMessageActionSheetHost(
+    target: ThreadMessageActionTarget?,
+    actions: ThreadFeedActions,
+    onCopy: (String, String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    var selectText by remember { mutableStateOf<String?>(null) }
+    var editTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var switchBranchOpen by remember { mutableStateOf(false) }
+
+    if (target != null) {
+        val hasSwitchableSiblingBranch = actions.siblingBranches.any { !it.isActive && it.targetRunId.isNotBlank() }
+        val available = remember(target, actions, hasSwitchableSiblingBranch) {
+            if (target.isUser) {
+                ThreadMessageActionsResolver.actionsForUserMessage(
+                    item = target.item.copy(runId = target.runId ?: target.item.runId),
+                    canOperate = actions.canOperateThread,
+                    canEditAndResend = actions.onEditAndResend != null,
+                    canSwitchBranch = actions.onSwitchBranch != null && hasSwitchableSiblingBranch,
+                    canQuote = actions.onQuoteReply != null,
+                )
+            } else {
+                ThreadMessageActionsResolver.actionsForAssistantMessage(
+                    item = target.item,
+                    responseText = target.rawMarkdown,
+                    canOperate = actions.canOperateThread,
+                    canFork = actions.onFork != null,
+                    canPreCompactFork = actions.onPreCompactFork != null,
+                    canSwitchBranch = actions.onSwitchBranch != null && hasSwitchableSiblingBranch,
+                    canQuote = actions.onQuoteReply != null,
+                )
+            }
+        }
+        ThreadMessageActionSheet(
+            actions = available,
+            onSelect = { kind ->
+                when (kind) {
+                    ThreadMessageActionKind.COPY ->
+                        onCopy(target.key, ThreadMessageActionsResolver.plainTextForCopy(target.rawMarkdown))
+                    ThreadMessageActionKind.COPY_MARKDOWN ->
+                        onCopy(target.key, target.rawMarkdown)
+                    ThreadMessageActionKind.SELECT_TEXT ->
+                        selectText = target.rawMarkdown
+                    ThreadMessageActionKind.SHARE ->
+                        shareThreadMessage(context, target.rawMarkdown)
+                    ThreadMessageActionKind.QUOTE_REPLY ->
+                        actions.onQuoteReply?.invoke(target.rawMarkdown)
+                    ThreadMessageActionKind.EDIT_AND_RESEND -> {
+                        val runId = target.runId ?: target.item.runId
+                        if (!runId.isNullOrBlank()) editTarget = runId to target.rawMarkdown
+                    }
+                    ThreadMessageActionKind.SWITCH_BRANCH ->
+                        switchBranchOpen = true
+                    ThreadMessageActionKind.FORK_FROM_HERE ->
+                        actions.onFork?.invoke(target.item.id)
+                    ThreadMessageActionKind.PRE_COMPACT_FORK ->
+                        actions.onPreCompactFork?.invoke()
+                }
+            },
+            onDismiss = onDismiss,
+        )
+    }
+
+    selectText?.let { raw ->
+        ThreadSelectTextSheet(text = raw, onDismiss = { selectText = null })
+    }
+
+    editTarget?.let { (runId, initialBody) ->
+        ThreadEditAndResendDialog(
+            initialText = initialBody,
+            onConfirm = { edited ->
+                editTarget = null
+                actions.onEditAndResend?.invoke(runId, edited)
+            },
+            onDismiss = { editTarget = null },
+        )
+    }
+
+    if (switchBranchOpen && actions.siblingBranches.any { !it.isActive && it.targetRunId.isNotBlank() }) {
+        ThreadSwitchBranchSheet(
+            branches = actions.siblingBranches,
+            onSelectRun = { runId ->
+                switchBranchOpen = false
+                actions.onSwitchBranch?.invoke(runId)
+            },
+            onDismiss = { switchBranchOpen = false },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ThreadMessageActionSheet(
+    actions: List<ThreadMessageActionKind>,
+    onSelect: (ThreadMessageActionKind) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    if (actions.isEmpty()) return
+    val colors = GoatTheme.colors
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = colors.screen,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 16.dp)
+                .testTag("thread-message-action-sheet"),
+        ) {
+            actions.forEachIndexed { index, action ->
+                val tint = if (action.destructive) colors.danger else colors.foreground
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = GoatTokens.MinTouchTarget)
+                        .clickable(role = Role.Button) {
+                            onDismiss()
+                            onSelect(action)
+                        }
+                        .padding(horizontal = 20.dp, vertical = 12.dp)
+                        .testTag("thread-message-action-${action.name.lowercase()}"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    Icon(
+                        imageVector = threadActionIcon(action),
+                        contentDescription = null,
+                        tint = tint,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text(
+                        text = action.label,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = tint,
+                    )
+                }
+                if (index < actions.lastIndex) {
+                    HorizontalDivider(
+                        thickness = GoatTokens.BorderWidth,
+                        color = colors.divider,
+                        modifier = Modifier.padding(horizontal = 20.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ThreadSelectTextSheet(
+    text: String,
+    onDismiss: () -> Unit,
+) {
+    val colors = GoatTheme.colors
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = colors.screen,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 24.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "Select text",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.foreground,
+                    modifier = Modifier.semantics { heading() },
+                )
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+                ) {
+                    Text("Done", style = MaterialTheme.typography.labelLarge, color = colors.foreground)
+                }
+            }
+            HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
+            SelectionContainer(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 16.dp)
+                    .semantics { contentDescription = "Message text" },
+            ) {
+                Text(text = text, style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThreadEditAndResendDialog(
+    initialText: String,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = GoatTheme.colors
+    var draft by remember(initialText) { mutableStateOf(initialText) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.card,
+        titleContentColor = colors.foreground,
+        textContentColor = colors.foreground,
+        title = { Text("Edit & resend", style = MaterialTheme.typography.titleMedium) },
+        text = {
+            OutlinedTextField(
+                value = draft,
+                onValueChange = { draft = it },
+                modifier = Modifier.fillMaxWidth(),
+                minLines = 2,
+                maxLines = 6,
+            )
+        },
+        confirmButton = {
+            TextButton(
+                enabled = draft.trim().isNotEmpty(),
+                onClick = { onConfirm(draft.trim()) },
+            ) {
+                Text("Resend", color = colors.foreground)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = colors.foregroundMuted)
+            }
+        },
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ThreadSwitchBranchSheet(
+    branches: List<ThreadSiblingBranchOption>,
+    onSelectRun: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = GoatTheme.colors
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = colors.screen,
+    ) {
+        Column(modifier = Modifier.fillMaxWidth().padding(bottom = 20.dp)) {
+            Text(
+                text = "Switch branch",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.foreground,
+                modifier = Modifier
+                    .padding(horizontal = 20.dp, vertical = 10.dp)
+                    .semantics { heading() },
+            )
+            HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
+            branches.forEachIndexed { idx, branch ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = GoatTokens.MinTouchTarget)
+                        .clickable(enabled = !branch.isActive, role = Role.Button) {
+                            onSelectRun(branch.targetRunId)
+                        }
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.AccountTree,
+                        contentDescription = null,
+                        tint = if (branch.isActive) colors.foreground else colors.foregroundMuted,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = if (branch.isActive) "${branch.label} (active)" else branch.label,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = if (branch.isActive) colors.foregroundMuted else colors.foreground,
+                    )
+                }
+                if (idx < branches.lastIndex) {
+                    HorizontalDivider(
+                        thickness = GoatTokens.BorderWidth,
+                        color = colors.divider,
+                        modifier = Modifier.padding(horizontal = 20.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun threadActionIcon(action: ThreadMessageActionKind): ImageVector = when (action) {
+    ThreadMessageActionKind.COPY -> Icons.Outlined.ContentCopy
+    ThreadMessageActionKind.COPY_MARKDOWN -> Icons.Outlined.Code
+    ThreadMessageActionKind.SELECT_TEXT -> Icons.Outlined.SelectAll
+    ThreadMessageActionKind.SHARE -> Icons.Outlined.Share
+    ThreadMessageActionKind.QUOTE_REPLY -> Icons.Outlined.FormatQuote
+    ThreadMessageActionKind.EDIT_AND_RESEND -> Icons.Outlined.Edit
+    ThreadMessageActionKind.SWITCH_BRANCH -> Icons.Outlined.AccountTree
+    ThreadMessageActionKind.FORK_FROM_HERE -> Icons.AutoMirrored.Outlined.CallSplit
+    ThreadMessageActionKind.PRE_COMPACT_FORK -> Icons.Outlined.Compress
+}

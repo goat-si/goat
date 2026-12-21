@@ -1,52 +1,63 @@
 package si.goat.mobile.features.threads.newtask
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.CallSplit
-import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.core.auth.NewTaskContextWireRecord
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.models.NEW_TASK_PLAN_MODE_ENABLED
+import si.goat.mobile.core.models.NewTaskInteractionMode
+import si.goat.mobile.core.models.NewTaskWorkspaceMode
+import si.goat.mobile.designsystem.components.GoatComposerCapsule
+import si.goat.mobile.designsystem.components.GoatComposerFieldText
+import si.goat.mobile.designsystem.components.GoatComposerSendButton
+import si.goat.mobile.designsystem.theme.GoatLayout
+import si.goat.mobile.features.adaptive.adaptiveComposerInput
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.liveview.overlay.wave11fDictationTranscriber
+import si.goat.mobile.features.liveview.overlay.wave11fServicesFor
 import si.goat.mobile.features.threads.ComposerAttachHostCalls
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSelection
-import si.goat.mobile.features.devtools.CoreValueResult
-import si.goat.mobile.core.models.GoatCoreClient
-import si.goat.mobile.core.models.NewTaskWorkspaceMode
 import si.goat.mobile.features.threads.ThreadPersistenceState
+import si.goat.mobile.features.threads.agents.ComposerTriggerAction
+import si.goat.mobile.features.threads.agents.ComposerTriggerKind
+import si.goat.mobile.features.threads.agents.ComposerTriggerMenuLogic
+import si.goat.mobile.features.threads.agents.MentionKind
 import si.goat.mobile.features.threads.attach.ComposerAttachmentMenuButton
 import si.goat.mobile.features.threads.attach.ComposerAttachmentStrip
-import si.goat.mobile.features.adaptive.adaptiveComposerInput
-import si.goat.mobile.designsystem.components.GoatComposerCapsule
-import si.goat.mobile.designsystem.components.GoatComposerFieldText
-import si.goat.mobile.designsystem.components.GoatComposerSendButton
 import si.goat.mobile.features.threads.detail.ComposerCompactModelTrigger
-import si.goat.mobile.designsystem.theme.GoatLayout
-import si.goat.mobile.designsystem.theme.GoatTheme
-import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.threads.detail.ComposerModelChip
+import si.goat.mobile.features.threads.detail.ThreadComposerPopover
+import si.goat.mobile.features.voice.VoiceTranscriber
 
-/** Floating draft composer capsule matching RN Thread--new-thread-draft (+, Ask anything, model trigger, ↑). */
+/**
+ * Floating draft composer capsule matching RN `Thread--new-thread-draft` (`W5-P0-9`):
+ * `+`, `$`/`@`/`/` floating trigger popover, borderless field, voice dictation trigger,
+ * compact or expanded `ComposerModelChip`, and primary Send action.
+ */
 @Composable
 internal fun NewTaskDraftComposerBar(
     requestId: String,
@@ -68,8 +79,148 @@ internal fun NewTaskDraftComposerBar(
     onSend: () -> Unit,
     isFleetTarget: Boolean = false,
     uploadEnvironmentId: String = environmentId,
+    draftCwd: String? = null,
+    onStageContextRecord: ((NewTaskContextWireRecord) -> Unit)? = null,
+    onSetInteractionMode: ((NewTaskInteractionMode) -> Unit)? = null,
+    voiceTranscriber: VoiceTranscriber? = remember(coreClient) {
+        wave11fDictationTranscriber(coreClient, wave11fServicesFor(coreClient))
+    },
 ) {
-    val expanded = attachments.isNotEmpty() || text.contains('\n')
+    var cursor by remember(requestId) { mutableIntStateOf(text.length) }
+    var lastObservedText by remember(requestId) { mutableStateOf(text) }
+    var externalRevision by remember(requestId) { mutableLongStateOf(0L) }
+    var dismissedTriggerKey by remember(requestId) { mutableStateOf<String?>(null) }
+    var wrappedLineCount by remember(requestId) { mutableIntStateOf(1) }
+    var latchedWrapLength by remember(requestId) { mutableStateOf<Int?>(null) }
+
+    if (text != lastObservedText) {
+        cursor = NewTaskTriggerSupport.caretAfterEdit(lastObservedText, text)
+        lastObservedText = text
+    }
+
+    val nextLatch = when {
+        text.isEmpty() -> null
+        wrappedLineCount > 1 -> latchedWrapLength ?: text.length
+        latchedWrapLength != null && text.length < (latchedWrapLength!! - 4).coerceAtLeast(1) -> null
+        else -> latchedWrapLength
+    }
+    SideEffect {
+        if (nextLatch != latchedWrapLength) latchedWrapLength = nextLatch
+    }
+    val dictationActive = voiceTranscriber != null && isNewTaskDictationActive(requestId)
+    val expanded = attachments.isNotEmpty() || text.contains('\n') || nextLatch != null || dictationActive
+
+    val detectedTrigger = remember(text, cursor, submitting) {
+        if (submitting) null else NewTaskTriggerSupport.detectTrigger(text, cursor)
+    }
+    val triggerKey = detectedTrigger?.let { "${it.kind}:${it.rangeStart}:${it.query}" }
+    if (triggerKey != dismissedTriggerKey && triggerKey == null) {
+        dismissedTriggerKey = null
+    }
+    val activeTrigger = if (triggerKey != null && triggerKey == dismissedTriggerKey) null else detectedTrigger
+    val mentionQuery = remember(activeTrigger) {
+        if (activeTrigger?.kind == ComposerTriggerKind.PATH) {
+            ComposerTriggerMenuLogic.parseMentionQuery(activeTrigger.query)
+        } else {
+            null
+        }
+    }
+
+    var skills by remember(environmentId, draftCwd) { mutableStateOf<List<NewTaskTriggerSupport.SkillCandidate>>(emptyList()) }
+    var files by remember(environmentId, draftCwd) { mutableStateOf<List<String>>(emptyList()) }
+    var apps by remember(environmentId) { mutableStateOf<List<NewTaskTriggerSupport.AppCandidate>>(emptyList()) }
+    var threads by remember(environmentId) { mutableStateOf<List<NewTaskTriggerSupport.ThreadCandidate>>(emptyList()) }
+    var cuaUnavailableReason by remember(environmentId) { mutableStateOf<String?>(null) }
+    var triggerLoading by remember(requestId) { mutableStateOf(false) }
+
+    val needsSkills = activeTrigger?.kind == ComposerTriggerKind.SKILL ||
+        activeTrigger?.kind == ComposerTriggerKind.SLASH_COMMAND ||
+        mentionQuery?.kind == MentionKind.SKILL
+    LaunchedEffect(needsSkills, environmentId, uploadEnvironmentId, isFleetTarget, draftCwd, connected) {
+        if (!needsSkills || !connected) return@LaunchedEffect
+        triggerLoading = skills.isEmpty()
+        skills = NewTaskTriggerSupport.loadSkillsCached(
+            coreClient = coreClient,
+            environmentId = environmentId,
+            cwd = draftCwd,
+            uploadEnvironmentId = uploadEnvironmentId,
+            isFleetTarget = isFleetTarget,
+        )
+        triggerLoading = false
+    }
+
+    val needsCuaPermissions = activeTrigger?.kind == ComposerTriggerKind.PATH &&
+        (mentionQuery?.kind == null || mentionQuery.kind == MentionKind.CAPABILITY)
+    LaunchedEffect(needsCuaPermissions, environmentId, uploadEnvironmentId, isFleetTarget, connected) {
+        if (!needsCuaPermissions || !connected) return@LaunchedEffect
+        cuaUnavailableReason = NewTaskTriggerSupport.fetchComputerUseUnavailableReason(
+            coreClient = coreClient,
+            environmentId = environmentId,
+            uploadEnvironmentId = uploadEnvironmentId,
+            isFleetTarget = isFleetTarget,
+        )
+    }
+
+    val needsApps = mentionQuery?.kind == MentionKind.APP
+    LaunchedEffect(needsApps, environmentId, uploadEnvironmentId, isFleetTarget, connected) {
+        if (!needsApps || !connected) return@LaunchedEffect
+        triggerLoading = apps.isEmpty()
+        apps = NewTaskTriggerSupport.fetchDesktopApps(
+            coreClient = coreClient,
+            environmentId = environmentId,
+            uploadEnvironmentId = uploadEnvironmentId,
+            isFleetTarget = isFleetTarget,
+        )
+        triggerLoading = false
+    }
+
+    val needsFiles = mentionQuery?.kind == MentionKind.FILE ||
+        (activeTrigger?.kind == ComposerTriggerKind.PATH && mentionQuery?.kind == null && mentionQuery?.text.orEmpty().length >= 2)
+    LaunchedEffect(needsFiles, mentionQuery?.text, environmentId, uploadEnvironmentId, isFleetTarget, draftCwd, connected) {
+        if (!needsFiles || !connected) return@LaunchedEffect
+        val q = mentionQuery?.text.orEmpty()
+        triggerLoading = files.isEmpty()
+        files = NewTaskTriggerSupport.searchWorkspaceEntries(
+            coreClient = coreClient,
+            environmentId = environmentId,
+            uploadEnvironmentId = uploadEnvironmentId,
+            isFleetTarget = isFleetTarget,
+            draftCwd = draftCwd,
+            query = q,
+            limit = 20,
+        )
+        triggerLoading = false
+    }
+
+    val needsThreads = mentionQuery?.kind == MentionKind.THREAD
+    LaunchedEffect(needsThreads, mentionQuery?.text, environmentId) {
+        if (!needsThreads) return@LaunchedEffect
+        triggerLoading = threads.isEmpty()
+        threads = NewTaskTriggerSupport.searchThreadsForMention(coreClient, environmentId, mentionQuery?.text.orEmpty())
+        triggerLoading = false
+    }
+
+    val popoverState = remember(
+        activeTrigger,
+        skills,
+        files,
+        apps,
+        threads,
+        cuaUnavailableReason,
+        triggerLoading,
+    ) {
+        NewTaskTriggerSupport.buildPopoverState(
+            trigger = activeTrigger,
+            skills = skills,
+            files = files,
+            apps = apps,
+            threads = threads,
+            computerUseUnavailableReason = cuaUnavailableReason,
+            offersPlanMode = NEW_TASK_PLAN_MODE_ENABLED,
+            loading = triggerLoading,
+        )
+    }
+
     // Drafts have no saved thread persistence toggle; keep file capability queries real while hiding Persistence mode.
     val draftAttachHostCalls = remember(coreClient) {
         object : ComposerAttachHostCalls by coreClient {
@@ -77,71 +228,169 @@ internal fun NewTaskDraftComposerBar(
                 CoreValueResult.Success(ThreadPersistenceState(supported = false, enabled = false, disabled = true))
         }
     }
-    Box(
+
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = GoatLayout.ComposerScreenInset)
             .padding(top = 4.dp, bottom = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        GoatComposerCapsule(
-            modifier = Modifier.fillMaxWidth(),
-            expanded = expanded,
-            leading = {
-                ComposerAttachmentMenuButton(
-                    threadId = "draft:$requestId",
-                    environmentId = uploadEnvironmentId,
-                    coreClient = coreClient,
-                    existingAttachmentCount = attachments.size,
-                    onAttachmentsAdded = onAttachmentsAdded,
-                    disabled = submitting,
-                    isDraft = true,
-                    hostCalls = draftAttachHostCalls,
-                )
-            },
-            accessory = if (attachments.isEmpty()) {
-                null
-            } else {
-                {
-                    Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) {
-                        ComposerAttachmentStrip(
-                            attachments = attachments,
-                            onRemove = { id -> if (!submitting) onRemoveAttachment(id) },
-                        )
+        if (popoverState != null && popoverState.isVisible && activeTrigger != null) {
+            ThreadComposerPopover(
+                state = popoverState,
+                onSelect = { row ->
+                    when (row.action) {
+                        ComposerTriggerAction.OPEN_MODEL_PICKER -> {
+                            val (nextText, nextCursor) = ComposerTriggerMenuLogic.replaceTrigger(
+                                text = text,
+                                trigger = activeTrigger,
+                                insert = "",
+                                trailingSpace = false,
+                            )
+                            cursor = nextCursor
+                            lastObservedText = nextText
+                            externalRevision += 1L
+                            onTextChange(nextText)
+                            onOpenModelPicker()
+                        }
+                        ComposerTriggerAction.SET_PLAN_MODE -> {
+                            val (nextText, nextCursor) = ComposerTriggerMenuLogic.replaceTrigger(text, activeTrigger, "", trailingSpace = false)
+                            cursor = nextCursor
+                            lastObservedText = nextText
+                            externalRevision += 1L
+                            onTextChange(nextText)
+                            onSetInteractionMode?.invoke(NewTaskInteractionMode.PLAN)
+                        }
+                        ComposerTriggerAction.SET_DEFAULT_MODE -> {
+                            val (nextText, nextCursor) = ComposerTriggerMenuLogic.replaceTrigger(text, activeTrigger, "", trailingSpace = false)
+                            cursor = nextCursor
+                            lastObservedText = nextText
+                            externalRevision += 1L
+                            onTextChange(nextText)
+                            onSetInteractionMode?.invoke(NewTaskInteractionMode.DEFAULT)
+                        }
+                        else -> {
+                            NewTaskTriggerSupport.buildContextRecordForSelection(row, apps, threads)?.let { record ->
+                                onStageContextRecord?.invoke(record)
+                            }
+                            val (nextText, nextCursor) = ComposerTriggerMenuLogic.replaceTrigger(
+                                text = text,
+                                trigger = activeTrigger,
+                                insert = row.insertText,
+                                trailingSpace = !row.keepsMenuOpen,
+                            )
+                            cursor = nextCursor
+                            lastObservedText = nextText
+                            externalRevision += 1L
+                            dismissedTriggerKey = null
+                            onTextChange(nextText)
+                        }
                     }
-                }
-            },
-            field = {
-                GoatComposerFieldText(
-                    value = text,
-                    onValueChange = onTextChange,
-                    placeholder = "Ask anything",
-                    enabled = !submitting,
-                    modifier = Modifier.adaptiveComposerInput(),
-                )
-            },
-            rail = if (!hasModels) {
-                null
-            } else {
-                {
-                    ComposerCompactModelTrigger(
-                        selection = selection,
-                        model = model,
-                        enabled = !submitting,
-                        onClick = onOpenModelPicker,
+                },
+                onDismiss = { dismissedTriggerKey = triggerKey },
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = GoatLayout.ComposerScreenInset),
+        ) {
+            GoatComposerCapsule(
+                modifier = Modifier.fillMaxWidth(),
+                expanded = expanded,
+                leading = {
+                    ComposerAttachmentMenuButton(
+                        threadId = "draft:$requestId",
+                        environmentId = uploadEnvironmentId,
+                        coreClient = coreClient,
+                        existingAttachmentCount = attachments.size,
+                        onAttachmentsAdded = onAttachmentsAdded,
+                        disabled = submitting,
+                        isDraft = true,
+                        hostCalls = draftAttachHostCalls,
                     )
-                }
-            },
-            action = {
-                val deferred = isNewTaskDeliveryDeferred(isFleetTarget = isFleetTarget, connected = connected)
-                GoatComposerSendButton(
-                    canSend = canSend,
-                    isRunning = false,
-                    onSend = onSend,
-                    onStop = {},
-                    sendContentDescription = sendBlockedReason ?: if (deferred) "Queue message" else "Send message",
-                )
-            },
-        )
+                },
+                accessory = if (attachments.isEmpty()) {
+                    null
+                } else {
+                    {
+                        Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) {
+                            ComposerAttachmentStrip(
+                                attachments = attachments,
+                                onRemove = { id -> if (!submitting) onRemoveAttachment(id) },
+                            )
+                        }
+                    }
+                },
+                field = {
+                    GoatComposerFieldText(
+                        value = text,
+                        onValueChange = { updated ->
+                            cursor = NewTaskTriggerSupport.caretAfterEdit(text, updated)
+                            lastObservedText = updated
+                            dismissedTriggerKey = null
+                            onTextChange(updated)
+                        },
+                        placeholder = "Ask anything",
+                        enabled = !submitting,
+                        externalRevision = externalRevision,
+                        resetKey = requestId,
+                        onTextLayout = { layout ->
+                            if (layout.lineCount != wrappedLineCount) wrappedLineCount = layout.lineCount
+                        },
+                        modifier = Modifier.adaptiveComposerInput(),
+                    )
+                },
+                rail = if (!hasModels && voiceTranscriber == null) {
+                    null
+                } else {
+                    {
+                        if (hasModels && !dictationActive) {
+                            if (expanded) {
+                                ComposerModelChip(
+                                    selection = selection,
+                                    model = model,
+                                    onClick = { if (!submitting) onOpenModelPicker() },
+                                )
+                            } else {
+                                ComposerCompactModelTrigger(
+                                    selection = selection,
+                                    model = model,
+                                    enabled = !submitting,
+                                    onClick = onOpenModelPicker,
+                                )
+                            }
+                        }
+                        if (voiceTranscriber != null) {
+                            NewTaskDictationControl(
+                                requestId = requestId,
+                                transcriber = voiceTranscriber,
+                                draftText = text,
+                                disabled = submitting,
+                                onDraftChange = { updated ->
+                                    cursor = updated.length
+                                    lastObservedText = updated
+                                    externalRevision += 1L
+                                    onTextChange(updated)
+                                },
+                                onSend = { if (canSend) onSend() },
+                            )
+                        }
+                    }
+                },
+                action = {
+                    val deferred = isNewTaskDeliveryDeferred(isFleetTarget = isFleetTarget, connected = connected)
+                    GoatComposerSendButton(
+                        canSend = canSend && !dictationActive,
+                        isRunning = false,
+                        onSend = onSend,
+                        onStop = {},
+                        sendContentDescription = sendBlockedReason ?: if (deferred) "Queue message" else "Send message",
+                    )
+                },
+            )
+        }
     }
 }
 

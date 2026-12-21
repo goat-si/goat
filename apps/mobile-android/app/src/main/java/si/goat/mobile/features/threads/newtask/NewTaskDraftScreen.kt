@@ -328,6 +328,9 @@ fun NewTaskDraftScreen(
             onSend = { controller.send(requestId, project) },
             isFleetTarget = isFleetTarget,
             uploadEnvironmentId = uploadEnvironmentId,
+            draftCwd = draftCwd,
+            onStageContextRecord = { record -> controller.addContextRecord(requestId, record) },
+            onSetInteractionMode = { mode -> controller.setInteractionMode(requestId, mode) },
         )
     }
 
