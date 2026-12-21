@@ -171,12 +171,6 @@ extension LiveGoatCoreClient {
                     let remoteNode = (obj["machine"] as? [String: Any])?["nodeId"] as? String
                     let key = (remoteNode?.isEmpty == false) ? "\(remoteNode!)::\(rawThreadID)" : rawThreadID
                     lock.withLock { _ = subscribedThreadsByEnv[environmentID, default: []].insert(key) }
-                } else if entry.topic == "subscribe_providers",
-                          let params = entry.paramsJSON,
-                          let obj = LiveGoatCoreClientProjections.parseJSONObject(params),
-                          let remoteNode = (obj["machine"] as? [String: Any])?["nodeId"] as? String,
-                          !remoteNode.isEmpty {
-                    lock.withLock { _ = subscribedRemoteProvidersByEnv[environmentID, default: []].insert(remoteNode) }
                 }
             } catch {
                 GoatCoreLog.warning("subscribeTopic failed env=\(environmentID) socketId=\(socketID) topic=\(entry.topic): \(error)")
@@ -401,7 +395,6 @@ extension LiveGoatCoreClient {
             revokedEnvIDs.remove(environmentID)
             guard previous != candidate else { return nil }
             subscribedThreadsByEnv.removeValue(forKey: environmentID)
-            subscribedRemoteProvidersByEnv.removeValue(forKey: environmentID)
             return candidate
         }
         guard let sock = resolvedSocket else { return false }
@@ -619,7 +612,6 @@ extension LiveGoatCoreClient {
                     if activeMatch {
                         socketIDByEnv.removeValue(forKey: envID)
                         subscribedThreadsByEnv.removeValue(forKey: envID)
-                        subscribedRemoteProvidersByEnv.removeValue(forKey: envID)
                         lastDrainedSocketIDByEnv.removeValue(forKey: envID)
                     }
                     guard activeMatch || pendingMatch else {
@@ -700,6 +692,7 @@ extension LiveGoatCoreClient {
         frames.livePreview.handleDisconnected(environmentID: environmentID)
         frames.botSettings.cancelHostStatusWaiters(for: environmentID)
         frames.catalog.clearPoolOwner(for: environmentID)
+        cancelRemoteProviderHydrations(forTransport: environmentID)
         pruneStaleRemotePoolBots()
         failPendingRPCs(for: environmentID, error: GoatCoreError.environmentOffline(environmentID: environmentID))
     }

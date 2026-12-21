@@ -104,20 +104,17 @@ extension LiveGoatCoreClientFrames {
         case "fleet":
             if catalog.updateFleet(from: root, transportEnvironmentID: environmentID) {
                 onOfflineSummaryInvalidated?()
-                onRemoteFleetChanged?(environmentID)
                 workspaceChanged = true
             }
 
         case "fleet_summary":
             if catalog.updateFleetSummary(from: root, transportEnvironmentID: environmentID) {
-                onRemoteFleetChanged?(environmentID)
                 workspaceChanged = true
             }
 
         case "fleet_delta":
             if catalog.updateFleetDelta(from: root, transportEnvironmentID: environmentID) {
                 onOfflineSummaryInvalidated?()
-                onRemoteFleetChanged?(environmentID)
                 workspaceChanged = true
             }
 
@@ -146,7 +143,6 @@ extension LiveGoatCoreClientFrames {
             let poolChanged = catalog.updatePoolOwner(from: root, environmentID: environmentID)
             let tabsChanged = catalog.updateBotChatTabsSupport(from: root, environmentID: environmentID)
             let fleetPagesChanged = fleetPages.updateCapabilitiesFromHostStatus(root, environmentID: environmentID)
-            let remoteSettingsChanged = catalog.updateRemoteSettingsSupport(from: root, environmentID: environmentID)
             if (root["push"] as? Bool) == true {
                 lock.withLock { pushCoalesceSupportedByEnv[environmentID] = true }
                 onPushCapabilityAdvertised?(environmentID, socketID)
@@ -154,10 +150,7 @@ extension LiveGoatCoreClientFrames {
             if poolChanged {
                 onHostStatusPoolOwnerUpdated?(environmentID, catalog.poolOwner(for: environmentID))
             }
-            if catalog.remoteSettingsCapability(for: environmentID) == true {
-                onRemoteFleetChanged?(environmentID)
-            }
-            if capsChanged || poolChanged || tabsChanged || fleetPagesChanged || remoteSettingsChanged {
+            if capsChanged || poolChanged || tabsChanged || fleetPagesChanged {
                 workspaceChanged = true
             }
 

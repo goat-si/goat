@@ -16,7 +16,7 @@ struct LiveThreadLogMetadata: Sendable, Equatable {
 }
 
 extension LiveGoatCoreClient {
-    static let remoteProvidersScopePrefix = "providers-remote::"
+    static let remoteProviderHydrationTimeoutMs: UInt64 = 5_000
 
     func fetchThreadSummary(
         environmentID: String,
@@ -97,35 +97,24 @@ extension LiveGoatCoreClient {
         )
     }
 
-    /// Sends `subscribe_providers { machine }` for a remote fleet peer on `transportEnvironmentID`
-    /// (`crates/goat2-contracts/src/subscribe/client_frame_machines.rs:405-418`), deduplicated per
-    /// connected socket session and registered for reconnect replay.
-    /// Respects `host_status.remoteSettings`: skips when the host explicitly advertises `false`.
-    func ensureRemoteProvidersSubscribed(
+    /// Hydrates remote peer provider models via the phone-allowed `get_machine_new_thread_options`
+    /// RPC (`crates/goat2-host-ws/src/ws/phone_policy.rs:234`, `Scope("orchestration:read")`).
+    /// Never sends `subscribe_providers { machine }` on paired phone sockets (which is `LocalUiOnly`
+    /// at `phone_policy.rs:522`). Deduplicated single-flight per `(transportEnv, remoteNodeID)`.
+    func ensureRemoteProvidersHydrated(
         transportEnvironmentID: String,
         remoteNodeID: String,
-        remoteMachineName: String? = nil,
-        requireExplicitRemoteSettingsCapability: Bool = false
-    ) {
+        remoteMachineName: String? = nil
+    ) async {
         let transportEnv = transportEnvironmentID.trimmingCharacters(in: .whitespacesAndNewlines)
         let nodeID = remoteNodeID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !transportEnv.isEmpty, !nodeID.isEmpty, nodeID != transportEnv else { return }
         if frames.catalog.transportEnvironmentID(forLocalNodeID: nodeID) == transportEnv { return }
-
-        let capability = frames.catalog.remoteSettingsCapability(for: transportEnv)
-        if requireExplicitRemoteSettingsCapability {
-            guard capability == true else { return }
-        } else if capability == false {
+        if let existing = frames.catalog.liveModelsByEnvironment()[nodeID], !existing.models.isEmpty {
             return
         }
 
-        let socketID: String? = lock.withLock {
-            guard let sock = socketIDByEnv[transportEnv], !revokedEnvIDs.contains(transportEnv) else { return nil }
-            guard subscribedRemoteProvidersByEnv[transportEnv, default: []].insert(nodeID).inserted else { return nil }
-            return sock
-        }
-        guard let socketID else { return }
-
+        let flightKey = "\(transportEnv)::\(nodeID)"
         let resolvedName: String = {
             if let explicit = remoteMachineName?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
                 return explicit
@@ -136,64 +125,66 @@ extension LiveGoatCoreClient {
             }
             return nodeID
         }()
-        let paramsJSON = LiveGoatCoreClientProjections.encodeJSON([
-            "machine": [
-                "nodeId": nodeID,
-                "name": resolvedName,
-            ],
-        ])
-        do {
-            try bridge.subscribeTopic(
-                socketID: socketID,
-                environmentID: transportEnv,
-                topic: "subscribe_providers",
-                paramsJSON: paramsJSON,
-                cursor: nil
-            )
-            do {
-                _ = try frames.rpcSession.registerSubscription(
-                    scopeID: "\(Self.remoteProvidersScopePrefix)\(transportEnv)::\(nodeID)",
-                    environmentID: transportEnv,
-                    socketID: socketID,
-                    topic: "subscribe_providers",
-                    paramsJSON: paramsJSON,
-                    cursor: nil
-                )
-            } catch {
-                GoatCoreLog.warning("registerSubscription(subscribe_providers) failed env=\(transportEnv) peer=\(nodeID): \(error)")
+
+        let task: Task<Void, Never>? = lock.withLock {
+            guard socketIDByEnv[transportEnv] != nil, !revokedEnvIDs.contains(transportEnv) else {
+                return nil
             }
-        } catch {
-            GoatCoreLog.warning("subscribe_providers(remote) failed env=\(transportEnv) peer=\(nodeID): \(error)")
-            lock.withLock {
-                if socketIDByEnv[transportEnv] == socketID {
-                    _ = subscribedRemoteProvidersByEnv[transportEnv]?.remove(nodeID)
+            if let inFlight = inFlightRemoteProviderHydrationTasks[flightKey] {
+                return inFlight
+            }
+            let created = Task<Void, Never> { [weak self] in
+                guard let self else { return }
+                defer {
+                    self.lock.withLock {
+                        _ = self.inFlightRemoteProviderHydrationTasks.removeValue(forKey: flightKey)
+                    }
+                }
+                let remoteWire: [String: Any] = ["nodeId": nodeID, "name": resolvedName]
+                let paramsJSON = LiveGoatCoreClientProjections.encodeJSON(["machine": remoteWire])
+                do {
+                    let raw = try await self.performCanonicalRPC(
+                        environmentID: transportEnv,
+                        method: "get_machine_new_thread_options",
+                        paramsJSON: paramsJSON,
+                        clientRequestID: UUID().uuidString,
+                        timeoutMs: Self.remoteProviderHydrationTimeoutMs
+                    )
+                    guard let root = LiveGoatCoreClientProjections.parseJSONObject(raw) else { return }
+                    let val = (root["value"] as? [String: Any]) ?? root
+                    let opts = (val["machineNewThreadOptions"] as? [String: Any])
+                        ?? (root["machineNewThreadOptions"] as? [String: Any])
+                        ?? val
+                    guard let providers = opts["providers"] as? [[String: Any]], !providers.isEmpty else {
+                        return
+                    }
+                    let frame: [String: Any] = ["providers": providers, "machine": remoteWire]
+                    let catalogUpdated = self.frames.catalog.updateProviders(from: frame, environmentID: transportEnv)
+                    let driversUpdated = self.frames.threadList.updateProviders(from: frame, environmentID: transportEnv)
+                    if catalogUpdated {
+                        self.handleRemoteProvidersUpdated(environmentID: nodeID)
+                    }
+                    if catalogUpdated || driversUpdated {
+                        self.notifyWorkspaceChanged()
+                    }
+                } catch {
+                    GoatCoreLog.warning("Remote provider hydration via get_machine_new_thread_options failed env=\(transportEnv) peer=\(nodeID): \(error)")
                 }
             }
+            inFlightRemoteProviderHydrationTasks[flightKey] = created
+            return created
         }
+        await task?.value
     }
 
-    /// Subscribes to `subscribe_providers { machine }` for every active (online, enabled, non-hidden)
-    /// remote fleet peer relayed over `transportEnvironmentID` once `host_status.remoteSettings == true`.
-    func syncRemoteProvidersSubscriptions(forTransport transportEnvironmentID: String) {
-        let transportEnv = transportEnvironmentID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !transportEnv.isEmpty else { return }
-        guard frames.catalog.remoteSettingsCapability(for: transportEnv) == true else { return }
-        let connected = lock.withLock { Set(socketIDByEnv.keys.filter { !revokedEnvIDs.contains($0) }) }
-        guard connected.contains(transportEnv) else { return }
-
-        let peers = frames.catalog.liveFleetPeers(connectedTransports: connected).filter { peer in
-            peer.transportEnvironmentID == transportEnv
-                && peer.isOnline
-                && peer.isEnabled
-                && !peer.isHidden
+    func cancelRemoteProviderHydrations(forTransport environmentID: String) {
+        let prefix = "\(environmentID)::"
+        let toCancel: [Task<Void, Never>] = lock.withLock {
+            let keys = inFlightRemoteProviderHydrationTasks.keys.filter { $0.hasPrefix(prefix) }
+            return keys.compactMap { inFlightRemoteProviderHydrationTasks.removeValue(forKey: $0) }
         }
-        for peer in peers {
-            ensureRemoteProvidersSubscribed(
-                transportEnvironmentID: transportEnv,
-                remoteNodeID: peer.nodeID,
-                remoteMachineName: peer.label,
-                requireExplicitRemoteSettingsCapability: true
-            )
+        for task in toCancel {
+            task.cancel()
         }
     }
 
