@@ -1,3 +1,4 @@
+import { stripManagedBareRepoSuffix } from "@goat2/client/runtime/goat2/folderPlacement";
 import type { EnvironmentProject, EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
 import type { ScopedProjectRef } from "@goat2/contracts";
 
@@ -63,7 +64,7 @@ export function managedWorktreeSourceFolder(workspaceRoot: string): string | nul
   const count = segments.length;
   if (count < 4 || segments[count - 3] !== "worktrees") return null;
   return segments.slice(0, count - 3).some((segment) => segment.startsWith(".goat"))
-    ? segments[count - 2]!
+    ? stripManagedBareRepoSuffix(segments[count - 2]!)
     : null;
 }
 
