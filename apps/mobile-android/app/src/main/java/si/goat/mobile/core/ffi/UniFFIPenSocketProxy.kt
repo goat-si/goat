@@ -1,11 +1,6 @@
 package si.goat.mobile.core.ffi
 
 import org.json.JSONObject
-import si.goat.mobile.core.ffi.UniFFIReflectionSupport.readBoolean
-import si.goat.mobile.core.ffi.UniFFIReflectionSupport.readInt
-import si.goat.mobile.core.ffi.UniFFIReflectionSupport.readNullableString
-import si.goat.mobile.core.ffi.UniFFIReflectionSupport.readString
-import java.lang.reflect.Proxy
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -17,7 +12,8 @@ import si.goat.mobile.core.models.GoatCoreLog
 import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
 
 /**
- * Reflection proxy implementing UniFFI-generated `expo.modules.goatpenrs.core.PenSocketListener`.
+ * Zero-reflection callback dispatcher and per-socket FIFO executor backing compile-time
+ * `DirectNativeClientListenersUniFfi` (`expo.modules.goatpenrs.core.PenSocketListener`).
  *
  * CRITICAL ART/JNA THREADING INVARIANT:
  * Every JNA callback (`onOpen`, `onTextFrame`, `onBinaryFrame`, `onClose`) arrives on a Rust
@@ -122,9 +118,9 @@ internal object UniFFIPenSocketProxy {
     }
 
     /**
-     * Zero-reflection callback dispatcher shared by compile-time `DirectNativeClientListenersUniFfi`
-     * (`uniffiDirect`) and the test-compat [build] shim. Copies pure JVM values and dispatches
-     * strictly off the JNA/Tokio thread in FIFO order.
+     * Zero-reflection callback dispatcher used by compile-time `DirectNativeClientListenersUniFfi`
+     * (`uniffiDirect`). Copies pure JVM values and dispatches strictly off the JNA/Tokio thread in
+     * FIFO order.
      */
     internal class Dispatcher(
         private val environmentId: String,
@@ -134,6 +130,7 @@ internal object UniFFIPenSocketProxy {
         private val onSendRaw: (socketId: String, payloadJson: String) -> Unit,
         private val onClosed: (socketId: String, epoch: Long, code: Int, reason: String, refusalReason: String?, nowMs: Long) -> Unit,
         private val onInboundFrame: (socketId: String, text: String) -> Unit,
+        private val onOpenPath: (socketId: String, path: String) -> Unit = { _, _ -> },
     ) {
         private val attachmentEpoch = AtomicLong(0L)
         private val closedSockets = ConcurrentHashMap.newKeySet<String>()
@@ -145,6 +142,7 @@ internal object UniFFIPenSocketProxy {
                 runCatching {
                     val epoch = onAttach(socketId, nowMs)
                     attachmentEpoch.set(epoch)
+                    onOpenPath(socketId, path)
                     GoatCoreLog.i("Pen socket opened env=$environmentId socketId=$socketId epoch=$epoch path=$path")
                 }.onFailure { err ->
                     GoatCoreLog.e("Pen socket onOpen attach failed env=$environmentId socketId=$socketId", err)
@@ -212,74 +210,6 @@ internal object UniFFIPenSocketProxy {
                 }.onFailure { err ->
                     GoatCoreLog.e("Pen socket onClose dispatch failed env=$environmentId socketId=$socketId", err)
                 }
-            }
-        }
-    }
-
-    fun build(
-        listenerInterface: Class<*>,
-        environmentId: String,
-        callbackExecutor: Executor,
-        onAttach: (socketId: String, nowMs: Long) -> Long,
-        onIngest: (socketId: String, epoch: Long, text: String, nowMs: Long) -> Unit,
-        onSendRaw: (socketId: String, payloadJson: String) -> Unit,
-        onClosed: (socketId: String, epoch: Long, code: Int, reason: String, refusalReason: String?, nowMs: Long) -> Unit,
-        onInboundFrame: (socketId: String, text: String) -> Unit,
-    ): Any {
-        val dispatcher = Dispatcher(
-            environmentId = environmentId,
-            callbackExecutor = callbackExecutor,
-            onAttach = onAttach,
-            onIngest = onIngest,
-            onSendRaw = onSendRaw,
-            onClosed = onClosed,
-            onInboundFrame = onInboundFrame,
-        )
-        return Proxy.newProxyInstance(
-            listenerInterface.classLoader,
-            arrayOf(listenerInterface),
-        ) { proxyInstance, method, args ->
-            val name = method.name
-            when {
-                name == "equals" -> proxyInstance === args?.firstOrNull()
-                name == "hashCode" -> System.identityHashCode(proxyInstance)
-                name == "toString" -> "UniFFIPenSocketProxy($environmentId)@${System.identityHashCode(proxyInstance)}"
-                name == "onOpen" || name.startsWith("onOpen-") -> {
-                    dispatcher.onOpen(
-                        socketId = args?.getOrNull(0)?.toString().orEmpty(),
-                        path = args?.getOrNull(2)?.toString().orEmpty(),
-                    )
-                    Unit
-                }
-                name == "onTextFrame" || name.startsWith("onTextFrame-") -> {
-                    dispatcher.onTextFrame(
-                        socketId = args?.getOrNull(0)?.toString().orEmpty(),
-                        text = args?.getOrNull(2)?.toString().orEmpty(),
-                    )
-                    Unit
-                }
-                name == "onBinaryFrame" || name.startsWith("onBinaryFrame-") -> {
-                    dispatcher.onBinaryFrame(
-                        socketId = args?.getOrNull(0)?.toString().orEmpty(),
-                        data = args?.getOrNull(2) as? ByteArray,
-                    )
-                    Unit
-                }
-                name == "onClose" || name.startsWith("onClose-") -> {
-                    val event = args?.getOrNull(0)
-                    if (event != null) {
-                        dispatcher.onClose(
-                            socketId = readString(event, "socketId"),
-                            code = readInt(event, "code", 1006),
-                            reason = readString(event, "reason"),
-                            clean = readBoolean(event, "clean", false),
-                            refusalReason = readNullableString(event, "refusalReason"),
-                            error = readNullableString(event, "error"),
-                        )
-                    }
-                    Unit
-                }
-                else -> Unit
             }
         }
     }

@@ -545,4 +545,73 @@ internal class SettingsEnvironmentDetailPreviewStore(
         details[environmentId] = updated
         return M4CResult.Success(updated)
     }
+
+    fun updateConnectionDetails(
+        environmentId: String,
+        label: String,
+        displayUrl: String?,
+    ): M4CResult<EnvironmentDetailData> {
+        ensureSeeded()
+        val target = details[environmentId] ?: return M4CResult.Failure(M4CServiceError.NotFound("Environment"))
+        val cleanLabel = label.trim()
+        if (cleanLabel.isEmpty()) return M4CResult.Failure(M4CServiceError.ValidationFailed("Enter a machine label."))
+        val cleanUrl = displayUrl?.trim()?.takeIf { it.isNotEmpty() }
+        val updated = target.copy(label = cleanLabel, displayUrl = cleanUrl)
+        details[environmentId] = updated
+        syncCurrentHub(target.currentHub?.environmentId)
+        return M4CResult.Success(updated)
+    }
+
+    fun probeDirectConnection(environmentId: String): M4CResult<EnvironmentDetailData> {
+        ensureSeeded()
+        val target = details[environmentId] ?: return M4CResult.Failure(M4CServiceError.NotFound("Environment"))
+        val hasSaved = target.directConnection.savedAddresses.isNotEmpty()
+        val updated = target.copy(
+            directConnection = target.directConnection.copy(
+                activePath = if (hasSaved) "Direct" else "Relay",
+                causeCode = if (hasSaved) null else target.directConnection.causeCode ?: "mdns_not_found",
+            ),
+        )
+        details[environmentId] = updated
+        return M4CResult.Success(updated)
+    }
+
+    fun addDirectAddress(environmentId: String, rawAddress: String): M4CResult<EnvironmentDetailData> {
+        ensureSeeded()
+        val target = details[environmentId] ?: return M4CResult.Failure(M4CServiceError.NotFound("Environment"))
+        val trimmed = rawAddress.trim()
+        if (trimmed.isEmpty()) return M4CResult.Failure(M4CServiceError.ValidationFailed("Enter an IP address or hostname."))
+        if (trimmed.any { it.isWhitespace() } || trimmed.contains("://")) {
+            return M4CResult.Failure(
+                M4CServiceError.ValidationFailed(
+                    "Enter an IP address or hostname without a scheme (for example 100.64.0.10 or studio.ts.net:47022).",
+                ),
+            )
+        }
+        if (target.directConnection.savedAddresses.any { it.address.equals(trimmed, ignoreCase = true) }) {
+            return M4CResult.Failure(M4CServiceError.ValidationFailed("That address is already saved."))
+        }
+        val networkLabel = when {
+            trimmed.contains(".ts.net", ignoreCase = true) -> "MagicDNS"
+            trimmed.startsWith("100.") -> "Tailnet"
+            else -> "LAN"
+        }
+        val next = target.directConnection.savedAddresses + EnvironmentDirectAddress(
+            address = trimmed,
+            networkLabel = networkLabel,
+            addedOnPhone = true,
+        )
+        val updated = target.copy(directConnection = target.directConnection.copy(savedAddresses = next))
+        details[environmentId] = updated
+        return M4CResult.Success(updated)
+    }
+
+    fun removeDirectAddress(environmentId: String, address: String): M4CResult<EnvironmentDetailData> {
+        ensureSeeded()
+        val target = details[environmentId] ?: return M4CResult.Failure(M4CServiceError.NotFound("Environment"))
+        val next = target.directConnection.savedAddresses.filterNot { it.address.equals(address.trim(), ignoreCase = true) }
+        val updated = target.copy(directConnection = target.directConnection.copy(savedAddresses = next))
+        details[environmentId] = updated
+        return M4CResult.Success(updated)
+    }
 }

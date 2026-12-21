@@ -9,7 +9,9 @@ import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.auth.PairingState
 import si.goat.mobile.core.ffi.PenOpenSocketRequest
 import si.goat.mobile.core.ffi.PenPhoneIdentityRecord
+import si.goat.mobile.core.ffi.RpcScopeIdCompactor
 import si.goat.mobile.core.models.CoreConnectionState
+import si.goat.mobile.core.models.GoatCoreLog
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PersistedPairedHost
@@ -106,9 +108,10 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
             rt.attachedSockets[envId]?.socketId != socketId) return
         val existing = rt.attachedSockets[envId]
         val prevEpoch = rt.latestEpochByEnv[envId] ?: 0L
+        val bridgeEpoch = rt.bridge.recordedAttachmentEpoch(envId, socketId) ?: 0L
         val resolvedEpoch = when {
-            existing != null && existing.socketId == socketId -> maxOf(incomingEpoch, existing.attachmentEpoch, prevEpoch, 1L)
-            else -> maxOf(incomingEpoch, prevEpoch + 1L, 1L)
+            existing != null && existing.socketId == socketId -> maxOf(incomingEpoch, bridgeEpoch, existing.attachmentEpoch, prevEpoch, 1L)
+            else -> maxOf(incomingEpoch, bridgeEpoch, prevEpoch + 1L, 1L)
         }
         rt.latestEpochByEnv[envId] = resolvedEpoch
         rt.pendingSockets.remove(envId, socketId)
@@ -167,6 +170,7 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
         }
         if (matchesActive) {
             rt.attachedSockets.remove(envId, active!!)
+            rt.activeTransportPathByEnv.remove(envId)
             rt.frames.botRoster.disconnect(envId, active.socketId)
             rt.connectedSocketIdsByEnv.remove(envId, active.socketId)
         }
@@ -254,17 +258,28 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
             } else {
                 sub.paramsJson
             }
+            val rawScopeId = sub.scopeId.ifBlank { "${sub.topic}:$id" }
+            val wireScopeId = RpcScopeIdCompactor.compact(rawScopeId)
+            val effectiveEpoch = maxOf(
+                attached.attachmentEpoch,
+                rt.bridge.recordedAttachmentEpoch(id, attached.socketId) ?: 0L,
+            )
             val dispatchedSubId = runCatching {
                 rt.bridge.subscribeStream(
-                    scopeId = sub.scopeId.ifBlank { "${sub.topic}:$id" },
+                    scopeId = wireScopeId,
                     environmentId = id,
                     socketId = attached.socketId,
-                    attachmentEpoch = attached.attachmentEpoch,
+                    attachmentEpoch = effectiveEpoch,
                     topic = sub.topic,
                     paramsJson = effectiveParamsJson,
                     cursor = effectiveCursor,
                     sendViaPen = true,
-                ).subscriptionId?.takeIf { it.isNotBlank() } ?: sub.subscriptionId ?: sub.scopeId
+                ).subscriptionId?.takeIf { it.isNotBlank() } ?: sub.subscriptionId ?: wireScopeId
+            }.onFailure { err ->
+                GoatCoreLog.w(
+                    "Reconnect subscription replay failed env=$id topic=${sub.topic} scopeId=$wireScopeId epoch=$effectiveEpoch",
+                    err,
+                )
             }.getOrNull()
             if (dispatchedSubId != null) {
                 if (sub.scopeId.isNotBlank()) rt.rpcCoordinator.bindSubscriptionId(id, sub.scopeId, dispatchedSubId)

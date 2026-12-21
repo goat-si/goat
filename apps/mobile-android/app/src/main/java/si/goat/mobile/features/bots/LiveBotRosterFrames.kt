@@ -1,13 +1,18 @@
 package si.goat.mobile.features.bots
 
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import org.json.JSONObject
 import si.goat.mobile.core.models.BotRunStatus
 import si.goat.mobile.core.models.BotSummary
+import si.goat.mobile.core.ffi.DirectCoreUtilityUniFfi
 import si.goat.mobile.core.ffi.UniFFINativeClientBridge
 import si.goat.mobile.core.ffi.UniFFIReflectionSupport
 import si.goat.mobile.core.models.WorkspaceSnapshot
+import si.goat.mobile.core.rpc.HostStatusRecord
+import si.goat.mobile.core.rpc.PoolOwnerRecord
 
 internal data class LiveBotChatTabRecord(
     val tabId: String,
@@ -105,12 +110,105 @@ internal data class BotMachine(
  * See packages/client-runtime/src/goat2/botMethods.ts:783-800. */
 internal class LiveBotRosterFrames(private val workspace: MutableStateFlow<WorkspaceSnapshot>) {
     val machines = MutableStateFlow<Map<String, BotMachine>>(emptyMap())
+    private val _syncVersion = MutableStateFlow(0L)
+    val syncVersion: StateFlow<Long> = _syncVersion.asStateFlow()
     private val summariesByMachine = LinkedHashMap<String, List<BotSummary>>()
+    private val poolOwnerByEnv = LinkedHashMap<String, PoolOwnerRecord>()
+    private val localNodeIdsByEnv = LinkedHashMap<String, Set<String>>()
+    private val remoteHubSyncing = LinkedHashSet<String>()
     private val ignoredSubIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     /** Marks one-shot pagination `subId`s (including opaque Rust FFI `sub-{seq}` IDs) so they never hijack bot roster tracking. */
     fun markIgnoredSubscriptionId(subId: String) {
         if (subId.isNotBlank()) ignoredSubIds.add(subId)
+    }
+
+    @Synchronized
+    fun isPoolSecondary(envId: String): Boolean {
+        val owner = poolOwnerByEnv[envId] ?: return false
+        if (owner.nodeId == envId) return false
+        return owner.nodeId !in localNodeIdsByEnv[envId].orEmpty()
+    }
+
+    @Synchronized
+    fun poolOwnerFor(envId: String): PoolOwnerRecord? = poolOwnerByEnv[envId]
+
+    @Synchronized
+    fun onHostStatus(envId: String, status: HostStatusRecord, localNodeIds: Set<String>) {
+        if (envId.isBlank()) return
+        val previousOwner = poolOwnerByEnv[envId]
+        localNodeIdsByEnv[envId] = localNodeIds + envId
+        val owner = status.poolOwner
+        if (owner == null) poolOwnerByEnv.remove(envId) else poolOwnerByEnv[envId] = owner
+        var workspaceDirty = false
+        if (previousOwner != null && previousOwner.nodeId != owner?.nodeId) {
+            val envSocket = machines.value[envId]?.socket
+            val prevHubMachine = machines.value[previousOwner.nodeId]
+            if (envSocket != null && prevHubMachine?.socket == envSocket) {
+                remoteHubSyncing.remove(previousOwner.nodeId)
+                machines.value = machines.value - previousOwner.nodeId
+                if (summariesByMachine.remove(previousOwner.nodeId) != null) workspaceDirty = true
+            }
+        }
+        if (isPoolSecondary(envId)) {
+            if (summariesByMachine.remove(envId) != null) workspaceDirty = true
+        } else {
+            val machine = machines.value[envId]
+            val hasPublishable = machine != null && (machine.ready || (machine.profiles.isNotEmpty() && machine.error == null && !machine.resetAfterReady))
+            if (hasPublishable) {
+                summariesByMachine[envId] = buildMachineSummaries(envId, machine!!)
+                workspaceDirty = true
+            }
+        }
+        if (workspaceDirty) emitWorkspaceBots()
+        _syncVersion.value += 1L
+    }
+
+    @Synchronized
+    fun clearHostPoolState(envId: String) {
+        val removed = poolOwnerByEnv.remove(envId) != null || localNodeIdsByEnv.remove(envId) != null
+        if (removed) _syncVersion.value += 1L
+    }
+
+    @Synchronized
+    fun markRemoteHubSyncing(machineId: String, syncing: Boolean) {
+        val clean = machineId.trim()
+        if (clean.isEmpty()) return
+        val changed = if (syncing) remoteHubSyncing.add(clean) else remoteHubSyncing.remove(clean)
+        if (changed) _syncVersion.value += 1L
+    }
+
+    @Synchronized
+    fun isRemoteHubSyncing(machineId: String): Boolean = machineId.trim() in remoteHubSyncing
+
+    @Synchronized
+    fun isBotsSyncing(scopeEnvironmentId: String? = null): Boolean {
+        val scope = scopeEnvironmentId?.trim()?.takeIf { it.isNotEmpty() }
+        if (scope != null) {
+            if (scope in remoteHubSyncing) return true
+            if (isPoolSecondary(scope)) {
+                val owner = poolOwnerByEnv[scope]
+                if (owner != null && owner.isReady) {
+                    val directHubEnv = localNodeIdsByEnv.entries.firstOrNull { (id, ids) ->
+                        id != scope && owner.nodeId in ids
+                    }?.key
+                    val hubMachine = machines.value[directHubEnv ?: owner.nodeId]
+                    if (owner.nodeId in remoteHubSyncing || (hubMachine == null || (!hubMachine.ready && hubMachine.error == null))) {
+                        return true
+                    }
+                }
+                return false
+            }
+            val machine = machines.value[scope] ?: return false
+            return !machine.ready && machine.error == null && machine.profiles.isEmpty()
+        }
+        if (remoteHubSyncing.isNotEmpty()) return true
+        val nonSecondary = machines.value.filterKeys { !isPoolSecondary(it) }
+        if (nonSecondary.isEmpty()) return false
+        if (nonSecondary.values.any { it.error == null && !it.resetAfterReady && (it.ready || it.profiles.isNotEmpty()) }) {
+            return false
+        }
+        return nonSecondary.values.any { !it.ready && it.error == null }
     }
 
     @Synchronized
@@ -126,6 +224,7 @@ internal class LiveBotRosterFrames(private val workspace: MutableStateFlow<Works
 
     @Synchronized
     fun publishRemoteBots(machineId: String, hubSocket: String, label: String, bots: List<LiveBotProfile>) {
+        remoteHubSyncing.remove(machineId)
         val profiles = LinkedHashMap<String, LiveBotProfile>(bots.size)
         for (bot in bots) profiles[bot.entry.id] = bot
         publish(
@@ -140,10 +239,12 @@ internal class LiveBotRosterFrames(private val workspace: MutableStateFlow<Works
             ),
             workspaceChanged = true,
         )
+        _syncVersion.value += 1L
     }
 
     @Synchronized
     fun failRemoteBots(machineId: String, hubSocket: String, label: String, message: String) {
+        remoteHubSyncing.remove(machineId)
         publish(
             machineId,
             BotMachine(
@@ -156,6 +257,7 @@ internal class LiveBotRosterFrames(private val workspace: MutableStateFlow<Works
             ),
             workspaceChanged = machineId in summariesByMachine,
         )
+        _syncVersion.value += 1L
     }
 
     @Synchronized
@@ -253,7 +355,8 @@ internal class LiveBotRosterFrames(private val workspace: MutableStateFlow<Works
         val all = if (next == null) machines.value - id else machines.value + (id to next)
         machines.value = all
         if (!workspaceChanged) return
-        val hasPublishableBots = next != null && (next.ready || (next.profiles.isNotEmpty() && next.error == null && !next.resetAfterReady))
+        val hasPublishableBots = next != null && !isPoolSecondary(id) &&
+            (next.ready || (next.profiles.isNotEmpty() && next.error == null && !next.resetAfterReady))
         if (hasPublishableBots) {
             summariesByMachine[id] = buildMachineSummaries(id, next!!)
         } else {
@@ -291,10 +394,15 @@ internal class LiveBotRosterFrames(private val workspace: MutableStateFlow<Works
             }
 
     private fun emitWorkspaceBots() {
-        var total = 0
-        for (list in summariesByMachine.values) total += list.size
-        val summaries = ArrayList<BotSummary>(total)
-        for (list in summariesByMachine.values) summaries.addAll(list)
+        val deduped = LinkedHashMap<Pair<String, String>, BotSummary>()
+        for ((envId, list) in summariesByMachine) {
+            if (isPoolSecondary(envId)) continue
+            for (bot in list) {
+                val scopedKey = (bot.rosterEnvironmentId?.takeIf { it.isNotBlank() } ?: envId) to bot.id
+                deduped[scopedKey] = bot
+            }
+        }
+        val summaries = deduped.values.toList()
         workspace.update { prev ->
             if (prev.bots == summaries) prev else prev.copy(bots = summaries)
         }
@@ -360,6 +468,11 @@ internal object BotAvatarPathContract {
 
     fun validate(path: String): String? {
         validateOverride?.let { return it(path) }
+        when (val direct = DirectCoreUtilityUniFfi.validateBotAvatarPath(path)) {
+            is DirectCoreUtilityUniFfi.AvatarPathResult.Valid -> return direct.canonicalPath
+            DirectCoreUtilityUniFfi.AvatarPathResult.Rejected -> return null
+            null -> Unit
+        }
         if (UniFFINativeClientBridge.isAvailable()) {
             val topLevel = UniFFIReflectionSupport.loadClassOrNull(TOP_LEVEL_CLASS)
             if (topLevel != null && UniFFIReflectionSupport.findMethod(topLevel, "validateBotAvatarPath", 1) != null) {
@@ -382,6 +495,7 @@ internal object BotAvatarPathContract {
 
     fun isValid(path: String): Boolean {
         isValidOverride?.let { return it(path) }
+        DirectCoreUtilityUniFfi.isValidBotAvatarPath(path)?.let { return it }
         if (UniFFINativeClientBridge.isAvailable()) {
             val topLevel = UniFFIReflectionSupport.loadClassOrNull(TOP_LEVEL_CLASS)
             if (topLevel != null && UniFFIReflectionSupport.findMethod(topLevel, "isValidBotAvatarPath", 1) != null) {

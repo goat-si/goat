@@ -13,8 +13,10 @@ import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.push.postSettingsTest
 import si.goat.mobile.core.push.prepareAlertPermission
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
+import si.goat.mobile.core.transport.PersistedPairedHost
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.LiveViewHostRpc
+import si.goat.mobile.features.settings.machines.EnvironmentDetailData
 import si.goat.mobile.features.settings.machines.WorktreeCleanupPatch
 import si.goat.mobile.features.settings.memory.MemoryRemovedBackup
 import si.goat.mobile.features.settings.memory.MemoryUndoResult
@@ -57,6 +59,16 @@ internal class LiveSettingsSuiteService(
     internal val reconnectHost: suspend (String) -> CoreActionResult,
     internal val removeHost: suspend (String) -> CoreActionResult,
     internal val switchActiveHost: suspend (String) -> CoreActionResult,
+    internal val updateHostConnection: suspend (String, String, String) -> CoreActionResult = { _, _, _ ->
+        CoreActionResult.Unavailable("Connection editing is not attached.")
+    },
+    internal val addHostDirectAddress: (String, String) -> CoreActionResult = { _, _ ->
+        CoreActionResult.Unavailable("Direct address storage is not attached.")
+    },
+    internal val removeHostDirectAddress: (String, String) -> CoreActionResult = { _, _ ->
+        CoreActionResult.Unavailable("Direct address storage is not attached.")
+    },
+    internal val pairedHostLookup: (String) -> PersistedPairedHost? = { null },
     private val accountHttpOverride: (suspend (envId: String, method: String, path: String, body: JSONObject?) -> Pair<Int, String>)? = null,
     internal val contextProvider: () -> Context? = { LiveSettingsSuiteRuntimeBindings.appContext },
     private val liveViewHttpProvider: () -> LiveViewHostRpc? = { LiveSettingsSuiteRuntimeBindings.liveViewHttp },
@@ -650,6 +662,16 @@ internal class LiveSettingsSuiteService(
     override suspend fun updateEnvironmentServer(environmentId: String, targetVersion: String) = desktopOnlyFailure("Applying a GOAT server update is only available on GOAT Desktop.")
     override suspend fun refreshEnvironmentProviders(environmentId: String) = rpcOrFail(environmentId, "refresh_providers", JSONObject().put("refreshModels", true)) { reloadEnvironmentDetailOrNotFound(environmentId) }
     override suspend fun updateEnvironmentProvider(environmentId: String, driver: String, instanceId: String) = desktopOnlyFailure("Updating provider runtimes is only available on GOAT Desktop.")
+    override suspend fun updateEnvironmentConnectionDetails(environmentId: String, label: String, displayUrl: String?) =
+        updateHostConnection(environmentId, label, displayUrl.orEmpty()).toM4cFailureOrNull() ?: reloadEnvironmentDetailOrNotFound(environmentId)
+    override suspend fun probeEnvironmentDirectConnection(environmentId: String): M4CResult<EnvironmentDetailData> {
+        runtime.activeTransportPathByEnv.remove(environmentId)
+        return reconnectHost(environmentId).toM4cFailureOrNull() ?: reloadEnvironmentDetailOrNotFound(environmentId)
+    }
+    override suspend fun addEnvironmentDirectAddress(environmentId: String, address: String) =
+        addHostDirectAddress(environmentId, address).toM4cFailureOrNull() ?: reloadEnvironmentDetailOrNotFound(environmentId)
+    override suspend fun removeEnvironmentDirectAddress(environmentId: String, address: String) =
+        removeHostDirectAddress(environmentId, address).toM4cFailureOrNull() ?: reloadEnvironmentDetailOrNotFound(environmentId)
     override suspend fun loadScheduledTaskEditorData() = loadScheduledTaskEditorDataImpl()
     override suspend fun loadScheduledTaskBranches(environmentId: String, projectId: String, query: String) = loadScheduledTaskBranchesImpl(environmentId, projectId, query)
     override suspend fun upsertScheduledTask(environmentId: String, input: ScheduledTaskUpsertRequest) = upsertScheduledTaskImpl(environmentId, input)

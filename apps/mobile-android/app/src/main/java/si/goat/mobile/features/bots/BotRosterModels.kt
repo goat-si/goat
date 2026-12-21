@@ -155,11 +155,15 @@ sealed interface BotTapAction {
     data class Open(val botId: String?, val rosterEnvironmentId: String?) : BotTapAction
 }
 
-/** RN features/workspace/BotsTabScreen.tsx:495-510. */
-fun botTapAction(bot: BotRosterEntry, error: String?, environmentId: String?): BotTapAction = when {
-    !bot.isMain && !bot.hasSession && error != null -> BotTapAction.Alert(bot.name, error)
-    bot.isMain -> BotTapAction.Open(null, null)
-    else -> BotTapAction.Open(bot.id, if (bot.hasSession) null else environmentId)
+/** RN features/workspace/BotsTabScreen.tsx:495-510 + Beta .11 P0-1 canonical scoped bot identity. */
+fun botTapAction(bot: BotRosterEntry, error: String?, environmentId: String?): BotTapAction {
+    val scopedEnv = environmentId?.trim()?.takeIf { it.isNotEmpty() }
+    val canonicalBotId = bot.id.trim().takeIf { it.isNotEmpty() }
+    return when {
+        !bot.isMain && !bot.hasSession && error != null -> BotTapAction.Alert(bot.name, error)
+        bot.isMain -> BotTapAction.Open(canonicalBotId, scopedEnv)
+        else -> BotTapAction.Open(bot.id, scopedEnv)
+    }
 }
 
 /** RN features/workspace/BotsTabScreen.tsx:625-635. */

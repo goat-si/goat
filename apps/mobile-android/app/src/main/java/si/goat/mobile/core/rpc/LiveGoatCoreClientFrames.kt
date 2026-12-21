@@ -118,6 +118,7 @@ internal class LiveGoatCoreClientFrames(
     @Volatile var onAttentionFrame: ((String, String) -> Unit)? = null
     @Volatile var onCardsCursorUpdated: ((String, String) -> Unit)? = null
     @Volatile var onThreadCursorUpdated: ((String, String, String) -> Unit)? = null
+    @Volatile var onHostStatusUpdated: ((String, HostStatusRecord) -> Unit)? = null
 
     internal val inboundJsonParseCount = AtomicLong(0L)
 
@@ -211,6 +212,23 @@ internal class LiveGoatCoreClientFrames(
         }
         map.putAll(localNodeIdToEnvId)
         return map
+    }
+
+    internal fun localNodeIdsFor(environmentId: String): Set<String> {
+        val trimmed = environmentId.trim()
+        if (trimmed.isEmpty()) return emptySet()
+        val out = LinkedHashSet<String>()
+        out.add(trimmed)
+        for ((nodeId, envId) in localNodeIdToEnvironmentIdSnapshot()) {
+            if (envId == trimmed && nodeId.isNotBlank()) out.add(nodeId)
+        }
+        return out
+    }
+
+    internal fun isLocalEnvironmentNode(environmentId: String, nodeId: String): Boolean {
+        val cleanNode = nodeId.trim()
+        if (cleanNode.isEmpty()) return false
+        return cleanNode == environmentId.trim() || cleanNode in localNodeIdsFor(environmentId)
     }
 
     private data class PendingInboxParts(
@@ -342,6 +360,7 @@ internal class LiveGoatCoreClientFrames(
         }
         threadRequestTargets.entries.removeAll { it.value.first == environmentId }
         botRoster.disconnect(environmentId)
+        botRoster.clearHostPoolState(environmentId)
         fleetState.clearEnvironment(environmentId)
         usageAndCatalog.clearEnvironment(environmentId)
         threadModels.clearEnvironment(environmentId)
@@ -389,7 +408,14 @@ internal class LiveGoatCoreClientFrames(
                     hostArtifactsEnabledByEnv[environmentId] = root.optBoolean("artifacts", false)
                     publishPhoneCapabilities(environmentId)
                 }
-                if (fleetState.handleHostStatusFrame(environmentId, root)) onFleetUpdated()
+                if (fleetState.handleHostStatusFrame(environmentId, root)) {
+                    fleetState.hostStatus(environmentId)?.let { status ->
+                        botRoster.onHostStatus(environmentId, status, localNodeIdsFor(environmentId))
+                        onHostStatusUpdated?.invoke(environmentId, status)
+                    }
+                    _fleetVersion.value += 1L
+                    onFleetUpdated()
+                }
             }
             "cards_reset" -> cardsStore.handleCardsReset(environmentId, root)
             "card_changed", "cards_changed" -> {
@@ -488,6 +514,9 @@ internal class LiveGoatCoreClientFrames(
         GoatCoreLog.i("Received phone_hello env=$environmentId reportedEnv=$reportedEnv label=$label")
         onPhoneHelloConnected(environmentId, socketId)
         botRoster.accept(environmentId, socketId, root)
+        fleetState.hostStatus(environmentId)?.let { existingStatus ->
+            botRoster.onHostStatus(environmentId, existingStatus, localNodeIdsFor(environmentId))
+        }
         val capsArr = root.optJSONObject("hello")?.optJSONArray("capabilities") ?: root.optJSONArray("capabilities")
         val caps = if (capsArr != null) {
             buildSet(capsArr.length()) {
