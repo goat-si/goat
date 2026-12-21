@@ -89,7 +89,7 @@ internal class LiveSettingsSuiteService(
     internal val preferencesStore: RustPreferencesStoreBinding = RustPreferencesStoreAdapter.open(),
     internal val settingsStore: RustSettingsSuiteStoreBinding = RustWave2SettingsAdapter.openSettingsStore(),
     internal val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-) : SettingsSuiteService {
+) : SettingsSuiteService, SettingsBeta16Service {
 
     internal data class CachedServerMeta(val serverVersion: String? = null, val platform: String? = null, val availableVersion: String? = null)
     internal data class PlannedHostRpc(val method: String, val params: JSONObject, val onSuccess: ((String) -> Unit)? = null)
@@ -756,6 +756,15 @@ internal class LiveSettingsSuiteService(
     override suspend fun rescanGlobalSkills(environmentId: String, threadId: String?, cwd: String?, includeBuiltIn: Boolean?) = dispatchValidatedSettingsFrame(environmentId, RustSettingsSection.SKILLS, { settingsStore.buildRescanGlobalSkills(freshCid(), freshCid(), threadId, machineRefFor(environmentId), cwd, includeBuiltIn) }, LiveSettingsSuiteParsers::parseGlobalSkills)
     override suspend fun writeBotNotes(environmentId: String, botId: String, text: String, expectedRevision: String?) = dispatchValidatedSettingsFrame(environmentId, RustSettingsSection.BOT_NOTES, { settingsStore.buildWriteBotNotes(freshCid(), freshCid(), botId, text, expectedRevision) }, LiveSettingsSuiteParsers::parseBotNotesWrite)
     override suspend fun readAppearance(environmentId: String) = dispatchValidatedSettingsFrame(environmentId, RustSettingsSection.APPEARANCE, { settingsStore.buildReadAppearance(freshCid(), freshCid()) }, LiveSettingsSuiteParsers::parseAppearanceResult)
+    override suspend fun fetchLiveVoiceByokProviders(environmentId: String) = fetchLiveVoiceByokProvidersImpl(environmentId)
+    override suspend fun saveLiveVoiceByokProviderKey(environmentId: String, provider: si.goat.mobile.features.settings.pages.LiveVoiceByokProvider, apiKey: String) = saveLiveVoiceByokProviderKeyImpl(environmentId, provider, apiKey)
+    override suspend fun removeLiveVoiceByokProviderKey(environmentId: String, provider: si.goat.mobile.features.settings.pages.LiveVoiceByokProvider) = removeLiveVoiceByokProviderKeyImpl(environmentId, provider)
+    override suspend fun updateLiveVoiceByokSettings(environmentId: String, settings: si.goat.mobile.features.settings.pages.LiveVoiceSettings) = updateLiveVoiceByokSettingsImpl(environmentId, settings)
+    override suspend fun fetchLiveVoiceByokProviderVoices(environmentId: String, provider: si.goat.mobile.features.settings.pages.LiveVoiceByokProvider) = fetchLiveVoiceByokProviderVoicesImpl(environmentId, provider)
+    override suspend fun loadServerControls(environmentId: String) = loadServerControlsImpl(environmentId)
+    override suspend fun loadComputerUseReadiness(environmentId: String) = loadComputerUseReadinessImpl(environmentId)
+    override suspend fun updateServerControls(environmentId: String, patch: si.goat.mobile.features.settings.pages.ServerControlsPatch) = updateServerControlsImpl(environmentId, patch)
+    override suspend fun loadGlobalAndBuiltInSkills(environmentId: String) = loadGlobalAndBuiltInSkillsImpl(environmentId)
 
     companion object {
         private const val CANONICAL_MAIN_BOT_ID = "goat"

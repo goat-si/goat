@@ -97,7 +97,14 @@ fun InboxScreen(
     val emptyActions = remember { mutableStateOf(InboxActionState()) }
     val actionState by (actions?.actions?.collectAsStateWithLifecycle() ?: emptyActions)
     val emptyQueue = remember { mutableStateOf(InboxQueueSnapshot()) }
-    val queue by (client?.inboxQueue?.collectAsStateWithLifecycle() ?: emptyQueue)
+    val rawQueue by (client?.inboxQueue?.collectAsStateWithLifecycle() ?: emptyQueue)
+    // S3-02: Exclude stale items from offline, connecting, and auth-expired hosts.
+    val queue = remember(rawQueue, workspace.hosts) {
+        rawQueue.copy(
+            items = inboxLiveQueueItems(rawQueue.items, workspace.hosts),
+            checkingItem = rawQueue.checkingItem?.let { item -> inboxLiveQueueItems(listOf(item), workspace.hosts).firstOrNull() },
+        )
+    }
     val emptyPresentation = remember { mutableStateOf(InboxPresentationState()) }
     val presentation by (actions?.presentation?.collectAsStateWithLifecycle() ?: emptyPresentation)
     val mode = presentation.mode

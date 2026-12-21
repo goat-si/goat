@@ -62,6 +62,12 @@ class SettingsSuiteViewModel(
     )
     val uiState: StateFlow<SettingsSuiteUiState> = state.asStateFlow()
     internal val scheduledList = ScheduledListController(service, viewModelScope)
+    val beta16 = SettingsBeta16Controller(service, viewModelScope) { committed ->
+        state.update { current ->
+            val loaded = current.loadState as? SettingsSuiteLoadState.Loaded ?: return@update current
+            current.copy(loadState = SettingsSuiteLoadState.Loaded(loaded.snapshot.copy(server = committed)))
+        }
+    }
     private var loadGeneration = 0
     private var memoryFilesGeneration = 0
     private var memoryEditorGeneration = 0

@@ -221,7 +221,7 @@ private fun SettingsSubScreenContent(
         } else if (isCustomAutomationOrProjectRoute(route)) {
             SettingsAutomationOrProjectBody(route, viewModel, state, actions)
         } else {
-            page?.let { SettingsPageContent(it, viewModel, actions) }
+            page?.let { SettingsPageContent(it, viewModel, actions, routeEnvironmentId = environmentId) }
         }
     }
 }
