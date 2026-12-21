@@ -1,15 +1,13 @@
 import Foundation
 
-/// RN-parity `CardCursor` + atomic baseline persistence & reconciliation store
-/// (`packages/goat2-client/src/cardSync.ts` & `packages/client-runtime/src/goat2/shellMethod.ts`):
-/// - Keeps in-memory `CardCursor` per environment across same-process reconnects (even for huge
-///   9,597-card hosts whose disk baseline exceeds the 512 KiB cap).
-/// - For hosts whose complete raw `ThreadCard` set (local + relayed) fits within `maxBaselineBytes`
-///   (512 KiB, matching RN), persists `{ cursorJSON, rawCardJSONs }` atomically in a single file
-///   so cold starts resume via `subscribe_cards(after: <cursor>)` with 100% lossless lifecycles,
-///   projects, fold lineage, pins, previews, and remote peer cards.
-/// - Serializes all disk writes on `ioQueue` with a monotonic generation inside `lock` so async
-///   writes can NEVER race out of order to resurrect a cleared or `4401`-revoked cursor.
+/// Card sync cursor store delegating unbounded persistence to Rust R-18A SQLite cursor KV
+/// (`NativeCardSyncCursorBridge`: `get_card_sync_cursor` / `set_card_sync_cursor` / `clear_card_sync_cursor`,
+/// eliminating the legacy 512 KiB flat-file cap on real hubs), while retaining a compact atomic
+/// file/memory baseline fallback for standalone SwiftPM tests without `GoatClientCore`.
+///
+/// Lock order: `rustKVLock` -> `lock` (never reverse). Holding `rustKVLock` around Rust KV reads
+/// and mutations linearizes `get`/`set`/`removeRemote`/`clear`/`clearAll` so a concurrent `get` or
+/// stale `set` can never resurrect a cleared cursor.
 public final class LiveCardCursorStore: @unchecked Sendable {
     public static let maxBaselineBytes = 512 * 1024
 
@@ -20,51 +18,73 @@ public final class LiveCardCursorStore: @unchecked Sendable {
 
     private let fileURL: URL?
     private let maxBaselineBytes: Int
+    private let rustKVLock = NSLock()
     private let lock = NSLock()
     private let ioQueue = DispatchQueue(label: "si.goat.native.card-cursor-store", qos: .utility)
-    /// In-memory cursor for same-process reconnects (all hosts, regardless of card count).
+    private var rustCursorBridge: (any NativeCardSyncCursorBridge)?
     private var cursorsByEnv: [String: String] = [:]
-    /// Atomically paired `(cursor + complete raw cards)` persisted on disk when `<= maxBaselineBytes`.
     private var baselinesByEnv: [String: AtomicCardBaseline] = [:]
     private var loadedFromDisk = false
     private var persistGeneration: UInt64 = 0
 
-    public init(fileURL: URL?, maxBaselineBytes: Int = LiveCardCursorStore.maxBaselineBytes) {
+    public init(
+        fileURL: URL?,
+        maxBaselineBytes: Int = LiveCardCursorStore.maxBaselineBytes,
+        rustCursorBridge: (any NativeCardSyncCursorBridge)? = nil
+    ) {
         self.fileURL = fileURL
         self.maxBaselineBytes = max(1024, maxBaselineBytes)
+        self.rustCursorBridge = rustCursorBridge
     }
 
-    public static func inMemory(maxBaselineBytes: Int = LiveCardCursorStore.maxBaselineBytes) -> LiveCardCursorStore {
-        LiveCardCursorStore(fileURL: nil, maxBaselineBytes: maxBaselineBytes)
+    public static func inMemory(
+        maxBaselineBytes: Int = LiveCardCursorStore.maxBaselineBytes,
+        rustCursorBridge: (any NativeCardSyncCursorBridge)? = nil
+    ) -> LiveCardCursorStore {
+        LiveCardCursorStore(fileURL: nil, maxBaselineBytes: maxBaselineBytes, rustCursorBridge: rustCursorBridge)
     }
 
     public static func liveDefault(bundleIdentifier: String) -> LiveCardCursorStore {
         let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         let safeBundle = bundleIdentifier.isEmpty ? "si.goat.mobile" : bundleIdentifier
-        let url = base
-            .appendingPathComponent("goat-hot-shell-\(safeBundle)", isDirectory: true)
-            .appendingPathComponent("card-cursors-v2.json")
-        return LiveCardCursorStore(fileURL: url)
+        return LiveCardCursorStore(
+            fileURL: base.appendingPathComponent("goat-hot-shell-\(safeBundle)", isDirectory: true)
+                .appendingPathComponent("card-cursors-v2.json")
+        )
     }
 
-    /// Returns the in-memory cursor for `environmentID` (used for same-process reconnects and tests).
+    func attachRustCursorBridge(_ bridge: (any NativeCardSyncCursorBridge)?) {
+        rustKVLock.withLock { lock.withLock { rustCursorBridge = bridge } }
+    }
+
+    var hasRustCursorBridge: Bool { lock.withLock { rustCursorBridge != nil } }
+
     func cursor(for environmentID: String) -> String? {
-        ensureLoadedFromDisk()
-        return lock.withLock { cursorsByEnv[environmentID] ?? baselinesByEnv[environmentID]?.cursorJSON }
+        rustKVLock.withLock {
+            if let rust = lock.withLock({ rustCursorBridge }) {
+                if let mem = lock.withLock({ cursorsByEnv[environmentID] }) { return mem }
+                do {
+                    if let persisted = try rust.getCardSyncCursor(environmentID: environmentID), !persisted.isEmpty {
+                        lock.withLock { cursorsByEnv[environmentID] = persisted }
+                        return persisted
+                    }
+                } catch {
+                    GoatCoreLog.warning("R-18A getCardSyncCursor failed env=\(environmentID): \(error)")
+                }
+                // Never bleed stale legacy flat-file baselines when Rust SQLite KV is authoritative.
+                return nil
+            }
+            ensureLoadedFromDisk()
+            return lock.withLock { cursorsByEnv[environmentID] ?? baselinesByEnv[environmentID]?.cursorJSON }
+        }
     }
 
-    /// Returns the atomically paired `(cursor + complete raw ThreadCard JSONs)` for cold-start resume,
-    /// or `nil` when no lossless atomic baseline exists (never sends a cursor without its matching cards).
     func coldStartBaseline(for environmentID: String) -> AtomicCardBaseline? {
         ensureLoadedFromDisk()
         return lock.withLock {
-            guard let baseline = baselinesByEnv[environmentID],
-                  !baseline.cursorJSON.isEmpty,
-                  !baseline.rawCardJSONs.isEmpty else {
-                return nil
-            }
-            return baseline
+            guard let b = baselinesByEnv[environmentID], !b.cursorJSON.isEmpty, !b.rawCardJSONs.isEmpty else { return nil }
+            return b
         }
     }
 
@@ -75,281 +95,274 @@ public final class LiveCardCursorStore: @unchecked Sendable {
         isDelta: Bool,
         rawCardsForAtomicBaseline: [String]? = nil
     ) -> String? {
-        ensureLoadedFromDisk()
-        return lock.withLock {
-            let previous = cursorsByEnv[environmentID] ?? baselinesByEnv[environmentID]?.cursorJSON
-            guard let next = Self.applyCaughtUp(
-                heldJSON: previous,
-                incomingCursor: cursorObject,
-                isDelta: isDelta
-            ) else {
-                return nil
-            }
-            cursorsByEnv[environmentID] = next
-
-            let nextBaseline: AtomicCardBaseline?
-            if let rawCards = rawCardsForAtomicBaseline, !rawCards.isEmpty {
-                let totalBytes = rawCards.reduce(next.utf8.count) { $0 + $1.utf8.count }
-                nextBaseline = (totalBytes <= maxBaselineBytes)
-                    ? AtomicCardBaseline(cursorJSON: next, rawCardJSONs: rawCards)
-                    : nil
-            } else {
-                nextBaseline = nil
-            }
-            let baselineChanged = (baselinesByEnv[environmentID] != nextBaseline)
-            if baselineChanged {
-                if let nextBaseline {
-                    baselinesByEnv[environmentID] = nextBaseline
-                } else {
-                    baselinesByEnv.removeValue(forKey: environmentID)
+        rustKVLock.withLock {
+            let rust = lock.withLock { rustCursorBridge }
+            if rust == nil { ensureLoadedFromDisk() }
+            let next: String? = lock.withLock {
+                let prev = cursorsByEnv[environmentID] ?? (rust == nil ? baselinesByEnv[environmentID]?.cursorJSON : nil)
+                guard let next = Self.applyCaughtUp(heldJSON: prev, incomingCursor: cursorObject, isDelta: isDelta) else {
+                    return nil
                 }
-                schedulePersistLocked()
+                cursorsByEnv[environmentID] = next
+                updateBaselineLocked(environmentID: environmentID, cursor: next, rawCards: rawCardsForAtomicBaseline)
+                return next
+            }
+            if let next, let rust {
+                do { try rust.setCardSyncCursor(environmentID: environmentID, cursor: next) }
+                catch { GoatCoreLog.warning("R-18A setCardSyncCursor failed env=\(environmentID): \(error)") }
             }
             return next
         }
     }
 
     @discardableResult
-    func removeRemote(
-        environmentID: String,
-        remoteNodeID: String,
-        remainingRawCards: [String]? = nil
-    ) -> String? {
-        ensureLoadedFromDisk()
-        return lock.withLock {
-            guard let previous = cursorsByEnv[environmentID] ?? baselinesByEnv[environmentID]?.cursorJSON else {
-                return nil
-            }
-            let next = Self.removingRemote(from: previous, nodeID: remoteNodeID)
-            if let next {
-                cursorsByEnv[environmentID] = next
-            } else {
-                cursorsByEnv.removeValue(forKey: environmentID)
-            }
-            let nextBaseline: AtomicCardBaseline?
-            if let next, let rawCards = remainingRawCards, !rawCards.isEmpty {
-                let totalBytes = rawCards.reduce(next.utf8.count) { $0 + $1.utf8.count }
-                nextBaseline = (totalBytes <= maxBaselineBytes)
-                    ? AtomicCardBaseline(cursorJSON: next, rawCardJSONs: rawCards)
-                    : nil
-            } else {
-                nextBaseline = nil
-            }
-            if baselinesByEnv[environmentID] != nextBaseline {
-                if let nextBaseline {
-                    baselinesByEnv[environmentID] = nextBaseline
-                } else {
-                    baselinesByEnv.removeValue(forKey: environmentID)
+    func removeRemote(environmentID: String, remoteNodeID: String, remainingRawCards: [String]? = nil) -> String? {
+        rustKVLock.withLock {
+            let rust = lock.withLock { rustCursorBridge }
+            if rust == nil { ensureLoadedFromDisk() }
+            let (changed, next): (Bool, String?) = lock.withLock {
+                guard let prev = cursorsByEnv[environmentID] ?? (rust == nil ? baselinesByEnv[environmentID]?.cursorJSON : nil) else {
+                    return (false, nil)
                 }
-                schedulePersistLocked()
+                let updated = Self.removingRemote(from: prev, nodeID: remoteNodeID)
+                if let updated { cursorsByEnv[environmentID] = updated } else { cursorsByEnv.removeValue(forKey: environmentID) }
+                updateBaselineLocked(environmentID: environmentID, cursor: updated, rawCards: remainingRawCards)
+                return (true, updated)
+            }
+            if changed, let rust {
+                do {
+                    if let next { try rust.setCardSyncCursor(environmentID: environmentID, cursor: next) }
+                    else { try rust.clearCardSyncCursor(environmentID: environmentID) }
+                } catch {
+                    GoatCoreLog.warning("R-18A removeRemote cursor sync failed env=\(environmentID): \(error)")
+                }
             }
             return next
         }
     }
 
     func clear(environmentID: String) {
-        ensureLoadedFromDisk()
-        lock.withLock {
-            cursorsByEnv.removeValue(forKey: environmentID)
-            if baselinesByEnv.removeValue(forKey: environmentID) != nil {
-                schedulePersistLocked()
+        rustKVLock.withLock {
+            let rust = lock.withLock { () -> (any NativeCardSyncCursorBridge)? in
+                cursorsByEnv.removeValue(forKey: environmentID)
+                if baselinesByEnv.removeValue(forKey: environmentID) != nil { schedulePersistLocked() }
+                return rustCursorBridge
+            }
+            if rust == nil { ensureLoadedFromDisk() }
+            if let rust {
+                do { try rust.clearCardSyncCursor(environmentID: environmentID) }
+                catch { GoatCoreLog.warning("R-18A clearCardSyncCursor failed env=\(environmentID): \(error)") }
+            } else {
+                lock.withLock {
+                    if baselinesByEnv.removeValue(forKey: environmentID) != nil { schedulePersistLocked() }
+                }
             }
         }
     }
 
     func clearAll() {
-        lock.withLock {
-            loadedFromDisk = true
-            cursorsByEnv.removeAll()
-            let hadBaselines = !baselinesByEnv.isEmpty
-            baselinesByEnv.removeAll()
-            if hadBaselines || fileURL != nil {
-                scheduleRemoveAllLocked()
+        rustKVLock.withLock {
+            let (envs, rust) = lock.withLock { () -> ([String], (any NativeCardSyncCursorBridge)?) in
+                loadedFromDisk = true
+                let keys = Array(Set(cursorsByEnv.keys).union(baselinesByEnv.keys))
+                cursorsByEnv.removeAll()
+                let had = !baselinesByEnv.isEmpty
+                baselinesByEnv.removeAll()
+                if had || fileURL != nil { schedulePersistLocked(forceRemove: true) }
+                return (keys, rustCursorBridge)
+            }
+            if let rust {
+                for envID in envs {
+                    do { try rust.clearCardSyncCursor(environmentID: envID) }
+                    catch { GoatCoreLog.warning("R-18A clearCardSyncCursor(clearAll) failed env=\(envID): \(error)") }
+                }
             }
         }
     }
 
-    /// Waits for all queued async disk writes on `ioQueue` to complete (used by deterministic tests).
     func waitUntilPersistedForTesting() async {
-        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-            ioQueue.async { cont.resume() }
-        }
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in ioQueue.async { c.resume() } }
     }
 
-    /// Mirrors `packages/goat2-client/src/cardSync.ts:applyCardCursorCaughtUp`:
-    /// merges `remotes` by `nodeId` (sorted ascending) when `isDelta == true`, otherwise adopts `incomingCursor`.
-    static func applyCaughtUp(
-        heldJSON: String?,
-        incomingCursor: [String: Any],
-        isDelta: Bool
-    ) -> String? {
+    static func applyCaughtUp(heldJSON: String?, incomingCursor: [String: Any], isDelta: Bool) -> String? {
         guard let epoch = (incomingCursor["epoch"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
               !epoch.isEmpty,
-              LiveGoatCoreClientProjections.uint64Value(incomingCursor["cardSeq"]) != nil else {
-            return nil
-        }
-        if !isDelta {
-            return encodeNormalizedCursor(incomingCursor)
-        }
-        let heldObj = heldJSON.flatMap(LiveGoatCoreClientProjections.parseJSONObject)
+              LiveGoatCoreClientProjections.uint64Value(incomingCursor["cardSeq"]) != nil else { return nil }
+        guard isDelta else { return encodeNormalizedCursor(incomingCursor) }
         var byNode: [String: [String: Any]] = [:]
-        if let heldRemotes = heldObj?["remotes"] as? [[String: Any]] {
-            for remote in heldRemotes {
-                if let nodeID = (remote["nodeId"] as? String), !nodeID.isEmpty {
-                    byNode[nodeID] = remote
-                }
-            }
-        }
-        if let incomingRemotes = incomingCursor["remotes"] as? [[String: Any]] {
-            for remote in incomingRemotes {
-                if let nodeID = (remote["nodeId"] as? String), !nodeID.isEmpty {
-                    byNode[nodeID] = remote
-                }
+        for list in [heldJSON.flatMap(LiveGoatCoreClientProjections.parseJSONObject)?["remotes"], incomingCursor["remotes"]] {
+            for r in (list as? [[String: Any]]) ?? [] {
+                if let id = r["nodeId"] as? String, !id.isEmpty { byNode[id] = r }
             }
         }
         var merged = incomingCursor
-        if !byNode.isEmpty {
-            merged["remotes"] = byNode.keys.sorted().compactMap { byNode[$0] }
-        } else {
-            merged.removeValue(forKey: "remotes")
-        }
+        if !byNode.isEmpty { merged["remotes"] = byNode.keys.sorted().compactMap { byNode[$0] } }
+        else { merged.removeValue(forKey: "remotes") }
         return encodeNormalizedCursor(merged)
     }
 
-    /// Mirrors `packages/goat2-client/src/cardSync.ts:removeRemoteFromCardCursor`.
     static func removingRemote(from heldJSON: String?, nodeID: String) -> String? {
         guard let heldJSON, !nodeID.isEmpty,
-              var obj = LiveGoatCoreClientProjections.parseJSONObject(heldJSON) else {
-            return heldJSON
-        }
-        guard let remotes = obj["remotes"] as? [[String: Any]],
-              remotes.contains(where: { ($0["nodeId"] as? String) == nodeID }) else {
-            return heldJSON
-        }
+              var obj = LiveGoatCoreClientProjections.parseJSONObject(heldJSON),
+              let remotes = obj["remotes"] as? [[String: Any]],
+              remotes.contains(where: { ($0["nodeId"] as? String) == nodeID }) else { return heldJSON }
         let filtered = remotes.filter { ($0["nodeId"] as? String) != nodeID }
-        if filtered.isEmpty {
-            obj.removeValue(forKey: "remotes")
-        } else {
-            obj["remotes"] = filtered
-        }
+        if filtered.isEmpty { obj.removeValue(forKey: "remotes") } else { obj["remotes"] = filtered }
         return encodeNormalizedCursor(obj)
     }
 
     private static func encodeNormalizedCursor(_ cursorObject: [String: Any]) -> String? {
         guard JSONSerialization.isValidJSONObject(cursorObject),
               let data = try? JSONSerialization.data(withJSONObject: cursorObject, options: [.sortedKeys]),
-              let text = String(data: data, encoding: .utf8),
-              !text.isEmpty else {
-            return nil
-        }
+              let text = String(data: data, encoding: .utf8), !text.isEmpty else { return nil }
         return text
     }
 
+    private func updateBaselineLocked(environmentID: String, cursor: String?, rawCards: [String]?) {
+        guard rustCursorBridge == nil else {
+            if baselinesByEnv.removeValue(forKey: environmentID) != nil { schedulePersistLocked() }
+            return
+        }
+        let next: AtomicCardBaseline?
+        if let cursor, let rawCards, !rawCards.isEmpty,
+           rawCards.reduce(cursor.utf8.count, { $0 + $1.utf8.count }) <= maxBaselineBytes {
+            next = AtomicCardBaseline(cursorJSON: cursor, rawCardJSONs: rawCards)
+        } else {
+            next = nil
+        }
+        guard baselinesByEnv[environmentID] != next else { return }
+        if let next { baselinesByEnv[environmentID] = next } else { baselinesByEnv.removeValue(forKey: environmentID) }
+        schedulePersistLocked()
+    }
+
     private func ensureLoadedFromDisk() {
-        let alreadyLoaded = lock.withLock { loadedFromDisk }
-        guard !alreadyLoaded else { return }
+        guard !lock.withLock({ loadedFromDisk }) else { return }
         var decodedMap: [String: AtomicCardBaseline] = [:]
-        let maxFileBytes = max(4 * 1024 * 1024, maxBaselineBytes * 8)
-        if let fileURL,
-           let data = try? Data(contentsOf: fileURL),
-           data.count <= maxFileBytes,
+        if let fileURL, let data = try? Data(contentsOf: fileURL),
+           data.count <= max(4 * 1024 * 1024, maxBaselineBytes * 8),
            let decoded = try? JSONDecoder().decode([String: AtomicCardBaseline].self, from: data) {
-            decodedMap = decoded.filter { envID, entry in
-                !envID.isEmpty
-                    && !entry.rawCardJSONs.isEmpty
-                    && LiveGoatCoreClientProjections.parseJSONObject(entry.cursorJSON) != nil
-            }
+            decodedMap = decoded.filter { !$0.key.isEmpty && !$0.value.rawCardJSONs.isEmpty && LiveGoatCoreClientProjections.parseJSONObject($0.value.cursorJSON) != nil }
         }
         lock.withLock {
             guard !loadedFromDisk else { return }
             loadedFromDisk = true
-            for (envID, baseline) in decodedMap where baselinesByEnv[envID] == nil {
-                baselinesByEnv[envID] = baseline
-            }
+            for (k, v) in decodedMap where baselinesByEnv[k] == nil { baselinesByEnv[k] = v }
         }
     }
 
-    /// MUST be called while holding `lock`: enqueues on serial `ioQueue` in strict lock acquisition
-    /// order with a monotonic generation guard so out-of-order writes can NEVER resurrect cleared data.
-    private func schedulePersistLocked() {
+    private func schedulePersistLocked(forceRemove: Bool = false) {
         guard let fileURL else { return }
         persistGeneration &+= 1
-        let targetGen = persistGeneration
+        let gen = persistGeneration
         ioQueue.async { [weak self] in
             guard let self else { return }
-            let snapshot: [String: AtomicCardBaseline]? = self.lock.withLock {
-                guard self.persistGeneration == targetGen else { return nil }
-                return self.baselinesByEnv
+            let snap: [String: AtomicCardBaseline]? = self.lock.withLock {
+                self.persistGeneration == gen ? self.baselinesByEnv : nil
             }
-            guard let snapshot else { return }
-            if snapshot.isEmpty {
-                try? FileManager.default.removeItem(at: fileURL)
-                return
-            }
-            let dir = fileURL.deletingLastPathComponent()
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            if let data = try? JSONEncoder().encode(snapshot) {
-                try? data.write(to: fileURL, options: [.atomic])
-            }
-        }
-    }
-
-    private func scheduleRemoveAllLocked() {
-        guard let fileURL else { return }
-        persistGeneration &+= 1
-        let targetGen = persistGeneration
-        ioQueue.async { [weak self] in
-            guard let self else { return }
-            let stillCurrent = self.lock.withLock { self.persistGeneration == targetGen }
-            guard stillCurrent else { return }
-            try? FileManager.default.removeItem(at: fileURL)
+            guard let snap else { return }
+            if forceRemove || snap.isEmpty { try? FileManager.default.removeItem(at: fileURL); return }
+            try? FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if let data = try? JSONEncoder().encode(snap) { try? data.write(to: fileURL, options: [.atomic]) }
         }
     }
 }
 
 extension LiveGoatCoreClient {
     /// Enforces `crates/goat2-host-ws/src/ws/connection/dispatch.rs:39`:
-    /// `subscribe_cards` MUST NEVER combine `projectPage` with a non-empty `cursor` (`after`)
-    /// or inline `after` / `options.known`.
-    static func sanitizedSubscriptionParamsJSON(
-        topic: String,
-        paramsJSON: String?,
-        cursor: String?
-    ) -> String? {
+    /// `subscribe_cards` MUST NEVER combine `projectPage` with a non-empty `cursor`/`after`/`options.known`.
+    static func sanitizedSubscriptionParamsJSON(topic: String, paramsJSON: String?, cursor: String?) -> String? {
         guard topic == "subscribe_cards",
               let paramsJSON,
               var obj = LiveGoatCoreClientProjections.parseJSONObject(paramsJSON),
-              obj["projectPage"] != nil else {
-            return paramsJSON
-        }
+              obj["projectPage"] != nil else { return paramsJSON }
         let hasCursor = !(cursor?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
         let hasInlineAfter = obj["after"].map { !($0 is NSNull) } ?? false
         let hasInlineKnown = (obj["options"] as? [String: Any])?["known"].map { !($0 is NSNull) } ?? false
-        guard hasCursor || hasInlineAfter || hasInlineKnown else {
-            return paramsJSON
-        }
+        guard hasCursor || hasInlineAfter || hasInlineKnown else { return paramsJSON }
         obj.removeValue(forKey: "projectPage")
         return obj.isEmpty ? nil : LiveGoatCoreClientProjections.encodeJSON(obj)
     }
 
-    /// RN `shellMethod.ts:454-466` parity:
-    /// - If `frames` already holds live cards in memory, reuse the in-memory cursor directly.
-    /// - On cold start (empty `cardsByEnv`), ONLY send a persisted `after` cursor when an atomically
-    ///   paired lossless raw `ThreadCard` baseline (`<= 512 KiB`) exists and restores cleanly through
-    ///   `restoreAtomicCardBaseline` (preserving all lifecycles, projects, fold lineage, pins, previews,
-    ///   and remote peer cards). Otherwise return `nil` so the host streams a fresh initial snapshot.
+    /// Resolves the `after` cursor for `subscribe_cards` WITHOUT ever dropping previously synced cards:
+    /// 1. Live in-memory cards -> reuse cursor directly.
+    /// 2. R-18A unbounded SQLite cursor KV (`NativeCardSyncCursorBridge`) -> losslessly hydrate
+    ///    `frames.cardsByEnv` from SQLite v3 `shell_cards` covering `environmentID` AND every
+    ///    remote `nodeId` in `cursor.remotes` before returning the cursor; if SQLite v3 cannot
+    ///    losslessly hydrate the covered environments, return `nil` so the host streams a fresh snapshot.
+    /// 3. Standalone SwiftPM fallback -> lossless atomic baseline restore (`<= 512 KiB`).
     func resolvedColdStartCardsCursor(for environmentID: String) -> String? {
+        if let rustCursor = bridge as? any NativeCardSyncCursorBridge, !frames.cardCursorStore.hasRustCursorBridge {
+            frames.cardCursorStore.attachRustCursorBridge(rustCursor)
+        }
         if frames.hasLiveCards(environmentID: environmentID) {
             return frames.cardCursorStore.cursor(for: environmentID)
         }
-        guard let baseline = frames.cardCursorStore.coldStartBaseline(for: environmentID) else {
-            return nil
+        if frames.cardCursorStore.hasRustCursorBridge {
+            guard let unboundedCursor = frames.cardCursorStore.cursor(for: environmentID),
+                  let v3Bridge = bridge as? any NativeShellStoreR18ABridge,
+                  hydrateColdStartFramesFromSQLiteV3(
+                      environmentID: environmentID,
+                      cursorJSON: unboundedCursor,
+                      v3Bridge: v3Bridge
+                  ) else {
+                return nil
+            }
+            return unboundedCursor
         }
-        let restored = frames.restoreAtomicCardBaseline(
+        guard let baseline = frames.cardCursorStore.coldStartBaseline(for: environmentID) else { return nil }
+        return frames.restoreAtomicCardBaseline(
             rawCardJSONs: baseline.rawCardJSONs,
             environmentID: environmentID,
             machineNameLookup: machineDisplayName(for:)
+        ) ? baseline.cursorJSON : nil
+    }
+
+    /// Losslessly hydrates `frames.cardsByEnv[environmentID]` from SQLite v3 `shell_cards` raw
+    /// payloads for `environmentID` and all remote `nodeId`s listed in `cursorJSON.remotes`.
+    /// Returns `false` if any covered env fails to query or yields incomplete hydration (so caller
+    /// safely falls back to a fresh uncursored `subscribe_cards` snapshot instead of losing cards).
+    private func hydrateColdStartFramesFromSQLiteV3(
+        environmentID: String,
+        cursorJSON: String,
+        v3Bridge: any NativeShellStoreR18ABridge
+    ) -> Bool {
+        guard let cursorObj = LiveGoatCoreClientProjections.parseJSONObject(cursorJSON) else { return false }
+        var coveredEnvs: [String] = [environmentID]
+        var seenEnvs: Set<String> = [environmentID]
+        if let remotes = cursorObj["remotes"] as? [[String: Any]] {
+            for r in remotes {
+                guard let nodeID = (r["nodeId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !nodeID.isEmpty, seenEnvs.insert(nodeID).inserted else { continue }
+                coveredEnvs.append(nodeID)
+            }
+        }
+        var allPayloads: [String] = []
+        let queryEnv: String? = coveredEnvs.count == 1 ? environmentID : nil
+        let maxPages = 128
+        var pageCursor: NativeCardQueryCursor?
+        var completed = false
+        for _ in 0..<maxPages {
+            do {
+                let page = try v3Bridge.queryRootCardsPageV3(NativeRootCardsPageQuery(
+                    environmentID: queryEnv, rootOnly: nil, archived: nil, cursor: pageCursor, limit: 256
+                ))
+                guard page.rawPayloadJSONs.count == page.cards.count else { return false }
+                for idx in 0..<page.cards.count where seenEnvs.contains(page.cards[idx].environmentID) {
+                    allPayloads.append(page.rawPayloadJSONs[idx])
+                }
+                if !page.hasMore { completed = true; break }
+                guard let next = page.nextCursor else { return false }
+                pageCursor = next
+            } catch {
+                GoatCoreLog.warning("Cold-start SQLite v3 hydration failed env=\(environmentID): \(error)")
+                return false
+            }
+        }
+        guard completed, !allPayloads.isEmpty else { return false }
+        return frames.restoreAtomicCardBaseline(
+            rawCardJSONs: allPayloads,
+            environmentID: environmentID,
+            machineNameLookup: machineDisplayName(for:)
         )
-        return restored ? baseline.cursorJSON : nil
     }
 }
