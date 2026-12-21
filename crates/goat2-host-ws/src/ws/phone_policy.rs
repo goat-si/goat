@@ -148,22 +148,19 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             PhoneFramePolicy::OwnerScopes(&["orchestration:read"])
         }
         ClientFrame::McpAppRequest { machine: Some(_), .. } => PhoneFramePolicy::LocalUiOnly,
-        // Hub-pivoted memory reads (`machine: Some(_)`) require Owner + `memory:read`; all remote
-        // memory writes and maintenance stay desktop-only (`LocalUiOnly`).
+        // Another machine's memory (`machine: Some(_)`) stays desktop-only (`LocalUiOnly`):
+        // phones connect 1-hop directly to the target host for memory reads/writes and never
+        // Hub-pivot through an intermediary host (enforced by `remote_memory.rs`).
         ClientFrame::SubscribeMemory { machine: Some(_), .. }
         | ClientFrame::MemoryListFiles { machine: Some(_), .. }
         | ClientFrame::MemoryReadFile { machine: Some(_), .. }
+        | ClientFrame::MemoryWriteFile { machine: Some(_), .. }
         | ClientFrame::MemorySearch { machine: Some(_), .. }
-        | ClientFrame::MemoryExternalSources { machine: Some(_), .. }
-        | ClientFrame::MemoryListHistoryRuns { machine: Some(_), .. }
-        | ClientFrame::MemoryEffectivePrompt { machine: Some(_), .. } => {
-            PhoneFramePolicy::OwnerScopes(&["memory:read"])
-        }
-        ClientFrame::MemoryWriteFile { machine: Some(_), .. }
         | ClientFrame::MemoryForget { machine: Some(_), .. }
         | ClientFrame::MemorySyncNow { machine: Some(_), .. }
         | ClientFrame::MemoryCompact { machine: Some(_), .. }
         | ClientFrame::MemoryRebuildIndex { machine: Some(_), .. }
+        | ClientFrame::MemoryExternalSources { machine: Some(_), .. }
         | ClientFrame::MemoryExternalSourceAdd { machine: Some(_), .. }
         | ClientFrame::MemoryExternalSourceRefresh { machine: Some(_), .. }
         | ClientFrame::MemoryExternalSourceRemove { machine: Some(_), .. }
@@ -171,9 +168,11 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::MemoryCancelDream { machine: Some(_), .. }
         | ClientFrame::MemoryDreamPending { machine: Some(_), .. }
         | ClientFrame::MemoryDreamResolve { machine: Some(_), .. }
+        | ClientFrame::MemoryListHistoryRuns { machine: Some(_), .. }
         | ClientFrame::MemoryRevertRun { machine: Some(_), .. }
         | ClientFrame::MemoryRemoveFile { machine: Some(_), .. }
-        | ClientFrame::MemorySemanticAction { machine: Some(_), .. } => {
+        | ClientFrame::MemorySemanticAction { machine: Some(_), .. }
+        | ClientFrame::MemoryEffectivePrompt { machine: Some(_), .. } => {
             PhoneFramePolicy::LocalUiOnly
         }
         // Generic Bots & Channels settings remain desktop-only. The paired reader's Hub roster,
@@ -523,17 +522,17 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             }
         }
 
-        // Local reads stay open to `orchestration:read` (including read-only TemporaryWeb);
-        // Hub-pivoted (`machine: Some(_)`) reads require an Owner phone with `orchestration:read`
-        // so RN and Native mobile can hydrate remote fleet catalog/settings while TemporaryWeb
-        // stays strictly local-only.
+        // Conditionally allowed on paired phones: local reads stay allowed (`orchestration:read`),
+        // while remote-machine reads (`machine: Some(_)`) stay desktop-only (`LocalUiOnly`) so a
+        // phone connects 1-hop directly and never pivots settings/providers via a hub (enforced by
+        // `remote_settings.rs`).
         ClientFrame::SubscribeProviders { machine, .. }
         | ClientFrame::RefreshProviders { machine, .. }
         | ClientFrame::SubscribeSettings { machine, .. } => {
             if machine.is_none() {
                 PhoneFramePolicy::Scope("orchestration:read")
             } else {
-                PhoneFramePolicy::OwnerScopes(&["orchestration:read"])
+                PhoneFramePolicy::LocalUiOnly
             }
         }
         // Codex hooks: remote-machine requests, arbitrary folder probes (`cwd`), and all

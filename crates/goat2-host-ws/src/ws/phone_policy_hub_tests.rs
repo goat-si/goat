@@ -16,9 +16,6 @@ fn b19_hub_pivoted_reads_allow_owner_phone_with_scope_and_block_temporary_web() 
     let shell = json!({"kind": "web", "origin": "https://app.trygoat.ai"});
 
     let orchestration_read_frames = [
-        json!({"type": "subscribe_providers", "subId": "sp1", "machine": machine}),
-        json!({"type": "refresh_providers", "reqId": "rp1", "clientRequestId": "cr1", "machine": machine}),
-        json!({"type": "subscribe_settings", "subId": "ss1", "machine": machine}),
         json!({"type": "subscribe_projects", "subId": "spr1", "machine": machine}),
         json!({"type": "subscribe_artifacts", "subId": "sa1", "machine": machine}),
         json!({"type": "artifact_list", "reqId": "al1", "clientRequestId": "c1", "machine": machine}),
@@ -47,8 +44,20 @@ fn b19_hub_pivoted_reads_allow_owner_phone_with_scope_and_block_temporary_web() 
         );
         assert!(!temporary_web_frame_allowed(&frame), "{raw}");
     }
+}
 
-    let memory_read_frames = [
+#[test]
+fn b19_remote_settings_providers_and_memory_preserve_one_hop_local_ui_only_boundary() {
+    let machine = json!({"nodeId": "peer-hub-1", "name": "Hub Mac"});
+    let every_scope: Vec<&str> = goat2_contracts::AUTH_STANDARD_CLIENT_SCOPES.to_vec();
+
+    // Remote settings, providers, and memory reads remain LocalUiOnly so phones connect 1-hop
+    // directly to the target host instead of Hub-pivoting (enforced by remote_settings.rs and
+    // remote_memory.rs).
+    let remote_one_hop_only = [
+        json!({"type": "subscribe_providers", "subId": "sp1", "machine": machine}),
+        json!({"type": "refresh_providers", "reqId": "rp1", "clientRequestId": "cr1", "machine": machine}),
+        json!({"type": "subscribe_settings", "subId": "ss1", "machine": machine}),
         json!({"type": "subscribe_memory", "subId": "sm1", "machine": machine}),
         json!({"type": "memory_list_files", "reqId": "ml1", "clientRequestId": "c1", "machine": machine}),
         json!({"type": "memory_read_file", "reqId": "mr1", "clientRequestId": "c2", "path": "USER.md", "machine": machine}),
@@ -57,26 +66,44 @@ fn b19_hub_pivoted_reads_allow_owner_phone_with_scope_and_block_temporary_web() 
         json!({"type": "memory_list_history_runs", "reqId": "mh1", "clientRequestId": "c5", "limit": 5, "machine": machine}),
         json!({"type": "memory_effective_prompt", "reqId": "mp1", "clientRequestId": "c6", "machine": machine}),
     ];
-    for raw in memory_read_frames {
+    for raw in remote_one_hop_only {
         let frame = decode(raw.clone());
         assert_eq!(
             phone_frame_policy(&frame),
-            PhoneFramePolicy::OwnerScopes(&["memory:read"]),
-            "{raw}"
+            PhoneFramePolicy::LocalUiOnly,
+            "1-hop security boundary must stay LocalUiOnly: {raw}"
         );
         assert!(
-            phone_frame_allowed_for_grant(&frame, Owner, &["memory:read"]),
-            "owner with memory:read must pass: {raw}"
-        );
-        assert!(
-            !phone_frame_allowed_for_grant(&frame, Owner, &["orchestration:read"]),
-            "owner lacking memory:read must fail: {raw}"
-        );
-        assert!(
-            !phone_frame_allowed_for_grant(&frame, TemporaryWeb, &["memory:read"]),
-            "TemporaryWeb must never pivot memory reads across Hub: {raw}"
+            !phone_frame_allowed_for_grant(&frame, Owner, &every_scope),
+            "owner phone must not Hub-pivot remote settings/memory: {raw}"
         );
         assert!(!temporary_web_frame_allowed(&frame), "{raw}");
+    }
+
+    // Direct 1-hop (machine: None) reads stay allowed under their respective read scopes.
+    for raw in [
+        json!({"type": "subscribe_providers", "subId": "sp-local"}),
+        json!({"type": "refresh_providers", "reqId": "rp-local", "clientRequestId": "cr-local"}),
+        json!({"type": "subscribe_settings", "subId": "ss-local"}),
+    ] {
+        let frame = decode(raw.clone());
+        assert_eq!(
+            phone_frame_policy(&frame),
+            PhoneFramePolicy::Scope("orchestration:read"),
+            "{raw}"
+        );
+    }
+    for raw in [
+        json!({"type": "subscribe_memory", "subId": "sm-local"}),
+        json!({"type": "memory_list_files", "reqId": "ml-local", "clientRequestId": "c1"}),
+        json!({"type": "memory_read_file", "reqId": "mr-local", "clientRequestId": "c2", "path": "USER.md"}),
+    ] {
+        let frame = decode(raw.clone());
+        assert_eq!(
+            phone_frame_policy(&frame),
+            PhoneFramePolicy::Scope("memory:read"),
+            "{raw}"
+        );
     }
 }
 
