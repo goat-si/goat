@@ -141,6 +141,11 @@ async fn claude_one_shot_returns_structured_output_isolated_without_tools() {
     assert!(args.contains(&"--no-session-persistence".to_owned()));
     assert!(
         args.windows(2)
+            .any(|w| w == ["--mcp-config", r#"{"mcpServers":{}}"#])
+    );
+    assert!(args.contains(&"--strict-mcp-config".to_owned()));
+    assert!(
+        args.windows(2)
             .any(|w| w == ["--permission-mode", "dontAsk"])
     );
 

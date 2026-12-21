@@ -50,20 +50,7 @@ pub fn claude_task_list_directory(
     if sanitized.is_empty() || sanitized == "." || sanitized == ".." {
         return None;
     }
-    let config_dir = env
-        .iter()
-        .rev()
-        .find(|(k, _)| k == "CLAUDE_CONFIG_DIR")
-        .map(|(_, v)| v.trim().to_owned())
-        .filter(|v| !v.is_empty())
-        .or_else(|| {
-            std::env::var("CLAUDE_CONFIG_DIR")
-                .ok()
-                .map(|v| v.trim().to_owned())
-                .filter(|v| !v.is_empty())
-        })
-        .map(|dir| resolve_path(cwd, &dir))
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".claude")))?;
+    let config_dir = resolve_claude_config_dir(env, (!cwd.is_empty()).then_some(Path::new(cwd)))?;
     Some(config_dir.join("tasks").join(sanitized))
 }
 

@@ -814,7 +814,33 @@ for line in sys.stdin:
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn skill_discovery_expands_instance_tilde_config_dir_without_joining_cwd() {
+    let home = std::path::PathBuf::from("/virtual/home");
+    let cwd = std::path::PathBuf::from("/virtual/worktree");
+    for raw in ["~", "~/.claude-alt", r"~\.claude-alt"] {
+        let options = LaunchOptions {
+            env: vec![
+                ("HOME".into(), home.display().to_string()),
+                ("CLAUDE_CONFIG_DIR".into(), raw.into()),
+            ],
+            ..LaunchOptions::default()
+        };
+        let discovery = skill_discovery_options(&options, Some(&cwd)).unwrap();
+        let expected = if raw == "~" {
+            home.clone()
+        } else {
+            home.join(".claude-alt")
+        };
+        assert_eq!(discovery.config_dir, expected, "raw={raw}");
+        assert!(discovery.private_config, "raw={raw}");
+    }
+}
+
 mod run_output;
+
+#[cfg(unix)]
+mod parallel;
 
 #[cfg(unix)]
 mod rotation;

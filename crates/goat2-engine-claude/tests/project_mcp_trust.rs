@@ -308,6 +308,11 @@ fn an_unreadable_mcp_json_falls_back_to_strict_mcp_config() {
             argv.contains(&"--strict-mcp-config".to_owned()),
             "{name}: {argv:?}"
         );
+        assert!(
+            argv.windows(2)
+                .any(|w| w[0] == "--mcp-config" && w[1] == r#"{"mcpServers":{}}"#),
+            "{name} must pair --strict-mcp-config with explicit empty --mcp-config: {argv:?}"
+        );
     }
     let s = Scratch::new("too-big");
     s.write(
@@ -316,6 +321,11 @@ fn an_unreadable_mcp_json_falls_back_to_strict_mcp_config() {
     );
     let argv = argv(&s.options(), &s.path("proj"));
     assert!(argv.contains(&"--strict-mcp-config".to_owned()), "{argv:?}");
+    assert!(
+        argv.windows(2)
+            .any(|w| w[0] == "--mcp-config" && w[1] == r#"{"mcpServers":{}}"#),
+        "too-big must pair --strict-mcp-config with explicit empty --mcp-config: {argv:?}"
+    );
 }
 
 #[test]
