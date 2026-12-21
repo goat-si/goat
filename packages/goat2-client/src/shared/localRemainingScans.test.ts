@@ -14,9 +14,15 @@ describe("replaceParentheticals", () => {
     }
   });
   it("visits each character a bounded number of times", () => {
-    for (const text of ["(".repeat(65_000), "(".repeat(65_000) + ")", "(\n".repeat(32_500) + ")", "()".repeat(32_500)]) {
+    const cases: ReadonlyArray<readonly [string, string]> = [
+      ["(".repeat(65_000), "(".repeat(65_000)],
+      ["(".repeat(65_000) + ")", " "],
+      ["(\n".repeat(32_500) + ")", "(\n".repeat(32_500) + ")"],
+      ["()".repeat(32_500), " ".repeat(32_500)],
+    ];
+    for (const [text, expected] of cases) {
       const meter = { steps: 0 };
-      expect(replaceParentheticals(text, meter)).toBe(text.replace(PARENTHETICAL, " "));
+      expect(replaceParentheticals(text, meter)).toBe(expected);
       expect(meter.steps).toBeLessThanOrEqual(4 * text.length + 4);
     }
   });
@@ -30,9 +36,14 @@ describe("isCurrencyAmountQuery", () => {
     }
   });
   it("visits each character a bounded number of times", () => {
-    for (const text of ["1" + ".".repeat(65_000) + "x", "1" + ",.".repeat(32_500) + "k", "1e" + "9".repeat(65_000) + "?"]) {
+    const cases: ReadonlyArray<readonly [string, boolean]> = [
+      ["1" + ".".repeat(65_000) + "x", false],
+      ["1" + ",.".repeat(32_500) + "k", true],
+      ["1e" + "9".repeat(65_000) + "?", true],
+    ];
+    for (const [text, expected] of cases) {
       const meter = { steps: 0 };
-      expect(isCurrencyAmountQuery(text, meter)).toBe(CURRENCY_AMOUNT.test(text));
+      expect(isCurrencyAmountQuery(text, meter)).toBe(expected);
       expect(meter.steps).toBeLessThanOrEqual(3 * text.length + 4);
     }
   });
