@@ -77,8 +77,8 @@ fun parseTurnThreadCardTargets(
     if (bodyType == "thread_created") {
         val targetThreadId = item.optNonNullTrimmed("targetThreadId") ?: return emptyList()
         val machine = item.optJSONObject("targetMachine")
-        val nodeId = item.optNonNullTrimmed("targetPeerNodeId")
-            ?: machine?.optNonNullTrimmed("nodeId")
+        val nodeId = machine?.optNonNullTrimmed("nodeId")
+            ?: item.optNonNullTrimmed("targetPeerNodeId")
         val host = machine?.optNonNullTrimmed("name")
         return listOf(
             TurnThreadCardTarget(
@@ -173,7 +173,9 @@ fun collectTurnThreadTargetsByRun(
         if (entry !is ThreadFeedSourceEntry.Activity) continue
         val targets = entry.activity.threadCardTargets
         if (targets.isEmpty()) continue
-        val runKey = entry.activity.runId ?: "__runless__"
+        // Mirror packages/shared/src/turnThreadTargets.ts:163: skip runless items so distinct
+        // legacy turns never clump into a single shared bucket.
+        val runKey = entry.activity.runId?.takeIf { it.isNotBlank() } ?: continue
         val list = byRun.getOrPut(runKey) { mutableListOf() }
         for (next in targets) {
             val idx = list.indexOfFirst { sameTurnTarget(it, next) }
@@ -244,16 +246,20 @@ fun resolveTurnThreadCardPresentation(
 ): TurnThreadCardPresentation {
     val curEnv = currentEnvironmentId?.trim().orEmpty()
     val hosts = workspace?.hosts.orEmpty()
-    val namedHostMatches = target.host?.trim()?.takeIf { it.isNotEmpty() }?.let { hostName ->
+    val explicitHost = target.host?.trim()?.takeIf { it.isNotEmpty() }
+    val namedHostMatches = explicitHost?.let { hostName ->
         hosts.filter { it.name.equals(hostName, ignoreCase = true) }
     }.orEmpty()
     val isAmbiguousHost = target.nodeId == null && namedHostMatches.size > 1
+    val isUnknownHost = target.nodeId == null && explicitHost != null && namedHostMatches.isEmpty()
+    val unresolvedRemote = isAmbiguousHost || isUnknownHost
     val matchedHost = target.nodeId?.let { node -> hosts.firstOrNull { it.id == node } }
         ?: namedHostMatches.singleOrNull()
-    val resolvedEnvId = if (isAmbiguousHost) "" else (matchedHost?.id ?: target.nodeId ?: curEnv)
+    val isLocalMatchedHost = matchedHost != null && curEnv.isNotBlank() && matchedHost.id == curEnv
+    val resolvedEnvId = if (unresolvedRemote) "" else (matchedHost?.id ?: target.nodeId ?: curEnv)
     val rawTid = HostScopedThreadId.parse(target.threadId, resolvedEnvId).threadId
 
-    val matchedSummary: ThreadSummary? = if (isAmbiguousHost) {
+    val matchedSummary: ThreadSummary? = if (unresolvedRemote) {
         null
     } else {
         workspace?.threads.orEmpty().firstOrNull { summary ->
@@ -266,8 +272,7 @@ fun resolveTurnThreadCardPresentation(
     }
 
     val meta = matchedSummary?.let { metadata[it.id] }
-        ?: metadata[HostScopedThreadId.format(resolvedEnvId, rawTid)]
-        ?: metadata[rawTid]
+        ?: if (unresolvedRemote) null else (metadata[HostScopedThreadId.format(resolvedEnvId, rawTid)] ?: metadata[rawTid])
 
     val refinedKind = when {
         target.childKind == ThreadChildKind.SUBAGENT -> ThreadChildKind.SUBAGENT
@@ -284,19 +289,23 @@ fun resolveTurnThreadCardPresentation(
         ?: target.title?.trim()?.takeIf { it.isNotEmpty() }
         ?: if (refinedKind == ThreadChildKind.SUBAGENT) "Subagent" else "Subthread"
 
-    val hostLabel = matchedHost?.name?.takeIf { it.isNotBlank() && matchedHost.id != curEnv }
-        ?: meta?.remoteMachineName?.takeIf { it.isNotBlank() }
-        ?: matchedSummary?.environmentName?.takeIf {
-            it.isNotBlank() && matchedSummary.environmentId.isNotBlank() && matchedSummary.environmentId != curEnv
-        }
-        ?: target.host?.trim()?.takeIf { it.isNotEmpty() }
+    val hostLabel = if (isLocalMatchedHost) {
+        null
+    } else {
+        matchedHost?.name?.takeIf { it.isNotBlank() && matchedHost.id != curEnv }
+            ?: meta?.remoteMachineName?.takeIf { it.isNotBlank() }
+            ?: matchedSummary?.environmentName?.takeIf {
+                it.isNotBlank() && matchedSummary.environmentId.isNotBlank() && matchedSummary.environmentId != curEnv
+            }
+            ?: explicitHost
+    }
 
     val status = matchedSummary?.let { resolveLiveCardStatus(it, meta) }
     val excerpt = matchedSummary?.lastMessagePreview?.trim()?.takeIf { it.isNotEmpty() }
     val openEnv = matchedSummary?.environmentId?.takeIf { it.isNotBlank() }
         ?: resolvedEnvId.takeIf { it.isNotBlank() }
     val openTargetId = when {
-        isAmbiguousHost -> null
+        unresolvedRemote -> null
         matchedSummary?.isArchived == true -> null
         openEnv != null -> HostScopedThreadId.format(openEnv, rawTid)
         else -> rawTid
@@ -344,32 +353,33 @@ private fun unwrapGoatCall(
         normalized == "goat.call" ||
         normalized.endsWith("_goat_call") ||
         normalized.endsWith(":goat_call") ||
-        normalized.endsWith("__goat_call")
+        normalized.endsWith("__goat_call") ||
+        normalized.endsWith(".goat_call")
     ) {
-        val path = input?.optNonNullTrimmed("path")
+        val path = input?.optNonNullTrimmed("path") ?: input?.optNonNullTrimmed("name")
         if (path != null) {
-            return path to (input.optJSONObject("args") ?: input)
+            val innerArgs = input?.optJSONObject("args") ?: input?.optJSONObject("arguments") ?: input
+            return path to innerArgs
         }
     }
     return toolName to input
 }
 
+private val GOAT_SERVER_PREFIX_REGEX = Regex("^(?:mcp[_]+)?(?:goat(?:-[a-z0-9-]+)?|t3)[._:/-]+")
+
 private fun classifyGoatThreadTool(rawName: String): GoatThreadToolKind? {
-    val norm = rawName.trim().lowercase()
-        .replace(':', '.')
-        .replace('/', '.')
-    val suffix = norm.substringAfterLast("__").substringAfterLast("goat.")
-    return when {
-        suffix == "thread.launch" || suffix == "goat_thread_launch" || suffix == "thread_launch" ->
-            GoatThreadToolKind.LAUNCH
-        suffix == "create_threads" || suffix == "thread.create_many" ->
+    var suffix = rawName.trim().lowercase().replace(':', '.').replace('/', '.')
+    if ("__" in suffix) suffix = suffix.substringAfterLast("__")
+    suffix = GOAT_SERVER_PREFIX_REGEX.replace(suffix, "")
+    suffix = GOAT_SERVER_PREFIX_REGEX.replace(suffix, "")
+    return when (suffix) {
+        "thread.launch", "thread_launch", "goat_thread_launch" -> GoatThreadToolKind.LAUNCH
+        "create_threads", "create.threads", "thread.create_many", "thread_create_many", "goat_thread_create_many" ->
             GoatThreadToolKind.CREATE_MANY
-        suffix == "ssh.thread_launch" || suffix == "goat_ssh_thread_launch" || suffix == "ssh_thread_launch" ->
-            GoatThreadToolKind.SSH_LAUNCH
-        suffix == "task.create" || suffix == "delegate_task" || suffix == "goat_delegate_task" || suffix == "thread.start" ->
-            GoatThreadToolKind.TASK
-        suffix == "thread.send" || suffix == "goat_thread_send" || suffix == "thread_send" ->
-            GoatThreadToolKind.SEND
+        "ssh.thread_launch", "ssh_thread_launch", "goat_ssh_thread_launch" -> GoatThreadToolKind.SSH_LAUNCH
+        "task.create", "task_create", "goat_task_create", "delegate_task", "goat_delegate_task",
+        "thread.start", "thread_start", "goat_thread_start" -> GoatThreadToolKind.TASK
+        "thread.send", "thread_send", "goat_thread_send" -> GoatThreadToolKind.SEND
         else -> null
     }
 }

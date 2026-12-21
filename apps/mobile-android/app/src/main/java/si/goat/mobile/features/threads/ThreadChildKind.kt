@@ -57,11 +57,14 @@ fun resolveThreadChildKind(
             meta.isRemoteDelegatedChild ||
             launchedVia == "delegate_task" ||
             (!meta.directParentThreadId.isNullOrBlank() && !isFork && launchedKind != "launch") ||
-            (!thread.isOwnedByMe && !isFork && launchedKind != "launch")
+            (meta.isWorkerKind && !isFork && launchedKind != "launch")
         ) {
             return ThreadChildKind.SUBAGENT
         }
-        val isLaunchedChild = launchedKind == "launch" && launchedVia != "delegate_task"
+        val isLaunchedChild =
+            (launchedKind == "launch" || (launchedKind.isEmpty() && !meta.rawLaunchedByThreadId.isNullOrBlank())) &&
+                launchedVia != "delegate_task" &&
+                !isFork
         val hasFoldedLaunchParent = !meta.launchedByThreadId.isNullOrBlank() && !isFork && !meta.launchedByDetached
         if (isLaunchedChild || (depth > 0 && hasFoldedLaunchParent)) {
             return ThreadChildKind.SUBTHREAD

@@ -652,93 +652,101 @@ class Beta19SubagentVsSubthreadTest {
     fun composeSurfacesRenderDistinguishableBadgesSectionHeadersAndInlineCards() {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val activity = controller.get()
-        activity.setContent {
-            GoatNativeTheme(darkTheme = false) {
-                Column {
-                    ThreadChildKindBadge(kind = ThreadChildKind.SUBAGENT)
-                    ThreadChildKindBadge(kind = ThreadChildKind.SUBTHREAD)
-                    ThreadChildKindBadge(kind = ThreadChildKind.SIDE_CHAT)
-                    ProviderNativeReadOnlyBadge()
-                    ThreadListV2LaunchGroupRow(
-                        entry = ThreadListV2Entry.LaunchGroupRow(
-                            parentKey = "hub:root",
-                            depth = 0,
-                            label = "2 subthreads · 1 subagent",
-                            states = emptyList(),
-                            expanded = false,
-                            disabled = false,
-                            loaded = 3,
-                            kindCounts = LaunchGroupKindCounts(totalCount = 3, subthreadCount = 2, subagentCount = 1),
-                        ),
-                        onToggle = { _, _ -> },
-                    )
-                    ThreadAgentsSheetContent(
-                        subagents = listOf(
-                            SubagentEntry(
-                                id = "sa-1",
-                                label = "Audit Worker",
-                                runId = "r1",
-                                status = SubagentStatus.COMPLETED,
-                                startedAtMs = 1_000L,
-                                updatedAtMs = 2_000L,
-                                childKind = ThreadChildKind.SUBAGENT,
-                                isProviderNative = true,
-                            ),
-                            SubagentEntry(
-                                id = "st-1",
-                                label = "Follow-up Lane",
-                                runId = null,
-                                status = SubagentStatus.RUNNING,
-                                startedAtMs = 1_500L,
-                                updatedAtMs = 2_500L,
-                                childThreadId = "thr_st_1",
-                                childKind = ThreadChildKind.SUBTHREAD,
-                            ),
-                        ),
-                        onClose = {},
-                    )
-                    TurnThreadCardsView(
-                        targets = listOf(
-                            TurnThreadCardTarget(
-                                threadId = "thr_sub_card",
-                                title = "Delegated Audit",
-                                via = TurnThreadCardVia.LAUNCH,
-                                childKind = ThreadChildKind.SUBAGENT,
-                                host = "Linux Box",
-                            ),
-                            TurnThreadCardTarget(
-                                threadId = "thr_launch_card",
-                                title = "Launched UI Lane",
-                                via = TurnThreadCardVia.LAUNCH,
-                                childKind = ThreadChildKind.SUBTHREAD,
-                            ),
-                        ),
-                        workspaceFlow = null,
-                        metadataFlow = null,
-                        currentEnvironmentId = "env-hub",
-                        onOpenThread = {},
-                    )
+
+        fun renderAndCollectTexts(content: @androidx.compose.runtime.Composable () -> Unit): List<String> {
+            activity.setContent { GoatNativeTheme(darkTheme = false) { content() } }
+            ShadowLooper.idleMainLooper()
+            val viewRoot = findViewRoot(activity.window.decorView)
+            assertNotNull("Compose ViewRootForTest must mount", viewRoot)
+            return viewRoot!!.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false)
+                .flatMap { node ->
+                    val list = mutableListOf<String>()
+                    node.config.getOrNull(SemanticsProperties.Text)?.forEach { list.add(it.text) }
+                    node.config.getOrNull(SemanticsProperties.ContentDescription)?.forEach { list.add(it) }
+                    list
                 }
+        }
+
+        val listAndCardsTexts = renderAndCollectTexts {
+            Column {
+                ThreadChildKindBadge(kind = ThreadChildKind.SUBAGENT)
+                ThreadChildKindBadge(kind = ThreadChildKind.SUBTHREAD)
+                ThreadChildKindBadge(kind = ThreadChildKind.SIDE_CHAT)
+                ProviderNativeReadOnlyBadge()
+                ThreadListV2LaunchGroupRow(
+                    entry = ThreadListV2Entry.LaunchGroupRow(
+                        parentKey = "hub:root",
+                        depth = 0,
+                        label = "2 subthreads · 1 subagent",
+                        states = emptyList(),
+                        expanded = false,
+                        disabled = false,
+                        loaded = 3,
+                        kindCounts = LaunchGroupKindCounts(totalCount = 3, subthreadCount = 2, subagentCount = 1),
+                    ),
+                    onToggle = { _, _ -> },
+                )
+                TurnThreadCardsView(
+                    runId = "run-ui",
+                    targets = listOf(
+                        TurnThreadCardTarget(
+                            threadId = "thr_sub_card",
+                            title = "Delegated Audit",
+                            via = TurnThreadCardVia.LAUNCH,
+                            childKind = ThreadChildKind.SUBAGENT,
+                            host = "Linux Box",
+                        ),
+                        TurnThreadCardTarget(
+                            threadId = "thr_launch_card",
+                            title = "Launched UI Lane",
+                            via = TurnThreadCardVia.LAUNCH,
+                            childKind = ThreadChildKind.SUBTHREAD,
+                        ),
+                    ),
+                    workspaceFlow = null,
+                    metadataFlow = null,
+                    currentEnvironmentId = "env-hub",
+                    onOpenThread = {},
+                )
             }
         }
-        ShadowLooper.idleMainLooper()
-        val viewRoot = findViewRoot(activity.window.decorView)
-        assertNotNull("Compose ViewRootForTest must mount", viewRoot)
-        val texts = viewRoot!!.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false)
-            .flatMap { node ->
-                val list = mutableListOf<String>()
-                node.config.getOrNull(SemanticsProperties.Text)?.forEach { list.add(it.text) }
-                node.config.getOrNull(SemanticsProperties.ContentDescription)?.forEach { list.add(it) }
-                list
-            }
-        assertTrue("Expected Subagent badge text, got: $texts", texts.any { it.contains("Subagent") })
-        assertTrue("Expected Subthread badge text, got: $texts", texts.any { it.contains("Subthread") })
-        assertTrue("Expected Side chat badge text, got: $texts", texts.any { it.contains("Side chat") })
-        assertTrue("Expected Read-only native cue, got: $texts", texts.any { it.contains("Read-only") })
-        assertTrue("Expected grouped Subagents section header, got: $texts", texts.any { it.contains("Subagents (1)") })
-        assertTrue("Expected grouped Subthreads section header, got: $texts", texts.any { it.contains("Subthreads (1)") })
-        assertTrue("Expected inline TurnThreadCard subagent title, got: $texts", texts.any { it.contains("Delegated Audit") })
-        assertTrue("Expected inline TurnThreadCard subthread title, got: $texts", texts.any { it.contains("Launched UI Lane") })
+        assertTrue("Expected Subagent badge text, got: $listAndCardsTexts", listAndCardsTexts.any { it.contains("Subagent") })
+        assertTrue("Expected Subthread badge text, got: $listAndCardsTexts", listAndCardsTexts.any { it.contains("Subthread") })
+        assertTrue("Expected Side chat badge text, got: $listAndCardsTexts", listAndCardsTexts.any { it.contains("Side chat") })
+        assertTrue("Expected Read-only native cue, got: $listAndCardsTexts", listAndCardsTexts.any { it.contains("Read-only") })
+        assertTrue("Expected inline TurnThreadCard subagent title, got: $listAndCardsTexts", listAndCardsTexts.any { it.contains("Delegated Audit") })
+        assertTrue("Expected inline TurnThreadCard subthread title, got: $listAndCardsTexts", listAndCardsTexts.any { it.contains("Launched UI Lane") })
+
+        val sheetTexts = renderAndCollectTexts {
+            ThreadAgentsSheetContent(
+                subagents = listOf(
+                    SubagentEntry(
+                        id = "sa-1",
+                        label = "Audit Worker",
+                        runId = "r1",
+                        status = SubagentStatus.COMPLETED,
+                        startedAtMs = 1_000L,
+                        updatedAtMs = 2_000L,
+                        childKind = ThreadChildKind.SUBAGENT,
+                        isProviderNative = true,
+                    ),
+                    SubagentEntry(
+                        id = "st-1",
+                        label = "Follow-up Lane",
+                        runId = null,
+                        status = SubagentStatus.RUNNING,
+                        startedAtMs = 1_500L,
+                        updatedAtMs = 2_500L,
+                        childThreadId = "thr_st_1",
+                        childKind = ThreadChildKind.SUBTHREAD,
+                    ),
+                ),
+                onClose = {},
+            )
+        }
+        assertTrue("Expected grouped Subagents section header, got: $sheetTexts", sheetTexts.any { it.contains("Subagents (1)") })
+        assertTrue("Expected grouped Subthreads section header, got: $sheetTexts", sheetTexts.any { it.contains("Subthreads (1)") })
+        assertTrue("Expected provider-native read-only hint, got: $sheetTexts", sheetTexts.any { it.contains("Provider-managed subagent") })
         controller.destroy()
     }
 

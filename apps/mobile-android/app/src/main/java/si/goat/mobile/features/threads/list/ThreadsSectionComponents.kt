@@ -302,6 +302,7 @@ internal fun ThreadListV2LaunchGroupRow(
     val displayLabel = remember(entry.kindCounts, entry.label, activeLocale) {
         if (entry.kindCounts.totalCount > 0) formatLaunchGroupSummary(entry.kindCounts, activeLocale) else entry.label
     }
+    val stateDesc = stringResource(if (entry.expanded) R.string.settings_suite_expanded else R.string.settings_suite_collapsed)
     val startPad = ((entry.depth + 1) * LAUNCH_GROUP_INDENT_DP + 4).dp
     Box(
         modifier = modifier
@@ -311,12 +312,11 @@ internal fun ThreadListV2LaunchGroupRow(
             .clickable(
                 enabled = !entry.disabled,
                 role = Role.Button,
-                onClickLabel = "${if (entry.expanded) "Collapses" else "Expands"} the threads this thread launched.",
                 onClick = { onToggle(entry.parentKey, entry.expanded) },
             )
             .semantics(mergeDescendants = true) {
-                contentDescription = "Launched threads: $displayLabel"
-                stateDescription = if (entry.expanded) "Expanded" else "Collapsed"
+                contentDescription = displayLabel
+                stateDescription = stateDesc
             }
             .padding(start = startPad, end = 20.dp, top = 4.dp, bottom = 4.dp),
         contentAlignment = Alignment.CenterStart,

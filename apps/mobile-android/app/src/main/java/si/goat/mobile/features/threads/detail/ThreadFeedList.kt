@@ -459,6 +459,7 @@ private fun ThreadFeedRowView(
         }
         is ThreadFeedRow.TurnThreadCards -> {
             TurnThreadCardsView(
+                runId = row.runId,
                 targets = row.targets,
                 workspaceFlow = actions.workspaceFlow,
                 metadataFlow = actions.metadataFlow,

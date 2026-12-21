@@ -36,10 +36,10 @@ object ThreadFeedPresenter {
             val run = when (entry) {
                 is ThreadFeedGroupedEntry.Message -> entry.message.runId
                 is ThreadFeedGroupedEntry.Group -> entry.group.runId
-            }
+            }?.takeIf { it.isNotBlank() }
             val isUserPrompt = entry is ThreadFeedGroupedEntry.Message && entry.message.item.kind == ThreadMessageKind.USER
-            if (!isUserPrompt) {
-                lastGroupedIndexByRun[run ?: "__runless__"] = idx
+            if (!isUserPrompt && run != null) {
+                lastGroupedIndexByRun[run] = idx
             }
         }
         val folds = deriveRunFolds(grouped, source.latestRun, source.runlessWorkActive, source.timingKnown, source.runBoundaries)
@@ -77,7 +77,7 @@ object ThreadFeedPresenter {
                 is ThreadFeedGroupedEntry.Message -> entry.message.runId
                 is ThreadFeedGroupedEntry.Group -> entry.group.runId
             }
-            val runKey = run ?: "__runless__"
+            val runKey = run?.takeIf { it.isNotBlank() }
             val isPrompt = entry is ThreadFeedGroupedEntry.Message &&
                 entry.message.item.kind == ThreadMessageKind.USER
             val matchesRun = run == activeRun && (activeRun != null || source.runlessWorkActive)
@@ -118,7 +118,7 @@ object ThreadFeedPresenter {
             if (id in hidden) {
                 if (htmlRenderRows.isNotEmpty()) result.addAll(htmlRenderRows)
                 if (appRow != null) result.add(appRow)
-                if (!isPrompt && lastGroupedIndexByRun[runKey] == entryIndex) {
+                if (!isPrompt && runKey != null && lastGroupedIndexByRun[runKey] == entryIndex) {
                     val targets = turnThreadTargetsByRun[runKey]
                     if (!targets.isNullOrEmpty() && emittedTurnCardRuns.add(runKey)) {
                         result.add(ThreadFeedRow.TurnThreadCards("thread-cards:run:$runKey", runKey, targets))
@@ -138,7 +138,7 @@ object ThreadFeedPresenter {
                     result.add(ThreadFeedRow.Message("message:${message.item.id}", presentedMessage, settled))
                     // Desktop attachTurnThreadCards (turnThreadTargets.ts:127-170) & RN TurnThreadCards:
                     // Attach inline child/launch cards right after each turn's closing assistant answer.
-                    if (settled) {
+                    if (settled && runKey != null) {
                         val targets = turnThreadTargetsByRun[runKey]
                         if (!targets.isNullOrEmpty() && emittedTurnCardRuns.add(runKey)) {
                             result.add(
@@ -152,7 +152,7 @@ object ThreadFeedPresenter {
                     }
                 }
                 is ThreadFeedGroupedEntry.Group -> {
-                    val coveredIds = coveredTargetIdsByRun[runKey].orEmpty()
+                    val coveredIds = runKey?.let { coveredTargetIdsByRun[it] }.orEmpty()
                     val filteredActivities = entry.group.activities.filterNot { act ->
                         act.kind == ThreadFeedItemKind.THREAD_CREATED &&
                             act.threadCardTargets.isNotEmpty() &&
@@ -184,7 +184,7 @@ object ThreadFeedPresenter {
             if (appRow != null) result.add(appRow)
             // If this run has no closing assistant answer (live, failed, or tool-only), attach its
             // TurnThreadCards chronologically at the run's last entry.
-            if (!isPrompt && lastGroupedIndexByRun[runKey] == entryIndex) {
+            if (!isPrompt && runKey != null && lastGroupedIndexByRun[runKey] == entryIndex) {
                 val targets = turnThreadTargetsByRun[runKey]
                 if (!targets.isNullOrEmpty() && emittedTurnCardRuns.add(runKey)) {
                     result.add(ThreadFeedRow.TurnThreadCards("thread-cards:run:$runKey", runKey, targets))

@@ -297,4 +297,123 @@ class Beta19SubagentVsSubthreadRegressionsTest {
         )
         assertNull("Ambiguous host name must fail closed with null openTargetId", presented.openTargetId)
     }
+
+    @Test
+    fun r2RegressionsUnknownHostLocalHostRunlessBucketsSharedTopLevelAndMcpAliases() {
+        val ws = WorkspaceSnapshot(
+            connectionState = CoreConnectionState.Connected("env-hub", "Hub Mac", "Direct LAN"),
+            activeEnvironmentName = "Hub Mac",
+            accountInitial = "J",
+            needsYouCount = 0,
+            bots = emptyList(),
+            threads = emptyList(),
+            inboxItems = emptyList(),
+            librarySections = emptyList(),
+            hosts = listOf(
+                HostConnectionSummary("env-hub", "Hub Mac", ConnectionRouteKind.DIRECT_LAN, "local", isActive = true, isOnline = true),
+            ),
+        )
+        // 1a. Unknown remote host fails closed
+        val unknownHost = resolveTurnThreadCardPresentation(
+            target = TurnThreadCardTarget("thr_u", "Offline Box Lane", TurnThreadCardVia.LAUNCH, ThreadChildKind.SUBTHREAD, host = "Offline Box", nodeId = null),
+            workspace = ws,
+            metadata = emptyMap(),
+            currentEnvironmentId = "env-hub",
+        )
+        assertNull("Unknown remote host must fail closed", unknownHost.openTargetId)
+        assertEquals("Offline Box", unknownHost.hostLabel)
+
+        // 1b. Local host never renders as remote hostLabel
+        val localHost = resolveTurnThreadCardPresentation(
+            target = TurnThreadCardTarget("thr_l", "Local Lane", TurnThreadCardVia.LAUNCH, ThreadChildKind.SUBTHREAD, host = "Hub Mac", nodeId = null),
+            workspace = ws,
+            metadata = emptyMap(),
+            currentEnvironmentId = "env-hub",
+        )
+        assertNull("Local host must not render as a remote hostLabel", localHost.hostLabel)
+
+        // 1c. targetMachine.nodeId preferred over targetPeerNodeId
+        val tcObj = JSONObject()
+            .put("id", "tc-node-pref")
+            .put("type", "thread_created")
+            .put("targetThreadId", "thr_pref")
+            .put("targetMachine", JSONObject().put("nodeId", "machine-node-1").put("name", "Studio"))
+            .put("targetPeerNodeId", "peer-node-fallback")
+        assertEquals("machine-node-1", parseTurnThreadCardTargets(tcObj, "thread_created").single().nodeId)
+
+        // 2. Runless items do not clump across turns
+        val runlessTc = LiveGoatCoreClientItemParser.parseCompletedTurnItem(
+            item = JSONObject().put("id", "tc-rl").put("type", "thread_created").put("targetThreadId", "thr_rl"),
+            seq = 1L, index = 0, timestampLabel = "now", runId = null, tsMs = 1_000L,
+            hostRequestIdByItemId = emptyMap(), runStartMsById = emptyMap(),
+        )!!
+        val runlessA = ThreadFeedItem("a-rl", ThreadMessageKind.ASSISTANT, "Assistant", "Done", "now", runId = null, createdAtEpochMs = 1_100L)
+        val runlessRows = ThreadFeedPresenter.rows(
+            ThreadFeedSourceResolver.resolve(null, listOf(runlessA, runlessTc), isStreaming = false),
+            ThreadFeedDisclosure(),
+        )
+        assertTrue(runlessRows.filterIsInstance<ThreadFeedRow.TurnThreadCards>().isEmpty())
+
+        // 3. Shared top-level thread (isOwnedByMe = false, not worker) stays silent (PHIL-02)
+        val sharedTopLevel = ThreadSummary("thr_shared", "Team Thread", "goat", "Hub Mac", "1m", isOwnedByMe = false)
+        assertNull(
+            si.goat.mobile.features.threads.resolveThreadChildKind(
+                sharedTopLevel,
+                ThreadListItemMetadata("thr_shared", "env-hub"),
+                depth = 0,
+            ),
+        )
+
+        // 4. MCP tool aliases (goat_task_create, goat_thread_create_many, mcp_goat_*, goat-<id>_*, t3_*, name/arguments)
+        for ((toolName, expectedKind) in listOf(
+            "mcp_goat_task_create" to ThreadChildKind.SUBAGENT,
+            "goat-123_goat_task_create" to ThreadChildKind.SUBAGENT,
+            "t3_delegate_task" to ThreadChildKind.SUBAGENT,
+            "mcp_goat_goat_thread_create_many" to ThreadChildKind.SUBTHREAD,
+        )) {
+            val obj = JSONObject()
+                .put("id", "alias-$toolName")
+                .put("type", "dynamic_tool")
+                .put("status", "completed")
+                .put("toolName", toolName)
+                .put("output", JSONObject().put("threadId", "thr_$toolName"))
+            val parsed = parseTurnThreadCardTargets(obj, "dynamic_tool")
+            assertEquals("Alias $toolName must parse", 1, parsed.size)
+            assertEquals("Alias $toolName kind mismatch", expectedKind, parsed[0].childKind)
+        }
+        val wrappedNameArgs = JSONObject()
+            .put("id", "wrap-na")
+            .put("type", "dynamic_tool")
+            .put("status", "completed")
+            .put("toolName", "goat.call")
+            .put("input", JSONObject().put("name", "task.create").put("arguments", JSONObject().put("title", "Wrapped")))
+            .put("output", JSONObject().put("threadId", "thr_wrap_na"))
+        assertEquals(ThreadChildKind.SUBAGENT, parseTurnThreadCardTargets(wrappedNameArgs, "dynamic_tool").single().childKind)
+
+        // 5. Launched subthread with empty launchedByKind at depth 0 still classifies as SUBTHREAD
+        val legacyLaunched = ThreadSummary("thr_legacy_launch", "Legacy Launch", "goat", "Hub Mac", "1m")
+        assertEquals(
+            ThreadChildKind.SUBTHREAD,
+            si.goat.mobile.features.threads.resolveThreadChildKind(
+                legacyLaunched,
+                ThreadListItemMetadata("thr_legacy_launch", "env-hub", rawLaunchedByThreadId = "thr_root", launchedByKind = null),
+                depth = 0,
+            ),
+        )
+
+        // 7. remote.threadId parsed on subagent turn item
+        val remoteSubItem = LiveGoatCoreClientItemParser.parseCompletedTurnItem(
+            item = JSONObject()
+                .put("id", "sub-rem-tid")
+                .put("type", "subagent")
+                .put("subagentId", "sa-rem-tid")
+                .put("title", "Remote Child")
+                .put("status", "running")
+                .put("remote", JSONObject().put("host", "Linux Box").put("threadId", "thr_remote_only_id")),
+            seq = 1L, index = 0, timestampLabel = "now", runId = "r1", tsMs = 1_000L,
+            hostRequestIdByItemId = emptyMap(), runStartMsById = emptyMap(),
+        )!!
+        assertEquals("thr_remote_only_id", remoteSubItem.subagent?.childThreadId)
+        assertEquals("Linux Box", remoteSubItem.subagent?.remoteHost)
+    }
 }

@@ -329,9 +329,9 @@ private fun ThreadSubagentRow(agent: ThreadFeedSubagent, onOpenChild: ((String) 
                             imageVector = Icons.Outlined.Computer,
                             contentDescription = null,
                             tint = colors.foregroundTertiary,
-                            modifier = Modifier.size(11.dp),
+                            modifier = Modifier.size(12.dp),
                         )
-                        Text(agent.remoteHost, style = TextStyle(fontSize = 11.sp), color = colors.foregroundTertiary, maxLines = 1)
+                        Text(agent.remoteHost, style = TextStyle(fontSize = 12.sp, lineHeight = 17.sp), color = colors.foregroundTertiary, maxLines = 1)
                     }
                 }
             }

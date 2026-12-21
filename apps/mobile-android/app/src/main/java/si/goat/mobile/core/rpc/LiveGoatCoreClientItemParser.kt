@@ -455,9 +455,11 @@ internal object LiveGoatCoreClientItemParser {
         val detail = item.optNonNullString("result").trim()
             .ifEmpty { item.optNonNullString("progress").trim() }
             .ifEmpty { null }
+        val remoteObj = item.optJSONObject("remote")
         val childThreadId = item.optNonNullString("childThreadId").trim().ifEmpty { null }
+            ?: remoteObj?.optNonNullString("threadId")?.trim()?.ifEmpty { null }
         val isProviderNative = item.optNonNullString("origin").trim().equals("provider_native", ignoreCase = true)
-        val remoteHost = item.optJSONObject("remote")?.optNonNullString("host")?.trim()?.ifEmpty { null }
+        val remoteHost = remoteObj?.optNonNullString("host")?.trim()?.ifEmpty { null }
         val workflow = item.optJSONObject("workflow")?.optNonNullString("name")?.trim()?.ifEmpty { null }
         return ThreadFeedItem(
             id = id,

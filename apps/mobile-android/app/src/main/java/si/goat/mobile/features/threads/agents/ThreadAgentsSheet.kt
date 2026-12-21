@@ -468,9 +468,9 @@ private fun ThreadAgentRow(
                             color = colors.foregroundMuted,
                         )
                         Text(
-                            text = presentation.statusLabel,
+                            text = localizedSubagentStatus(subagent.status),
                             fontSize = 12.sp,
-                            lineHeight = 16.sp,
+                            lineHeight = 17.sp,
                             fontWeight = FontWeight.Medium,
                             color = toneColor,
                             maxLines = 1,
@@ -516,8 +516,8 @@ private fun ThreadAgentRow(
                             )
                             Text(
                                 text = subagent.remoteHost,
-                                fontSize = 11.sp,
-                                lineHeight = 14.sp,
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
                                 color = colors.foregroundTertiary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -596,10 +596,16 @@ private fun ThreadAgentRow(
                     )
                 }
 
-                // Line 4: Progress or result detail (up to 3 lines; danger-tinted when failed).
-                presentation.detail?.let { detailText ->
+                // Line 4: Progress/result detail, or read-only provider-native hint when no detail is present.
+                val detailText = presentation.detail
+                    ?: if (subagent.isProviderNative && subagent.childThreadId.isNullOrBlank()) {
+                        stringResource(R.string.thread_agents_native_hint)
+                    } else {
+                        null
+                    }
+                detailText?.let { text ->
                     Text(
-                        text = detailText,
+                        text = text,
                         fontSize = 12.sp,
                         lineHeight = 17.sp,
                         color = if (presentation.tone == SubagentRowTone.FAILED) colors.danger else colors.foregroundMuted,
@@ -629,6 +635,16 @@ private fun ThreadAgentRow(
     }
 }
 
+@Composable
+private fun localizedSubagentStatus(status: SubagentStatus): String = when (status) {
+    SubagentStatus.PENDING, SubagentStatus.RUNNING -> stringResource(R.string.thread_row_working)
+    SubagentStatus.WAITING -> stringResource(R.string.thread_row_waiting)
+    SubagentStatus.IDLE -> stringResource(R.string.turn_thread_card_status_idle)
+    SubagentStatus.COMPLETED -> stringResource(R.string.turn_thread_card_status_done)
+    SubagentStatus.FAILED -> stringResource(R.string.thread_row_failed)
+    SubagentStatus.CANCELLED, SubagentStatus.INTERRUPTED -> ThreadAgentsPresentation.statusLabel(status)
+}
+
 /**
  * Registers the `GoatRouteName.ThreadAgents` sheet destination when backed by a live subagent
  * roster stream (`ThreadAgentsSheet.tsx`). Navigating to a child thread replaces this leaf sheet
@@ -655,7 +671,21 @@ fun GoatDestinationRegistry.registerThreadAgentsDestination(
                     ),
                 )
             },
-            onStopSubagent = onStopSubagent?.let { stop -> { entry -> stop(agentsRoute.ref, entry) } },
+            onOpenEntry = { entry ->
+                val childId = entry.childThreadId?.takeIf { it.isNotBlank() } ?: return@ThreadAgentsSheetContent
+                val targetEnv = entry.childEnvironmentId?.takeIf { it.isNotBlank() } ?: agentsRoute.ref.environmentId
+                navigator.goBack()
+                navigator.navigate(
+                    GoatRoute.Thread(
+                        GoatThreadTarget.Existing(GoatThreadRef(targetEnv, childId)),
+                    ),
+                )
+            },
+            onStopSubagent = onStopSubagent?.let { stop ->
+                { entry ->
+                    if (canStopAgentSheetEntry(entry)) stop(agentsRoute.ref, entry)
+                }
+            },
         )
     }
 }

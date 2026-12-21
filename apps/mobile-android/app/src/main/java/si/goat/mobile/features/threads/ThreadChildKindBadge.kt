@@ -79,12 +79,12 @@ fun ThreadChildKindBadge(
             imageVector = threadChildKindIcon(kind),
             contentDescription = null,
             tint = palette.foreground,
-            modifier = Modifier.size(11.dp),
+            modifier = Modifier.size(12.dp),
         )
         Text(
             text = label,
-            fontSize = 11.sp,
-            lineHeight = 14.sp,
+            fontSize = 12.sp,
+            lineHeight = 17.sp,
             fontWeight = FontWeight.SemiBold,
             color = palette.foreground,
             maxLines = 1,
@@ -117,9 +117,9 @@ fun ProviderNativeReadOnlyBadge(
     ) {
         Text(
             text = label,
-            fontSize = 11.sp,
-            lineHeight = 14.sp,
-            fontWeight = FontWeight.Medium,
+            fontSize = 12.sp,
+            lineHeight = 17.sp,
+            fontWeight = FontWeight.SemiBold,
             color = colors.foregroundMuted,
             maxLines = 1,
             softWrap = false,

@@ -332,11 +332,11 @@ private fun SubagentMemberRow(
                             imageVector = Icons.Outlined.Computer,
                             contentDescription = null,
                             tint = colors.foregroundTertiary,
-                            modifier = Modifier.size(11.dp),
+                            modifier = Modifier.size(12.dp),
                         )
                         Text(
                             text = agent.remoteHost,
-                            style = MaterialTheme.typography.labelSmall,
+                            style = MaterialTheme.typography.bodySmall,
                             color = colors.foregroundTertiary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,

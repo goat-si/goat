@@ -117,6 +117,7 @@ data class ThreadListItemMetadata(
     val isRemoteDelegatedChild: Boolean = false,
     val directParentThreadId: String? = null,
     val lineageRelationship: String? = null,
+    val isWorkerKind: Boolean = false,
 )
 
 /**

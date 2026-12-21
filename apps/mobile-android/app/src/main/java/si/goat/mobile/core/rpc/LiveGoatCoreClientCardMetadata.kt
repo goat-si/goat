@@ -241,6 +241,7 @@ internal object LiveGoatCoreClientCardMetadata {
             isRemoteDelegatedChild = isRemoteDelegatedChild,
             directParentThreadId = directParentThreadId,
             lineageRelationship = lineageRelationship,
+            isWorkerKind = kindRaw == "worker",
         )
     }
 

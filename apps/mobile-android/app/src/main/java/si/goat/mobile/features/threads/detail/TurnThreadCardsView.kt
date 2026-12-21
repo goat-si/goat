@@ -37,7 +37,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import si.goat.mobile.R
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.designsystem.theme.GoatColorTokens
@@ -51,6 +54,8 @@ import si.goat.mobile.features.threads.threadChildKindIcon
 private const val TURN_THREAD_CARDS_VISIBLE_LIMIT = 3
 private val TURN_CARD_SHAPE = RoundedCornerShape(10.dp)
 private val TURN_CARD_ICON_BOX_SHAPE = RoundedCornerShape(8.dp)
+private val EmptyTurnCardMetadataFlow: StateFlow<Map<String, ThreadListItemMetadata>> = MutableStateFlow(emptyMap())
+private val EmptyTurnCardWorkspaceFlow: StateFlow<WorkspaceSnapshot?> = MutableStateFlow(null)
 
 /**
  * Inline child/launch cards rendered after a turn's answer, faithfully porting Desktop
@@ -60,6 +65,7 @@ private val TURN_CARD_ICON_BOX_SHAPE = RoundedCornerShape(8.dp)
  */
 @Composable
 internal fun TurnThreadCardsView(
+    runId: String,
     targets: List<TurnThreadCardTarget>,
     workspaceFlow: StateFlow<WorkspaceSnapshot>?,
     metadataFlow: StateFlow<Map<String, ThreadListItemMetadata>>?,
@@ -68,11 +74,23 @@ internal fun TurnThreadCardsView(
     modifier: Modifier = Modifier,
 ) {
     if (targets.isEmpty()) return
-    val workspace = workspaceFlow?.collectAsStateWithLifecycle()?.value
-    val metadata = metadataFlow?.collectAsStateWithLifecycle()?.value.orEmpty()
-    var showAll by remember(targets) { mutableStateOf(false) }
-    val shown = if (showAll) targets else targets.take(TURN_THREAD_CARDS_VISIBLE_LIMIT)
-    val hidden = (targets.size - shown.size).coerceAtLeast(0)
+    // Key showAll by runId so live target updates don't collapse an expanded card list.
+    var showAll by remember(runId) { mutableStateOf(false) }
+    val initialPresentations = remember(targets, workspaceFlow, metadataFlow, currentEnvironmentId) {
+        val ws = workspaceFlow?.value
+        val meta = metadataFlow?.value.orEmpty()
+        targets.map { resolveTurnThreadCardPresentation(it, ws, meta, currentEnvironmentId) }
+    }
+    val presentationsFlow = remember(targets, workspaceFlow, metadataFlow, currentEnvironmentId) {
+        val wsFlow = workspaceFlow ?: EmptyTurnCardWorkspaceFlow
+        val metaFlow = metadataFlow ?: EmptyTurnCardMetadataFlow
+        combine(wsFlow, metaFlow) { ws, meta ->
+            targets.map { resolveTurnThreadCardPresentation(it, ws, meta, currentEnvironmentId) }
+        }.distinctUntilChanged()
+    }
+    val presentations by presentationsFlow.collectAsStateWithLifecycle(initialValue = initialPresentations)
+    val shown = if (showAll) presentations else presentations.take(TURN_THREAD_CARDS_VISIBLE_LIMIT)
+    val hidden = (presentations.size - shown.size).coerceAtLeast(0)
     val colors = GoatTheme.colors
 
     Column(
@@ -81,15 +99,7 @@ internal fun TurnThreadCardsView(
             .padding(top = 6.dp, bottom = 4.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        shown.forEach { target ->
-            val presentation = remember(target, workspace, metadata, currentEnvironmentId) {
-                resolveTurnThreadCardPresentation(
-                    target = target,
-                    workspace = workspace,
-                    metadata = metadata,
-                    currentEnvironmentId = currentEnvironmentId,
-                )
-            }
+        shown.forEach { presentation ->
             TurnThreadCardItem(
                 presentation = presentation,
                 colors = colors,
@@ -132,6 +142,8 @@ private fun TurnThreadCardItem(
     val detailLine = when {
         presentation.isDeleted -> stringResource(R.string.turn_thread_card_deleted)
         !presentation.detailExcerpt.isNullOrBlank() -> presentation.detailExcerpt
+        presentation.openTargetId == null && !presentation.hostLabel.isNullOrBlank() ->
+            stringResource(R.string.turn_thread_card_on_host, presentation.hostLabel)
         !presentation.hostLabel.isNullOrBlank() -> "${presentation.hostLabel} · $startedFallback"
         else -> startedFallback
     }
@@ -227,12 +239,12 @@ private fun TurnThreadCardItem(
                                 imageVector = Icons.Outlined.Computer,
                                 contentDescription = null,
                                 tint = colors.foregroundTertiary,
-                                modifier = Modifier.size(11.dp),
+                                modifier = Modifier.size(12.dp),
                             )
                             Text(
                                 text = presentation.hostLabel,
-                                fontSize = 11.sp,
-                                lineHeight = 14.sp,
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
                                 color = colors.foregroundTertiary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -242,7 +254,7 @@ private fun TurnThreadCardItem(
                     Text(
                         text = detailLine,
                         fontSize = 12.sp,
-                        lineHeight = 16.sp,
+                        lineHeight = 17.sp,
                         color = colors.foregroundMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -265,7 +277,7 @@ private fun TurnThreadCardItem(
                     Text(
                         text = statusLabel,
                         fontSize = 12.sp,
-                        lineHeight = 16.sp,
+                        lineHeight = 17.sp,
                         color = colors.foregroundMuted,
                         maxLines = 1,
                     )
