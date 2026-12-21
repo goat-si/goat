@@ -1,0 +1,498 @@
+//! Per-socket `terminal_ws.binary/1` (`T1`) negotiation state, combined `transport_negotiate`
+//! framing, atomic grant validation, and fail-closed inbound `T1` demultiplexing (`#6884`).
+
+use std::collections::HashSet;
+use std::sync::atomic::Ordering;
+
+use goat2_client_core::domains::terminal::{
+    TERMINAL_WS_BINARY_CAP, decode_terminal_output, is_terminal_binary_frame,
+};
+use goat2_contracts::{CLIENT_WS_ZSTD_CAP, CLIENT_WS_ZSTD_DICT_CAP, CLIENT_WS_ZSTD_DICT_PREFIX};
+use goat2_mobile_transport::capability::{CODEC_SCHEMA_BINARY_V1, FLOW_CREDIT_WINDOW_V1};
+use goat2_mobile_transport::pen::client::{
+    InboundBinaryOutcome, InboundBinaryProcessor, MAX_WS_FRAME_BYTES, OutboundWsFrame,
+    SocketNegotiationState, ZstdGrantMode,
+};
+use goat2_mobile_transport::pen::wire::close_code;
+use serde_json::{Value, json};
+
+use super::manager::guard_ffi;
+use super::{PenTransportError, PenTransportManager};
+
+const MAX_REQ_ID_BYTES: usize = 128;
+
+/// Per-socket state tracking `terminal_ws.binary/1` alongside [`SocketNegotiationState`].
+///
+/// Lock order invariant: ALWAYS lock `slot.negotiation` BEFORE `slot.terminal_binary`.
+#[derive(Debug, Default)]
+pub(super) struct TerminalBinaryNegotiation {
+    offered_req_id: Option<String>,
+    offered_terminal_binary: bool,
+    offered_zstd: bool,
+    offered_zstd_dict: bool,
+    offered_schema_binary: bool,
+    granted: bool,
+}
+
+impl TerminalBinaryNegotiation {
+    pub(super) fn has_offered_or_granted(&self) -> bool {
+        self.offered_req_id.is_some() || self.granted
+    }
+
+    pub(super) fn is_granted(&self) -> bool {
+        self.granted
+    }
+
+    pub(super) fn withdraw_offer(&mut self, req_id: &str) {
+        if self.offered_req_id.as_deref() == Some(req_id) {
+            self.offered_req_id = None;
+            self.offered_terminal_binary = false;
+            self.offered_zstd = false;
+            self.offered_zstd_dict = false;
+            self.offered_schema_binary = false;
+        }
+    }
+}
+
+/// Records one combined (or T1-only) `transport_negotiate` offer atomically across
+/// `SocketNegotiationState` and `TerminalBinaryNegotiation`, returning the JSON text frame.
+pub(super) fn record_transport_capabilities_offer(
+    neg: &mut SocketNegotiationState,
+    term: &mut TerminalBinaryNegotiation,
+    req_id: String,
+    include_zstd: bool,
+    include_schema_binary: bool,
+    include_terminal_binary: bool,
+) -> Result<String, PenTransportError> {
+    if req_id.is_empty() || req_id.len() > MAX_REQ_ID_BYTES {
+        return Err(PenTransportError::InvalidArgument {
+            reason: format!("offer reqId must be 1..={MAX_REQ_ID_BYTES} bytes"),
+        });
+    }
+    if !include_zstd && !include_schema_binary && !include_terminal_binary {
+        return Err(PenTransportError::InvalidArgument {
+            reason: "at least one transport capability must be offered".into(),
+        });
+    }
+    if term.has_offered_or_granted()
+        || neg.schema_binary_granted()
+        || neg.zstd_mode() != ZstdGrantMode::Off
+    {
+        return Err(PenTransportError::InvalidArgument {
+            reason: "transport already offered".into(),
+        });
+    }
+
+    let base_frame = if include_zstd {
+        Some(
+            neg.record_zstd_offer(req_id.clone(), include_schema_binary)
+                .map_err(|e| PenTransportError::InvalidArgument {
+                    reason: e.to_string(),
+                })?,
+        )
+    } else if include_schema_binary {
+        Some(
+            neg.record_schema_binary_offer(req_id.clone())
+                .map_err(|e| PenTransportError::InvalidArgument {
+                    reason: e.to_string(),
+                })?,
+        )
+    } else {
+        None
+    };
+
+    let frame = match base_frame {
+        Some(raw) if include_terminal_binary => {
+            let mut val: Value = serde_json::from_str(&raw).map_err(|e| {
+                neg.withdraw_offer(&req_id);
+                PenTransportError::Internal {
+                    reason: format!("invalid transport_negotiate frame: {e}"),
+                }
+            })?;
+            if let Some(arr) = val.get_mut("offer").and_then(Value::as_array_mut) {
+                arr.push(Value::String(TERMINAL_WS_BINARY_CAP.to_owned()));
+            }
+            val.to_string()
+        }
+        Some(raw) => raw,
+        None => json!({
+            "type": "transport_negotiate",
+            "reqId": req_id,
+            "offer": [TERMINAL_WS_BINARY_CAP],
+        })
+        .to_string(),
+    };
+
+    if include_terminal_binary {
+        term.offered_req_id = Some(req_id);
+        term.offered_terminal_binary = true;
+        term.offered_zstd = include_zstd;
+        term.offered_zstd_dict = include_zstd;
+        term.offered_schema_binary = include_schema_binary;
+    }
+    Ok(frame)
+}
+
+/// Synchronously observes an inbound `transport_negotiated` JSON text frame BEFORE reading the
+/// next WebSocket frame, validating combined `Z1`/`SchemaBinary`/`terminal_ws.binary/1` grants
+/// atomically and enforcing mutual exclusion between SchemaBinary and `terminal_ws.binary/1`.
+pub(super) fn observe_socket_text_grant(
+    neg: &mut SocketNegotiationState,
+    term: &mut TerminalBinaryNegotiation,
+    text: &str,
+) {
+    let Some(expected_req_id) = term.offered_req_id.clone() else {
+        neg.observe_text_grant(text);
+        return;
+    };
+    if !text.contains("transport_negotiated") {
+        return;
+    }
+    #[derive(serde::Deserialize)]
+    struct Reply {
+        #[serde(rename = "type")]
+        msg_type: String,
+        #[serde(rename = "reqId")]
+        req_id: String,
+        #[serde(default)]
+        granted: Vec<String>,
+        #[serde(default)]
+        error: Option<String>,
+        #[serde(default, rename = "dictMismatch")]
+        dict_mismatch: bool,
+    }
+    let Ok(reply) = serde_json::from_str::<Reply>(text) else {
+        return;
+    };
+    if reply.msg_type != "transport_negotiated" || reply.req_id != expected_req_id {
+        return;
+    }
+
+    // Consume pending offer slot regardless of grant validity (matches SocketNegotiationState).
+    let offered_terminal = term.offered_terminal_binary;
+    let offered_zstd = term.offered_zstd;
+    let offered_zstd_dict = term.offered_zstd_dict;
+    let offered_sb = term.offered_schema_binary;
+    term.offered_req_id = None;
+    term.offered_terminal_binary = false;
+    term.offered_zstd = false;
+    term.offered_zstd_dict = false;
+    term.offered_schema_binary = false;
+
+    if reply.error.is_some() {
+        neg.withdraw_offer(&expected_req_id);
+        return;
+    }
+
+    // Reject any grant containing a token this socket never offered.
+    let mut offered_set = HashSet::<&str>::new();
+    if offered_terminal {
+        offered_set.insert(TERMINAL_WS_BINARY_CAP);
+    }
+    if offered_zstd {
+        offered_set.insert(CLIENT_WS_ZSTD_CAP);
+    }
+    if offered_zstd_dict {
+        offered_set.insert(CLIENT_WS_ZSTD_DICT_CAP);
+    }
+    if offered_sb {
+        offered_set.insert(CODEC_SCHEMA_BINARY_V1);
+        offered_set.insert(FLOW_CREDIT_WINDOW_V1);
+    }
+    if reply
+        .granted
+        .iter()
+        .any(|t| !offered_set.contains(t.as_str()))
+    {
+        neg.withdraw_offer(&expected_req_id);
+        return;
+    }
+
+    let granted_terminal = reply.granted.iter().any(|t| t == TERMINAL_WS_BINARY_CAP);
+    let granted_sb_codec = reply.granted.iter().any(|t| t == CODEC_SCHEMA_BINARY_V1);
+    let granted_sb_flow = reply.granted.iter().any(|t| t == FLOW_CREDIT_WINDOW_V1);
+    let granted_sb_pair = granted_sb_codec && granted_sb_flow;
+
+    // Host invariant (`transport_negotiation.rs:172`): SchemaBinary S2 framing and T1 binary PTY
+    // framing are mutually exclusive. Fail closed atomically if a host grants both.
+    if granted_terminal && granted_sb_pair {
+        neg.withdraw_offer(&expected_req_id);
+        return;
+    }
+
+    // Validate zstd + dict consistency atomically before activating terminal_ws.binary/1 so a
+    // malformed combined grant never partially activates T1.
+    let granted_zstd = reply.granted.iter().any(|t| t == CLIENT_WS_ZSTD_CAP);
+    let dict_tokens: Vec<&str> = reply
+        .granted
+        .iter()
+        .map(String::as_str)
+        .filter(|t| t.starts_with(CLIENT_WS_ZSTD_DICT_PREFIX))
+        .collect();
+    if !dict_tokens.is_empty() && !granted_zstd {
+        neg.withdraw_offer(&expected_req_id);
+        return;
+    }
+    let has_unexpected_dict = dict_tokens.len() != 1 || dict_tokens[0] != CLIENT_WS_ZSTD_DICT_CAP;
+    if !reply.dict_mismatch && granted_zstd && !dict_tokens.is_empty() && has_unexpected_dict {
+        neg.withdraw_offer(&expected_req_id);
+        return;
+    }
+
+    // Strip `terminal_ws.binary/1` when forwarding to `SocketNegotiationState` (which does not
+    // know about `terminal_ws.binary/1`), while keeping the original text intact for listeners.
+    if offered_zstd || offered_sb {
+        let filtered_granted: Vec<&str> = reply
+            .granted
+            .iter()
+            .map(String::as_str)
+            .filter(|t| *t != TERMINAL_WS_BINARY_CAP)
+            .collect();
+        let filtered_reply = json!({
+            "type": "transport_negotiated",
+            "reqId": expected_req_id,
+            "granted": filtered_granted,
+            "dictMismatch": reply.dict_mismatch,
+        })
+        .to_string();
+        neg.observe_text_grant(&filtered_reply);
+    }
+
+    if granted_terminal && !neg.schema_binary_granted() {
+        term.granted = true;
+    }
+}
+
+/// Demultiplexes an inbound WebSocket binary frame across speech PCM16, `T1` (`terminal_ws.binary/1`),
+/// `Z1` (`client_ws.zstd/1`), and `GSB1` (SchemaBinary) with strict fail-closed close codes.
+pub(super) fn decode_inbound_binary_frame(
+    neg: &mut SocketNegotiationState,
+    term: &TerminalBinaryNegotiation,
+    socket_id: &str,
+    is_speech: bool,
+    payload: &[u8],
+    processor: &dyn InboundBinaryProcessor,
+) -> (InboundBinaryOutcome, Option<Vec<u8>>) {
+    if is_speech {
+        return neg.decode_inbound_binary(socket_id, true, payload, processor);
+    }
+    if is_terminal_binary_frame(payload) {
+        if !term.is_granted() {
+            return (
+                InboundBinaryOutcome::Reject {
+                    close_code: close_code::UNSUPPORTED_DATA,
+                    reason: "terminal_ws.binary/1 was not negotiated on this socket".into(),
+                },
+                None,
+            );
+        }
+        return match decode_terminal_output(payload) {
+            Ok(_) => (
+                InboundBinaryOutcome::PassThroughBinary(payload.to_vec()),
+                None,
+            ),
+            Err(err) => (
+                InboundBinaryOutcome::Reject {
+                    close_code: err.ws_close_code(),
+                    reason: err.to_string(),
+                },
+                None,
+            ),
+        };
+    }
+
+    let (outcome, ack) = neg.decode_inbound_binary(socket_id, false, payload, processor);
+    if term.is_granted()
+        && !payload.starts_with(b"Z1")
+        && !payload.starts_with(b"GSB1")
+        && matches!(
+            outcome,
+            InboundBinaryOutcome::Reject {
+                close_code: close_code::UNSUPPORTED_DATA,
+                ..
+            }
+        )
+    {
+        return (
+            InboundBinaryOutcome::Reject {
+                close_code: 1002,
+                reason: "unknown binary frame magic".into(),
+            },
+            None,
+        );
+    }
+    (outcome, ack)
+}
+
+impl PenTransportManager {
+    pub(super) fn offer_transport_capabilities_inner(
+        &self,
+        socket_id: String,
+        req_id: String,
+        include_zstd: bool,
+        include_schema_binary: bool,
+        include_terminal_binary: bool,
+    ) -> Result<(), PenTransportError> {
+        guard_ffi(Some(&self.inner.panics_caught), || {
+            if include_zstd
+                && !self
+                    .inner
+                    .binary_processor
+                    .as_ref()
+                    .is_some_and(|p| p.supports_zstd())
+            {
+                return Err(PenTransportError::NotNegotiated {
+                    reason: "zstd binary processor is not installed".into(),
+                });
+            }
+            let slot = self.lookup_active_slot(&socket_id)?;
+            if slot.is_speech {
+                return Err(PenTransportError::InvalidArgument {
+                    reason: "transport negotiation is not supported on speech sockets".into(),
+                });
+            }
+            let frame = {
+                let mut neg = slot.negotiation.lock().unwrap_or_else(|e| e.into_inner());
+                let mut term = slot
+                    .terminal_binary
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                record_transport_capabilities_offer(
+                    &mut neg,
+                    &mut term,
+                    req_id.clone(),
+                    include_zstd,
+                    include_schema_binary,
+                    include_terminal_binary,
+                )?
+            };
+            if let Err(e) = slot.outbound.try_push(OutboundWsFrame::Text(frame)) {
+                let mut neg = slot.negotiation.lock().unwrap_or_else(|e| e.into_inner());
+                let mut term = slot
+                    .terminal_binary
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                neg.withdraw_offer(&req_id);
+                term.withdraw_offer(&req_id);
+                return Err(PenTransportError::QueueFull {
+                    reason: e.to_string(),
+                });
+            }
+            self.inner.total_frames_out.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        })
+    }
+
+    pub(super) fn is_terminal_binary_granted_inner(&self, socket_id: String) -> bool {
+        guard_ffi(Some(&self.inner.panics_caught), || {
+            let Ok(slot) = self.lookup_active_slot(&socket_id) else {
+                return Ok(false);
+            };
+            Ok(slot
+                .terminal_binary
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_granted())
+        })
+        .unwrap_or(false)
+    }
+
+    pub(super) fn send_terminal_input_inner(
+        &self,
+        socket_id: String,
+        terminal_id: String,
+        data: String,
+        thread_id: Option<String>,
+        machine_node_id: Option<String>,
+        machine_name: Option<String>,
+    ) -> Result<(), PenTransportError> {
+        guard_ffi(Some(&self.inner.panics_caught), || {
+            let slot = self.lookup_active_slot(&socket_id)?;
+            if slot.is_speech {
+                return Err(PenTransportError::InvalidArgument {
+                    reason: "terminal_input is not supported on speech sockets".into(),
+                });
+            }
+            let frame = super::pen_encode_terminal_input_frame(
+                terminal_id,
+                data,
+                thread_id,
+                machine_node_id,
+                machine_name,
+            )?;
+            if frame.len() > MAX_WS_FRAME_BYTES {
+                return Err(PenTransportError::InvalidArgument {
+                    reason: format!("terminal_input exceeds {MAX_WS_FRAME_BYTES} bytes"),
+                });
+            }
+            slot.outbound
+                .try_push(OutboundWsFrame::Text(frame))
+                .map_err(|e| PenTransportError::QueueFull {
+                    reason: e.to_string(),
+                })?;
+            self.inner.total_frames_out.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn insert_test_active_slot_with_listener(
+        &self,
+        socket_id: &str,
+        is_speech: bool,
+        listener: std::sync::Arc<dyn super::PenSocketListener>,
+    ) -> std::sync::Arc<super::manager::SocketSlot> {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::{Arc, Mutex};
+        use tokio::sync::{Notify, watch};
+
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        let (redial_tx, redial_rx) = watch::channel(false);
+        let slot = Arc::new(super::manager::SocketSlot {
+            socket_id: socket_id.to_owned(),
+            generation: 1,
+            is_speech,
+            listener,
+            phase: Mutex::new(super::manager::SlotPhase::Active),
+            path_kind: Mutex::new(super::PenPathKind::Direct),
+            callback_gate: Mutex::new(super::callback_dispatch::CallbackOrderGate::default()),
+            closed: AtomicBool::new(false),
+            cancel: Arc::new(Notify::new()),
+            canceled_flag: Arc::new(AtomicBool::new(false)),
+            cancel_tx,
+            cancel_rx,
+            outbound: Arc::new(goat2_mobile_transport::pen::client::BoundedOutboundQueue::new()),
+            negotiation: Arc::new(Mutex::new(SocketNegotiationState::default())),
+            terminal_binary: Mutex::new(TerminalBinaryNegotiation::default()),
+            relay: Mutex::new(None),
+            redial_tx,
+            redial_rx,
+            terminal: Mutex::new(None),
+        });
+        let mut st = self.inner.state.lock().expect("manager state lock");
+        st.slots.insert(socket_id.to_owned(), Arc::clone(&slot));
+        st.active_sockets += 1;
+        slot
+    }
+
+    #[cfg(test)]
+    pub(super) fn debug_inner(&self) -> std::sync::Arc<super::manager::ManagerInner> {
+        std::sync::Arc::clone(&self.inner)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn drain_test_outbound_text(&self, socket_id: &str) -> Vec<String> {
+        use futures_util::FutureExt as _;
+        let slot = self
+            .lookup_active_slot(socket_id)
+            .expect("test active slot");
+        let count = slot.outbound.queued_frames();
+        let mut out = Vec::with_capacity(count);
+        for _ in 0..count {
+            if let Some(Some(OutboundWsFrame::Text(t))) = slot.outbound.pop().now_or_never() {
+                out.push(t);
+            }
+        }
+        out
+    }
+}

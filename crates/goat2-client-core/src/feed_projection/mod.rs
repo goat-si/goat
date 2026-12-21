@@ -8,11 +8,14 @@
 pub mod board;
 pub mod log_lines;
 pub mod pagination;
+pub mod replay_gap;
 pub mod requests;
 pub mod turn_items;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_replay_gap;
 
 use crate::indexes::js_trim;
 use thiserror::Error;
@@ -49,9 +52,16 @@ pub use log_lines::{
     extract_inherited_input_role,
 };
 pub use pagination::{
-    HistoryPaginationState, PaginationNextAction, ProjectedEngineDriver, ProjectedFoldedTurn,
-    ProjectedInheritedHistory, ProjectedNativeAgentSummary, ProjectedThreadCaughtUp,
-    compute_history_pagination_state, project_thread_caught_up,
+    HISTORY_BACKFILL_MAX_LIMIT, HistoryPaginationState, PaginationNextAction,
+    ProjectedEngineDriver, ProjectedFoldedTurn, ProjectedHistoryBackfill,
+    ProjectedInheritedHistory, ProjectedNativeAgentSummary, ProjectedReplayGap,
+    ProjectedThreadCaughtUp, advance_replay_gap, compute_history_pagination_state,
+    merge_replay_gap, project_history_backfill, project_thread_caught_up,
+};
+pub use replay_gap::{
+    DEFAULT_HISTORY_BACKFILL_LIMIT, HistoryBackfillApplyOutcome, HistoryBackfillCommand,
+    MAX_TRACKED_BACKFILL_SESSIONS, ReplayBackfillError, ThreadBackfillState,
+    ThreadReplayBackfillStore, build_history_backfill_wire_json, should_offer_allow_replay_gap,
 };
 pub use requests::{
     ProjectedApprovalOption, ProjectedDecisionOption, ProjectedHandoffTarget, ProjectedInboxItem,
