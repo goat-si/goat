@@ -1,8 +1,11 @@
 package si.goat.mobile.features.threads.detail
 
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.onLongClick
 import si.goat.mobile.core.media.MessageAttachmentRef
 import si.goat.mobile.core.media.TurnArtifactTarget
 import si.goat.mobile.features.richcontent.TurnArtifactChips
@@ -104,7 +107,6 @@ data class ThreadUserMessageFooter(
  * User message: the bubble, then a right-aligned row with the intent badge, the time (or "Pending"), the pending edit
  * button and copy; a waiting message adds its reason and Retry below (RN `renderMessageEntry.tsx:527-585`).
  */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun ThreadUserMessageRow(
     item: ThreadFeedItem,
@@ -114,6 +116,7 @@ internal fun ThreadUserMessageRow(
     onOpenActions: (() -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
+    val haptic = LocalHapticFeedback.current
     val splitInstructions = remember(item.body) { StandingInstructionsParser.split(item.body) }
     val displayBody = splitInstructions.text
     val copyText = displayBody.ifBlank { item.body }
@@ -128,10 +131,21 @@ internal fun ThreadUserMessageRow(
                     .background(colors.groupedCard, RoundedCornerShape(UserBubbleRadius))
                     .then(
                         if (onOpenActions != null) {
-                            Modifier.combinedClickable(
-                                onClick = {},
-                                onLongClick = onOpenActions,
-                            )
+                            Modifier
+                                .pointerInput(onOpenActions) {
+                                    detectTapGestures(
+                                        onLongPress = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onOpenActions()
+                                        },
+                                    )
+                                }
+                                .semantics {
+                                    onLongClick(label = "Message actions") {
+                                        onOpenActions()
+                                        true
+                                    }
+                                }
                         } else {
                             Modifier
                         },
@@ -239,7 +253,6 @@ data class ThreadAssistantFooter(
  * (RN `renderMessageEntry.tsx:85-93,600-683`). Streaming text is read in a leaf so the row does not recompose
  * per token.
  */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun ThreadAssistantMessageRow(
     item: ThreadFeedItem,
@@ -255,15 +268,27 @@ internal fun ThreadAssistantMessageRow(
     onOpenActions: (() -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
+    val haptic = LocalHapticFeedback.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .then(
                 if (onOpenActions != null) {
-                    Modifier.combinedClickable(
-                        onClick = {},
-                        onLongClick = onOpenActions,
-                    )
+                    Modifier
+                        .pointerInput(onOpenActions) {
+                            detectTapGestures(
+                                onLongPress = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onOpenActions()
+                                },
+                            )
+                        }
+                        .semantics {
+                            onLongClick(label = "Message actions") {
+                                onOpenActions()
+                                true
+                            }
+                        }
                 } else {
                     Modifier
                 },

@@ -59,7 +59,13 @@ import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.threads.ThreadExtendedActionsClient
 import si.goat.mobile.features.threads.ThreadFeedItem
-import si.goat.mobile.features.threads.ThreadRunBoundary
+
+/** Sibling branch target for `switch_branch` (`W5-P1-5`). */
+data class ThreadSiblingBranchOption(
+    val targetRunId: String,
+    val label: String,
+    val isActive: Boolean = false,
+)
 
 /**
  * Long-press and action-bar actions for normal thread user and assistant messages (`W5-P1-5`),
@@ -291,14 +297,14 @@ internal fun ThreadMessageActionSheetHost(
     var switchBranchOpen by remember { mutableStateOf(false) }
 
     if (target != null) {
-        val hasMultipleRuns = actions.runBoundaries.size > 1
-        val available = remember(target, actions, hasMultipleRuns) {
+        val hasSwitchableSiblingBranch = actions.siblingBranches.any { !it.isActive && it.targetRunId.isNotBlank() }
+        val available = remember(target, actions, hasSwitchableSiblingBranch) {
             if (target.isUser) {
                 ThreadMessageActionsResolver.actionsForUserMessage(
                     item = target.item.copy(runId = target.runId ?: target.item.runId),
                     canOperate = actions.canOperateThread,
                     canEditAndResend = actions.onEditAndResend != null,
-                    canSwitchBranch = actions.onSwitchBranch != null && hasMultipleRuns,
+                    canSwitchBranch = actions.onSwitchBranch != null && hasSwitchableSiblingBranch,
                     canQuote = actions.onQuoteReply != null,
                 )
             } else {
@@ -308,7 +314,7 @@ internal fun ThreadMessageActionSheetHost(
                     canOperate = actions.canOperateThread,
                     canFork = actions.onFork != null,
                     canPreCompactFork = actions.onPreCompactFork != null,
-                    canSwitchBranch = actions.onSwitchBranch != null && hasMultipleRuns,
+                    canSwitchBranch = actions.onSwitchBranch != null && hasSwitchableSiblingBranch,
                     canQuote = actions.onQuoteReply != null,
                 )
             }
@@ -358,9 +364,9 @@ internal fun ThreadMessageActionSheetHost(
         )
     }
 
-    if (switchBranchOpen && actions.runBoundaries.isNotEmpty()) {
+    if (switchBranchOpen && actions.siblingBranches.any { !it.isActive && it.targetRunId.isNotBlank() }) {
         ThreadSwitchBranchSheet(
-            boundaries = actions.runBoundaries,
+            branches = actions.siblingBranches,
             onSelectRun = { runId ->
                 switchBranchOpen = false
                 actions.onSwitchBranch?.invoke(runId)
@@ -525,7 +531,7 @@ private fun ThreadEditAndResendDialog(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ThreadSwitchBranchSheet(
-    boundaries: List<ThreadRunBoundary>,
+    branches: List<ThreadSiblingBranchOption>,
     onSelectRun: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -547,12 +553,14 @@ private fun ThreadSwitchBranchSheet(
                     .semantics { heading() },
             )
             HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
-            boundaries.asReversed().forEachIndexed { idx, boundary ->
+            branches.forEachIndexed { idx, branch ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = GoatTokens.MinTouchTarget)
-                        .clickable(role = Role.Button) { onSelectRun(boundary.runId) }
+                        .clickable(enabled = !branch.isActive, role = Role.Button) {
+                            onSelectRun(branch.targetRunId)
+                        }
                         .padding(horizontal = 20.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -560,16 +568,16 @@ private fun ThreadSwitchBranchSheet(
                     Icon(
                         imageVector = Icons.Outlined.AccountTree,
                         contentDescription = null,
-                        tint = colors.foregroundMuted,
+                        tint = if (branch.isActive) colors.foreground else colors.foregroundMuted,
                         modifier = Modifier.size(18.dp),
                     )
                     Text(
-                        text = "Run ${boundaries.size - idx} · ${boundary.runId.take(12)}",
+                        text = if (branch.isActive) "${branch.label} (active)" else branch.label,
                         style = MaterialTheme.typography.bodyLarge,
-                        color = colors.foreground,
+                        color = if (branch.isActive) colors.foregroundMuted else colors.foreground,
                     )
                 }
-                if (idx < boundaries.lastIndex) {
+                if (idx < branches.lastIndex) {
                     HorizontalDivider(
                         thickness = GoatTokens.BorderWidth,
                         color = colors.divider,

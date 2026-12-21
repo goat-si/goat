@@ -1,33 +1,11 @@
 package si.goat.mobile.features.threads.detail
 
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.SmartToy
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -37,18 +15,47 @@ import kotlinx.coroutines.flow.map
 import org.json.JSONObject
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-import si.goat.mobile.core.models.BotSummary
+import si.goat.mobile.core.auth.NewTaskContextWireCodec
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
-import si.goat.mobile.designsystem.theme.GoatTheme
-import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.liveview.overlay.Wave11FThreadSurfaces
+import si.goat.mobile.features.threads.GoalControlAction
 import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.ThreadRunBoundary
 import si.goat.mobile.features.threads.ThreadsListClient
 import si.goat.mobile.navigation.GoatThreadRef
+
+/** Active goal lifecycle state for gating Pause / Resume / Clear goal menu rows (`W5-P1-4`). */
+enum class ThreadGoalMenuState { NONE, ACTIVE, PAUSED }
+
+internal data class ThreadGoalMenuActions(
+    val onPauseGoal: (() -> Unit)? = null,
+    val onResumeGoal: (() -> Unit)? = null,
+    val onClearGoal: (() -> Unit)? = null,
+)
+
+internal fun resolveDefaultGoalMenuActions(
+    canControlGoal: Boolean,
+    goalState: ThreadGoalMenuState,
+    onControl: (GoalControlAction) -> Unit,
+): ThreadGoalMenuActions {
+    if (!canControlGoal) return ThreadGoalMenuActions()
+    return when (goalState) {
+        ThreadGoalMenuState.NONE -> ThreadGoalMenuActions()
+        ThreadGoalMenuState.ACTIVE -> ThreadGoalMenuActions(
+            onPauseGoal = { onControl(GoalControlAction.PAUSE) },
+            onResumeGoal = null,
+            onClearGoal = { onControl(GoalControlAction.CLEAR) },
+        )
+        ThreadGoalMenuState.PAUSED -> ThreadGoalMenuActions(
+            onPauseGoal = null,
+            onResumeGoal = { onControl(GoalControlAction.RESUME) },
+            onClearGoal = { onControl(GoalControlAction.CLEAR) },
+        )
+    }
+}
 
 /**
  * Parses all runnable scripts from repository `goat.json` content (`W5-P1-4`), applying RN
@@ -94,6 +101,10 @@ private data class CachedScripts(val loadedAtMs: Long, val scripts: List<ThreadP
 private val projectScriptsCache = ConcurrentHashMap<String, CachedScripts>()
 private const val PROJECT_SCRIPTS_TTL_MS = 60_000L
 
+internal fun clearProjectScriptsCacheForTest() {
+    projectScriptsCache.clear()
+}
+
 internal suspend fun loadThreadProjectScriptsCached(
     coreClient: GoatCoreClient,
     threadKey: String,
@@ -102,15 +113,57 @@ internal suspend fun loadThreadProjectScriptsCached(
     nowMs: Long = System.currentTimeMillis(),
 ): List<ThreadProjectScript> {
     val root = workspaceRoot?.trim()?.takeIf { it.isNotEmpty() } ?: return emptyList()
-    val cacheKey = "${environmentId.trim()}|$root"
+    val env = environmentId.trim()
+    val cacheKey = "$env|$root"
     projectScriptsCache[cacheKey]?.takeIf { nowMs - it.loadedAtMs < PROJECT_SCRIPTS_TTL_MS }?.let { return it.scripts }
+
+    val rpc = coreClient as? LiveViewHostRpc
+    if (rpc != null) {
+        val rawTid = HostScopedThreadId.parse(threadKey, env).threadId.trim()
+        val envCatalog = coreClient.newTaskCatalog.value.environment(env)
+        val fleet = envCatalog?.fleet
+        val isFleetRemote = fleet != null
+        val transportEnv = fleet?.transportEnvironmentId?.trim()?.takeIf { it.isNotEmpty() } ?: env
+        val params = JSONObject()
+            .put("cwd", root)
+            .put("relativePath", "goat.json")
+            .put("allowMissing", true)
+            .apply {
+                if (rawTid.isNotEmpty()) put("threadId", rawTid)
+                if (isFleetRemote && NewTaskContextWireCodec.isValidMachineNodeId(env)) {
+                    val label = envCatalog?.label?.trim()?.takeIf { it.isNotEmpty() } ?: env
+                    put("machine", JSONObject().put("nodeId", env).put("name", label))
+                }
+            }
+        val res = runCatching {
+            rpc.performLiveViewRpc(
+                environmentId = transportEnv.takeIf { it.isNotBlank() },
+                method = "workspace_read_file",
+                params = params,
+                clientRequestId = "crq-${UUID.randomUUID()}",
+            )
+        }.getOrNull() ?: return emptyList()
+        if (res !is CoreValueResult.Success) {
+            // Never cache transient transport/host failures.
+            return emptyList()
+        }
+        val json = runCatching { JSONObject(res.value) }.getOrNull() ?: return emptyList()
+        val fileObj = json.optJSONObject("workspaceFile") ?: json
+        if (!fileObj.optBoolean("exists", true)) {
+            projectScriptsCache[cacheKey] = CachedScripts(nowMs, emptyList())
+            return emptyList()
+        }
+        val content = fileObj.optString("contents", "").ifEmpty { fileObj.optString("content", "") }
+        val parsed = parseAllProjectScriptsFromGoatJson(content)
+        projectScriptsCache[cacheKey] = CachedScripts(nowMs, parsed)
+        return parsed
+    }
+
     val preview = runCatching { coreClient.loadFilePreview(threadKey, "goat.json", 1, 200) }.getOrNull()
-    val content = (preview as? CoreValueResult.Success)
-        ?.value
-        ?.slice
-        ?.lines
-        ?.joinToString("\n") { it.text }
-        .orEmpty()
+    if (preview !is CoreValueResult.Success) {
+        return emptyList()
+    }
+    val content = preview.value.slice?.lines?.joinToString("\n") { it.text }.orEmpty()
     val parsed = parseAllProjectScriptsFromGoatJson(content)
     projectScriptsCache[cacheKey] = CachedScripts(nowMs, parsed)
     return parsed
@@ -123,106 +176,6 @@ internal suspend fun loadThreadLiveTerminalCount(
     val snapshot = runCatching { coreClient.loadTerminalSnapshot(threadKey) }.getOrNull()
         as? CoreValueResult.Success ?: return 0
     return snapshot.value.sessions.count { it.status.isInteractive }
-}
-
-internal enum class ThreadBotFollowMode { FOLLOW, STOP }
-
-internal suspend fun dispatchThreadBotFollowRpc(
-    coreClient: GoatCoreClient,
-    ref: GoatThreadRef,
-    bot: BotSummary,
-    mode: ThreadBotFollowMode,
-): CoreValueResult<String> {
-    val rpc = coreClient as? LiveViewHostRpc
-        ?: return CoreValueResult.Failure("Bot follow is unavailable on this connection.", isUnavailable = true)
-    val rawTid = HostScopedThreadId.parse(ref.threadId, ref.environmentId).threadId
-    val method = if (mode == ThreadBotFollowMode.FOLLOW) "channel.followThread" else "channel.stopFollowingThread"
-    val params = JSONObject()
-        .put("environmentId", ref.environmentId)
-        .put("threadId", rawTid)
-        .put("botId", bot.id)
-    return rpc.performLiveViewRpc(
-        environmentId = ref.environmentId.takeIf { it.isNotBlank() },
-        method = method,
-        params = params,
-        clientRequestId = "crq-${UUID.randomUUID()}",
-    )
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-internal fun ThreadBotFollowPickerSheet(
-    mode: ThreadBotFollowMode,
-    bots: List<BotSummary>,
-    onPick: (BotSummary) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val colors = GoatTheme.colors
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = colors.screen,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 20.dp),
-        ) {
-            Text(
-                text = if (mode == ThreadBotFollowMode.FOLLOW) "Choose a bot to follow" else "Stop a bot from following",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = colors.foreground,
-                modifier = Modifier
-                    .padding(horizontal = 20.dp, vertical = 10.dp)
-                    .semantics { heading() },
-            )
-            HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
-            bots.forEachIndexed { index, bot ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = GoatTokens.MinTouchTarget)
-                        .clickable(role = Role.Button) {
-                            onDismiss()
-                            onPick(bot)
-                        }
-                        .padding(horizontal = 20.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.SmartToy,
-                        contentDescription = null,
-                        tint = colors.foregroundMuted,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = bot.name.ifBlank { bot.id },
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = colors.foreground,
-                        )
-                        if (bot.roleSummary.isNotBlank()) {
-                            Text(
-                                text = bot.roleSummary,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.foregroundMuted,
-                            )
-                        }
-                    }
-                }
-                if (index < bots.lastIndex) {
-                    HorizontalDivider(
-                        thickness = GoatTokens.BorderWidth,
-                        color = colors.divider,
-                        modifier = Modifier.padding(horizontal = 20.dp),
-                    )
-                }
-            }
-        }
-    }
 }
 
 private val EmptyThreadMetadataFlow: StateFlow<Map<String, ThreadListItemMetadata>> = MutableStateFlow(emptyMap())

@@ -103,7 +103,8 @@ object NewTaskContextWireCodec {
     private const val CONTEXT_ENVELOPE_CLOSE = "</goat_context>"
 
     private val validMentionIdRegex = Regex("^[A-Za-z0-9_-]{1,$MAX_CONTEXT_ID_CHARS}$")
-    private val validMachineIdRegex = Regex("^[A-Za-z0-9._:@/-]{1,128}$")
+    // Exact match to Rust `crates/goat2-contracts/src/machine.rs:290-296` (`machine::valid_id`).
+    private val validMachineIdRegex = Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$")
     private val fenceCloserRegex = Regex("^[ \\t>]*(`{3,}|~{3,})[ \\t]*$")
     private val fenceOpenerRegex = Regex("^[ \\t>]*(`{3,}|~{3,})(.*)$")
 
@@ -193,13 +194,54 @@ object NewTaskContextWireCodec {
         return found
     }
 
+    /** Validates a `MachineRef.nodeId` against Rust `crates/goat2-contracts/src/machine.rs:290-296`. */
+    fun isValidMachineNodeId(nodeId: String?): Boolean {
+        val clean = nodeId?.trim().orEmpty()
+        return clean.isNotEmpty() && validMachineIdRegex.matches(clean)
+    }
+
+    /** Truncates [value] to at most [maxCodePoints] Unicode scalar values without splitting surrogate pairs. */
+    fun truncateByCodePoints(value: String, maxCodePoints: Int): String {
+        if (maxCodePoints <= 0 || value.isEmpty()) return ""
+        val total = value.codePointCount(0, value.length)
+        if (total <= maxCodePoints) return value
+        val endIndex = value.offsetByCodePoints(0, maxCodePoints)
+        return value.substring(0, endIndex)
+    }
+
     /** Produces a valid `mentionId` matching Rust `^[A-Za-z0-9_-]{1,128}$`. */
     fun sanitizeMentionId(raw: String): String {
         val cleaned = raw.trim().replace(Regex("[^A-Za-z0-9_-]+"), "_").trim('_').take(MAX_CONTEXT_ID_CHARS)
         return cleaned.ifEmpty { "ctx_1" }
     }
 
-    /** Consumes staged records for [requestKey], merges inline thread mentions, and encodes to wire JSONArray. */
+    /**
+     * Builds the final `start_thread` text and `contextRecords` in canonical order:
+     * appends `PR: <ref>` (if applicable) BEFORE expanding `@browser`/`@computer`/`@phone` into
+     * the trailing `<goat_context version="1">` envelope, then resolves & prunes staged records.
+     */
+    fun prepareStartThreadTextAndContext(
+        requestKey: String,
+        rawText: String,
+        pullRequestReference: String?,
+        appendPullRequestReference: Boolean,
+    ): Pair<String, JSONArray> {
+        val baseText = rawText.trim()
+        val prRef = pullRequestReference?.trim()?.takeIf { it.isNotEmpty() }
+        val withPr = if (appendPullRequestReference && prRef != null && !baseText.contains(prRef)) {
+            if (baseText.isEmpty()) prRef else "$baseText\n\nPR: $prRef"
+        } else {
+            baseText
+        }
+        val effectiveText = expandCapabilityMentionsForSend(withPr)
+        val contextRecords = resolveStartThreadContextRecords(requestKey, effectiveText)
+        return effectiveText to contextRecords
+    }
+
+    /**
+     * Consumes staged records for [requestKey], prunes any staged `App` or `Thread` record no
+     * longer referenced in [text], merges inline `goat-thread://` mentions, and encodes to wire JSONArray.
+     */
     fun resolveStartThreadContextRecords(requestKey: String, text: String): JSONArray {
         val staged = NewTaskContextRecordsBridge.take(requestKey)
         val inlineThreads = extractThreadContextRecordsFromText(text)
@@ -207,6 +249,7 @@ object NewTaskContextWireCodec {
         val seenThreadIds = HashSet<String>()
         for (record in staged) {
             if (record is NewTaskContextWireRecord.Bot) continue // start_thread rejects Bot records.
+            if (!isStagedRecordReferencedInText(record, text)) continue
             if (record is NewTaskContextWireRecord.Thread) seenThreadIds += record.threadId
             merged += record
         }
@@ -214,6 +257,19 @@ object NewTaskContextWireCodec {
             if (seenThreadIds.add(threadRec.threadId)) merged += threadRec
         }
         return encodeContextRecordsJson(merged)
+    }
+
+    private fun isStagedRecordReferencedInText(record: NewTaskContextWireRecord, text: String): Boolean = when (record) {
+        is NewTaskContextWireRecord.App -> {
+            val appName = record.name?.trim().orEmpty()
+            (appName.isNotEmpty() && text.contains("@$appName", ignoreCase = true)) ||
+                text.contains(record.appBundleId, ignoreCase = true)
+        }
+        is NewTaskContextWireRecord.Thread -> text.contains(record.threadId)
+        is NewTaskContextWireRecord.Tab,
+        is NewTaskContextWireRecord.Window,
+        -> true
+        is NewTaskContextWireRecord.Bot -> false
     }
 
     /** Encodes validated `ComposerContextRecord` entries capped at [MAX_COMPOSER_CONTEXT_RECORDS]. */
@@ -293,20 +349,21 @@ object NewTaskContextWireCodec {
 
     private fun cleanRequiredField(raw: String): String? {
         val trimmed = raw.trim()
-        if (trimmed.isEmpty() || trimmed.length > MAX_CONTEXT_FIELD_CHARS) return null
+        if (trimmed.isEmpty() || trimmed.codePointCount(0, trimmed.length) > MAX_CONTEXT_FIELD_CHARS) return null
         if (trimmed.any { it.isISOControl() }) return null
         return trimmed
     }
 
     private fun cleanOptionalField(raw: String?): String? {
         val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        if (trimmed.length > MAX_CONTEXT_FIELD_CHARS || trimmed.any { it.isISOControl() }) return null
+        if (trimmed.codePointCount(0, trimmed.length) > MAX_CONTEXT_FIELD_CHARS || trimmed.any { it.isISOControl() }) return null
         return trimmed
     }
 
     private fun cleanOptionalLabel(raw: String?): String? {
-        val cleaned = raw?.filterNot { it.isISOControl() }?.trim()?.take(MAX_CONTEXT_LABEL_CHARS)
-        return cleaned?.takeIf { it.isNotEmpty() }
+        val stripped = raw?.filterNot { it.isISOControl() }?.trim() ?: return null
+        val truncated = truncateByCodePoints(stripped, MAX_CONTEXT_LABEL_CHARS)
+        return truncated.takeIf { it.isNotEmpty() }
     }
 
     private fun replaceOutsideCode(text: String, transform: (String) -> String): String {

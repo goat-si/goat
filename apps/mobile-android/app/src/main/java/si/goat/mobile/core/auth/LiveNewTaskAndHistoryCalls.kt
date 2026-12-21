@@ -314,16 +314,12 @@ internal class LiveNewTaskAndHistoryCalls(
 
     suspend fun startNewTask(request: NewTaskStartRequest): CoreValueResult<NewTaskStarted> {
         val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(request.environmentId)
-        val baseText = NewTaskContextWireCodec.expandCapabilityMentionsForSend(request.text.trim())
-        val effectiveText = if (
-            request.workspaceMode == NewTaskWorkspaceMode.WORKTREE &&
-            !request.pullRequestReference.isNullOrBlank() &&
-            !baseText.contains(request.pullRequestReference.trim())
-        ) {
-            val ref = request.pullRequestReference.trim()
-            if (baseText.isEmpty()) ref else "$baseText\n\nPR: $ref"
-        } else baseText
-        val contextRecords = NewTaskContextWireCodec.resolveStartThreadContextRecords(request.requestId, effectiveText)
+        val (effectiveText, contextRecords) = NewTaskContextWireCodec.prepareStartThreadTextAndContext(
+            requestKey = request.requestId,
+            rawText = request.text,
+            pullRequestReference = request.pullRequestReference,
+            appendPullRequestReference = request.workspaceMode == NewTaskWorkspaceMode.WORKTREE,
+        )
         val encoded = when (val uploaded = uploadOrEncodeAttachments(transportEnv, request.attachments)) {
             is CoreValueResult.Failure -> return uploaded
             is CoreValueResult.Success -> uploaded.value

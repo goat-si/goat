@@ -136,38 +136,59 @@ internal fun NewTaskDraftComposerBar(
     val needsSkills = activeTrigger?.kind == ComposerTriggerKind.SKILL ||
         activeTrigger?.kind == ComposerTriggerKind.SLASH_COMMAND ||
         mentionQuery?.kind == MentionKind.SKILL
-    LaunchedEffect(needsSkills, environmentId, draftCwd, connected) {
+    LaunchedEffect(needsSkills, environmentId, uploadEnvironmentId, isFleetTarget, draftCwd, connected) {
         if (!needsSkills || !connected) return@LaunchedEffect
         triggerLoading = skills.isEmpty()
-        skills = NewTaskTriggerSupport.loadSkillsCached(coreClient, environmentId, draftCwd)
+        skills = NewTaskTriggerSupport.loadSkillsCached(
+            coreClient = coreClient,
+            environmentId = environmentId,
+            cwd = draftCwd,
+            uploadEnvironmentId = uploadEnvironmentId,
+            isFleetTarget = isFleetTarget,
+        )
         triggerLoading = false
     }
 
     val needsCuaPermissions = activeTrigger?.kind == ComposerTriggerKind.PATH &&
         (mentionQuery?.kind == null || mentionQuery.kind == MentionKind.CAPABILITY)
-    LaunchedEffect(needsCuaPermissions, environmentId, connected) {
+    LaunchedEffect(needsCuaPermissions, environmentId, uploadEnvironmentId, isFleetTarget, connected) {
         if (!needsCuaPermissions || !connected) return@LaunchedEffect
-        cuaUnavailableReason = NewTaskTriggerSupport.fetchComputerUseUnavailableReason(coreClient, environmentId)
+        cuaUnavailableReason = NewTaskTriggerSupport.fetchComputerUseUnavailableReason(
+            coreClient = coreClient,
+            environmentId = environmentId,
+            uploadEnvironmentId = uploadEnvironmentId,
+            isFleetTarget = isFleetTarget,
+        )
     }
 
     val needsApps = mentionQuery?.kind == MentionKind.APP
-    LaunchedEffect(needsApps, environmentId, connected) {
+    LaunchedEffect(needsApps, environmentId, uploadEnvironmentId, isFleetTarget, connected) {
         if (!needsApps || !connected) return@LaunchedEffect
         triggerLoading = apps.isEmpty()
-        apps = NewTaskTriggerSupport.fetchDesktopApps(coreClient, environmentId)
+        apps = NewTaskTriggerSupport.fetchDesktopApps(
+            coreClient = coreClient,
+            environmentId = environmentId,
+            uploadEnvironmentId = uploadEnvironmentId,
+            isFleetTarget = isFleetTarget,
+        )
         triggerLoading = false
     }
 
     val needsFiles = mentionQuery?.kind == MentionKind.FILE ||
         (activeTrigger?.kind == ComposerTriggerKind.PATH && mentionQuery?.kind == null && mentionQuery?.text.orEmpty().length >= 2)
-    LaunchedEffect(needsFiles, mentionQuery?.text, environmentId, connected) {
+    LaunchedEffect(needsFiles, mentionQuery?.text, environmentId, uploadEnvironmentId, isFleetTarget, draftCwd, connected) {
         if (!needsFiles || !connected) return@LaunchedEffect
         val q = mentionQuery?.text.orEmpty()
         triggerLoading = files.isEmpty()
-        val res = runCatching { coreClient.searchFiles(null, q, 20) }.getOrNull()
-        if (res is CoreValueResult.Success) {
-            files = res.value.map { it.path }.distinct()
-        }
+        files = NewTaskTriggerSupport.searchWorkspaceEntries(
+            coreClient = coreClient,
+            environmentId = environmentId,
+            uploadEnvironmentId = uploadEnvironmentId,
+            isFleetTarget = isFleetTarget,
+            draftCwd = draftCwd,
+            query = q,
+            limit = 20,
+        )
         triggerLoading = false
     }
 

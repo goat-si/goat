@@ -448,7 +448,8 @@ internal class LiveGoatBotFullService(
         val transport = route.transportEnvId ?: return M4CResult.Failure(M4CServiceError.Offline("No host connected."))
         val profile = resolveProfile(route, refreshRemote = route.isRemoteHub && cachedRemoteProfile(route) == null)
         val rawTid = activeRawThreadId(route, profile)
-        val trimmed = text.trim()
+        val stagedCtx = si.goat.mobile.features.bots.chat.GoatBotSendContextBridge.take(route.effectiveEnvId, rawTid)
+        val trimmed = (stagedCtx?.overrideText ?: text).trim()
         val cid = freshCid()
         val encodedAttachments = if (attachments.isNotEmpty()) {
             if (rawTid == null) return M4CResult.Failure(M4CServiceError.ValidationFailed("Bot session thread is not ready for attachments."))
@@ -458,14 +459,18 @@ internal class LiveGoatBotFullService(
                 }
             }
         } else null
+        val ctxRecords = stagedCtx?.contextRecords?.takeIf { it.length() > 0 }
+        if (rawTid == null && ctxRecords != null && (0 until ctxRecords.length()).any { ctxRecords.optJSONObject(it)?.optString("kind") == "bot" }) {
+            return M4CResult.Failure(M4CServiceError.ValidationFailed("Cannot address another bot before this bot session is ready."))
+        }
         val method = if (rawTid != null) LiveGoatCoreClient.METHOD_SEND_INPUT else LiveGoatCoreClient.METHOD_START_THREAD
         val params = if (rawTid != null) {
             JSONObject().put("threadId", rawTid).put("text", trimmed).put("mode", "followup")
-                .apply { if (encodedAttachments != null) put("attachments", encodedAttachments) }
+                .apply { if (encodedAttachments != null) put("attachments", encodedAttachments); if (ctxRecords != null) put("contextRecords", ctxRecords) }
                 .withRoute(route, runtime, includeExpectedPoolOwner = true)
         } else {
             JSONObject().put("kind", "bot").put("botId", resolvedBotId(route, profile)).put("text", trimmed)
-                .apply { if (encodedAttachments != null) put("attachments", encodedAttachments) }
+                .apply { if (encodedAttachments != null) put("attachments", encodedAttachments); if (ctxRecords != null) put("contextRecords", ctxRecords) }
                 .withRoute(route, runtime, includeExpectedPoolOwner = false)
         }
         return when (val res = runtime.performCanonicalRpc(transport, method, params, cid)) {

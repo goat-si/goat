@@ -1,10 +1,12 @@
 package si.goat.mobile.features.bots.chat
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.Normalizer
 import java.util.Locale
-import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import si.goat.mobile.core.auth.NewTaskContextWireCodec
 import si.goat.mobile.core.auth.NewTaskContextWireRecord
@@ -20,10 +22,13 @@ import si.goat.mobile.features.threads.agents.ProviderSlashCommand
 
 /**
  * Pending draft handoff between `MemoryDetails.kt` ("Ask to change" / "Ask to forget")
- * and `GoatBotComposerBar` (`W5-P1-7`).
+ * and `GoatBotComposerBar` (`W5-P1-7`). Exposes [version] so already-mounted composers react
+ * immediately and only consumes a draft once `tryApplyDraft` succeeds (`P2-1`).
  */
 object GoatBotPendingDraftBridge {
     private val pendingByEnv = ConcurrentHashMap<String, String>()
+    private val _version = MutableStateFlow(0L)
+    val version: StateFlow<Long> = _version.asStateFlow()
     private const val DEFAULT_KEY = "__default__"
 
     fun stage(environmentId: String?, draft: String) {
@@ -31,6 +36,21 @@ object GoatBotPendingDraftBridge {
         if (clean.isEmpty()) return
         val key = environmentId?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_KEY
         pendingByEnv[key] = clean
+        _version.value += 1L
+    }
+
+    fun peek(environmentId: String?): String? {
+        val key = environmentId?.trim()?.takeIf { it.isNotEmpty() }
+        if (key != null) {
+            pendingByEnv[key]?.let { return it }
+        }
+        return pendingByEnv[DEFAULT_KEY]
+    }
+
+    fun consumeIfMatches(environmentId: String?, expected: String): Boolean {
+        val key = environmentId?.trim()?.takeIf { it.isNotEmpty() }
+        if (key != null && pendingByEnv.remove(key, expected)) return true
+        return pendingByEnv.remove(DEFAULT_KEY, expected)
     }
 
     fun take(environmentId: String?): String? {
@@ -43,6 +63,54 @@ object GoatBotPendingDraftBridge {
 
     internal fun clearForTest() {
         pendingByEnv.clear()
+        _version.value = 0L
+    }
+}
+
+/**
+ * Staged `contextRecords` + optional handle-stripped text for bot chat `send_input` (`P0-2`),
+ * consumed inside `LiveGoatBotFullService.sendMessageInternal` so `expectedPoolOwner`, remote
+ * `machine`, and uploaded `attachments` are always preserved.
+ */
+internal data class StagedBotSendContext(
+    val contextRecords: JSONArray,
+    val overrideText: String? = null,
+)
+
+internal object GoatBotSendContextBridge {
+    private val staged = ConcurrentHashMap<String, StagedBotSendContext>()
+
+    private fun key(environmentId: String?, threadId: String?): String {
+        val env = environmentId?.trim().orEmpty()
+        val rawTid = threadId?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            HostScopedThreadId.parse(it, env).threadId.trim()
+        }.orEmpty()
+        return "$env::$rawTid"
+    }
+
+    fun stage(
+        environmentId: String?,
+        threadId: String?,
+        contextRecords: JSONArray,
+        overrideText: String? = null,
+    ) {
+        val k = key(environmentId, threadId)
+        if (contextRecords.length() == 0 && overrideText == null) {
+            staged.remove(k)
+            return
+        }
+        staged[k] = StagedBotSendContext(contextRecords, overrideText)
+    }
+
+    fun take(environmentId: String?, threadId: String?): StagedBotSendContext? =
+        staged.remove(key(environmentId, threadId))
+
+    fun clear(environmentId: String?, threadId: String?) {
+        staged.remove(key(environmentId, threadId))
+    }
+
+    fun clearForTest() {
+        staged.clear()
     }
 }
 
@@ -300,6 +368,8 @@ object GoatBotTriggerEngine {
                 val title = t.title.trim().ifEmpty { t.threadId }
                 val safeTitle = title.replace("[", "&#91;").replace("]", "&#93;")
                 val link = "[$safeTitle](goat-thread://v1/${t.threadId})"
+                val remoteNodeId = t.machine?.let { t.environmentId }
+                    ?.takeIf { NewTaskContextWireCodec.isValidMachineNodeId(it) }
                 GoatBotSuggestionRow(
                     id = "thread:${t.environmentId}:${t.threadId}",
                     kind = GoatBotSuggestionKind.THREAD,
@@ -310,8 +380,8 @@ object GoatBotTriggerEngine {
                         mentionId = NewTaskContextWireCodec.sanitizeMentionId("thr_${t.threadId}"),
                         threadId = t.threadId,
                         title = title,
-                        machineNodeId = t.machine?.let { t.environmentId },
-                        machineName = t.machine,
+                        machineNodeId = remoteNodeId,
+                        machineName = if (remoteNodeId != null) t.machine else null,
                     ),
                 )
             }
@@ -420,6 +490,24 @@ fun buildBotSendContextRecords(
     return NewTaskContextWireCodec.encodeContextRecordsJson(records)
 }
 
+internal fun resolveSyncBotAddressRoster(
+    coreClient: GoatCoreClient?,
+    fallback: GoatBotTriggerSources,
+): Pair<List<GoatBotTriggerBot>, List<GoatBotTriggerMachine>> {
+    val ws = coreClient?.workspace?.value ?: return fallback.bots to fallback.machines
+    val bots = ws.bots.map { bot ->
+        GoatBotTriggerBot(
+            botId = bot.id,
+            name = bot.name.ifBlank { bot.id },
+            purpose = bot.roleSummary.takeIf { it.isNotBlank() },
+        )
+    }.ifEmpty { fallback.bots }
+    val machines = ws.hosts.map { host ->
+        GoatBotTriggerMachine(environmentId = host.id, label = host.name.ifBlank { host.id })
+    }.ifEmpty { fallback.machines }
+    return bots to machines
+}
+
 internal suspend fun loadBotTriggerSourcesFromClient(
     coreClient: GoatCoreClient,
     environmentId: String?,
@@ -459,30 +547,5 @@ internal suspend fun loadBotTriggerSourcesFromClient(
         currentBotId = currentBotId,
         machines = machines,
         threads = threads,
-    )
-}
-
-internal suspend fun sendBotMessageWithContextRecords(
-    coreClient: GoatCoreClient,
-    environmentId: String?,
-    activeThreadId: String,
-    text: String,
-    contextRecords: JSONArray,
-): CoreValueResult<String> {
-    val rpc = coreClient as? LiveViewHostRpc
-        ?: return CoreValueResult.Failure("Host RPC is unavailable for context records.", isUnavailable = true)
-    val rawTid = HostScopedThreadId.parse(activeThreadId, environmentId.orEmpty()).threadId
-    val params = JSONObject()
-        .put("threadId", rawTid)
-        .put("text", text.trim())
-        .put("mode", "followup")
-        .apply {
-            if (contextRecords.length() > 0) put("contextRecords", contextRecords)
-        }
-    return rpc.performLiveViewRpc(
-        environmentId = environmentId?.takeIf { it.isNotBlank() },
-        method = "send_input",
-        params = params,
-        clientRequestId = "crq-${UUID.randomUUID()}",
     )
 }

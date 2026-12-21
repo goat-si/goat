@@ -51,8 +51,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.launch
 import java.util.Locale
 import si.goat.mobile.core.auth.NewTaskContextWireRecord
 import si.goat.mobile.core.models.GoatCoreClient
@@ -60,7 +60,6 @@ import si.goat.mobile.designsystem.components.goatDropShadow
 import si.goat.mobile.designsystem.theme.GoatComposerStyle
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
-import si.goat.mobile.features.devtools.CoreValueResult
 
 /** Dismissible `"To <bot>"` chip rendered above `GoatBotComposerBar` (RN `GoatBotAnsweringChip.tsx`). */
 @Composable
@@ -259,14 +258,8 @@ internal fun rememberGoatBotComposerTriggerController(
     slice: GoatBotComposerRenderSlice,
     viewModel: GoatBotFullViewModel,
     coreClient: GoatCoreClient?,
-    scope: CoroutineScope,
+    @Suppress("UNUSED_PARAMETER") scope: CoroutineScope,
 ): GoatBotComposerTriggerController {
-    LaunchedEffect(slice.environmentId) {
-        GoatBotPendingDraftBridge.take(slice.environmentId)?.let { stagedDraft ->
-            viewModel.tryApplyDraft(stagedDraft, showOccupiedAlert = true)
-        }
-    }
-
     var cursor by remember(slice.conversationKey) { mutableIntStateOf(slice.composerText.length) }
     var lastObservedText by remember(slice.conversationKey) { mutableStateOf(slice.composerText) }
     var triggerRevision by remember(slice.conversationKey) { mutableLongStateOf(0L) }
@@ -274,7 +267,28 @@ internal fun rememberGoatBotComposerTriggerController(
     var targetBot by remember(slice.conversationKey) { mutableStateOf<GoatBotComposerTarget?>(null) }
     var stagedThreads by remember(slice.conversationKey) { mutableStateOf<List<NewTaskContextWireRecord.Thread>>(emptyList()) }
     var triggerSources by remember(slice.environmentId, slice.botId) { mutableStateOf(GoatBotTriggerSources(currentBotId = slice.botId)) }
-    var isSendingWithContext by remember(slice.conversationKey) { mutableStateOf(false) }
+    var lastSendGen by remember(slice.conversationKey) { mutableIntStateOf(slice.sendGeneration) }
+
+    // Clear target chip & staged context only once a send actually succeeds (sendGeneration advances).
+    LaunchedEffect(slice.sendGeneration) {
+        if (slice.sendGeneration != lastSendGen) {
+            lastSendGen = slice.sendGeneration
+            targetBot = null
+            stagedThreads = emptyList()
+        }
+    }
+
+    // Observe version counter so already-mounted composers pick up MemoryDetails drafts without losing occupied drafts.
+    val pendingDraftVersion by GoatBotPendingDraftBridge.version.collectAsStateWithLifecycle()
+    LaunchedEffect(slice.environmentId, pendingDraftVersion) {
+        val stagedDraft = GoatBotPendingDraftBridge.peek(slice.environmentId) ?: return@LaunchedEffect
+        if (viewModel.tryApplyDraft(stagedDraft, showOccupiedAlert = true)) {
+            GoatBotPendingDraftBridge.consumeIfMatches(slice.environmentId, stagedDraft)
+            cursor = stagedDraft.length
+            lastObservedText = stagedDraft
+            triggerRevision += 1L
+        }
+    }
 
     if (slice.composerText != lastObservedText) {
         cursor = GoatBotTriggerEngine.caretAfterEdit(lastObservedText, slice.composerText)
@@ -287,8 +301,8 @@ internal fun rememberGoatBotComposerTriggerController(
     if (triggerKey == null && dismissedTriggerKey != null) dismissedTriggerKey = null
     val activeTrigger = if (triggerKey != null && triggerKey == dismissedTriggerKey) null else detectedTrigger
 
-    LaunchedEffect(activeTrigger != null, coreClient, slice.environmentId, slice.botId) {
-        if (activeTrigger != null && coreClient != null) {
+    LaunchedEffect(coreClient, slice.environmentId, slice.botId, activeTrigger != null) {
+        if (coreClient != null) {
             triggerSources = loadBotTriggerSourcesFromClient(coreClient, slice.environmentId, slice.botId)
         }
     }
@@ -305,7 +319,7 @@ internal fun rememberGoatBotComposerTriggerController(
         sections = if (activeTrigger != null) sections else emptyList(),
         targetBot = targetBot,
         triggerRevision = triggerRevision,
-        isSendingWithContext = isSendingWithContext,
+        isSendingWithContext = false,
         onTextEdited = { updated ->
             cursor = GoatBotTriggerEngine.caretAfterEdit(slice.composerText, updated)
             lastObservedText = updated
@@ -350,13 +364,14 @@ internal fun rememberGoatBotComposerTriggerController(
         onDismissPopover = { dismissedTriggerKey = triggerKey },
         onClearTargetBot = { targetBot = null },
         onDispatchSend = send@{
-            if (slice.isSending || isSendingWithContext || !slice.canSubmit) return@send
+            if (slice.isSending || !slice.canSubmit) return@send
+            val (syncBots, syncMachines) = resolveSyncBotAddressRoster(coreClient, triggerSources)
             val typed = if (targetBot == null) {
                 GoatBotTriggerEngine.readTypedBotAddress(
                     text = slice.composerText,
-                    bots = triggerSources.bots,
+                    bots = syncBots,
                     currentBotId = slice.botId,
-                    machines = triggerSources.machines,
+                    machines = syncMachines,
                 )
             } else {
                 GoatBotTypedAddress.None
@@ -367,33 +382,33 @@ internal fun rememberGoatBotComposerTriggerController(
             }
             val effectiveTarget = targetBot ?: (typed as? GoatBotTypedAddress.Bot)?.target
             val outgoingText = if (typed is GoatBotTypedAddress.Bot) typed.text else slice.composerText
-            val contextRecords = buildBotSendContextRecords(effectiveTarget, outgoingText, stagedThreads)
-            val tid = slice.activeThreadId
-            if (contextRecords.length() > 0 && coreClient != null && !tid.isNullOrBlank() && slice.attachments.isEmpty()) {
-                isSendingWithContext = true
-                scope.launch {
-                    try {
-                        when (val res = sendBotMessageWithContextRecords(coreClient, slice.environmentId, tid, outgoingText, contextRecords)) {
-                            is CoreValueResult.Failure -> viewModel.reportAttachmentError(res.message)
-                            is CoreValueResult.Success -> {
-                                targetBot = null
-                                stagedThreads = emptyList()
-                                triggerRevision += 1L
-                                lastObservedText = ""
-                                cursor = 0
-                                viewModel.updateComposer("")
-                                viewModel.load()
-                            }
-                        }
-                    } finally {
-                        isSendingWithContext = false
-                    }
-                }
-            } else {
-                targetBot = null
-                stagedThreads = emptyList()
-                viewModel.send()
+            if (effectiveTarget != null && outgoingText.trim().isEmpty() && slice.attachments.isEmpty()) {
+                viewModel.reportAttachmentError("Write a message to send to ${effectiveTarget.name}.")
+                return@send
             }
+            if (effectiveTarget != null && slice.activeThreadId.isNullOrBlank()) {
+                viewModel.reportAttachmentError("Cannot address ${effectiveTarget.name} until this bot session is ready.")
+                return@send
+            }
+            val contextRecords = buildBotSendContextRecords(effectiveTarget, outgoingText, stagedThreads)
+            if (contextRecords.length() > 0 || typed is GoatBotTypedAddress.Bot) {
+                if (effectiveTarget != null && coreClient == null) {
+                    viewModel.reportAttachmentError("Addressing ${effectiveTarget.name} requires a connected host.")
+                    return@send
+                }
+                GoatBotSendContextBridge.stage(
+                    environmentId = slice.environmentId,
+                    threadId = slice.activeThreadId,
+                    contextRecords = contextRecords,
+                    overrideText = if (typed is GoatBotTypedAddress.Bot) outgoingText else null,
+                )
+            } else {
+                GoatBotSendContextBridge.clear(
+                    environmentId = slice.environmentId,
+                    threadId = slice.activeThreadId,
+                )
+            }
+            viewModel.send()
         },
     )
 }

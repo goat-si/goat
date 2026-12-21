@@ -7,6 +7,7 @@ import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.json.JSONObject
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import si.goat.mobile.core.auth.NewTaskContextWireCodec
 import si.goat.mobile.core.auth.NewTaskContextWireRecord
@@ -83,27 +84,55 @@ object NewTaskTriggerSupport {
         return (next.length - fromEnd).coerceIn(0, next.length)
     }
 
+    private fun buildFleetMachineRef(
+        coreClient: GoatCoreClient,
+        environmentId: String,
+        isFleetTarget: Boolean,
+    ): JSONObject? {
+        if (!isFleetTarget) return null
+        val nodeId = environmentId.trim()
+        if (!NewTaskContextWireCodec.isValidMachineNodeId(nodeId)) return null
+        val label = coreClient.newTaskCatalog.value.environment(nodeId)?.label?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: coreClient.workspace.value.hosts.firstOrNull { it.id == nodeId }?.name?.trim()?.takeIf { it.isNotEmpty() }
+            ?: nodeId
+        return JSONObject().put("nodeId", nodeId).put("name", label)
+    }
+
     suspend fun loadSkillsCached(
         coreClient: GoatCoreClient,
         environmentId: String,
         cwd: String?,
+        uploadEnvironmentId: String = environmentId,
+        isFleetTarget: Boolean = false,
         nowMs: Long = System.currentTimeMillis(),
     ): List<SkillCandidate> {
-        val key = "${environmentId.trim()}|${cwd.orEmpty().trim()}"
+        val key = "${environmentId.trim()}|${cwd.orEmpty().trim()}|$isFleetTarget"
         skillCache[key]?.takeIf { nowMs - it.loadedAtMs < SKILL_CACHE_TTL_MS }?.let { return it.skills }
-        val res = runCatching {
-            coreClient.settingsSuite.rescanGlobalSkills(
-                environmentId = environmentId,
-                threadId = null,
-                cwd = cwd?.takeIf { it.isNotBlank() },
-                includeBuiltIn = true,
-            )
-        }.getOrNull()
-        val loaded = when (res) {
-            is M4CResult.Success -> res.value.skills
-                .distinctBy { it.name.lowercase(Locale.ROOT) }
-                .map { SkillCandidate(name = it.name, description = it.description.orEmpty()) }
-            else -> emptyList()
+        val loaded = if (isFleetTarget && coreClient is LiveViewHostRpc) {
+            val machineRef = buildFleetMachineRef(coreClient, environmentId, true)
+            val params = JSONObject().put("includeBuiltIn", true).apply {
+                machineRef?.let { put("machine", it) }
+            }
+            val res = runCatching {
+                coreClient.performLiveViewRpc(uploadEnvironmentId, "rescan_global_skills", params, "crq-${UUID.randomUUID()}")
+            }.getOrNull() as? CoreValueResult.Success
+            parseGlobalSkillsJson(res?.value.orEmpty())
+        } else {
+            val res = runCatching {
+                coreClient.settingsSuite.rescanGlobalSkills(
+                    environmentId = uploadEnvironmentId,
+                    threadId = null,
+                    cwd = cwd?.takeIf { it.isNotBlank() },
+                    includeBuiltIn = true,
+                )
+            }.getOrNull()
+            when (res) {
+                is M4CResult.Success -> res.value.skills
+                    .distinctBy { it.name.lowercase(Locale.ROOT) }
+                    .map { SkillCandidate(name = it.name, description = it.description.orEmpty()) }
+                else -> emptyList()
+            }
         }
         if (loaded.isNotEmpty()) {
             skillCache[key] = CachedSkills(nowMs, loaded)
@@ -111,13 +140,73 @@ object NewTaskTriggerSupport {
         return loaded
     }
 
+    private fun parseGlobalSkillsJson(raw: String): List<SkillCandidate> {
+        if (raw.isBlank()) return emptyList()
+        val root = runCatching { JSONObject(raw) }.getOrNull() ?: return emptyList()
+        val arr = (root.optJSONObject("globalSkills") ?: root).optJSONArray("skills") ?: return emptyList()
+        val seen = HashSet<String>()
+        return buildList(arr.length()) {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val name = obj.optString("name", "").trim()
+                if (name.isEmpty() || !seen.add(name.lowercase(Locale.ROOT))) continue
+                add(SkillCandidate(name = name, description = obj.optString("description", "").trim()))
+            }
+        }
+    }
+
+    suspend fun searchWorkspaceEntries(
+        coreClient: GoatCoreClient,
+        environmentId: String,
+        uploadEnvironmentId: String,
+        isFleetTarget: Boolean,
+        draftCwd: String?,
+        query: String,
+        limit: Int = 20,
+    ): List<String> {
+        val cleanCwd = draftCwd?.trim()?.takeIf { it.isNotEmpty() && it != "." } ?: return emptyList()
+        val rpc = coreClient as? LiveViewHostRpc
+        if (rpc != null) {
+            val params = JSONObject().apply {
+                put(
+                    "input",
+                    JSONObject()
+                        .put("cwd", cleanCwd)
+                        .put("query", query.trim().take(256))
+                        .put("limit", limit.coerceIn(1, 200)),
+                )
+                buildFleetMachineRef(coreClient, environmentId, isFleetTarget)?.let { put("machine", it) }
+            }
+            val res = runCatching {
+                rpc.performLiveViewRpc(uploadEnvironmentId, "workspace_search_entries", params, "crq-${UUID.randomUUID()}")
+            }.getOrNull() as? CoreValueResult.Success ?: return emptyList()
+            val root = runCatching { JSONObject(res.value) }.getOrNull() ?: return emptyList()
+            val container = root.optJSONObject("workspaceSearchEntries") ?: root
+            val arr = container.optJSONArray("entries") ?: container.optJSONArray("matches") ?: return emptyList()
+            return buildList(arr.length()) {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val path = obj.optString("path", "").trim()
+                    if (path.isNotEmpty()) add(path)
+                }
+            }.distinct()
+        }
+        val res = runCatching { coreClient.searchFiles(null, query, limit) }.getOrNull()
+        return if (res is CoreValueResult.Success) res.value.map { it.path }.distinct() else emptyList()
+    }
+
     suspend fun fetchComputerUseUnavailableReason(
         coreClient: GoatCoreClient,
         environmentId: String,
+        uploadEnvironmentId: String = environmentId,
+        isFleetTarget: Boolean = false,
     ): String? {
         val rpc = coreClient as? LiveViewHostRpc ?: return null
+        val params = JSONObject().apply {
+            buildFleetMachineRef(coreClient, environmentId, isFleetTarget)?.let { put("machine", it) }
+        }
         val res = runCatching {
-            rpc.performLiveViewRpc(environmentId, "computer_use_permissions", JSONObject(), null)
+            rpc.performLiveViewRpc(uploadEnvironmentId, "computer_use_permissions", params, null)
         }.getOrNull() as? CoreValueResult.Success ?: return null
         val root = runCatching { JSONObject(res.value) }.getOrNull() ?: return null
         val perms = root.optJSONObject("computerUsePermissions") ?: root
@@ -132,10 +221,15 @@ object NewTaskTriggerSupport {
     suspend fun fetchDesktopApps(
         coreClient: GoatCoreClient,
         environmentId: String,
+        uploadEnvironmentId: String = environmentId,
+        isFleetTarget: Boolean = false,
     ): List<AppCandidate> {
         val rpc = coreClient as? LiveViewHostRpc ?: return emptyList()
+        val params = JSONObject().apply {
+            buildFleetMachineRef(coreClient, environmentId, isFleetTarget)?.let { put("machine", it) }
+        }
         val res = runCatching {
-            rpc.performLiveViewRpc(environmentId, "list_desktop_apps", JSONObject(), null)
+            rpc.performLiveViewRpc(uploadEnvironmentId, "list_desktop_apps", params, null)
         }.getOrNull() as? CoreValueResult.Success ?: return emptyList()
         val root = runCatching { JSONObject(res.value) }.getOrNull() ?: return emptyList()
         val container = root.optJSONObject("desktopApps") ?: root
@@ -246,12 +340,14 @@ object NewTaskTriggerSupport {
         row.id.startsWith("thread:") -> {
             val tid = row.id.removePrefix("thread:")
             val thread = threads.firstOrNull { it.threadId == tid }
+            val remoteNodeId = thread?.machineName?.let { thread.environmentId }
+                ?.takeIf { NewTaskContextWireCodec.isValidMachineNodeId(it) }
             NewTaskContextWireRecord.Thread(
                 mentionId = NewTaskContextWireCodec.sanitizeMentionId("thr_$tid"),
                 threadId = tid,
                 title = thread?.title ?: row.title,
-                machineNodeId = thread?.machineName?.let { thread.environmentId },
-                machineName = thread?.machineName,
+                machineNodeId = remoteNodeId,
+                machineName = if (remoteNodeId != null) thread?.machineName else null,
             )
         }
         else -> null

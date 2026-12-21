@@ -45,7 +45,6 @@ import si.goat.mobile.features.threads.ThreadFeedCheckpoint
 import si.goat.mobile.features.threads.ThreadFeedItemKind
 import si.goat.mobile.features.threads.ThreadFeedSubagentStatus
 import si.goat.mobile.features.threads.ThreadMessageKind
-import si.goat.mobile.features.threads.ThreadRunBoundary
 import si.goat.mobile.features.threads.resolveThreadControlOperationsClient
 import si.goat.mobile.core.media.TurnArtifactTarget
 import si.goat.mobile.features.richcontent.rememberTurnArtifacts
@@ -101,7 +100,7 @@ data class ThreadFeedActions(
     val onEditAndResend: ((targetRunId: String, newText: String) -> Unit)? = null,
     val onSwitchBranch: ((targetRunId: String) -> Unit)? = null,
     val onPreCompactFork: (() -> Unit)? = null,
-    val runBoundaries: List<ThreadRunBoundary> = emptyList(),
+    val siblingBranches: List<ThreadSiblingBranchOption> = emptyList(),
 )
 
 /** Optional test observer invoked on each [ThreadFeedList] composition; always null in production. */

@@ -467,7 +467,6 @@ class NewTaskDraftController(
                 }
                 startOnFleetMachine(requestId, project, environment.label, fleet, selection, text, branch)
             } else {
-                val expandedText = NewTaskContextWireCodec.expandCapabilityMentionsForSend(text)
                 val stagedRecords = contextRecordsByRequest[requestId].orEmpty()
                 if (stagedRecords.isNotEmpty()) {
                     NewTaskContextRecordsBridge.stage(requestId, stagedRecords)
@@ -484,7 +483,7 @@ class NewTaskDraftController(
                         startFromOrigin = state.startFromOrigin,
                         pullRequestReference = state.pullRequestReference.takeIf { state.workspaceMode == NewTaskWorkspaceMode.WORKTREE },
                         selection = selection,
-                        text = expandedText,
+                        text = text,
                         attachments = state.attachments,
                         runtimeMode = state.runtimeMode,
                         interactionMode = resolveNewTaskInteractionMode(state.interactionMode),
@@ -543,7 +542,6 @@ class NewTaskDraftController(
             return failure("Not all attachments could be uploaded. Check your attachments and try again.")
         }
         val localWorktreePath = state.worktreePath.takeIf { state.workspaceMode == NewTaskWorkspaceMode.LOCAL }
-        val expandedText = NewTaskContextWireCodec.expandCapabilityMentionsForSend(text)
         val stagedRecords = contextRecordsByRequest[requestId].orEmpty()
         if (stagedRecords.isNotEmpty()) {
             NewTaskContextRecordsBridge.stage(state.commandId, stagedRecords)
@@ -559,7 +557,7 @@ class NewTaskDraftController(
                 worktreePath = localWorktreePath,
                 startFromOrigin = state.startFromOrigin,
                 selection = selection,
-                text = expandedText,
+                text = text,
                 uploadedAttachments = uploaded,
                 commandId = state.commandId,
                 runtimeMode = state.runtimeMode,

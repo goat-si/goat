@@ -237,13 +237,9 @@ fun ThreadDetailScreen(
             onFeedback = viewModel::showFeedback,
         )
     }
-    val runBoundariesFlow = remember(viewModel) {
-        viewModel.uiState.map { it.runBoundaries }.distinctUntilChanged()
-    }
-    val runBoundaries by runBoundariesFlow.collectAsStateWithLifecycle(initialValue = viewModel.uiState.value.runBoundaries)
     val feedActions = remember(
         feedController, viewModel, controlCoordinator, branchDispatcher, clipboard, resolvedOnOpenThread, wave11f, coreClient,
-        environmentId, rawId, navigator, workspaceRoot, actionSlice, runBoundaries,
+        environmentId, rawId, navigator, workspaceRoot, actionSlice,
     ) {
         ThreadFeedActions(
             onToggleRunFold = feedController::toggleRunFold,
@@ -301,7 +297,6 @@ fun ThreadDetailScreen(
             onEditAndResend = if (branchDispatcher.isAvailable) branchDispatcher::editAndResend else null,
             onSwitchBranch = if (branchDispatcher.isAvailable) branchDispatcher::switchBranch else null,
             onPreCompactFork = if (branchDispatcher.isAvailable) branchDispatcher::preCompactFork else null,
-            runBoundaries = runBoundaries,
         )
     }
 

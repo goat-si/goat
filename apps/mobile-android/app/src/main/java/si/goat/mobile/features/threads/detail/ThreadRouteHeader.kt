@@ -27,10 +27,8 @@ import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.designsystem.components.LocalGoatHaptics
 import si.goat.mobile.features.adaptive.resolveThreadCopyTarget
 import si.goat.mobile.features.adaptive.writeThreadCopyTarget
-import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.overlay.Wave11FThreadSurfaces
 import si.goat.mobile.features.liveview.overlay.resolve
-import si.goat.mobile.features.threads.GoalControlAction
 import si.goat.mobile.features.threads.ThreadControlOperationsClient
 import si.goat.mobile.features.threads.ThreadExtendedActionsClient
 import si.goat.mobile.features.threads.ThreadListItemMetadata
@@ -525,6 +523,7 @@ internal fun ThreadRouteHeader(
     latestRunId: String? = null,
     onFollowThread: (() -> Unit)? = null,
     onStopFollowing: (() -> Unit)? = null,
+    goalState: ThreadGoalMenuState = ThreadGoalMenuState.NONE,
     latestCheckpointTurn: Int? = null,
     onRequestRevertCheckpoint: ((Int) -> Unit)? = null,
 ) {
@@ -555,7 +554,6 @@ internal fun ThreadRouteHeader(
     val isBotSession = meta?.isBotSession == true || !summary?.botId.isNullOrBlank()
     var projectScripts by remember(effectiveThreadKey, summary?.workspaceRoot) { mutableStateOf<List<ThreadProjectScript>>(emptyList()) }
     var liveTerminalCount by remember(effectiveThreadKey) { mutableIntStateOf(0) }
-    var botFollowPickerMode by remember(effectiveThreadKey) { mutableStateOf<ThreadBotFollowMode?>(null) }
     LaunchedEffect(coreClient, effectiveThreadKey, ref.environmentId, summary?.workspaceRoot) {
         val client = coreClient ?: return@LaunchedEffect
         projectScripts = loadThreadProjectScriptsCached(client, effectiveThreadKey, ref.environmentId, summary?.workspaceRoot)
@@ -658,9 +656,6 @@ internal fun ThreadRouteHeader(
             onCopyThreadFeedback?.invoke(copiedLabel)
         }
     })
-    val defaultHistorySearch: ((String) -> Unit)? = surfaces.services.thread?.historySearch?.let {
-        { query -> surfaces.openFind(query = query) }
-    }
     val defaultRestoreWorkspace: (() -> Unit)? =
         if (baseChrome.hasWorkspaceRoot && !baseChrome.localWorkspaceAvailable && controlCoordinator?.isAvailable == true) {
             { controlCoordinator.restoreThreadWorkspace() }
@@ -685,23 +680,12 @@ internal fun ThreadRouteHeader(
             null
         }
 
-    val eligibleFollowBots = remember(workspace.bots, ref.threadId) {
-        workspace.bots.filter { it.sessionThreadId != ref.threadId }
-    }
-    val resolvedDefaultFollow: (() -> Unit)? = when {
-        onFollowThread != null -> onFollowThread
-        !isBotSession && coreClient != null && eligibleFollowBots.isNotEmpty() -> ({ botFollowPickerMode = ThreadBotFollowMode.FOLLOW })
-        else -> null
-    }
-    val resolvedDefaultStopFollowing: (() -> Unit)? = when {
-        onStopFollowing != null -> onStopFollowing
-        !isBotSession && coreClient != null && eligibleFollowBots.isNotEmpty() -> ({ botFollowPickerMode = ThreadBotFollowMode.STOP })
-        else -> null
-    }
     val canControlGoal = controlCoordinator?.isAvailable == true && !isBotSession && meta?.canOperate != false
-    val defaultPauseGoal: (() -> Unit)? = if (canControlGoal) ({ controlCoordinator!!.goalControl(GoalControlAction.PAUSE) }) else null
-    val defaultResumeGoal: (() -> Unit)? = if (canControlGoal) ({ controlCoordinator!!.goalControl(GoalControlAction.RESUME) }) else null
-    val defaultClearGoal: (() -> Unit)? = if (canControlGoal) ({ controlCoordinator!!.goalControl(GoalControlAction.CLEAR) }) else null
+    val goalActions = resolveDefaultGoalMenuActions(
+        canControlGoal = canControlGoal,
+        goalState = goalState,
+        onControl = { action -> controlCoordinator?.goalControl(action) },
+    )
 
     val model = resolveThreadRouteHeaderModel(
         ref = ref,
@@ -716,18 +700,18 @@ internal fun ThreadRouteHeader(
         copyThread = copy,
         onOpenBoard = binding?.let { { surfaces.openBoard() } },
         onOpenFind = { surfaces.openFind() },
-        onOpenHistorySearch = defaultHistorySearch,
+        onOpenHistorySearch = null,
         onOpenSideChat = defaultOpenSideChat,
         onBackToMainThread = if (parentRef != null) resolvedBackToMainAction else null,
         onArchiveSideChat = defaultArchiveSideChat,
         onOpenComputerUseHistory = onOpenComputerUseHistory,
         onMergeBack = defaultMergeBack,
-        onFollowThread = resolvedDefaultFollow,
-        onStopFollowing = resolvedDefaultStopFollowing,
+        onFollowThread = onFollowThread,
+        onStopFollowing = onStopFollowing,
         onRestoreWorkspace = defaultRestoreWorkspace,
-        onPauseGoal = defaultPauseGoal,
-        onResumeGoal = defaultResumeGoal,
-        onClearGoal = defaultClearGoal,
+        onPauseGoal = goalActions.onPauseGoal,
+        onResumeGoal = goalActions.onResumeGoal,
+        onClearGoal = goalActions.onClearGoal,
         onResumeQueue = defaultResumeQueue,
         onRevertCheckpoint = defaultRevertCheckpoint,
     )
@@ -760,28 +744,4 @@ internal fun ThreadRouteHeader(
         menuItems = localizedMenu,
         compact = WindowInsets.ime.getBottom(LocalDensity.current) > 0,
     )
-    botFollowPickerMode?.let { mode ->
-        val client = coreClient
-        if (client != null && eligibleFollowBots.isNotEmpty()) {
-            ThreadBotFollowPickerSheet(
-                mode = mode,
-                bots = eligibleFollowBots,
-                onPick = { chosenBot ->
-                    headerScope.launch {
-                        when (val res = dispatchThreadBotFollowRpc(client, ref, chosenBot, mode)) {
-                            is CoreValueResult.Failure -> feedbackSink?.invoke(res.message)
-                            is CoreValueResult.Success -> feedbackSink?.invoke(
-                                if (mode == ThreadBotFollowMode.FOLLOW) {
-                                    "${chosenBot.name} is now following this thread."
-                                } else {
-                                    "${chosenBot.name} stopped following this thread."
-                                },
-                            )
-                        }
-                    }
-                },
-                onDismiss = { botFollowPickerMode = null },
-            )
-        }
-    }
 }
