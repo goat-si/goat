@@ -45,6 +45,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -55,6 +56,8 @@ import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.features.threads.MachineInterestLevel
+import si.goat.mobile.features.threads.ThreadListItemMetadata
+import si.goat.mobile.features.threads.ThreadsListClient
 import si.goat.mobile.features.threads.agents.CapsuleStopAction
 import si.goat.mobile.features.threads.agents.CapsuleStopKind
 import si.goat.mobile.features.threads.agents.SubagentFloatingCapsule
@@ -71,6 +74,7 @@ import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 
 private const val MAX_COMPUTER_USE_HISTORY_ENTRIES = 100
+private val EmptyThreadMetadataFlow: StateFlow<Map<String, ThreadListItemMetadata>> = MutableStateFlow(emptyMap())
 
 private data class ThreadHeaderSlice(
     val title: String,
@@ -78,6 +82,7 @@ private data class ThreadHeaderSlice(
     val environmentName: String,
     val hasSnapshot: Boolean,
     val localWorkspaceAvailable: Boolean,
+    val latestRunId: String? = null,
 )
 
 private data class ThreadModelPickerSlice(
@@ -207,6 +212,10 @@ fun ThreadDetailScreen(
         }
     }
     val clipboard = LocalClipboardManager.current
+    val navigator = si.goat.mobile.navigation.LocalGoatNavigator.current
+    val resolvedOnOpenThread = remember(onOpenThread, navigator, environmentId, coreClient) {
+        onOpenThread ?: threadLinkOpener(navigator, environmentId) { coreClient.workspace.value }
+    }
     val wave11f = rememberWave11FThreadSurfaces(coreClient, environmentId, rawId)
     ThreadBoardBindingSync(viewModel = viewModel, wave11f = wave11f)
     var showComputerUseHistory by remember(coreClient, threadKey) { mutableStateOf(false) }
@@ -264,13 +273,14 @@ fun ThreadDetailScreen(
     ) {
         ThreadHeaderSlot(
             ref = ref,
+            threadKey = threadKey,
             coreClient = coreClient,
             viewModel = viewModel,
             feedController = feedController,
             controlCoordinator = controlCoordinator,
             wave11f = wave11f,
             onNavigateBack = onNavigateBack,
-            onOpenThread = onOpenThread,
+            onOpenThread = resolvedOnOpenThread,
             destinations = destinations,
             onOpenComputerUseHistory = onOpenComputerUseHistory,
         )
@@ -344,6 +354,7 @@ private fun ThreadModelPickerSlot(viewModel: ThreadViewModel) {
 @Composable
 private fun ThreadHeaderSlot(
     ref: GoatThreadRef,
+    threadKey: String,
     coreClient: GoatCoreClient,
     viewModel: ThreadViewModel,
     feedController: ThreadFeedController,
@@ -355,6 +366,10 @@ private fun ThreadHeaderSlot(
     onOpenComputerUseHistory: () -> Unit,
 ) {
     val workspace by coreClient.workspace.collectAsStateWithLifecycle()
+    val metadataFlow = remember(coreClient) {
+        (coreClient as? ThreadsListClient)?.threadsListMetadata ?: EmptyThreadMetadataFlow
+    }
+    val threadMetadata by metadataFlow.collectAsStateWithLifecycle()
     val headerFlow = remember(viewModel) {
         viewModel.uiState
             .map {
@@ -364,6 +379,7 @@ private fun ThreadHeaderSlot(
                     environmentName = it.environmentName,
                     hasSnapshot = it.hasSnapshot,
                     localWorkspaceAvailable = it.localWorkspaceAvailable,
+                    latestRunId = it.runBoundaries.lastOrNull()?.runId,
                 )
             }
             .distinctUntilChanged()
@@ -376,6 +392,7 @@ private fun ThreadHeaderSlot(
             environmentName = current.environmentName,
             hasSnapshot = current.hasSnapshot,
             localWorkspaceAvailable = current.localWorkspaceAvailable,
+            latestRunId = current.runBoundaries.lastOrNull()?.runId,
         )
     }
     val headerSlice by headerFlow.collectAsStateWithLifecycle(initialValue = initialHeader)
@@ -414,6 +431,12 @@ private fun ThreadHeaderSlot(
             onOpenComputerUseHistory = onOpenComputerUseHistory,
             controlCoordinator = controlCoordinator,
             hasQueuedMessages = hasQueuedMessages,
+            coreClient = coreClient,
+            threadKey = threadKey,
+            threadMetadata = threadMetadata,
+            onOpenThread = onOpenThread,
+            onFeedback = viewModel::showFeedback,
+            latestRunId = headerSlice.latestRunId,
         )
     }
 }
