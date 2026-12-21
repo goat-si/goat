@@ -218,6 +218,16 @@ internal object MermaidFlowchartParser {
             val t = raw.trim()
             if (t.length >= 2 && ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith('\'') && t.endsWith('\'')))) {
                 val q = t[0]
+                var i = 1
+                while (i < t.length - 1) {
+                    val c = t[i]
+                    if (c == '\\' && i + 1 < t.length - 1) {
+                        i += 2
+                        continue
+                    }
+                    if (c == q) return t
+                    i++
+                }
                 return t.substring(1, t.length - 1).replace("\\$q", q.toString()).trim()
             }
             return t

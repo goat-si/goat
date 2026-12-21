@@ -401,7 +401,8 @@ internal object LiveGoatCoreClientFeedParser {
         }
         val sameIdIdx = target.indexOfLast { it.id == item.id }
         if (sameIdIdx >= 0) {
-            target[sameIdIdx] = item
+            val preservedReadAt = item.readAtEpochMs ?: target[sameIdIdx].readAtEpochMs
+            target[sameIdIdx] = if (preservedReadAt != item.readAtEpochMs) item.copy(readAtEpochMs = preservedReadAt) else item
         } else if (prepend) {
             target.add(0, item)
         } else {

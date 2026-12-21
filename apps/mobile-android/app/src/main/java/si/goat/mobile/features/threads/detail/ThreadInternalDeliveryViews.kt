@@ -57,6 +57,7 @@ internal fun ThreadRemoteReportsCard(
     parsed: ThreadRemoteReportsMessage,
     onCopy: (String) -> Unit,
     onOpenThreadLink: ((String) -> Unit)?,
+    attachments: List<ComposerAttachment> = emptyList(),
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
@@ -80,6 +81,9 @@ internal fun ThreadRemoteReportsCard(
                 color = colors.foregroundMuted,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
+        }
+        if (attachments.isNotEmpty()) {
+            ThreadAttachmentStrip(attachments)
         }
     }
 }
@@ -139,25 +143,30 @@ private fun ThreadSingleRemoteReportCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(statusColor),
-                    )
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.foreground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    if (!report.machine.isNullOrBlank() && report.machine != title) {
-                        DeliveryCapsuleTag(text = report.machine, color = colors.foregroundMuted)
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(statusColor),
+                        )
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.foreground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (!report.machine.isNullOrBlank() && report.machine != title) {
+                            DeliveryCapsuleTag(text = report.machine, color = colors.foregroundMuted)
+                        }
+                        DeliveryCapsuleTag(text = statusLabel, color = statusColor)
                     }
-                    DeliveryCapsuleTag(text = statusLabel, color = statusColor)
-                    Spacer(Modifier.weight(1f))
                     Icon(
                         imageVector = if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
                         contentDescription = null,
@@ -272,24 +281,29 @@ internal fun ThreadInternalDeliveryCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = colors.foregroundMuted,
-                        modifier = Modifier.size(15.dp),
-                    )
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.foregroundMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    if (badge != null) {
-                        DeliveryCapsuleTag(text = badge, color = colors.foregroundMuted)
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = colors.foregroundMuted,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.foregroundMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (badge != null) {
+                            DeliveryCapsuleTag(text = badge, color = colors.foregroundMuted)
+                        }
                     }
-                    Spacer(Modifier.weight(1f))
                     if (timestampLabel.isNotBlank()) {
                         Text(
                             text = timestampLabel,

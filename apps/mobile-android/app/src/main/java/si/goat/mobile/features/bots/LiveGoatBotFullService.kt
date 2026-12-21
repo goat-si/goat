@@ -694,11 +694,15 @@ internal class LiveGoatBotFullService(
         val profile = resolveProfile(route, refreshRemote = false)
         val modelId = selection.modelId.trim()
         if (modelId.isEmpty()) return M4CResult.Failure(M4CServiceError.ValidationFailed("Choose an available model."))
-        val matching = resolveAvailableModels(route).filter { it.id == modelId }
+        val available = resolveAvailableModels(route)
         val requestedInst = selection.providerInstanceId?.takeIf { it.isNotBlank() }
-        val inst = (if (matching.isNotEmpty()) matching.firstOrNull { it.providerInstanceId == requestedInst }?.providerInstanceId ?: matching.firstOrNull { !it.providerInstanceId.isNullOrBlank() }?.providerInstanceId else requestedInst)
+        val matching = available.filter { it.id == modelId }
+        val resolvedOption = ComposerModelOption.resolve(available, modelId, requestedInst)
+            ?: if (!modelId.equals("default", ignoreCase = true) && matching.size == 1) matching.single() else null
+        val inst = resolvedOption?.providerInstanceId?.takeIf { it.isNotBlank() }
             ?: route.targetNodeId?.let { runtime.frames.usageAndCatalog.providerInstanceId(it, modelId, requestedInst) }
             ?: runtime.frames.usageAndCatalog.providerInstanceId(transport, modelId, requestedInst)
+            ?: requestedInst?.takeIf { available.isEmpty() }
             ?: return M4CResult.Failure(M4CServiceError.ValidationFailed("Choose an available model on this computer."))
         val wireEffort = LiveGoatCoreClientUsageAndCatalog.mapEffortToWire(selection.effort)
         val modelObj = JSONObject().put("instanceId", inst).put("model", modelId).apply {

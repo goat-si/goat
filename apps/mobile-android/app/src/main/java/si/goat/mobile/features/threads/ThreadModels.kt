@@ -173,20 +173,26 @@ data class ComposerModelOption(
                 models.firstOrNull { it.id == normalizedId && it.providerInstanceId == hint }?.let { return it }
                 val lowerHint = hint.lowercase()
                 models.firstOrNull { opt ->
+                    val optInst = opt.providerInstanceId?.lowercase()
                     opt.id == normalizedId && (
-                        opt.providerInstanceId?.lowercase() == lowerHint ||
+                        optInst == lowerHint ||
                             opt.provider.lowercase() == lowerHint ||
-                            opt.providerInstanceId?.lowercase()?.startsWith(lowerHint) == true
+                            (optInst != null && (optInst.startsWith("$lowerHint:") || optInst.startsWith("$lowerHint-")))
                         )
                 }?.let { return it }
-                // Never fall back to an unrelated provider's generic `"default"` model when a specific
-                // provider was identified (prevents Pi's `"default"` stealing Codex/Antigravity threads).
-                if (normalizedId.equals("default", ignoreCase = true)) return null
-            } else if (normalizedId.equals("default", ignoreCase = true)) {
-                val matches = models.filter { it.id == normalizedId }
-                return matches.singleOrNull()
+                val slugMatches = models.filter { it.id == normalizedId }
+                // Never fall back to an unrelated provider when a specific provider was identified
+                // and the slug is generic `"default"`, shared across multiple providers, or owned
+                // by a different explicit provider instance.
+                if (normalizedId.equals("default", ignoreCase = true) ||
+                    slugMatches.size > 1 ||
+                    slugMatches.any { !it.providerInstanceId.isNullOrBlank() }
+                ) {
+                    return null
+                }
+                return slugMatches.singleOrNull()
             }
-            return models.firstOrNull { it.id == normalizedId }
+            return models.filter { it.id == normalizedId }.singleOrNull()
         }
     }
 }
@@ -264,6 +270,8 @@ data class ThreadFeedItem(
     val stallNotice: WorkStallNoticePayload? = null,
     val isNotificationAck: Boolean = false,
     val readAtEpochMs: Long? = null,
+    val isInternalDelivery: Boolean = false,
+    val deliverySenderLabel: String? = null,
 ) {
     /** Stable composite key for 120Hz LazyColumn reuse without ID collisions across item kinds. */
     val compositeKey: String get() = "${kind.wireName}:$id"

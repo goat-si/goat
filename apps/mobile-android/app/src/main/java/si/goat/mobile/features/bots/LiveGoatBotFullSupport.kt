@@ -28,6 +28,7 @@ import si.goat.mobile.features.bots.chat.GoatBotWorkThreadRef
 import si.goat.mobile.features.bots.chat.formatBotMessageClock
 import si.goat.mobile.features.threads.board.decodeRemoteMachineThreadId
 import si.goat.mobile.features.threads.detail.ThreadInternalDeliveryClassifier
+import si.goat.mobile.features.threads.detail.ThreadInternalDeliveryKind
 import si.goat.mobile.features.threads.detail.ThreadRemoteReportsParser
 import java.time.DayOfWeek
 import java.time.Instant
@@ -337,9 +338,19 @@ internal object LiveGoatBotFullSupport {
                     }
                 }
                 ThreadMessageKind.SYSTEM -> {
-                    if (item.body.isNotBlank() && !ThreadInternalDeliveryClassifier.isHiddenInBotChat(item.body, isSystemRole = true)) {
-                        val cleaned = ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(item.body)
-                        if (cleaned.isNotBlank()) projected.add(GoatBotEntry.Event(item.id, cleaned, ts))
+                    if (item.body.isNotBlank()) {
+                        val classified = ThreadInternalDeliveryClassifier.classify(item)
+                        val hidden = ThreadRemoteReportsParser.parse(item.body) != null ||
+                            (classified != null && classified.kind != ThreadInternalDeliveryKind.DECISION) ||
+                            (item.isInternalDelivery && classified?.kind != ThreadInternalDeliveryKind.DECISION)
+                        if (!hidden) {
+                            val raw = if (classified?.kind == ThreadInternalDeliveryKind.DECISION) {
+                                ThreadInternalDeliveryClassifier.stripEnvelope(item.body).body
+                            } else {
+                                ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(item.body)
+                            }
+                            if (raw.isNotBlank()) projected.add(GoatBotEntry.Event(item.id, raw, ts))
+                        }
                     }
                 }
                 ThreadMessageKind.TOOL -> {

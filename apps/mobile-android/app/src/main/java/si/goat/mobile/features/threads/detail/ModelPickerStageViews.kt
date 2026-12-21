@@ -216,12 +216,12 @@ internal fun PickerModelStage(
                             option = option,
                             marking = ModelPickerState.rowMarking(option, picker.draft),
                             showProviderIcon = activeTab == ModelPickerProviderTab.Favorites,
-                            isFavorite = picker.isFavorite(option.id),
+                            isFavorite = picker.isFavorite(option),
                             isHidden = picker.isHidden(option),
                             manageHidden = picker.manageHidden,
                             onClick = { onChoose(option) },
                             onToggleHidden = { onToggleHidden(option) },
-                            onToggleFavorite = { onToggleFavorite(option.id) },
+                            onToggleFavorite = { onToggleFavorite(option.selectionKey) },
                         )
                     }
                 }
@@ -518,7 +518,7 @@ internal fun PickerModelStage(
         models = models,
         modelId = picker.draft.modelId,
         providerInstanceId = picker.draft.providerInstanceId,
-    ) ?: models.firstOrNull()
+    ) ?: if (picker.draft.modelId.isBlank()) models.firstOrNull() else null
     PickerModelStage(
         models = models,
         activeModel = activeModel,

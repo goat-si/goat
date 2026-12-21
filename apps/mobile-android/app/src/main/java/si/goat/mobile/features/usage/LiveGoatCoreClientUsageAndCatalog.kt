@@ -147,7 +147,7 @@ internal class LiveGoatCoreClientUsageAndCatalog(
         val preferred = preferredInstanceId?.trim()?.takeIf { it.isNotEmpty() }
         if (preferred != null) {
             val validSet = instancesByEnvAndModel[environmentId]?.get(normalizedModel)
-            if (validSet != null && preferred in validSet) return@synchronized preferred
+            return@synchronized if (validSet != null && preferred in validSet) preferred else null
         }
         instanceByEnvAndModel[environmentId]?.get(normalizedModel)?.takeIf { it.isNotEmpty() }
     }

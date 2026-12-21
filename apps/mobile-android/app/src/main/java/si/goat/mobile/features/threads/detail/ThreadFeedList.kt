@@ -189,6 +189,7 @@ private fun ThreadFeedRowView(
                     parsed = remoteReports,
                     onCopy = { onCopy(row.key, it) },
                     onOpenThreadLink = actions.onOpenThread,
+                    attachments = item.attachments,
                 )
                 deliveryNotice != null -> ThreadInternalDeliveryCard(
                     id = item.id,

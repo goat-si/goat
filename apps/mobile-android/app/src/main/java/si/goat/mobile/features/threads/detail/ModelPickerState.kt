@@ -96,28 +96,33 @@ internal data class ModelPickerState(
 
     fun isFavorite(modelId: String): Boolean = modelId in favoriteModelIds
 
+    fun isFavorite(option: ComposerModelOption): Boolean =
+        option.selectionKey in favoriteModelIds || option.id in favoriteModelIds
+
     fun toggleFavorite(modelId: String): ModelPickerState = copy(
         favoriteModelIds = if (modelId in favoriteModelIds) favoriteModelIds - modelId else favoriteModelIds + modelId,
     )
 
     fun isHidden(option: ComposerModelOption): Boolean = when {
-        option.id in unhiddenModelIds -> false
-        option.id in hiddenModelIds -> true
+        option.selectionKey in unhiddenModelIds || option.id in unhiddenModelIds -> false
+        option.selectionKey in hiddenModelIds || option.id in hiddenModelIds -> true
         else -> option.isHidden
     }
 
-    fun toggleHidden(option: ComposerModelOption): ModelPickerState =
-        if (isHidden(option)) {
+    fun toggleHidden(option: ComposerModelOption): ModelPickerState {
+        val key = option.selectionKey
+        return if (isHidden(option)) {
             copy(
-                hiddenModelIds = hiddenModelIds - option.id,
-                unhiddenModelIds = if (option.isHidden) unhiddenModelIds + option.id else unhiddenModelIds,
+                hiddenModelIds = hiddenModelIds - key - option.id,
+                unhiddenModelIds = if (option.isHidden) unhiddenModelIds + key else unhiddenModelIds,
             )
         } else {
             copy(
-                hiddenModelIds = hiddenModelIds + option.id,
-                unhiddenModelIds = unhiddenModelIds - option.id,
+                hiddenModelIds = hiddenModelIds + key,
+                unhiddenModelIds = unhiddenModelIds - key - option.id,
             )
         }
+    }
 
     fun toggleHidden(modelId: String): ModelPickerState = copy(
         hiddenModelIds = if (modelId in hiddenModelIds) hiddenModelIds - modelId else hiddenModelIds + modelId,
@@ -154,7 +159,7 @@ internal data class ModelPickerState(
         val needle = query.trim()
         val revealLegacy = manageHidden || showLegacy
         val scoped = when (val tab = activeTab(models)) {
-            ModelPickerProviderTab.Favorites -> if (needle.isEmpty()) models.filter { it.id in favoriteModelIds } else models
+            ModelPickerProviderTab.Favorites -> if (needle.isEmpty()) models.filter { isFavorite(it) } else models
             is ModelPickerProviderTab.Provider -> models.filter { it.provider == tab.name }
         }
         val visibilityFiltered = scoped.filter { option ->

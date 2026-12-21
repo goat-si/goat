@@ -55,14 +55,24 @@ internal object LiveGoatCoreClientItemParser {
                 val isHuman = isHumanUserMessageItem(item, msgId, id, inputHumanByInputId)
                 if (!isHuman) {
                     val trimmed = text.trimStart()
-                    val isDeliveryCard = !trimmed.startsWith("<goat_skill") && (
-                        ThreadRemoteReportsParser.parse(text) != null ||
-                            ThreadInternalDeliveryClassifier.classify(text, isSystemRole = true) != null
-                        )
+                    val senderThr = item.optNonNullString("senderThreadId").trim()
+                    val createdBy = item.optNonNullString("createdBy").trim().lowercase()
+                    val creationSource = item.optNonNullString("creationSource").trim().lowercase()
+                    val isDeliveryCard = !trimmed.startsWith("<goat_skill") &&
+                        (text.isNotBlank() || files.isNotEmpty()) && (
+                            senderThr.isNotEmpty() ||
+                                createdBy == "agent" ||
+                                createdBy == "system" ||
+                                creationSource == "mcp" ||
+                                ThreadRemoteReportsParser.parse(text) != null ||
+                                ThreadInternalDeliveryClassifier.classify(text, isSystemRole = true) != null
+                            )
                     if (!isDeliveryCard) return null
                     ThreadFeedItem(
                         attachments = files, id = msgId, kind = ThreadMessageKind.SYSTEM, authorLabel = "System",
                         body = text, timestampLabel = timestampLabel, runId = runId, createdAtEpochMs = tsMs,
+                        isInternalDelivery = true,
+                        deliverySenderLabel = senderThr.takeIf { it.isNotEmpty() }?.let(ThreadRemoteReportsParser::shortThreadIdLabel),
                     )
                 } else if (text.isBlank() && files.isEmpty()) {
                     null
@@ -519,11 +529,16 @@ internal object LiveGoatCoreClientItemParser {
             .lowercase()
         val nonHumanInput = rawType == "input.accepted" && !isHumanInputAccepted(obj)
         val rawBodyCheck = obj.optNonNullString("text")
+        val flatSenderThr = obj.optNonNullString("senderThreadId").trim()
         if (nonHumanInput) {
-            val isDelivery = !rawBodyCheck.trimStart().startsWith("<goat_skill") && (
-                ThreadRemoteReportsParser.parse(rawBodyCheck) != null ||
-                    ThreadInternalDeliveryClassifier.classify(rawBodyCheck, isSystemRole = true) != null
-                )
+            val cb = obj.optNonNullString("createdBy").trim().lowercase()
+            val cs = obj.optNonNullString("creationSource").trim().lowercase()
+            val isDelivery = !rawBodyCheck.trimStart().startsWith("<goat_skill") &&
+                rawBodyCheck.isNotBlank() && (
+                    flatSenderThr.isNotEmpty() || cb == "agent" || cb == "system" || cs == "mcp" ||
+                        ThreadRemoteReportsParser.parse(rawBodyCheck) != null ||
+                        ThreadInternalDeliveryClassifier.classify(rawBodyCheck, isSystemRole = true) != null
+                    )
             if (!isDelivery) return null
         }
         val kind = when {
@@ -607,6 +622,9 @@ internal object LiveGoatCoreClientItemParser {
             isStreaming = obj.optBoolean("isStreaming", false), toolCall = toolCall, approval = approval,
             ask = ask, attachments = obj.messageAttachments(), runId = runId, createdAtEpochMs = tsMs, seq = itemSeq,
             readAtEpochMs = readAt,
+            isInternalDelivery = nonHumanInput,
+            deliverySenderLabel = flatSenderThr.takeIf { nonHumanInput && it.isNotEmpty() }
+                ?.let(ThreadRemoteReportsParser::shortThreadIdLabel),
         )
     }
 

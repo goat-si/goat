@@ -78,6 +78,11 @@ object ThreadRemoteReportsParser {
         """[ \t]*</remote_reports>[ \t]*$""",
         RegexOption.IGNORE_CASE,
     )
+    private val STANDALONE_ROLE_HEADER_REGEX = Regex("""^(?:user|assistant|model|system)$""", RegexOption.IGNORE_CASE)
+    private val HOST_ENVELOPE_INLINE_REGEX = Regex(
+        """^[ \t]*<(?:USER_REQUEST|ADDITIONAL_METADATA|remote_reports)\b[^>]*>(?:\[GOAT\s|<remote_reports\b)""",
+        RegexOption.IGNORE_CASE,
+    )
     private val TRAILING_WS_REGEX = Regex("""[ \t]+$""")
     private val MULTI_BLANK_REGEX = Regex("""\n{3,}""")
 
@@ -130,9 +135,10 @@ object ThreadRemoteReportsParser {
         var activeProtocolTag: String? = null
         var innerFenceChar: Char? = null
         var innerFenceLen = 0
+        var strippedAnyProtocol = false
 
-        for (rawLine in lines) {
-            var line = rawLine
+        for (lineIndex in lines.indices) {
+            var line = lines[lineIndex]
 
             val activeTag = activeProtocolTag
             if (activeTag != null) {
@@ -195,16 +201,57 @@ object ThreadRemoteReportsParser {
             val openMatch = PROTOCOL_OPEN_REGEX.find(line)
             if (openMatch != null) {
                 val tagName = openMatch.groupValues[1].lowercase(Locale.US)
-                val afterOpen = line.substring(openMatch.range.last + 1)
+                val trimmedLine = line.trim()
+                val lowerTrimmed = trimmedLine.lowercase(Locale.US)
+                val openToken = openMatch.value.trim().lowercase(Locale.US)
                 val closeToken = "</$tagName>"
-                val closeIdx = afterOpen.indexOf(closeToken, ignoreCase = true)
-                if (closeIdx >= 0) {
-                    val remainder = afterOpen.substring(closeIdx + closeToken.length).trim()
-                    if (remainder.isNotEmpty()) out.add(remainder)
-                } else {
-                    activeProtocolTag = tagName
-                    innerFenceChar = null
-                    innerFenceLen = 0
+                val prevNonEmpty = out.asReversed().firstOrNull { it.isNotBlank() }?.trim()
+                val precededByHeader = prevNonEmpty != null && STANDALONE_ROLE_HEADER_REGEX.matches(prevNonEmpty)
+                val afterFirstOpen = line.substring(openMatch.range.last + 1)
+                val firstCloseIdx = afterFirstOpen.indexOf(closeToken, ignoreCase = true)
+                val remainderAfterFirstClose = if (firstCloseIdx >= 0) {
+                    afterFirstOpen.substring(firstCloseIdx + closeToken.length).trim()
+                } else null
+                val isStandaloneOpen = lowerTrimmed == openToken
+                val isWholeLineBlock = remainderAfterFirstClose != null &&
+                    (remainderAfterFirstClose.isEmpty() || PROTOCOL_OPEN_REGEX.containsMatchIn(remainderAfterFirstClose))
+                val isHostEnvelopeInline = HOST_ENVELOPE_INLINE_REGEX.containsMatchIn(line)
+                val isStructuralOpen = isStandaloneOpen ||
+                    isWholeLineBlock ||
+                    strippedAnyProtocol ||
+                    precededByHeader ||
+                    isHostEnvelopeInline ||
+                    hasLineStartClosingTagAhead(lines, lineIndex + 1, tagName)
+
+                if (!isStructuralOpen) {
+                    out.add(line)
+                    continue
+                }
+
+                strippedAnyProtocol = true
+                while (out.isNotEmpty() && out.last().isBlank()) out.removeAt(out.lastIndex)
+                if (out.isNotEmpty() && STANDALONE_ROLE_HEADER_REGEX.matches(out.last().trim())) {
+                    out.removeAt(out.lastIndex)
+                }
+
+                var cursor = line
+                while (true) {
+                    val nextOpen = PROTOCOL_OPEN_REGEX.find(cursor)
+                    if (nextOpen == null) {
+                        if (cursor.isNotBlank()) out.add(cursor.trim())
+                        break
+                    }
+                    val curTag = nextOpen.groupValues[1].lowercase(Locale.US)
+                    val afterOpen = cursor.substring(nextOpen.range.last + 1)
+                    val curClose = "</$curTag>"
+                    val closeIdx = afterOpen.indexOf(curClose, ignoreCase = true)
+                    if (closeIdx < 0) {
+                        activeProtocolTag = curTag
+                        innerFenceChar = null
+                        innerFenceLen = 0
+                        break
+                    }
+                    cursor = afterOpen.substring(closeIdx + curClose.length)
                 }
                 continue
             }
@@ -216,6 +263,32 @@ object ThreadRemoteReportsParser {
         }
 
         return out.joinToString("\n").replace(MULTI_BLANK_REGEX, "\n\n").trim()
+    }
+
+    private fun hasLineStartClosingTagAhead(lines: List<String>, startIndex: Int, tagName: String): Boolean {
+        val closeRegex = Regex("""^[ \t]*</${Regex.escape(tagName)}>(?:[ \t]*|$)""", RegexOption.IGNORE_CASE)
+        var innerFenceChar: Char? = null
+        var innerFenceLen = 0
+        for (i in startIndex until lines.size) {
+            val line = lines[i]
+            val fence = matchFenceOpener(line)
+            if (innerFenceChar != null) {
+                if (fence != null && fence[0] == innerFenceChar && fence.length >= innerFenceLen &&
+                    line.trim().drop(fence.length).isBlank()
+                ) {
+                    innerFenceChar = null
+                    innerFenceLen = 0
+                }
+                continue
+            }
+            if (fence != null) {
+                innerFenceChar = fence[0]
+                innerFenceLen = fence.length
+                continue
+            }
+            if (closeRegex.containsMatchIn(line)) return true
+        }
+        return false
     }
 
     fun shortThreadIdLabel(threadId: String): String =
@@ -400,6 +473,7 @@ object ThreadInternalDeliveryClassifier {
     private val RUNTIME_NOTE_REGEX = Regex("""^\[GOAT runtime note:\s*([\s\S]*?)\](?:\s|$)""")
     private val DECISION_CLOSED_REGEX = Regex("""^Decision (?:expired|withdrawn): [\s\S]*?\nDecision id: """)
     private val BOT_ROUTE_HEADER_REGEX = Regex("""^\[([^\[\]→\n]{1,40})\s*→\s*[^\[\]\n]+\]""")
+    private val CHILD_WAKE_HEADER_REGEX = Regex("""^\[child thread ([^\s\]]+)[^\]]*\]""", RegexOption.IGNORE_CASE)
 
     /** True when raw text begins with a host/cross-thread/watchdog/remote_reports envelope prefix. */
     fun hasHostEnvelopePrefix(text: String): Boolean {
@@ -412,6 +486,7 @@ object ThreadInternalDeliveryClassifier {
             LOCAL_PARENT_REGEX.containsMatchIn(afterRuntime) ||
             WATCHDOG_REGEX.containsMatchIn(afterRuntime) ||
             WORK_QUEUE_REGEX.containsMatchIn(afterRuntime) ||
+            CHILD_WAKE_HEADER_REGEX.containsMatchIn(afterRuntime) ||
             RUNTIME_NOTE_REGEX.containsMatchIn(trimmed)
     }
 
@@ -421,7 +496,28 @@ object ThreadInternalDeliveryClassifier {
      */
     fun classify(item: ThreadFeedItem): ThreadInternalDeliveryPresentation? {
         if (item.kind != ThreadMessageKind.SYSTEM) return null
-        return classify(rawText = item.body, isSystemRole = true)
+        val byText = classify(rawText = item.body, isSystemRole = true)
+        if (byText != null) {
+            return if (byText.senderLabel.isNullOrBlank() && !item.deliverySenderLabel.isNullOrBlank()) {
+                byText.copy(senderLabel = item.deliverySenderLabel)
+            } else {
+                byText
+            }
+        }
+        if (!item.isInternalDelivery) return null
+        val clean = ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(item.body).ifBlank { item.body.trim() }
+        if (clean.isEmpty()) return null
+        val kind = if (!item.deliverySenderLabel.isNullOrBlank()) {
+            ThreadInternalDeliveryKind.CROSS_THREAD
+        } else {
+            ThreadInternalDeliveryKind.SYSTEM_NOTICE
+        }
+        return ThreadInternalDeliveryPresentation(
+            kind = kind,
+            senderLabel = item.deliverySenderLabel,
+            summary = firstNonEmptyLine(clean),
+            body = clean,
+        )
     }
 
     fun classify(rawText: String, isSystemRole: Boolean): ThreadInternalDeliveryPresentation? {
@@ -477,11 +573,14 @@ object ThreadInternalDeliveryClassifier {
         if (AGENT_SENDER_REGEX.containsMatchIn(afterRuntime) ||
             TOOLS_SENDER_REGEX.containsMatchIn(afterRuntime) ||
             LOCAL_PARENT_REGEX.containsMatchIn(afterRuntime) ||
+            CHILD_WAKE_HEADER_REGEX.containsMatchIn(afterRuntime) ||
             trimmed.contains("<goat_skill")
         ) {
+            val childSender = CHILD_WAKE_HEADER_REGEX.find(afterRuntime)?.groupValues?.get(1)
+                ?.let(ThreadRemoteReportsParser::shortThreadIdLabel)
             return ThreadInternalDeliveryPresentation(
                 kind = ThreadInternalDeliveryKind.CROSS_THREAD,
-                senderLabel = stripped.senderLabel,
+                senderLabel = stripped.senderLabel ?: childSender,
                 summary = stripped.summary,
                 body = stripped.body,
             )

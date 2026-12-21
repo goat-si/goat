@@ -602,4 +602,210 @@ class Beta14RealBugParityTest {
         val (expandedAttach, _) = resolveGoatBotComposerExpanded("", hasAttachments = true, wrappedLineCount = 1, latchedWrapLength = null)
         assertTrue(expandedAttach)
     }
+
+    // ---- C-Gate R1 Regression Proofs (P1-1..P1-6 & P2-1..P2-4) ----
+
+    @Test
+    fun cgateR1_p2_1_mermaidStripOuterQuotesPreservesMultipleQuotedPhrases() {
+        val parsed = MermaidParser.parse("""flowchart LR\n  C -- "A" or "B" --> D""".replace("\\n", "\n")) as MermaidParseResult.Ready
+        assertEquals(listOf("C", "D"), parsed.diagram.nodes.map { it.id })
+        assertEquals("\"A\" or \"B\"", parsed.diagram.edges.single().label)
+    }
+
+    @Test
+    fun cgateR1_p1_1_sanitizerPreservesProseMentionsAndStripsMultiBlockSingleLinesAndRoleHeaders() {
+        val prose = "<USER_REQUEST> wraps the prompt.\n\nNext paragraph stays intact."
+        assertEquals(prose, ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(prose))
+
+        val multiSingleLine = "Answer.\nuser\n<USER_REQUEST>secret</USER_REQUEST><ADDITIONAL_METADATA>meta</ADDITIONAL_METADATA>"
+        assertEquals("Answer.", ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(multiSingleLine))
+
+        val chainedOpen = "Done.\n<USER_REQUEST>a</USER_REQUEST> <ADDITIONAL_METADATA>\ntime: now\n</ADDITIONAL_METADATA>"
+        assertEquals("Done.", ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(chainedOpen))
+    }
+
+    @Test
+    fun cgateR1_p1_3_nonHumanSenderThreadWithoutPrefixProjectsAsSystemDeliveryAndRemoteReportKeepsAttachments() {
+        val pageJson = JSONObject().put(
+            "lines",
+            JSONArray().put(
+                JSONObject().put("seq", 1L).put("type", "item.completed").put(
+                    "item",
+                    JSONObject()
+                        .put("id", "m-relay-plain")
+                        .put("type", "user_message")
+                        .put("senderThreadId", "thr_parent_99")
+                        .put("text", "Plain relay payload without [GOAT:] prefix"),
+                ),
+            ),
+        ).toString()
+        val parsed = LiveGoatCoreClientFeedParser.parseThreadPage(pageJson)
+        val item = parsed.items.single()
+        assertEquals(ThreadMessageKind.SYSTEM, item.kind)
+        assertTrue(item.isInternalDelivery)
+        val classified = ThreadInternalDeliveryClassifier.classify(item)
+        assertNotNull(classified)
+        assertEquals(ThreadInternalDeliveryKind.CROSS_THREAD, classified!!.kind)
+        assertEquals("thr_parent_99", classified.senderLabel)
+    }
+
+    @Test
+    fun cgateR1_p1_4_and_p2_2_strictProviderResolutionRejectsMismatchedProviderAndNonDelimitedPrefixes() {
+        val catalog = LiveGoatCoreClientUsageAndCatalog(clockMs = { 1_700_000_000_000L })
+        catalog.handleProvidersFrame(
+            "env-1",
+            JSONObject().put(
+                "providers",
+                JSONArray()
+                    .put(
+                        JSONObject()
+                            .put("instanceId", "pi-main")
+                            .put("driver", "pi")
+                            .put("displayName", "Pi")
+                            .put("models", JSONArray().put(JSONObject().put("slug", "default").put("name", "Pi Default"))),
+                    )
+                    .put(
+                        JSONObject()
+                            .put("instanceId", "codex-10")
+                            .put("driver", "codex")
+                            .put("displayName", "OpenAI")
+                            .put("models", JSONArray().put(JSONObject().put("slug", "gpt-5.4").put("name", "GPT-5.4"))),
+                    ),
+            ),
+        )
+        // P1-4: explicit preferredInstanceId not serving "default" MUST return null (never fall back to pi-main).
+        assertNull(catalog.providerInstanceId("env-1", "default", preferredInstanceId = "antigravity-main"))
+        assertEquals("pi-main", catalog.providerInstanceId("env-1", "default", preferredInstanceId = "pi-main"))
+
+        // P2-2: non-delimited prefix "codex-1" must NOT match "codex-10".
+        val models = catalog.availableModels("env-1")
+        assertNull(ComposerModelOption.resolve(models, modelId = "gpt-5.4", providerInstanceId = "codex-1"))
+        assertNotNull(ComposerModelOption.resolve(models, modelId = "gpt-5.4", providerInstanceId = "codex"))
+    }
+
+    @Test
+    fun cgateR1_p1_6_and_p2_3_liveMultiFrameReadAtPersistsAcrossFramesAndBotDecisionStripsRuntimeNote() =
+        runTest(UnconfinedTestDispatcher()) {
+            val bridge = FakeNativeClientBridge()
+            bridge.rpcResponder = { req ->
+                when (req.method) {
+                    "read_page" -> true to JSONObject().put("lines", JSONArray()).toString()
+                    else -> true to "{}"
+                }
+            }
+            val client = LiveGoatCoreClient(PenChannel.DEV, bridge, ioDispatcher = UnconfinedTestDispatcher(testScheduler))
+            bridge.emitInboundFrame("env-1", "sock-1", """{"type":"phone_hello","environmentId":"env-1"}""")
+            bridge.emitInboundFrame(
+                "env-1",
+                "sock-1",
+                JSONObject()
+                    .put("type", "bot_changed")
+                    .put("subId", "cards-1")
+                    .put(
+                        "bot",
+                        JSONObject()
+                            .put("botId", "goat")
+                            .put("role", "main")
+                            .put("name", "GOAT Bot")
+                            .put("sessionThreadId", "thr-live-1"),
+                    )
+                    .toString(),
+            )
+
+            // Frame 1: input.accepted
+            bridge.emitInboundFrame(
+                "env-1",
+                "sock-1",
+                JSONObject()
+                    .put("type", "thread_event")
+                    .put("threadId", "thr-live-1")
+                    .put(
+                        "line",
+                        JSONObject()
+                            .put("seq", 1L)
+                            .put("type", "input.accepted")
+                            .put("inputId", "inp-live-1")
+                            .put("at", "2026-12-21T09:10:00Z")
+                            .put("from", JSONObject().put("kind", "user"))
+                            .put("text", "라이브 읽음 확인"),
+                    )
+                    .toString(),
+            )
+            // Frame 2: run.started(inputIds=["inp-live-1"])
+            bridge.emitInboundFrame(
+                "env-1",
+                "sock-1",
+                JSONObject()
+                    .put("type", "thread_event")
+                    .put("threadId", "thr-live-1")
+                    .put(
+                        "line",
+                        JSONObject()
+                            .put("seq", 2L)
+                            .put("type", "run.started")
+                            .put("runId", "run-live-1")
+                            .put("at", "2026-12-21T09:10:03Z")
+                            .put("inputIds", JSONArray().put("inp-live-1")),
+                    )
+                    .toString(),
+            )
+            // Frame 3: item.completed(user_message) replacing input.accepted + runtime-note-prefixed Decision
+            bridge.emitInboundFrame(
+                "env-1",
+                "sock-1",
+                JSONObject()
+                    .put("type", "thread_event")
+                    .put("threadId", "thr-live-1")
+                    .put(
+                        "line",
+                        JSONObject()
+                            .put("seq", 3L)
+                            .put("type", "item.completed")
+                            .put("at", "2026-12-21T09:10:04Z")
+                            .put(
+                                "item",
+                                JSONObject()
+                                    .put("id", "inp-live-1")
+                                    .put("messageId", "inp-live-1")
+                                    .put("type", "user_message")
+                                    .put("createdBy", "user")
+                                    .put("creationSource", "mobile")
+                                    .put("text", "라이브 읽음 확인"),
+                            ),
+                    )
+                    .toString(),
+            )
+            bridge.emitInboundFrame(
+                "env-1",
+                "sock-1",
+                JSONObject()
+                    .put("type", "thread_event")
+                    .put("threadId", "thr-live-1")
+                    .put(
+                        "line",
+                        JSONObject()
+                            .put("seq", 4L)
+                            .put("type", "item.completed")
+                            .put("at", "2026-12-21T09:10:06Z")
+                            .put(
+                                "item",
+                                JSONObject()
+                                    .put("id", "dec-live-1")
+                                    .put("type", "user_message")
+                                    .put("createdBy", "system")
+                                    .put("text", "[GOAT runtime note: idle resume] Decision answered: Ship?\nAnswer: Yes"),
+                            ),
+                    )
+                    .toString(),
+            )
+
+            val botService = client.goatBotFull(botId = "goat", rosterEnvironmentId = "env-1")
+            val snap = (botService.refreshFromLocalState() as M4CResult.Success<GoatBotFullSnapshot>).value
+            val userEntry = snap.entries.filterIsInstance<GoatBotEntry.User>().single()
+            assertEquals("Live multi-frame readAt must persist across item.completed replacement", GoatBotDelivery.READ, userEntry.delivery)
+            assertFalse(userEntry.readTimeLabel.isNullOrBlank())
+
+            val decisionEvent = snap.entries.filterIsInstance<GoatBotEntry.Event>().single()
+            assertEquals("Decision answered: Ship?\nAnswer: Yes", decisionEvent.text)
+        }
 }

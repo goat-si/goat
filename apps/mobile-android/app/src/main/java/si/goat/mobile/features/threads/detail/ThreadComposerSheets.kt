@@ -173,7 +173,7 @@ internal fun ComposerModelPickerSheet(
             models = models,
             modelId = picker.draft.modelId,
             providerInstanceId = picker.draft.providerInstanceId,
-        ) ?: models.firstOrNull()
+        ) ?: if (picker.draft.modelId.isBlank()) models.firstOrNull() else null
         AnimatedContent(
             targetState = picker.stage,
             transitionSpec = { fadeIn(tween(durationMillis = 140)) togetherWith fadeOut(tween(durationMillis = 90)) },
