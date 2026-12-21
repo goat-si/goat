@@ -10,7 +10,6 @@
 //!   and bounded read of `declared_decoded_len + 1` bytes with exact length and UTF-8 checks.
 
 use std::cell::RefCell;
-use std::io::Read as _;
 use std::sync::LazyLock;
 
 use goat2_contracts::{
@@ -289,6 +288,8 @@ static DICT_DECODER: LazyLock<zstd::dict::DecoderDictionary<'static>> =
 thread_local! {
     static RAW_COMPRESSOR: RefCell<Option<zstd::bulk::Compressor<'static>>> = const { RefCell::new(None) };
     static DICT_COMPRESSOR: RefCell<Option<zstd::bulk::Compressor<'static>>> = const { RefCell::new(None) };
+    static RAW_DECOMPRESSOR: RefCell<Option<zstd::bulk::Decompressor<'static>>> = const { RefCell::new(None) };
+    static DICT_DECOMPRESSOR: RefCell<Option<zstd::bulk::Decompressor<'static>>> = const { RefCell::new(None) };
 }
 
 fn configure_compressor(compressor: &mut zstd::bulk::Compressor<'_>) -> std::io::Result<()> {
@@ -296,6 +297,13 @@ fn configure_compressor(compressor: &mut zstd::bulk::Compressor<'_>) -> std::io:
     compressor.include_checksum(false)?;
     compressor.include_contentsize(true)?;
     compressor.window_log(Z1_WINDOW_LOG_MAX)?;
+    Ok(())
+}
+
+fn configure_decompressor(
+    decompressor: &mut zstd::bulk::Decompressor<'_>,
+) -> std::io::Result<()> {
+    decompressor.window_log_max(Z1_WINDOW_LOG_MAX)?;
     Ok(())
 }
 
@@ -381,27 +389,135 @@ pub fn encode_z1_envelope(text: &str, mode: ClientWsZstdMode) -> Result<Vec<u8>,
         .ok_or_else(|| refused(1009, "client_ws.zstd frame exceeds the 8 MiB cap"))
 }
 
+/// Standard Zstandard frame magic (`0xFD2FB528`, little-endian).
+const ZSTD_FRAME_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
+/// Minimum RFC 8878 `Window_Descriptor` exponent offset (`ZSTD_WINDOWLOG_ABSOLUTEMIN`).
+const ZSTD_WINDOW_LOG_MIN: u32 = 10;
+
+/// Enforce RFC 8878 frame header limits (`window_size <= 2^Z1_WINDOW_LOG_MAX` and pledged content
+/// size `<= declared`) BEFORE allocating `Vec::with_capacity(declared)` or invoking
+/// `ZSTD_decompressDCtx` (libzstd's bulk API skips `ZSTD_d_windowLogMax` because it decompresses
+/// directly into the caller's bounded output buffer).
+fn validate_zstd_frame_header(payload: &[u8], declared: usize) -> Result<(), BridgeError> {
+    if payload.len() < 5 || payload[0..4] != ZSTD_FRAME_MAGIC {
+        return Err(refused(1007, "bad client_ws.zstd payload"));
+    }
+    let fhd = payload[4];
+    if (fhd & 0x08) != 0 {
+        return Err(refused(1007, "bad client_ws.zstd payload"));
+    }
+    let single_segment = (fhd & 0x20) != 0;
+    let dict_id_len: usize = match fhd & 0x03 {
+        0 => 0,
+        1 => 1,
+        2 => 2,
+        _ => 4,
+    };
+    let fcs_id = fhd >> 6;
+    let mut pos = 5usize;
+    let max_window_bytes = 1u64 << Z1_WINDOW_LOG_MAX;
+
+    if !single_segment {
+        let Some(&wl_byte) = payload.get(pos) else {
+            return Err(refused(1007, "bad client_ws.zstd payload"));
+        };
+        pos += 1;
+        let window_log = u32::from(wl_byte >> 3) + ZSTD_WINDOW_LOG_MIN;
+        if window_log > Z1_WINDOW_LOG_MAX {
+            return Err(refused(1007, "bad client_ws.zstd payload"));
+        }
+        let window_base = 1u64 << window_log;
+        let window_size = window_base + (window_base >> 3) * u64::from(wl_byte & 0x07);
+        if window_size > max_window_bytes {
+            return Err(refused(1007, "bad client_ws.zstd payload"));
+        }
+    }
+
+    pos = pos
+        .checked_add(dict_id_len)
+        .ok_or_else(|| refused(1007, "bad client_ws.zstd payload"))?;
+    if pos > payload.len() {
+        return Err(refused(1007, "bad client_ws.zstd payload"));
+    }
+
+    let pledged_fcs: Option<u64> = match fcs_id {
+        0 if single_segment => Some(u64::from(
+            *payload
+                .get(pos)
+                .ok_or_else(|| refused(1007, "bad client_ws.zstd payload"))?,
+        )),
+        0 => None,
+        1 => {
+            let b = payload
+                .get(pos..pos + 2)
+                .ok_or_else(|| refused(1007, "bad client_ws.zstd payload"))?;
+            Some(u64::from(u16::from_le_bytes([b[0], b[1]])) + 256)
+        }
+        2 => {
+            let b = payload
+                .get(pos..pos + 4)
+                .ok_or_else(|| refused(1007, "bad client_ws.zstd payload"))?;
+            Some(u64::from(u32::from_le_bytes([b[0], b[1], b[2], b[3]])))
+        }
+        _ => {
+            let b = payload
+                .get(pos..pos + 8)
+                .ok_or_else(|| refused(1007, "bad client_ws.zstd payload"))?;
+            Some(u64::from_le_bytes([
+                b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+            ]))
+        }
+    };
+    if let Some(fcs) = pledged_fcs
+        && (fcs > declared as u64 || (single_segment && fcs > max_window_bytes))
+    {
+        return Err(refused(
+            1007,
+            "client_ws.zstd payload mismatches declared size",
+        ));
+    }
+    Ok(())
+}
+
 fn decode_zstd_bounded(
     payload: &[u8],
     declared: usize,
     use_dict: bool,
 ) -> Result<Vec<u8>, BridgeError> {
-    let mut decoder = if use_dict {
-        zstd::stream::read::Decoder::with_prepared_dictionary(payload, &DICT_DECODER)
-            .map_err(|_| refused(1007, "bad client_ws.zstd payload"))?
+    validate_zstd_frame_header(payload, declared)?;
+    let mut out = Vec::with_capacity(declared);
+    let decoded_len = if use_dict {
+        DICT_DECOMPRESSOR.with(|cell| {
+            let mut slot = cell.borrow_mut();
+            if slot.is_none() {
+                let mut d = zstd::bulk::Decompressor::with_prepared_dictionary(&DICT_DECODER)
+                    .map_err(|_| refused(1007, "bad client_ws.zstd payload"))?;
+                configure_decompressor(&mut d)
+                    .map_err(|_| refused(1007, "bad client_ws.zstd payload"))?;
+                *slot = Some(d);
+            }
+            slot.as_mut()
+                .ok_or_else(|| refused(1007, "bad client_ws.zstd payload"))?
+                .decompress_to_buffer(payload, &mut out)
+                .map_err(|_| refused(1007, "bad client_ws.zstd payload"))
+        })?
     } else {
-        zstd::stream::read::Decoder::with_buffer(payload)
-            .map_err(|_| refused(1007, "bad client_ws.zstd payload"))?
+        RAW_DECOMPRESSOR.with(|cell| {
+            let mut slot = cell.borrow_mut();
+            if slot.is_none() {
+                let mut d = zstd::bulk::Decompressor::new()
+                    .map_err(|_| refused(1007, "bad client_ws.zstd payload"))?;
+                configure_decompressor(&mut d)
+                    .map_err(|_| refused(1007, "bad client_ws.zstd payload"))?;
+                *slot = Some(d);
+            }
+            slot.as_mut()
+                .ok_or_else(|| refused(1007, "bad client_ws.zstd payload"))?
+                .decompress_to_buffer(payload, &mut out)
+                .map_err(|_| refused(1007, "bad client_ws.zstd payload"))
+        })?
     };
-    decoder
-        .window_log_max(Z1_WINDOW_LOG_MAX)
-        .map_err(|_| refused(1007, "bad client_ws.zstd payload"))?;
-    let mut out = Vec::with_capacity(declared.min(64 * 1024));
-    decoder
-        .take(declared as u64 + 1)
-        .read_to_end(&mut out)
-        .map_err(|_| refused(1007, "bad client_ws.zstd payload"))?;
-    if out.len() != declared {
+    if decoded_len != declared || out.len() != declared {
         return Err(refused(
             1007,
             "client_ws.zstd payload mismatches declared size",
@@ -494,6 +610,14 @@ pub fn decode_client_ws_zstd(bytes: Vec<u8>, mode: String) -> Result<String, Bri
 mod tests {
     use super::*;
 
+    impl BridgeError {
+        fn close_code(&self) -> u16 {
+            match self {
+                Self::Refused { close_code, .. } => *close_code,
+            }
+        }
+    }
+
     #[test]
     fn native_offer_and_ingress_enforce_the_grant() {
         let offer: serde_json::Value =
@@ -521,5 +645,182 @@ mod tests {
         }
         assert_eq!(offered.accept_grant([]).unwrap(), ClientWsZstdMode::Off);
         assert!(decode_client_ws_zstd(b"Z1".to_vec(), "dict".into()).is_err());
+    }
+
+    #[test]
+    fn decode_z1_reusable_decompressor_enforces_modes_zip_bomb_window_log_and_recovery() {
+        let json_a = serde_json::json!({
+            "type": "cards_changed",
+            "cards": (0..40).map(|i| serde_json::json!({"id": format!("thr-{i}"), "title": "Mobile Thread"})).collect::<Vec<_>>()
+        })
+        .to_string();
+        let json_b = serde_json::json!({
+            "type": "page",
+            "lines": vec!["reusable thread-local decompressor frame"; 120]
+        })
+        .to_string();
+
+        // 1. Raw, Dict, and Identity frames across repeated calls on the SAME thread.
+        for _ in 0..8 {
+            let raw_frame = encode_z1_outbound(&json_a, ClientWsZstdMode::Raw)
+                .unwrap()
+                .expect("raw compresses");
+            assert_eq!(raw_frame[2], Z1_TAG_ZSTD_RAW);
+            assert_eq!(decode_z1(&raw_frame, ClientWsZstdMode::Raw).unwrap(), json_a);
+            assert_eq!(
+                decode_z1(&raw_frame, ClientWsZstdMode::Dict).unwrap(),
+                json_a
+            );
+
+            let dict_frame = encode_z1_outbound(&json_b, ClientWsZstdMode::Dict)
+                .unwrap()
+                .expect("dict compresses");
+            assert_eq!(dict_frame[2], Z1_TAG_ZSTD_DICT);
+            assert_eq!(
+                decode_z1(&dict_frame, ClientWsZstdMode::Dict).unwrap(),
+                json_b
+            );
+
+            let id_frame = encode_z1_envelope(r#"{"type":"ping"}"#, ClientWsZstdMode::Dict).unwrap();
+            assert_eq!(id_frame[2], Z1_TAG_IDENTITY);
+            assert_eq!(
+                decode_z1(&id_frame, ClientWsZstdMode::Dict).unwrap(),
+                r#"{"type":"ping"}"#
+            );
+        }
+        assert!(
+            RAW_DECOMPRESSOR.with(|cell| cell.borrow().is_some()),
+            "thread-local RAW_DECOMPRESSOR must stay initialized for reuse"
+        );
+        assert!(
+            DICT_DECOMPRESSOR.with(|cell| cell.borrow().is_some()),
+            "thread-local DICT_DECOMPRESSOR must stay initialized for reuse"
+        );
+
+        // 2. Mode mismatch -> 1003.
+        let dict_frame = encode_z1_outbound(&json_b, ClientWsZstdMode::Dict)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            decode_z1(&dict_frame, ClientWsZstdMode::Raw)
+                .unwrap_err()
+                .close_code(),
+            1003
+        );
+        assert_eq!(
+            decode_z1(&dict_frame, ClientWsZstdMode::Off)
+                .unwrap_err()
+                .close_code(),
+            1003
+        );
+
+        // 3. > 8 MiB declared decoded length -> 1009.
+        let mut oversized = dict_frame.clone();
+        let over_cap = (limits::HOST_FRAME_MAX_BYTES as u32) + 1;
+        oversized[4..8].copy_from_slice(&over_cap.to_be_bytes());
+        assert_eq!(
+            decode_z1(&oversized, ClientWsZstdMode::Dict)
+                .unwrap_err()
+                .close_code(),
+            1009
+        );
+
+        // 4. Declared size mismatch (too small AND too large) -> 1007.
+        let mut too_small_declared = dict_frame.clone();
+        let smaller = (json_b.len() as u32) - 5;
+        too_small_declared[4..8].copy_from_slice(&smaller.to_be_bytes());
+        assert_eq!(
+            decode_z1(&too_small_declared, ClientWsZstdMode::Dict)
+                .unwrap_err()
+                .close_code(),
+            1007
+        );
+        let mut too_large_declared = dict_frame.clone();
+        let larger = (json_b.len() as u32) + 5;
+        too_large_declared[4..8].copy_from_slice(&larger.to_be_bytes());
+        assert_eq!(
+            decode_z1(&too_large_declared, ClientWsZstdMode::Dict)
+                .unwrap_err()
+                .close_code(),
+            1007
+        );
+
+        // 5. Malformed zstd payload -> 1007, AND subsequent valid raw/dict frames on the SAME
+        //    thread still decode cleanly (thread-local decompressor recovers after errors).
+        let bad_raw = write_envelope(Z1_TAG_ZSTD_RAW, 32, b"not-a-valid-zstd-frame").unwrap();
+        assert_eq!(
+            decode_z1(&bad_raw, ClientWsZstdMode::Raw)
+                .unwrap_err()
+                .close_code(),
+            1007
+        );
+        let bad_dict = write_envelope(Z1_TAG_ZSTD_DICT, 32, b"corrupt-dict-payload").unwrap();
+        assert_eq!(
+            decode_z1(&bad_dict, ClientWsZstdMode::Dict)
+                .unwrap_err()
+                .close_code(),
+            1007
+        );
+        let raw_after = encode_z1_outbound(&json_a, ClientWsZstdMode::Raw)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            decode_z1(&raw_after, ClientWsZstdMode::Raw).unwrap(),
+            json_a
+        );
+        assert_eq!(
+            decode_z1(&dict_frame, ClientWsZstdMode::Dict).unwrap(),
+            json_b
+        );
+
+        // 6. Window log > 23 (16 MiB window) MUST be rejected with 1007 even for valid zstd bytes.
+        let payload_src = format!(
+            "{{\"type\":\"page\",\"data\":\"{}\"}}",
+            "a".repeat(256 * 1024)
+        );
+        let mut stream_enc = zstd::stream::write::Encoder::new(Vec::new(), 1).expect("enc");
+        stream_enc.long_distance_matching(true).expect("ldm");
+        stream_enc
+            .window_log(Z1_WINDOW_LOG_MAX + 1)
+            .expect("stream wlog 24");
+        std::io::Write::write_all(&mut stream_enc, payload_src.as_bytes()).expect("write");
+        let stream_packed = stream_enc.finish().expect("finish");
+        let stream_frame =
+            write_envelope(Z1_TAG_ZSTD_RAW, payload_src.len(), &stream_packed).unwrap();
+        assert_eq!(
+            decode_z1(&stream_frame, ClientWsZstdMode::Raw)
+                .unwrap_err()
+                .close_code(),
+            1007,
+            "frame requiring window_log > 23 must be rejected with 1007"
+        );
+
+        // 7. Invalid header / flags / unknown tag -> 1002; invalid UTF-8 -> 1007.
+        let mut bad_flags = dict_frame.clone();
+        bad_flags[3] = 0x01;
+        assert_eq!(
+            decode_z1(&bad_flags, ClientWsZstdMode::Dict)
+                .unwrap_err()
+                .close_code(),
+            1002
+        );
+        let mut bad_tag = dict_frame.clone();
+        bad_tag[2] = 0x7f;
+        assert_eq!(
+            decode_z1(&bad_tag, ClientWsZstdMode::Dict)
+                .unwrap_err()
+                .close_code(),
+            1002
+        );
+        let invalid_utf8 = vec![0xffu8; 600];
+        let invalid_utf8_packed = compress_raw(&invalid_utf8).expect("compress non-utf8");
+        let invalid_utf8_frame =
+            write_envelope(Z1_TAG_ZSTD_RAW, invalid_utf8.len(), &invalid_utf8_packed).unwrap();
+        assert_eq!(
+            decode_z1(&invalid_utf8_frame, ClientWsZstdMode::Raw)
+                .unwrap_err()
+                .close_code(),
+            1007
+        );
     }
 }

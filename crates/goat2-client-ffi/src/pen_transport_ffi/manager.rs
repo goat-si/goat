@@ -221,6 +221,11 @@ impl PenTransportManager {
             });
         }
         let slot = self.lookup_active_slot(socket_id)?;
+        if slot.is_speech {
+            return Err(PenTransportError::InvalidArgument {
+                reason: "client_ws.zstd/1 is not supported on speech sockets".into(),
+            });
+        }
         let frame = {
             let mut neg = slot.negotiation.lock().unwrap_or_else(|e| e.into_inner());
             neg.record_zstd_offer(req_id.clone(), include_schema_binary)
@@ -297,6 +302,81 @@ impl PenTransportManager {
     /// Rust-only: nodes with a failback schedule now (sockets on a relay other than the node's primary).
     pub fn failback_watched_nodes(&self) -> usize {
         self.inner.failback.watched_nodes()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn insert_test_active_slot(&self, socket_id: &str, is_speech: bool) {
+        struct NoopListener;
+        impl PenSocketListener for NoopListener {
+            fn on_open(
+                &self,
+                _: String,
+                _: u64,
+                _: PenPathKind,
+            ) -> Result<(), super::PenListenerError> {
+                Ok(())
+            }
+            fn on_text_frame(
+                &self,
+                _: String,
+                _: u64,
+                _: String,
+            ) -> Result<(), super::PenListenerError> {
+                Ok(())
+            }
+            fn on_binary_frame(
+                &self,
+                _: String,
+                _: u64,
+                _: Vec<u8>,
+            ) -> Result<(), super::PenListenerError> {
+                Ok(())
+            }
+            fn on_close(&self, _: super::PenCloseEvent) -> Result<(), super::PenListenerError> {
+                Ok(())
+            }
+        }
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        let (redial_tx, redial_rx) = watch::channel(false);
+        let slot = Arc::new(SocketSlot {
+            socket_id: socket_id.to_owned(),
+            generation: 1,
+            is_speech,
+            listener: Arc::new(NoopListener),
+            phase: Mutex::new(SlotPhase::Active),
+            path_kind: Mutex::new(PenPathKind::Direct),
+            callback_gate: Mutex::new(CallbackOrderGate::default()),
+            closed: AtomicBool::new(false),
+            cancel: Arc::new(Notify::new()),
+            canceled_flag: Arc::new(AtomicBool::new(false)),
+            cancel_tx,
+            cancel_rx,
+            outbound: Arc::new(BoundedOutboundQueue::new()),
+            negotiation: Arc::new(Mutex::new(SocketNegotiationState::default())),
+            relay: Mutex::new(None),
+            redial_tx,
+            redial_rx,
+            terminal: Mutex::new(None),
+        });
+        let mut st = self.inner.state.lock().expect("manager state lock");
+        st.slots.insert(socket_id.to_owned(), slot);
+        st.active_sockets += 1;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn drain_test_outbound_text(&self, socket_id: &str) -> Vec<String> {
+        use futures_util::FutureExt as _;
+        let slot = self
+            .lookup_active_slot(socket_id)
+            .expect("test active slot");
+        let count = slot.outbound.queued_frames();
+        let mut out = Vec::with_capacity(count);
+        for _ in 0..count {
+            if let Some(Some(OutboundWsFrame::Text(t))) = slot.outbound.pop().now_or_never() {
+                out.push(t);
+            }
+        }
+        out
     }
 
     pub(super) fn lookup_active_slot(

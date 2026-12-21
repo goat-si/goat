@@ -22,6 +22,7 @@ use super::pipeline::MegazordInner;
 pub(crate) struct InternalPenSocketBridge {
     inner: Weak<MegazordInner>,
     environment_id: String,
+    is_speech: bool,
     attachment_epoch: AtomicU64,
     base_now_ms: u64,
     started_wall_ms: u64,
@@ -29,12 +30,28 @@ pub(crate) struct InternalPenSocketBridge {
 }
 
 impl InternalPenSocketBridge {
+    #[cfg(test)]
     pub(crate) fn new(
         inner: Weak<MegazordInner>,
         environment_id: String,
         initial_now_ms: u64,
     ) -> Self {
-        Self::with_wall_clock(inner, environment_id, initial_now_ms, Self::system_now_ms())
+        Self::new_with_speech(inner, environment_id, initial_now_ms, false)
+    }
+
+    pub(crate) fn new_with_speech(
+        inner: Weak<MegazordInner>,
+        environment_id: String,
+        initial_now_ms: u64,
+        is_speech: bool,
+    ) -> Self {
+        Self::with_wall_clock(
+            inner,
+            environment_id,
+            initial_now_ms,
+            Self::system_now_ms(),
+            is_speech,
+        )
     }
 
     fn with_wall_clock(
@@ -42,10 +59,12 @@ impl InternalPenSocketBridge {
         environment_id: String,
         initial_now_ms: u64,
         started_wall_ms: u64,
+        is_speech: bool,
     ) -> Self {
         Self {
             inner,
             environment_id,
+            is_speech,
             attachment_epoch: AtomicU64::new(0),
             base_now_ms: initial_now_ms,
             started_wall_ms,
@@ -82,17 +101,24 @@ impl PenSocketListener for InternalPenSocketBridge {
     fn on_open(
         &self,
         socket_id: String,
-        _generation: u64,
+        generation: u64,
         _path: PenPathKind,
     ) -> Result<(), PenListenerError> {
         let Some(inner) = self.inner.upgrade() else {
             return Ok(());
         };
         let now_ms = self.current_ts_ms();
-        match inner.attach_socket_internal(&self.environment_id, &socket_id, now_ms) {
-            Ok(outcome) => {
+        match inner.attach_socket_core(&self.environment_id, &socket_id, now_ms) {
+            Ok((outcome, pending_wake)) => {
                 self.attachment_epoch
                     .store(outcome.attachment_epoch, Ordering::SeqCst);
+                if !self.is_speech {
+                    let req_id = format!("zstd-{socket_id}-{generation}-{}", outcome.attachment_epoch);
+                    let _ = inner.pen.offer_zstd_for_socket(&socket_id, req_id, false);
+                }
+                if let Some(pending) = pending_wake {
+                    let _ = inner.deliver_wake(pending);
+                }
                 Ok(())
             }
             Err(_) => Err(PenListenerError::Failed {
@@ -627,6 +653,7 @@ mod tests {
             "env-clock".into(),
             start_wall,
             start_wall,
+            false,
         );
 
         // Initial timestamp matches start_wall.
@@ -644,6 +671,109 @@ mod tests {
         assert_eq!(
             bridge.current_ts_ms_at(after_sleep + 5_000),
             after_sleep + 5_000
+        );
+    }
+
+    #[test]
+    fn internal_pen_bridge_on_open_auto_negotiates_zstd_on_non_speech_and_skips_speech() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conv_path = dir.path().join("zstd_on_open.sqlite");
+        let inner = MegazordInner::new(default_native_client_config(
+            conv_path.to_string_lossy().into_owned(),
+        ))
+        .expect("inner");
+
+        // Register a wake listener that immediately queues a `subscribe_cards` frame on Pen when
+        // `SocketStateChanged { connected: true }` arrives — proving `transport_negotiate` is
+        // deterministically frame #0 BEFORE any wake-triggered subscription RPC.
+        struct SendSubOnWake {
+            inner: Weak<MegazordInner>,
+        }
+        impl super::super::types::NativeClientWakeListener for SendSubOnWake {
+            fn on_native_changes_available(
+                &self,
+                _signal: super::super::types::FfiNativeWakeSignal,
+            ) -> Result<(), super::super::types::FfiNativeListenerError> {
+                if let Some(inner) = self.inner.upgrade() {
+                    let batch = inner.drain_changes_internal(0).expect("drain");
+                    for change in batch.changes {
+                        if let super::super::types::FfiNativeClientChange::SocketStateChanged {
+                            socket_id,
+                            connected: true,
+                            ..
+                        } = change
+                        {
+                            let _ = inner.pen.send_text(
+                                socket_id,
+                                r#"{"type":"subscribe_cards","subId":"sub-1"}"#.into(),
+                            );
+                        }
+                    }
+                }
+                Ok(())
+            }
+        }
+        let _sub = inner
+            .subscribe_wake_internal(Arc::new(SendSubOnWake {
+                inner: Arc::downgrade(&inner),
+            }))
+            .expect("subscribe wake");
+
+        // 1. Non-speech machine socket MUST auto-negotiate `client_ws.zstd/1` (+ pinned dict) as
+        //    frame #0, strictly preceding the wake-triggered `subscribe_cards` frame!
+        inner.pen.insert_test_active_slot("sock-machine", false);
+        let bridge =
+            InternalPenSocketBridge::new(Arc::downgrade(&inner), "env-machine".into(), 10_000);
+        bridge
+            .on_open("sock-machine".into(), 7, PenPathKind::Direct)
+            .expect("on_open machine");
+
+        let frames = inner.pen.drain_test_outbound_text("sock-machine");
+        assert!(
+            frames.len() >= 2,
+            "expected transport_negotiate followed by subscribe_cards, got {frames:?}"
+        );
+        let first: serde_json::Value =
+            serde_json::from_str(&frames[0]).expect("parse first outbound frame");
+        assert_eq!(
+            first["type"], "transport_negotiate",
+            "frame #0 must be client_ws.zstd/1 transport_negotiate, got {frames:?}"
+        );
+        let offer: Vec<String> =
+            serde_json::from_value(first["offer"].clone()).expect("offer array");
+        assert!(
+            offer.iter().any(|t| t == goat2_contracts::CLIENT_WS_ZSTD_CAP),
+            "offer must include client_ws.zstd/1: {offer:?}"
+        );
+        assert!(
+            offer
+                .iter()
+                .any(|t| t == goat2_contracts::CLIENT_WS_ZSTD_DICT_CAP),
+            "offer must include pinned zstd dict token: {offer:?}"
+        );
+        assert!(
+            frames[1].contains("subscribe_cards"),
+            "subscribe_cards must follow transport_negotiate: {frames:?}"
+        );
+
+        // 2. Speech socket MUST NOT offer `client_ws.zstd/1` (both via `is_speech` flag on
+        //    `InternalPenSocketBridge` AND defense-in-depth `slot.is_speech` guard in Pen).
+        inner.pen.insert_test_active_slot("sock-speech", true);
+        let speech_bridge = InternalPenSocketBridge::new_with_speech(
+            Arc::downgrade(&inner),
+            "env-speech".into(),
+            10_100,
+            true,
+        );
+        speech_bridge
+            .on_open("sock-speech".into(), 8, PenPathKind::Direct)
+            .expect("on_open speech");
+        let speech_frames = inner.pen.drain_test_outbound_text("sock-speech");
+        assert!(
+            !speech_frames
+                .iter()
+                .any(|f| f.contains("transport_negotiate")),
+            "speech socket must NEVER offer client_ws.zstd/1: {speech_frames:?}"
         );
     }
 }

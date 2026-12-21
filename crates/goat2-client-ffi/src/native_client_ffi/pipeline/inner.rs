@@ -387,12 +387,12 @@ impl MegazordInner {
         })
     }
 
-    pub(crate) fn attach_socket_internal(
+    pub(crate) fn attach_socket_core(
         &self,
         environment_id: &str,
         socket_id: &str,
         now_ms: u64,
-    ) -> Result<FfiRpcAttachOutcome, FfiNativeClientError> {
+    ) -> Result<(FfiRpcAttachOutcome, Option<PendingWake>), FfiNativeClientError> {
         let _ = self.supervisor.on_socket_connected(
             environment_id.to_owned(),
             socket_id.to_owned(),
@@ -422,6 +422,16 @@ impl MegazordInner {
             );
             guard.take_wake()
         };
+        Ok((outcome, wake))
+    }
+
+    pub(crate) fn attach_socket_internal(
+        &self,
+        environment_id: &str,
+        socket_id: &str,
+        now_ms: u64,
+    ) -> Result<FfiRpcAttachOutcome, FfiNativeClientError> {
+        let (outcome, wake) = self.attach_socket_core(environment_id, socket_id, now_ms)?;
         if let Some(pending) = wake {
             self.deliver_wake(pending)?;
         }

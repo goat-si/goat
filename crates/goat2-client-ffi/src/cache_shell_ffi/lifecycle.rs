@@ -23,7 +23,9 @@ const MAX_SYNTHETIC_ONLY_TRACKED_CARDS: usize = 4_096;
 type ShellWriteJob = Box<dyn FnOnce() + Send + 'static>;
 
 struct ShellWriteQueueState {
-    jobs: VecDeque<ShellWriteJob>,
+    jobs: VecDeque<(u64, ShellWriteJob)>,
+    enqueued_seq: u64,
+    completed_seq: u64,
     in_flight: bool,
     shutdown: bool,
 }
@@ -56,6 +58,8 @@ impl ShellWriteQueue {
                 serial: Mutex::new(()),
                 queue: Mutex::new(ShellWriteQueueState {
                     jobs: VecDeque::new(),
+                    enqueued_seq: 0,
+                    completed_seq: 0,
                     in_flight: false,
                     shutdown: false,
                 }),
@@ -67,10 +71,10 @@ impl ShellWriteQueue {
         }
     }
 
-    fn ensure_started(&self) {
+    fn ensure_started(&self) -> bool {
         let mut guard = self.thread.lock().unwrap_or_else(PoisonError::into_inner);
         if guard.is_some() {
-            return;
+            return true;
         }
         let shared = Arc::clone(&self.shared);
         if let Ok(handle) = std::thread::Builder::new()
@@ -78,10 +82,12 @@ impl ShellWriteQueue {
             .spawn(move || shell_write_worker_loop(shared))
         {
             *guard = Some(handle);
+            return true;
         }
+        false
     }
 
-    /// Enqueue a shell-store write job non-blockingly for execution off Tokio worker threads.
+    /// Enqueue a shell-store write job non-blockingly for execution on the dedicated FIFO worker.
     pub(crate) fn enqueue(&self, job: impl FnOnce() + Send + 'static) {
         {
             let mut q = self
@@ -95,14 +101,19 @@ impl ShellWriteQueue {
             if q.jobs.len() >= MAX_PENDING_SHELL_WRITE_JOBS {
                 let _ = q.jobs.pop_front();
             }
-            q.jobs.push_back(Box::new(job));
+            q.enqueued_seq = q.enqueued_seq.saturating_add(1);
+            let seq = q.enqueued_seq;
+            q.jobs.push_back((seq, Box::new(job)));
             self.shared.work_cv.notify_one();
         }
-        self.ensure_started();
+        if !self.ensure_started() {
+            // Fallback if OS thread creation fails so the enqueued job is never orphaned.
+            self.run_serialized_sync(|| ());
+        }
     }
 
     /// Drain all earlier queued FIFO jobs and run `job` synchronously under the single serializer
-    /// mutex, preserving strict causal order with any earlier Tokio-offloaded writes.
+    /// mutex, preserving strict causal order with any earlier offloaded writes.
     pub(crate) fn run_serialized_sync<T>(&self, job: impl FnOnce() -> T) -> T {
         let _serial = self
             .shared
@@ -118,10 +129,21 @@ impl ShellWriteQueue {
                     .unwrap_or_else(PoisonError::into_inner);
                 q.jobs.pop_front()
             };
-            let Some(next) = pending else {
+            let Some((seq, next)) = pending else {
                 break;
             };
             let _ = catch_unwind(AssertUnwindSafe(next));
+            let mut q = self
+                .shared
+                .queue
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if q.jobs.is_empty() && !q.in_flight {
+                q.completed_seq = q.enqueued_seq;
+            } else {
+                q.completed_seq = q.completed_seq.max(seq);
+            }
+            self.shared.idle_cv.notify_all();
         }
         job()
     }
@@ -174,6 +196,39 @@ impl ShellWriteQueue {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         q.jobs.clear();
+        if !q.in_flight {
+            q.completed_seq = q.enqueued_seq;
+            self.shared.idle_cv.notify_all();
+        }
+    }
+
+    /// Wait until all jobs enqueued prior to this call (including any currently in-flight job)
+    /// have completed on the worker, bounded strictly by `deadline`. Returns `true` when drained.
+    pub(crate) fn wait_drained_until(&self, deadline: Instant) -> bool {
+        let mut q = self
+            .shared
+            .queue
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let target_seq = q.enqueued_seq;
+        while !q.shutdown && q.completed_seq < target_seq {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                return false;
+            };
+            if remaining.is_zero() {
+                return false;
+            }
+            let (next_q, wait_res) = self
+                .shared
+                .idle_cv
+                .wait_timeout(q, remaining)
+                .unwrap_or_else(PoisonError::into_inner);
+            q = next_q;
+            if wait_res.timed_out() {
+                return q.shutdown || q.completed_seq >= target_seq;
+            }
+        }
+        true
     }
 
     /// Wait until any currently in-flight worker job finishes, bounded by `deadline`.
@@ -214,6 +269,7 @@ impl ShellWriteQueue {
         q.shutdown = true;
         q.jobs.clear();
         self.shared.work_cv.notify_all();
+        self.shared.idle_cv.notify_all();
     }
 
     /// Join the worker thread if it has already been signalled to shut down and is idle.
@@ -266,22 +322,27 @@ fn shell_write_worker_loop(shared: Arc<ShellWriteQueueShared>) {
         // Acquire `serial` BEFORE popping from `q.jobs` so `run_serialized_sync` can never
         // overtake an already-popped job before it executes.
         let _serial = shared.serial.lock().unwrap_or_else(PoisonError::into_inner);
-        let next_job = {
+        let (job_seq, next_job) = {
             let mut q = shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
             if q.shutdown {
                 return;
             }
-            let Some(job) = q.jobs.pop_front() else {
+            let Some((seq, job)) = q.jobs.pop_front() else {
                 continue;
             };
             q.in_flight = true;
-            job
+            (seq, job)
         };
 
         let _ = catch_unwind(AssertUnwindSafe(next_job));
 
         let mut q = shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
         q.in_flight = false;
+        if q.jobs.is_empty() {
+            q.completed_seq = q.enqueued_seq;
+        } else {
+            q.completed_seq = q.completed_seq.max(job_seq);
+        }
         shared.idle_cv.notify_all();
     }
 }

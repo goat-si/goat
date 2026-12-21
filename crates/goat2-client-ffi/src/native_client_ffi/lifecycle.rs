@@ -126,6 +126,24 @@ impl MegazordInner {
         deadline_ms: u64,
         now_ms: u64,
     ) -> Result<FfiNativeQuiesceReport, FfiNativeClientError> {
+        let start = Instant::now();
+        let wait_deadline =
+            start + Duration::from_millis(deadline_ms.saturating_add(QUIESCE_WAIT_OVERHEAD_MS));
+        // Before pausing writes and clearing queued jobs, give already-enqueued async
+        // `shell_write_queue` mutations a bounded chance to flush durably within `deadline_ms`.
+        // Emergency `deadline_ms == 0` (`background_time_expiring`) skips this flush completely.
+        if deadline_ms > 0 && self.cache_writes_enabled.load(Ordering::Acquire) {
+            let flush_deadline = start + Duration::from_millis(deadline_ms);
+            let _ = self
+                .shell_cache
+                .shell_write_queue()
+                .wait_drained_until(flush_deadline);
+        }
+        let remaining_deadline_ms = (start + Duration::from_millis(deadline_ms))
+            .saturating_duration_since(Instant::now())
+            .as_millis()
+            .try_into()
+            .unwrap_or(u64::MAX);
         let (epoch, conv_prep, shell_prep) = {
             let _life = self
                 .lifecycle
@@ -137,7 +155,14 @@ impl MegazordInner {
             let shell_prep = self.shell_cache.begin_background_quiesce();
             (epoch, conv_prep, shell_prep)
         };
-        self.run_dual_quiesce(epoch, conv_prep, shell_prep, deadline_ms, now_ms)
+        self.run_dual_quiesce(
+            epoch,
+            conv_prep,
+            shell_prep,
+            remaining_deadline_ms,
+            wait_deadline,
+            now_ms,
+        )
     }
 
     pub(crate) fn background_time_expiring_internal(
@@ -146,6 +171,7 @@ impl MegazordInner {
     ) -> Result<FfiNativeQuiesceReport, FfiNativeClientError> {
         // Atomically mark BOTH pools backgrounded under the microsecond `self.lifecycle` lock
         // (never held across drains or callbacks), then run immediate deadline-0 dual quiesce.
+        let wait_deadline = Instant::now() + Duration::from_millis(QUIESCE_WAIT_OVERHEAD_MS);
         let (epoch, conv_prep, shell_prep) = {
             let _life = self
                 .lifecycle
@@ -157,7 +183,7 @@ impl MegazordInner {
             let shell_prep = self.shell_cache.begin_background_quiesce();
             (epoch, conv_prep, shell_prep)
         };
-        self.run_dual_quiesce(epoch, conv_prep, shell_prep, 0, now_ms)
+        self.run_dual_quiesce(epoch, conv_prep, shell_prep, 0, wait_deadline, now_ms)
     }
 
     fn run_dual_quiesce(
@@ -166,12 +192,9 @@ impl MegazordInner {
         conv_prep: ConvQuiescePrep,
         shell_prep: ShellQuiescePrep,
         deadline_ms: u64,
+        wait_deadline: Instant,
         now_ms: u64,
     ) -> Result<FfiNativeQuiesceReport, FfiNativeClientError> {
-        // Share ONE single absolute deadline across BOTH pool drains and DB worker idle wait so
-        // total wait never stacks two separate budgets (e.g. quiesce(150) stays <= 200ms).
-        let wait_deadline = Instant::now()
-            + Duration::from_millis(deadline_ms.saturating_add(QUIESCE_WAIT_OVERHEAD_MS));
 
         // Pause Pen failback timers/probes while this quiesce epoch is active (serialized under
         // `self.lifecycle` so a racing `resume_writes` can never be clobbered via TOCTOU).
