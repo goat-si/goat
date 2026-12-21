@@ -51,7 +51,7 @@ import java.util.concurrent.ConcurrentHashMap
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [34], application = android.app.Application::class)
 class Beta19ComposerQueueOutboxTest {
 
     private lateinit var originalLocale: Locale
@@ -534,6 +534,7 @@ class Beta19ComposerQueueOutboxTest {
             },
             openAttachmentStream = { ByteArrayInputStream(byteArrayOf(1, 2, 3, 4)) },
         )
+        try {
         // Wait for startup dialing + initial socket attach to settle on Dispatchers.IO.
         val attachDeadline = System.currentTimeMillis() + 3_000L
         while (System.currentTimeMillis() < attachDeadline && !client.runtime.isConnected(HUB_ENV)) {
@@ -656,6 +657,9 @@ class Beta19ComposerQueueOutboxTest {
             assertEquals(Uri.fromFile(movedFile).toString(), rebased)
         } finally {
             tempDir.deleteRecursively()
+        }
+        } finally {
+            client.runtime.scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
         }
     }
 
@@ -1153,6 +1157,381 @@ class Beta19ComposerQueueOutboxTest {
             si.goat.mobile.features.threads.detail.ThreadContentPresentation.Ready,
             controller.uiState.value.presentation,
         )
+    }
+
+    // ---- C-Gate R1 regressions: Rust input.changed{position}/startsRun/seq-race, /clear draft, bg+remote seq-920, persistence chip ----
+
+    @Test
+    fun cgate_r1_rustInputChangedPositionStartsRunSeqRaceAndCaughtUpFold() = runTest(UnconfinedTestDispatcher()) {
+        val bridge = FakeNativeClientBridge()
+        bridge.rpcResponder = { true to "{}" }
+        val (client, socketId) = attachHubClient(bridge, UnconfinedTestDispatcher(testScheduler))
+        val scopedId = "$HUB_ENV::thr-cg-q"
+        val detailFlow = client.observeThread(scopedId)
+
+        // 1. thread_caught_up fold hydrates queuedInputs while excluding startingInputIds.
+        bridge.emitInboundFrame(
+            HUB_ENV,
+            socketId,
+            JSONObject()
+                .put("type", "thread_caught_up")
+                .put("threadId", "thr-cg-q")
+                .put(
+                    "fold",
+                    JSONObject()
+                        .put("activeRunId", "run-1")
+                        .put("startingInputIds", JSONArray().put("inp-starting"))
+                        .put(
+                            "queuedInputs",
+                            JSONArray()
+                                .put(JSONObject().put("inputId", "inp-starting").put("text", "Run start").put("mode", "followup"))
+                                .put(JSONObject().put("inputId", "inp-a").put("text", "First").put("mode", "followup"))
+                                .put(JSONObject().put("inputId", "inp-b").put("text", "Second").put("mode", "followup")),
+                        ),
+                )
+                .toString(),
+        )
+        assertEquals(
+            listOf("inp-a", "inp-b"),
+            detailFlow.value!!.outbox.filter { ThreadControlCoordinator.isServerQueuedInputId(it.id) }.map { it.id },
+        )
+
+        // 2. card_changed(appliedSeq=20) arrives BEFORE thread_event(seq=20) input.changed { position: 0 } -> must STILL reorder!
+        bridge.emitInboundFrame(
+            HUB_ENV,
+            socketId,
+            JSONObject()
+                .put("type", "card_changed")
+                .put("card", JSONObject().put("id", "thr-cg-q").put("title", "Q").put("appliedSeq", 20L))
+                .toString(),
+        )
+        bridge.emitInboundFrame(
+            HUB_ENV,
+            socketId,
+            JSONObject()
+                .put("type", "thread_event")
+                .put("threadId", "thr-cg-q")
+                .put(
+                    "line",
+                    JSONObject()
+                        .put("seq", 20L)
+                        .put("type", "input.changed")
+                        .put("inputId", "inp-b")
+                        .put("position", 0),
+                )
+                .toString(),
+        )
+        assertEquals(
+            listOf("inp-b", "inp-a"),
+            detailFlow.value!!.outbox.filter { ThreadControlCoordinator.isServerQueuedInputId(it.id) }.map { it.id },
+        )
+
+        // 3. input.accepted { startsRun: true } stays out of queue until input.changed { startsRun: false } withdraws admission.
+        bridge.emitInboundFrame(
+            HUB_ENV,
+            socketId,
+            JSONObject()
+                .put("type", "thread_event")
+                .put("threadId", "thr-cg-q")
+                .put(
+                    "line",
+                    JSONObject()
+                        .put("seq", 21L)
+                        .put("type", "input.accepted")
+                        .put("inputId", "inp-c")
+                        .put("text", "Starting turn")
+                        .put("startsRun", true),
+                )
+                .toString(),
+        )
+        assertEquals(
+            listOf("inp-b", "inp-a"),
+            detailFlow.value!!.outbox.filter { ThreadControlCoordinator.isServerQueuedInputId(it.id) }.map { it.id },
+        )
+        bridge.emitInboundFrame(
+            HUB_ENV,
+            socketId,
+            JSONObject()
+                .put("type", "thread_event")
+                .put("threadId", "thr-cg-q")
+                .put(
+                    "line",
+                    JSONObject()
+                        .put("seq", 22L)
+                        .put("type", "input.changed")
+                        .put("inputId", "inp-c")
+                        .put("startsRun", false),
+                )
+                .toString(),
+        )
+        assertEquals(
+            listOf("inp-b", "inp-a", "inp-c"),
+            detailFlow.value!!.outbox.filter { ThreadControlCoordinator.isServerQueuedInputId(it.id) }.map { it.id },
+        )
+
+        // 4. input.steering removes from queue; declined steer puts it back at FRONT of queue.
+        bridge.emitInboundFrame(
+            HUB_ENV,
+            socketId,
+            JSONObject()
+                .put("type", "thread_event")
+                .put("threadId", "thr-cg-q")
+                .put("line", JSONObject().put("seq", 23L).put("type", "input.steering").put("inputId", "inp-c").put("runId", "run-1"))
+                .toString(),
+        )
+        assertEquals(
+            listOf("inp-b", "inp-a"),
+            detailFlow.value!!.outbox.filter { ThreadControlCoordinator.isServerQueuedInputId(it.id) }.map { it.id },
+        )
+        bridge.emitInboundFrame(
+            HUB_ENV,
+            socketId,
+            JSONObject()
+                .put("type", "thread_event")
+                .put("threadId", "thr-cg-q")
+                .put(
+                    "line",
+                    JSONObject()
+                        .put("seq", 24L)
+                        .put("type", "input.delivered")
+                        .put("inputId", "inp-c")
+                        .put("as", "steer")
+                        .put("outcome", "declined"),
+                )
+                .toString(),
+        )
+        assertEquals(
+            listOf("inp-c", "inp-b", "inp-a"),
+            detailFlow.value!!.outbox.filter { ThreadControlCoordinator.isServerQueuedInputId(it.id) }.map { it.id },
+        )
+    }
+
+    @Test
+    fun cgate_r1_clearSendPreservesDraftOnRejectionAndPersistenceChipAndFastModeReset() = runTest(UnconfinedTestDispatcher()) {
+        val delegate = FakeNativeClientBridge()
+        val bridge = object : si.goat.mobile.core.ffi.NativeClientBridge by delegate {
+            override fun sendRpcRequest(
+                environmentId: String,
+                method: String,
+                paramsJson: String,
+                socketId: String,
+                attachmentEpoch: Long,
+                clientRequestId: String?,
+                timeoutMs: Long?,
+                sendViaPen: Boolean,
+                nowMs: Long,
+            ): si.goat.mobile.core.ffi.NativeRpcOutboundFrame {
+                val frame = delegate.sendRpcRequest(environmentId, method, paramsJson, socketId, attachmentEpoch, clientRequestId, timeoutMs, sendViaPen, nowMs)
+                if (method == "clear_session") {
+                    delegate.emitChange(
+                        NativeClientChange(
+                            kind = NativeChangeKind.RPC_RESPONSE_RECEIVED,
+                            environmentId = environmentId,
+                            requestId = frame.requestId.orEmpty(),
+                            method = method,
+                            ok = false,
+                            errorCodeText = "reset_preflight_blocker",
+                            errorMessage = "Resolve pending requests before clearing.",
+                            revision = 88L,
+                        ),
+                    )
+                }
+                return frame
+            }
+        }
+        val (client, _) = attachHubClient(delegate, UnconfinedTestDispatcher(testScheduler), clientBridge = bridge)
+        val vm = si.goat.mobile.features.threads.detail.ThreadViewModel(
+            threadId = "$HUB_ENV::thr-clear",
+            coreClient = client,
+            scope = backgroundScope,
+        )
+        vm.updateDraftText("/clear")
+        vm.sendMessage()
+        assertEquals("Typing /clear + Send must preserve draftText when clear_session is rejected", "/clear", vm.uiState.value.draftText)
+        assertNotNull(vm.uiState.value.feedbackMessage)
+
+        // S1-P0-8 / S1-P1-11: composerChipIndicators reflects optionSelections["persistenceMode"] and chooseMode exits Persistent.
+        val persistentByOpt = ComposerSelection(
+            modelId = "gemini-4",
+            modelLabel = "Gemini 4",
+            effort = "High",
+            mode = "Standard",
+            optionSelections = mapOf("persistenceMode" to si.goat.mobile.features.threads.ComposerOptionValue.Flag(true)),
+        )
+        assertTrue(composerChipIndicators(persistentByOpt, null).persistent)
+        val exited = si.goat.mobile.features.threads.detail.ModelPickerState.open(persistentByOpt).chooseMode("Code")
+        assertFalse(si.goat.mobile.features.threads.detail.ModelPickerState.isPersistent(exited.draft))
+
+        // S1-P0-8: LiveThreadModels resets mode from "Fast" to "Standard" when fastMode turns false without interactionMode.
+        val catalog = LiveGoatCoreClientUsageAndCatalog { 0L }
+        val flows = ConcurrentHashMap<String, MutableStateFlow<ThreadDetailSnapshot?>>()
+        val models = LiveThreadModels(catalog, flows)
+        models.card(
+            "$HUB_ENV::thr-fast",
+            JSONObject()
+                .put("id", "thr-fast")
+                .put("appliedSeq", 1L)
+                .put(
+                    "engine",
+                    JSONObject().put(
+                        "modelSelection",
+                        JSONObject()
+                            .put("instanceId", "codex")
+                            .put("model", "gpt-5.4")
+                            .put("options", JSONArray().put(JSONObject().put("id", "fastMode").put("value", true))),
+                    ),
+                ),
+        )
+        assertEquals("Fast", models.current("$HUB_ENV::thr-fast").mode)
+        models.card(
+            "$HUB_ENV::thr-fast",
+            JSONObject()
+                .put("id", "thr-fast")
+                .put("appliedSeq", 2L)
+                .put(
+                    "engine",
+                    JSONObject().put(
+                        "modelSelection",
+                        JSONObject()
+                            .put("instanceId", "codex")
+                            .put("model", "gpt-5.4")
+                            .put("options", JSONArray().put(JSONObject().put("id", "fastMode").put("value", false))),
+                    ),
+                ),
+        )
+        assertEquals("Standard", models.current("$HUB_ENV::thr-fast").mode)
+    }
+
+    @Test
+    fun cgate_r1_backgroundedOfflineThreadAndOfflineRemotePeerAutoReloadOnRecovery() = runTest(UnconfinedTestDispatcher()) {
+        val bridge = FakeNativeClientBridge()
+        bridge.rpcResponder = { req ->
+            if (req.method == "read_page") {
+                true to JSONObject()
+                    .put("hasMore", false)
+                    .put(
+                        "lines",
+                        JSONArray().put(
+                            JSONObject()
+                                .put("seq", 4L)
+                                .put("type", "item.completed")
+                                .put("item", JSONObject().put("id", "msg-bg-1").put("type", "user_message").put("text", "Recovered after bg")),
+                        ),
+                    )
+                    .toString()
+            } else {
+                true to "{}"
+            }
+        }
+        val (client, socketId) = attachHubClient(bridge, UnconfinedTestDispatcher(testScheduler))
+        // 1. Offline remote peer while hub is ONLINE -> isConnected(peer) MUST be false and project Unavailable.
+        val peerNode = "peer-mac-mini"
+        bridge.emitInboundFrame(
+            HUB_ENV,
+            socketId,
+            JSONObject()
+                .put("type", "cards_changed")
+                .put(
+                    "cards",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("id", "thr-remote-off")
+                            .put("title", "Remote Peer Thread")
+                            .put("status", "working")
+                            .put("machine", JSONObject().put("nodeId", peerNode).put("name", "Mac Mini")),
+                    ),
+                )
+                .toString(),
+        )
+        bridge.emitInboundFrame(
+            HUB_ENV,
+            socketId,
+            JSONObject()
+                .put("type", "fleet_summary")
+                .put(
+                    "machines",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("nodeId", peerNode)
+                            .put("name", "Mac Mini")
+                            .put("state", "offline")
+                            .put("path", "relay"),
+                    ),
+                )
+                .toString(),
+        )
+        assertFalse("Offline remote fleet peer must report isConnected == false even when hub is online", client.runtime.isConnected(peerNode))
+        val remoteController = si.goat.mobile.features.threads.detail.ThreadFeedController(
+            threadId = "$peerNode::thr-remote-off",
+            coreClient = client,
+            scope = backgroundScope,
+        )
+        assertTrue(
+            "Offline remote peer uncached Working thread must project Unavailable, got ${remoteController.uiState.value.presentation}",
+            remoteController.uiState.value.presentation is si.goat.mobile.features.threads.detail.ThreadContentPresentation.Unavailable,
+        )
+        // Peer comes online via fleet_summary update -> auto-reloads observed uncached thread!
+        bridge.emitInboundFrame(
+            HUB_ENV,
+            socketId,
+            JSONObject()
+                .put("type", "fleet_summary")
+                .put(
+                    "machines",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("nodeId", peerNode)
+                            .put("name", "Mac Mini")
+                            .put("state", "online")
+                            .put("path", "relay"),
+                    ),
+                )
+                .toString(),
+        )
+        assertEquals(
+            si.goat.mobile.features.threads.detail.ThreadContentPresentation.Ready,
+            remoteController.uiState.value.presentation,
+        )
+
+        // 2. Backgrounding (reportVisibility(false) clearing activeThreadIdsByEnv) on offline uncached thread still reloads on reconnect.
+        bridge.emitChange(
+            NativeClientChange(
+                revision = 10L,
+                kind = NativeChangeKind.SOCKET_STATE_CHANGED,
+                environmentId = HUB_ENV,
+                socketId = socketId,
+                attachmentEpoch = 1L,
+                connected = false,
+                closeCode = 1006,
+            ),
+        )
+        val bgScopedId = "$HUB_ENV::thr-bg-offline"
+        val bgController = si.goat.mobile.features.threads.detail.ThreadFeedController(
+            threadId = bgScopedId,
+            coreClient = client,
+            scope = backgroundScope,
+        )
+        assertTrue(bgController.uiState.value.presentation is si.goat.mobile.features.threads.detail.ThreadContentPresentation.Unavailable)
+        client.runtime.reportVisibility(false)
+        client.runtime.reportVisibility(true)
+        client.reconnectNewTaskEnvironment(HUB_ENV)
+        val reconnectedSock = bridge.openedManagedSockets.last { it.first == HUB_ENV }.second.socketId
+        bridge.emitChange(
+            NativeClientChange(
+                revision = 11L,
+                kind = NativeChangeKind.SOCKET_STATE_CHANGED,
+                environmentId = HUB_ENV,
+                socketId = reconnectedSock,
+                attachmentEpoch = 2L,
+                connected = true,
+            ),
+        )
+        assertEquals(
+            "Backgrounded offline uncached thread must auto-reload on reconnect instead of stranding on Loading",
+            si.goat.mobile.features.threads.detail.ThreadContentPresentation.Ready,
+            bgController.uiState.value.presentation,
+        )
+        assertTrue(bgController.uiState.value.rows.isNotEmpty())
     }
 
     private companion object {

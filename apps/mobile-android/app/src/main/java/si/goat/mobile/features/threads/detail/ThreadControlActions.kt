@@ -68,12 +68,14 @@ class ThreadControlCoordinator(
 
     fun editQueuedInput(inputId: String, text: String, expectedQueueRevision: Long? = null) =
         launchAction("Could not edit queued message.") { client ->
-            client.editQueuedInput(threadKey, inputId, text, expectedQueueRevision)
+            val rev = expectedQueueRevision ?: si.goat.mobile.features.threads.ServerQueueAndHoldStore.queueRevisionFor(resolvedThreadKey)
+            client.editQueuedInput(threadKey, inputId, text, rev)
         }
 
     fun reorderQueuedInputs(inputIds: List<String>, expectedQueueRevision: Long? = null) =
         launchAction("Could not reorder queued messages.") { client ->
-            client.reorderQueuedInputs(threadKey, inputIds, expectedQueueRevision)
+            val rev = expectedQueueRevision ?: si.goat.mobile.features.threads.ServerQueueAndHoldStore.queueRevisionFor(resolvedThreadKey)
+            client.reorderQueuedInputs(threadKey, inputIds, rev)
         }
 
     fun moveQueuedInputUp(allQueuedIds: List<String>, inputId: String, expectedQueueRevision: Long? = null) {

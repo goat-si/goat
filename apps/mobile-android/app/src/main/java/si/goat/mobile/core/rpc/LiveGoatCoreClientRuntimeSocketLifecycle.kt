@@ -668,15 +668,23 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
             if (scopeId !in replayedScopes) rt.subscribeOnHost(scopeId, id, topic, null)
         }
         for ((scopedKey, flow) in rt.threadFlows) {
-            val parsedEnv = HostScopedThreadId.parse(scopedKey, id).environmentId
-            if (parsedEnv == id || rt.isConnected(parsedEnv)) {
-                flow.update { cur -> if (cur == null || !cur.isOffline) cur else cur.copy(isOffline = false) }
+            val parsed = HostScopedThreadId.parse(scopedKey, id)
+            val parsedEnv = parsed.environmentId
+            val online = parsedEnv.isNotEmpty() && rt.isConnected(parsedEnv)
+            flow.update { cur -> if (cur == null || cur.isOffline == !online) cur else cur.copy(isOffline = !online) }
+            val snap = flow.value
+            val isObserved = flow.subscriptionCount.value > 0
+            val (transportEnv, _) = LiveGoatCoreClientRuntimeRouting.resolveTransportAndMachine(rt, parsedEnv)
+            if (online && isObserved && (parsedEnv == id || transportEnv == id) &&
+                (snap == null || !snap.hasLoadedHistory || snap.loadError != null)
+            ) {
+                rt.ensureThreadSubscribed(parsed, loadInitialPage = true)
             }
         }
         for ((activeEnv, activeRawTid) in rt.activeThreadIdsByEnv.entries.toList()) {
             if (activeRawTid.isBlank()) continue
             val (transportEnv, _) = LiveGoatCoreClientRuntimeRouting.resolveTransportAndMachine(rt, activeEnv)
-            if (activeEnv == id || transportEnv == id) {
+            if ((activeEnv == id || transportEnv == id) && rt.isConnected(activeEnv)) {
                 rt.ensureThreadSubscribed(HostScopedThreadId(activeEnv, activeRawTid), loadInitialPage = true)
             }
         }

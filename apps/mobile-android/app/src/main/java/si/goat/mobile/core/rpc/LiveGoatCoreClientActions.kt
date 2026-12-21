@@ -358,19 +358,17 @@ internal class LiveGoatCoreClientActions(
         val wireNodeId = machineRef?.optString("nodeId", "")?.trim()?.takeIf { it.isNotEmpty() }
             ?: runtime.frames.remoteCardWireNodeId(envId)
         val models = runtime.frames.threadModels
-        val params = runtime.frames.usageAndCatalog.buildChangeThreadParams(
-            environmentId = envId,
-            rawThreadId = scoped.threadId,
-            selection = selection,
-            current = models.current(scoped.compositeId),
-            fallbackEnvId = if (isRemotePeer) wireNodeId else transportEnvId,
-        )?.apply {
-            machineRef?.let { put("machine", JSONObject(it.toString())) }
-        }
-        if (params == null || params.length() <= 1) return CoreActionResult.Rejected("Choose an available model on this computer.")
-        val resolvedInstanceId = params.optJSONObject("modelSelection")?.optString("instanceId", "")?.takeIf { it.isNotBlank() }
-        val optimistic = selection.copy(providerInstanceId = resolvedInstanceId ?: selection.providerInstanceId)
         return models.delivery(transportEnvId).withLock {
+            val params = runtime.frames.usageAndCatalog.buildChangeThreadParams(
+                environmentId = envId,
+                rawThreadId = scoped.threadId,
+                selection = selection,
+                current = models.current(scoped.compositeId),
+                fallbackEnvId = if (isRemotePeer) wireNodeId else transportEnvId,
+            )?.apply { machineRef?.let { put("machine", JSONObject(it.toString())) } }
+            if (params == null || params.length() <= 1) return@withLock CoreActionResult.Rejected("Choose an available model on this computer.")
+            val resolvedInstanceId = params.optJSONObject("modelSelection")?.optString("instanceId", "")?.takeIf { it.isNotBlank() }
+            val optimistic = selection.copy(providerInstanceId = resolvedInstanceId ?: selection.providerInstanceId)
             val token = models.beginLocalSwitch(scoped.compositeId, optimistic)
             try {
                 val result = rpcToAction(transportEnvId, LiveGoatCoreClient.METHOD_CHANGE_THREAD, params)

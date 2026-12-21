@@ -32,6 +32,7 @@ internal class LiveGoatCoreClientOutboxSync(
     private val oldestLoadedSeqByThread: ConcurrentHashMap<String, Long>,
     private val frames: LiveGoatCoreClientFrames,
     private val isConnected: (String) -> Boolean,
+    private val isAttachedSocketCurrent: (String, String) -> Boolean = { envId, _ -> isConnected(envId) },
     private val resolveRouteTarget: (String?) -> LiveGoatCoreClientRuntime.ResolvedRouteTarget?,
     private val activeEnvironmentIdProvider: () -> String?,
     private val resolveTransportAndMachine: (String?) -> Pair<String?, JSONObject?>,
@@ -48,6 +49,7 @@ internal class LiveGoatCoreClientOutboxSync(
     @Volatile internal var onEnsureRemoteProviders: ((String, JSONObject) -> Unit)? = null
     @Volatile internal var attachmentUploader: ((String) -> si.goat.mobile.core.media.LiveAttachmentUpload)? = null
     @Volatile internal var onAttachmentBoundToLogicalEnv: ((String, String, String, String) -> Unit)? = null
+    @Volatile internal var appStorageDirsProvider: () -> List<java.io.File> = { emptyList() }
 
     @Volatile private var baselineSurfacesOverride: LiveGoatCoreClientSurfaces? = null
     @Volatile private var cachedDirectBaselineStore: RustThreadBaselineStore? = null
@@ -588,7 +590,8 @@ internal class LiveGoatCoreClientOutboxSync(
             val preparedSend = if (sync is CoreValueResult.Failure) null else if (method == LiveGoatCoreClient.METHOD_SEND_INPUT) {
                 OutboxAttachmentUploadHelper.prepareParamsForDispatch(
                     parsed, params, attached.environmentId, logicalEnv, entry.threadId, attached.socketId,
-                    { isConnected(attached.environmentId) }, attachmentUploader, onAttachmentBoundToLogicalEnv,
+                    { isAttachedSocketCurrent(attached.environmentId, attached.socketId) },
+                    attachmentUploader, onAttachmentBoundToLogicalEnv, appStorageDirsProvider(),
                 )
             } else CoreValueResult.Success(params)
             val result = when {

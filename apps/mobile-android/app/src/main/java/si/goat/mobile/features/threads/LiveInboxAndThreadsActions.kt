@@ -486,7 +486,10 @@ internal class LiveInboxAndThreadsActions(
         }
         val res = runtime.performRoutedRpc(scoped.environmentId.ifBlank { null }, "fork_thread", params, "crq-${UUID.randomUUID()}")
         return when (res) {
-            is CoreValueResult.Failure -> CoreActionResult.Unavailable(res.message) to null
+            is CoreValueResult.Failure -> (
+                if (res.isUnavailable) CoreActionResult.Unavailable(res.message)
+                else CoreActionResult.Rejected(res.message, reason = res.errorCode)
+            ) to null
             is CoreValueResult.Success -> {
                 val newId = runCatching { JSONObject(res.value).optString("threadId") }.getOrDefault("")
                 val envId = scoped.environmentId.ifBlank { runtime.activeEnvironmentId.orEmpty() }

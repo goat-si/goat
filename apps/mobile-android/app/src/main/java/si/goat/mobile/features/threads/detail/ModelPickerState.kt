@@ -286,6 +286,11 @@ internal data class ModelPickerState(
             "fast", "ultrafast" -> nextOptions["fastMode"] = ComposerOptionValue.Flag(true)
             "standard" -> nextOptions["fastMode"] = ComposerOptionValue.Flag(false)
         }
+        if (!ComposerModeSemantics.isPersistent(mode) &&
+            (nextOptions["persistenceMode"] as? ComposerOptionValue.Flag)?.value == true
+        ) {
+            nextOptions["persistenceMode"] = ComposerOptionValue.Flag(false)
+        }
         return copy(draft = draft.copy(mode = mode, optionSelections = nextOptions))
     }
 

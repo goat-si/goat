@@ -133,25 +133,33 @@ internal fun GoatDestinationRegistry.registerThreadAgentsForClient(coreClient: G
                 )
             }
         }
-        ThreadAgentsSheetContent(
-            subagents = subagents,
-            onClose = { navigator.goBack() },
-            onOpenChildThread = { childThreadId ->
-                navigator.goBack()
-                navigator.navigate(
-                    GoatRoute.Thread(
-                        GoatThreadTarget.Existing(
-                            GoatThreadRef(agentsRoute.ref.environmentId, childThreadId),
+        var stopError by remember(agentsRoute.ref) { mutableStateOf<String?>(null) }
+        Column(modifier = Modifier.fillMaxWidth()) {
+            ThreadSheetActionHelper.BlockerBanner(errorMessage = stopError, onDismiss = { stopError = null })
+            ThreadAgentsSheetContent(
+                subagents = subagents,
+                onClose = { navigator.goBack() },
+                onOpenChildThread = { childThreadId ->
+                    navigator.goBack()
+                    navigator.navigate(
+                        GoatRoute.Thread(
+                            GoatThreadTarget.Existing(
+                                GoatThreadRef(agentsRoute.ref.environmentId, childThreadId),
+                            ),
                         ),
-                    ),
-                )
-            },
-            onStopSubagent = { entry ->
-                val childId = entry.childThreadId?.takeIf { it.isNotBlank() } ?: return@ThreadAgentsSheetContent
-                val targetKey = coreClient.threadKey(agentsRoute.ref.environmentId, childId)
-                scope.launch { coreClient.stopThreadRun(targetKey) }
-            },
-        )
+                    )
+                },
+                onStopSubagent = { entry ->
+                    val childId = entry.childThreadId?.takeIf { it.isNotBlank() } ?: return@ThreadAgentsSheetContent
+                    val targetKey = coreClient.threadKey(agentsRoute.ref.environmentId, childId)
+                    stopError = null
+                    scope.launch {
+                        val (ok, msg) = ThreadSheetActionHelper.evaluateResult(coreClient.stopThreadRun(targetKey))
+                        if (!ok && msg != null) stopError = msg
+                    }
+                },
+            )
+        }
     }
 }
 
@@ -365,26 +373,33 @@ private fun ThreadModelOrSettingsRoute(ref: GoatThreadRef, coreClient: GoatCoreC
     val models = thread?.availableModels.orEmpty()
     val selection = thread?.composerSelection ?: si.goat.mobile.features.threads.ComposerSelection()
     var commitError by remember(key) { mutableStateOf<String?>(null) }
+    var sheetInstance by remember(key) { mutableStateOf(0) }
     val popGuard = remember(scope, navigator, key) {
         ThreadModelPickerPopGuard(
             scope = scope,
             onPop = { navigator.goBack() },
-            onError = { msg -> commitError = msg },
+            onError = { msg ->
+                commitError = msg
+                sheetInstance += 1
+            },
         )
     }
     Column(modifier = Modifier.fillMaxWidth()) {
         ThreadSheetActionHelper.BlockerBanner(errorMessage = commitError, onDismiss = { commitError = null })
-        ComposerModelPickerSheet(
-            models = models,
-            selection = selection,
-            onSelect = { next ->
-                commitError = null
-                popGuard.onSelectAction { coreClient.updateComposerSelection(key, next) }
-            },
-            onDismiss = {
-                if (commitError == null) popGuard.onDismiss()
-            },
-        )
+        androidx.compose.runtime.key(sheetInstance) {
+            ComposerModelPickerSheet(
+                models = models,
+                selection = selection,
+                onSelect = { next ->
+                    commitError = null
+                    popGuard.onSelectAction { coreClient.updateComposerSelection(key, next) }
+                },
+                onDismiss = {
+                    commitError = null
+                    popGuard.onDismiss()
+                },
+            )
+        }
     }
 }
 

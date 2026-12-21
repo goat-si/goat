@@ -155,6 +155,7 @@ internal class LiveGoatCoreClientRuntime(
         oldestLoadedSeqByThread = oldestLoadedSeqByThread,
         frames = frames,
         isConnected = ::isConnected,
+        isAttachedSocketCurrent = { envId, socketId -> attachedSockets[envId]?.socketId == socketId },
         resolveRouteTarget = ::resolveRouteTarget,
         activeEnvironmentIdProvider = { activeEnvironmentId },
         resolveTransportAndMachine = { envId -> resolveTransportAndMachine(envId) },
@@ -291,7 +292,9 @@ internal class LiveGoatCoreClientRuntime(
     fun isConnected(environmentId: String): Boolean {
         if (attachedSockets.containsKey(environmentId)) return true
         val peer = frames.fleetState.relayHubForMachine(environmentId)
-        if (peer != null && peer.isOnline && attachedSockets.containsKey(peer.hubEnvironmentId)) return true
+        if (peer != null) {
+            return peer.isOnline && attachedSockets.containsKey(peer.hubEnvironmentId)
+        }
         val cardHub = frames.remoteCardHub(environmentId)
         return cardHub != null && attachedSockets.containsKey(cardHub.first)
     }

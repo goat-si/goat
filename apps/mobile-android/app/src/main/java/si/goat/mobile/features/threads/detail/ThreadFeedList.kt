@@ -194,6 +194,7 @@ internal fun ThreadFeedList(
             }
         }
     }
+    var queueFeedback by remember { mutableStateOf<String?>(null) }
     val effectiveMoveQueuedDown: ((String) -> Unit)? = remember(actions.onMoveQueuedDown, serverQueuedIds, richScope, coroutineScope) {
         actions.onMoveQueuedDown ?: run {
             val hostClient = richScope?.host as? GoatCoreClient
@@ -201,7 +202,7 @@ internal fun ThreadFeedList(
             val tid = richScope?.threadId?.takeIf { it.isNotBlank() }
             if (hostClient != null && tid != null && resolveThreadControlOperationsClient(hostClient) != null) {
                 val threadKey = if (envId.isNotBlank()) HostScopedThreadId.format(envId, tid) else tid
-                val coordinator = ThreadControlCoordinator(threadKey, envId, hostClient, coroutineScope, onFeedback = {})
+                val coordinator = ThreadControlCoordinator(threadKey, envId, hostClient, coroutineScope, onFeedback = { msg -> queueFeedback = msg })
                 val moveDown: (String) -> Unit = { inputId -> coordinator.moveQueuedInputDown(serverQueuedIds, inputId) }
                 moveDown
             } else {
@@ -213,32 +214,35 @@ internal fun ThreadFeedList(
     val lazyRev by TurnItemLazyDetailStore.revisionFlow.collectAsStateWithLifecycle()
     val deferredRev by DeferredFoldStatusStore.revisionFlow.collectAsStateWithLifecycle()
     val storeRevision = metaRev + lazyRev + deferredRev
-    LazyColumn(
-        state = listState,
-        reverseLayout = true,
-        contentPadding = PaddingValues(
-            start = 16.dp, end = 16.dp, top = 12.dp, bottom = threadFeedBottomPadding(hasFloatingChips).dp,
-        ),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-        modifier = modifier.goatChatColumn().fillMaxSize().then(tapToDismiss),
-    ) {
-        items(items = keyedReversed, key = { it.first }, contentType = { stableFeedRowContentType(it.second) }) { (_, row) ->
-            ThreadFeedRowView(
-                row = row,
-                artifacts = if (row is ThreadFeedRow.Message) artifacts[row.message.item.id].orEmpty() else emptyList(),
-                streamingState = streamingState,
-                copied = copiedKey == row.key,
-                firstServerQueuedId = firstServerQueuedId,
-                lastServerQueuedId = lastServerQueuedId,
-                foldRunIds = foldRunIds,
-                storeRevision = storeRevision,
-                onOpenTurnDiff = effectiveOnOpenTurnDiff,
-                onMoveQueuedDown = effectiveMoveQueuedDown,
-                actions = actions,
-                onToggle = onToggleHaptic,
-                onCopy = copy,
-                onRead = onReadCallback,
-            )
+    Column(modifier = modifier.goatChatColumn().fillMaxSize().then(tapToDismiss)) {
+        ThreadSheetActionHelper.BlockerBanner(errorMessage = queueFeedback, onDismiss = { queueFeedback = null })
+        LazyColumn(
+            state = listState,
+            reverseLayout = true,
+            contentPadding = PaddingValues(
+                start = 16.dp, end = 16.dp, top = 12.dp, bottom = threadFeedBottomPadding(hasFloatingChips).dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+        ) {
+            items(items = keyedReversed, key = { it.first }, contentType = { stableFeedRowContentType(it.second) }) { (_, row) ->
+                ThreadFeedRowView(
+                    row = row,
+                    artifacts = if (row is ThreadFeedRow.Message) artifacts[row.message.item.id].orEmpty() else emptyList(),
+                    streamingState = streamingState,
+                    copied = copiedKey == row.key,
+                    firstServerQueuedId = firstServerQueuedId,
+                    lastServerQueuedId = lastServerQueuedId,
+                    foldRunIds = foldRunIds,
+                    storeRevision = storeRevision,
+                    onOpenTurnDiff = effectiveOnOpenTurnDiff,
+                    onMoveQueuedDown = effectiveMoveQueuedDown,
+                    actions = actions,
+                    onToggle = onToggleHaptic,
+                    onCopy = copy,
+                    onRead = onReadCallback,
+                )
+            }
         }
     }
     readerText?.let { text -> ThreadAssistantReader(text, onClose = { readerText = null }) }

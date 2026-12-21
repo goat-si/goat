@@ -27,16 +27,36 @@ data class ThreadServerQueueState(
     val heldInputs: List<ThreadHeldInputPreview> = emptyList(),
     val startHold: ThreadStartHold? = null,
     val queueRevision: Long? = null,
+    val startingInputIds: Set<String> = emptySet(),
 )
 
 /**
  * Thread-safe store projecting host-authoritative server `queuedInputs`, `heldInputs`,
- * `queueRevision`, and `ThreadCard.startHold` (`unowned_turn` / `restart_survivor`) across
- * `card_changed`, `read_page`, and live `thread_event` lines (`S1-P0-9`).
+ * `queueRevision`, `startingInputIds`, and `ThreadCard.startHold` (`unowned_turn` / `restart_survivor`)
+ * across `card_changed`, `read_page`, `thread_caught_up` fold, and live `thread_event` lines (`S1-P0-9`).
  */
 internal object ServerQueueAndHoldStore {
     private val states = ConcurrentHashMap<String, MutableStateFlow<ThreadServerQueueState>>()
     private val holdByRunId = ConcurrentHashMap<String, ThreadStartHold>()
+    private val startingItemsByThread = ConcurrentHashMap<String, ConcurrentHashMap<String, OutboxMessageItem>>()
+    private val pendingSteersByThread = ConcurrentHashMap<String, ConcurrentHashMap<String, OutboxMessageItem>>()
+    private val lastAppliedQueueSeqByThread = ConcurrentHashMap<String, Long>()
+
+    private val QUEUE_EVENT_TAGS = setOf(
+        "checkpoint",
+        "input.accepted",
+        "input.changed",
+        "input.cancelled",
+        "input.dropped",
+        "input.delivered",
+        "input.steering",
+        "input.reordered",
+        "queue.reordered",
+        "run.started",
+        "run.finished",
+    )
+
+    fun isQueueLifecycleTag(typeTag: String): Boolean = typeTag.trim().lowercase() in QUEUE_EVENT_TAGS
 
     fun observe(scopedThreadId: String): StateFlow<ThreadServerQueueState> =
         states.getOrPut(scopedThreadId) { MutableStateFlow(ThreadServerQueueState()) }.asStateFlow()
@@ -88,6 +108,40 @@ internal object ServerQueueAndHoldStore {
         return updated
     }
 
+    /** Hydrates server queue/hold/startingInputIds from a `thread_caught_up` or checkpoint `fold` object. */
+    fun recordFold(scopedThreadId: String, fold: JSONObject?): ThreadServerQueueState {
+        if (fold == null) return current(scopedThreadId)
+        val parsedStarting = parseIdSet(fold.optJSONArray("startingInputIds"))
+        val allQueued = fold.optJSONArray("queuedInputs")?.let { parseQueuedArray(it, scopedThreadId) } ?: emptyList()
+        val startingMap = startingItemsByThread.computeIfAbsent(scopedThreadId) { ConcurrentHashMap() }
+        startingMap.clear()
+        val visibleQueued = ArrayList<OutboxMessageItem>(allQueued.size)
+        for (item in allQueued) {
+            if (item.id in parsedStarting) startingMap[item.id] = item else visibleQueued.add(item)
+        }
+        val steerMap = pendingSteersByThread.computeIfAbsent(scopedThreadId) { ConcurrentHashMap() }
+        steerMap.clear()
+        fold.optJSONArray("pendingSteers")?.let { parseQueuedArray(it, scopedThreadId) }?.forEach { steerMap[it.id] = it }
+        val held = fold.optJSONArray("heldInputs")?.let { parseHeldInputsArray(it) } ?: emptyList()
+        val foldRev = if (fold.has("queueRevision") && !fold.isNull("queueRevision")) {
+            fold.optLong("queueRevision", -1L).takeIf { it >= 0L }
+        } else {
+            null
+        }
+        val flow = states.getOrPut(scopedThreadId) { MutableStateFlow(ThreadServerQueueState()) }
+        var updated = ThreadServerQueueState()
+        flow.update { prev ->
+            updated = prev.copy(
+                queuedInputs = visibleQueued,
+                heldInputs = held,
+                queueRevision = foldRev ?: prev.queueRevision,
+                startingInputIds = parsedStarting,
+            )
+            updated
+        }
+        return updated
+    }
+
     /** Replays `read_page` JSON to hydrate server `queuedInputs`, `heldInputs`, `startHold`, and `queueRevision`. */
     fun recordPage(scopedThreadId: String, rawJson: String?): ThreadServerQueueState {
         if (rawJson.isNullOrBlank()) return current(scopedThreadId)
@@ -96,13 +150,19 @@ internal object ServerQueueAndHoldStore {
         val lines = root.optJSONArray("lines") ?: pageObj?.optJSONArray("lines") ?: return current(scopedThreadId)
         val queued = ArrayList<OutboxMessageItem>()
         val held = ArrayList<ThreadHeldInputPreview>()
+        val startingIds = HashSet<String>()
+        val startingItems = LinkedHashMap<String, OutboxMessageItem>()
+        val pendingSteers = LinkedHashMap<String, OutboxMessageItem>()
         var sawCheckpointOrQueueEvent = false
         var startHold: ThreadStartHold? = current(scopedThreadId).startHold
         var sawCardInPage = false
         var queueRev: Long? = current(scopedThreadId).queueRevision
+        var maxSeq = 0L
 
         for (i in 0 until lines.length()) {
             val line = lines.optJSONObject(i) ?: continue
+            val seq = line.optLong("seq", 0L)
+            if (seq > maxSeq) maxSeq = seq
             val tag = line.optNonNull("type").trim().lowercase()
             when (tag) {
                 "checkpoint" -> {
@@ -117,7 +177,16 @@ internal object ServerQueueAndHoldStore {
                     line.optJSONObject("fold")?.let { fold ->
                         queued.clear()
                         held.clear()
-                        fold.optJSONArray("queuedInputs")?.let { queued.addAll(parseQueuedArray(it, scopedThreadId)) }
+                        startingIds.clear()
+                        startingItems.clear()
+                        pendingSteers.clear()
+                        startingIds.addAll(parseIdSet(fold.optJSONArray("startingInputIds")))
+                        fold.optJSONArray("queuedInputs")?.let { parseQueuedArray(it, scopedThreadId) }?.forEach { item ->
+                            if (item.id in startingIds) startingItems[item.id] = item else queued.add(item)
+                        }
+                        fold.optJSONArray("pendingSteers")?.let { parseQueuedArray(it, scopedThreadId) }?.forEach {
+                            pendingSteers[it.id] = it
+                        }
                         fold.optJSONArray("heldInputs")?.let { held.addAll(parseHeldInputsArray(it)) }
                         if (fold.has("queueRevision") && !fold.isNull("queueRevision")) {
                             fold.optLong("queueRevision", -1L).takeIf { it >= 0L }?.let { queueRev = it }
@@ -125,7 +194,7 @@ internal object ServerQueueAndHoldStore {
                     }
                 }
                 else -> {
-                    if (applyLineToMutableQueue(scopedThreadId, line, queued, held) { nextRev -> queueRev = nextRev }) {
+                    if (applyLineToMutableQueue(scopedThreadId, line, queued, held, startingIds, startingItems, pendingSteers) { nextRev -> queueRev = nextRev }) {
                         sawCheckpointOrQueueEvent = true
                     }
                     if (tag == "run.started" || tag == "run.finished") {
@@ -138,6 +207,11 @@ internal object ServerQueueAndHoldStore {
             }
         }
         if (!sawCheckpointOrQueueEvent && !sawCardInPage) return current(scopedThreadId)
+        if (maxSeq > 0L) lastAppliedQueueSeqByThread.merge(scopedThreadId, maxSeq, ::maxOf)
+        if (sawCheckpointOrQueueEvent) {
+            startingItemsByThread.computeIfAbsent(scopedThreadId) { ConcurrentHashMap() }.apply { clear(); putAll(startingItems) }
+            pendingSteersByThread.computeIfAbsent(scopedThreadId) { ConcurrentHashMap() }.apply { clear(); putAll(pendingSteers) }
+        }
         val flow = states.getOrPut(scopedThreadId) { MutableStateFlow(ThreadServerQueueState()) }
         var result = ThreadServerQueueState()
         flow.update { prev ->
@@ -150,6 +224,7 @@ internal object ServerQueueAndHoldStore {
                 heldInputs = if (sawCheckpointOrQueueEvent) held.toList() else prev.heldInputs,
                 startHold = if (sawCardInPage) startHold else prev.startHold,
                 queueRevision = queueRev,
+                startingInputIds = if (sawCheckpointOrQueueEvent) startingIds.toSet() else prev.startingInputIds,
             )
             result
         }
@@ -159,11 +234,21 @@ internal object ServerQueueAndHoldStore {
     /** Applies a single live `thread_event` log line to the server queue & hold state. Returns true if queue changed. */
     fun applyLiveLine(scopedThreadId: String, line: JSONObject): Boolean {
         val tag = line.optNonNull("type").trim().lowercase()
+        if (!isQueueLifecycleTag(tag)) return false
+        val seq = line.optLong("seq", 0L)
+        if (seq > 0L) {
+            val prevSeq = lastAppliedQueueSeqByThread[scopedThreadId] ?: 0L
+            if (seq <= prevSeq) return false
+            lastAppliedQueueSeqByThread[scopedThreadId] = seq
+        }
         val flow = states.getOrPut(scopedThreadId) { MutableStateFlow(ThreadServerQueueState()) }
         var changed = false
         flow.update { prev ->
             val queued = prev.queuedInputs.toMutableList()
             val held = prev.heldInputs.toMutableList()
+            val startingIds = prev.startingInputIds.toMutableSet()
+            val startingItems = startingItemsByThread.computeIfAbsent(scopedThreadId) { ConcurrentHashMap() }
+            val pendingSteers = pendingSteersByThread.computeIfAbsent(scopedThreadId) { ConcurrentHashMap() }
             var nextHold = prev.startHold
             var nextRev = prev.queueRevision
             when (tag) {
@@ -177,7 +262,16 @@ internal object ServerQueueAndHoldStore {
                     line.optJSONObject("fold")?.let { fold ->
                         queued.clear()
                         held.clear()
-                        fold.optJSONArray("queuedInputs")?.let { queued.addAll(parseQueuedArray(it, scopedThreadId)) }
+                        startingIds.clear()
+                        startingItems.clear()
+                        pendingSteers.clear()
+                        startingIds.addAll(parseIdSet(fold.optJSONArray("startingInputIds")))
+                        fold.optJSONArray("queuedInputs")?.let { parseQueuedArray(it, scopedThreadId) }?.forEach { item ->
+                            if (item.id in startingIds) startingItems[item.id] = item else queued.add(item)
+                        }
+                        fold.optJSONArray("pendingSteers")?.let { parseQueuedArray(it, scopedThreadId) }?.forEach {
+                            pendingSteers[it.id] = it
+                        }
                         fold.optJSONArray("heldInputs")?.let { held.addAll(parseHeldInputsArray(it)) }
                         if (fold.has("queueRevision") && !fold.isNull("queueRevision")) {
                             fold.optLong("queueRevision", -1L).takeIf { it >= 0L }?.let { nextRev = it }
@@ -186,7 +280,7 @@ internal object ServerQueueAndHoldStore {
                     changed = true
                 }
                 else -> {
-                    if (applyLineToMutableQueue(scopedThreadId, line, queued, held) { nextRev = it }) {
+                    if (applyLineToMutableQueue(scopedThreadId, line, queued, held, startingIds, startingItems, pendingSteers) { nextRev = it }) {
                         changed = true
                     }
                     if (tag == "run.started" || tag == "run.finished") {
@@ -210,6 +304,7 @@ internal object ServerQueueAndHoldStore {
                     heldInputs = held.toList(),
                     startHold = nextHold,
                     queueRevision = nextRev,
+                    startingInputIds = startingIds.toSet(),
                 )
             }
         }
@@ -241,16 +336,23 @@ internal object ServerQueueAndHoldStore {
 
     fun remove(scopedThreadId: String) {
         states.remove(scopedThreadId)?.value?.startHold?.runId?.let(holdByRunId::remove)
+        startingItemsByThread.remove(scopedThreadId)
+        pendingSteersByThread.remove(scopedThreadId)
+        lastAppliedQueueSeqByThread.remove(scopedThreadId)
     }
 
     fun clearEnvironment(environmentId: String) {
         val prefix = "$environmentId::"
         states.keys.filter { it.startsWith(prefix) }.forEach(::remove)
+        lastAppliedQueueSeqByThread.keys.removeAll { it.startsWith(prefix) }
     }
 
     fun clearAllForTests() {
         states.clear()
         holdByRunId.clear()
+        startingItemsByThread.clear()
+        pendingSteersByThread.clear()
+        lastAppliedQueueSeqByThread.clear()
     }
 
     private fun applyLineToMutableQueue(
@@ -258,6 +360,9 @@ internal object ServerQueueAndHoldStore {
         line: JSONObject,
         queued: MutableList<OutboxMessageItem>,
         held: MutableList<ThreadHeldInputPreview>,
+        startingIds: MutableSet<String>,
+        startingItems: MutableMap<String, OutboxMessageItem>,
+        pendingSteers: MutableMap<String, OutboxMessageItem>,
         onRevision: (Long) -> Unit,
     ): Boolean {
         if (line.has("queueRevision") && !line.isNull("queueRevision")) {
@@ -275,38 +380,115 @@ internal object ServerQueueAndHoldStore {
                     status = OutboxStatus.QUEUED,
                     intent = mapWireIntent(line.optNonNull("mode")),
                 )
-                val idx = queued.indexOfFirst { it.id == inputId }
-                if (idx >= 0) queued[idx] = item else queued.add(item)
-                true
+                if (line.optBoolean("startsRun", false)) {
+                    startingIds.add(inputId)
+                    startingItems[inputId] = item
+                    queued.removeAll { it.id == inputId }
+                    true
+                } else {
+                    startingIds.remove(inputId)
+                    startingItems.remove(inputId)
+                    val idx = queued.indexOfFirst { it.id == inputId }
+                    if (idx >= 0) queued[idx] = item else queued.add(item)
+                    true
+                }
             }
             "input.changed" -> {
                 if (inputId.isEmpty()) return false
                 if (line.optBoolean("cancelled", false)) {
+                    startingIds.remove(inputId)
+                    startingItems.remove(inputId)
+                    pendingSteers.remove(inputId)
                     queued.removeAll { it.id == inputId }
                 } else {
+                    var mutated = false
+                    if (line.has("startsRun") && !line.isNull("startsRun") && !line.optBoolean("startsRun", true)) {
+                        val wasStarting = startingIds.remove(inputId)
+                        val promoted = startingItems.remove(inputId)
+                        if (wasStarting && queued.none { it.id == inputId }) {
+                            val item = promoted ?: OutboxMessageItem(
+                                id = inputId,
+                                threadId = scopedThreadId,
+                                text = line.optNonNull("text"),
+                                status = OutboxStatus.QUEUED,
+                                intent = mapWireIntent(line.optNonNull("mode")),
+                            )
+                            queued.add(item)
+                            mutated = true
+                        }
+                    }
                     val idx = queued.indexOfFirst { it.id == inputId }
                     if (idx >= 0) {
                         val existing = queued[idx]
                         val newText = line.optNonNull("text").takeIf { line.has("text") && !line.isNull("text") } ?: existing.text
                         val newMode = line.optNonNull("mode").takeIf { it.isNotEmpty() }
-                        queued[idx] = existing.copy(
+                        val updatedItem = existing.copy(
                             text = newText,
                             intent = newMode?.let(::mapWireIntent) ?: existing.intent,
                         )
-                        true
-                    } else {
-                        false
+                        queued[idx] = updatedItem
+                        mutated = true
+                        // Rust `reorder_queued` writes `input.changed` with 0-based `position: u32`.
+                        if (line.has("position") && !line.isNull("position")) {
+                            val rawPos = line.optInt("position", -1)
+                            if (rawPos >= 0) {
+                                val targetPos = rawPos.coerceIn(0, queued.lastIndex)
+                                if (targetPos != idx) {
+                                    queued.removeAt(idx)
+                                    queued.add(targetPos, updatedItem)
+                                }
+                                mutated = true
+                            }
+                        }
                     }
+                    mutated
                 }
             }
-            "input.cancelled", "input.dropped" -> inputId.isNotEmpty() && queued.removeAll { it.id == inputId }
+            "input.steering" -> {
+                if (inputId.isEmpty()) return false
+                startingIds.remove(inputId)
+                val fromStarting = startingItems.remove(inputId)
+                val qIdx = queued.indexOfFirst { it.id == inputId }
+                val moved = if (qIdx >= 0) queued.removeAt(qIdx) else fromStarting
+                if (moved != null) {
+                    pendingSteers[inputId] = moved
+                    true
+                } else {
+                    false
+                }
+            }
+            "input.cancelled", "input.dropped" -> {
+                if (inputId.isEmpty()) return false
+                startingIds.remove(inputId)
+                startingItems.remove(inputId)
+                pendingSteers.remove(inputId)
+                queued.removeAll { it.id == inputId }
+            }
             "input.delivered" -> {
                 if (inputId.isEmpty()) return false
                 val outcome = line.optNonNull("outcome").trim().lowercase()
-                if (outcome == "accepted" || outcome == "refused") {
-                    queued.removeAll { it.id == inputId }
-                } else {
-                    false
+                val deliveredAs = line.optNonNull("as").trim().lowercase()
+                when (outcome) {
+                    "accepted", "refused", "unknown" -> {
+                        val removedStart = startingIds.remove(inputId)
+                        startingItems.remove(inputId)
+                        val removedSteer = pendingSteers.remove(inputId) != null
+                        queued.removeAll { it.id == inputId } || removedStart || removedSteer
+                    }
+                    "declined" -> {
+                        if (deliveredAs == "steer") {
+                            val pending = pendingSteers.remove(inputId)
+                            if (pending != null && queued.none { it.id == inputId }) {
+                                queued.add(0, pending)
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        }
+                    }
+                    else -> false
                 }
             }
             "input.reordered", "queue.reordered" -> {
@@ -326,9 +508,24 @@ internal object ServerQueueAndHoldStore {
                 val startedIds = (0 until idsArr.length()).mapNotNullTo(HashSet()) {
                     idsArr.optString(it, "").trim().takeIf(String::isNotEmpty)
                 }
-                startedIds.isNotEmpty() && queued.removeAll { it.id in startedIds }
+                if (startedIds.isEmpty()) return false
+                val removedStart = startingIds.removeAll(startedIds)
+                startedIds.forEach { startingItems.remove(it); pendingSteers.remove(it) }
+                queued.removeAll { it.id in startedIds } || removedStart
+            }
+            "run.finished" -> {
+                if (pendingSteers.isEmpty()) false else { pendingSteers.clear(); true }
             }
             else -> false
+        }
+    }
+
+    private fun parseIdSet(arr: JSONArray?): Set<String> {
+        if (arr == null || arr.length() == 0) return emptySet()
+        return buildSet(arr.length()) {
+            for (i in 0 until arr.length()) {
+                arr.optString(i, "").trim().takeIf(String::isNotEmpty)?.let(::add)
+            }
         }
     }
 

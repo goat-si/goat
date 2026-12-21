@@ -561,7 +561,8 @@ internal fun composerChipIndicators(
 ): ComposerChipIndicators {
     val bolts = ComposerModeSemantics.speedBolts(selection.mode)
     val persistent = ComposerModeSemantics.isPersistent(selection.mode) ||
-        ComposerModeSemantics.isPersistent(selection.effort)
+        ComposerModeSemantics.isPersistent(selection.effort) ||
+        (selection.optionSelections["persistenceMode"] as? si.goat.mobile.features.threads.ComposerOptionValue.Flag)?.value == true
     val effortLabel = if (persistent) null else selection.effort.trim().takeIf { it.isNotEmpty() }
     val modeLabel = if (bolts > 0 || persistent || ComposerModeSemantics.isSilentMode(selection.mode, model)) {
         null

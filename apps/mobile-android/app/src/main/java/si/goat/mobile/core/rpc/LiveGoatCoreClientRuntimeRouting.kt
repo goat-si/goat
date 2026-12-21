@@ -412,7 +412,7 @@ internal object LiveGoatCoreClientRuntimeRouting {
         touchThreadFlow(rt, scoped.compositeId)
         val (transportEnv, machineRef) = resolveTransportAndMachine(rt, scoped.environmentId)
         val targetEnv = transportEnv
-        if (targetEnv == null || !rt.attachedSockets.containsKey(targetEnv)) {
+        if (targetEnv == null || !rt.attachedSockets.containsKey(targetEnv) || !rt.isConnected(scoped.environmentId)) {
             val snap = rt.threadFlows[scoped.compositeId]?.value
             if (snap == null || (!snap.hasLoadedHistory && snap.items.isEmpty())) {
                 rt.scope.launch { rt.outboxSync.hydrateCachedBaselineOnly(scoped.compositeId) }
@@ -615,6 +615,20 @@ internal object LiveGoatCoreClientRuntimeRouting {
             environments = newTaskEnvs,
             projects = projects,
         )
+        // Reconcile per-thread offline state & auto-reload observed/active uncached threads when
+        // a remote fleet peer (or hub) transitions online (Board seq 920 P0).
+        for ((scopedKey, flow) in rt.threadFlows) {
+            val parsed = HostScopedThreadId.parse(scopedKey, rt.activeEnvironmentId.orEmpty())
+            val env = parsed.environmentId
+            val online = env.isNotEmpty() && rt.isConnected(env)
+            flow.update { cur -> if (cur == null || cur.isOffline == !online) cur else cur.copy(isOffline = !online) }
+            val snap = flow.value
+            val isObservedOrActive = flow.subscriptionCount.value > 0 ||
+                (env.isNotEmpty() && rt.activeThreadIdsByEnv[env] == parsed.threadId)
+            if (online && isObservedOrActive && (snap == null || (!snap.hasLoadedHistory && snap.items.isEmpty()))) {
+                ensureThreadSubscribed(rt, parsed, loadInitialPage = true)
+            }
+        }
     }
 
     fun machineRefJson(rt: LiveGoatCoreClientRuntime, machineId: String): JSONObject {

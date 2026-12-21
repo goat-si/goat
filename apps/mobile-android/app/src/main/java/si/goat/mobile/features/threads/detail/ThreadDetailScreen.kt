@@ -747,12 +747,8 @@ private fun ThreadComposerSection(
     )
 
     ThreadComposerBar(
-        state = state,
-        onDraftChange = viewModel::updateDraftText,
-        onSend = viewModel::sendMessage,
-        onStop = viewModel::stopRun,
-        onOpenModelPicker = viewModel::openModelPicker,
-        onRemoveAttachment = viewModel::removeAttachment,
+        state = state, onDraftChange = viewModel::updateDraftText, onSend = viewModel::sendMessage, onAlternateSend = viewModel::sendAlternateMessage,
+        onStop = viewModel::stopRun, onOpenModelPicker = viewModel::openModelPicker, onRemoveAttachment = viewModel::removeAttachment,
         attachButton = {
             ComposerAttachmentMenuButton(
                 threadId = threadId,

@@ -516,7 +516,7 @@ private class LiveViewRpcThreadControlAdapter(
 
     private fun CoreValueResult<String>.toActionResult(): CoreActionResult = when (this) {
         is CoreValueResult.Success -> CoreActionResult.Accepted
-        is CoreValueResult.Failure -> if (isUnavailable) CoreActionResult.Unavailable(message) else CoreActionResult.Rejected(message)
+        is CoreValueResult.Failure -> if (isUnavailable) CoreActionResult.Unavailable(message) else CoreActionResult.Rejected(message, reason = errorCode)
     }
 
     override fun resolveScoped(threadId: String): HostScopedThreadId = HostScopedThreadId.parse(threadId)

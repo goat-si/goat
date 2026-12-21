@@ -334,7 +334,10 @@ class ThreadViewModel(
         if (row.inactive) return
         chrome.update { it.copy(feedbackMessage = null, dismissedPopoverTrigger = null) }
         triggerCoordinator.trackSelectedRow(row)
-        if (row.action != null) { replaceActiveTrigger("", trailingSpace = false); handlePopoverAction(row.action, onOpenBoard, onOpenThread); return }
+        if (row.action != null) {
+            if (row.action != ComposerTriggerAction.CLEAR) replaceActiveTrigger("", trailingSpace = false)
+            handlePopoverAction(row.action, onOpenBoard, onOpenThread); return
+        }
         replaceActiveTrigger(row.insertText, trailingSpace = false)
     }
 
@@ -503,8 +506,8 @@ class ThreadViewModel(
 
     fun clearActionError(actionId: String) = store.setActionError(threadId, actionId, null)
 
-    /** Zero-arg overload preserved for function references (`viewModel::sendMessage`). */
     fun sendMessage() = sendMessage(dispatchMode = null)
+    fun sendAlternateMessage() = sendMessage(dispatchMode = if (uiState.value.sendPresentation.action == ComposerDispatchMode.STEER) ComposerDispatchMode.QUEUE else ComposerDispatchMode.STEER)
 
     /** Intercepts local GOAT slash commands before reserving a send slot and dispatches with [dispatchMode]. */
     fun sendMessage(
@@ -541,7 +544,7 @@ class ThreadViewModel(
                 showFeedback("Connect to a host before submitting feedback.")
                 return
             }
-            clearDraftTextPreservingAttachments()
+            if (intercept !is ComposerSendIntercept.Clear) clearDraftTextPreservingAttachments()
             when (intercept) {
                 ComposerSendIntercept.Status -> openStatusSheet()
                 ComposerSendIntercept.Board -> if (onOpenBoard != null) onOpenBoard() else showFeedback("Thread board opened.")
@@ -676,7 +679,7 @@ class ThreadViewModel(
                 }
             }
         }
-        launchGuarded("Could not stop active run.") { actionResultFeedback(coreClient.stopThreadRun(threadId))?.let(::showFeedback) }
+        launchGuarded("Could not stop active run.") { ComposerCopy.formatActionError(coreClient.stopThreadRun(threadId))?.let(::showFeedback) }
     }
 
     /** Hard-stops an unresponsive run via `orchestration_change` `force_stop` (`P1-D2`). */
@@ -733,32 +736,17 @@ class ThreadViewModel(
             var removed = false
             var before: ThreadDraftEntry? = null
             var tooMany = false
-            val merged = store.mutate(threadId) { current ->
-                before = current
-                mergePendingEditDraft(current, item, MAX_COMPOSER_ATTACHMENTS) ?: run { tooMany = true; current }
-            }
-            if (tooMany) {
-                chrome.update { it.copy(feedbackMessage = "Remove attachments from the composer before editing this message.") }
-                return@runReservedAction null
-            }
-            try {
-                handleActionResult(withContext(NonCancellable) { coreClient.cancelOutboxItem(threadId, outboxId).also { removed = it == CoreActionResult.Accepted } })
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Throwable) {
-                chrome.update { it.copy(feedbackMessage = "Could not edit queued message (${error::class.simpleName ?: "ActionError"})") }
-            } finally {
-                if (!removed) store.mutate(threadId) { c ->
-                    if (c.draftRevision == merged.draftRevision) c.copy(draftText = before!!.draftText, attachments = before!!.attachments, draftRevision = c.draftRevision + 1) else c
-                }
-            }
+            val merged = store.mutate(threadId) { current -> before = current; mergePendingEditDraft(current, item, MAX_COMPOSER_ATTACHMENTS) ?: run { tooMany = true; current } }
+            if (tooMany) { chrome.update { it.copy(feedbackMessage = "Remove attachments from the composer before editing this message.") }; return@runReservedAction null }
+            try { handleActionResult(withContext(NonCancellable) { coreClient.cancelOutboxItem(threadId, outboxId).also { removed = it == CoreActionResult.Accepted } }) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Throwable) { chrome.update { it.copy(feedbackMessage = "Could not edit queued message (${error::class.simpleName ?: "ActionError"})") } }
+            finally { if (!removed) store.mutate(threadId) { c -> if (c.draftRevision == merged.draftRevision) c.copy(draftText = before!!.draftText, attachments = before!!.attachments, draftRevision = c.draftRevision + 1) else c } }
             null
         }
     }
 
-    fun markScrolledToBottom() {
-        if (uiState.value.unreadBelowCount > 0) launchGuarded("Could not clear unread count.") { coreClient.clearThreadUnreadBelow(threadId) }
-    }
+    fun markScrolledToBottom() { if (uiState.value.unreadBelowCount > 0) launchGuarded("Could not clear unread count.") { coreClient.clearThreadUnreadBelow(threadId) } }
     fun dismissFeedback() = chrome.update { it.copy(feedbackMessage = null) }
     fun clearResendSwitchFeedback() = chrome.update { c -> if (ThreadHeldInputsParser.isResendSwitchBlockerMessage(c.feedbackMessage)) c.copy(feedbackMessage = null) else c }
     private fun runReservedAction(actionId: String, onBeforeLaunch: () -> Unit = {}, onAbort: () -> Unit = {}, block: suspend () -> String?) {
