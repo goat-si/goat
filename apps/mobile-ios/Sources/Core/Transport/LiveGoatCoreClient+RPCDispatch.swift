@@ -457,4 +457,50 @@ extension LiveGoatCoreClient {
         }
         return socketID
     }
+
+    public func setThreadPinned(threadID: String, isPinned: Bool) async throws -> ThreadSummary {
+        let target = try resolveThreadListTarget(for: threadID, remoteCapability: \.remoteThreadCommands)
+        var params: [String: Any] = ["threadId": target.rawThreadID]
+        if isPinned {
+            let ownerMachineID = target.remoteMachineNodeID ?? target.transportEnvironmentID
+            let firstPinnedKey = frames.pinnedEntriesInOrder(forMachineID: ownerMachineID).first?.pinOrderKey
+            params["orderKey"] = Self.pinOrderKeyBetween(before: nil, after: firstPinnedKey)
+                ?? Self.pinOrderKeyBetween(before: nil, after: nil)
+                ?? "n"
+        }
+        if let machine = target.remoteMachineWire { params["machine"] = machine }
+        _ = try await performCanonicalRPC(
+            environmentID: target.transportEnvironmentID,
+            method: isPinned ? "pin_thread" : "unpin_thread",
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
+            clientRequestID: UUID().uuidString
+        )
+        return try await fetchThreadSummary(
+            environmentID: target.remoteMachineNodeID ?? target.transportEnvironmentID,
+            rawThreadID: target.rawThreadID,
+            fallbackPinned: isPinned,
+            fallbackArchived: nil
+        )
+    }
+
+    public func setThreadArchived(threadID: String, isArchived: Bool) async throws -> ThreadSummary {
+        let target = try resolveThreadListTarget(for: threadID, remoteCapability: \.remoteDeleteArchive)
+        var params: [String: Any] = [
+            "threadId": target.rawThreadID,
+            "archived": isArchived,
+        ]
+        if let machine = target.remoteMachineWire { params["machine"] = machine }
+        _ = try await performCanonicalRPC(
+            environmentID: target.transportEnvironmentID,
+            method: "archive_thread",
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
+            clientRequestID: UUID().uuidString
+        )
+        return try await fetchThreadSummary(
+            environmentID: target.remoteMachineNodeID ?? target.transportEnvironmentID,
+            rawThreadID: target.rawThreadID,
+            fallbackPinned: nil,
+            fallbackArchived: isArchived
+        )
+    }
 }
