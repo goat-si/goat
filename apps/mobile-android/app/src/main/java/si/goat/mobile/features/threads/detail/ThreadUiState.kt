@@ -1,8 +1,19 @@
 package si.goat.mobile.features.threads.detail
 
+import android.content.Context
+import android.content.SharedPreferences
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
+import org.json.JSONObject
+import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.features.richcontent.markdown.RichBlock
+import si.goat.mobile.features.richcontent.markdown.parseRichBlocks
+import si.goat.mobile.features.threads.AttachmentKind
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSelection
@@ -13,9 +24,6 @@ import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadRunBoundary
 import si.goat.mobile.features.threads.agents.SubagentPillSegment
-import java.util.concurrent.atomic.AtomicLong
-import si.goat.mobile.features.richcontent.markdown.RichBlock
-import si.goat.mobile.features.richcontent.markdown.parseRichBlocks
 
 sealed interface MarkdownBlock {
     data class Heading(val text: String, val level: Int = 2) : MarkdownBlock
@@ -40,6 +48,220 @@ data class ActiveTriggerQuery(
     val startIndex: Int,
     val query: String,
 )
+
+/**
+ * Explicit mid-run input dispatch mode mapping directly to Rust `InputModeKnown`
+ * (`crates/goat2-contracts/src/log/input_events.rs:118-126`) and RN `composerSendPresentation.ts:44-74`.
+ */
+enum class ComposerDispatchMode(
+    val wireInputMode: String,
+    val label: String,
+) {
+    STEER("steer", "Steer"),
+    QUEUE("followup", "Queue"),
+    COLLECT("collect", "Collect"),
+    INTERRUPT("interrupt", "Restart"),
+}
+
+/**
+ * Coroutine-scoped carrier propagating explicit [ComposerDispatchMode] across [GoatCoreClient.sendMessageWithOptions]
+ * into [LiveGoatCoreClientActions.sendMessageWithOptions] without reflection or global mutable state.
+ */
+class ComposerDispatchModeContext(
+    val dispatchMode: ComposerDispatchMode,
+) : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<ComposerDispatchModeContext>
+}
+
+/** Send-button presentation derived from running/steer/queue state (RN `composerSendPresentation.ts:8-74`). */
+data class ComposerSendPresentation(
+    val label: String,
+    val action: ComposerDispatchMode?,
+    val alternate: ComposerDispatchMode?,
+    val offersFollowUpChoice: Boolean,
+)
+
+fun alternateComposerDispatchMode(activeTurnDefault: ComposerDispatchMode): ComposerDispatchMode =
+    if (activeTurnDefault == ComposerDispatchMode.QUEUE) ComposerDispatchMode.STEER else ComposerDispatchMode.QUEUE
+
+fun resolveComposerSendPresentation(
+    editingQueuedMessage: Boolean = false,
+    running: Boolean,
+    localCommand: Boolean = false,
+    canSteer: Boolean = true,
+    followUpBehavior: ComposerDispatchMode = ComposerDispatchMode.STEER,
+    deliveryDeferred: Boolean = false,
+): ComposerSendPresentation {
+    if (editingQueuedMessage) {
+        return ComposerSendPresentation(
+            label = "Update queued message",
+            action = null,
+            alternate = null,
+            offersFollowUpChoice = false,
+        )
+    }
+    if (!running || localCommand) {
+        return ComposerSendPresentation(
+            label = if (deliveryDeferred && !localCommand) "Queue" else "Send",
+            action = null,
+            alternate = null,
+            offersFollowUpChoice = false,
+        )
+    }
+    val action = if (canSteer) {
+        when (followUpBehavior) {
+            ComposerDispatchMode.STEER, ComposerDispatchMode.QUEUE, ComposerDispatchMode.INTERRUPT -> followUpBehavior
+            ComposerDispatchMode.COLLECT -> ComposerDispatchMode.QUEUE
+        }
+    } else {
+        ComposerDispatchMode.QUEUE
+    }
+    return ComposerSendPresentation(
+        label = action.label,
+        action = action,
+        alternate = if (canSteer) alternateComposerDispatchMode(action) else null,
+        offersFollowUpChoice = canSteer,
+    )
+}
+
+/** Run stop escalation phase for Force Stop (`force_stop`) when a run ignores graceful Stop. */
+enum class ThreadRunStopPhase {
+    NONE,
+    STOPPING,
+    UNRESPONSIVE,
+}
+
+/** Optional capability interface for clients dispatching `orchestration_change` `force_stop`. */
+interface ThreadForceStopClient {
+    suspend fun forceStopThreadRun(
+        threadId: String,
+        runId: String? = null,
+        reason: String? = null,
+    ): CoreActionResult
+}
+
+/** Durable on-disk draft payload persisted per thread (mirrors iOS `ComposerDraftRecord`). */
+data class PersistedThreadDraft(
+    val draftText: String,
+    val attachments: List<ComposerAttachment> = emptyList(),
+    val updatedAtMs: Long = 0L,
+) {
+    val isEmpty: Boolean
+        get() = draftText.isEmpty() && attachments.isEmpty()
+}
+
+/** Persistence backend for [ThreadDraftStore] so unsent drafts survive app kill/relaunch. */
+interface ThreadDraftPersistence {
+    fun loadAll(): Map<String, PersistedThreadDraft>
+    fun saveAll(drafts: Map<String, PersistedThreadDraft>)
+}
+
+/**
+ * Schema-v1 JSON [SharedPreferences]-backed [ThreadDraftPersistence] (zero reflection, API 24-safe).
+ */
+class SharedPreferencesThreadDraftPersistence(
+    private val preferences: SharedPreferences,
+    private val key: String = PREFS_KEY_DRAFTS,
+) : ThreadDraftPersistence {
+    override fun loadAll(): Map<String, PersistedThreadDraft> {
+        val raw = preferences.getString(key, null)?.trim().orEmpty()
+        if (raw.isEmpty()) return emptyMap()
+        return decodeDraftsJson(raw)
+    }
+
+    override fun saveAll(drafts: Map<String, PersistedThreadDraft>) {
+        if (drafts.isEmpty()) {
+            preferences.edit().remove(key).apply()
+            return
+        }
+        preferences.edit().putString(key, encodeDraftsJson(drafts)).apply()
+    }
+
+    companion object {
+        const val SCHEMA_VERSION: Int = 1
+        const val PREFS_NAME: String = "goat2_thread_drafts_v1"
+        const val PREFS_KEY_DRAFTS: String = "drafts_v1"
+
+        internal fun encodeDraftsJson(drafts: Map<String, PersistedThreadDraft>): String {
+            val draftsObj = JSONObject()
+            for ((threadId, record) in drafts) {
+                if (record.isEmpty) continue
+                val attArray = JSONArray()
+                for (att in record.attachments) {
+                    attArray.put(
+                        JSONObject().apply {
+                            put("id", att.id)
+                            put("name", att.name)
+                            put("kind", att.kind.name)
+                            put("sizeLabel", att.sizeLabel)
+                            att.mimeType?.let { put("mimeType", it) }
+                            att.sizeBytes?.let { put("sizeBytes", it) }
+                            att.uriString?.let { put("uriString", it) }
+                        },
+                    )
+                }
+                draftsObj.put(
+                    threadId,
+                    JSONObject().apply {
+                        put("text", record.draftText)
+                        put("attachments", attArray)
+                        put("updatedAtMs", record.updatedAtMs)
+                    },
+                )
+            }
+            return JSONObject()
+                .put("version", SCHEMA_VERSION)
+                .put("drafts", draftsObj)
+                .toString()
+        }
+
+        internal fun decodeDraftsJson(raw: String): Map<String, PersistedThreadDraft> {
+            val root = runCatching { JSONObject(raw) }.getOrNull() ?: return emptyMap()
+            val draftsObj = root.optJSONObject("drafts") ?: return emptyMap()
+            val out = LinkedHashMap<String, PersistedThreadDraft>()
+            val keys = draftsObj.keys()
+            while (keys.hasNext()) {
+                val threadId = keys.next()
+                val obj = draftsObj.optJSONObject(threadId) ?: continue
+                val text = obj.optString("text", "")
+                val attArr = obj.optJSONArray("attachments")
+                val attachments = buildList {
+                    if (attArr != null) {
+                        for (i in 0 until attArr.length()) {
+                            val item = attArr.optJSONObject(i) ?: continue
+                            val id = item.optString("id", "").trim()
+                            val name = item.optString("name", "").trim()
+                            if (name.isEmpty()) continue
+                            val kind = runCatching {
+                                AttachmentKind.valueOf(item.optString("kind", AttachmentKind.FILE.name))
+                            }.getOrDefault(AttachmentKind.FILE)
+                            add(
+                                ComposerAttachment(
+                                    id = id.ifEmpty { "att-${i + 1}" },
+                                    name = name,
+                                    kind = kind,
+                                    sizeLabel = item.optString("sizeLabel", ""),
+                                    mimeType = item.optString("mimeType", "").takeIf { it.isNotEmpty() },
+                                    sizeBytes = if (item.has("sizeBytes")) item.optLong("sizeBytes") else null,
+                                    uriString = item.optString("uriString", "").takeIf { it.isNotEmpty() },
+                                ),
+                            )
+                        }
+                    }
+                }
+                val record = PersistedThreadDraft(
+                    draftText = text,
+                    attachments = attachments,
+                    updatedAtMs = obj.optLong("updatedAtMs", 0L),
+                )
+                if (!record.isEmpty) {
+                    out[threadId] = record
+                }
+            }
+            return out
+        }
+    }
+}
 
 data class ThreadDraftEntry(
     val draftText: String = "",
@@ -78,17 +300,40 @@ data class ThreadSendReservation(
 )
 
 /**
- * Shared per-thread draft & in-flight action/send coordinator backed by a bounded LRU map.
+ * Shared per-thread draft & in-flight action/send coordinator backed by a bounded LRU map and
+ * optional durable [ThreadDraftPersistence] (`SharedPreferences`) so unsent drafts survive app
+ * kill/relaunch (mirrors iOS `ComposerDraftStore.swift`).
  *
  * Every reservation carries a unique monotonic token so cancellation cleanup and completion
  * handlers are strictly idempotent and can never release a newer reservation.
  */
 class ThreadDraftStore(
     private val maxEntries: Int = 32,
+    persistence: ThreadDraftPersistence? = defaultPersistence,
+    private val clockMs: () -> Long = System::currentTimeMillis,
 ) {
     private val lock = Any()
     private val nextReservationToken = AtomicLong(0L)
     private val flows = LinkedHashMap<String, MutableStateFlow<ThreadDraftEntry>>(16, 0.75f, true)
+    private val persistedTimestamps = HashMap<String, Long>()
+    private val touchedKeys = HashSet<String>()
+    private var activePersistence: ThreadDraftPersistence? = persistence
+    @Volatile
+    var lastPersistenceError: String? = null
+        private set
+
+    init {
+        if (persistence != null) {
+            hydrateLockedFrom(persistence)
+        }
+    }
+
+    /** Attaches durable persistence after construction, merging persisted drafts for untouched keys. */
+    fun attachPersistence(persistence: ThreadDraftPersistence) = synchronized(lock) {
+        activePersistence = persistence
+        hydrateLockedFrom(persistence)
+        persistDraftsLocked()
+    }
 
     fun observe(threadId: String): StateFlow<ThreadDraftEntry> = synchronized(lock) {
         getOrCreateLocked(threadId).asStateFlow()
@@ -100,16 +345,28 @@ class ThreadDraftStore(
 
     fun put(threadId: String, entry: ThreadDraftEntry) = synchronized(lock) {
         val flow = getOrCreateLocked(threadId)
+        val prev = flow.value
         flow.value = entry
+        touchedKeys.add(threadId)
         pruneLocked(keepThreadId = threadId)
+        if (draftContentChanged(prev, entry)) {
+            updateTimestampLocked(threadId, entry)
+            persistDraftsLocked()
+        }
     }
 
     fun mutate(threadId: String, transform: (ThreadDraftEntry) -> ThreadDraftEntry): ThreadDraftEntry =
         synchronized(lock) {
             val flow = getOrCreateLocked(threadId)
-            val next = transform(flow.value)
+            val prev = flow.value
+            val next = transform(prev)
             flow.value = next
+            touchedKeys.add(threadId)
             pruneLocked(keepThreadId = threadId)
+            if (draftContentChanged(prev, next)) {
+                updateTimestampLocked(threadId, next)
+                persistDraftsLocked()
+            }
             next
         }
 
@@ -140,7 +397,7 @@ class ThreadDraftStore(
             return@synchronized
         }
         val shouldClear = clearDraftIfUnchanged && current.draftRevision == reservation.revision
-        flow.value = if (shouldClear) {
+        val next = if (shouldClear) {
             current.copy(
                 draftText = "",
                 attachments = emptyList(),
@@ -151,7 +408,12 @@ class ThreadDraftStore(
         } else {
             current.copy(isSending = false, sendReservationToken = 0L)
         }
+        flow.value = next
         pruneLocked(keepThreadId = threadId)
+        if (draftContentChanged(current, next)) {
+            updateTimestampLocked(threadId, next)
+            persistDraftsLocked()
+        }
     }
 
     internal fun tryReserveAction(threadId: String, actionId: String): ThreadActionReservation? =
@@ -225,6 +487,9 @@ class ThreadDraftStore(
     fun clear() = synchronized(lock) {
         flows.values.forEach { it.value = ThreadDraftEntry() }
         flows.clear()
+        persistedTimestamps.clear()
+        touchedKeys.clear()
+        persistDraftsLocked()
     }
 
     fun size(): Int = synchronized(lock) {
@@ -233,6 +498,60 @@ class ThreadDraftStore(
 
     private fun getOrCreateLocked(threadId: String): MutableStateFlow<ThreadDraftEntry> =
         flows.getOrPut(threadId) { MutableStateFlow(ThreadDraftEntry()) }
+
+    private fun draftContentChanged(prev: ThreadDraftEntry, next: ThreadDraftEntry): Boolean =
+        prev.draftText != next.draftText || prev.attachments != next.attachments
+
+    private fun updateTimestampLocked(threadId: String, entry: ThreadDraftEntry) {
+        if (entry.draftText.isEmpty() && entry.attachments.isEmpty()) {
+            persistedTimestamps.remove(threadId)
+        } else {
+            persistedTimestamps[threadId] = clockMs()
+        }
+    }
+
+    private fun hydrateLockedFrom(persistence: ThreadDraftPersistence) {
+        val loaded = try {
+            lastPersistenceError = null
+            persistence.loadAll()
+        } catch (error: Throwable) {
+            lastPersistenceError = error.message ?: "Could not load drafts."
+            return
+        }
+        for ((threadId, record) in loaded.entries.take(maxEntries)) {
+            if (record.isEmpty || threadId in touchedKeys) continue
+            val maxSeq = record.attachments.mapNotNull { att ->
+                att.id.removePrefix("att-").toIntOrNull()
+            }.maxOrNull() ?: 0
+            val flow = getOrCreateLocked(threadId)
+            flow.value = flow.value.copy(
+                draftText = record.draftText,
+                attachments = record.attachments,
+                nextAttachmentSeq = maxOf(flow.value.nextAttachmentSeq, maxSeq + 1),
+            )
+            persistedTimestamps[threadId] = record.updatedAtMs
+        }
+    }
+
+    private fun persistDraftsLocked() {
+        val backend = activePersistence ?: return
+        val snapshot = LinkedHashMap<String, PersistedThreadDraft>()
+        for ((threadId, flow) in flows) {
+            val entry = flow.value
+            if (entry.draftText.isEmpty() && entry.attachments.isEmpty()) continue
+            snapshot[threadId] = PersistedThreadDraft(
+                draftText = entry.draftText,
+                attachments = entry.attachments,
+                updatedAtMs = persistedTimestamps[threadId] ?: clockMs(),
+            )
+        }
+        try {
+            backend.saveAll(snapshot)
+            lastPersistenceError = null
+        } catch (error: Throwable) {
+            lastPersistenceError = error.message ?: "Could not save drafts."
+        }
+    }
 
     private fun pruneLocked(keepThreadId: String) {
         val iterator = flows.entries.iterator()
@@ -245,8 +564,25 @@ class ThreadDraftStore(
                 flow.subscriptionCount.value == 0
             ) {
                 iterator.remove()
+                persistedTimestamps.remove(id)
             }
         }
+    }
+
+    companion object {
+        @Volatile
+        var defaultPersistence: ThreadDraftPersistence? = null
+
+        fun createSharedPreferencesPersistence(context: Context): ThreadDraftPersistence =
+            SharedPreferencesThreadDraftPersistence(
+                context.applicationContext.getSharedPreferences(
+                    SharedPreferencesThreadDraftPersistence.PREFS_NAME,
+                    Context.MODE_PRIVATE,
+                ),
+            )
+
+        fun installDefaultPersistence(context: Context): ThreadDraftPersistence =
+            createSharedPreferencesPersistence(context).also { defaultPersistence = it }
     }
 }
 
@@ -277,6 +613,18 @@ data class ThreadUiState(
     val subagentPill: SubagentPillSegment? = null,
     val showModelPickerSheet: Boolean = false,
     val showAttachPickerSheet: Boolean = false,
+    val showStatusSheet: Boolean = false,
+    val statusSnapshot: ThreadSessionStatusSnapshot? = null,
+    val followUpBehavior: ComposerDispatchMode = ComposerDispatchMode.STEER,
+    val canSteerActiveTurn: Boolean = true,
+    val sendPresentation: ComposerSendPresentation = resolveComposerSendPresentation(
+        running = isStreaming,
+        canSteer = canSteerActiveTurn,
+        followUpBehavior = followUpBehavior,
+        deliveryDeferred = isOffline || outbox.isNotEmpty(),
+    ),
+    val runStopPhase: ThreadRunStopPhase = ThreadRunStopPhase.NONE,
+    val isForceStopping: Boolean = false,
     val feedbackMessage: String? = null,
     val hasSnapshot: Boolean = false,
     val hasPendingApproval: Boolean = false,
@@ -290,6 +638,8 @@ data class ThreadUiState(
     val canSend: Boolean
         get() = hasSnapshot && !isSending && (draftText.isNotBlank() || attachments.isNotEmpty())
 
+    val canForceStop: Boolean
+        get() = isStreaming && runStopPhase == ThreadRunStopPhase.UNRESPONSIVE && !isOffline && !isForceStopping
 }
 
 /** User bubbles keep their compact typography. Use the shared fence grammar for every message (N19-408). */

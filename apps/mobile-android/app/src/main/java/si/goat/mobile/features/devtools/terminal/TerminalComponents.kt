@@ -657,66 +657,40 @@ fun TerminalQuickKeysRow(
     onSendKey: (TerminalQuickKey) -> Unit,
     modifier: Modifier = Modifier,
     onDismissKeyboard: (() -> Unit)? = null,
+    onPaste: (() -> Unit)? = null,
+    onOpenCompose: (() -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
-    val arrowKeys = listOf(
-        TerminalQuickKey.ARROW_UP,
-        TerminalQuickKey.ARROW_DOWN,
-        TerminalQuickKey.ARROW_LEFT,
-        TerminalQuickKey.ARROW_RIGHT,
-    )
-    val extraKeys = listOf(
-        TerminalQuickKey.TAB,
-        TerminalQuickKey.CTRL_C,
-    )
+    val arrowKeys = listOf(TerminalQuickKey.ARROW_UP, TerminalQuickKey.ARROW_DOWN, TerminalQuickKey.ARROW_LEFT, TerminalQuickKey.ARROW_RIGHT)
+    val extraKeys = listOf(TerminalQuickKey.TAB, TerminalQuickKey.CTRL_C)
 
     Column(modifier = modifier.fillMaxWidth()) {
         HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.border)
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(colors.screen)
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+            modifier = Modifier.fillMaxWidth().background(colors.screen).padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .horizontalScroll(rememberScrollState()),
+                modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 for (key in arrowKeys) {
-                    TerminalAccessoryKeyButton(
-                        label = key.label,
-                        contentDescription = key.contentDescription,
-                        enabled = enabled,
-                        active = false,
-                        isCircle = true,
-                        onClick = { onSendKey(key) },
-                    )
+                    TerminalAccessoryKeyButton(key.label, key.contentDescription, enabled, active = false, isCircle = true, onClick = { onSendKey(key) })
                 }
-
-                TerminalAccessoryKeyButton(
-                    label = "esc",
-                    contentDescription = TerminalQuickKey.ESCAPE.contentDescription,
-                    enabled = enabled,
-                    active = false,
-                    isCircle = false,
-                    onClick = { onSendKey(TerminalQuickKey.ESCAPE) },
-                )
-
+                TerminalAccessoryKeyButton("esc", TerminalQuickKey.ESCAPE.contentDescription, enabled, active = false, isCircle = false, onClick = {
+                    onSendKey(TerminalQuickKey.ESCAPE)
+                })
                 TerminalAccessoryKeyButton(
                     label = "CTRL",
                     contentDescription = "Control modifier",
-                    stateText = if (ctrlModifierActive) "Active" else "Inactive",
                     enabled = enabled,
                     active = ctrlModifierActive,
                     isCircle = false,
                     onClick = onToggleCtrlModifier,
+                    stateText = if (ctrlModifierActive) "Active" else "Inactive",
                 )
-
                 for (key in extraKeys) {
                     TerminalAccessoryKeyButton(
                         label = if (key == TerminalQuickKey.TAB) "tab" else key.label,
@@ -726,6 +700,12 @@ fun TerminalQuickKeysRow(
                         isCircle = false,
                         onClick = { onSendKey(key) },
                     )
+                }
+                if (onPaste != null) {
+                    TerminalAccessoryKeyButton("Paste", "Paste clipboard into terminal", enabled, active = false, isCircle = false, onClick = onPaste)
+                }
+                if (onOpenCompose != null) {
+                    TerminalAccessoryKeyButton("Compose", "Compose multi-line terminal paste", enabled, active = false, isCircle = false, onClick = onOpenCompose)
                 }
             }
 
@@ -745,12 +725,7 @@ fun TerminalQuickKeysRow(
                         modifier = Modifier.size(42.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.Keyboard,
-                                contentDescription = null,
-                                tint = colors.icon,
-                                modifier = Modifier.size(18.dp),
-                            )
+                            Icon(Icons.Rounded.Keyboard, contentDescription = null, tint = colors.icon, modifier = Modifier.size(18.dp))
                         }
                     }
                 }
