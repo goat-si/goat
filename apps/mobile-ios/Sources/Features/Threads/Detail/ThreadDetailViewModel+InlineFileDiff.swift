@@ -29,9 +29,13 @@ public enum ThreadInlineFileDiffExtractor {
         }
         if let changes = item["changes"] as? [[String: Any]] {
             let changePatches: [String] = changes.compactMap { change in
-                nonEmptyPatch(change["patch"])
-                    ?? nonEmptyPatch(change["diff"])
-                    ?? nonEmptyPatch(change["diffStr"])
+                if let patch = nonEmptyPatch(change["patch"]) {
+                    return patch
+                }
+                if !patchOmitted {
+                    return nonEmptyPatch(change["diff"]) ?? nonEmptyPatch(change["diffStr"])
+                }
+                return nil
             }
             if !changePatches.isEmpty {
                 return changePatches.joined(separator: "\n")
@@ -60,12 +64,15 @@ public enum ThreadInlineFileDiffExtractor {
 
         let extracted: String?
         if let root = LiveGoatCoreClientProjections.parseJSONObject(trimmed) {
-            let itemObj = (root["turnItem"] as? [String: Any])
-                ?? (root["item"] as? [String: Any])
-                ?? root
+            let unwrappedRoot = (root["value"] as? [String: Any]) ?? root
+            let itemObj = (unwrappedRoot["turnItem"] as? [String: Any])
+                ?? (unwrappedRoot["item"] as? [String: Any])
+                ?? unwrappedRoot
             let bodyObj = (itemObj["body"] as? [String: Any]) ?? itemObj
             extracted = extractInlinePatch(from: bodyObj, patchOmitted: false)
                 ?? extractInlinePatch(from: itemObj, patchOmitted: false)
+        } else if isNonObjectJSONLiteral(trimmed) {
+            extracted = nil
         } else {
             extracted = rawPayload
         }
@@ -367,6 +374,16 @@ public enum ThreadInlineFileDiffExtractor {
         }
         return result
     }
+
+    /// Rejects non-object JSON literals (`null`, `true`, `false`, `[]`, numbers) so empty RPC envelopes
+    /// never render as fake unified diffs.
+    private static func isNonObjectJSONLiteral(_ trimmed: String) -> Bool {
+        guard let data = trimmed.data(using: .utf8),
+              let parsed = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) else {
+            return false
+        }
+        return !(parsed is String)
+    }
 }
 
 // MARK: - ThreadDetailViewModel Lazy Inline File-Change Diff Fetch
@@ -396,6 +413,27 @@ extension ThreadDetailViewModel {
         return feedDetail?.summary.machineID ?? ""
     }
 
+    /// Unwraps `goat2-remote:<nodeId>:<rawThreadId>` into `GoatThreadRef(environmentId: nodeID, threadId: innerID)`
+    /// matching `ThreadDetailView.resolvedSentAttachmentThreadRef` so `loadThreadReview` (`resolveGitThreadContext`)
+    /// routes relayed peer threads through the hub with `machine`.
+    var inlineDiffReviewThreadRef: GoatThreadRef {
+        let trimmedThreadID = threadID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parsedScope = HostScopedThreadID.parse(trimmedThreadID)
+        let rawID = parsedScope?.threadID ?? trimmedThreadID
+        if rawID.hasPrefix("goat2-remote:") {
+            let rest = rawID.dropFirst("goat2-remote:".count)
+            if let colon = rest.firstIndex(of: ":") {
+                let rawNode = String(rest[..<colon])
+                let nodeID = (rawNode.removingPercentEncoding ?? rawNode).trimmingCharacters(in: .whitespacesAndNewlines)
+                let innerID = String(rest[rest.index(after: colon)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !nodeID.isEmpty, !innerID.isEmpty {
+                    return GoatThreadRef(environmentId: nodeID, threadId: innerID)
+                }
+            }
+        }
+        return GoatThreadRef(environmentId: inlineDiffEnvironmentID, threadId: inlineDiffScopedThreadID)
+    }
+
     /// Lazily loads and caches the unified diff for an expanded `.fileChange` work-log row when
     /// `inlineDiff` was withheld (`patchOmitted == true`) or backed by a turn checkpoint.
     public func ensureInlineFileDiffLoaded(for row: ThreadWorkActivityRow, forceRetry: Bool = false) async {
@@ -405,7 +443,11 @@ extension ThreadDetailViewModel {
            !existing.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return
         }
-        guard feedState.beginInlineFileDiffLoad(for: activity.id, forceRetry: forceRetry) else {
+        guard feedState.beginInlineFileDiffLoad(
+            for: activity.id,
+            hasSettledCheckpoint: row.turnCheckpoint != nil,
+            forceRetry: forceRetry
+        ) else {
             return
         }
 
@@ -456,7 +498,7 @@ extension ThreadDetailViewModel {
         // or when the item has a turn checkpoint without an inline patch (RN `FileChangeInlineDiff.tsx:78-115`).
         if row.turnCheckpoint != nil || !targetPaths.isEmpty {
             do {
-                let reviewRef = GoatThreadRef(environmentId: inlineDiffEnvironmentID, threadId: scopedThreadID)
+                let reviewRef = inlineDiffReviewThreadRef
                 let snapshot = try await client.loadThreadReview(thread: reviewRef)
                 if Task.isCancelled {
                     feedState.cancelInlineFileDiffLoad(for: activity.id)
@@ -498,7 +540,10 @@ extension ThreadDetailViewModel {
         if row.turnCheckpoint == nil && !activity.patchOmitted {
             feedState.finishInlineFileDiffLoad(
                 for: activity.id,
-                state: .empty(message: "The diff appears when this turn finishes.")
+                state: .empty(
+                    message: "The diff appears when this turn finishes.",
+                    awaitingTurnSettlement: true
+                )
             )
             return
         }
@@ -510,7 +555,12 @@ extension ThreadDetailViewModel {
         }
         feedState.finishInlineFileDiffLoad(
             for: activity.id,
-            state: .empty(message: "No net change to this file by the end of the turn.")
+            state: .empty(
+                message: row.turnCheckpoint == nil
+                    ? "The diff appears when this turn finishes."
+                    : "No net change to this file by the end of the turn.",
+                awaitingTurnSettlement: row.turnCheckpoint == nil
+            )
         )
     }
 
