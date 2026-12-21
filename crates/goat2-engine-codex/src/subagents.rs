@@ -58,7 +58,7 @@ pub fn collab_status(status: &str) -> Option<TurnItemStatus> {
         "interrupted" => TurnItemStatus::Interrupted,
         "completed" => TurnItemStatus::Completed,
         "errored" | "notFound" => TurnItemStatus::Failed,
-        "shutdown" => TurnItemStatus::Cancelled,
+        "shutdown" | "archived" => TurnItemStatus::Cancelled,
         _ => return None,
     })
 }
@@ -226,6 +226,8 @@ pub struct Projected {
 pub struct Subagents {
     agents: HashMap<String, Agent>,
     pending: HashMap<String, Vec<String>>,
+    /// Archived child threads that must not be reopened or restored on startup/recovery.
+    archived: HashSet<String>,
     /// Current session model inherited by newly spawned native subagents when known.
     default_model: Option<String>,
 }
@@ -257,6 +259,9 @@ impl Subagents {
     /// v1 `registerSubagentThread`: once per child thread (a second spawn or activity of the
     /// same thread only fills a missing prompt or title). Child turns seen earlier apply now.
     pub fn register(&mut self, spawn: Spawn<'_>) -> Option<Emit> {
+        if self.archived.contains(spawn.thread) {
+            return None;
+        }
         if let Some(agent) = self.agents.get_mut(spawn.thread) {
             if agent.prompt.is_empty() && !spawn.prompt.is_empty() {
                 agent.prompt = cut(spawn.prompt);
@@ -572,6 +577,9 @@ impl Subagents {
     /// A child thread's turn started: it works (again). A finished subagent reopens with its old
     /// result cleared (v1 `reopen`).
     pub fn turn_started(&mut self, thread: &str, turn: &str) -> TurnStart {
+        if self.archived.contains(thread) {
+            return TurnStart::Nothing;
+        }
         let Some(agent) = self.agents.get_mut(thread) else {
             if self.pending.len() < MAX_PENDING_THREADS || self.pending.contains_key(thread) {
                 let turns = self.pending.entry(thread.to_owned()).or_default();
@@ -659,6 +667,13 @@ impl Subagents {
     pub fn states(&mut self, states: &BTreeMap<String, CollabAgentState>) -> Vec<Emit> {
         let mut out = Vec::new();
         for (thread, state) in states {
+            if state.status == "archived" {
+                out.extend(self.archive(thread));
+                continue;
+            }
+            if self.archived.contains(thread) {
+                continue;
+            }
             let Some(agent) = self.agents.get_mut(thread) else {
                 continue;
             };
@@ -695,13 +710,39 @@ impl Subagents {
     }
 
     /// New input for these children (sendInput and the like from a later GOAT turn): work GOAT
-    /// stopped before may run again.
+    /// stopped before may run again. Archived children are skipped cleanly.
     pub fn resume(&mut self, threads: &[String]) {
         for thread in threads {
+            if self.archived.contains(thread) {
+                continue;
+            }
             if let Some(agent) = self.agents.get_mut(thread) {
                 agent.stopped = false;
             }
         }
+    }
+
+    /// Marks a child thread archived so restart/recovery skips restoring or tracking it.
+    pub fn archive(&mut self, thread: &str) -> Option<Emit> {
+        if self.archived.len() >= MAX_AGENTS && !self.archived.contains(thread) {
+            self.archived.clear();
+        }
+        self.archived.insert(thread.to_owned());
+        self.pending.remove(thread);
+        let agent = self.agents.get_mut(thread)?;
+        agent.turns.clear();
+        if !is_terminal(&agent.status) {
+            agent.status = TurnItemStatus::Cancelled;
+        }
+        Self::finish(thread, agent)
+    }
+
+    pub fn unarchive(&mut self, thread: &str) {
+        self.archived.remove(thread);
+    }
+
+    pub fn is_archived(&self, thread: &str) -> bool {
+        self.archived.contains(thread)
     }
 
     /// GOAT stops `origin_turn`: its working subagents are stopped, and their running child

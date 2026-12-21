@@ -106,6 +106,15 @@ impl TerminalWatch {
         }
     }
 
+    /// Stops watching an archived or closed child thread for background terminals.
+    pub(super) fn forget_thread(&mut self, thread: &str) {
+        self.threads.remove(thread);
+        self.running.remove(thread);
+        if self.running.is_empty() {
+            self.recheck_at = None;
+        }
+    }
+
     /// A turn or one of its items moved (in any thread of this process). It may have started a
     /// terminal, and a list sent before it may be stale: ask again once quiet. Called for every
     /// such notification, also those handled in a batch with no quiet check between them.

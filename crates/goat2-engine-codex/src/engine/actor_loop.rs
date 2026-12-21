@@ -263,6 +263,12 @@ impl Actor {
                 inputs,
                 reply,
             } => self.steer(turn_id, inputs, reply),
+            Command::SetConfig { settings, reply } => {
+                self.configured_settings = Some(ActiveTurnSettings::from_selection(
+                    &settings.model_selection,
+                ));
+                let _ = reply.send(Ok(()));
+            }
             Command::Interrupt { turn_id, reply } => {
                 let _ = reply.send(self.interrupt(&turn_id));
             }
@@ -312,6 +318,9 @@ impl Actor {
             }
             Command::Steer { reply, .. } => {
                 let _ = reply.send(SteerResult::Declined { reason });
+            }
+            Command::SetConfig { reply, .. } => {
+                let _ = reply.send(Ok(()));
             }
             Command::Interrupt { reply, .. } => {
                 let _ = reply.send(Ok(()));

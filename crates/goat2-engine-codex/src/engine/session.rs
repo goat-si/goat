@@ -15,6 +15,10 @@ pub(super) enum Command {
         inputs: Vec<EngineInput>,
         reply: oneshot::Sender<SteerResult>,
     },
+    SetConfig {
+        settings: TurnSettings,
+        reply: oneshot::Sender<Result<(), EngineError>>,
+    },
     PausePersistence {
         turn_id: String,
         reply: oneshot::Sender<Result<(), EngineError>>,
@@ -349,11 +353,25 @@ impl EngineSession for CodexSession {
     }
 
     /// Codex takes the model and runtime mode with every turn/start (v1 CodexTurnStartParams), so
-    /// a switch in session (v1 capabilities: supportsModelSwitchInSession and
-    /// supportsRuntimeModeSwitchInSession) needs nothing sent now: the host's next start_turn
-    /// carries the new TurnSettings, and a mode change ends the session allowances there.
-    async fn set_config(&self, _settings: &TurnSettings) -> Result<(), EngineError> {
-        Ok(())
+    /// an in-session switch records the requested settings on the actor immediately: the next
+    /// `start_turn` sends them on `turn/start`, and any mid-turn `steer` whose settings differ
+    /// from the active turn declines cleanly to queue instead of silently dropping them.
+    async fn set_config(&self, settings: &TurnSettings) -> Result<(), EngineError> {
+        let (reply, answer) = oneshot::channel();
+        if self
+            .commands
+            .send(Command::SetConfig {
+                settings: settings.clone(),
+                reply,
+            })
+            .is_err()
+        {
+            return Ok(());
+        }
+        answer
+            .await
+            .unwrap_or(Ok(()))
+            .map_err(|e| redact_error(&self.redact, e))
     }
 
     async fn read_item(&self, locator: &EngineItemLocator) -> Result<TurnItem, EngineError> {

@@ -364,6 +364,8 @@ pub(super) async fn start_launched_codex(
         strict_mcp_only_tools,
         bot_api_confined,
         hook_trust,
+        configured_settings: None,
+        last_turn_settings: None,
         exited: false,
     };
     let mut actor = actor;
@@ -454,8 +456,10 @@ pub fn extract_codex_native_code_mode(config_read_reply: &Value) -> Option<bool>
 ///
 /// - `configured == None`: `config/read` failed or returned an unusable shape; fail-safe skips all.
 /// - `configured == Some(None)`: user has no `mcp_servers`; keep all non-`"goat"` servers.
-/// - `configured == Some(Some(map))`: skip any server whose `provider_name` already exists in `map`.
-/// - Always skips any entry whose `provider_name` equals `"goat"` (case-insensitive).
+/// - `configured == Some(Some(map))`: skip any server whose `provider_name` already exists in `map`
+///   (matched case-insensitively).
+/// - Always skips blank/dotted names, built-in `"goat"` / `"goat-direct"` (case-insensitive), and
+///   duplicate external entries colliding case-insensitively.
 pub(super) fn filter_external_mcp_servers(
     servers: &[goat2_engine_api::ResolvedExternalMcpServer],
     configured: Option<Option<&Map<String, Value>>>,
@@ -465,8 +469,9 @@ pub(super) fn filter_external_mcp_servers(
 ) {
     let mut kept = Vec::new();
     let mut skipped = Vec::new();
+    let mut seen_lower = HashSet::new();
     for server in servers {
-        if server.provider_name.is_empty()
+        if server.provider_name.trim().is_empty()
             || server.provider_name.contains('.')
             || server
                 .provider_name
@@ -481,9 +486,11 @@ pub(super) fn filter_external_mcp_servers(
         let available = match configured {
             None => false,
             Some(None) => true,
-            Some(Some(map)) => !map.contains_key(&server.provider_name),
+            Some(Some(map)) => !map
+                .keys()
+                .any(|key| key.eq_ignore_ascii_case(&server.provider_name)),
         };
-        if available {
+        if available && seen_lower.insert(server.provider_name.to_ascii_lowercase()) {
             kept.push(server.clone());
         } else {
             skipped.push(server.provider_name.clone());

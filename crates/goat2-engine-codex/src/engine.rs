@@ -272,8 +272,37 @@ enum Internal {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ActiveTurnSettings {
+    model: String,
+    effort: Option<String>,
+    service_tier: Option<String>,
+}
+
+impl ActiveTurnSettings {
+    fn from_selection(selection: &goat2_contracts::ModelSelection) -> Self {
+        Self {
+            model: selection.model.clone(),
+            effort: runtime::reasoning_effort(selection),
+            service_tier: runtime::service_tier(selection),
+        }
+    }
+
+    fn summary(&self) -> String {
+        format!(
+            "model={}, effort={}, service_tier={}",
+            self.model,
+            self.effort.as_deref().unwrap_or("default"),
+            self.service_tier.as_deref().unwrap_or("default"),
+        )
+    }
+}
+
 struct Owned {
     model: Option<String>,
+    /// Turn settings (`model`, `effort`, `service_tier`) of the active Codex turn, used to detect
+    /// steer mismatches since `turn/steer` carries none of those parameters.
+    active_settings: Option<ActiveTurnSettings>,
     /// The current Codex turn of the run. A run can span several Codex turns: one Codex started
     /// by itself to continue the thread goal joins the run (v1 goalRuns,
     /// CodexAdapterV2.ts:4044-4066).
@@ -572,6 +601,11 @@ struct Actor {
     bot_api_confined: bool,
     /// Codex hooks waiting for the person's trust review (engine/hook_trust.rs).
     hook_trust: hook_trust::HookTrust,
+    /// Latest turn settings applied via `set_config` or `start_turn`.
+    configured_settings: Option<ActiveTurnSettings>,
+    /// Turn settings of the last owned turn that ran in this session, guarding adopting steers
+    /// against silently dropping a model/effort/service_tier change.
+    last_turn_settings: Option<ActiveTurnSettings>,
     exited: bool,
 }
 
@@ -593,7 +627,10 @@ mod terminal_watch;
 /// The Codex thread a notification names when it carries turns or items of one.
 fn notification_thread(notification: &Notification) -> Option<&str> {
     match notification {
-        Notification::ThreadStatusChanged { thread_id, .. } => Some(thread_id),
+        Notification::ThreadStatusChanged { thread_id, .. }
+        | Notification::ThreadArchived { thread_id }
+        | Notification::ThreadUnarchived { thread_id }
+        | Notification::ThreadClosed { thread_id } => Some(thread_id),
         Notification::TurnStarted(n) | Notification::TurnCompleted(n) => Some(&n.thread_id),
         Notification::ItemStarted(n) | Notification::ItemCompleted(n) => Some(&n.thread_id),
         Notification::HookStarted(n) | Notification::HookCompleted(n) => Some(&n.thread_id),
