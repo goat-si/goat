@@ -20,7 +20,7 @@ pub(super) enum UsageProbeError {
     Failed,
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) struct ControlProbeResult {
     pub(super) init: Option<Value>,
     pub(super) usage: Option<Result<Value, UsageProbeError>>,
@@ -393,7 +393,7 @@ pub(super) async fn probe_initialize_only(
 
 /// Short-lived stdio control probe: `initialize` and, when `include_usage` is true, `get_usage`
 /// over the same isolated child under an independent bounded usage deadline.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) async fn probe_control_initialize_and_usage(
     options: &LaunchOptions,
     include_usage: bool,

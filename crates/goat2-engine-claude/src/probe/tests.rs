@@ -816,8 +816,16 @@ for line in sys.stdin:
 
 #[test]
 fn skill_discovery_expands_instance_tilde_config_dir_without_joining_cwd() {
-    let home = std::path::PathBuf::from("/virtual/home");
-    let cwd = std::path::PathBuf::from("/virtual/worktree");
+    let home = if cfg!(windows) {
+        std::path::PathBuf::from(r"C:\virtual\home")
+    } else {
+        std::path::PathBuf::from("/virtual/home")
+    };
+    let cwd = if cfg!(windows) {
+        std::path::PathBuf::from(r"C:\virtual\worktree")
+    } else {
+        std::path::PathBuf::from("/virtual/worktree")
+    };
     for raw in ["~", "~/.claude-alt", r"~\.claude-alt"] {
         let options = LaunchOptions {
             env: vec![

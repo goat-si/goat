@@ -338,32 +338,32 @@ pub(super) fn grouped_integer(text: &str) -> Option<String> {
 mod config_dir_tests {
     use super::*;
 
+    fn test_abs_path(unix: &str, windows: &str) -> PathBuf {
+        if cfg!(windows) {
+            PathBuf::from(windows)
+        } else {
+            PathBuf::from(unix)
+        }
+    }
+
     #[test]
     fn expand_tilde_handles_bare_forward_backslash_and_non_tilde_paths() {
-        let home = Path::new("/users/alice");
-        assert_eq!(expand_tilde("~", Some(home)), PathBuf::from("/users/alice"));
+        let home = test_abs_path("/users/alice", r"C:\Users\alice");
+        let abs = test_abs_path("/abs/claude", r"C:\abs\claude");
+        assert_eq!(expand_tilde("~", Some(&home)), home);
+        assert_eq!(expand_tilde("~/", Some(&home)), home);
+        assert_eq!(expand_tilde(r"~\", Some(&home)), home);
         assert_eq!(
-            expand_tilde("~/", Some(home)),
-            PathBuf::from("/users/alice")
+            expand_tilde("~/.claude-alt", Some(&home)),
+            home.join(".claude-alt")
         );
         assert_eq!(
-            expand_tilde(r"~\", Some(home)),
-            PathBuf::from("/users/alice")
+            expand_tilde(r"~\.claude-alt", Some(&home)),
+            home.join(".claude-alt")
         );
+        assert_eq!(expand_tilde(&abs.to_string_lossy(), Some(&home)), abs);
         assert_eq!(
-            expand_tilde("~/.claude-alt", Some(home)),
-            PathBuf::from("/users/alice/.claude-alt")
-        );
-        assert_eq!(
-            expand_tilde(r"~\.claude-alt", Some(home)),
-            PathBuf::from("/users/alice/.claude-alt")
-        );
-        assert_eq!(
-            expand_tilde("/abs/claude", Some(home)),
-            PathBuf::from("/abs/claude")
-        );
-        assert_eq!(
-            expand_tilde("~other/.claude", Some(home)),
+            expand_tilde("~other/.claude", Some(&home)),
             PathBuf::from("~other/.claude")
         );
         assert_eq!(
@@ -374,23 +374,29 @@ mod config_dir_tests {
 
     #[test]
     fn config_dir_resolution_expands_instance_tilde_and_keeps_inherited_literal() {
-        let home = Path::new("/users/alice");
-        let cwd = Path::new("/work/repo");
+        let home = test_abs_path("/users/alice", r"C:\Users\alice");
+        let cwd = test_abs_path("/work/repo", r"C:\work\repo");
+        let abs_cfg = test_abs_path("/abs/cfg", r"C:\abs\cfg");
+        let abs_cfg_str = abs_cfg.to_string_lossy().into_owned();
+        let inherited_ignored = test_abs_path("/inherited/ignored", r"C:\inherited\ignored");
+        let inherited_ignored_str = inherited_ignored.to_string_lossy().into_owned();
+        let inherited_claude = test_abs_path("/inherited/claude", r"C:\inherited\claude");
+        let inherited_claude_str = inherited_claude.to_string_lossy().into_owned();
 
         // Instance-configured bare `~`, `~/sub`, `~\sub`, and absolute paths.
         for (raw, expected) in [
-            ("~", PathBuf::from("/users/alice")),
-            ("~/sub", PathBuf::from("/users/alice/sub")),
-            (r"~\sub", PathBuf::from("/users/alice/sub")),
-            ("/abs/cfg", PathBuf::from("/abs/cfg")),
+            ("~", home.clone()),
+            ("~/sub", home.join("sub")),
+            (r"~\sub", home.join("sub")),
+            (abs_cfg_str.as_str(), abs_cfg.clone()),
         ] {
             let instance_env = vec![("CLAUDE_CONFIG_DIR".into(), raw.into())];
             assert_eq!(
                 resolve_claude_config_dir_with_inherited(
                     &instance_env,
-                    Some("/inherited/ignored"),
-                    Some(home),
-                    Some(cwd),
+                    Some(&inherited_ignored_str),
+                    Some(&home),
+                    Some(&cwd),
                 ),
                 Some(expected),
                 "instance CLAUDE_CONFIG_DIR={raw}"
@@ -402,7 +408,7 @@ mod config_dir_tests {
             resolve_claude_config_dir_with_inherited(
                 &[],
                 Some("~/.claude-keychain"),
-                Some(home),
+                Some(&home),
                 None,
             ),
             Some(PathBuf::from("~/.claude-keychain"))
@@ -410,11 +416,11 @@ mod config_dir_tests {
         assert_eq!(
             resolve_claude_config_dir_with_inherited(
                 &[],
-                Some("/inherited/claude"),
-                Some(home),
-                Some(cwd),
+                Some(&inherited_claude_str),
+                Some(&home),
+                Some(&cwd),
             ),
-            Some(PathBuf::from("/inherited/claude"))
+            Some(inherited_claude.clone())
         );
 
         // Explicit empty instance CLAUDE_CONFIG_DIR clears inherited and falls back to <home>/.claude.
@@ -422,11 +428,11 @@ mod config_dir_tests {
         assert_eq!(
             resolve_claude_config_dir_with_inherited(
                 &cleared,
-                Some("/inherited/claude"),
-                Some(home),
-                Some(cwd),
+                Some(&inherited_claude_str),
+                Some(&home),
+                Some(&cwd),
             ),
-            Some(PathBuf::from("/users/alice/.claude"))
+            Some(home.join(".claude"))
         );
     }
 
@@ -444,9 +450,11 @@ mod config_dir_tests {
 
     #[test]
     fn cli_overrides_expands_instance_config_dir_and_leaves_unset_inherited_untouched() {
+        let home = test_abs_path("/users/alice", r"C:\Users\alice");
+        let expected_tilde = home.join(".claude-alt").to_string_lossy().into_owned();
         let opts_tilde = LaunchOptions {
             env: vec![
-                ("HOME".into(), "/users/alice".into()),
+                ("HOME".into(), home.to_string_lossy().into_owned()),
                 ("CLAUDE_CONFIG_DIR".into(), "~/.claude-alt".into()),
             ],
             ..LaunchOptions::default()
@@ -455,14 +463,19 @@ mod config_dir_tests {
         assert!(
             overrides
                 .iter()
-                .any(|(k, v)| k == "CLAUDE_CONFIG_DIR" && v == "/users/alice/.claude-alt"),
+                .any(|(k, v)| k == "CLAUDE_CONFIG_DIR" && v == &expected_tilde),
             "{overrides:?}"
         );
 
+        let win_home = test_abs_path("/users/win", r"C:\Users\win");
+        let expected_win = win_home.join(".claude-win").to_string_lossy().into_owned();
         let opts_backslash = LaunchOptions {
             env: vec![
                 ("HOME".into(), String::new()),
-                ("USERPROFILE".into(), "/users/win".into()),
+                (
+                    "USERPROFILE".into(),
+                    win_home.to_string_lossy().into_owned(),
+                ),
                 ("CLAUDE_CONFIG_DIR".into(), r"~\.claude-win".into()),
             ],
             ..LaunchOptions::default()
@@ -471,7 +484,7 @@ mod config_dir_tests {
         assert!(
             overrides
                 .iter()
-                .any(|(k, v)| k == "CLAUDE_CONFIG_DIR" && v == "/users/win/.claude-win"),
+                .any(|(k, v)| k == "CLAUDE_CONFIG_DIR" && v == &expected_win),
             "{overrides:?}"
         );
 
