@@ -553,7 +553,9 @@ extension ThreadDetailViewModel {
             usageLimitRecovery: message.usageLimitRecovery,
             proposedPlan: message.proposedPlan,
             attachments: nextAttachments,
-            inlineAttachmentIDs: message.inlineAttachmentIDs
+            inlineAttachmentIDs: message.inlineAttachmentIDs,
+            inputAttribution: message.inputAttribution,
+            scheduledTaskId: message.scheduledTaskId
         )
     }
 

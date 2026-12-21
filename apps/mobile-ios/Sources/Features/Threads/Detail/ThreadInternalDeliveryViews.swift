@@ -244,7 +244,38 @@ struct ThreadInternalDeliveryCardView: View {
     let attachments: [ThreadMessageAttachment]
     let inlineAttachmentIDs: Set<String>
     let threadRef: GoatThreadRef?
-    @State private var isExpanded = false
+    private let externalExpanded: Binding<Bool>?
+    @State private var localExpanded = false
+
+    init(
+        presentation: ThreadInternalDeliveryPresentation,
+        timestampLabel: String,
+        attachments: [ThreadMessageAttachment],
+        inlineAttachmentIDs: Set<String>,
+        threadRef: GoatThreadRef?,
+        expanded: Binding<Bool>? = nil
+    ) {
+        self.presentation = presentation
+        self.timestampLabel = timestampLabel
+        self.attachments = attachments
+        self.inlineAttachmentIDs = inlineAttachmentIDs
+        self.threadRef = threadRef
+        self.externalExpanded = expanded
+    }
+
+    private var isExpanded: Bool {
+        externalExpanded?.wrappedValue ?? localExpanded
+    }
+
+    private func toggleExpanded() {
+        withAnimation(.snappy(duration: 0.18)) {
+            if let externalExpanded {
+                externalExpanded.wrappedValue.toggle()
+            } else {
+                localExpanded.toggle()
+            }
+        }
+    }
 
     private var effectiveLocale: Locale {
         GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
@@ -362,7 +393,7 @@ struct ThreadInternalDeliveryCardView: View {
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
                 Button {
-                    withAnimation(.snappy(duration: 0.18)) { isExpanded.toggle() }
+                    toggleExpanded()
                 } label: {
                     Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
                         .font(.system(size: 11, weight: .semibold))
@@ -378,7 +409,7 @@ struct ThreadInternalDeliveryCardView: View {
 
             if !isExpanded, !presentation.summary.isEmpty {
                 Button {
-                    withAnimation(.snappy(duration: 0.18)) { isExpanded.toggle() }
+                    toggleExpanded()
                 } label: {
                     Text(presentation.summary)
                         .font(.subheadline)
@@ -397,17 +428,20 @@ struct ThreadInternalDeliveryCardView: View {
             }
 
             if isExpanded {
+                let hasVisibleAttachments = !SentMediaPresentation.visible(attachments, inline: inlineAttachmentIDs).isEmpty
                 VStack(alignment: .leading, spacing: 8) {
-                    if !presentation.body.isEmpty {
+                    if hasVisibleAttachments {
+                        ThreadMessageAttachmentsView(
+                            attachments: attachments,
+                            threadRef: threadRef,
+                            inlineAttachmentIDs: inlineAttachmentIDs
+                        )
+                    }
+                    if !presentation.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         ThreadMarkdownRendererView(
                             markdown: presentation.body,
                             isMutedProse: false,
                             insideBorderedSurface: true
-                        )
-                        .threadMessageAttachments(
-                            attachments,
-                            threadRef: threadRef,
-                            inlineAttachmentIDs: inlineAttachmentIDs
                         )
                         .environment(\.genUiHost, GenUiHostActions(openFile: openFeedFile))
                     }

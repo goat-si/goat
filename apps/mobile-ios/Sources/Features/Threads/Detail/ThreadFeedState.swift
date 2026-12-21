@@ -338,7 +338,8 @@ extension ThreadMessageItem {
             createdAt: self.createdAt ?? createdAt, updatedAt: self.updatedAt ?? updatedAt, localTime: localTime,
             toolCalls: toolCalls, diffPreview: diffPreview, inlineApproval: inlineApproval, askRequest: askRequest,
             secretRequest: secretRequest, humanHandoff: humanHandoff, usageLimitRecovery: usageLimitRecovery, proposedPlan: proposedPlan,
-            attachments: attachments, inlineAttachmentIDs: inlineAttachmentIDs
+            attachments: attachments, inlineAttachmentIDs: inlineAttachmentIDs,
+            inputAttribution: inputAttribution, scheduledTaskId: scheduledTaskId
         )
     }
 }

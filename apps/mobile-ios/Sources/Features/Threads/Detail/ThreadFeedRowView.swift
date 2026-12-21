@@ -333,6 +333,12 @@ public struct ThreadFeedRowView: View {
     private func messageRow(_ model: ThreadFeedMessageRow) -> some View {
         let message = model.message.item
         let forkState = Self.resolveForkState(for: model, viewModel: viewModel)
+        let foldedRowKey = ThreadAutomationMessageClassifier.foldedRowKey(for: message)
+        let isAutomationRow = foldedRowKey?.hasPrefix("automation:") == true
+        let isFoldedExpanded = foldedRowKey.map { feedState.isRowExpanded($0) } ?? false
+        let onToggleFolded: (() -> Void)? = foldedRowKey.map { key in
+            { disclose { feedState.toggleWorkRow(key, standInGroupID: nil) } }
+        }
         VStack(alignment: .leading, spacing: 0) {
             if let proposedPlan = message.proposedPlan {
                 let isActionable = viewModel.actionableProposedPlan?.planID == proposedPlan.planID
@@ -368,7 +374,9 @@ public struct ThreadFeedRowView: View {
                     onAnswerAsk: { decisionID, answer in
                         Task { await viewModel.answerInlineAsk(decisionID: decisionID, answer: answer) }
                     },
-                    onRetryQueued: retryQueuedAction(for: message)
+                    onRetryQueued: retryQueuedAction(for: message),
+                    isFoldedRowExpanded: isFoldedExpanded,
+                    onToggleFoldedRow: onToggleFolded
                 )
                 .equatable()
                 .environment(\.threadMessageForkAction, forkState.action)
@@ -406,7 +414,7 @@ public struct ThreadFeedRowView: View {
                 )
             }
         }
-        .padding(.top, message.role == .user ? 8 : 0)
+        .padding(.top, (message.role == .user && !isAutomationRow) ? 8 : 0)
         .padding(.bottom, message.role == .user || model.showsAssistantMeta ? 20 : 4)
     }
 

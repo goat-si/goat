@@ -151,9 +151,7 @@ extension LiveGoatCoreClientProjections {
                 continue
             }
 
-            guard let mappedRole = mapKnownMessageRole(typeTag: typeTag, entry: entry, inheritedAttribution: nil) else {
-                continue
-            }
+            let isInputType = (typeTag == "input.accepted" || typeTag == "user_message" || typeTag == "user")
             let id: String
             if typeTag == "input.accepted" {
                 id = (entry["inputId"] as? String)
@@ -173,10 +171,18 @@ extension LiveGoatCoreClientProjections {
                     ?? uint64Value(entry["seq"]).map { "seq-\($0)" }
                     ?? "msg-\(index)"
             }
+            let rawEntryID = (entry["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+            let inherited = isInputType ? (inputAttributionByID[id] ?? rawEntryID.flatMap { inputAttributionByID[$0] }) : nil
+            let resolvedInput = isInputType ? resolveInputAttribution(entry: entry, inherited: inherited) : nil
+            guard let mappedRole = resolvedInput?.role ?? mapKnownMessageRole(typeTag: typeTag, entry: entry, inheritedAttribution: inherited) else {
+                continue
+            }
             let text = extractLineBody(entry)
             let role = mappedRole
             let author = (entry["author"] as? String)
-                ?? (role == .user ? "You" : (role == .assistant ? "GOAT" : (role == .tool ? "Tool" : "System")))
+                ?? (resolvedInput?.attribution == .automation
+                    ? "Automation"
+                    : (role == .user ? "You" : (role == .assistant ? "GOAT" : (role == .tool ? "Tool" : "System"))))
 
             let inlineApproval = parseInlineApproval(entry, typeTag: typeTag)
             let askRequest = parseAskRequest(entry, typeTag: typeTag)
@@ -202,7 +208,9 @@ extension LiveGoatCoreClientProjections {
                     text: text,
                     context: entry["context"],
                     contextRecords: entry["contextRecords"]
-                )
+                ),
+                inputAttribution: resolvedInput?.attribution,
+                scheduledTaskId: resolvedInput?.scheduledTaskId
             ))
         }
 
@@ -297,16 +305,20 @@ extension LiveGoatCoreClientProjections {
                 : decodedAttachments
             guard !text.isEmpty || !attachments.isEmpty else { return }
             let inherited = inputAttributionByID[userMsgID] ?? inputAttributionByID[id]
-            let role = resolveInputRole(entry: item, inherited: inherited)
+            let resolved = resolveInputAttribution(entry: item, inherited: inherited)
+            let role = resolved.role
+            let authorLabel = resolved.attribution == .automation ? "Automation" : (role == .user ? "You" : "System")
             messages.append(ThreadMessageItem(
-                id: userMsgID, role: role, authorLabel: role == .user ? "You" : "System", body: text, timestampLabel: "",
+                id: userMsgID, role: role, authorLabel: authorLabel, body: text, timestampLabel: "",
                 isStreaming: false, createdAt: createdAt, updatedAt: updatedAt ?? createdAt,
                 attachments: attachments,
                 inlineAttachmentIDs: inlineAttachmentIDs(
                     text: text,
                     context: item["context"],
                     contextRecords: item["contextRecords"] ?? contextRecordsByInputID[userMsgID] ?? contextRecordsByInputID[id]
-                )
+                ),
+                inputAttribution: resolved.attribution,
+                scheduledTaskId: resolved.scheduledTaskId
             ))
 
         case "assistant_message":

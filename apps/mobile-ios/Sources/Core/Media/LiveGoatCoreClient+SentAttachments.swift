@@ -355,7 +355,9 @@ extension LiveGoatCoreClient: SentAttachmentLoading {
             inlineApproval: message.inlineApproval,
             askRequest: message.askRequest,
             attachments: updatedAttachments,
-            inlineAttachmentIDs: message.inlineAttachmentIDs
+            inlineAttachmentIDs: message.inlineAttachmentIDs,
+            inputAttribution: message.inputAttribution,
+            scheduledTaskId: message.scheduledTaskId
         )
     }
 

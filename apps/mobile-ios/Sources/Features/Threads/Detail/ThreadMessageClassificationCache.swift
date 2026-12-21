@@ -8,6 +8,7 @@ enum ThreadMessageClassificationResult: Sendable, Equatable {
     case remoteReports(ThreadRemoteReportsMessage)
     case prWatch(ThreadPrWatchWake)
     case boardWake(ThreadBoardWakePresentation)
+    case automation(ThreadAutomationMessagePresentation)
     case internalDelivery(ThreadInternalDeliveryPresentation)
     case standard(sanitizedBody: String)
 }
@@ -22,6 +23,9 @@ final class ThreadMessageClassificationCache {
         let role: ThreadMessageRole
         let body: String
         let localeCode: String
+        let inputAttribution: ThreadInputAttribution?
+        let scheduledTaskId: String?
+        let taskTitle: String?
     }
 
     static let shared = ThreadMessageClassificationCache(capacity: 512)
@@ -61,10 +65,19 @@ final class ThreadMessageClassificationCache {
 
     func classify(
         message: ThreadMessageItem,
-        locale: Locale = GoatL10n.activeLocale
+        locale: Locale = GoatL10n.activeLocale,
+        taskTitle: String? = nil
     ) -> ThreadMessageClassificationResult {
         let localeCode = message.role == .system ? GoatSupportedLocale.resolve(from: locale).rawValue : ""
-        let key = Key(messageID: message.id, role: message.role, body: message.body, localeCode: localeCode)
+        let key = Key(
+            messageID: message.id,
+            role: message.role,
+            body: message.body,
+            localeCode: localeCode,
+            inputAttribution: message.inputAttribution,
+            scheduledTaskId: message.scheduledTaskId,
+            taskTitle: taskTitle
+        )
         if let entry = storage[key] {
             hits += 1
             accessClock &+= 1
@@ -73,7 +86,7 @@ final class ThreadMessageClassificationCache {
         }
 
         misses += 1
-        let computed = Self.computeClassification(message: message, locale: locale)
+        let computed = Self.computeClassification(message: message, locale: locale, taskTitle: taskTitle)
         accessClock &+= 1
         storage[key] = (value: computed, stamp: accessClock)
         if storage.count > capacity, let evicted = storage.min(by: { $0.value.stamp < $1.value.stamp })?.key {
@@ -99,7 +112,8 @@ final class ThreadMessageClassificationCache {
 
     private static func computeClassification(
         message: ThreadMessageItem,
-        locale: Locale
+        locale: Locale,
+        taskTitle: String?
     ) -> ThreadMessageClassificationResult {
         let body = message.body
         let role = message.role
@@ -122,11 +136,26 @@ final class ThreadMessageClassificationCache {
             {
                 return .boardWake(boardWake)
             }
-            if mayBeInternalDelivery(body),
-               let delivery = ThreadInternalDeliveryClassifier.classify(message: message, locale: locale)
-            {
-                return .internalDelivery(delivery)
-            }
+        }
+
+        if let automation = ThreadAutomationMessageClassifier.classifyAutomation(
+            message: message,
+            taskTitle: taskTitle
+        ) {
+            return .automation(automation)
+        }
+
+        if role == .system,
+           mayBeInternalDelivery(body),
+           let delivery = ThreadInternalDeliveryClassifier.classify(message: message, locale: locale)
+        {
+            return .internalDelivery(delivery)
+        }
+
+        if message.inputAttribution == .agent,
+           let delivery = ThreadAutomationMessageClassifier.classifyAgentDelivery(message: message)
+        {
+            return .internalDelivery(delivery)
         }
 
         let sanitizedBody = (role == .assistant || role == .system)

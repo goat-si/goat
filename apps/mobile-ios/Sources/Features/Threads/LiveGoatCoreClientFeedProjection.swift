@@ -106,9 +106,11 @@ enum LiveGoatCoreClientFeedProjection {
                 let text = (entry["text"] as? String) ?? ""
                 let attachments = LiveGoatCoreClientProjections.decodeMessageAttachments(entry["attachments"])
                 guard !text.isEmpty || !attachments.isEmpty else { continue }
-                let resolvedRole = LiveGoatCoreClientProjections.resolveInputRole(entry: entry, inherited: nil)
+                let resolved = LiveGoatCoreClientProjections.resolveInputAttribution(entry: entry, inherited: nil)
+                let resolvedRole = resolved.role
+                let authorLabel = resolved.attribution == .automation ? "Automation" : (resolvedRole == .user ? "You" : "System")
                 let item = messagesByID[id] ?? ThreadMessageItem(
-                    id: id, role: resolvedRole, authorLabel: resolvedRole == .user ? "You" : "System",
+                    id: id, role: resolvedRole, authorLabel: authorLabel,
                     body: text, timestampLabel: "", isStreaming: false,
                     createdAt: entryCreatedAt, updatedAt: entryUpdatedAt,
                     attachments: attachments,
@@ -116,7 +118,9 @@ enum LiveGoatCoreClientFeedProjection {
                         text: text,
                         context: entry["context"],
                         contextRecords: entry["contextRecords"]
-                    )
+                    ),
+                    inputAttribution: resolved.attribution,
+                    scheduledTaskId: resolved.scheduledTaskId
                 )
                 let intent = Self.projectedUserIntent(entry["mode"] as? String ?? entry["inputIntent"] as? String)
                 entries.append(.message(ThreadFeedMessage(
@@ -128,13 +132,15 @@ enum LiveGoatCoreClientFeedProjection {
                 let userMsgID = (entry["messageId"] as? String)?.feedTrimmedNonEmpty ?? rawID
                 guard seenEntryIDs.insert(userMsgID).inserted else { continue }
                 let inherited = inputAttributionByID[userMsgID] ?? inputAttributionByID[rawID]
-                let resolvedRole = LiveGoatCoreClientProjections.resolveInputRole(entry: entry, inherited: inherited)
+                let resolved = LiveGoatCoreClientProjections.resolveInputAttribution(entry: entry, inherited: inherited)
+                let resolvedRole = resolved.role
+                let authorLabel = resolved.attribution == .automation ? "Automation" : (resolvedRole == .user ? "You" : "System")
                 let decodedAtts = LiveGoatCoreClientProjections.decodeMessageAttachments(entry["attachments"])
                 let effectiveAtts = decodedAtts.isEmpty
                     ? (inputAttachmentsByID[userMsgID] ?? inputAttachmentsByID[rawID] ?? [])
                     : decodedAtts
                 let item = messagesByID[userMsgID] ?? ThreadMessageItem(
-                    id: userMsgID, role: resolvedRole, authorLabel: resolvedRole == .user ? "You" : "System",
+                    id: userMsgID, role: resolvedRole, authorLabel: authorLabel,
                     body: (entry["text"] as? String) ?? "", timestampLabel: "", isStreaming: false,
                     createdAt: entryCreatedAt, updatedAt: entryUpdatedAt,
                     attachments: effectiveAtts,
@@ -142,7 +148,9 @@ enum LiveGoatCoreClientFeedProjection {
                         text: (entry["text"] as? String) ?? "",
                         context: entry["context"],
                         contextRecords: entry["contextRecords"] ?? contextRecordsByInputID[userMsgID] ?? contextRecordsByInputID[rawID]
-                    )
+                    ),
+                    inputAttribution: resolved.attribution,
+                    scheduledTaskId: resolved.scheduledTaskId
                 )
                 guard !item.body.isEmpty || !item.attachments.isEmpty else { continue }
                 let intent = Self.projectedUserIntent(entry["inputIntent"] as? String ?? entry["mode"] as? String)

@@ -199,8 +199,10 @@ extension LiveGoatCoreClientProjections {
         }
     }
 
-    struct InputAttribution {
+    struct InputAttribution: Sendable, Equatable {
         let isNonHuman: Bool
+        let attribution: ThreadInputAttribution?
+        let scheduledTaskId: String?
     }
 
     /// Stably sorts raw log lines by ascending `seq`, preserving original order for ties or unsequenced lines.
@@ -236,14 +238,25 @@ extension LiveGoatCoreClientProjections {
         }.map(\.entry)
     }
 
+    private static let humanInputFromKinds: Set<String> = ["user", "slack", "discord", "telegram", "sidecar"]
+
     static func collectInputAttributions(from rawEntries: [[String: Any]]) -> [String: InputAttribution] {
         var map: [String: InputAttribution] = [:]
         for entry in rawEntries {
             let tag = ((entry["type"] as? String) ?? "").lowercased()
             guard tag == "input.accepted" else { continue }
-            guard let inputID = ((entry["inputId"] as? String) ?? (entry["id"] as? String))?
-                .trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty else { continue }
-            map[inputID] = InputAttribution(isNonHuman: isNonHumanInput(entry))
+            let resolved = resolveInputAttribution(entry: entry, inherited: nil)
+            let attr = InputAttribution(
+                isNonHuman: resolved.role == .system,
+                attribution: resolved.attribution,
+                scheduledTaskId: resolved.scheduledTaskId
+            )
+            if let inputID = (entry["inputId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty {
+                map[inputID] = attr
+            }
+            if let id = (entry["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty {
+                map[id] = attr
+            }
         }
         return map
     }
@@ -292,9 +305,12 @@ extension LiveGoatCoreClientProjections {
         {
             return true
         }
-        // Keep human-pasted `[GOAT: ...]` text as user messages when `createdBy == "user"` and
-        // `creationSource != "provider"` (matching RN `mobileInternalTurnNotice.ts:488`).
-        if createdBy == "user" && creationSource != "provider" {
+        // Keep human-pasted `[GOAT: ...]` text as user messages when `createdBy == "user"` (or human channel `from.kind`)
+        // and `creationSource != "provider"` (matching RN `mobileInternalTurnNotice.ts:488`).
+        let fromKind = ((entry["from"] as? [String: Any])?["kind"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() ?? ""
+        if (createdBy == "user" || (createdBy.isEmpty && humanInputFromKinds.contains(fromKind))) && creationSource != "provider" {
             return false
         }
         if ThreadInternalDeliveryClassifier.hasHostEnvelopePrefix(text) {
@@ -303,11 +319,92 @@ extension LiveGoatCoreClientProjections {
         return false
     }
 
-    static func resolveInputRole(entry: [String: Any], inherited: InputAttribution?) -> ThreadMessageRole {
-        if inherited?.isNonHuman == true || isNonHumanInput(entry) {
-            return .system
+    static func extractScheduledTaskId(from entry: [String: Any]) -> String? {
+        for key in ["scheduledTaskId", "scheduled_task_id"] {
+            if let value = (entry[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty {
+                return value
+            }
         }
-        return .user
+        for containerKey in ["from", "context", "metadata"] {
+            if let container = entry[containerKey] as? [String: Any] {
+                for key in ["scheduledTaskId", "scheduled_task_id"] {
+                    if let value = (container[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty {
+                        return value
+                    }
+                }
+            }
+        }
+        for idKey in ["messageId", "inputId", "id"] {
+            if let legacy = ThreadAutomationMessageClassifier.legacyScheduledTaskId(from: entry[idKey] as? String) {
+                return legacy
+            }
+        }
+        return nil
+    }
+
+    static func resolveInputAttribution(
+        entry: [String: Any],
+        inherited: InputAttribution?
+    ) -> (role: ThreadMessageRole, attribution: ThreadInputAttribution?, scheduledTaskId: String?) {
+        let createdBy = ((entry["createdBy"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let creationSource = ((entry["creationSource"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let fromKind = (((entry["from"] as? [String: Any])?["kind"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let senderThread = ((entry["senderThreadId"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = ((entry["text"] as? String) ?? extractLineBody(entry))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let scheduledTaskId = extractScheduledTaskId(from: entry) ?? inherited?.scheduledTaskId
+
+        let isExplicitHuman = (createdBy == "user" && creationSource != "provider")
+            || (createdBy.isEmpty && humanInputFromKinds.contains(fromKind) && creationSource != "provider")
+            || (inherited?.attribution == .human && createdBy.isEmpty && fromKind.isEmpty && creationSource != "mcp" && senderThread.isEmpty)
+
+        // 1. Explicit `scheduledTaskId`, `createdBy == "automation"`, automation source kind,
+        //    or legacy/replayed automation prompt (when not explicitly human-authored).
+        if scheduledTaskId != nil
+            || inherited?.attribution == .automation
+            || createdBy == "automation"
+            || fromKind == "automation"
+            || fromKind == "schedule"
+            || fromKind == "scheduled_task"
+        {
+            return (.user, .automation, scheduledTaskId)
+        }
+        if !isExplicitHuman && createdBy != "user" && !humanInputFromKinds.contains(fromKind) && inherited?.attribution != .human,
+           ThreadAutomationMessageClassifier.matchesLegacyAutomationText(text)
+        {
+            return (.user, .automation, nil)
+        }
+
+        // 2. Agent-originated prompts keep `.system` role (preserving existing internal delivery /
+        //    `<remote_reports>` / `LiveTF3MediaAndAlignmentTests` invariants) while carrying `.agent`
+        //    attribution so plain agent prompts fold cleanly into left-aligned internal delivery cards.
+        if inherited?.attribution == .agent
+            || createdBy == "agent"
+            || creationSource == "mcp"
+            || fromKind == "child"
+            || !senderThread.isEmpty
+        {
+            return (.system, .agent, nil)
+        }
+
+        // 3. System / host-generated envelopes (`PR watch`, `Board wake`, `<remote_reports>`, `[GOAT: ...]`).
+        //    `<remote_reports>` always renders as a report card; other host envelopes never hijack an
+        //    echoed `user_message` whose originating `input.accepted` was explicitly human.
+        if text.hasPrefix("<remote_reports>") {
+            return (.system, nil, nil)
+        }
+        if !isExplicitHuman && (inherited?.isNonHuman == true || isNonHumanInput(entry)) {
+            return (.system, nil, nil)
+        }
+
+        // 4. Genuine human message.
+        return (.user, .human, nil)
+    }
+
+    static func resolveInputRole(entry: [String: Any], inherited: InputAttribution?) -> ThreadMessageRole {
+        resolveInputAttribution(entry: entry, inherited: inherited).role
     }
 
     static func collectCompletedAssistantTextsByRun(from rawEntries: [[String: Any]]) -> [String: [String]] {
