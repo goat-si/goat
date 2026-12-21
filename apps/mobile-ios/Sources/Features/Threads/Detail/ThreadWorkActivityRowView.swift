@@ -63,6 +63,8 @@ public struct ThreadWorkActivityRowView: View {
     @Environment(\.goatOpenFeedFile) private var openFeedFile
     @Environment(\.goatPalette) private var palette
     @Environment(\.goatHaptics) private var haptics
+    @Environment(\.threadMcpAppContext) private var mcpContext
+    @Environment(\.threadWorkspaceRoot) private var workspaceRoot
     public let row: ThreadWorkActivityRow
     public let isExpanded: Bool
     public let isCopied: Bool
@@ -70,6 +72,12 @@ public struct ThreadWorkActivityRowView: View {
     public let onCopied: () -> Void
     /// Opens a child agent's thread; nil when no thread screen can open, and the row is then a plain work row.
     public let onOpenThread: ((String) -> Void)?
+    /// Lazily loaded inline diff state for `.fileChange` rows when `activity.inlineDiff == nil`.
+    public let inlineDiffState: ThreadInlineFileDiffState?
+    /// Triggers lazy `get_turn_item` / checkpoint diff fetch (`Bool` = `forceRetry`).
+    public let onLoadInlineDiff: ((Bool) -> Void)?
+    /// Opens the full review diff screen for the enclosing turn checkpoint.
+    public let onOpenTurnDiff: ((ThreadFeedCheckpoint) -> Void)?
 
     public init(
         row: ThreadWorkActivityRow,
@@ -77,7 +85,10 @@ public struct ThreadWorkActivityRowView: View {
         isCopied: Bool,
         onToggle: @escaping () -> Void,
         onCopied: @escaping () -> Void,
-        onOpenThread: ((String) -> Void)?
+        onOpenThread: ((String) -> Void)?,
+        inlineDiffState: ThreadInlineFileDiffState? = nil,
+        onLoadInlineDiff: ((Bool) -> Void)? = nil,
+        onOpenTurnDiff: ((ThreadFeedCheckpoint) -> Void)? = nil
     ) {
         self.row = row
         self.isExpanded = isExpanded
@@ -85,9 +96,35 @@ public struct ThreadWorkActivityRowView: View {
         self.onToggle = onToggle
         self.onCopied = onCopied
         self.onOpenThread = onOpenThread
+        self.inlineDiffState = inlineDiffState
+        self.onLoadInlineDiff = onLoadInlineDiff
+        self.onOpenTurnDiff = onOpenTurnDiff
     }
 
     private var activity: ThreadFeedActivity { row.activity }
+    private var canExpandRow: Bool { row.canExpand }
+    private var hasInlineWireDiff: Bool {
+        guard let diff = activity.inlineDiff else { return false }
+        return !diff.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+    private var usesInlineDiffSurface: Bool {
+        activity.kind == .fileChange && activity.lifecycle != .failed
+            && (hasInlineWireDiff || activity.patchOmitted || row.turnCheckpoint != nil)
+    }
+    private var effectiveInlineDiffState: ThreadInlineFileDiffState? {
+        inlineDiffState ?? mcpContext?.viewModel.feedState.inlineFileDiffState(for: activity.id)
+    }
+    private var openFullDiffAction: (() -> Void)? {
+        guard let checkpoint = row.turnCheckpoint, let onOpenTurnDiff else { return nil }
+        return { onOpenTurnDiff(checkpoint) }
+    }
+    private var inlineDisplayPath: String? {
+        ThreadInlineFileDiffExtractor.displayPath(
+            for: activity.changedFiles,
+            fallbackLabel: activity.displayLabel,
+            workspaceRoot: workspaceRoot
+        )
+    }
     /// The child thread this row opens, when a thread screen can open it.
     private var openableChild: String? { onOpenThread == nil ? nil : activity.notifiedChildThreadID }
     private var iconColor: Color { ThreadRNFeedStyle.footerIconSubtle(for: palette).color }
@@ -98,7 +135,7 @@ public struct ThreadWorkActivityRowView: View {
         } else {
             VStack(alignment: .leading, spacing: 0) {
                 header
-                if isExpanded, activity.canExpand {
+                if isExpanded, canExpandRow {
                     details
                         .transition(.opacity)
                 }
@@ -133,7 +170,7 @@ public struct ThreadWorkActivityRowView: View {
                     ThreadLineCountsView(counts: counts).padding(.trailing, 4)
                 }
                 Group {
-                    if activity.canExpand {
+                    if canExpandRow {
                         ThreadDisclosureChevronView(isExpanded: isExpanded, direction: .down, size: 11, color: iconColor)
                     } else {
                         Color.clear
@@ -148,7 +185,7 @@ public struct ThreadWorkActivityRowView: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityLabel)
         .accessibilityHint(accessibilityHint)
-        .accessibilityAddTraits(activity.canExpand || openableChild != nil ? .isButton : [])
+        .accessibilityAddTraits(canExpandRow || openableChild != nil ? .isButton : [])
         .accessibilityAction(named: "Copy") { copy() }
     }
 
@@ -187,7 +224,7 @@ public struct ThreadWorkActivityRowView: View {
 
     private var accessibilityHint: String {
         if openableChild != nil { return "Opens this agent's thread. Long press to copy." }
-        if activity.canExpand { return "Double tap to \(isExpanded ? "hide" : "show") full details. Long press to copy." }
+        if canExpandRow { return "Double tap to \(isExpanded ? "hide" : "show") full details. Long press to copy." }
         return "Long press to copy."
     }
 
@@ -196,9 +233,25 @@ public struct ThreadWorkActivityRowView: View {
             onOpenThread(child)
             return
         }
-        guard activity.canExpand else { return }
+        guard canExpandRow else { return }
         haptics?.selectionTick()
+        if !isExpanded, usesInlineDiffSurface, !hasInlineWireDiff {
+            triggerInlineDiffLoad(forceRetry: false)
+        }
         withAnimation(ThreadWorkLogMetrics.disclosureAnimation) { onToggle() }
+    }
+
+    private func triggerInlineDiffLoad(forceRetry: Bool) {
+        if let onLoadInlineDiff {
+            onLoadInlineDiff(forceRetry)
+            return
+        }
+        if let vm = mcpContext?.viewModel {
+            let capturedRow = row
+            Task { @MainActor in
+                await vm.ensureInlineFileDiffLoaded(for: capturedRow, forceRetry: forceRetry)
+            }
+        }
     }
 
     private func copy() {
@@ -217,10 +270,10 @@ public struct ThreadWorkActivityRowView: View {
                     .foregroundStyle(palette.foreground.color)
                     .textSelection(.enabled)
             }
-            if activity.kind == .fileChange, activity.lifecycle != .failed, let diff = activity.inlineDiff {
-                ThreadInlineDiffView(unifiedDiff: diff)
+            if usesInlineDiffSurface {
+                inlineDiffContent
             }
-            if !(activity.kind == .fileChange && activity.inlineDiff != nil && activity.lifecycle != .failed) {
+            if !usesInlineDiffSurface {
                 ThreadFeedScrollBox(maxHeight: ThreadWorkLogMetrics.detailMaxHeight) {
                     VStack(alignment: .leading, spacing: 6) {
                         if let call = activity.callText, !isReasoning {
@@ -260,6 +313,48 @@ public struct ThreadWorkActivityRowView: View {
         .padding(.leading, isReasoning ? ThreadWorkLogMetrics.detailIndent : 0)
         .padding(.top, 2)
         .padding(.bottom, 4)
+    }
+
+    @ViewBuilder
+    private var inlineDiffContent: some View {
+        if hasInlineWireDiff, let diff = activity.inlineDiff {
+            ThreadInlineDiffView(
+                unifiedDiff: diff,
+                displayPath: inlineDisplayPath,
+                onOpenFullDiff: openFullDiffAction
+            )
+        } else {
+            Group {
+                switch effectiveInlineDiffState {
+                case .loaded(let patch, let displayPath, let lineCount, _):
+                    ThreadInlineDiffView(
+                        unifiedDiff: patch,
+                        displayPath: displayPath ?? inlineDisplayPath,
+                        precomputedLineCount: lineCount,
+                        onOpenFullDiff: openFullDiffAction
+                    )
+                case .empty(let message):
+                    ThreadInlineDiffNoteView(
+                        message: message,
+                        onRetry: nil,
+                        onOpenFullDiff: openFullDiffAction
+                    )
+                case .failed(let message):
+                    ThreadInlineDiffNoteView(
+                        message: message,
+                        onRetry: { triggerInlineDiffLoad(forceRetry: true) },
+                        onOpenFullDiff: openFullDiffAction
+                    )
+                case .loading, .none:
+                    ThreadInlineDiffLoadingView()
+                }
+            }
+            .task(id: activity.id) {
+                if effectiveInlineDiffState == nil {
+                    triggerInlineDiffLoad(forceRetry: false)
+                }
+            }
+        }
     }
 
     /// A failed provider error (`thread-work-log.tsx:1022-1109`): never expands, long-press copies.
@@ -302,61 +397,6 @@ public struct ThreadWorkActivityRowView: View {
         .accessibilityElement(children: .combine)
         .accessibilityHint("Long press to copy.")
         .accessibilityAction(named: "Copy") { copy() }
-    }
-}
-
-/// Inline diff an opened file edit shows (RN `FileChangeInlineDiff`).
-struct ThreadInlineDiffView: View {
-    @Environment(\.goatPalette) private var palette
-    @Environment(\.threadFeedStaticRendering) private var staticRendering
-    let unifiedDiff: String
-
-    var body: some View {
-        let lines = ThreadDiffLineKind.classifyUnifiedDiff(unifiedDiff)
-        ThreadFeedScrollBox(maxHeight: ThreadWorkLogMetrics.detailMaxHeight) {
-            if staticRendering {
-                linesStack(lines)
-            } else {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    linesStack(lines).fixedSize(horizontal: true, vertical: true)
-                }
-            }
-        }
-        .textSelection(.enabled)
-    }
-
-    private func linesStack(_ lines: [(line: String, kind: ThreadDiffLineKind)]) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(lines.enumerated()), id: \.offset) { _, entry in
-                Text(entry.line.isEmpty ? " " : entry.line)
-                    .font(ThreadWorkLogMetrics.detailFont)
-                    .foregroundStyle(foreground(entry.kind))
-                    .lineLimit(1)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(background(entry.kind))
-            }
-        }
-    }
-
-    private func foreground(_ kind: ThreadDiffLineKind) -> Color {
-        switch kind {
-        case .addition: return palette.diffAddForeground.color
-        case .deletion: return palette.diffRemoveForeground.color
-        case .hunkHeader: return palette.diffHunkForeground.color
-        case .fileHeader: return palette.foregroundMuted.color
-        case .context: return palette.foreground.color
-        }
-    }
-
-    private func background(_ kind: ThreadDiffLineKind) -> Color {
-        switch kind {
-        case .addition: return palette.diffAddSurface.color
-        case .deletion: return palette.diffRemoveSurface.color
-        case .hunkHeader: return palette.diffHunkSurface.color
-        case .fileHeader, .context: return .clear
-        }
     }
 }
 

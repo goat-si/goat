@@ -8,8 +8,31 @@ public struct ThreadWorkActivityRow: Identifiable, Sendable, Equatable {
     /// A lone call stands in for its group: it carries the group's id and label (`lib/threadActivity.ts:1688-1699`).
     public let standInGroupID: String?
     public let standInLabel: String?
+    /// Enclosing turn's checkpoint summary when present, allowing `.fileChange` rows without an inline patch
+    /// to expand into checkpoint diff / full diff review (RN `FileChangeInlineDiff`).
+    public let turnCheckpoint: ThreadFeedCheckpoint?
+
+    public init(
+        activity: ThreadFeedActivity,
+        isLive: Bool,
+        standInGroupID: String?,
+        standInLabel: String?,
+        turnCheckpoint: ThreadFeedCheckpoint? = nil
+    ) {
+        self.activity = activity
+        self.isLive = isLive
+        self.standInGroupID = standInGroupID
+        self.standInLabel = standInLabel
+        self.turnCheckpoint = turnCheckpoint
+    }
 
     public var id: String { activity.id }
+
+    /// True when tapping this row expands details (including `.fileChange` rows backed by a turn checkpoint).
+    public var canExpand: Bool {
+        if activity.canExpand { return true }
+        return activity.kind == .fileChange && activity.lifecycle != .failed && turnCheckpoint != nil
+    }
 }
 
 public struct ThreadWorkLogRowsModel: Identifiable, Sendable, Equatable {
@@ -155,6 +178,12 @@ public enum ThreadFeedPresenter {
         }
         let terminalIDs = ThreadFeedRunFolds.terminalAssistantMessageIDs(sourceFeed)
         let artifactsByMessage = ThreadFeedRunFolds.turnArtifactsByTerminalMessage(sourceFeed)
+        var checkpointByRun: [String: ThreadFeedCheckpoint] = [:]
+        for entry in source.entries {
+            if case .message(let message) = entry, let checkpoint = message.checkpoint {
+                checkpointByRun[checkpoint.runID] = checkpoint
+            }
+        }
         var liveFold = LiveFold(
             feed: sourceFeed,
             activeRunID: activeRunID,
@@ -203,7 +232,13 @@ public enum ThreadFeedPresenter {
                     for activity in group.activities {
                         result.append(.workLog(ThreadWorkLogRowsModel(
                             id: "work-row:\(activity.id)",
-                            rows: [ThreadWorkActivityRow(activity: activity, isLive: false, standInGroupID: nil, standInLabel: nil)],
+                            rows: [ThreadWorkActivityRow(
+                                activity: activity,
+                                isLive: false,
+                                standInGroupID: nil,
+                                standInLabel: nil,
+                                turnCheckpoint: activity.runID.flatMap { checkpointByRun[$0] }
+                            )],
                             isGroupDetail: false,
                             continuesWorkLog: false
                         )))
@@ -216,7 +251,8 @@ public enum ThreadFeedPresenter {
                     disclosure: disclosure,
                     activeRunID: activeRunID,
                     isWorking: isWorking,
-                    activeTail: isActiveTailGroup
+                    activeTail: isActiveTailGroup,
+                    checkpointByRun: checkpointByRun
                 )
             case .item(let item):
                 result.append(.item(item))
@@ -264,7 +300,8 @@ public enum ThreadFeedPresenter {
         disclosure: ThreadFeedDisclosure,
         activeRunID: String?,
         isWorking: Bool,
-        activeTail: Bool
+        activeTail: Bool,
+        checkpointByRun: [String: ThreadFeedCheckpoint]
     ) {
         if group.isSubagentGroup {
             result.append(.subagents(ThreadSubagentGroupModel(
@@ -276,7 +313,15 @@ public enum ThreadFeedPresenter {
         if group.isCompaction || group.isHandoff || group.activities.contains(where: { $0.kind == .userInputRequest && $0.questionAnswer != nil }) {
             result.append(.workLog(ThreadWorkLogRowsModel(
                 id: "work-row:\(group.id)",
-                rows: group.activities.map { ThreadWorkActivityRow(activity: $0, isLive: false, standInGroupID: nil, standInLabel: nil) },
+                rows: group.activities.map {
+                    ThreadWorkActivityRow(
+                        activity: $0,
+                        isLive: false,
+                        standInGroupID: nil,
+                        standInLabel: nil,
+                        turnCheckpoint: $0.runID.flatMap { checkpointByRun[$0] }
+                    )
+                },
                 isGroupDetail: false,
                 continuesWorkLog: false
             )))
@@ -309,7 +354,8 @@ public enum ThreadFeedPresenter {
                 disclosure: disclosure,
                 activeRunID: activeRunID,
                 isWorking: isWorking,
-                activeTail: activeTail && trailing
+                activeTail: activeTail && trailing,
+                checkpointByRun: checkpointByRun
             )
             run = []
         }
@@ -321,7 +367,13 @@ public enum ThreadFeedPresenter {
             flush(trailing: false)
             result.append(.workLog(ThreadWorkLogRowsModel(
                 id: "work-row:\(activity.id)",
-                rows: [ThreadWorkActivityRow(activity: activity, isLive: false, standInGroupID: nil, standInLabel: nil)],
+                rows: [ThreadWorkActivityRow(
+                    activity: activity,
+                    isLive: false,
+                    standInGroupID: nil,
+                    standInLabel: nil,
+                    turnCheckpoint: activity.runID.flatMap { checkpointByRun[$0] }
+                )],
                 isGroupDetail: false,
                 continuesWorkLog: false
             )))
@@ -338,7 +390,8 @@ public enum ThreadFeedPresenter {
         disclosure: ThreadFeedDisclosure,
         activeRunID: String?,
         isWorking: Bool,
-        activeTail: Bool
+        activeTail: Bool,
+        checkpointByRun: [String: ThreadFeedCheckpoint]
     ) {
         guard let lastActivity = activities.last else { return }
         let expanded = disclosure.expandedWorkGroupIDs.contains(groupID)
@@ -373,7 +426,13 @@ public enum ThreadFeedPresenter {
         if let single, single.kind != .reasoning {
             result.append(.workLog(ThreadWorkLogRowsModel(
                 id: rowID,
-                rows: [ThreadWorkActivityRow(activity: single, isLive: shimmer, standInGroupID: groupID, standInLabel: summary)],
+                rows: [ThreadWorkActivityRow(
+                    activity: single,
+                    isLive: shimmer,
+                    standInGroupID: groupID,
+                    standInLabel: summary,
+                    turnCheckpoint: single.runID.flatMap { checkpointByRun[$0] }
+                )],
                 isGroupDetail: false,
                 continuesWorkLog: true
             )))
@@ -408,7 +467,8 @@ public enum ThreadFeedPresenter {
                     isLive: isWorking && activity.id == latest.id && activity.lifecycle == .inProgress
                         && activity.runID == activeRunID,
                     standInGroupID: nil,
-                    standInLabel: nil
+                    standInLabel: nil,
+                    turnCheckpoint: activity.runID.flatMap { checkpointByRun[$0] }
                 )
             },
             isGroupDetail: true,
@@ -585,7 +645,8 @@ extension ThreadFeedActivity {
         ThreadFeedActivity(
             id: id, createdAt: createdAt, runID: runID, attemptID: attemptID, kind: kind, lifecycle: .completed,
             action: action, label: label, liveLabel: liveLabel, callText: callText, detail: detail,
-            exitCode: exitCode, changedFiles: changedFiles, lineCounts: lineCounts, inlineDiff: inlineDiff,
+            exitCode: exitCode, changedFiles: changedFiles, searchQuery: searchQuery, searchGlob: searchGlob,
+            searchTarget: searchTarget, lineCounts: lineCounts, inlineDiff: inlineDiff, patchOmitted: patchOmitted,
             indicatesFailure: indicatesFailure, isProminentItem: isProminentItem, isUsageLimit: isUsageLimit,
             questionAnswer: questionAnswer, subagent: subagent, isStreaming: false, deferredWork: deferredWork,
             delegatedChildID: delegatedChildID, notifiedChildThreadID: notifiedChildThreadID,
