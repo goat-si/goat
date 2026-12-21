@@ -164,7 +164,13 @@ internal class ThreadFeedLazyDetailLoader(
                     onBump()
                 } else {
                     DeferredFoldStatusStore.setError(runId, null)
-                    onDeferredTurnItemsLoaded(runId, collected)
+                    val ordered = collected
+                        .distinctBy { it.id }
+                        .sortedWith(
+                            compareBy<ThreadFeedItem> { it.seq ?: Long.MAX_VALUE }
+                                .thenBy { it.createdAtEpochMs ?: Long.MAX_VALUE },
+                        )
+                    onDeferredTurnItemsLoaded(runId, ordered)
                 }
             } catch (cancelled: CancellationException) {
                 DeferredFoldStatusStore.setLoading(runId, false)

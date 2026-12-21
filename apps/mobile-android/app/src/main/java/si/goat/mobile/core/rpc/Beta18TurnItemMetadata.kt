@@ -1,5 +1,8 @@
 package si.goat.mobile.core.rpc
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ThreadFeedCheckpoint
 import si.goat.mobile.features.threads.detail.ThreadRemoteReportsParser
@@ -77,12 +80,18 @@ internal object TurnItemRichMetadataStore {
     private const val MAX_RUNS = 256
 
     private val lock = Any()
+    private val _revisionFlow = MutableStateFlow(0L)
+    val revisionFlow: StateFlow<Long> = _revisionFlow.asStateFlow()
     private val itemDetails = LinkedHashMap<String, TurnItemDetailMeta>()
     private val threadCreatedByItemId = LinkedHashMap<String, TurnThreadCreatedTarget>()
     private val threadCreatedByRunId = LinkedHashMap<String, List<TurnThreadCreatedTarget>>()
     private val checkpointByRunId = LinkedHashMap<String, ThreadFeedCheckpoint>()
     private val foldedRangeByRunId = LinkedHashMap<String, DeferredTurnRange>()
     private val errorMetaByItemId = LinkedHashMap<String, ErrorRowMeta>()
+
+    private fun bumpRevision() {
+        _revisionFlow.value = _revisionFlow.value + 1L
+    }
 
     private fun <K, V> putBounded(map: LinkedHashMap<K, V>, key: K, value: V, maxSize: Int) {
         map.remove(key)
@@ -98,6 +107,7 @@ internal object TurnItemRichMetadataStore {
 
     fun recordItemDetail(meta: TurnItemDetailMeta) = synchronized(lock) {
         putBounded(itemDetails, meta.itemId, meta, MAX_ITEMS)
+        bumpRevision()
     }
 
     fun itemDetail(rawId: String): TurnItemDetailMeta? = synchronized(lock) {
@@ -119,12 +129,15 @@ internal object TurnItemRichMetadataStore {
 
     fun recordThreadCreated(target: TurnThreadCreatedTarget) = synchronized(lock) {
         putBounded(threadCreatedByItemId, target.itemId, target, MAX_ITEMS)
-        val rid = target.runId?.takeIf { it.isNotBlank() } ?: return@synchronized
-        val current = threadCreatedByRunId[rid].orEmpty()
-        val deduped = current.filterNot {
-            it.targetThreadId == target.targetThreadId && it.targetMachineNodeId == target.targetMachineNodeId
-        } + target
-        putBounded(threadCreatedByRunId, rid, deduped, MAX_RUNS)
+        val rid = target.runId?.takeIf { it.isNotBlank() }
+        if (rid != null) {
+            val current = threadCreatedByRunId[rid].orEmpty()
+            val deduped = current.filterNot {
+                it.targetThreadId == target.targetThreadId && it.targetMachineNodeId == target.targetMachineNodeId
+            } + target
+            putBounded(threadCreatedByRunId, rid, deduped, MAX_RUNS)
+        }
+        bumpRevision()
     }
 
     fun threadCreatedForItem(rawId: String): TurnThreadCreatedTarget? = synchronized(lock) {
@@ -139,6 +152,7 @@ internal object TurnItemRichMetadataStore {
     fun recordCheckpoint(checkpoint: ThreadFeedCheckpoint) = synchronized(lock) {
         if (checkpoint.runId.isBlank()) return@synchronized
         putBounded(checkpointByRunId, checkpoint.runId, checkpoint, MAX_RUNS)
+        bumpRevision()
     }
 
     fun checkpointForRun(runId: String?): ThreadFeedCheckpoint? {
@@ -149,6 +163,7 @@ internal object TurnItemRichMetadataStore {
     fun recordFoldedTurnRange(range: DeferredTurnRange) = synchronized(lock) {
         if (range.runId.isBlank() || range.toSeq < range.fromSeq || range.fromSeq <= 0L) return@synchronized
         putBounded(foldedRangeByRunId, range.runId, range, MAX_RUNS)
+        bumpRevision()
     }
 
     fun foldedTurnRange(runId: String?): DeferredTurnRange? {
@@ -158,6 +173,7 @@ internal object TurnItemRichMetadataStore {
 
     fun recordErrorMeta(meta: ErrorRowMeta) = synchronized(lock) {
         putBounded(errorMetaByItemId, meta.itemId, meta, MAX_ITEMS)
+        bumpRevision()
     }
 
     fun errorMeta(rawId: String): ErrorRowMeta? = synchronized(lock) {
@@ -171,6 +187,7 @@ internal object TurnItemRichMetadataStore {
         checkpointByRunId.clear()
         foldedRangeByRunId.clear()
         errorMetaByItemId.clear()
+        bumpRevision()
     }
 }
 
@@ -261,6 +278,8 @@ internal object Beta18NoReplySuppression {
     private fun fencedNoReplyEndIndex(trimmed: String): Int? {
         val match = FENCE_START_RE.find(trimmed) ?: return null
         val fence = match.groupValues[1]
+        val info = match.groupValues[2].trim().lowercase(Locale.US)
+        if (info.isNotEmpty() && info !in PLAINTEXT_FENCE_INFOS) return null
         val nl = trimmed.indexOf('\n', match.range.last + 1)
         if (nl < 0) return null
         val afterOpen = trimmed.substring(nl + 1)

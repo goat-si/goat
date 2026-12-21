@@ -38,6 +38,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -379,6 +380,7 @@ internal fun TurnThreadCards(
     if (targets.isEmpty()) return
     val colors = GoatTheme.colors
     val workspace = workspaceFlow?.collectAsStateWithLifecycle()?.value
+    val threadsById = remember(workspace) { workspace?.threads?.associateBy { it.id }.orEmpty() }
     var showAll by remember(targets) { mutableStateOf(false) }
     val shown = if (showAll) targets else targets.take(MAX_VISIBLE_TURN_THREAD_CARDS)
     val hidden = targets.size - shown.size
@@ -400,9 +402,7 @@ internal fun TurnThreadCards(
             val openId = remember(target, workspace, currentEnvironmentId) {
                 resolveTurnThreadOpenId(target, currentEnvironmentId, workspace)
             }
-            val summary = remember(openId, workspace) {
-                workspace?.threads?.firstOrNull { it.id == openId }
-            }
+            val summary = threadsById[openId]
             val title = summary?.title?.trim()?.takeIf { it.isNotEmpty() }
                 ?: resolved?.title
                 ?: target.title
@@ -509,20 +509,24 @@ internal fun CollapsibleUserMessageBody(
     val colors = GoatTheme.colors
     var expanded by remember(itemId) { mutableStateOf(false) }
     var tallEnough by remember(itemId) { mutableStateOf(false) }
+    val measuredTall = remember(itemId) { BooleanArray(1) }
     val collapsed = tallEnough && !expanded
     Column(modifier = modifier) {
         Box(modifier = Modifier.clipToBounds()) {
             Layout(
                 content = content,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.onGloballyPositioned {
+                    val nextTall = measuredTall[0]
+                    if (tallEnough != nextTall) tallEnough = nextTall
+                },
             ) { measurables, constraints ->
                 val foldedPx = COLLAPSIBLE_USER_FOLDED_HEIGHT.roundToPx()
                 val thresholdPx = COLLAPSIBLE_USER_THRESHOLD_HEIGHT.roundToPx()
-                val unconstrained = constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity)
+                val unconstrained = constraints.copy(minWidth = 0, minHeight = 0, maxHeight = Constraints.Infinity)
                 val placeables = measurables.map { it.measure(unconstrained) }
                 val fullHeight = placeables.maxOfOrNull { it.height } ?: 0
                 val isTall = fullHeight >= thresholdPx
-                if (tallEnough != isTall) tallEnough = isTall
+                measuredTall[0] = isTall
                 val layoutWidth = placeables.maxOfOrNull { it.width } ?: constraints.minWidth
                 val layoutHeight = if (isTall && !expanded) minOf(fullHeight, foldedPx) else fullHeight
                 layout(layoutWidth.coerceIn(constraints.minWidth, constraints.maxWidth), layoutHeight) {
@@ -531,24 +535,29 @@ internal fun CollapsibleUserMessageBody(
             }
             if (collapsed) {
                 Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .height(28.dp)
-                        .background(
-                            Brush.verticalGradient(listOf(Color.Transparent, bubbleColor)),
-                        ),
-                )
+                    modifier = Modifier.matchParentSize(),
+                    contentAlignment = Alignment.BottomCenter,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(28.dp)
+                            .background(
+                                Brush.verticalGradient(listOf(Color.Transparent, bubbleColor)),
+                            ),
+                    )
+                }
             }
         }
         if (tallEnough) {
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
                     .padding(top = 4.dp)
                     .heightIn(min = 44.dp)
+                    .align(Alignment.End)
                     .clip(RoundedCornerShape(6.dp))
                     .clickable(role = Role.Button) { expanded = !expanded }
+                    .padding(horizontal = 4.dp)
                     .semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" },
                 contentAlignment = Alignment.CenterEnd,
             ) {

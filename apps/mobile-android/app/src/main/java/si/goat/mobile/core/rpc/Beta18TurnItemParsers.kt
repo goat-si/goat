@@ -102,6 +102,16 @@ internal object Beta18TurnItemHelpers {
         val rawOutput = if (item.has("output") && !item.isNull("output")) item.opt("output") else null
         val outputLinks = if (outputOmitted) emptyList() else collectOutputLinks(rawOutput, 0)
         val outputImages = if (outputOmitted) emptyList() else collectOutputImages(rawOutput)
+        val imageAttachments = outputImages.mapNotNull { ref ->
+            val attId = ref.attachmentId ?: return@mapNotNull null
+            ComposerAttachment(
+                id = attId,
+                name = "tool-image-${ref.index}.png",
+                kind = AttachmentKind.IMAGE,
+                sizeLabel = "",
+                mimeType = ref.mimeType ?: "image/png",
+            )
+        }
         val outputText = when {
             outputOmitted -> ""
             rawOutput != null -> formatToolOutput(rawOutput, omitLinks = false).orEmpty()
@@ -125,6 +135,7 @@ internal object Beta18TurnItemHelpers {
                 hasSummarizedInput = hasSummarizedInput,
                 outputImages = outputImages,
                 outputLinks = outputLinks,
+                attachments = imageAttachments,
             ),
         )
         return ThreadFeedItem(
@@ -136,6 +147,7 @@ internal object Beta18TurnItemHelpers {
             authorLabel = toolName,
             body = "",
             timestampLabel = timestampLabel,
+            attachments = imageAttachments,
             toolCall = ToolCallPayload(
                 toolName = toolName,
                 commandOrPath = formattedInput,
@@ -286,7 +298,7 @@ internal object Beta18TurnItemHelpers {
         var additions = 0
         var deletions = 0
         if (filesTotal != null) {
-            fileCount = filesTotal.optInt("files", fileCount).coerceAtLeast(fileCount)
+            fileCount = filesTotal.optInt("count", filesTotal.optInt("files", fileCount)).coerceAtLeast(fileCount)
             additions = filesTotal.optInt("additions", 0)
             deletions = filesTotal.optInt("deletions", 0)
         } else if (filesArr != null) {

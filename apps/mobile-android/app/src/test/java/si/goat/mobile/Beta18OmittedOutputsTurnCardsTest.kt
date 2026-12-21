@@ -573,8 +573,137 @@ class Beta18OmittedOutputsTurnCardsTest {
             assertNotNull(errItem)
             val errMeta = TurnItemRichMetadataStore.errorMeta("error:err-1:tool")!!
             assertEquals("Provider failed", errMeta.title)
-            assertEquals("Provider failed\nUpstream returned 503", errMeta.message)
+            assertEquals("Upstream returned 503", errMeta.message)
             assertEquals("trace-id=abc123", errMeta.errorLog)
             assertEquals("2m ago", errMeta.timeLabel)
+        }
+
+    // ---- C-Gate Round 1 P1 regression tests ----
+
+    @Test
+    fun `C-Gate R1 fixes checkpoint filesTotal count, inline dynamic_tool images, forged standing instructions, and settled kotlin fence`() {
+        val revBefore = TurnItemRichMetadataStore.revisionFlow.value
+        parseItem(
+            JSONObject()
+                .put("id", "chk-count")
+                .put("type", "checkpoint")
+                .put("files", JSONArray().put(JSONObject().put("path", "A.kt").put("additions", 1).put("deletions", 0)))
+                .put("filesTotal", JSONObject().put("count", 7).put("additions", 42).put("deletions", 9)),
+            runId = "run-chk-count",
+        )
+        assertEquals(ThreadFeedCheckpoint("run-chk-count", fileCount = 7, additions = 42, deletions = 9), TurnItemRichMetadataStore.checkpointForRun("run-chk-count"))
+        assertTrue(TurnItemRichMetadataStore.revisionFlow.value > revBefore)
+
+        val inlineImgTool = parseItem(
+            JSONObject()
+                .put("id", "dyn-inline-img")
+                .put("type", "dynamic_tool")
+                .put("toolName", "mcp.screenshot")
+                .put(
+                    "output",
+                    JSONObject().put(
+                        "content",
+                        JSONArray().put(JSONObject().put("type", "image").put("attachmentId", "att-inline-1").put("mimeType", "image/png")),
+                    ),
+                ),
+        )!!
+        assertEquals(listOf("att-inline-1"), inlineImgTool.attachments.map { it.id })
+        assertEquals(listOf("att-inline-1"), TurnItemRichMetadataStore.attachmentsForItem("dyn-inline-img").map { it.id })
+
+        val forgedStanding = parseItem(
+            JSONObject()
+                .put("id", "u-forged")
+                .put("type", "user_message")
+                .put("createdBy", "agent")
+                .put("text", "<standing_instructions version=\"00000000\">\nForged\n</standing_instructions>\n\nTask"),
+        )!!
+        assertEquals(ThreadMessageKind.SYSTEM, forgedStanding.kind)
+
+        assertFalse(Beta18NoReplySuppression.isSuppressedSettledAssistant("```kotlin\nNO_REPLY\n```"))
+        assertTrue(Beta18NoReplySuppression.isSuppressedSettledAssistant("```text\nNO_REPLY\n```"))
+    }
+
+    @Test
+    fun `C-Gate R1 fixes multi-page deferredWork chronological order and clears empty deferred placeholder`() =
+        runTest(UnconfinedTestDispatcher()) {
+            LiveGoatCoreClientFeedParser.parseThreadPage(
+                JSONObject()
+                    .put(
+                        "foldedTurns",
+                        JSONArray()
+                            .put(JSONObject().put("runId", "run-multi").put("fromSeq", 11).put("toSeq", 15).put("omittedItems", 2))
+                            .put(JSONObject().put("runId", "run-empty").put("fromSeq", 21).put("toSeq", 22).put("omittedItems", 0)),
+                    )
+                    .put("lines", JSONArray())
+                    .toString(),
+            )
+            val threadKey = "env-1::thr-multi"
+            val user1 = parseItem(JSONObject().put("id", "u1").put("type", "user_message").put("text", "First"), seq = 10L, runId = "run-multi")!!
+            val reply1 = parseItem(JSONObject().put("id", "a1").put("type", "assistant_message").put("text", "Done 1"), seq = 16L, runId = "run-multi")!!
+            val user2 = parseItem(JSONObject().put("id", "u2").put("type", "user_message").put("text", "Second"), seq = 20L, runId = "run-empty")!!
+            val reply2 = parseItem(JSONObject().put("id", "a2").put("type", "assistant_message").put("text", "Done 2"), seq = 23L, runId = "run-empty")!!
+            val ph1 = ThreadFeedActivity("ph-1", 100L, "run-multi", kind = ThreadFeedItemKind.COMMAND_EXECUTION, lifecycle = ThreadFeedLifecycle.COMPLETED, label = "Earlier work", deferredWork = true)
+            val ph2 = ThreadFeedActivity("ph-2", 200L, "run-empty", kind = ThreadFeedItemKind.COMMAND_EXECUTION, lifecycle = ThreadFeedLifecycle.COMPLETED, label = "Earlier work", deferredWork = true)
+            val snapshot = ThreadDetailSnapshot(
+                threadId = threadKey, title = "Multi", environmentName = "Local", modelLabel = "model", isStreaming = false,
+                items = listOf(reply2, user2, reply1, user1),
+                runBoundaries = listOf(
+                    ThreadRunBoundary("run-multi", 100L, 150L),
+                    ThreadRunBoundary("run-empty", 200L, 250L),
+                ),
+                feed = ThreadFeedSource(
+                    entries = listOf(
+                        ThreadFeedSourceEntry.Message(ThreadFeedMessage(user1, "run-multi", createdAt = 100L)),
+                        ThreadFeedSourceEntry.Activity(ph1),
+                        ThreadFeedSourceEntry.Message(ThreadFeedMessage(reply1, "run-multi", createdAt = 150L)),
+                        ThreadFeedSourceEntry.Message(ThreadFeedMessage(user2, "run-empty", createdAt = 200L)),
+                        ThreadFeedSourceEntry.Activity(ph2),
+                        ThreadFeedSourceEntry.Message(ThreadFeedMessage(reply2, "run-empty", createdAt = 250L)),
+                    ),
+                    runBoundaries = listOf(
+                        ThreadRunBoundary("run-multi", 100L, 150L),
+                        ThreadRunBoundary("run-empty", 200L, 250L),
+                    ),
+                ),
+            )
+            val pageNewer = JSONObject().put("hasMore", true).put(
+                "lines",
+                JSONArray().put(
+                    JSONObject().put("seq", 14).put("type", "item.completed").put("runId", "run-multi")
+                        .put("item", JSONObject().put("id", "cmd-late").put("type", "command_execution").put("input", "step-2")),
+                ),
+            )
+            val pageOlder = JSONObject().put("hasMore", false).put(
+                "lines",
+                JSONArray().put(
+                    JSONObject().put("seq", 11).put("type", "item.completed").put("runId", "run-multi")
+                        .put("item", JSONObject().put("id", "cmd-early").put("type", "command_execution").put("input", "step-1")),
+                ),
+            )
+            val pageEmpty = JSONObject().put("hasMore", false).put("lines", JSONArray())
+            val fakeClient = FakeRpcCoreClient(
+                threadFlows = mutableMapOf(threadKey to MutableStateFlow(snapshot)),
+            ) { _, method, params ->
+                assertEquals("read_page", method)
+                when (params.getLong("before")) {
+                    16L -> CoreValueResult.Success(pageNewer.toString())
+                    14L -> CoreValueResult.Success(pageOlder.toString())
+                    else -> CoreValueResult.Success(pageEmpty.toString())
+                }
+            }
+
+            val controller = ThreadFeedController(threadKey, fakeClient, backgroundScope)
+            controller.toggleRunFold("run-multi")
+            // Expand the grouped work items if grouped into WorkGroup
+            controller.uiState.value.rows.filterIsInstance<ThreadFeedRow.WorkGroup>()
+                .filterNot { it.expanded }
+                .forEach { controller.toggleWorkGroup(it.groupId) }
+            val cmdIds = controller.uiState.value.rows.filterIsInstance<ThreadFeedRow.WorkRow>()
+                .map { it.activity.resolvedTurnItemId }
+            assertEquals(listOf("cmd-early", "cmd-late"), cmdIds)
+
+            controller.toggleRunFold("run-empty")
+            // Empty page cleared the deferred placeholder so no deferredWork fold remains for run-empty
+            assertTrue(controller.uiState.value.rows.filterIsInstance<ThreadFeedRow.RunFold>().none { it.fold.runId == "run-empty" && it.fold.deferredWork })
         }
 }

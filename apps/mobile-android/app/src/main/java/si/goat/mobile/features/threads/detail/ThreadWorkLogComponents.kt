@@ -59,6 +59,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import si.goat.mobile.core.rpc.TurnItemRichMetadataStore
 import si.goat.mobile.features.threads.ThreadFeedCheckpoint
@@ -459,17 +460,20 @@ internal fun ThreadWorkActivityRow(
         if (row.failed) append(", tool call failed")
     }
 
-    val threadCreatedTarget = remember(row.item.id) { TurnItemRichMetadataStore.threadCreatedForItem(row.item.id) }
-    val itemAttachments = remember(row.item.id, row.item.attachments, lazyDetailState) {
-        val loadedImages = (lazyDetailState as? TurnItemLazyDetailState.Loaded)?.images.orEmpty()
+    val metaRev by TurnItemRichMetadataStore.revisionFlow.collectAsStateWithLifecycle()
+    val lazyRev by TurnItemLazyDetailStore.revisionFlow.collectAsStateWithLifecycle()
+    val resolvedLazyState = lazyDetailState ?: remember(row.item.id, lazyRev) { TurnItemLazyDetailStore.get(row.item.id) }
+    val threadCreatedTarget = remember(row.item.id, metaRev) { TurnItemRichMetadataStore.threadCreatedForItem(row.item.id) }
+    val itemAttachments = remember(row.item.id, row.item.attachments, resolvedLazyState, metaRev) {
+        val loadedImages = (resolvedLazyState as? TurnItemLazyDetailState.Loaded)?.images.orEmpty()
         (row.item.attachments + TurnItemRichMetadataStore.attachmentsForItem(row.item.id) + loadedImages)
             .distinctBy { it.id }
     }
-    val itemLinks = remember(row.item.id, lazyDetailState) {
-        val loadedLinks = (lazyDetailState as? TurnItemLazyDetailState.Loaded)?.links.orEmpty()
+    val itemLinks = remember(row.item.id, resolvedLazyState, metaRev) {
+        val loadedLinks = (resolvedLazyState as? TurnItemLazyDetailState.Loaded)?.links.orEmpty()
         (TurnItemRichMetadataStore.linksForItem(row.item.id) + loadedLinks).distinctBy { it.uri }
     }
-    val effectiveCanExpand = row.canExpand || itemAttachments.isNotEmpty() || itemLinks.isNotEmpty() || lazyDetailState != null
+    val effectiveCanExpand = row.canExpand || itemAttachments.isNotEmpty() || itemLinks.isNotEmpty() || resolvedLazyState != null
     val canTapThread = threadCreatedTarget != null && onOpenThread != null
 
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -549,13 +553,13 @@ internal fun ThreadWorkActivityRow(
 
         if (expanded && effectiveCanExpand) {
             val isReasoning = row.item.isReasoning || tool.itemType == "reasoning"
-            val loaded = lazyDetailState as? TurnItemLazyDetailState.Loaded
+            val loaded = resolvedLazyState as? TurnItemLazyDetailState.Loaded
             val resolvedCall = loaded?.callText?.takeIf { it.isNotBlank() } ?: tool.commandOrPath
-            val resolvedOutput = when (lazyDetailState) {
+            val resolvedOutput = when (resolvedLazyState) {
                 TurnItemLazyDetailState.Loading -> tool.outputPreview.ifBlank { "Loading output…" }
-                is TurnItemLazyDetailState.Loaded -> lazyDetailState.outputText?.ifBlank { tool.outputPreview } ?: tool.outputPreview
-                is TurnItemLazyDetailState.Empty -> tool.outputPreview.ifBlank { lazyDetailState.note }
-                is TurnItemLazyDetailState.Error -> "Couldn't load output: ${lazyDetailState.message}"
+                is TurnItemLazyDetailState.Loaded -> resolvedLazyState.outputText?.ifBlank { tool.outputPreview } ?: tool.outputPreview
+                is TurnItemLazyDetailState.Empty -> tool.outputPreview.ifBlank { resolvedLazyState.note }
+                is TurnItemLazyDetailState.Error -> "Couldn't load output: ${resolvedLazyState.message}"
                 null -> tool.outputPreview
             }
             val resolvedExitCode = loaded?.exitCode ?: tool.exitCode
@@ -597,7 +601,7 @@ internal fun ThreadWorkActivityRow(
             WorkLogOutputLinksAndImages(
                 attachments = itemAttachments,
                 links = itemLinks,
-                errorMessage = (lazyDetailState as? TurnItemLazyDetailState.Error)?.message,
+                errorMessage = (resolvedLazyState as? TurnItemLazyDetailState.Error)?.message,
                 onRetry = onRetryLazyDetail,
                 onOpenThread = onOpenThread,
             )
