@@ -616,7 +616,7 @@ internal object LiveGoatCoreClientRuntimeRouting {
             projects = projects,
         )
         // Reconcile per-thread offline state & auto-reload observed/active uncached threads when
-        // a remote fleet peer (or hub) transitions online (Board seq 920 P0).
+        // a remote fleet peer transitions online after its transport socket completed onHostConnected.
         for ((scopedKey, flow) in rt.threadFlows) {
             val parsed = HostScopedThreadId.parse(scopedKey, rt.activeEnvironmentId.orEmpty())
             val env = parsed.environmentId
@@ -625,7 +625,12 @@ internal object LiveGoatCoreClientRuntimeRouting {
             val snap = flow.value
             val isObservedOrActive = flow.subscriptionCount.value > 0 ||
                 (env.isNotEmpty() && rt.activeThreadIdsByEnv[env] == parsed.threadId)
-            if (online && isObservedOrActive && (snap == null || (!snap.hasLoadedHistory && snap.items.isEmpty()))) {
+            val (transportEnv, _) = resolveTransportAndMachine(rt, env)
+            val socketReady = transportEnv != null &&
+                rt.connectedSocketIdsByEnv[transportEnv] == rt.attachedSockets[transportEnv]?.socketId
+            if (online && socketReady && isObservedOrActive &&
+                (snap == null || !snap.hasLoadedHistory || snap.loadError != null)
+            ) {
                 ensureThreadSubscribed(rt, parsed, loadInitialPage = true)
             }
         }

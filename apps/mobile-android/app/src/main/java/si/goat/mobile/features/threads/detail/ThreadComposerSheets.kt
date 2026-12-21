@@ -120,6 +120,8 @@ internal fun ComposerModelPickerSheet(
     onFavoritesChanged: ((Set<String>) -> Unit)? = null,
     initialHiddenModelIds: Set<String>? = null,
     onHiddenChanged: ((Set<String>) -> Unit)? = null,
+    errorMessage: String? = null,
+    onDismissError: (() -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     val context = LocalContext.current
@@ -174,6 +176,15 @@ internal fun ComposerModelPickerSheet(
         BackHandler(enabled = true) {
             val folded = picker.back()
             if (folded != null) picker = folded else closeAnimated()
+        }
+
+        if (!errorMessage.isNullOrBlank()) {
+            Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                ThreadSheetActionHelper.BlockerBanner(
+                    errorMessage = errorMessage,
+                    onDismiss = { onDismissError?.invoke() },
+                )
+            }
         }
 
         val activeModel = ComposerModelOption.resolve(

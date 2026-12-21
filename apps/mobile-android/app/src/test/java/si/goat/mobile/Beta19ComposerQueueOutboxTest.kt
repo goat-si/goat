@@ -1532,6 +1532,101 @@ class Beta19ComposerQueueOutboxTest {
             bgController.uiState.value.presentation,
         )
         assertTrue(bgController.uiState.value.rows.isNotEmpty())
+        // R2-P1-1: zstd negotiation MUST occur before subscribe_thread, and only ONE subscribe_thread for bgScopedId on reconnect.
+        val reconnectSubs = bridge.sentSubscriptions.filter {
+            it.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_THREAD && it.socketId == reconnectedSock && it.paramsJson?.contains("thr-bg-offline") == true
+        }
+        assertEquals("Reconnect must send exactly one subscribe_thread after zstd (no pre-onHostConnected duplicate)", 1, reconnectSubs.size)
+        val zstdIdx = bridge.wireEventLog.indexOfLast { it.startsWith("offer_zstd:$reconnectedSock:") }
+        val threadSubIdx = bridge.wireEventLog.indexOfLast { it == "subscribe:${LiveGoatCoreClient.TOPIC_SUBSCRIBE_THREAD}" }
+        assertTrue("offer_zstd must precede subscribe_thread on reconnect (log=${bridge.wireEventLog})", zstdIdx in 0 until threadSubIdx)
+    }
+
+    @Test
+    fun cgate_r2_fastResetWithoutOptionsStartingCancelAndSyncAsyncPopGuard() = runTest(UnconfinedTestDispatcher()) {
+        // R2-P2-1: LiveThreadModels resets "Fast" to "Standard" even when modelSelection omits "options" entirely.
+        val catalog = LiveGoatCoreClientUsageAndCatalog { 0L }
+        val flows = ConcurrentHashMap<String, MutableStateFlow<ThreadDetailSnapshot?>>()
+        val models = LiveThreadModels(catalog, flows)
+        models.card(
+            "$HUB_ENV::thr-fast-omit",
+            JSONObject()
+                .put("id", "thr-fast-omit")
+                .put("appliedSeq", 1L)
+                .put(
+                    "engine",
+                    JSONObject().put(
+                        "modelSelection",
+                        JSONObject()
+                            .put("instanceId", "codex")
+                            .put("model", "gpt-5.4")
+                            .put("options", JSONArray().put(JSONObject().put("id", "fastMode").put("value", true))),
+                    ),
+                ),
+        )
+        assertEquals("Fast", models.current("$HUB_ENV::thr-fast-omit").mode)
+        models.card(
+            "$HUB_ENV::thr-fast-omit",
+            JSONObject()
+                .put("id", "thr-fast-omit")
+                .put("appliedSeq", 2L)
+                .put(
+                    "engine",
+                    JSONObject().put(
+                        "modelSelection",
+                        JSONObject().put("instanceId", "codex").put("model", "gpt-5.4"),
+                    ),
+                ),
+        )
+        assertEquals("Standard", models.current("$HUB_ENV::thr-fast-omit").mode)
+
+        // R2-P2-2: cancelling a startsRun:true input clears it from startingInputIds.
+        val key = "$HUB_ENV::thr-start-cancel"
+        si.goat.mobile.features.threads.ServerQueueAndHoldStore.remove(key)
+        assertTrue(
+            si.goat.mobile.features.threads.ServerQueueAndHoldStore.applyLiveLine(
+                key,
+                JSONObject().put("seq", 1L).put("type", "input.accepted").put("inputId", "inp-start-1").put("text", "Go").put("startsRun", true),
+            ),
+        )
+        assertTrue("inp-start-1" in si.goat.mobile.features.threads.ServerQueueAndHoldStore.current(key).startingInputIds)
+        assertTrue(
+            si.goat.mobile.features.threads.ServerQueueAndHoldStore.applyLiveLine(
+                key,
+                JSONObject().put("seq", 2L).put("type", "input.changed").put("inputId", "inp-start-1").put("cancelled", true),
+            ),
+        )
+        assertFalse("inp-start-1" in si.goat.mobile.features.threads.ServerQueueAndHoldStore.current(key).startingInputIds)
+
+        // R2-P2-3: synchronous failure suppresses paired finish() onDismiss(), while subsequent user cancel pops cleanly.
+        var pops = 0
+        var lastErr: String? = null
+        val syncGuard = si.goat.mobile.features.threads.detail.ThreadModelPickerPopGuard(
+            scope = backgroundScope,
+            onError = { lastErr = it },
+            onPop = { pops += 1 },
+        )
+        syncGuard.onSelectAction { CoreActionResult.Rejected("Blocked", reason = "reset_preflight_blocker") }
+        syncGuard.onDismiss() // paired finish() dismiss immediately after sync failure -> suppressed!
+        assertEquals("Paired finish() dismiss after sync failure must not pop", 0, pops)
+        assertNotNull(lastErr)
+        syncGuard.onDismiss() // user later cancels re-presented sheet -> pops immediately!
+        assertEquals("Subsequent user cancel must pop cleanly", 1, pops)
+
+        // Async failure: finish() onDismiss() runs while committing; later user cancel on re-presented sheet pops on first tap!
+        var asyncPops = 0
+        val gate = kotlinx.coroutines.CompletableDeferred<CoreActionResult>()
+        val asyncGuard = si.goat.mobile.features.threads.detail.ThreadModelPickerPopGuard(
+            scope = backgroundScope,
+            onError = { lastErr = it },
+            onPop = { asyncPops += 1 },
+        )
+        asyncGuard.onSelectAction { gate.await() }
+        asyncGuard.onDismiss() // runs while committing == true
+        gate.complete(CoreActionResult.Unavailable("Offline"))
+        assertEquals(0, asyncPops)
+        asyncGuard.onDismiss() // user cancels re-presented sheet -> must pop on FIRST tap!
+        assertEquals(1, asyncPops)
     }
 
     private companion object {

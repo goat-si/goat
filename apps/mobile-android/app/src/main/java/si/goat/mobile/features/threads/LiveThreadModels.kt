@@ -289,7 +289,7 @@ internal class LiveThreadModels(
             mode != null -> mode
             (allOptions["fastMode"] as? ComposerOptionValue.Flag)?.value == true -> "Fast"
             (allOptions["fastMode"] as? ComposerOptionValue.Flag)?.value == false ||
-                (rawOptions != null && fallback.mode.equals("Fast", ignoreCase = true)) -> "Standard"
+                fallback.mode.equals("Fast", ignoreCase = true) -> "Standard"
             else -> fallback.mode
         }
         return ComposerSelection(

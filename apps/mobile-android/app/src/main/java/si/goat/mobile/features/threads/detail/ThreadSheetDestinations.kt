@@ -301,10 +301,14 @@ internal class ThreadModelPickerPopGuard(
 ) {
     private var committing = false
     private var popped = false
+    private var dismissSeenForActiveSelect = false
+    private var suppressNextDismiss = false
 
     fun onSelect(commit: suspend () -> Unit) {
         if (committing || popped) return
         committing = true
+        dismissSeenForActiveSelect = false
+        suppressNextDismiss = false
         scope.launch {
             try {
                 commit()
@@ -314,6 +318,7 @@ internal class ThreadModelPickerPopGuard(
                 throw cancelled
             } catch (error: Throwable) {
                 if (onError != null) {
+                    if (!dismissSeenForActiveSelect) suppressNextDismiss = true
                     onError.invoke(error.message ?: "Could not update model selection.")
                 } else {
                     popOnce()
@@ -327,12 +332,15 @@ internal class ThreadModelPickerPopGuard(
     fun onSelectAction(commit: suspend () -> si.goat.mobile.core.auth.CoreActionResult) {
         if (committing || popped) return
         committing = true
+        dismissSeenForActiveSelect = false
+        suppressNextDismiss = false
         scope.launch {
             try {
                 val (ok, err) = ThreadSheetActionHelper.evaluateResult(commit())
                 if (ok) {
                     popOnce()
                 } else if (onError != null) {
+                    if (!dismissSeenForActiveSelect) suppressNextDismiss = true
                     onError.invoke(err ?: "Could not update model selection.")
                 } else {
                     popOnce()
@@ -342,6 +350,7 @@ internal class ThreadModelPickerPopGuard(
                 throw cancelled
             } catch (error: Throwable) {
                 if (onError != null) {
+                    if (!dismissSeenForActiveSelect) suppressNextDismiss = true
                     onError.invoke(error.message ?: "Could not update model selection.")
                 } else {
                     popOnce()
@@ -353,7 +362,15 @@ internal class ThreadModelPickerPopGuard(
     }
 
     fun onDismiss() {
-        if (!committing) popOnce()
+        if (committing) {
+            dismissSeenForActiveSelect = true
+            return
+        }
+        if (suppressNextDismiss) {
+            suppressNextDismiss = false
+            return
+        }
+        popOnce()
     }
 
     private fun popOnce() {
@@ -377,29 +394,28 @@ private fun ThreadModelOrSettingsRoute(ref: GoatThreadRef, coreClient: GoatCoreC
     val popGuard = remember(scope, navigator, key) {
         ThreadModelPickerPopGuard(
             scope = scope,
-            onPop = { navigator.goBack() },
+            onPop = {
+                commitError = null
+                navigator.goBack()
+            },
             onError = { msg ->
                 commitError = msg
                 sheetInstance += 1
             },
         )
     }
-    Column(modifier = Modifier.fillMaxWidth()) {
-        ThreadSheetActionHelper.BlockerBanner(errorMessage = commitError, onDismiss = { commitError = null })
-        androidx.compose.runtime.key(sheetInstance) {
-            ComposerModelPickerSheet(
-                models = models,
-                selection = selection,
-                onSelect = { next ->
-                    commitError = null
-                    popGuard.onSelectAction { coreClient.updateComposerSelection(key, next) }
-                },
-                onDismiss = {
-                    commitError = null
-                    popGuard.onDismiss()
-                },
-            )
-        }
+    androidx.compose.runtime.key(sheetInstance) {
+        ComposerModelPickerSheet(
+            models = models,
+            selection = selection,
+            onSelect = { next ->
+                commitError = null
+                popGuard.onSelectAction { coreClient.updateComposerSelection(key, next) }
+            },
+            onDismiss = { popGuard.onDismiss() },
+            errorMessage = commitError,
+            onDismissError = { commitError = null },
+        )
     }
 }
 

@@ -103,7 +103,8 @@ class ThreadControlCoordinator(
 
     fun resumeQueue(expectedQueueRevision: Long? = null) =
         launchAction("Could not resume queued messages.") { client ->
-            client.resumeQueue(threadKey, expectedQueueRevision)
+            val rev = expectedQueueRevision ?: si.goat.mobile.features.threads.ServerQueueAndHoldStore.queueRevisionFor(resolvedThreadKey)
+            client.resumeQueue(threadKey, rev)
         }
 
     fun stopHeldTurn(nativeTurnId: String) =
