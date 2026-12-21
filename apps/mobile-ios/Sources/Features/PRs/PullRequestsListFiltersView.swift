@@ -4,6 +4,7 @@ import SwiftUI
 /// Exact chip order: Views, Filters, Environment (when >1), State, Involvement, Labels, Author.
 public struct PullRequestsListFiltersView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
     @Bindable public var viewModel: PullRequestsViewModel
     public let onOpenFilterSearch: ((GoatPullRequestFilterSearchParams) -> Void)?
@@ -50,6 +51,10 @@ public struct PullRequestsListFiltersView: View {
         activeFilterCount > 0 || controls.sort != .updated
     }
 
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+    }
+
     private var activeProjectLabel: String {
         if let projectId = controls.projectId, !projectId.isEmpty,
            let match = viewModel.visibleProjects.first(where: {
@@ -58,7 +63,7 @@ public struct PullRequestsListFiltersView: View {
            }) {
             return match.name
         }
-        return "Project"
+        return GoatL10n.string(.paletteHintProject, locale: effectiveLocale)
     }
 
     public var body: some View {
@@ -329,6 +334,7 @@ public struct PullRequestsListFiltersView: View {
 // MARK: - Saved Views Menu (RN PullRequestSavedViewsMenu.tsx)
 
 public struct PullRequestSavedViewsMenuView: View {
+    @Environment(\.locale) private var locale
     @Bindable public var viewModel: PullRequestsViewModel
     @State private var isSavePromptPresented = false
     @State private var isRenamePromptPresented = false
@@ -368,6 +374,10 @@ public struct PullRequestSavedViewsMenuView: View {
 
     private var isAtLimit: Bool {
         preferences.savedViews.count >= PullRequestPreferencesStore.maxSavedViews
+    }
+
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
     }
 
     public var body: some View {
@@ -433,13 +443,13 @@ public struct PullRequestSavedViewsMenuView: View {
         .accessibilityLabel("Saved pull request views")
         .alert("Save PR view", isPresented: $isSavePromptPresented) {
             TextField("View name", text: $draftViewName)
-            Button("Cancel", role: .cancel) {}
-            Button("Save") { saveNewView() }
+            Button(GoatL10n.string(.actionCancel, locale: effectiveLocale), role: .cancel) {}
+            Button(GoatL10n.string(.actionSave, locale: effectiveLocale)) { saveNewView() }
         }
         .alert("Rename PR view", isPresented: $isRenamePromptPresented) {
             TextField("View name", text: $draftViewName)
-            Button("Cancel", role: .cancel) {}
-            Button("Save") { renameCurrentView() }
+            Button(GoatL10n.string(.actionCancel, locale: effectiveLocale), role: .cancel) {}
+            Button(GoatL10n.string(.actionSave, locale: effectiveLocale)) { renameCurrentView() }
         }
         .alert(
             "Could not save view",
@@ -461,7 +471,7 @@ public struct PullRequestSavedViewsMenuView: View {
                 preferences.clearUnreadableSavedViews()
                 viewModel.selectedSavedViewID = nil
             }
-            Button("Cancel", role: .cancel) {}
+            Button(GoatL10n.string(.actionCancel, locale: effectiveLocale), role: .cancel) {}
         } message: {
             Text("This removes the unreadable saved views.")
         }

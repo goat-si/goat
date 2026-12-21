@@ -321,6 +321,10 @@ class LiveGoatCoreClient private constructor(
         reconnectHost = { envId -> hostConnector.reconnectHostById(envId) },
         removeHost = ::removeHost,
         switchActiveHost = ::switchActiveHost,
+        updateHostConnection = { envId, label, url -> hostConnector.updateHost(envId, label, url) },
+        addHostDirectAddress = { envId, addr -> hostConnector.addHostDirectAddress(envId, addr) },
+        removeHostDirectAddress = { envId, addr -> hostConnector.removeHostDirectAddress(envId, addr) },
+        pairedHostLookup = { envId -> pairingController.getHost(envId) },
     )
     private val botServices = ConcurrentHashMap<Pair<String?, String?>, GoatBotFullService>()
 
@@ -367,6 +371,12 @@ class LiveGoatCoreClient private constructor(
         surfaces.richContent = LiveRichContentHost(runtime, penHttp)
         surfaces.terminals = terminalsStore
         runtime.frames.onTerminalFrame = terminalsStore::handleInboundTerminalFrame
+        runtime.frames.onCardsCaughtUp = terminalsStore::onCardsCaughtUp
+        runtime.frames.onHostStatusUpdated = { envId, status -> roster.onHostStatusUpdated(envId, status) }
+        runtime.frames.onEnvironmentDisconnectedCallback = terminalsStore::onEnvironmentDisconnected
+        runtime.frames.onArtifactFrame = { envId, frame ->
+            richContent.handleArtifactUpdatedFrame(envId, frame)
+        }
         runtime.frames.onRecordAttachmentThread = { envId, tid, attId ->
             optimisticAttachments.recordThread(envId, tid, attId)
             surfaces.richContent.recordAttachmentThread(envId, tid, attId)
@@ -378,7 +388,7 @@ class LiveGoatCoreClient private constructor(
             { env -> GoatPushMessageHandler.syncTokenForClient(ctx, this, environmentId = env) }
         }
         surfaces.cloudAndNewTask = LiveCloudAndNewTaskCalls(
-            runtime, actions, cloudAuthController, { envId -> hostConnector.reconnectHostById(envId) }, ::loadUsageSummary,
+            runtime, actions, cloudAuthController, { envId -> hostConnector.reconnectHostById(envId) }, ::loadUsageSummary, attachmentUploaderFactory,
         )
         surfaces.inboxAndThreads = LiveInboxAndThreadsActions(runtime, actions)
         surfaces.threadsAndFleet = LiveThreadsAndFleetClients(
@@ -604,7 +614,7 @@ class LiveGoatCoreClient private constructor(
         runtime.scheduleDrain()
     }
 
-    fun onNetworkAvailable() = runtime.retryOfflineHostsImmediately(reason = "network")
+    fun onNetworkAvailable() = runtime.retryOfflineHostsImmediately(reason = "network", supersedePending = false)
 
     override fun onUiHidden() {
         runtime.evictIdleThreadFlowsIfNeeded()

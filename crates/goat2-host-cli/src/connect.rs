@@ -15,6 +15,7 @@ mod login;
 mod logout;
 mod mesh;
 mod pen_control;
+pub(crate) mod phone;
 mod status;
 mod validate;
 
@@ -36,6 +37,10 @@ pub use self::pen_control::{
     PenControlError, PenControlTransport, UnixPenControlTransport, timeout_for_op,
     timeout_for_request,
 };
+pub use self::phone::{
+    execute_phone_command, execute_phone_invite_wait, normalize_verify_code,
+    validate_phone_request_id,
+};
 use self::status::execute_status;
 pub use self::status::report;
 pub use self::validate::{validate_join_token, validate_login_url, validate_target_id};
@@ -54,6 +59,41 @@ pub const MAX_INVITE_TTL_SECS: u64 = 86_400;
 /// when `--compromised` is set.
 pub(crate) const COMPROMISED_ROTATION_WARNING: &str = "ACTION REQUIRED: Rotate SSH keys, provider API tokens/secrets, webhook signing secrets, and re-issue guest share links or credentials exposed to this node; review linked account sessions.";
 
+/// Subcommands for `goat2 connect phone` (alias `phones`).
+#[derive(Clone, PartialEq, Eq)]
+pub enum ConnectPhoneCommand {
+    List,
+    Pending,
+    Approve {
+        request_id: String,
+        verify_code: Option<String>,
+    },
+    Deny {
+        request_id: String,
+    },
+}
+
+impl fmt::Debug for ConnectPhoneCommand {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::List => f.write_str("List"),
+            Self::Pending => f.write_str("Pending"),
+            Self::Approve {
+                request_id,
+                verify_code,
+            } => f
+                .debug_struct("Approve")
+                .field("request_id", request_id)
+                .field("verify_code", &verify_code.as_ref().map(|_| "<redacted>"))
+                .finish(),
+            Self::Deny { request_id } => f
+                .debug_struct("Deny")
+                .field("request_id", request_id)
+                .finish(),
+        }
+    }
+}
+
 /// Parsed `goat2 connect` subcommand.
 #[derive(Clone, PartialEq, Eq)]
 pub enum ConnectCommand {
@@ -61,7 +101,9 @@ pub enum ConnectCommand {
     Invite {
         ttl_secs: u64,
         phone: bool,
+        wait: bool,
     },
+    Phone(ConnectPhoneCommand),
     Join {
         token: String,
         name: Option<String>,
@@ -95,11 +137,17 @@ impl fmt::Debug for ConnectCommand {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Status => f.write_str("Status"),
-            Self::Invite { ttl_secs, phone } => f
+            Self::Invite {
+                ttl_secs,
+                phone,
+                wait,
+            } => f
                 .debug_struct("Invite")
                 .field("ttl_secs", ttl_secs)
                 .field("phone", phone)
+                .field("wait", wait)
                 .finish(),
+            Self::Phone(cmd) => f.debug_tuple("Phone").field(cmd).finish(),
             Self::Join { name, .. } => f
                 .debug_struct("Join")
                 .field("token", &"<redacted>")
@@ -173,13 +221,23 @@ pub async fn execute_with_transport(
 ) -> CliOutcome {
     match command {
         ConnectCommand::Status => execute_status(data_dir, transport).await,
-        ConnectCommand::Invite { ttl_secs, phone } => {
-            if *phone {
+        ConnectCommand::Invite {
+            ttl_secs,
+            phone,
+            wait,
+        } => {
+            if *phone && *wait {
+                CliOutcome::error(
+                    "interactive_terminal_required",
+                    "goat2 connect invite --phone --wait requires an interactive terminal (run without --json in your own terminal, never in a pipe or a GOAT agent's shell)",
+                )
+            } else if *phone {
                 execute_phone_invite(data_dir, *ttl_secs).await
             } else {
                 execute_invite(*ttl_secs, transport).await
             }
         }
+        ConnectCommand::Phone(phone_cmd) => execute_phone_command(data_dir, phone_cmd, false).await,
         ConnectCommand::Join { token, name } => {
             execute_join(token, name.as_deref(), transport).await
         }

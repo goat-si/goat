@@ -72,107 +72,25 @@ internal object LiveGoatBotFullSupport {
         botId: String?,
         rosterEnvironmentId: String?,
         runtime: LiveGoatCoreClientRuntime,
-    ): BotTargetRoute {
-        val requested = rosterEnvironmentId?.takeIf { it.isNotBlank() } ?: runtime.activeEnvironmentId
-        val cleanBotId = botId?.trim()?.takeIf { it.isNotEmpty() }
-        if (requested != null && runtime.isConnected(requested)) {
-            val status = runtime.frames.fleetState.hostStatus(requested)
-            val poolOwner = status?.poolOwner
-            val poolMain = status?.poolMain
-            // P1-16: check `poolOwner.roster` even when `botId` is non-blank!
-            val rosterOwnsBot = cleanBotId != null && poolOwner != null && (
-                poolOwner.roster.containsKey(cleanBotId) ||
-                    (cleanBotId == "goat" && poolMain?.nodeId == poolOwner.nodeId) ||
-                    (poolMain != null && poolMain.botId == cleanBotId && poolMain.nodeId == poolOwner.nodeId)
-                )
-            if (poolOwner != null && poolOwner.nodeId != requested && (cleanBotId == null || rosterOwnsBot)) {
-                return BotTargetRoute(
-                    transportEnvId = requested,
-                    targetNodeId = poolOwner.nodeId,
-                    isRemoteHub = true,
-                    expectedPoolOwner = poolOwner.takeIf { it.isReady },
-                    hostStatus = status,
-                )
-            }
-            if (poolMain != null && poolMain.nodeId != requested && (cleanBotId == null || cleanBotId == "goat" || cleanBotId == poolMain.botId)) {
-                return BotTargetRoute(
-                    transportEnvId = requested,
-                    targetNodeId = poolMain.nodeId,
-                    isRemoteHub = true,
-                    expectedPoolOwner = poolOwner?.takeIf { it.isReady && it.nodeId == poolMain.nodeId },
-                    hostStatus = status,
-                )
-            }
-            return BotTargetRoute(
-                transportEnvId = requested,
-                targetNodeId = requested,
-                isRemoteHub = false,
-                expectedPoolOwner = poolOwner?.takeIf { it.isReady && it.nodeId == requested },
-                hostStatus = status,
-            )
-        }
-        if (requested != null) {
-            val relay = runtime.frames.fleetState.findTransportForPoolHub(requested, runtime::isConnected)
-            if (relay != null) {
-                val (transportEnv, status) = relay
-                val poolOwner = status.poolOwner?.takeIf { it.isReady && it.nodeId == requested }
-                return BotTargetRoute(
-                    transportEnvId = transportEnv,
-                    targetNodeId = requested,
-                    isRemoteHub = true,
-                    expectedPoolOwner = poolOwner,
-                    hostStatus = status,
-                )
-            }
-            return BotTargetRoute(
-                transportEnvId = requested,
-                targetNodeId = requested,
-                isRemoteHub = false,
-                expectedPoolOwner = null,
-                hostStatus = runtime.frames.fleetState.hostStatus(requested),
-            )
-        }
-        val fallbackEnv = runtime.resolveAttachedSocket(null)?.environmentId
-        val status = fallbackEnv?.let { runtime.frames.fleetState.hostStatus(it) }
-        return BotTargetRoute(
-            transportEnvId = fallbackEnv,
-            targetNodeId = fallbackEnv,
-            isRemoteHub = false,
-            expectedPoolOwner = status?.poolOwner?.takeIf { it.isReady && it.nodeId == fallbackEnv },
-            hostStatus = status,
-        )
-    }
+    ): BotTargetRoute = LiveGoatBotRouting.resolveRoute(botId, rosterEnvironmentId, runtime)
+
+    fun matchWorkspaceBot(
+        bots: List<si.goat.mobile.core.models.BotSummary>,
+        botId: String?,
+        effectiveEnvId: String?,
+    ): si.goat.mobile.core.models.BotSummary? = LiveGoatBotRouting.matchWorkspaceBot(bots, botId, effectiveEnvId)
 
     /**
      * Strips host-scope (`env::`) and canonical remote wrapper (`goat2-remote:<percentEncodedNodeId>:<rawThreadId>`)
      * into the raw wire thread id (`P1-16`).
      */
-    fun stripRawThreadId(raw: String): String {
-        val trimmed = raw.trim()
-        val unscoped = HostScopedThreadId.parse(trimmed).threadId
-        decodeRemoteMachineThreadId(unscoped)?.let { return it.threadId }
-        if (unscoped.startsWith("remote:")) {
-            val secondColon = unscoped.indexOf(':', startIndex = "remote:".length)
-            if (secondColon > 0 && secondColon + 1 < unscoped.length) {
-                return unscoped.substring(secondColon + 1)
-            }
-        }
-        return unscoped
-    }
+    fun stripRawThreadId(raw: String): String = LiveGoatBotRouting.stripRawThreadId(raw)
 
     fun JSONObject.withRoute(
         route: BotTargetRoute,
         runtime: LiveGoatCoreClientRuntime,
         includeExpectedPoolOwner: Boolean,
-    ): JSONObject {
-        if (route.isRemoteHub && !route.targetNodeId.isNullOrBlank()) {
-            put("machine", runtime.machineRefJson(route.targetNodeId))
-        }
-        if (includeExpectedPoolOwner && route.expectedPoolOwner != null) {
-            put("expectedPoolOwner", route.expectedPoolOwner.toExpectedPoolOwnerJson())
-        }
-        return this
-    }
+    ): JSONObject = with(LiveGoatBotRouting) { withRoute(route, runtime, includeExpectedPoolOwner) }
 
     fun resolveSelectedModel(
         scopedKey: String?,

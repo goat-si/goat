@@ -1,5 +1,8 @@
 package si.goat.mobile.features.prs.list
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -281,7 +284,7 @@ fun PullRequestListFiltersBar(
         if (uiState.environments.size > 1) {
             val envLabel = uiState.environments
                 .firstOrNull { it.id == uiState.selectedEnvironmentId }?.name
-                ?: "All environments"
+                ?: stringResource(R.string.settings_suite_scope_all_envs)
             FilterMenuChip(
                 label = envLabel,
                 selected = false,
@@ -292,7 +295,12 @@ fun PullRequestListFiltersBar(
         }
 
         FilterMenuChip(
-            label = STATE_LABELS[value.state.wire] ?: "Open",
+            label = when (value.state) {
+                PullRequestListState.OPEN -> stringResource(R.string.pr_status_open)
+                PullRequestListState.MERGED -> stringResource(R.string.pr_status_merged)
+                PullRequestListState.CLOSED -> stringResource(R.string.pr_status_closed)
+                else -> STATE_LABELS[value.state.wire] ?: stringResource(R.string.pr_status_open)
+            },
             selected = value.state != PullRequestListState.OPEN,
             accessibilityLabel = "Filter by state",
             nodes = buildChoiceNodes("state", STATE_LABELS, value.state.wire),

@@ -321,6 +321,18 @@ pub fn compile_seatbelt_profile_for_homes(
         out.push_str(&format!("(allow file-write* (subpath \"{escaped}\"))\n"));
     }
 
+    // Explicitly block hardlinks (`file-link`) and APFS clones (`file-clone`) outside allowed
+    // writable paths so read-only files and host roots cannot be hardlinked/cloned into a
+    // writable directory (or out of it), while keeping normal git/package-manager link/clone
+    // operations intact inside explicit `write_paths`. Trailing credential-masking denies below
+    // override these allows via Seatbelt's last-match-wins semantics.
+    out.push_str("(deny file-link)\n");
+    out.push_str("(deny file-clone)\n");
+    for escaped in &write_set {
+        out.push_str(&format!("(allow file-link (subpath \"{escaped}\"))\n"));
+        out.push_str(&format!("(allow file-clone (subpath \"{escaped}\"))\n"));
+    }
+
     // Process execution and executable memory mapping.
     if policy.allow_exec {
         out.push_str("(allow process-exec)\n");
@@ -364,6 +376,14 @@ pub fn compile_seatbelt_profile_for_homes(
         ));
         out.push_str(&format!(
             "(deny file-write* ({matcher} \"{}\"))\n",
+            rule.escaped_path
+        ));
+        out.push_str(&format!(
+            "(deny file-link ({matcher} \"{}\"))\n",
+            rule.escaped_path
+        ));
+        out.push_str(&format!(
+            "(deny file-clone ({matcher} \"{}\"))\n",
             rule.escaped_path
         ));
         out.push_str(&format!(
@@ -471,6 +491,10 @@ fn seatbelt_init_failure(
         ),
     }
 }
+
+#[cfg(test)]
+#[path = "macos_hardening_tests.rs"]
+mod hardening_tests;
 
 #[cfg(test)]
 mod tests {

@@ -51,8 +51,9 @@ pub const DENY_WORDS: [&str; 6] = ["no", "n", "deny", "reject", "거절", "취�
 /// first-time SSH host keys and machine identities. Matched as a path (`storage.clean`), a
 /// direct tool name (`goat_storage_clean`, `mcp__goat__goat_storage_clean`) or a code-cell
 /// blocked path.
-pub const EXPLICIT_CARD_PATHS: [&str; 9] = [
+pub const EXPLICIT_CARD_PATHS: [&str; 10] = [
     "project.delete",
+    "thread.delete",
     "storage.clean",
     "machine.decommission",
     "handoff.create",

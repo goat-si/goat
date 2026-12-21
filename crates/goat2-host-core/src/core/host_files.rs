@@ -2,6 +2,7 @@
 //! once as `Inner.files` (PART_HOT W4 A5).
 
 use super::*;
+use goat2_host_kit::archive_teardown::ArchiveTeardownScheduler as ArchiveTeardown;
 
 /// Files state, held once as `Inner.files` (PART_HOT W4 A5). The fields and their one lock
 /// (`artifact_write_order`) are private to this module: only [Self::with_artifact_write_order]
@@ -30,6 +31,7 @@ pub struct FilesState {
     /// html.render references kept per thread so a row whose engine lost the result still gets
     /// its page (html_render/recover.rs; v1 recordHtmlRender / takeHtmlRender).
     html_renders: crate::html_render::recover::Recorded,
+    archive_teardown: Arc<ArchiveTeardown>,
 }
 
 impl FilesState {
@@ -39,6 +41,7 @@ impl FilesState {
         terminal_token_secret: [u8; 32],
         assets: Arc<crate::assets::AssetService>,
         uploads: Arc<crate::assets::uploads::AttachmentUploads>,
+        archive_teardown_grace: Duration,
     ) -> Self {
         Self {
             artifact_render: artifacts.as_ref().map(|store| {
@@ -58,6 +61,7 @@ impl FilesState {
             assets,
             uploads,
             html_renders: Default::default(),
+            archive_teardown: ArchiveTeardown::new_arc(archive_teardown_grace),
         }
     }
 
@@ -113,5 +117,9 @@ impl FilesState {
     /// html.render references kept per thread.
     pub fn html_renders(&self) -> &crate::html_render::recover::Recorded {
         &self.html_renders
+    }
+
+    pub fn archive_teardown(&self) -> &Arc<ArchiveTeardown> {
+        &self.archive_teardown
     }
 }

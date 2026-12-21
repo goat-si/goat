@@ -5,9 +5,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import java.util.concurrent.ConcurrentHashMap
+import si.goat.mobile.core.ffi.DirectCoreUtilityUniFfi
 import si.goat.mobile.core.ffi.UniFFINativeClientBridge
 import si.goat.mobile.core.ffi.UniFFIReflectionSupport
 
@@ -138,6 +140,7 @@ internal object GoatThemePaletteBridge {
         val trimmed = rawId?.trim().orEmpty()
         if (trimmed.isEmpty()) return GoatThemePaletteId.STOCK
         normalizeOverride?.let { return it(trimmed) }
+        DirectCoreUtilityUniFfi.normalizeMobileThemeId(trimmed)?.let { return mapRustThemeEnumName(it) }
         if (UniFFINativeClientBridge.isAvailable()) {
             val topLevel = UniFFIReflectionSupport.loadClassOrNull(TOP_LEVEL_CLASS)
             if (topLevel != null && UniFFIReflectionSupport.findMethod(topLevel, "normalizeMobileThemeId", 1) != null) {
@@ -154,6 +157,7 @@ internal object GoatThemePaletteBridge {
 
     fun resolvePalette(id: GoatThemePaletteId, isDark: Boolean): RustMobileThemePaletteTokens {
         resolveOverride?.let { return it(id.rustThemeId, isDark) }
+        DirectCoreUtilityUniFfi.resolveMobileThemePalette(id.rustThemeId, isDark)?.let { return it }
         if (UniFFINativeClientBridge.isAvailable()) {
             val topLevel = UniFFIReflectionSupport.loadClassOrNull(TOP_LEVEL_CLASS)
             if (topLevel != null && UniFFIReflectionSupport.findMethod(topLevel, "resolveMobileThemePalette", 2) != null) {
@@ -512,10 +516,16 @@ fun GoatPaletteTheme(
     content: @Composable () -> Unit,
 ) {
     val tokens = GoatThemePalettes.tokensFor(paletteId, darkTheme)
-    CompositionLocalProvider(LocalGoatColors provides tokens) {
+    val activeLocale = rememberActiveThemeLocale()
+    val typography = remember(activeLocale) { GoatTokens.typographyForLocale(activeLocale) }
+    val typeScale = remember(activeLocale) { GoatType.scaleForLocale(activeLocale) }
+    CompositionLocalProvider(
+        LocalGoatColors provides tokens,
+        LocalGoatType provides typeScale,
+    ) {
         MaterialTheme(
             colorScheme = tokens.toMaterialColorScheme(),
-            typography = GoatTokens.TypographySet,
+            typography = typography,
             content = content,
         )
     }

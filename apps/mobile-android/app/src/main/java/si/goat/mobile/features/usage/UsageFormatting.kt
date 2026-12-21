@@ -4,62 +4,75 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.time.format.DecimalStyle
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 /** Deterministic tabular-numeral and status formatters mirroring `@goat2/shared/usageFormat` and RN Usage. */
 object UsageFormatting {
 
-    private val DAY_SHORT_FORMATTER: DateTimeFormatter =
-        DateTimeFormatter.ofPattern("MMM d", Locale.US)
-
-    private val DAY_LONG_FORMATTER: DateTimeFormatter =
-        DateTimeFormatter.ofPattern("EEE, MMM d, yyyy", Locale.US)
-
-    private val HOUR_LABEL_FORMATTER: DateTimeFormatter =
-        DateTimeFormatter.ofPattern("HH:00", Locale.US)
-
-    private val RESET_DATE_TIME_FORMATTER: DateTimeFormatter =
-        DateTimeFormatter.ofPattern("MMM d, yyyy, h:mm a", Locale.US)
+    private const val FORMATTER_CACHE_LIMIT = 32
+    private val formatterCache = ConcurrentHashMap<Pair<String, Locale>, DateTimeFormatter>()
 
     private val EMAIL_REGEX = Regex("""^([^@\s])[^@\s]*@([^@\s]+)$""")
 
-    fun formatTokens(tokens: Long): String {
+    private fun activeLocale(locale: Locale?): Locale = locale ?: Locale.getDefault()
+
+    private fun isKorean(locale: Locale): Boolean =
+        locale.language.equals(Locale.KOREAN.language, ignoreCase = true)
+
+    private fun cachedFormatter(pattern: String, locale: Locale, standardDigits: Boolean = false): DateTimeFormatter {
+        val key = (if (standardDigits) "std:$pattern" else pattern) to locale
+        formatterCache[key]?.let { return it }
+        if (formatterCache.size >= FORMATTER_CACHE_LIMIT) {
+            formatterCache.clear()
+        }
+        val base = DateTimeFormatter.ofPattern(pattern, locale)
+        val formatter = if (standardDigits) base.withDecimalStyle(DecimalStyle.STANDARD) else base
+        formatterCache[key] = formatter
+        return formatter
+    }
+
+    fun formatTokens(tokens: Long, locale: Locale = Locale.getDefault()): String {
         val safe = tokens.coerceAtLeast(0L)
+        val loc = activeLocale(locale)
         return when {
-            safe >= 1_000_000_000L -> String.format(Locale.US, "%.2fB", safe / 1_000_000_000.0)
-            safe >= 1_000_000L -> String.format(Locale.US, "%.2fM", safe / 1_000_000.0)
-            safe >= 10_000L -> String.format(Locale.US, "%.1fK", safe / 1_000.0)
-            safe >= 1_000L -> String.format(Locale.US, "%.2fK", safe / 1_000.0)
+            safe >= 1_000_000_000L -> String.format(loc, "%.2fB", safe / 1_000_000_000.0)
+            safe >= 1_000_000L -> String.format(loc, "%.2fM", safe / 1_000_000.0)
+            safe >= 10_000L -> String.format(loc, "%.1fK", safe / 1_000.0)
+            safe >= 1_000L -> String.format(loc, "%.2fK", safe / 1_000.0)
             else -> safe.toString()
         }
     }
 
-    fun formatUsd(usd: Double): String {
+    fun formatUsd(usd: Double, locale: Locale = Locale.getDefault()): String {
         val safe = if (usd.isFinite() && usd > 0.0) usd else 0.0
+        val loc = activeLocale(locale)
         return when {
-            safe >= 1_000.0 -> String.format(Locale.US, "$%,.0f", safe)
-            else -> String.format(Locale.US, "$%.2f", safe)
+            safe >= 1_000.0 -> String.format(loc, "$%,.0f", safe)
+            else -> String.format(loc, "$%.2f", safe)
         }
     }
 
-    fun formatPercent(share: Double): String {
+    fun formatPercent(share: Double, locale: Locale = Locale.getDefault()): String {
         val clamped = if (share.isFinite()) share.coerceIn(0.0, 1.0) else 0.0
         val pct = clamped * 100.0
+        val loc = activeLocale(locale)
         return when {
             pct <= 0.0 -> "0%"
             pct < 1.0 -> "<1%"
-            else -> String.format(Locale.US, "%.0f%%", pct)
+            else -> String.format(loc, "%.0f%%", pct)
         }
     }
 
-    fun formatCount(count: Int): String =
-        String.format(Locale.US, "%,d", count.coerceAtLeast(0))
+    fun formatCount(count: Int, locale: Locale = Locale.getDefault()): String =
+        String.format(activeLocale(locale), "%,d", count.coerceAtLeast(0))
 
     /** Cache-savings multiple against raw cost (`"1.6x"`), or `null` when either input is non-positive. */
-    fun formatRatio(savingsUsd: Double, rawCostUsd: Double): String? {
+    fun formatRatio(savingsUsd: Double, rawCostUsd: Double, locale: Locale = Locale.getDefault()): String? {
         if (!savingsUsd.isFinite() || !rawCostUsd.isFinite()) return null
         if (rawCostUsd <= 0.0 || savingsUsd <= 0.0) return null
-        return String.format(Locale.US, "%.1fx", savingsUsd / rawCostUsd)
+        return String.format(activeLocale(locale), "%.1fx", savingsUsd / rawCostUsd)
     }
 
     fun formatDuration(millis: Long): String {
@@ -75,19 +88,30 @@ object UsageFormatting {
         return RustWave2UsageQueueAdapter.calculateResetCountdown(null, resetsAt, nowEpochMs, null, null).quotaResetSuffix
     }
 
-    fun formatDayShort(dayIso: String): String =
-        runCatching { LocalDate.parse(dayIso).format(DAY_SHORT_FORMATTER) }.getOrDefault(dayIso)
+    fun formatDayShort(dayIso: String, locale: Locale = Locale.getDefault()): String {
+        val loc = activeLocale(locale)
+        val pattern = if (isKorean(loc)) "M월 d일" else "MMM d"
+        return runCatching { LocalDate.parse(dayIso).format(cachedFormatter(pattern, loc)) }.getOrDefault(dayIso)
+    }
 
-    fun formatDayLong(dayIso: String): String =
-        runCatching { LocalDate.parse(dayIso).format(DAY_LONG_FORMATTER) }.getOrDefault(dayIso)
+    fun formatDayLong(dayIso: String, locale: Locale = Locale.getDefault()): String {
+        val loc = activeLocale(locale)
+        val pattern = if (isKorean(loc)) "yyyy년 M월 d일 (E)" else "EEE, MMM d, yyyy"
+        return runCatching { LocalDate.parse(dayIso).format(cachedFormatter(pattern, loc)) }.getOrDefault(dayIso)
+    }
 
-    fun formatHourLabel(hourIso: String, zoneId: ZoneId): String =
-        runCatching {
-            Instant.parse(hourIso).atZone(zoneId).format(HOUR_LABEL_FORMATTER)
+    fun formatHourLabel(hourIso: String, zoneId: ZoneId, locale: Locale = Locale.getDefault()): String {
+        val loc = activeLocale(locale)
+        return runCatching {
+            Instant.parse(hourIso).atZone(zoneId).format(cachedFormatter("HH:00", loc, standardDigits = true))
         }.getOrDefault(hourIso)
+    }
 
-    fun formatResetDateTime(epochMs: Long, zoneId: ZoneId): String =
-        Instant.ofEpochMilli(epochMs).atZone(zoneId).format(RESET_DATE_TIME_FORMATTER)
+    fun formatResetDateTime(epochMs: Long, zoneId: ZoneId, locale: Locale = Locale.getDefault()): String {
+        val loc = activeLocale(locale)
+        val pattern = if (isKorean(loc)) "yyyy년 M월 d일 a h:mm" else "MMM d, yyyy, h:mm a"
+        return Instant.ofEpochMilli(epochMs).atZone(zoneId).format(cachedFormatter(pattern, loc))
+    }
 
     /** Masks email addresses to `"a•••@domain"` while leaving non-email display names untouched. */
     fun maskAccountEmail(raw: String): String {

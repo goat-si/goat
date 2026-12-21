@@ -1,5 +1,8 @@
 package si.goat.mobile.features.settings.projectoverview
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -91,7 +94,7 @@ internal fun SettingsProjectOverviewScreen(
                         modifier = Modifier.padding(16.dp),
                     )
                     DropdownMenuItem(
-                        text = { Text("All environments") },
+                        text = { Text(stringResource(R.string.settings_suite_scope_all_envs)) },
                         onClick = { viewModel.setScope(state.effectiveScope.copy(selectedEnvironmentIds = null)) },
                     )
                     snapshot.environments.forEach { env ->
@@ -106,7 +109,7 @@ internal fun SettingsProjectOverviewScreen(
                     }
                     HorizontalDivider(color = colors.divider)
                     DropdownMenuItem(
-                        text = { Text("All projects") },
+                        text = { Text(stringResource(R.string.settings_suite_scope_all_projects)) },
                         onClick = {
                             viewModel.setScope(state.effectiveScope.copy(selectedProjectKey = null))
                             scopeOpen = false
@@ -167,12 +170,12 @@ internal fun SettingsProjectOverviewScreen(
                         }
                         val trimmed = draftName.trim()
                         val canSave = !state.isMutating && trimmed.isNotEmpty() && trimmed != resolved.displayName
-                        AutomationInsetSection(title = "Project") {
+                        AutomationInsetSection(title = stringResource(R.string.settings_suite_project)) {
                             Column(
                                 modifier = Modifier.fillMaxWidth().padding(16.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                Text("Name", style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted)
+                                Text(stringResource(R.string.settings_suite_name), style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted)
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -189,7 +192,7 @@ internal fun SettingsProjectOverviewScreen(
                                     )
                                     if (canSave) {
                                         AutomationPillButton(
-                                            label = "Save",
+                                            label = stringResource(R.string.settings_suite_save),
                                             accessibilityLabel = "Save project name",
                                             enabled = canSave,
                                             onClick = {
@@ -204,9 +207,9 @@ internal fun SettingsProjectOverviewScreen(
 
                     if (resolved.canOrganize) {
                         item {
-                            AutomationInsetSection(title = "Organize") {
+                            AutomationInsetSection(title = stringResource(R.string.settings_suite_organize)) {
                                 AutomationToggleRow(
-                                    label = "Pin",
+                                    label = stringResource(R.string.settings_suite_pin),
                                     subtitle = SettingsProjectOverviewLogic.pinSubtitle(resolved.anyMemberOffline),
                                     checked = resolved.group.pinned,
                                     enabled = !state.isMutating && !resolved.anyMemberOffline,
@@ -235,7 +238,7 @@ internal fun SettingsProjectOverviewScreen(
 
                     item {
                         val showRemoveCheckout = resolved.visibleCheckouts.size > 1 || resolved.hasOtherMembers
-                        AutomationInsetSection(title = "Checkouts") {
+                        AutomationInsetSection(title = stringResource(R.string.settings_suite_checkouts)) {
                             resolved.visibleCheckouts.forEachIndexed { index, checkout ->
                                 if (index > 0) HorizontalDivider(color = colors.divider)
                                 Column(
@@ -257,7 +260,7 @@ internal fun SettingsProjectOverviewScreen(
                                     )
                                     if (showRemoveCheckout) {
                                         AutomationPillButton(
-                                            label = "Remove checkout",
+                                            label = stringResource(R.string.settings_suite_remove_checkout),
                                             accessibilityLabel = SettingsProjectOverviewLogic.removeCheckoutAccessibility(
                                                 checkout.workspaceRoot,
                                             ),
@@ -282,7 +285,7 @@ internal fun SettingsProjectOverviewScreen(
                     }
 
                     item {
-                        AutomationInsetSection(title = "Danger") {
+                        AutomationInsetSection(title = stringResource(R.string.settings_suite_danger)) {
                             AutomationValueRow(
                                 label = SettingsProjectOverviewLogic.removeLabel(
                                     resolved.hasOtherMembers,

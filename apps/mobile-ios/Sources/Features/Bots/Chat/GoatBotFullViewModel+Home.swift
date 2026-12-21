@@ -31,20 +31,29 @@ extension GoatBotFullViewModel {
             uniquingKeysWith: { first, _ in first }
         )
         let onlineIDs = Set(snapshot.machines.filter { $0.status.countsAsOnline }.map(\.id))
+        let mainEntry = BotRosterEntry.entries(from: snapshot.bots).first(where: { $0.kind == .main })
         let seededBots: [GoatBotFullBot] = snapshot.bots.compactMap { item in
             guard let threadID = item.activeThreadID?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !threadID.isEmpty else { return nil }
             let rawThreadID = HostScopedThreadID.rawThreadID(from: threadID)
-            let machineName = machineNames[item.machineID] ?? item.machineID
+            let trimmedMachineID = item.machineID.trimmingCharacters(in: .whitespacesAndNewlines)
+            let canonicalBotID: String
+            if HostScopedThreadID.parse(item.id) != nil || trimmedMachineID.isEmpty {
+                canonicalBotID = item.id
+            } else {
+                canonicalBotID = HostScopedThreadID.format(environmentID: trimmedMachineID, threadID: item.id)
+            }
+            let machineName = machineNames[trimmedMachineID] ?? trimmedMachineID
+            let isMainBot = mainEntry?.matches(item) ?? (item.id == "bot-main" || item.id == "goat")
             return GoatBotFullBot(
-                id: item.id,
+                id: canonicalBotID,
                 name: item.name,
                 machineName: machineName,
-                machineID: item.machineID,
-                isConnected: onlineIDs.contains(item.machineID) || item.activityState != .offline,
+                machineID: trimmedMachineID.isEmpty ? nil : trimmedMachineID,
+                isConnected: onlineIDs.contains(trimmedMachineID) || item.activityState != .offline,
                 chats: [GoatBotChat(id: rawThreadID, title: item.name)],
                 chatTabsSupported: false,
-                isMain: item.isOwnedAgent,
+                isMain: isMainBot,
                 acceptsAttachments: true,
                 face: item.face
             )
@@ -52,6 +61,9 @@ extension GoatBotFullViewModel {
         guard !seededBots.isEmpty else { return }
         let target: GoatBotFullBot? = requestedBotID.map { id in
             seededBots.first { isRequested($0, id: id) }
+        } ?? requestedMachineID.flatMap { machineID in
+            seededBots.first { $0.machineID == machineID && $0.isMain }
+                ?? seededBots.first { $0.machineID == machineID }
         } ?? seededBots.first(where: \.isMain) ?? seededBots.first
         guard let target else { return }
         bots = seededBots
@@ -61,7 +73,7 @@ extension GoatBotFullViewModel {
         machineLabel = target.machineName
     }
 
-    /// Cancels active start, load, stream, and home tasks (wired to `GoatBotChatView.onDisappear`).
+    /// Cancels active start, load, stream, home, and sync-retry tasks (wired to `GoatBotChatView.onDisappear`).
     public func cancelAllTasks() {
         needsResumeRefresh = true
         streamEpoch += 1
@@ -69,12 +81,84 @@ extension GoatBotFullViewModel {
         loadTask?.cancel()
         streamTask?.cancel()
         homeTask?.cancel()
+        syncObserverTask?.cancel()
+        syncTimeoutTask?.cancel()
         startTask = nil
         loadTask = nil
         streamTask = nil
         homeTask = nil
+        syncObserverTask = nil
+        syncTimeoutTask = nil
         if loadPhase == .loading && rows.isEmpty {
+            awaitingSync = false
             loadPhase = .idle
+        }
+    }
+
+    /// Starts observing `.goatLiveWorkspaceDidChange` while the requested bot is still syncing (or
+    /// temporarily absent on a live client), auto-retrying `listBots()` as `settings` / `host_status` /
+    /// `bot_changed` arrive and bounding any cold-boot wait with a retryable failure state.
+    func armSyncRecovery(boundedWait: Bool) {
+        if syncObserverTask == nil {
+            syncObserverTask = Task { [weak self] in
+                for await _ in NotificationCenter.default.notifications(named: .goatLiveWorkspaceDidChange) {
+                    guard let self, !Task.isCancelled else { return }
+                    await self.retryRosterResolutionFromSyncEvent()
+                    if self.bot != nil {
+                        self.clearSyncRecovery()
+                        return
+                    }
+                }
+            }
+        }
+        guard boundedWait, syncTimeoutTask == nil else { return }
+        let timeoutNs = syncRetryTimeoutNanoseconds
+        syncTimeoutTask = Task { [weak self] in
+            if timeoutNs > 0 {
+                try? await Task.sleep(nanoseconds: timeoutNs)
+            }
+            guard let self, !Task.isCancelled else { return }
+            self.syncTimeoutTask = nil
+            guard self.bot == nil, self.awaitingSync else { return }
+            self.awaitingSync = false
+            self.loadPhase = .failed(GoatBotChatCopy.rosterSyncing)
+        }
+    }
+
+    func clearSyncRecovery() {
+        awaitingSync = false
+        syncObserverTask?.cancel()
+        syncTimeoutTask?.cancel()
+        syncObserverTask = nil
+        syncTimeoutTask = nil
+    }
+
+    func retryRosterResolutionFromSyncEvent() async {
+        guard bot == nil, !rosterSyncRetryInFlight else { return }
+        rosterSyncRetryInFlight = true
+        defer { rosterSyncRetryInFlight = false }
+        do {
+            let listed = try await service.listBots()
+            guard !Task.isCancelled, bot == nil else { return }
+            bots = listed
+            if let resolved = selectTargetBot(from: listed) {
+                clearSyncRecovery()
+                open(bot: resolved)
+                return
+            }
+            let stillSyncing = await service.isRosterSyncing(machineID: requestedMachineID)
+            guard !Task.isCancelled, bot == nil else { return }
+            if !stillSyncing && awaitingSync {
+                syncTimeoutTask?.cancel()
+                syncTimeoutTask = nil
+                awaitingSync = false
+                loadPhase = .loaded
+                if !(service is ClientGoatBotFullService) {
+                    clearSyncRecovery()
+                }
+            }
+        } catch {
+            // Keep waiting for subsequent workspace updates or the bounded timeout.
         }
     }
 

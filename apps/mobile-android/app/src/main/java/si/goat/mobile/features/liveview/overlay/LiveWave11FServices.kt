@@ -3,14 +3,18 @@ package si.goat.mobile.features.liveview.overlay
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.isActive
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import java.lang.ref.WeakReference
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
@@ -51,16 +55,18 @@ internal fun liveWave11FServices(coreClient: GoatCoreClient): Wave11FServices {
 
 internal class LiveWave11FThreadServices(
     private val coreClient: GoatCoreClient,
-) : Wave11FThreadServices {
+) : Wave11FThreadServices, AutoCloseable {
     private val liveRpc: LiveViewHostRpc? get() = coreClient as? LiveViewHostRpc
     private val browserTabFlows = ConcurrentHashMap<String, MutableStateFlow<List<Wave11FBrowserTab>>>()
-    private val automationFlows = ConcurrentHashMap<String, MutableStateFlow<List<AutomationFeedEntry>>>()
-    private val automationWatchStarted = ConcurrentHashMap.newKeySet<String>()
     private val computerUseEmergencyStoppedByEnv = ConcurrentHashMap<String, Boolean>()
+    private val clearedAutomationDetailByKey = ConcurrentHashMap<String, WeakReference<si.goat.mobile.features.threads.ThreadDetailSnapshot>>()
+    private val automationSignalVersion = MutableStateFlow(0L)
     private val boardFlows = ConcurrentHashMap<String, MutableStateFlow<Wave11FBoardBinding?>>()
     private val boardBindingsById = ConcurrentHashMap<String, RustProjectedThreadBoardBinding>()
     private val boardDiscoveryStarted = ConcurrentHashMap.newKeySet<String>()
+    private val activeDiscoveryScopes = ConcurrentHashMap.newKeySet<CoroutineScope>()
     private val frameListenerHandles = mutableListOf<AutoCloseable>()
+    @Volatile private var closed = false
 
     init {
         liveRpc?.let { rpc ->
@@ -70,10 +76,29 @@ internal class LiveWave11FThreadServices(
         }
     }
 
+    override fun close() {
+        closed = true
+        for (scope in activeDiscoveryScopes.toList()) {
+            scope.cancel()
+        }
+        activeDiscoveryScopes.clear()
+        for (handle in frameListenerHandles) {
+            runCatching { handle.close() }
+        }
+        frameListenerHandles.clear()
+    }
+
     private fun threadFlowKey(environmentId: String, threadId: String): String {
         val rawTid = HostScopedThreadId.parse(threadId, environmentId).threadId
         return "${environmentId.trim()}::$rawTid"
     }
+
+    private fun scopedThreadKey(environmentId: String, threadId: String): String =
+        if (environmentId.isNotBlank() && !threadId.contains("::")) {
+            coreClient.threadKey(environmentId, threadId)
+        } else {
+            threadId
+        }
 
     override fun browserTabs(environmentId: String, threadId: String): StateFlow<List<Wave11FBrowserTab>> {
         val key = threadFlowKey(environmentId, threadId)
@@ -84,35 +109,29 @@ internal class LiveWave11FThreadServices(
 
     override fun automationFeed(environmentId: String, threadId: String): StateFlow<List<AutomationFeedEntry>> {
         val key = threadFlowKey(environmentId, threadId)
-        val flow = automationFlows.computeIfAbsent(key) { MutableStateFlow(emptyList()) }
-        ensureAutomationThreadWatcher(key, environmentId, threadId, flow)
-        return flow.asStateFlow()
+        val env = environmentId.trim()
+        val threadFlow = coreClient.observeThread(scopedThreadKey(environmentId, threadId))
+        return DerivedAutomationFeedStateFlow(
+            threadFlow = threadFlow,
+            signalFlow = automationSignalVersion,
+            project = { detail -> computeAutomationFeed(key, env, threadId, detail) },
+        )
     }
 
-    private fun ensureAutomationThreadWatcher(
+    private fun computeAutomationFeed(
         flowKey: String,
-        environmentId: String,
+        env: String,
         threadId: String,
-        flow: MutableStateFlow<List<AutomationFeedEntry>>,
-    ) {
-        if (!automationWatchStarted.add(flowKey)) return
-        val scopedKey = if (environmentId.isNotBlank() && !threadId.contains("::")) {
-            coreClient.threadKey(environmentId, threadId)
-        } else {
-            threadId
+        detail: si.goat.mobile.features.threads.ThreadDetailSnapshot?,
+    ): List<AutomationFeedEntry> {
+        if (computerUseEmergencyStoppedByEnv[env] == true) return emptyList()
+        val clearedRef = clearedAutomationDetailByKey[flowKey]
+        if (clearedRef != null) {
+            val clearedDetail = clearedRef.get()
+            if (clearedDetail != null && clearedDetail === detail) return emptyList()
+            clearedAutomationDetailByKey.remove(flowKey, clearedRef)
         }
-        val dispatcher = liveRpc?.liveViewDispatcher ?: Dispatchers.IO
-        val watchScope = CoroutineScope(SupervisorJob() + dispatcher)
-        watchScope.launch {
-            coreClient.observeThread(scopedKey).collect { detail ->
-                val env = environmentId.trim()
-                if (computerUseEmergencyStoppedByEnv[env] == true) {
-                    flow.value = emptyList()
-                    return@collect
-                }
-                flow.value = projectThreadAutomationFeed(detail, threadId)
-            }
-        }
+        return projectThreadAutomationFeed(detail, threadId)
     }
 
     internal fun recordBrowserTabOpen(environmentId: String, threadId: String, tabId: String, machine: String?) {
@@ -157,19 +176,19 @@ internal class LiveWave11FThreadServices(
         if (env.isEmpty()) return
         val emergencyStopped = root.optBoolean("emergencyStopped", false)
         computerUseEmergencyStoppedByEnv[env] = emergencyStopped
-        if (emergencyStopped) {
-            val prefix = "$env::"
-            automationFlows.forEach { (key, flow) ->
-                if (key.startsWith(prefix)) {
-                    flow.value = emptyList()
-                }
-            }
-        }
+        automationSignalVersion.update { it + 1L }
     }
 
     internal fun clearAutomationFeed(environmentId: String, threadId: String) {
         val key = threadFlowKey(environmentId, threadId)
-        automationFlows[key]?.value = emptyList()
+        val currentDetail = coreClient.observeThread(scopedThreadKey(environmentId, threadId)).value
+        if (currentDetail != null) {
+            if (clearedAutomationDetailByKey.size >= 64) {
+                clearedAutomationDetailByKey.entries.removeIf { it.value.get() == null }
+            }
+            clearedAutomationDetailByKey[key] = WeakReference(currentDetail)
+        }
+        automationSignalVersion.update { it + 1L }
     }
 
     /** Dispatches an inbound `board_update` frame projected once via Rust `mobile_wire_ffi` (`RS-9`). */
@@ -221,7 +240,7 @@ internal class LiveWave11FThreadServices(
     override fun board(environmentId: String, threadId: String): StateFlow<Wave11FBoardBinding?> {
         val key = threadFlowKey(environmentId, threadId)
         val flow = boardFlows.computeIfAbsent(key) { MutableStateFlow(null) }
-        if (flow.value == null && boardDiscoveryStarted.add(key)) {
+        if (!closed && flow.value == null && boardDiscoveryStarted.add(key)) {
             val rpc = liveRpc
             if (rpc != null) {
                 val target = decodeWave11FRemoteTarget(
@@ -230,11 +249,13 @@ internal class LiveWave11FThreadServices(
                     hosts = coreClient.workspace.value.hosts,
                 )
                 val discoveryScope = CoroutineScope(SupervisorJob() + rpc.liveViewDispatcher)
+                activeDiscoveryScopes.add(discoveryScope)
                 discoveryScope.launch {
                     try {
                         discoverBoardForThread(key, target, flow)
                     } finally {
                         if (flow.value == null) boardDiscoveryStarted.remove(key)
+                        activeDiscoveryScopes.remove(discoveryScope)
                         discoveryScope.cancel()
                     }
                 }
@@ -482,6 +503,26 @@ internal class LiveWave11FThreadServices(
 
     // S2-03 / P1-18: Wire host PCM16 WAV voice transcriber (`/api/voice/prewarm`, `/api/voice/transcribe`).
     override val voiceTranscriber: VoiceTranscriber = HostVoiceWavTranscriber(coreClient)
+}
+
+@OptIn(kotlinx.coroutines.ExperimentalForInheritanceCoroutinesApi::class)
+private class DerivedAutomationFeedStateFlow(
+    private val threadFlow: StateFlow<si.goat.mobile.features.threads.ThreadDetailSnapshot?>,
+    private val signalFlow: StateFlow<Long>,
+    private val project: (si.goat.mobile.features.threads.ThreadDetailSnapshot?) -> List<AutomationFeedEntry>,
+) : StateFlow<List<AutomationFeedEntry>> {
+    override val value: List<AutomationFeedEntry>
+        get() = project(threadFlow.value)
+
+    override val replayCache: List<List<AutomationFeedEntry>>
+        get() = listOf(value)
+
+    override suspend fun collect(collector: FlowCollector<List<AutomationFeedEntry>>): Nothing {
+        combine(threadFlow, signalFlow) { detail, _ -> project(detail) }
+            .distinctUntilChanged()
+            .collect(collector)
+        awaitCancellation()
+    }
 }
 
 internal fun projectThreadAutomationFeed(

@@ -128,16 +128,83 @@ internal fun isThreadWoke(meta: ThreadListItemMetadata?): Boolean {
     return visited == null || visited < woke
 }
 
+/**
+ * RN `threadLastPromptAt` (`packages/goat2-client/src/shared/threadSort.ts:34-43`):
+ * For wire-parsed cards (`hasParsedPromptTimestamp == true`), strictly returns `lastPromptEpochMs ?: 0L`
+ * and NEVER falls back to `lastActivityAt` / `updatedAt`. Synthetic test fixtures without wire metadata
+ * fall back to `createdAtEpochMs ?: updatedEpochMs`.
+ */
+internal fun resolvePromptTimestampMs(thread: ThreadSummary, meta: ThreadListItemMetadata?): Long = when {
+    meta?.hasParsedPromptTimestamp == true -> meta.lastPromptEpochMs ?: 0L
+    meta?.lastPromptEpochMs != null -> meta.lastPromptEpochMs
+    else -> meta?.createdAtEpochMs ?: thread.updatedEpochMs
+}
+
+/** RN `activeThreadAnchorTimestampMs` (`threadSort.ts:183-192`): `max(lastPromptAt, unsettledAt)`. */
+internal fun resolveActiveAnchorTimestampMs(thread: ThreadSummary, meta: ThreadListItemMetadata?): Long =
+    maxOf(resolvePromptTimestampMs(thread, meta), meta?.unsettledEpochMs ?: 0L)
+
+/** RN `sortPinnedThreadsByOrderKey` (`threadSort.ts:382-388`): keyless pinned rows sort by `createdAt` desc. */
+internal fun resolvePinnedCreatedTimestampMs(thread: ThreadSummary, meta: ThreadListItemMetadata?): Long = when {
+    meta?.hasParsedPromptTimestamp == true -> meta.createdAtEpochMs ?: 0L
+    meta?.createdAtEpochMs != null -> meta.createdAtEpochMs
+    else -> thread.updatedEpochMs
+}
+
+/**
+ * RN `staysFoldedUnderLauncher` (`packages/shared/src/threadLaunchState.ts:95-104`):
+ * Live work under a snoozed launcher, or unsettled finished/unread work under a settled launcher,
+ * keeps its own top-level row so nothing hides and settled parents are never falsely promoted.
+ */
+internal fun staysFoldedUnderLauncher(
+    childLift: ThreadListV2LaunchLift?,
+    childSettled: Boolean,
+    launcherSnoozed: Boolean,
+    launcherSettled: Boolean,
+): Boolean {
+    if (childLift != null && launcherSnoozed) return false
+    val finished = childLift == null || childLift == ThreadListV2LaunchLift.UNSEEN
+    return !(finished && launcherSettled && !childSettled)
+}
+
+internal fun moreUrgentLaunchLift(
+    left: ThreadListV2LaunchLift?,
+    right: ThreadListV2LaunchLift?,
+): ThreadListV2LaunchLift? = when {
+    left == null -> right
+    right == null -> left
+    left.ordinal <= right.ordinal -> left
+    else -> right
+}
+
+internal fun ownLaunchLiftFor(
+    thread: ThreadSummary,
+    meta: ThreadListItemMetadata?,
+    canFoldUnseen: Boolean,
+    nowEpochMs: Long,
+): ThreadListV2LaunchLift? {
+    val status = resolveRawStatus(thread, meta)
+    return when {
+        status == ThreadListStatus.APPROVAL -> ThreadListV2LaunchLift.APPROVAL
+        status == ThreadListStatus.INPUT -> ThreadListV2LaunchLift.INPUT
+        status == ThreadListStatus.WORKING || status == ThreadListStatus.WAITING -> ThreadListV2LaunchLift.WORKING
+        canFoldUnseen && !isThreadSnoozed(thread, meta, nowEpochMs) && (isThreadUnread(thread, meta) || isThreadWoke(meta)) ->
+            ThreadListV2LaunchLift.UNSEEN
+        else -> null
+    }
+}
+
 internal fun resolvePriorityRank(
     thread: ThreadSummary,
     meta: ThreadListItemMetadata?,
     lift: ThreadListV2LaunchLift?,
 ): Int? {
     val status = liftStatus(resolveRawStatus(thread, meta), lift)
+    if (status == ThreadListStatus.APPROVAL || status == ThreadListStatus.INPUT) return 0
+    if (meta?.isRemoteDelegatedChild == true) return null
     return when {
-        status == ThreadListStatus.APPROVAL || status == ThreadListStatus.INPUT -> 0
         status == ThreadListStatus.WORKING || status == ThreadListStatus.WAITING -> 1
-        status == ThreadListStatus.FAILED ||
+        (status == ThreadListStatus.FAILED && !isThreadSettled(thread, meta)) ||
             isThreadUnread(thread, meta) ||
             isThreadWoke(meta) ||
             lift == ThreadListV2LaunchLift.UNSEEN -> 2

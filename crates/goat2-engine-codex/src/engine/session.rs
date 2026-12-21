@@ -357,7 +357,7 @@ impl EngineSession for CodexSession {
     }
 
     async fn read_item(&self, locator: &EngineItemLocator) -> Result<TurnItem, EngineError> {
-        // One item of one turn (app-server thread/items/read, schema codex-0.167.0
+        // One item of one turn (app-server thread/items/read, schema codex-0.179.0
         // v2/ThreadItemsReadParams.json), not the whole history (thread/read includeTurns,
         // deprecated for paginated threads; lane B review). Deadline: transport::deadline_for.
         let fail = |what: &str| EngineError::Transport(what.to_string());

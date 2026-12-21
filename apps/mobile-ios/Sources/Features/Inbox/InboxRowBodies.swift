@@ -17,6 +17,7 @@ func inboxBodyShowsPausedLine(presentation: InboxBodyPresentation) -> Bool {
 /// Expanded row bodies for the five RN kinds (`InboxTabScreen.tsx` accordion).
 struct InboxExpandedBody: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable var viewModel: InboxViewModel
     let item: InboxDecisionItem
     let queue: [InboxDecisionItem]
@@ -81,7 +82,7 @@ struct InboxExpandedBody: View {
                         .foregroundStyle(palette.foreground.color)
                 } else if presentation == .focus {
                     // RN Focus wraps the questions in an "Answer to continue" card (InboxTabScreen.tsx:1150-1154).
-                    Text("Answer to continue")
+                    Text(GoatL10n.string(.inboxAnswerToContinue, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                         .font(.system(size: 18, weight: .semibold))
                         .foregroundStyle(palette.foreground.color)
                 }
@@ -101,7 +102,7 @@ struct InboxExpandedBody: View {
             if presentation == .row {
                 // RN secondary text link (InboxTabScreen.tsx:1574-1584); Focus has its own Open thread button.
                 Button(action: onOpenThread) {
-                    Text("Open thread")
+                    Text(GoatL10n.string(.threadsOpen, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                         .font(.system(size: 12, weight: .medium))
                         .underline()
                         .foregroundStyle(palette.foregroundMuted.color)
@@ -125,7 +126,7 @@ struct InboxExpandedBody: View {
                     Image(systemName: "exclamationmark.shield")
                         .font(.system(size: 13))
                         .accessibilityHidden(true)
-                    Text("Approval needed")
+                    Text(GoatL10n.string(.inboxApprovalNeeded, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                         .font(.system(size: 13, weight: .medium))
                         .accessibilityAddTraits(.isHeader)
                 }

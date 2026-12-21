@@ -53,6 +53,7 @@ pub(crate) mod ops_upload;
 mod ops_upload_tests;
 pub(crate) mod ops_wait;
 pub(crate) mod outcome;
+pub mod paint_guard;
 pub(crate) mod pdf_text;
 pub(crate) mod pierce;
 pub(crate) mod png_mask;
@@ -61,6 +62,9 @@ pub(crate) mod port;
 pub use port::{DirectCdpConfig, DirectCdpTabPort};
 #[cfg(test)]
 mod e1_abstraction_tests;
+pub mod presence_lease;
+#[cfg(test)]
+mod presence_paint_tests;
 pub(crate) mod process;
 pub(crate) mod profile_lock;
 pub(crate) mod redact;
@@ -104,6 +108,16 @@ pub use download_filename::{MAX_DOWNLOAD_FILENAME_BYTES, sanitize_download_filen
 pub use lifecycle::{
     ChromeExtensionLifecycle, ExternalTabSummary, HeadlessChromiumLifecycle, LifecycleError,
     TabLifecycleAdapter,
+};
+pub use paint_guard::{
+    PaintReadiness, TabPaintSnapshot, TabPaintState, UNPAINTED_TAB_CODE, UnpaintedReason,
+    UnpaintedTabError, evaluate_paint_readiness, parse_layout_viewport_metrics,
+    parse_paint_probe_result,
+};
+pub use presence_lease::{
+    BrowserPresenceLease, BrowserPresenceLeaseRegistry, DEFAULT_PRESENCE_LEASE_TTL, LeaseOwnerKind,
+    MAX_PRESENCE_LEASE_TTL, MAX_PRESENCE_LEASES, MIN_PRESENCE_LEASE_TTL,
+    PRESENCE_LEASE_CONFLICT_CODE, PresenceLeaseConfig, PresenceLeaseError,
 };
 pub use sensitive_redaction::{SNAPSHOT_REDACTED, redact_snapshot_form_value};
 pub use stability::{BrowserOwnership, TabLiveness};

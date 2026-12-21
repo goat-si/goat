@@ -1,5 +1,8 @@
 package si.goat.mobile.features.usage
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
@@ -70,7 +73,7 @@ fun UsageLimitsPane(
     if (state.isNotAttached || (!state.errorMessage.isNullOrBlank() && state.snapshot == null)) {
         UsageCenteredMessage(
             message = state.limitsEmptyMessage ?: GoatCoreClient.USAGE_NOT_ATTACHED_REASON,
-            actionLabel = if (!state.isNotAttached && onRetry != null) "Retry" else null,
+            actionLabel = if (!state.isNotAttached && onRetry != null) stringResource(R.string.action_retry) else null,
             onAction = if (!state.isNotAttached) onRetry else null,
             modifier = modifier.fillMaxSize(),
         )
@@ -478,7 +481,7 @@ private fun PeerLimitsSection(peer: UsagePeerMachine, nowEpochMs: Long) {
         )
         if (!peer.online || peer.limitGroups.isEmpty()) {
             Text(
-                text = if (peer.online) "No reading" else "Offline",
+                text = if (peer.online) "No reading" else stringResource(R.string.common_offline),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.foregroundMuted,
                 modifier = Modifier.padding(horizontal = 4.dp),

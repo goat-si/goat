@@ -66,50 +66,58 @@ public enum SettingsRouteName: String, CaseIterable, Sendable, Hashable {
     case settingsUsage = "SettingsUsage"
     case settingsUsageAccount = "SettingsUsageAccount"
 
-    /// Header title. Where the RN screen sets its own title it wins over the Stack option
+    /// Header title resolved for `locale` (defaulting to `GoatL10n.activeLocale`).
+    /// Where the RN screen sets its own title it wins over the Stack option
     /// (SettingsEnvironments shows "Machines", SettingsEnvironmentsRouteScreen.tsx:292).
     public var title: String {
+        localizedTitle()
+    }
+
+    public func localizedTitle(locale: Locale? = nil) -> String {
+        let effectiveLocale = locale ?? GoatL10n.activeLocale
+        let isKo = GoatL10n.isKoreanLocale(effectiveLocale)
+        func l10n(_ key: GoatL10nKey) -> String { GoatL10n.string(key, locale: effectiveLocale) }
         switch self {
-        case .settings: "Settings"
-        case .settingsAccount: "Account"
-        case .settingsAccountDelete: "Delete account"
-        case .settingsEnvironments: "Machines"
-        case .settingsEnvironmentDetail: "Environment"
-        case .settingsEnvironmentNew: "Add Environment"
-        case .settingsHubNodes: "Hub devices"
-        case .settingsNotifications: "Notifications"
-        case .settingsAppearance: "Appearance"
-        case .settingsLanguage: "Language"
-        case .settingsNavigation: "Navigation tabs"
-        case .settingsKeyboard: "Keyboard"
-        case .settingsMicrophone: "Microphone"
-        case .settingsGoatBot: "GOAT Bot"
-        case .settingsChannels: "Channels"
-        case .settingsConnectors: "Connectors"
-        case .settingsDecisionInbox: "Decision inbox"
-        case .settingsScheduledTasks: "Scheduled Tasks"
-        case .settingsScheduledTaskNew: "New scheduled task"
-        case .settingsScheduledTaskEdit: "Edit scheduled task"
-        case .settingsScheduledTaskModel: ""
-        case .settingsProjectOverview: "Project overview"
-        case .settingsOrganization, .settingsProjectGrouping: "Project grouping"
-        case .settingsThreads: "Thread behavior"
-        case .settingsFollowUp: "Follow-ups"
-        case .settingsArchive: "Archived threads"
-        case .settingsMemory: "Memory"
-        case .settingsProviderAccounts: "Provider accounts"
-        case .settingsEnvironmentNewThreads: "New threads"
-        case .settingsEnvironmentSourceControl: "Source control"
-        case .settingsEnvironmentAgentBehavior: "Agent behavior"
-        case .settingsEnvironmentMaintenance: "Maintenance"
-        case .settingsAbout: "About GOAT 2"
-        case .settingsClientStorage: "Storage on this device"
-        case .settingsDiagnostics: "Diagnostics"
-        case .settingsOpenSourceLicenses: "Open source licenses"
-        case .settingsOpenSourceLicense: "License notice"
-        case .settingsLegal: "Legal"
-        case .settingsUsage: "Usage"
-        case .settingsUsageAccount: "Account"
+        case .settings: return l10n(.settingsTitle)
+        case .settingsAccount: return l10n(.settingsAccount)
+        case .settingsAccountDelete: return isKo ? "계정 삭제" : "Delete account"
+        case .settingsEnvironments: return l10n(.machinesTitle)
+        case .settingsEnvironmentDetail: return isKo ? "환경" : "Environment"
+        case .settingsEnvironmentNew: return isKo ? "환경 추가" : "Add Environment"
+        case .settingsHubNodes: return isKo ? "허브 기기" : "Hub devices"
+        case .settingsNotifications: return l10n(.notificationsTitle)
+        case .settingsAppearance: return l10n(.settingsAppearance)
+        case .settingsLanguage: return l10n(.settingsLanguage)
+        case .settingsNavigation: return isKo ? "탐색 탭" : "Navigation tabs"
+        case .settingsKeyboard: return isKo ? "키보드" : "Keyboard"
+        case .settingsMicrophone: return isKo ? "마이크" : "Microphone"
+        case .settingsGoatBot: return "GOAT Bot"
+        case .settingsChannels: return isKo ? "채널" : "Channels"
+        case .settingsConnectors: return isKo ? "커넥터" : "Connectors"
+        case .settingsDecisionInbox: return isKo ? "결정 요청함" : "Decision inbox"
+        case .settingsScheduledTasks: return GoatSupportedLocale.resolve(from: effectiveLocale) == .en ? "Scheduled Tasks" : l10n(.fleetScheduledTasks)
+        case .settingsScheduledTaskNew: return isKo ? "새 예약 작업" : "New scheduled task"
+        case .settingsScheduledTaskEdit: return isKo ? "예약 작업 편집" : "Edit scheduled task"
+        case .settingsScheduledTaskModel: return ""
+        case .settingsProjectOverview: return isKo ? "프로젝트 개요" : "Project overview"
+        case .settingsOrganization, .settingsProjectGrouping: return isKo ? "프로젝트 묶기" : "Project grouping"
+        case .settingsThreads: return isKo ? "스레드 동작" : "Thread behavior"
+        case .settingsFollowUp: return isKo ? "후속 메시지" : "Follow-ups"
+        case .settingsArchive: return l10n(.threadsArchivedTitle)
+        case .settingsMemory: return l10n(.memoryTitle)
+        case .settingsProviderAccounts: return isKo ? "공급자 계정" : "Provider accounts"
+        case .settingsEnvironmentNewThreads: return isKo ? "새 스레드" : "New threads"
+        case .settingsEnvironmentSourceControl: return isKo ? "소스 제어" : "Source control"
+        case .settingsEnvironmentAgentBehavior: return isKo ? "에이전트 동작" : "Agent behavior"
+        case .settingsEnvironmentMaintenance: return isKo ? "유지 관리" : "Maintenance"
+        case .settingsAbout: return isKo ? "GOAT 2 정보" : "About GOAT 2"
+        case .settingsClientStorage: return isKo ? "이 기기의 저장 공간" : "Storage on this device"
+        case .settingsDiagnostics: return l10n(.diagnosticsTitle)
+        case .settingsOpenSourceLicenses: return isKo ? "오픈소스 라이선스" : "Open source licenses"
+        case .settingsOpenSourceLicense: return isKo ? "라이선스 고지" : "License notice"
+        case .settingsLegal: return isKo ? "법적 고지" : "Legal"
+        case .settingsUsage: return l10n(.usageTitle)
+        case .settingsUsageAccount: return l10n(.settingsAccount)
         }
     }
 

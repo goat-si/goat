@@ -1,5 +1,8 @@
 package si.goat.mobile.features.devtools.files
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -89,7 +92,7 @@ fun FilesBrowserHeader(
     ) {
         GoatHeaderCircleButton(
             icon = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
-            contentDescription = "Back",
+            contentDescription = stringResource(R.string.library_rn_d894f6cb29f7a3ea),
             onClick = onBack,
         )
 
@@ -98,7 +101,7 @@ fun FilesBrowserHeader(
             verticalArrangement = Arrangement.spacedBy(1.dp),
         ) {
             Text(
-                text = "Files",
+                text = stringResource(R.string.library_rn_cba3e832ece50257),
                 style = GoatType.HeaderTitle,
                 color = colors.foreground,
                 maxLines = 1,
@@ -171,7 +174,7 @@ fun FilesFloatingBottomSearchBar(
                     Box(contentAlignment = Alignment.CenterStart) {
                         if (query.isEmpty()) {
                             Text(
-                                text = "Search files",
+                                text = stringResource(R.string.library_bot_67e51fb7f3d0c0c0),
                                 style = GoatType.Input,
                                 color = colors.foregroundTertiary,
                             )

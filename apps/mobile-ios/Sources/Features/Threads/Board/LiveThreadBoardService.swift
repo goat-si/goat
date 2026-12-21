@@ -42,15 +42,23 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
         wireBoardBrokerLifecycleCallbacks(live: live)
 
         let subParams = LiveGoatCoreClientProjections.encodeJSON(["boardId": discoveredBoardID, "v2": true])
-        let subRaw = try? await live.performCanonicalRPC(
-            environmentID: envID, method: "subscribe_board", paramsJSON: subParams, clientRequestID: nil
-        )
+        let subRaw: String?
+        do {
+            subRaw = try await live.performCanonicalRPC(
+                environmentID: envID, method: "subscribe_board", paramsJSON: subParams, clientRequestID: nil
+            )
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            GoatCoreLog.warning("subscribe_board failed for \(discoveredBoardID): \(error.localizedDescription)")
+            subRaw = nil
+        }
         let subRoot = LiveGoatCoreClientProjections.parseJSONObject(subRaw)
         let subSummary = ((subRoot?["boardSubscription"] as? [String: Any])?["summary"] as? [String: Any]) ?? summaryObj
         let fallbackTitle = (subSummary?["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Thread board"
         let initialHW = LiveGoatCoreClientProjections.uint64Value(subSummary?["highWater"]).map(Int.init) ?? 0
 
-        let loaded = await Self.loadFullBoardSnapshotStatic(
+        let loaded = try await Self.loadFullBoardSnapshotStatic(
             live: live,
             projector: projector,
             environmentID: envID,
@@ -75,43 +83,59 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
                 guard let live else { return }
                 Task.detached(priority: .userInitiated) {
                     let existing = live.frames.botSettings.boardEvents.cachedSnapshot(environmentID: envID, boardID: boardID)
-                    let refreshed = await Self.loadFullBoardSnapshotStatic(
-                        live: live,
-                        projector: projector,
-                        environmentID: envID,
-                        boardID: boardID,
-                        threadID: existing?.threadID ?? "",
-                        fallbackTitle: existing?.title ?? "Thread board"
-                    )
-                    if let scope = refreshed.scope {
-                        self?.scopeLock.withLock { self?.scopeByBoardID[boardID] = scope }
+                    do {
+                        let refreshed = try await Self.loadFullBoardSnapshotStatic(
+                            live: live,
+                            projector: projector,
+                            environmentID: envID,
+                            boardID: boardID,
+                            threadID: existing?.threadID ?? "",
+                            fallbackTitle: existing?.title ?? "Thread board"
+                        )
+                        if let scope = refreshed.scope {
+                            self?.scopeLock.withLock { self?.scopeByBoardID[boardID] = scope }
+                        }
+                        live.frames.botSettings.boardEvents.recordSnapshot(environmentID: envID, snapshot: refreshed.snapshot)
+                        var subPayload: [String: Any] = ["boardId": boardID, "v2": true]
+                        if let epoch = refreshed.epoch, !epoch.isEmpty {
+                            subPayload["epoch"] = epoch
+                            subPayload["afterSeq"] = refreshed.snapshot.highWaterSeq
+                        }
+                        _ = try await live.performCanonicalRPC(
+                            environmentID: envID,
+                            method: "subscribe_board",
+                            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(subPayload),
+                            clientRequestID: nil
+                        )
+                    } catch is CancellationError {
+                        return
+                    } catch {
+                        GoatCoreLog.warning("Board resync failed for \(boardID): \(error.localizedDescription)")
                     }
-                    live.frames.botSettings.boardEvents.recordSnapshot(environmentID: envID, snapshot: refreshed.snapshot)
-                    var subPayload: [String: Any] = ["boardId": boardID, "v2": true]
-                    if let epoch = refreshed.epoch, !epoch.isEmpty {
-                        subPayload["epoch"] = epoch
-                        subPayload["afterSeq"] = refreshed.snapshot.highWaterSeq
-                    }
-                    _ = try? await live.performCanonicalRPC(
-                        environmentID: envID,
-                        method: "subscribe_board",
-                        paramsJSON: LiveGoatCoreClientProjections.encodeJSON(subPayload),
-                        clientRequestID: nil
-                    )
                 }
             },
             onLastSubscriberRemoved: { [weak live, weak self] envID, boardID in
                 if let scope = self?.scopeLock.withLock({ self?.scopeByBoardID.removeValue(forKey: boardID) }) {
-                    _ = try? projector.removeScope(scope: scope)
+                    do {
+                        _ = try projector.removeScope(scope: scope)
+                    } catch {
+                        GoatCoreLog.warning("Board projector removeScope failed for \(boardID): \(error.localizedDescription)")
+                    }
                 }
                 guard let live else { return }
                 Task.detached(priority: .utility) {
-                    _ = try? await live.performCanonicalRPC(
-                        environmentID: envID,
-                        method: "unsubscribe_board",
-                        paramsJSON: LiveGoatCoreClientProjections.encodeJSON(["boardId": boardID]),
-                        clientRequestID: nil
-                    )
+                    do {
+                        _ = try await live.performCanonicalRPC(
+                            environmentID: envID,
+                            method: "unsubscribe_board",
+                            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(["boardId": boardID]),
+                            clientRequestID: nil
+                        )
+                    } catch is CancellationError {
+                        return
+                    } catch {
+                        GoatCoreLog.warning("unsubscribe_board failed for \(boardID): \(error.localizedDescription)")
+                    }
                 }
             }
         )
@@ -126,36 +150,45 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
         fallbackTitle: String,
         initialHighWater: Int = 0,
         summaryObj: [String: Any]? = nil
-    ) async -> (snapshot: ThreadBoardSnapshot, epoch: String?, scope: ThreadBoardProjectorScope?) {
+    ) async throws -> (snapshot: ThreadBoardSnapshot, epoch: String?, scope: ThreadBoardProjectorScope?) {
         func unwrapResult(_ raw: String?) -> [String: Any]? {
             guard let root = LiveGoatCoreClientProjections.parseJSONObject(raw) else { return nil }
             let actionRes = (root["boardAction"] as? [String: Any]) ?? root
             return (actionRes["result"] as? [String: Any]) ?? actionRes
         }
 
-        let membersObj = unwrapResult(try? await live.performCanonicalRPC(
+        let membersRaw = try await live.performCanonicalRPC(
             environmentID: envID, method: "board_action",
             paramsJSON: LiveGoatCoreClientProjections.encodeJSON([
                 "action": ["action": "members", "input": ["boardId": discoveredBoardID]],
             ]),
             clientRequestID: UUID().uuidString
-        ))
-        let readObj = unwrapResult(try? await live.performCanonicalRPC(
+        )
+        guard let membersObj = unwrapResult(membersRaw) else {
+            throw GoatCoreError.rpcFailure(message: "Invalid board members response for '\(discoveredBoardID)'.")
+        }
+        let readRaw = try await live.performCanonicalRPC(
             environmentID: envID, method: "board_action",
             paramsJSON: LiveGoatCoreClientProjections.encodeJSON([
                 "action": ["action": "read", "input": ["boardId": discoveredBoardID]],
             ]),
             clientRequestID: UUID().uuidString
-        ))
-        let planResultObj = unwrapResult(try? await live.performCanonicalRPC(
+        )
+        guard let readObj = unwrapResult(readRaw) else {
+            throw GoatCoreError.rpcFailure(message: "Invalid board read response for '\(discoveredBoardID)'.")
+        }
+        let planRaw = try await live.performCanonicalRPC(
             environmentID: envID, method: "board_action",
             paramsJSON: LiveGoatCoreClientProjections.encodeJSON([
                 "action": ["action": "plan_read", "input": ["boardId": discoveredBoardID]],
             ]),
             clientRequestID: UUID().uuidString
-        ))
+        )
+        guard let planResultObj = unwrapResult(planRaw) else {
+            throw GoatCoreError.rpcFailure(message: "Invalid board plan response for '\(discoveredBoardID)'.")
+        }
 
-        let boardEpoch = (readObj?["epoch"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let boardEpoch = (readObj["epoch"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             .nilIfEmpty
         let scope = boardEpoch.map {
             ThreadBoardProjectorScope(
@@ -168,10 +201,12 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
         }
 
         // Route canonical BoardSnapshotJson through Rust `BoardProjectorHandle` when available.
-        if let scope, let readObj {
-            var envelope: [String: Any] = ["read": readObj]
-            if let membersObj { envelope["members"] = membersObj }
-            if let planResultObj { envelope["plan"] = planResultObj }
+        if let scope {
+            var envelope: [String: Any] = [
+                "read": readObj,
+                "members": membersObj,
+                "plan": planResultObj,
+            ]
             if let summaryObj { envelope["summary"] = summaryObj }
             if let resolvedReceipts = readObj["resolvedReceipts"] as? [[String: Any]], !resolvedReceipts.isEmpty {
                 envelope["receipts"] = resolvedReceipts
@@ -192,27 +227,27 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
         }
 
         // Fallback projection delegating to shared `MobileWireBoardProjector` decoders.
-        let members = ((membersObj?["members"] as? [[String: Any]]) ?? []).compactMap(MobileWireBoardProjector.decodeMember)
+        let members = ((membersObj["members"] as? [[String: Any]]) ?? []).compactMap(MobileWireBoardProjector.decodeMember)
         let membersByID = Dictionary(uniqueKeysWithValues: members.map { ($0.id, $0) })
-        let channelNames = ((membersObj?["channels"] as? [[String: Any]]) ?? [])
+        let channelNames = ((membersObj["channels"] as? [[String: Any]]) ?? [])
             .compactMap { $0["name"] as? String }.filter { !$0.isEmpty }
-        let resolvedIDs = Set(((readObj?["resolvedReceipts"] as? [[String: Any]]) ?? []).compactMap { receipt -> String? in
+        let resolvedIDs = Set(((readObj["resolvedReceipts"] as? [[String: Any]]) ?? []).compactMap { receipt -> String? in
             guard let id = receipt["eventId"] as? String, !id.isEmpty,
                   ((receipt["state"] as? String)?.lowercased() ?? "resolved") == "resolved" else { return nil }
             return id
         })
-        let rawEvents = (readObj?["events"] as? [[String: Any]]) ?? []
+        let rawEvents = (readObj["events"] as? [[String: Any]]) ?? []
         let untrustedIDs = MobileWireBoardProjector.extractUntrustedEventIDs(from: rawEvents)
         let posts = rawEvents.compactMap {
             MobileWireBoardProjector.decodeEvent(
                 $0, membersByID: membersByID, resolvedEventIDs: resolvedIDs, untrustedEventIDs: untrustedIDs
             )
         }
-        let parsedPlan = (planResultObj?["plan"] as? [String: Any]).map(MobileWireBoardProjector.decodePlan)
+        let parsedPlan = (planResultObj["plan"] as? [String: Any]).map(MobileWireBoardProjector.decodePlan)
             ?? (goal: nil, outcomes: [])
         let hw = max(
             initialHighWater,
-            LiveGoatCoreClientProjections.uint64Value(readObj?["highWater"]).map(Int.init) ?? 0,
+            LiveGoatCoreClientProjections.uint64Value(readObj["highWater"]).map(Int.init) ?? 0,
             posts.map(\.seq).max() ?? 0
         )
         let snapshot = ThreadBoardSnapshot(
@@ -313,7 +348,7 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
     public func markRead(boardID: String, seq: Int) async throws {
         // `BoardWsAction` has no wire `mark_read`; advance the local Rust `BoardProjectorHandle` watermark.
         guard seq > 0, let scope = scopeLock.withLock({ scopeByBoardID[boardID] }) else { return }
-        _ = try? projector.markRead(scope: scope, seq: UInt64(seq))
+        _ = try projector.markRead(scope: scope, seq: UInt64(seq))
     }
 
     public func subscribeUpdates(boardID: String) async -> AsyncStream<ThreadBoardLiveUpdate> {

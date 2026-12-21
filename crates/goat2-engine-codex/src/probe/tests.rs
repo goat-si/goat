@@ -686,6 +686,64 @@ fn gcp_account_and_science_plan_labels_are_mapped() {
         account::plan_label(Some("sci_plus")),
         Some("ChatGPT Science Plus Subscription")
     );
+    for plan in ["hc_consumption", "law", "finserv"] {
+        assert_eq!(
+            account::plan_label(Some(plan)),
+            Some("ChatGPT Enterprise Subscription"),
+            "0.179.0 enterprise plan {plan} should map to enterprise label"
+        );
+    }
+    assert_eq!(account::plan_label(Some("future_unknown_plan")), None);
+}
+
+#[test]
+fn codex_0_179_0_account_user_id_and_model_daybreak_availability_decode_cleanly() {
+    let account_resp = json!({
+        "account": {
+            "type": "chatgpt",
+            "email": "user@example.com",
+            "planType": "finserv",
+            "workspaceName": "Enterprise Workspace"
+        },
+        "requiresOpenaiAuth": true,
+        "userId": "user_0179_abc"
+    });
+    assert!(wire::decodes_as::<wire::AccountResponseShape>(&account_resp).is_ok());
+    let parsed_account: AccountResponse = serde_json::from_value(account_resp).unwrap();
+    let (_state, auth, _err) =
+        account::account_status(&parsed_account, None, LoginHint::Instance, false);
+    assert_eq!(auth.plan_tier.as_deref(), Some("finserv"));
+    assert_eq!(
+        auth.label.as_deref(),
+        Some("ChatGPT Enterprise Subscription")
+    );
+
+    let model_raw = json!({
+        "id": "gpt-6-daybreak",
+        "model": "gpt-6-daybreak",
+        "displayName": "gpt-6-daybreak",
+        "description": "Model with 0.179.0 daybreakAvailability",
+        "hidden": false,
+        "isDefault": false,
+        "defaultReasoningEffort": "medium",
+        "supportedReasoningEfforts": [
+            {"reasoningEffort": "medium", "description": "Medium"}
+        ],
+        "availableAccessPrograms": {
+            "cyber": ["standard", "daybreakBlue"],
+            "daybreakAvailability": "enrollmentRequired"
+        }
+    });
+    assert!(wire::decodes_as::<models::ModelShape>(&model_raw).is_ok());
+    let model = models::model_from_codex(&model_raw).expect("mapped model");
+    let cyber = model
+        .capabilities
+        .as_ref()
+        .and_then(|c| c.option_descriptors.as_deref())
+        .unwrap_or_default()
+        .iter()
+        .find(|d| matches!(d, ProviderOptionDescriptor::Select { id, .. } if id == "cyberAccessProgram"));
+    assert!(cyber.is_some(), "cyberAccessProgram descriptor preserved");
 }
 
 #[test]

@@ -16,6 +16,7 @@ public final class SettingsHubNodesViewModel {
     @ObservationIgnored private let service: any SettingsHubNodesServing
     @ObservationIgnored private let canOpen: @MainActor (SettingsRouteName) -> Bool
     @ObservationIgnored private let onOpen: @MainActor (SettingsRouteRequest) -> Void
+    @ObservationIgnored private var refreshGeneration: Int = 0
 
     public init(
         service: any SettingsHubNodesServing,
@@ -50,41 +51,59 @@ public final class SettingsHubNodesViewModel {
     }
 
     public func load() async {
+        refreshGeneration &+= 1
+        let generation = refreshGeneration
         loading = true
         actionError = nil
+        defer {
+            if refreshGeneration == generation {
+                loading = false
+            }
+        }
         targets = await service.loadTargets()
+        guard refreshGeneration == generation else { return }
         if selectedHubID == nil {
             selectedHubID = (targets.first(where: \.connected) ?? targets.first)?.id
         }
         await refreshSelectedHub()
-        loading = false
     }
 
     public func selectHub(_ id: String) async {
         selectedHubID = id
+        if snapshot?.hubID != id {
+            snapshot = nil
+        }
         await refreshSelectedHub()
     }
 
     public func refreshSelectedHub() async {
-        guard let target = selectedTarget else {
+        refreshGeneration &+= 1
+        let generation = refreshGeneration
+        guard let target = selectedTarget, target.connected else {
             snapshot = nil
-            return
-        }
-        guard target.connected else {
-            snapshot = nil
+            loading = false
             return
         }
         loading = true
         actionError = nil
+        defer {
+            if refreshGeneration == generation {
+                loading = false
+            }
+        }
         do {
             let loaded = try await service.loadSnapshot(hubID: target.id, hubLabel: target.label, hubConnected: target.connected)
-            guard selectedTarget?.id == target.id else { return }
+            guard refreshGeneration == generation, selectedTarget?.id == target.id else { return }
             snapshot = loaded
+        } catch is CancellationError {
+            guard refreshGeneration == generation, selectedTarget?.id == target.id else { return }
+            if snapshot == nil {
+                actionError = GoatL10n.string(.errorRequestTimedOut)
+            }
         } catch {
-            guard selectedTarget?.id == target.id else { return }
+            guard refreshGeneration == generation, selectedTarget?.id == target.id else { return }
             actionError = SettingsHostErrorText.message(error)
         }
-        loading = false
     }
 
     public func scanNewQR() {
@@ -172,8 +191,19 @@ public final class SettingsHubNodesViewModel {
 
     public func dismissNotice(_ noticeID: String) async {
         guard let hubID = snapshot?.hubID else { return }
+        let removedIndex = snapshot?.importNotices.firstIndex(where: { $0.id == noticeID })
+        let removedNotice = removedIndex.flatMap { snapshot?.importNotices[$0] }
         snapshot?.importNotices.removeAll { $0.id == noticeID }
-        try? await service.dismissNotice(hubID: hubID, noticeID: noticeID)
+        do {
+            try await service.dismissNotice(hubID: hubID, noticeID: noticeID)
+        } catch {
+            if let removedNotice, snapshot?.hubID == hubID,
+               snapshot?.importNotices.contains(where: { $0.id == removedNotice.id }) == false {
+                let insertAt = min(removedIndex ?? 0, snapshot?.importNotices.count ?? 0)
+                snapshot?.importNotices.insert(removedNotice, at: insertAt)
+            }
+            actionError = SettingsHostErrorText.message(error)
+        }
     }
 
     public func setChildOptIn(nodeID: String, enabled: Bool) async {

@@ -625,7 +625,22 @@ private fun WorkspacePhoneHome(
     )
     val onComposer: () -> Unit = {
         when (composer) {
-            DockComposer.MESSAGE_GOAT -> navigator.selectDetail(GoatRoute.GoatBot())
+            DockComposer.MESSAGE_GOAT -> {
+                val rosterSnap = (coreClient as? si.goat.mobile.features.bots.GoatBotRosterClient)?.botRoster?.value
+                val ws = coreClient.workspace.value
+                val mainEntry = rosterSnap?.entries?.firstOrNull { it.isMain }
+                val (resolvedBotId, resolvedEnvId) = if (mainEntry != null && !rosterSnap.environmentId.isNullOrBlank()) {
+                    mainEntry.id.takeIf { it.isNotBlank() } to rosterSnap.environmentId
+                } else {
+                    val mainSummary = ws.bots.firstOrNull { it.isMain && !it.rosterEnvironmentId.isNullOrBlank() }
+                        ?: ws.bots.firstOrNull { it.isMain }
+                    val env = mainSummary?.rosterEnvironmentId?.takeIf { it.isNotBlank() }
+                        ?: rosterSnap?.environmentId?.takeIf { it.isNotBlank() }
+                        ?: ws.hosts.firstOrNull { it.isActive && it.isOnline }?.id
+                    mainSummary?.id?.takeIf { it.isNotBlank() } to env
+                }
+                navigator.selectDetail(GoatRoute.GoatBot(resolvedBotId, resolvedEnvId))
+            }
             DockComposer.NEW_THREAD -> hooks.startNewTask?.invoke()
             DockComposer.NEW_TERMINAL -> hooks.openTerminalLauncher?.invoke()
             null -> Unit

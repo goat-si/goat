@@ -468,30 +468,38 @@ pub async fn handle_peer_rpc_with_access(
         body,
         brain_fence,
     } = req;
+    let meta = goat2_host_peer::audit::peer_rpc_audit_metadata(&body);
+    let role = access.and_then(|a| a.member_role(&peer.node_id));
     // From the Pool's main bot an agent write runs only when this machine's Pool record confirms
-    // the sender's brain fence now, and then inside that confirmation's deadline (a request
-    // without one runs as before).
-    let mut deadline = None;
-    if body.is_agent_write() {
-        // The bot runtime resolves the Pen-proved sender to its machine in the Pool record (#6312).
-        let verdict =
-            host.bot_runtime()
-                .verify_peer_fence(host, &peer.node_id, brain_fence.as_ref());
-        match verdict.await {
-            Ok(confirmed) => deadline = confirmed,
-            Err(refusal) => {
-                let (code, reason, retryable) = refusal.wire();
-                return PeerRpcResponse::err(req_id, code, reason, refusal.to_string(), retryable);
-            }
-        }
-    }
-    let handled = route_peer_rpc_body(host, peer, req_id, body, access);
-    match deadline {
-        Some(deadline) => {
+    // the sender's brain fence now, and then inside that confirmation's deadline.
+    let fence_verdict = if body.is_agent_write() {
+        host.bot_runtime()
+            .verify_peer_fence(host, &peer.node_id, brain_fence.as_ref())
+            .await
+    } else {
+        Ok(None)
+    };
+    let resp = match fence_verdict {
+        Ok(Some(deadline)) => {
             goat2_host_ports::brain_deadline::CALL_BRAIN_DEADLINE
-                .scope(deadline, handled)
+                .scope(
+                    deadline,
+                    route_peer_rpc_body(host, peer, req_id, body, access),
+                )
                 .await
         }
-        None => handled.await,
-    }
+        Ok(None) => route_peer_rpc_body(host, peer, req_id, body, access).await,
+        Err(refusal) => {
+            let (code, reason, retryable) = refusal.wire();
+            PeerRpcResponse::err(req_id, code, reason, refusal.to_string(), retryable)
+        }
+    };
+    goat2_host_peer::audit::record_peer_rpc_audit(
+        &host.inner.opts.data_dir,
+        &peer.node_id,
+        role,
+        &meta,
+        &resp,
+    );
+    resp
 }

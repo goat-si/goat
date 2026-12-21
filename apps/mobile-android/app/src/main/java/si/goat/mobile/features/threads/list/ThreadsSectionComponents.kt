@@ -215,11 +215,11 @@ internal fun ThreadListV2LaunchGroupRow(
                     horizontalArrangement = Arrangement.spacedBy(3.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    entry.states.forEach { state ->
+                    entry.states.take(8).forEach { state ->
                         val dotColor = when (state) {
                             ThreadListV2LaunchChildState.WORKING -> colors.foregroundMuted
                             ThreadListV2LaunchChildState.ATTENTION -> colors.focus
-                            ThreadListV2LaunchChildState.FINISHED -> colors.foregroundTertiary
+                            ThreadListV2LaunchChildState.FINISHED -> colors.statusOnline
                         }
                         Box(
                             modifier = Modifier

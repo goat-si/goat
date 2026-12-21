@@ -53,6 +53,7 @@ internal class LiveGoatCoreClientActions(
             targetEnvironmentId = envId,
             remoteMachineNodeId = meta?.remoteMachineNodeId,
             remoteMachineName = meta?.remoteMachineName,
+            wireRemoteMachineNodeId = meta?.wireRemoteMachineNodeId,
         )
         val params = JSONObject().apply {
             put("threadId", rawThreadId); put("requestId", requestId); put("outcome", if (approve) "accept" else "decline")
@@ -78,6 +79,7 @@ internal class LiveGoatCoreClientActions(
             targetEnvironmentId = envId,
             remoteMachineNodeId = meta?.remoteMachineNodeId,
             remoteMachineName = meta?.remoteMachineName,
+            wireRemoteMachineNodeId = meta?.wireRemoteMachineNodeId,
         )
         val params = JSONObject().apply {
             put("threadId", rawThreadId)

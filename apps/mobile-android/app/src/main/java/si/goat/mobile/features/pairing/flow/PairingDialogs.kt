@@ -4,6 +4,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
 import si.goat.mobile.designsystem.theme.GoatTheme
 
 /** The RN `Dialog.alert` / `Dialog.confirm` calls of the pairing page, as Material alert dialogs (Dialog.android.tsx). */
@@ -22,24 +24,24 @@ internal fun PairingDialogs(
             message = "The new hub is connected. ${dialog.notice}",
             dismissLabel = "Keep ${dialog.hubLabel}",
             onDismiss = { onConfirmRemoveOldHub(false) },
-            confirmLabel = "Remove",
+            confirmLabel = stringResource(R.string.action_remove),
             destructive = true,
             onConfirm = { onConfirmRemoveOldHub(true) },
         )
         is PairingDialog.ClientNotSupported -> PairingAlert(
-            title = "Client not supported",
+            title = stringResource(R.string.threads_empty_unsupported_title),
             message = dialog.message,
             dismissLabel = null,
             onDismiss = onDismiss,
-            confirmLabel = "OK",
+            confirmLabel = stringResource(R.string.action_ok),
             onConfirm = onDismiss,
         )
         PairingDialog.CameraAccessNeeded -> PairingAlert(
-            title = "Camera access needed",
-            message = "Camera access was denied for this app. Open Settings to enable it.",
-            dismissLabel = "Cancel",
+            title = stringResource(R.string.a8_composer_camera_access_needed_title),
+            message = stringResource(R.string.a8_composer_camera_denied_message),
+            dismissLabel = stringResource(R.string.action_cancel),
             onDismiss = onDismiss,
-            confirmLabel = "Open Settings",
+            confirmLabel = stringResource(R.string.a8_composer_open_settings),
             onConfirm = onOpenSettings,
         )
         is PairingDialog.CancelPairing -> PairingAlert(
@@ -51,7 +53,7 @@ internal fun PairingDialogs(
             },
             dismissLabel = "Keep waiting",
             onDismiss = onDismiss,
-            confirmLabel = "Cancel pairing",
+            confirmLabel = stringResource(R.string.pairing_cancel),
             destructive = true,
             onConfirm = onConfirmCancelPairing,
         )

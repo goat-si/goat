@@ -241,6 +241,121 @@ fn secure_children(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// True when `meta` (from `std::fs::symlink_metadata`) describes a symbolic link or, on Windows,
+/// any reparse point (including directory junctions).
+pub fn is_link_or_reparse_point(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    meta.file_type().is_symlink()
+}
+
+/// True when `a` and `b` name the exact same underlying filesystem object (e.g. the same path or
+/// two hard links to the same inode / NTFS file index), without following symlinks or Windows
+/// reparse points. Returns `Ok(false)` when either path does not exist.
+pub fn same_file_identity(a: &Path, b: &Path) -> io::Result<bool> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let meta_a = match std::fs::symlink_metadata(a) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(err) => return Err(err),
+        };
+        let meta_b = match std::fs::symlink_metadata(b) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(err) => return Err(err),
+        };
+        Ok(meta_a.dev() == meta_b.dev() && meta_a.ino() == meta_b.ino())
+    }
+    #[cfg(windows)]
+    {
+        let Some(handle_a) = open_windows_file_handle(a)? else {
+            return Ok(false);
+        };
+        let Some(handle_b) = open_windows_file_handle(b)? else {
+            return Ok(false);
+        };
+        // Keep both handles open simultaneously so Windows guarantees file index uniqueness.
+        let id_a = windows_handle_identity(&handle_a)?;
+        let id_b = windows_handle_identity(&handle_b)?;
+        Ok(id_a == id_b)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = b;
+        Err(unsupported(a))
+    }
+}
+
+#[cfg(windows)]
+fn open_windows_file_handle(path: &Path) -> io::Result<Option<std::os::windows::io::OwnedHandle>> {
+    use std::os::windows::{
+        ffi::OsStrExt,
+        io::{FromRawHandle, OwnedHandle},
+    };
+    use windows_sys::Win32::{
+        Foundation::INVALID_HANDLE_VALUE,
+        Storage::FileSystem::{
+            CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+            FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+        },
+    };
+
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: `wide` is NUL-terminated and outlives the call; null security attributes and
+    // template handle are allowed. Access 0 queries file metadata without requiring read/write
+    // rights or following reparse points.
+    let handle = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
+            std::ptr::null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        let err = io::Error::last_os_error();
+        if err.kind() == io::ErrorKind::NotFound {
+            return Ok(None);
+        }
+        return Err(err);
+    }
+    // SAFETY: `handle` is a valid Win32 handle exclusively owned by `OwnedHandle`.
+    Ok(Some(unsafe { OwnedHandle::from_raw_handle(handle) }))
+}
+
+#[cfg(windows)]
+fn windows_handle_identity(
+    handle: &std::os::windows::io::OwnedHandle,
+) -> io::Result<(u32, u32, u32)> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+
+    // SAFETY: zero-initialized `BY_HANDLE_FILE_INFORMATION` is valid for Win32 out-parameter use.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: `handle` is an open handle and `info` is a valid writable struct.
+    if unsafe { GetFileInformationByHandle(handle.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((
+        info.dwVolumeSerialNumber,
+        info.nFileIndexHigh,
+        info.nFileIndexLow,
+    ))
+}
+
 fn not_private(path: &Path) -> io::Error {
     io::Error::new(
         io::ErrorKind::PermissionDenied,
@@ -473,5 +588,37 @@ mod tests {
         assert!(create_private_dir_all(&link).is_err());
         assert!(restrict_file(&root.path().join("missing")).is_err());
         assert!(restrict_dir(&root.path().join("missing")).is_err());
+    }
+
+    #[test]
+    fn same_file_identity_distinguishes_hard_links_copies_and_missing_paths() {
+        let root = tempfile::tempdir().unwrap();
+        let orig = root.path().join("orig.txt");
+        let hard = root.path().join("hard.txt");
+        let copy = root.path().join("copy.txt");
+        let missing = root.path().join("missing.txt");
+        std::fs::write(&orig, b"same-bytes").unwrap();
+        std::fs::hard_link(&orig, &hard).unwrap();
+        std::fs::write(&copy, b"same-bytes").unwrap();
+
+        assert!(same_file_identity(&orig, &orig).unwrap());
+        assert!(same_file_identity(&orig, &hard).unwrap());
+        assert!(!same_file_identity(&orig, &copy).unwrap());
+        assert!(!same_file_identity(&orig, &missing).unwrap());
+        assert!(!same_file_identity(&missing, &orig).unwrap());
+        assert!(!is_link_or_reparse_point(
+            &std::fs::symlink_metadata(&orig).unwrap()
+        ));
+
+        #[cfg(unix)]
+        {
+            let sym = root.path().join("sym.txt");
+            std::os::unix::fs::symlink(&orig, &sym).unwrap();
+            assert!(is_link_or_reparse_point(
+                &std::fs::symlink_metadata(&sym).unwrap()
+            ));
+            // Must not follow the symlink to the target.
+            assert!(!same_file_identity(&orig, &sym).unwrap());
+        }
     }
 }

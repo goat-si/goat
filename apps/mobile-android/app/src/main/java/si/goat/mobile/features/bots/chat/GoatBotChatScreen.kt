@@ -1,5 +1,8 @@
 package si.goat.mobile.features.bots.chat
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -330,7 +333,7 @@ private fun GoatBotChatHeader(
         IconButton(onClick = onBack, modifier = Modifier.size(GoatTokens.MinTouchTarget)) {
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                contentDescription = "Back",
+                contentDescription = stringResource(R.string.library_rn_d894f6cb29f7a3ea),
                 tint = colors.foreground,
             )
         }
@@ -441,7 +444,7 @@ private fun GoatBotChatHeader(
             ) {
                 Icon(
                     imageVector = Icons.Outlined.Search,
-                    contentDescription = "Find in chat",
+                    contentDescription = stringResource(R.string.w11f_find_in_chat),
                     tint = colors.foreground,
                     modifier = Modifier.size(20.dp),
                 )

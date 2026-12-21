@@ -9,15 +9,36 @@ import si.goat.mobile.features.bots.parseBotModelSelectionJson
 import si.goat.mobile.features.devtools.CoreValueResult
 import java.util.concurrent.ConcurrentHashMap
 
+internal fun LiveSettingsSuiteService.isRemotePoolHubListBotsAllowed(
+    transportEnvId: String?,
+    machineRef: JSONObject?,
+): Boolean {
+    val transport = transportEnvId?.takeIf { it.isNotBlank() } ?: return false
+    val targetNodeId = machineRef?.optString("nodeId")?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+    if (targetNodeId == transport) return false
+    val status = runtime.frames.fleetState.hostStatus(transport) ?: return false
+    val owner = status.poolOwner ?: return false
+    if (!owner.isReady || owner.nodeId != targetNodeId) return false
+    val main = status.poolMain
+    if (main != null) {
+        if (main.nodeId != targetNodeId) return false
+        if (owner.roster.isNotEmpty() && main.botId !in owner.roster.values && !owner.roster.containsKey(main.botId)) {
+            return false
+        }
+    }
+    return true
+}
+
 internal suspend fun LiveSettingsSuiteService.hydrateBotsFromHostImpl(envId: String) {
-    // phone_policy.rs:177 marks local ListBots (machine: None) as LocalUiOnly; phone.rs:844
-    // admits ONLY remote Pool Hub ListBots { machine: Some(_) }. Never dispatch local list_bots.
-    val (_, machineRef) = runtime.resolveTransportAndMachine(envId)
-    if (machineRef == null) {
+    // phone_policy.rs:178 marks ListBots as LocalUiOnly; phone.rs:964 + phone_roster.rs:413
+    // admit ONLY remote Ready Pool Hub ListBots { machine: Some(hub) }. Never dispatch
+    // list_bots locally or to non-Hub remote peers.
+    val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(envId)
+    if (!isRemotePoolHubListBotsAllowed(transportEnv, machineRef)) {
         runtime.frames.botRoster.machines.value[envId]?.profiles?.values?.forEach { profile ->
             profile.session.takeIf { it.isNotBlank() }?.let { cachedBotSessionThreadByKey[botCacheKey(envId, profile.entry.id)] = it }
         }
-        hydratedBotEnvs.add(envId)
+        if (machineRef == null) hydratedBotEnvs.add(envId)
         return
     }
     val botsRes = performScopedRpc(envId, "list_bots", JSONObject())

@@ -70,7 +70,12 @@ extension View {
 /// Non-scrolling Home body. No scroll view, list, or system switch, so ImageRenderer can draw it.
 struct GoatBotRoutinesContent: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let viewModel: GoatBotFullViewModel
+
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -160,7 +165,8 @@ struct GoatBotRoutinesContent: View {
             }
             if let footnote = viewModel.routinesFootnote {
                 Text(footnote)
-                    .font(.caption)
+                    .goatFont(.caption)
+                    .lineSpacing(GoatTypography.hangulLineSpacing(for: footnote, locale: effectiveLocale))
                     .foregroundStyle(palette.foregroundMuted.color)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, 4)
@@ -175,8 +181,10 @@ struct GoatBotRoutinesContent: View {
     @ViewBuilder
     private var routineBody: some View {
         if viewModel.bot?.isConnected != true {
-            Text(GoatBotRoutineCopy.offline(botName: botName))
+            let offlineText = GoatBotRoutineCopy.offline(botName: botName)
+            Text(offlineText)
                 .font(.subheadline)
+                .lineSpacing(GoatTypography.hangulLineSpacing(for: offlineText, locale: effectiveLocale))
                 .foregroundStyle(palette.foregroundMuted.color)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
@@ -186,6 +194,7 @@ struct GoatBotRoutinesContent: View {
                 Button { viewModel.reloadHome() } label: {
                     Text(GoatBotRoutineCopy.loadFailed)
                         .font(.subheadline)
+                        .lineSpacing(GoatTypography.hangulLineSpacing(for: GoatBotRoutineCopy.loadFailed, locale: effectiveLocale))
                         .foregroundStyle(palette.danger.color)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
@@ -198,12 +207,14 @@ struct GoatBotRoutinesContent: View {
                     .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
             case .loaded:
                 if viewModel.routines.isEmpty {
+                    let emptyNextText = GoatBotRoutineCopy.emptyNext(botName: botName, canDraft: viewModel.canDraftRoutine)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(GoatBotRoutineCopy.emptyTitle)
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(palette.foreground.color)
-                        Text(GoatBotRoutineCopy.emptyNext(botName: botName, canDraft: viewModel.canDraftRoutine))
+                        Text(emptyNextText)
                             .font(.subheadline)
+                            .lineSpacing(GoatTypography.hangulLineSpacing(for: emptyNextText, locale: effectiveLocale))
                             .foregroundStyle(palette.foregroundMuted.color)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -286,6 +297,7 @@ struct GoatBotRoutinesContent: View {
                         .foregroundStyle(palette.foreground.color)
                     Text(status)
                         .font(.subheadline)
+                        .lineSpacing(GoatTypography.hangulLineSpacing(for: status, locale: effectiveLocale))
                         .foregroundStyle(palette.foregroundMuted.color)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -335,9 +347,9 @@ private struct GoatBotMonogram: View {
 
     var body: some View {
         Text(letter)
-            .font(.system(size: 10, weight: .semibold))
+            .font(.system(size: GoatTypography.minimumPointSize, weight: .semibold))
             .foregroundStyle(palette.foreground.color)
-            .frame(width: 18, height: 18)
+            .frame(width: 20, height: 20)
             .overlay(
                 RoundedRectangle(cornerRadius: 5, style: .continuous)
                     .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth)

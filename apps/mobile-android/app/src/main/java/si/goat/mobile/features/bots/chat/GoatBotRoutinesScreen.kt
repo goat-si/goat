@@ -1,5 +1,8 @@
 package si.goat.mobile.features.bots.chat
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -152,7 +155,7 @@ internal fun GoatBotRoutinesBodyContent(
             GoatBotRoutineMessage(
                 headline = GoatBotEmptyCopy.ROUTINES_ERROR,
                 detail = failed.message.takeIf { it.isNotBlank() },
-                actionLabel = "Try again",
+                actionLabel = stringResource(R.string.bot_roster_retry),
                 onAction = viewModel::load,
                 embedded = embedded,
                 modifier = modifier,
@@ -188,7 +191,7 @@ private fun GoatBotRoutinesHeader(onBack: (() -> Unit)?) {
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = "Back",
+                    contentDescription = stringResource(R.string.library_rn_d894f6cb29f7a3ea),
                     tint = colors.foreground,
                 )
             }

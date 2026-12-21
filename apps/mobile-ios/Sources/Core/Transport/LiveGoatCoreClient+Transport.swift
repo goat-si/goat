@@ -60,7 +60,17 @@ extension LiveGoatCoreClient {
     }
 
     private static let initialHostSubscriptionTopics: [(topic: String, paramsJSON: String?)] = [
-        ("subscribe_cards", LiveGoatCoreClientProjections.encodeJSON(["includeRemote": true])),
+        (
+            "subscribe_cards",
+            LiveGoatCoreClientProjections.encodeJSON([
+                "includeRemote": true,
+                "projectPage": [
+                    "kind": "initial",
+                    "sort": "settled",
+                    "launchChildren": true,
+                ],
+            ])
+        ),
         ("subscribe_projects", nil),
         ("subscribe_providers", nil),
         ("subscribe_inbox", nil),
@@ -69,6 +79,30 @@ extension LiveGoatCoreClient {
         ("subscribe_host_status", nil),
         ("subscribe_settings", nil),
     ]
+
+    /// Enforces `crates/goat2-host-ws/src/ws/connection/dispatch.rs:39`:
+    /// `subscribe_cards` MUST NEVER combine `projectPage` with a non-empty `cursor` (`after`)
+    /// or inline `after` / `options.known`.
+    static func sanitizedSubscriptionParamsJSON(
+        topic: String,
+        paramsJSON: String?,
+        cursor: String?
+    ) -> String? {
+        guard topic == "subscribe_cards",
+              let paramsJSON,
+              var obj = LiveGoatCoreClientProjections.parseJSONObject(paramsJSON),
+              obj["projectPage"] != nil else {
+            return paramsJSON
+        }
+        let hasCursor = !(cursor?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        let hasInlineAfter = obj["after"].map { !($0 is NSNull) } ?? false
+        let hasInlineKnown = (obj["options"] as? [String: Any])?["known"].map { !($0 is NSNull) } ?? false
+        guard hasCursor || hasInlineAfter || hasInlineKnown else {
+            return paramsJSON
+        }
+        obj.removeValue(forKey: "projectPage")
+        return obj.isEmpty ? nil : LiveGoatCoreClientProjections.encodeJSON(obj)
+    }
 
     /// Registers initial host topics (first connect) or replays all retained host + thread
     /// subscriptions via Rust `HostRpcClientHandle.replaySubscriptionsForEnvironment` (reconnect).
@@ -121,12 +155,17 @@ extension LiveGoatCoreClient {
     ) -> [(topic: String, paramsJSON: String?, cursor: String?)] {
         var failed: [(topic: String, paramsJSON: String?, cursor: String?)] = []
         for entry in entries {
+            let effectiveParamsJSON = Self.sanitizedSubscriptionParamsJSON(
+                topic: entry.topic,
+                paramsJSON: entry.paramsJSON,
+                cursor: entry.cursor
+            )
             do {
                 try bridge.subscribeTopic(
                     socketID: socketID,
                     environmentID: environmentID,
                     topic: entry.topic,
-                    paramsJSON: entry.paramsJSON,
+                    paramsJSON: effectiveParamsJSON,
                     cursor: entry.cursor
                 )
                 if entry.topic == "subscribe_thread",
@@ -138,6 +177,7 @@ extension LiveGoatCoreClient {
                     lock.withLock { _ = subscribedThreadsByEnv[environmentID, default: []].insert(key) }
                 }
             } catch {
+                GoatCoreLog.warning("subscribeTopic failed env=\(environmentID) socketId=\(socketID) topic=\(entry.topic): \(error)")
                 failed.append(entry)
             }
         }
@@ -150,36 +190,29 @@ extension LiveGoatCoreClient {
     }
 
     func notifyWorkspaceChanged() {
-        let (shouldPostNow, cancelledBurst) = lock.withLock { () -> (Bool, DispatchWorkItem?) in
-            let pendingBurst = workspaceBurstWorkItem
-            workspaceBurstWorkItem = nil
-            workspaceBurstGeneration &+= 1
-            if drainBatchActive {
-                drainPendingWorkspaceNotification = true
-                return (false, pendingBurst)
-            }
-            perfWorkspaceNotificationCount &+= 1
-            return (true, pendingBurst)
-        }
-        cancelledBurst?.cancel()
-        if shouldPostNow {
-            NotificationCenter.default.post(name: .goatLiveWorkspaceDidChange, object: nil)
-        }
+        notifyWorkspaceChangedCoalesced()
     }
 
-    /// Coalesces high-frequency `card_changed`/`cards_changed`/`card_removed` frames within a short
-    /// burst window (default 60ms) so 20-host initial card streams trigger a handful of UI refreshes
-    /// instead of hundreds/thousands of synchronous `NotificationCenter.post` storms.
+    /// Coalesces workspace change notifications within a short burst window (default 60ms) so
+    /// 20-host connect bursts across all 13+ frame types trigger a bounded handful of UI refreshes
+    /// instead of hundreds of synchronous `NotificationCenter.post` storms.
     func notifyWorkspaceChangedCoalesced() {
-        let workToSchedule: (item: DispatchWorkItem, delayNs: UInt64)? = lock.withLock {
+        let (postImmediateNow, cancelledBurst, workToSchedule): (Bool, DispatchWorkItem?, (item: DispatchWorkItem, delayNs: UInt64)?) = lock.withLock {
             if drainBatchActive {
                 drainPendingWorkspaceNotification = true
-                return nil
-            }
-            if workspaceBurstWorkItem != nil {
-                return nil
+                return (false, nil, nil)
             }
             let delay = workspaceBurstCoalesceNanoseconds
+            if delay == 0 {
+                let pendingBurst = workspaceBurstWorkItem
+                workspaceBurstWorkItem = nil
+                workspaceBurstGeneration &+= 1
+                perfWorkspaceNotificationCount &+= 1
+                return (true, pendingBurst, nil)
+            }
+            if workspaceBurstWorkItem != nil {
+                return (false, nil, nil)
+            }
             workspaceBurstGeneration &+= 1
             let token = workspaceBurstGeneration
             let item = DispatchWorkItem { [weak self] in
@@ -201,9 +234,12 @@ extension LiveGoatCoreClient {
                 }
             }
             workspaceBurstWorkItem = item
-            return (item, delay)
+            return (false, nil, (item, delay))
         }
-        if let work = workToSchedule {
+        cancelledBurst?.cancel()
+        if postImmediateNow {
+            NotificationCenter.default.post(name: .goatLiveWorkspaceDidChange, object: nil)
+        } else if let work = workToSchedule {
             workspaceNotifyQueue.asyncAfter(
                 deadline: .now() + .nanoseconds(Int(min(work.delayNs, UInt64(Int.max)))),
                 execute: work.item
@@ -381,7 +417,11 @@ extension LiveGoatCoreClient {
         _ = try? frames.rpcSession.attachSocket(environmentID: environmentID, socketID: sock)
         emitInitialHostSubscriptions(environmentID: environmentID, socketID: sock)
         resubscribeFocusedThreadIfNeeded(environmentID: environmentID)
-        _ = enqueueBotHydration(envIDs: [environmentID], fromConnect: true)
+        // Local bots stream via `subscribe_cards` (`bot_changed` / `cards_caught_up`); local `list_bots {}`
+        // is `LocalUiOnly` on paired Pen sockets (`phone_policy.rs:178`). Only hydrate remote Pool Hubs if known.
+        if hasRemotePoolHubBotsToFetch() {
+            scheduleRemotePoolHubBotHydrationInBackground()
+        }
         scheduleOutboxDrainOnReconnect(environmentID: environmentID, socketID: sock)
         return true
     }
@@ -445,21 +485,34 @@ extension LiveGoatCoreClient {
                 payload["machine"] = remoteMachineWire
             }
             let params = LiveGoatCoreClientProjections.encodeJSON(payload)
-            _ = try? frames.rpcSession.registerSubscription(
-                scopeID: "\(LiveHostRpcSessionCoordinator.threadScopePrefix)\(environmentID)::\(subscriptionKey)",
-                environmentID: environmentID,
-                socketID: socketID,
-                topic: "subscribe_thread",
-                paramsJSON: params,
-                cursor: nil
-            )
-            try? bridge.subscribeTopic(
-                socketID: socketID,
-                environmentID: environmentID,
-                topic: "subscribe_thread",
-                paramsJSON: params,
-                cursor: nil
-            )
+            do {
+                try bridge.subscribeTopic(
+                    socketID: socketID,
+                    environmentID: environmentID,
+                    topic: "subscribe_thread",
+                    paramsJSON: params,
+                    cursor: nil
+                )
+                do {
+                    _ = try frames.rpcSession.registerSubscription(
+                        scopeID: "\(LiveHostRpcSessionCoordinator.threadScopePrefix)\(environmentID)::\(subscriptionKey)",
+                        environmentID: environmentID,
+                        socketID: socketID,
+                        topic: "subscribe_thread",
+                        paramsJSON: params,
+                        cursor: nil
+                    )
+                } catch {
+                    GoatCoreLog.warning("registerSubscription failed env=\(environmentID) thread=\(subscriptionKey): \(error)")
+                }
+            } catch {
+                GoatCoreLog.warning("subscribe_thread failed env=\(environmentID) thread=\(subscriptionKey): \(error)")
+                lock.withLock {
+                    if socketIDByEnv[environmentID] == socketID {
+                        _ = subscribedThreadsByEnv[environmentID]?.remove(subscriptionKey)
+                    }
+                }
+            }
         }
     }
 
@@ -559,8 +612,8 @@ extension LiveGoatCoreClient {
                 promoteConnectedSocket(environmentID: envID, socketID: socketID)
                 notifyWorkspaceChanged()
             } else {
-                let isRevoked = (detail ?? "").contains("4401")
-                let closeCode: UInt16? = isRevoked ? 4401 : detail.flatMap(UInt16.init)
+                let closeCode = UniFFINativeClientBridge.parseSocketCloseCode(from: detail)
+                let isRevoked = closeCode == 4401
                 let (wasActive, wasPending, shouldRetry) = lock.withLock { () -> (Bool, Bool, Bool) in
                     let activeMatch = (socketIDByEnv[envID] == socketID || socketID.isEmpty)
                     let pendingMatch = (pendingSocketIDByEnv[envID] == socketID)

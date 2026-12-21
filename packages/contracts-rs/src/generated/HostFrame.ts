@@ -674,8 +674,9 @@ poolMain?: PoolMainBot,
 /**
  * The Pool's brain as this machine's replica shows it ([crate::PoolBrainStatus]): who answers
  * for the main bot now, the primary computer and the failover notice. Sent while the Pool switch
- * is on and this machine is in a Pool with a running control record; then the host also answers
- * `pool_primary_set`. Omitted otherwise, as a host before this field sends.
+ * is on and this machine is in a Pool with a running control record; in manual Pool mode
+ * (`poolOwner` absent) the host also answers `pool_primary_set`, whereas Automatic Hub mode
+ * transfers the Hub instead. Omitted otherwise, as a host before this field sends.
  */
 poolBrain?: PoolBrainStatus,
 /**

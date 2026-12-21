@@ -52,15 +52,28 @@ internal object LiveGoatCoreClientRuntimeRouting {
         targetEnvironmentId: String?,
         remoteMachineNodeId: String? = null,
         remoteMachineName: String? = null,
+        wireRemoteMachineNodeId: String? = null,
     ): Pair<String?, JSONObject?> {
         if (!remoteMachineNodeId.isNullOrBlank()) {
+            // P1-1: If the canonical target machine has an attached direct socket, route directly
+            // without a relay hop or `machine` ref.
+            if (rt.attachedSockets.containsKey(remoteMachineNodeId)) {
+                return remoteMachineNodeId to null
+            }
+            val wireNodeId = wireRemoteMachineNodeId?.trim()?.takeIf { it.isNotEmpty() }
+                ?: rt.frames.remoteCardWireNodeId(remoteMachineNodeId)
+                ?: remoteMachineNodeId
             val transport = targetEnvironmentId?.takeIf { rt.attachedSockets.containsKey(it) }
                 ?: rt.frames.fleetState.allMachines()
-                    .firstOrNull { it.nodeId == remoteMachineNodeId && rt.attachedSockets.containsKey(it.hubEnvironmentId) }
+                    .firstOrNull {
+                        (it.nodeId == wireNodeId || it.nodeId == remoteMachineNodeId) &&
+                            rt.attachedSockets.containsKey(it.hubEnvironmentId)
+                    }
                     ?.hubEnvironmentId
                 ?: rt.frames.remoteCardHub(remoteMachineNodeId)?.first?.takeIf { rt.attachedSockets.containsKey(it) }
+                ?: rt.frames.remoteCardHub(wireNodeId)?.first?.takeIf { rt.attachedSockets.containsKey(it) }
                 ?: rt.activeEnvironmentId
-            val ref = machineRefJson(rt, remoteMachineNodeId).apply {
+            val ref = machineRefJson(rt, wireNodeId).apply {
                 remoteMachineName?.trim()?.takeIf { it.isNotEmpty() }?.let { put("name", it) }
             }
             return transport to ref
@@ -74,7 +87,8 @@ internal object LiveGoatCoreClientRuntimeRouting {
         }
         val cardHub = rt.frames.remoteCardHub(target)
         if (cardHub != null && rt.attachedSockets.containsKey(cardHub.first)) {
-            val ref = machineRefJson(rt, target).put("name", cardHub.second)
+            val wireId = rt.frames.remoteCardWireNodeId(target) ?: target
+            val ref = machineRefJson(rt, wireId).put("name", cardHub.second)
             return cardHub.first to ref
         }
         return target to null
@@ -133,6 +147,40 @@ internal object LiveGoatCoreClientRuntimeRouting {
         rt.reconnect.retryOfflineHostsImmediately(reason)
     }
 
+    /**
+     * Builds canonical `subscribe_cards` params matching RN `shellMethod.ts:852-857` and Rust
+     * `crates/goat2-host-ws/src/ws/connection/dispatch.rs:39`:
+     * - When `cursor` (`after`) is null/blank: sends bounded `projectPage: {"kind":"initial","sort":"settled","launchChildren":true}`
+     *   (unless an explicit page request like `next`/`list` is already present in [existingParamsJson]).
+     * - When `cursor` is non-null: ALWAYS strips `projectPage` so the host never rejects the frame with `bad_frame`.
+     */
+    fun buildSubscribeCardsParams(
+        cursor: String?,
+        includeRemote: Boolean = true,
+        existingParamsJson: String? = null,
+    ): JSONObject {
+        val obj = existingParamsJson?.takeIf { it.isNotBlank() }?.let {
+            runCatching { JSONObject(it) }.getOrNull()
+        } ?: JSONObject()
+        if (!obj.has("includeRemote")) {
+            obj.put("includeRemote", includeRemote)
+        }
+        if (cursor.isNullOrBlank()) {
+            if (!obj.has("projectPage")) {
+                obj.put(
+                    "projectPage",
+                    JSONObject()
+                        .put("kind", "initial")
+                        .put("sort", "settled")
+                        .put("launchChildren", true),
+                )
+            }
+        } else {
+            obj.remove("projectPage")
+        }
+        return obj
+    }
+
     fun loadNextCardPage(
         rt: LiveGoatCoreClientRuntime,
         environmentId: String? = null,
@@ -151,6 +199,7 @@ internal object LiveGoatCoreClientRuntimeRouting {
             } else {
                 JSONObject()
                     .put("kind", "next")
+                    .put("sort", "settled")
                     .put("projectId", nextPage.projectId ?: JSONObject.NULL)
                     .put("before", nextPage.before ?: JSONObject.NULL)
                     .apply { nextPage.nodeId?.takeIf { it.isNotBlank() }?.let { put("nodeId", it) } }
@@ -164,6 +213,7 @@ internal object LiveGoatCoreClientRuntimeRouting {
                 params = params,
                 cursor = null,
             ) ?: return false
+            rt.frames.botRoster.markIgnoredSubscriptionId(subId)
             if (nextPage.isListPage) rt.frames.markListPageSubId(subId)
             return true
         }
@@ -180,6 +230,7 @@ internal object LiveGoatCoreClientRuntimeRouting {
             params = params,
             cursor = null,
         ) ?: return false
+        rt.frames.botRoster.markIgnoredSubscriptionId(subId)
         rt.frames.markListPageSubId(subId)
         return true
     }

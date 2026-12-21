@@ -895,6 +895,9 @@ importers:
       '@goat2/runtime-stamp':
         specifier: workspace:*
         version: link:../../packages/runtime-stamp
+      '@goat2/secret-redaction':
+        specifier: workspace:*
+        version: link:../../packages/secret-redaction
       '@goat2/shared':
         specifier: workspace:*
         version: link:../../packages/shared

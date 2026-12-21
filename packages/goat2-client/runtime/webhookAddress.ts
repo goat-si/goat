@@ -8,6 +8,41 @@ export interface WebhookAddress {
   readonly note: string | null;
 }
 
+/**
+ * Absolute https URL with a host, no userinfo, no query, no fragment, and no trailing slash.
+ * Display only: callers never fetch this value.
+ */
+export function parsePublicWebhookBaseUrl(raw: string): string | null {
+  if (raw.length === 0 || raw !== raw.trim()) return null;
+  if (!raw.startsWith("https://")) return null;
+  if (raw.endsWith("/")) return null;
+  if (raw.includes("?") || raw.includes("#") || raw.includes("\\") || /\s/.test(raw)) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "https:") return null;
+  if (parsed.username !== "" || parsed.password !== "") return null;
+  if (parsed.search !== "" || parsed.hash !== "") return null;
+  if (parsed.hostname.length === 0) return null;
+  const canonical = parsed.pathname === "/" ? parsed.origin : parsed.href;
+  if (raw !== canonical) return null;
+  return raw;
+}
+
+function webhookHookId(path: string): string | null {
+  const withoutSuffix = path.split("?")[0]?.split("#")[0] ?? "";
+  const segments = withoutSuffix.split("/").filter((segment) => segment.length > 0);
+  const last = segments[segments.length - 1];
+  if (last === undefined || last.length === 0) return null;
+  try {
+    return encodeURIComponent(decodeURIComponent(last));
+  } catch {
+    return encodeURIComponent(last);
+  }
+}
 export function webhookAddress(
   endpoint: ScheduledTaskWebhookEndpoint,
   httpBaseUrl: string | null,
@@ -18,9 +53,20 @@ export function webhookAddress(
     readonly local: (hint: string) => string;
     readonly reachable: (hint: string) => string;
   },
+  publicWebhookBaseUrl?: string | null,
 ): WebhookAddress {
   if (endpoint.url !== null) {
     return { address: endpoint.url, copyable: true, note: null };
+  }
+  const publicBase =
+    typeof publicWebhookBaseUrl === "string"
+      ? parsePublicWebhookBaseUrl(publicWebhookBaseUrl)
+      : null;
+  if (publicBase !== null) {
+    const id = webhookHookId(endpoint.path);
+    if (id !== null) {
+      return { address: publicBase + "/v1/hooks/" + id, copyable: true, note: null };
+    }
   }
   const publicUrlHint = isGoatConnectEnabled()
     ? (messages?.connect ?? "Link GOAT Connect for a public URL.")

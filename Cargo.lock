@@ -2100,6 +2100,8 @@ name = "goat2-host-bot"
 version = "0.0.0"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
+ "chacha20poly1305",
  "chrono",
  "futures-util",
  "goat2-board",
@@ -2122,8 +2124,10 @@ dependencies = [
  "goat2-host-store",
  "goat2-host-testkit",
  "goat2-memory",
+ "goat2-pen-proto",
  "goat2-secret-redaction",
  "goat2-thread-store",
+ "hkdf",
  "jiff 1.1.1",
  "libc",
  "rand 0.9.5",
@@ -2132,6 +2136,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "sha2 0.11.2",
  "tempfile",
  "tokio",
  "tokio-tungstenite 0.28.0",

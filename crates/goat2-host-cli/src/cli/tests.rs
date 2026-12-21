@@ -804,12 +804,13 @@ fn parses_all_connect_subcommands_and_flags() {
         CliCommand::Connect(ConnectCommand::Status)
     );
 
-    // invite defaults, --phone, and explicit --ttl forms.
+    // invite defaults, --phone, --wait, and explicit --ttl forms.
     assert_eq!(
         parse_slice(&["connect", "invite"]).unwrap().command,
         CliCommand::Connect(ConnectCommand::Invite {
             ttl_secs: DEFAULT_INVITE_TTL_SECS,
             phone: false,
+            wait: false,
         })
     );
     assert_eq!(
@@ -819,6 +820,7 @@ fn parses_all_connect_subcommands_and_flags() {
         CliCommand::Connect(ConnectCommand::Invite {
             ttl_secs: 1200,
             phone: false,
+            wait: false,
         })
     );
     assert_eq!(
@@ -828,6 +830,7 @@ fn parses_all_connect_subcommands_and_flags() {
         CliCommand::Connect(ConnectCommand::Invite {
             ttl_secs: 300,
             phone: false,
+            wait: false,
         })
     );
     assert_eq!(
@@ -837,11 +840,30 @@ fn parses_all_connect_subcommands_and_flags() {
         CliCommand::Connect(ConnectCommand::Invite {
             ttl_secs: DEFAULT_INVITE_TTL_SECS,
             phone: true,
+            wait: false,
         })
+    );
+    assert_eq!(
+        parse_slice(&["connect", "invite", "--phone", "--wait"])
+            .unwrap()
+            .command,
+        CliCommand::Connect(ConnectCommand::Invite {
+            ttl_secs: DEFAULT_INVITE_TTL_SECS,
+            phone: true,
+            wait: true,
+        })
+    );
+    let wait_without_phone = parse_slice(&["connect", "invite", "--wait"]).unwrap_err();
+    assert_eq!(wait_without_phone.code, "invalid_arguments");
+    assert!(
+        wait_without_phone
+            .message
+            .contains("--wait is only valid with --phone")
     );
     // --ttl cannot be combined with --phone (phone invites use a host-managed TTL).
     for combo in [
         &["connect", "invite", "--phone", "--ttl", "300"][..],
+        &["connect", "invite", "--phone", "--wait", "--ttl", "120"][..],
         &["connect", "invite", "--ttl", "600", "--phone"][..],
         &["connect", "invite", "--phone", "--ttl=300"][..],
     ] {
@@ -854,6 +876,102 @@ fn parses_all_connect_subcommands_and_flags() {
             err.message
         );
     }
+
+    // connect phone / phones subcommands.
+    use crate::connect::ConnectPhoneCommand;
+    assert_eq!(
+        parse_slice(&["connect", "phone"]).unwrap().command,
+        CliCommand::Connect(ConnectCommand::Phone(ConnectPhoneCommand::List))
+    );
+    assert_eq!(
+        parse_slice(&["connect", "phones", "list"]).unwrap().command,
+        CliCommand::Connect(ConnectCommand::Phone(ConnectPhoneCommand::List))
+    );
+    assert_eq!(
+        parse_slice(&["--json", "connect", "phone", "pending"])
+            .unwrap()
+            .command,
+        CliCommand::Connect(ConnectCommand::Phone(ConnectPhoneCommand::Pending))
+    );
+    assert_eq!(
+        parse_slice(&["connect", "phone", "approve", "AbCdEfGhIjKlMnOp"])
+            .unwrap()
+            .command,
+        CliCommand::Connect(ConnectCommand::Phone(ConnectPhoneCommand::Approve {
+            request_id: "AbCdEfGhIjKlMnOp".into(),
+            verify_code: None,
+        }))
+    );
+    assert_eq!(
+        parse_slice(&[
+            "connect",
+            "phone",
+            "approve",
+            "AbCdEfGhIjKlMnOp",
+            "--verify-code",
+            "482913",
+        ])
+        .unwrap()
+        .command,
+        CliCommand::Connect(ConnectCommand::Phone(ConnectPhoneCommand::Approve {
+            request_id: "AbCdEfGhIjKlMnOp".into(),
+            verify_code: Some("482913".into()),
+        }))
+    );
+    assert_eq!(
+        parse_slice(&[
+            "connect",
+            "phone",
+            "approve",
+            "--verify-code=482 913",
+            "AbCdEfGhIjKlMnOp",
+        ])
+        .unwrap()
+        .command,
+        CliCommand::Connect(ConnectCommand::Phone(ConnectPhoneCommand::Approve {
+            request_id: "AbCdEfGhIjKlMnOp".into(),
+            verify_code: Some("482913".into()),
+        }))
+    );
+    assert_eq!(
+        parse_slice(&["connect", "phone", "deny", "AbCdEfGhIjKlMnOp"])
+            .unwrap()
+            .command,
+        CliCommand::Connect(ConnectCommand::Phone(ConnectPhoneCommand::Deny {
+            request_id: "AbCdEfGhIjKlMnOp".into(),
+        }))
+    );
+    // Reject bad verify codes without echoing raw input.
+    for bad_code in ["12345", "1234567", "abcdef", "482913\n"] {
+        let err = parse_slice(&[
+            "connect",
+            "phone",
+            "approve",
+            "AbCdEfGhIjKlMnOp",
+            "--verify-code",
+            bad_code,
+        ])
+        .unwrap_err();
+        assert_eq!(err.code, "invalid_verify_code");
+        assert!(!err.message.contains(bad_code));
+    }
+    // Reject bad request IDs and unknown flags.
+    for bad_id in ["short", "../etc", "bad id", "a/b/c/d/e/f"] {
+        let err = parse_slice(&["connect", "phone", "approve", bad_id]).unwrap_err();
+        assert_eq!(err.code, "invalid_request_id");
+    }
+    assert_eq!(
+        parse_slice(&["connect", "phone", "approve", "AbCdEfGhIjKlMnOp", "--bogus"])
+            .unwrap_err()
+            .code,
+        "invalid_arguments"
+    );
+    assert_eq!(
+        parse_slice(&["connect", "phone", "deny", "AbCdEfGhIjKlMnOp", "extra"])
+            .unwrap_err()
+            .code,
+        "invalid_arguments"
+    );
 
     // join with and without --name.
     assert_eq!(
@@ -1135,6 +1253,7 @@ fn formats_connect_human_and_json_outputs_cleanly() {
     let invite_cmd = CliCommand::Connect(ConnectCommand::Invite {
         ttl_secs: 600,
         phone: false,
+        wait: false,
     });
     let invite_payload = json!({
         "invite": {
@@ -1175,6 +1294,7 @@ fn formats_connect_human_and_json_outputs_cleanly() {
     let phone_invite_cmd = CliCommand::Connect(ConnectCommand::Invite {
         ttl_secs: 600,
         phone: true,
+        wait: false,
     });
     let phone_invite_payload = json!({
         "invite": {
@@ -1201,6 +1321,113 @@ fn formats_connect_human_and_json_outputs_cleanly() {
             .contains("Pair URI / QR: goat://pair?p=phone_qr_test_value")
     );
     assert!(phone_human.stdout.contains("GOAT mobile app"));
+
+    // Phone wait + connect phone subcommand human and JSON formatting.
+    let wait_cmd = CliCommand::Connect(ConnectCommand::Invite {
+        ttl_secs: 600,
+        phone: true,
+        wait: true,
+    });
+    let wait_out = format_outcome(
+        &CliOutcome::Applied(json!({
+            "inviteId": "_AbCdEfGhIjKlMnO",
+            "pairingId": "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "deviceName": "Jun's iPhone",
+            "platform": "ios",
+            "accepted": true,
+            "decision": "approved",
+            "state": "approved"
+        })),
+        Some(&wait_cmd),
+        false,
+    );
+    assert!(
+        wait_out
+            .stdout
+            .contains("Paired phone Jun's iPhone (ios, pairing ID aaaaaaaaaaaaaaaaaaaaaaaaaa).")
+    );
+
+    use crate::connect::ConnectPhoneCommand;
+    let pending_cmd = CliCommand::Connect(ConnectCommand::Phone(ConnectPhoneCommand::Pending));
+    let pending_payload = json!({
+        "requests": [{
+            "id": "AbCdEfGhIjKlMnOp",
+            "kind": "account_admit",
+            "deviceName": "Jun's iPhone",
+            "platform": "ios",
+            "email": "owner@trygoat.ai",
+            "code": "482913",
+            "fingerprint": "8D65 E213 AAAA BBBB",
+            "expiresAt": "2026-12-01T12:10:00Z"
+        }]
+    });
+    let pending_human = format_outcome(
+        &CliOutcome::Applied(pending_payload.clone()),
+        Some(&pending_cmd),
+        false,
+    );
+    assert!(
+        pending_human
+            .stdout
+            .contains("Request AbCdEfGhIjKlMnOp [account_admit]: Jun's iPhone (ios)")
+    );
+    assert!(!pending_human.stdout.contains("482 913"));
+    assert!(!pending_human.stdout.contains("482913"));
+    assert!(
+        pending_human
+            .stdout
+            .contains("<shown only on an interactive terminal>")
+    );
+    assert!(
+        pending_human
+            .stdout
+            .contains("goat2 connect phone approve AbCdEfGhIjKlMnOp --verify-code <6-digit>")
+    );
+    let pending_shown = format_outcome(
+        &CliOutcome::Applied(json!({
+            "requests": [{
+                "id": "AbCdEfGhIjKlMnOp",
+                "kind": "account_admit",
+                "deviceName": "Jun's iPhone",
+                "platform": "ios"
+            }],
+            "shownOnTerminal": true
+        })),
+        Some(&pending_cmd),
+        false,
+    );
+    assert!(
+        pending_shown
+            .stdout
+            .contains("Shown 1 pending phone request on your terminal.")
+    );
+    let pending_json = format_outcome(
+        &CliOutcome::Applied(pending_payload),
+        Some(&pending_cmd),
+        true,
+    );
+    assert!(!pending_json.stdout.contains("482913"));
+    let pending_decoded: Value = serde_json::from_str(&pending_json.stdout).unwrap();
+    assert_eq!(pending_decoded["status"], "ok");
+    assert!(pending_decoded["requests"][0].get("code").is_none());
+
+    let approve_cmd = CliCommand::Connect(ConnectCommand::Phone(ConnectPhoneCommand::Approve {
+        request_id: "AbCdEfGhIjKlMnOp".into(),
+        verify_code: Some("482913".into()),
+    }));
+    let approve_human = format_outcome(
+        &CliOutcome::Applied(json!({
+            "id": "AbCdEfGhIjKlMnOp",
+            "kind": "account_admit",
+            "state": "approved",
+            "deviceId": "bbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "deviceName": "Jun's iPhone",
+            "platform": "ios"
+        })),
+        Some(&approve_cmd),
+        false,
+    );
+    assert!(approve_human.stdout.contains("Phone request AbCdEfGhIjKlMnOp (Jun's iPhone, ios) approved (device ID: bbbbbbbbbbbbbbbbbbbbbbbbbb)."));
 
     // Login formatting.
     let login_cmd = CliCommand::Connect(ConnectCommand::Login {

@@ -44,6 +44,7 @@ import { RAIL_WIDTH, TopBar, TopBarTitle, useTitlebarLeftLayout } from "../shell
 import { SortableWorkspaceRail } from "../shell/SortableWorkspaceRail.tsx";
 import { ACCOUNT_RAIL_ICON, RAIL_REORDER_KEYS, botRailIcon, MAIN_RAIL_ICON, MORE_RAIL_ICON, moveWorkspaceRailIcon, THREADS_RAIL_ICON, workspaceRailOrder } from "../ui-state/workspaceRailOrder.ts";
 import { RailThreadsButton } from "../shell/RailThreadsButton.tsx";
+import { PrivacyMaskQuickToggle } from "../privacy/PrivacyMaskQuickToggle.tsx";
 import { RailDestinationTooltip } from "../shell/RailDestinationTooltip.tsx";
 import { SplitThreadLayout } from "../bot-home/SplitThreadLayout.tsx";
 import { LiveVoiceWorkspaceShell } from "../voice/LiveVoiceWorkspaceShell.tsx";
@@ -475,6 +476,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
       onMove={(from, to) => setUi((state) => moveWorkspaceRailIcon(state, from, to))}
       bottom={
         <>
+          <V1Boundary><PrivacyMaskQuickToggle /></V1Boundary>
           <V1Boundary><RailHostPressureWarning /></V1Boundary>
           <V1Boundary><ProviderUpdatesAction variant="sidebar" autoCheck /></V1Boundary>
         </>
