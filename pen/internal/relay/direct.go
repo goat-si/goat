@@ -698,71 +698,66 @@ func (c *directConn) pinger() {
 			stopWait()
 		}
 
-		mono, wall := ts.Now()
-		lc.OnProbeSent(mono, wall)
+		if !c.runPingProbe(ts, lc, tick, wait) {
+			return
+		}
+	}
+}
 
-		pingCtx, pingCancel := context.WithCancel(c.ctx)
-		pongCh := make(chan error, 1)
-		go func() { pongCh <- c.ws.Ping(pingCtx) }()
+func (c *directConn) runPingProbe(ts livenessTimeSource, lc *LivenessClock, tick, wait time.Duration) bool {
+	mono, wall := ts.Now()
+	lc.OnProbeSent(mono, wall)
 
-		answered := false
-		pingActive := pongCh
-		for !answered {
-			tickCh, stopTick := ts.After(tick)
-			select {
-			case <-c.done:
-				stopTick()
-				pingCancel()
-				if pingActive != nil {
-					<-pingActive
-				}
-				return
-			case <-c.pingStop:
-				stopTick()
-				pingCancel()
-				if pingActive != nil {
-					<-pingActive
-				}
-				return
-			case <-c.ctx.Done():
-				stopTick()
-				pingCancel()
-				if pingActive != nil {
-					<-pingActive
-				}
-				return
-			case err := <-pingActive:
-				stopTick()
-				pingCancel()
-				pingActive = nil
-				if err == nil {
-					m, w := ts.Now()
-					lc.OnPong(m, w)
-					answered = true
-					continue
-				}
-				// If coder/websocket already closed the connection (peer graceful Close or local Close),
-				// return without abortDead so readLoop preserves unread frames and the peer's close code.
-				if isPingConnClosed(err) {
-					return
-				}
-				// For any other write error, wait for readLoop (c.done) to deliver buffered frames/close
-				// code while LivenessClock continues bounding a wedged socket until cutoff.
-			case <-tickCh:
-				stopTick()
+	pingCtx, pingCancel := context.WithCancel(c.ctx)
+	pongCh := make(chan error, 1)
+	go func() { pongCh <- c.ws.Ping(pingCtx) }()
+
+	pingActive := pongCh
+	defer func() {
+		pingCancel()
+		if pingActive != nil {
+			<-pingActive
+		}
+	}()
+
+	for {
+		tickCh, stopTick := ts.After(tick)
+		select {
+		case <-c.done:
+			stopTick()
+			return false
+		case <-c.pingStop:
+			stopTick()
+			return false
+		case <-c.ctx.Done():
+			stopTick()
+			return false
+		case err := <-pingActive:
+			stopTick()
+			pingCancel()
+			pingActive = nil
+			if err == nil {
 				m, w := ts.Now()
-				if dead, _ := lc.Tick(m, w); dead {
-					if c.ctx.Err() == nil {
-						c.s.logf("direct: a session from %s did not answer a ping within %v; aborting with RST", c.key, wait)
-						// Emit TCP RST BEFORE cancelling pingCtx so coder/websocket cannot close with FIN first.
-						c.abortDead(wire.CodeTimeout)
-					}
-					pingCancel()
-					if pingActive != nil {
-						<-pingActive
-					}
-					return
+				lc.OnPong(m, w)
+				return true
+			}
+			// If coder/websocket already closed the connection (peer graceful Close or local Close),
+			// return without abortDead so readLoop preserves unread frames and the peer's close code.
+			if isPingConnClosed(err) {
+				return false
+			}
+			// For any other write error, wait for readLoop (c.done) to deliver buffered frames/close
+			// code while LivenessClock continues bounding a wedged socket until cutoff.
+		case <-tickCh:
+			stopTick()
+			m, w := ts.Now()
+			if dead, _ := lc.Tick(m, w); dead {
+				if c.ctx.Err() == nil {
+					c.s.logf("direct: a session from %s did not answer a ping within %v; aborting with RST", c.key, wait)
+					// Emit TCP RST BEFORE cancelling pingCtx so coder/websocket cannot close with FIN first.
+					c.abortDead(wire.CodeTimeout)
 				}
+				return false
 			}
 		}
 	}
