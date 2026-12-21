@@ -468,7 +468,8 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
             briefing: briefing,
             modelState: chatModelState,
             hasMoreHistory: projected.hasMoreHistory,
-            oldestSeq: projected.oldestSeq
+            oldestSeq: projected.oldestSeq,
+            activeWork: projected.activeWork
         )
     }
 

@@ -162,6 +162,18 @@ public struct ThreadMessageCardView: View, Equatable {
            let remoteReports = ThreadRemoteReportsParser.parse(message.body) {
             ThreadRemoteReportsCardView(parsed: remoteReports)
         } else if message.role == .system,
+                  let prWatch = ThreadPrWatchParser.parse(message.body) {
+            ThreadPrWatchEventRowView(
+                wake: prWatch,
+                timestampLabel: ThreadMessageTimestamp.label(for: message)
+            )
+        } else if message.role == .system,
+                  let boardWake = ThreadBoardWakeParser.parse(message.body) {
+            ThreadBoardWakeEventRowView(
+                wake: boardWake,
+                timestampLabel: ThreadMessageTimestamp.label(for: message)
+            )
+        } else if message.role == .system,
                   let delivery = ThreadInternalDeliveryClassifier.classify(message: message) {
             ThreadInternalDeliveryCardView(
                 presentation: delivery,

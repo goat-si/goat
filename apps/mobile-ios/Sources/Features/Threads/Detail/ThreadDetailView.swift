@@ -69,6 +69,7 @@ public struct ThreadDetailView: View {
             feedBody
                 .environment(\.goatActiveThreadRef, sentAttachmentThreadRef)
                 .environment(\.sentAttachmentLoader, SentAttachmentAccess.loader(viewModel.client, for: sentAttachmentThreadRef))
+                .environment(\.threadDeliveryContext, deliveryContext)
                 // RN handleFeedTouchStart/End and collapseComposer (ThreadDetailScreen.tsx:1368-1371, 1393-1425): a tap
                 // on the feed, not a scroll, blurs the composer editor and nothing else, so Find and a card's field keep
                 // their keyboard; links and buttons in the feed still get their tap. On iOS a UIKit recognizer, because
@@ -511,6 +512,14 @@ public struct ThreadDetailView: View {
             available: chrome.available(with: resolvedDestinations)
         ) else { return nil }
         return { chrome.perform(.openBoard, destinations: resolvedDestinations, messages: viewModel.messages) }
+    }
+
+    private var deliveryContext: ThreadDeliveryContext {
+        ThreadDeliveryContext(
+            resolveThread: viewModel.resolveDeliveryThread,
+            boardID: chrome.snapshot.board?.boardID,
+            openBoard: composerBoardOpener
+        )
     }
 
     /// RN opens the side chat a /side or /btw started (`useSideChatCommand.ts`, `useOpenLinkedThread.ts:21-34`).

@@ -14,6 +14,7 @@ public final class ThreadDetailViewModel {
     public let biometricAuthorizer: any BiometricApprovalAuthorizer
     /// Cross-machine resolver for `goat-thread://v1/<id>` links across paired & fleet peer machines.
     @ObservationIgnored public let resolveLinkedThread: (@MainActor @Sendable (_ threadID: String, _ currentEnvironmentID: String, _ currentThreadID: String) -> WorkspaceViewModel.LinkedThreadResolution)?
+    @ObservationIgnored public let resolveDeliveryThread: (@MainActor @Sendable (_ threadID: String, _ machine: String?) -> ThreadDeliveryResolvedTarget?)?
     public let streamingTail = ThreadStreamingTailStore()
     /// Folds, groups and rows the reader opened; lives as long as this thread screen (RN `ThreadFeed.tsx:226-232`).
     public let feedState = ThreadFeedState()
@@ -181,7 +182,8 @@ public final class ThreadDetailViewModel {
         draftStore: ComposerDraftStore? = nil,
         draftNotificationCenter: NotificationCenter = .default,
         threadSessionBridge: RustThreadSessionBridge = .shared,
-        resolveLinkedThread: (@MainActor @Sendable (_ threadID: String, _ currentEnvironmentID: String, _ currentThreadID: String) -> WorkspaceViewModel.LinkedThreadResolution)? = nil
+        resolveLinkedThread: (@MainActor @Sendable (_ threadID: String, _ currentEnvironmentID: String, _ currentThreadID: String) -> WorkspaceViewModel.LinkedThreadResolution)? = nil,
+        resolveDeliveryThread: (@MainActor @Sendable (_ threadID: String, _ machine: String?) -> ThreadDeliveryResolvedTarget?)? = nil
     ) {
         self.fixedPreferences = preferences
         self.settingsPreferences = settingsPreferences
@@ -198,6 +200,7 @@ public final class ThreadDetailViewModel {
         self.renderContract = renderContract
         self.biometricAuthorizer = biometricAuthorizer
         self.resolveLinkedThread = resolveLinkedThread
+        self.resolveDeliveryThread = resolveDeliveryThread
         restoreDraft()
         observeDraftStoreErrors()
     }

@@ -228,4 +228,33 @@ public enum GoatBotLivePhase: Sendable, Equatable, Hashable {
         case .wrappingUp: return "Wrapping up"
         }
     }
+
+    public func localizedLabel(locale: Locale) -> String {
+        let ko = GoatSupportedLocale.resolve(from: locale) == .ko
+        switch self {
+        case .thinking: return ko ? "생각 중" : "Thinking"
+        case .working: return ko ? "작업 중" : "Working"
+        case .wrappingUp: return ko ? "마무리 중" : "Wrapping up"
+        }
+    }
+}
+
+/// Running background work item spawned by a bot (RN `MobileBotActiveWork`, `mobileBotLiveStatus.ts:27-33`).
+public struct GoatBotActiveWorkItem: Identifiable, Sendable, Equatable, Hashable {
+    public let id: String
+    public let title: String
+    public let threadID: String?
+    public let machineID: String?
+
+    public init(id: String, title: String, threadID: String? = nil, machineID: String? = nil) {
+        self.id = id
+        self.title = title
+        self.threadID = threadID
+        self.machineID = machineID
+    }
+
+    public var isSlack: Bool {
+        guard let threadID else { return false }
+        return HostScopedThreadID.rawThreadID(from: threadID).hasPrefix("thr_slack_")
+    }
 }

@@ -398,6 +398,8 @@ public struct GoatBotChatSnapshot: Sendable, Equatable {
     /// Pagination metadata from `HostFrame::Page`.
     public let hasMoreHistory: Bool
     public let oldestSeq: UInt64?
+    /// Running background tasks / child worker threads left running by the bot (even when `turnRunning == false`).
+    public let activeWork: [GoatBotActiveWorkItem]
 
     public init(
         botID: String,
@@ -409,7 +411,8 @@ public struct GoatBotChatSnapshot: Sendable, Equatable {
         briefing: GoatBotBriefing? = nil,
         modelState: GoatBotModelState? = nil,
         hasMoreHistory: Bool = false,
-        oldestSeq: UInt64? = nil
+        oldestSeq: UInt64? = nil,
+        activeWork: [GoatBotActiveWorkItem] = []
     ) {
         self.botID = botID
         self.chatID = chatID
@@ -421,6 +424,7 @@ public struct GoatBotChatSnapshot: Sendable, Equatable {
         self.modelState = modelState
         self.hasMoreHistory = hasMoreHistory
         self.oldestSeq = oldestSeq
+        self.activeWork = activeWork
     }
 }
 
