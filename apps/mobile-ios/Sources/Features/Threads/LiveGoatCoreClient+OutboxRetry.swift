@@ -3,6 +3,12 @@ import Foundation
 import GoatClientCore
 #endif
 
+/// Thread-scoped host `cancel_queued` seam so host-queued inputs (`in_*`) can be cancelled directly
+/// without requiring a local SQLite outbox row and with full RPC error propagation (S1-P0-3).
+public protocol ThreadHostQueueCancelClient: Sendable {
+    func cancelHostQueuedInput(threadID: String, machineID: String?, inputID: String) async throws
+}
+
 public struct NativeValidatedComposerDraft: Sendable, Equatable {
     public let environmentID, scopeID, text: String
     public let attachments: [NativeComposerDraftAttachmentRecord]
@@ -184,24 +190,85 @@ extension LiveGoatCoreClient {
         return ThreadMessageItem(id: LiveGoatCoreClientProjections.extractInputID(from: rpcJSON) ?? entryID, role: .user, authorLabel: "You", body: (payloadObj["text"] as? String) ?? "", timestampLabel: "", isStreaming: false, createdAt: now, updatedAt: now, localTime: .now, attachments: sentAtts)
     }
 
+    public func cancelHostQueuedInput(threadID: String, machineID: String?, inputID: String) async throws {
+        let trimmedID = inputID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedID.isEmpty, !trimmedID.hasPrefix("outbox-") else {
+            throw GoatCoreError.rpcFailure(message: "Host-queued input ID is invalid.")
+        }
+        let target = try resolveReadPageTarget(threadID: threadID, machineID: machineID)
+        let envID = target.transportEnvironmentID
+        guard lock.withLock({ socketIDByEnv[envID] != nil && !revokedEnvIDs.contains(envID) }) else {
+            throw GoatCoreError.environmentOffline(environmentID: envID)
+        }
+        var payload: [String: Any] = ["threadId": target.wireThreadID, "inputId": trimmedID]
+        if let machine = target.remoteMachineWire {
+            payload["machine"] = machine
+        }
+        _ = try await performCanonicalRPC(
+            environmentID: envID,
+            method: "cancel_queued",
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
+            clientRequestID: UUID().uuidString
+        )
+        _ = try? bridge.cancelOutbox(entryID: trimmedID)
+        _ = lock.withLock { outboxScopeByEntryID.removeValue(forKey: trimmedID) }
+        Self.removeLocalOutboxAttachmentPaths(for: trimmedID)
+        notifyPendingOutboxChanged(environmentID: envID, threadID: target.wireThreadID, isNewThreadCreation: false)
+        notifyThreadChanged(environmentID: envID, rawThreadID: target.wireThreadID)
+    }
+
     public func cancelOutboxMessage(entryID: String) async throws {
+        let isNewThread = Self.newThreadMessageID(entryID: entryID) != nil
+        let isLocalOnlyOutbox = entryID.hasPrefix("outbox-") || isNewThread
         let trackedBefore = lock.withLock { outboxScopeByEntryID[entryID] }
-        let persistedBefore: NativeOutboxEntryRecord? = trackedBefore == nil && Self.newThreadMessageID(entryID: entryID) == nil ? (try? persistedOutboxRecord(entryID: entryID, preferredEnvironmentID: nil)) : nil
-        guard try bridge.cancelOutbox(entryID: entryID) else { throw GoatCoreError.rpcFailure(message: "The queued message could not be removed.") }
+        let persistedBefore: NativeOutboxEntryRecord? = trackedBefore == nil && !isNewThread
+            ? (try? persistedOutboxRecord(entryID: entryID, preferredEnvironmentID: nil))
+            : nil
+
+        if !isLocalOnlyOutbox {
+            guard let envID = trackedBefore?.environmentID ?? persistedBefore?.environmentID,
+                  let tid = trackedBefore?.threadID ?? persistedBefore?.scopeID else {
+                throw GoatCoreError.rpcFailure(message: "The queued message could not be removed.")
+            }
+            guard lock.withLock({ socketIDByEnv[envID] != nil && !revokedEnvIDs.contains(envID) }) else {
+                throw GoatCoreError.environmentOffline(environmentID: envID)
+            }
+            var p: [String: Any] = ["threadId": tid, "inputId": entryID]
+            if let m = (trackedBefore?.payloadJSON ?? persistedBefore?.payloadJSON)
+                .flatMap(LiveGoatCoreClientProjections.parseJSONObject)?["machine"] as? [String: Any]
+            {
+                p["machine"] = m
+            }
+            _ = try await performCanonicalRPC(
+                environmentID: envID,
+                method: "cancel_queued",
+                paramsJSON: LiveGoatCoreClientProjections.encodeJSON(p),
+                clientRequestID: UUID().uuidString
+            )
+            _ = try? bridge.cancelOutbox(entryID: entryID)
+            _ = lock.withLock { outboxScopeByEntryID.removeValue(forKey: entryID) }
+            Self.removeLocalOutboxAttachmentPaths(for: entryID)
+            notifyPendingOutboxChanged(environmentID: envID, threadID: tid, isNewThreadCreation: false)
+            notifyThreadChanged(environmentID: envID, rawThreadID: tid)
+            return
+        }
+
+        guard try bridge.cancelOutbox(entryID: entryID) else {
+            throw GoatCoreError.rpcFailure(message: "The queued message could not be removed.")
+        }
         Self.removeLocalOutboxAttachmentPaths(for: entryID)
         if let msgID = Self.newThreadMessageID(entryID: entryID) {
             let ref = lock.withLock { newThreadEnqueuedByMessageID.removeValue(forKey: msgID) }
-            notifyPendingOutboxChanged(environmentID: ref?.environmentId, threadID: ref?.threadId, isNewThreadCreation: true); return
+            notifyPendingOutboxChanged(environmentID: ref?.environmentId, threadID: ref?.threadId, isNewThreadCreation: true)
+            return
         }
         let tracked = lock.withLock { outboxScopeByEntryID.removeValue(forKey: entryID) }
-        guard let envID = tracked?.environmentID ?? persistedBefore?.environmentID, let tid = tracked?.threadID ?? persistedBefore?.scopeID else {
-            notifyPendingOutboxChanged(environmentID: nil, threadID: nil, isNewThreadCreation: false); return
+        guard let envID = tracked?.environmentID ?? persistedBefore?.environmentID,
+              let tid = tracked?.threadID ?? persistedBefore?.scopeID else {
+            notifyPendingOutboxChanged(environmentID: nil, threadID: nil, isNewThreadCreation: false)
+            return
         }
         notifyPendingOutboxChanged(environmentID: envID, threadID: tid, isNewThreadCreation: false)
-        guard lock.withLock({ socketIDByEnv[envID] != nil }) else { return }
-        var p: [String: Any] = ["threadId": tid, "inputId": entryID]
-        if let m = (tracked?.payloadJSON ?? persistedBefore?.payloadJSON).flatMap(LiveGoatCoreClientProjections.parseJSONObject)?["machine"] as? [String: Any] { p["machine"] = m }
-        _ = try? await performCanonicalRPC(environmentID: envID, method: "cancel_queued", paramsJSON: LiveGoatCoreClientProjections.encodeJSON(p), clientRequestID: UUID().uuidString)
     }
 
     func persistedOutboxRecord(entryID: String, preferredEnvironmentID: String?) throws -> NativeOutboxEntryRecord? {
@@ -266,4 +333,29 @@ extension LiveGoatCoreClient {
     static func recordLocalOutboxAttachmentPaths(_ paths: [String], for entryID: String) { LocalOutboxAttachmentPathCache.shared.record(paths, for: entryID) }
     static func localOutboxAttachmentPaths(for entryID: String) -> [String] { LocalOutboxAttachmentPathCache.shared.paths(for: entryID) }
     static func removeLocalOutboxAttachmentPaths(for entryID: String) { LocalOutboxAttachmentPathCache.shared.remove(entryID) }
+}
+
+extension LiveGoatCoreClient: ThreadHostQueueCancelClient {}
+
+extension CutoverGatedGoatCoreClient: ThreadHostQueueCancelClient {
+    public func cancelHostQueuedInput(threadID: String, machineID: String?, inputID: String) async throws {
+        try await gated("cancelling queued message") { underlying in
+            if let hostCancel = underlying as? any ThreadHostQueueCancelClient {
+                try await hostCancel.cancelHostQueuedInput(threadID: threadID, machineID: machineID, inputID: inputID)
+            } else {
+                try await underlying.cancelOutboxMessage(entryID: inputID)
+            }
+        }
+    }
+}
+
+extension DeferredLiveGoatCoreClient: ThreadHostQueueCancelClient {
+    public func cancelHostQueuedInput(threadID: String, machineID: String?, inputID: String) async throws {
+        let resolved = resolveForPenPairing()
+        if let hostCancel = resolved as? any ThreadHostQueueCancelClient {
+            try await hostCancel.cancelHostQueuedInput(threadID: threadID, machineID: machineID, inputID: inputID)
+        } else {
+            try await resolved.cancelOutboxMessage(entryID: inputID)
+        }
+    }
 }

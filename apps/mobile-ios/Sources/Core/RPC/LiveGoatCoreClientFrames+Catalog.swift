@@ -545,10 +545,15 @@ final class LiveHostCatalogStore: @unchecked Sendable {
             if let preferred = preferredInstanceID?.trimmingCharacters(in: .whitespacesAndNewlines),
                !preferred.isEmpty {
                 if let instances = providerInstancesByEnvAndModel[environmentID]?[modelID],
-                   instances.contains(preferred) {
+                   !instances.isEmpty {
+                    if instances.contains(preferred) {
+                        return preferred
+                    }
+                    // Catalog knows which providers offer `modelID`, and `preferred` is not one of them.
+                    // Never return a mismatched `preferred` instance; fall through to the model's real provider.
+                } else {
                     return preferred
                 }
-                return preferred
             }
             if let direct = providerInstanceByEnvAndModel[environmentID]?[modelID] {
                 return direct

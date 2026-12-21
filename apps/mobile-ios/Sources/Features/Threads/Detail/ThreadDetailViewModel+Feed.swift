@@ -394,7 +394,7 @@ extension ThreadDetailViewModel {
             detailWithFeed = detail
         }
         let shouldAdoptServerConfig = activeConfigWriteCount == 0
-            && (requestedAt == 0 || requestedAt > lastConfigWriteSnapshotMark)
+            && (lastConfigWriteSnapshotMark == 0 || requestedAt > lastConfigWriteSnapshotMark)
         let effectiveComposerConfig = shouldAdoptServerConfig ? detail.composerConfig : composerConfig
         let effectiveModelLabel = shouldAdoptServerConfig ? detail.activeModelLabel : composerConfig.modelLabel
         let normalizedDetail = detailWithFeed.replacing(
@@ -416,12 +416,16 @@ extension ThreadDetailViewModel {
         queueRevision = detail.hostQueueRevision
         heldNativeTurnID = detail.heldNativeTurnID
         openResendRequests = detail.openResendRequests.filter { !resolvedResendRequestIDs.contains($0.requestID) }
-        if let editing = editingQueuedEntry, !mergedOutbox.contains(where: { $0.id == editing.id }) {
-            editingQueuedEntry = nil
-            let stashed = stashedDraftBeforeQueuedEdit
-            stashedDraftBeforeQueuedEdit = nil
-            if draftText == editing.text {
-                draftText = stashed ?? ""
+        if let editing = editingQueuedEntry {
+            let stillExists = mergedOutbox.contains(where: { $0.id == editing.id })
+                || detail.hostQueuedInputs.contains(where: { $0.inputID == editing.id })
+            if !stillExists {
+                editingQueuedEntry = nil
+                let stashed = stashedDraftBeforeQueuedEdit
+                stashedDraftBeforeQueuedEdit = nil
+                if draftText == editing.text {
+                    draftText = stashed ?? ""
+                }
             }
         }
         runState = detail.runState

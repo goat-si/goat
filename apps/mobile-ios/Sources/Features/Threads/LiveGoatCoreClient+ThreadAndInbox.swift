@@ -448,16 +448,40 @@ extension LiveGoatCoreClient {
                 availableModels: availableModels,
                 catalogFallbackInstanceID: nil
             )
-            enriched = resolved.sanitizedConfig
-            expectedOptions = resolved.resolvedOptions
-            var selection: [String: Any] = [
-                "instanceId": resolved.instanceID,
-                "model": enriched.modelID,
-            ]
-            if !resolved.wireOptions.isEmpty {
-                selection["options"] = resolved.wireOptions
+            let modelSelectionUnchanged: Bool
+            if let priorEngine {
+                let priorResolved = LiveThreadEngineConfig.resolveModelSelection(
+                    for: priorEngine.toComposerConfiguration(availableModels: availableModels),
+                    priorEngine: priorEngine,
+                    availableModels: availableModels,
+                    catalogFallbackInstanceID: nil
+                )
+                let sameModel = priorEngine.modelID == resolved.sanitizedConfig.modelID
+                let sameProvider = resolved.instanceID == "default"
+                    || priorEngine.providerInstanceID == resolved.instanceID
+                let sameOptions = LiveThreadEngineConfig.normalizedOptions(priorResolved.resolvedOptions)
+                    == LiveThreadEngineConfig.normalizedOptions(resolved.resolvedOptions)
+                modelSelectionUnchanged = sameModel && sameProvider && sameOptions
+            } else {
+                modelSelectionUnchanged = false
             }
-            params["modelSelection"] = selection
+
+            if modelSelectionUnchanged, let priorEngine {
+                enriched = resolved.sanitizedConfig
+                enriched.optionSelections = priorEngine.optionSelections
+                expectedOptions = priorEngine.optionSelections
+            } else {
+                enriched = resolved.sanitizedConfig
+                expectedOptions = resolved.resolvedOptions
+                var selection: [String: Any] = [
+                    "instanceId": resolved.instanceID,
+                    "model": enriched.modelID,
+                ]
+                if !resolved.wireOptions.isEmpty {
+                    selection["options"] = resolved.wireOptions
+                }
+                params["modelSelection"] = selection
+            }
         }
         let preWriteMaxSeq = lock.withLock { maxSeqByScopedThread[scoped] ?? 0 }
         let (writeID, previousPending) = LivePendingComposerConfigStore.shared.beginWrite(

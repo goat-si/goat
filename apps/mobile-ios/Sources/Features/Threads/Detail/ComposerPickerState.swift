@@ -304,9 +304,14 @@ public struct ComposerPickerState: Sendable, Equatable {
         let hasDescriptor = model.optionDescriptors.contains(where: ComposerProviderOptions.isReasoning)
         if !hasDescriptor {
             let next = traits(for: model)
-            if !next.effortLevels.isEmpty, !next.effortLevels.contains(config.effort) {
-                config.effort = next.defaultEffort.flatMap { next.effortLevels.contains($0) ? $0 : nil }
-                    ?? next.effortLevels[next.effortLevels.count - 1]
+            if !next.effortLevels.isEmpty {
+                if !next.effortLevels.contains(config.effort) {
+                    config.effort = next.defaultEffort.flatMap { next.effortLevels.contains($0) ? $0 : nil }
+                        ?? next.effortLevels[next.effortLevels.count - 1]
+                }
+                if config.optionSelections.contains(where: { LiveThreadEngineConfig.reasoningOptionIDs.contains($0.id.lowercased()) }) {
+                    syncLegacyReasoningOptionSelection(for: config.effort)
+                }
             }
         }
         config.runtimeMode = ComposerRuntimeOptions.displayed(
@@ -427,9 +432,20 @@ public struct ComposerPickerState: Sendable, Equatable {
         }
         guard isEffortAvailable, activeTraits.effortLevels.contains(level) else { return }
         config.effort = level
+        syncLegacyReasoningOptionSelection(for: level)
         if showsPersistentButton && isPersistent {
             upsert(ProviderOptionSelection(id: "persistenceMode", value: .bool(false)))
         }
+    }
+
+    private mutating func syncLegacyReasoningOptionSelection(for level: ReasoningEffortLevel) {
+        let existingID = config.optionSelections.first(where: {
+            LiveThreadEngineConfig.reasoningOptionIDs.contains($0.id.lowercased())
+        })?.id ?? "reasoningEffort"
+        config.optionSelections.removeAll { LiveThreadEngineConfig.reasoningOptionIDs.contains($0.id.lowercased()) }
+        config.optionSelections.append(
+            ProviderOptionSelection(id: existingID, value: .string(level.rawValue.lowercased()))
+        )
     }
 
     public mutating func setEffort(index: Int) {
