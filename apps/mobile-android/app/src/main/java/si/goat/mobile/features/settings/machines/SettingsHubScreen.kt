@@ -389,7 +389,7 @@ private fun ChecklistHeaderTitle(doneCount: Int, total: Int) {
             color = colors.foreground,
         )
         Text(
-            SettingsChecklist.progress(doneCount, total),
+            stringResource(R.string.settings_suite_checklist_progress, doneCount, total),
             style = MaterialTheme.typography.bodySmall.copy(
                 fontSize = 13.sp,
                 fontFeatureSettings = GoatTokens.TabularFontFeature,
@@ -441,13 +441,31 @@ private fun ChecklistStepRow(
         SettingsChecklistStatus.SKIPPED, SettingsChecklistStatus.PENDING -> colors.foregroundTertiary
     }
     val statusColor = if (status == SettingsChecklistStatus.ATTENTION) colors.danger else colors.foregroundMuted
+    val localizedTitle = when (step) {
+        SettingsChecklistStep.PAIR_MACHINE -> stringResource(R.string.settings_suite_checklist_step_pair_title)
+        SettingsChecklistStep.VERIFY_CONNECTION -> stringResource(R.string.settings_suite_checklist_step_verify_title)
+        SettingsChecklistStep.NOTIFICATIONS -> stringResource(R.string.settings_suite_checklist_step_notifications_title)
+        else -> localizedSettingsText(step.title)
+    }
+    val localizedDescription = when (step) {
+        SettingsChecklistStep.PAIR_MACHINE -> stringResource(R.string.settings_suite_checklist_step_pair_desc)
+        SettingsChecklistStep.VERIFY_CONNECTION -> stringResource(R.string.settings_suite_checklist_step_verify_desc)
+        SettingsChecklistStep.NOTIFICATIONS -> stringResource(R.string.settings_suite_checklist_step_notifications_desc)
+        else -> localizedSettingsText(step.description)
+    }
+    val localizedStatus = when (status) {
+        SettingsChecklistStatus.DONE -> stringResource(R.string.settings_suite_done)
+        SettingsChecklistStatus.ATTENTION -> stringResource(R.string.settings_suite_checklist_status_attention)
+        SettingsChecklistStatus.SKIPPED -> stringResource(R.string.settings_suite_checklist_status_skipped)
+        SettingsChecklistStatus.PENDING -> stringResource(R.string.settings_suite_checklist_status_pending)
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 56.dp)
             .clickable(role = Role.Button, onClick = onClick)
             .semantics(mergeDescendants = true) {
-                contentDescription = "${step.title}, ${status.label}. ${step.description}"
+                contentDescription = "$localizedTitle, $localizedStatus. $localizedDescription"
             }
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -461,12 +479,12 @@ private fun ChecklistStepRow(
         )
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
-                step.title,
+                localizedTitle,
                 style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
                 color = colors.foreground,
             )
             Text(
-                step.description,
+                localizedDescription,
                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
                 color = colors.foregroundMuted,
             )
@@ -476,7 +494,7 @@ private fun ChecklistStepRow(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Text(
-                status.label,
+                localizedStatus,
                 style = MaterialTheme.typography.bodySmall.copy(
                     fontSize = 13.sp,
                     fontWeight = if (status == SettingsChecklistStatus.ATTENTION) FontWeight.Medium else FontWeight.Normal,

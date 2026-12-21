@@ -125,6 +125,7 @@ public struct BotsTabView: View {
             BotsPendingSkeleton(
                 bodyState: pending,
                 showRecovery: viewModel.recoveryVisible,
+                isRetrying: viewModel.isRetryingSync,
                 onRecover: recoveryAction(pending.recovery)
             )
         case .pairCard:
@@ -176,7 +177,11 @@ public struct BotsTabView: View {
                 .padding(.horizontal, 20)
             }
             if let strip {
-                BotsConnectionCard(strip: strip, onRecover: recoveryAction(strip.recovery))
+                BotsConnectionCard(
+                    strip: strip,
+                    isRetrying: viewModel.isRetryingSync,
+                    onRecover: recoveryAction(strip.recovery)
+                )
             }
         }
     }
@@ -309,13 +314,33 @@ public struct BotsTabView: View {
         routes.openGoatBotRoute(BotsOpenRouting.goatBotRoute(kind: entry.kind, bot: item))
     }
 
-    private func recover(_ recovery: BotsRecoveryControl?) {
+    /// Executes a Bots tab recovery control. `.retry` (`Try again`) ALWAYS refreshes in place on the
+    /// Bots tab and never pushes a screen onto the navigation stack.
+    @MainActor
+    static func performRecovery(
+        _ recovery: BotsRecoveryControl?,
+        viewModel: BotsViewModel,
+        routes: BotsTabRoutes,
+        machines: () -> [MachineSummary]
+    ) async {
         guard let recovery else { return }
         switch recovery.kind {
         case .retry:
-            Task { await routes.refresh() }
+            await viewModel.retrySync(using: routes.refresh, machines: machines)
         case .manageMachines:
             routes.openMachinesSettings?()
+        }
+    }
+
+    private func recover(_ recovery: BotsRecoveryControl?) {
+        guard let recovery else { return }
+        Task {
+            await Self.performRecovery(
+                recovery,
+                viewModel: viewModel,
+                routes: routes,
+                machines: { workspace.machines }
+            )
         }
     }
 

@@ -231,8 +231,13 @@ private class DirectBotSessionAdapter(private val handle: BotSessionStoreHandle)
     override fun setHostStateJson(payloadJson: String): FfiBotSessionEnvelope =
         handle.setHostStateJson(payloadJson).let { FfiBotSessionEnvelope(it.schemaVersion, it.payloadJson) }
 
-    override fun ingestHostFrameJson(environmentId: String, rawFrameJson: String, nowMs: Long): FfiBotSessionEnvelope =
-        handle.ingestHostFrameJson(environmentId, rawFrameJson, nowMs).let { FfiBotSessionEnvelope(it.schemaVersion, it.payloadJson) }
+    override fun ingestHostFrameJson(environmentId: String, rawFrameJson: String, nowMs: Long): FfiBotSessionEnvelope {
+        if (!RustWave2BotSessionAdapter.shouldForwardFrameToBotSession(rawFrameJson)) {
+            return RustWave2BotSessionAdapter.skippedFrameEnvelope(rawFrameJson)
+        }
+        return handle.ingestHostFrameJson(environmentId, rawFrameJson, nowMs)
+            .let { FfiBotSessionEnvelope(it.schemaVersion, it.payloadJson) }
+    }
 
     override fun applyBotChatTabResponseJson(environmentId: String, rawResponseJson: String, nowMs: Long): FfiBotSessionEnvelope =
         handle.applyBotChatTabResponseJson(environmentId, rawResponseJson, nowMs).let { FfiBotSessionEnvelope(it.schemaVersion, it.payloadJson) }

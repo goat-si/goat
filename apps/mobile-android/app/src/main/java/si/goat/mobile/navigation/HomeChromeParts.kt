@@ -35,6 +35,7 @@ import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -172,11 +173,16 @@ internal fun HomeMachinePill(
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
-    val label = formatMachinePillLabel(
-        selectedMachineName = selectedMachineName,
-        onlineCount = onlineCount,
-        totalCount = totalCount,
-    )
+    val defaultAllMachinesLabel = stringResource(R.string.fleet_all_machines)
+    val pairMachineLabel = stringResource(R.string.fleet_pair)
+    val safeTotal = totalCount.coerceAtLeast(0)
+    val label = if (safeTotal == 0) {
+        pairMachineLabel
+    } else {
+        val safeOnline = onlineCount.coerceIn(0, safeTotal)
+        val base = selectedMachineName?.takeIf { it.isNotBlank() } ?: defaultAllMachinesLabel
+        "$base · $safeOnline/$safeTotal"
+    }
     val dotColor = when {
         totalCount == 0 -> colors.iconMuted
         needsYouCount > 0 -> colors.attention
@@ -243,7 +249,7 @@ internal fun HomeMachineFilterMenu(
         border = BorderStroke(GoatLayout.BorderWidth, colors.border),
     ) {
         Text(
-            text = "Machines",
+            text = stringResource(R.string.fleet_machines),
             style = GoatType.Caption,
             color = colors.foregroundMuted,
             modifier = Modifier
@@ -253,7 +259,7 @@ internal fun HomeMachineFilterMenu(
         DropdownMenuItem(
             text = {
                 Text(
-                    text = "All machines",
+                    text = stringResource(R.string.fleet_all_machines),
                     style = GoatType.Body.copy(
                         fontWeight = if (selectedMachineName == null) FontWeight.SemiBold else FontWeight.Normal,
                     ),

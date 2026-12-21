@@ -100,6 +100,12 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         didSet { invalidateLiveThreadsCacheLocked() }
     }
     var lifecyclesByTransportAndScoped: [String: [String: TransportLifecycleEntry]] = [:]
+    /// Bounded (`<= LiveCardCursorStore.maxBaselineBytes`, 512 KiB) raw `ThreadCard` JSON map per
+    /// transport for atomic cold-start cursor baselines (RN `shellMethod.ts:414` parity). Dropped
+    /// immediately and latched in `baselineOverflowedEnvs` for large hosts so RAM stays flat.
+    var baselineRawCardJSONByEnv: [String: [String: String]] = [:]
+    var baselineRawCardBytesByEnv: [String: Int] = [:]
+    var baselineOverflowedEnvs: Set<String> = []
     private var cardsRevision: UInt64 = 0
     private var cachedAllLiveThreads: (revision: UInt64, threads: [ThreadSummary])?
     private var cachedLiveThreadsByEnv: [String: (revision: UInt64, threads: [ThreadSummary])] = [:]
@@ -127,11 +133,48 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     var seenTempWebAlertOrder: [String] = []
     static let maxAlertDedupEntries = 256
     let rpcSession = LiveHostRpcSessionCoordinator()
+    let cardCursorStore: LiveCardCursorStore
     let catalog = LiveHostCatalogStore()
     let botSettings = LiveGoatCoreClientBotSettingsStore()
     let memory = LiveMemoryStore()
     let providerAccountsStore = LiveProviderAccountsStore()
     let livePreview = LivePreviewRelayBroker()
+
+    init(cardCursorStore: LiveCardCursorStore = .inMemory()) {
+        self.cardCursorStore = cardCursorStore
+    }
+
+    func hasLiveCards(environmentID: String) -> Bool {
+        lock.withLock { !(cardsByEnv[environmentID]?.isEmpty ?? true) }
+    }
+
+    /// Atomically restores a cold-start raw `ThreadCard` baseline (`<= 512 KiB`) through the exact
+    /// same `upsertCards` + `botSettings` / `runtimeStore` pipeline as live frames so lifecycles,
+    /// projects, fold lineage, pins, previews, and remote peer cards are 100% lossless.
+    /// Returns `false` (leaving state untouched) if any persisted card fails to parse.
+    @discardableResult
+    func restoreAtomicCardBaseline(
+        rawCardJSONs: [String],
+        environmentID: String,
+        machineNameLookup: (String) -> String
+    ) -> Bool {
+        guard !rawCardJSONs.isEmpty else { return false }
+        var cardObjects: [[String: Any]] = []
+        cardObjects.reserveCapacity(rawCardJSONs.count)
+        for raw in rawCardJSONs {
+            guard let obj = LiveGoatCoreClientProjections.parseJSONObject(raw) else {
+                return false
+            }
+            cardObjects.append(obj)
+        }
+        let batchRoot: [String: Any] = [
+            "type": "cards_changed",
+            "cards": cardObjects,
+        ]
+        _ = botSettings.handleFrame("cards_changed", root: batchRoot, rawJSON: nil, environmentID: environmentID)
+        _ = upsertCards(cardObjects, environmentID: environmentID, machineNameLookup: machineNameLookup)
+        return hasLiveCards(environmentID: environmentID)
+    }
 
     var perfFallbackJSONParseCount: Int {
         lock.withLock { _perfFallbackJSONParseCount }
@@ -372,6 +415,12 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     }
 
     func winningLifecycleLocked(forScopedID scopedID: String) -> TransportLifecycleEntry? {
+        // Fast O(1) path: direct paired transport always beats every relayed copy (`shouldPreferLifecycle`).
+        if let parsed = HostScopedThreadID.parse(scopedID),
+           let direct = lifecyclesByTransportAndScoped[parsed.environmentID]?[scopedID],
+           direct.isDirect {
+            return direct
+        }
         var best: TransportLifecycleEntry?
         for byScoped in lifecyclesByTransportAndScoped.values {
             guard let candidate = byScoped[scopedID] else { continue }
@@ -447,36 +496,24 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
                     let raw = HostScopedThreadID.rawThreadID(from: scopedID)
                     envMeta[raw] = entry.metadata
                     let machineKey = entry.summary.machineID.isEmpty ? envID : entry.summary.machineID
-                    var machineMap = byMachine[machineKey] ?? [:]
-                    var machineEntries = bestEntryByMachine[machineKey] ?? [:]
-                    if let prev = machineEntries[raw] {
+                    if let prev = bestEntryByMachine[machineKey]?[raw] {
                         if Self.shouldPreferCard(entry, over: prev) {
-                            machineMap[raw] = entry.summary
-                            machineEntries[raw] = entry
-                            byMachine[machineKey] = machineMap
-                            bestEntryByMachine[machineKey] = machineEntries
+                            byMachine[machineKey, default: [:]][raw] = entry.summary
+                            bestEntryByMachine[machineKey, default: [:]][raw] = entry
                         }
                     } else {
-                        machineMap[raw] = entry.summary
-                        machineEntries[raw] = entry
-                        byMachine[machineKey] = machineMap
-                        bestEntryByMachine[machineKey] = machineEntries
+                        byMachine[machineKey, default: [:]][raw] = entry.summary
+                        bestEntryByMachine[machineKey, default: [:]][raw] = entry
                     }
                     if machineKey != envID {
-                        var transportMap = byMachine[envID] ?? [:]
-                        var transportEntries = bestEntryByMachine[envID] ?? [:]
-                        if let prev = transportEntries[raw] {
+                        if let prev = bestEntryByMachine[envID]?[raw] {
                             if Self.shouldPreferCard(entry, over: prev) {
-                                transportMap[raw] = entry.summary
-                                transportEntries[raw] = entry
-                                byMachine[envID] = transportMap
-                                bestEntryByMachine[envID] = transportEntries
+                                byMachine[envID, default: [:]][raw] = entry.summary
+                                bestEntryByMachine[envID, default: [:]][raw] = entry
                             }
                         } else {
-                            transportMap[raw] = entry.summary
-                            transportEntries[raw] = entry
-                            byMachine[envID] = transportMap
-                            bestEntryByMachine[envID] = transportEntries
+                            byMachine[envID, default: [:]][raw] = entry.summary
+                            bestEntryByMachine[envID, default: [:]][raw] = entry
                         }
                     }
                 }
@@ -571,6 +608,9 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         let survivingLifecycles: [(scopedID: String, record: LiveThreadCardLifecycleRecord)] = lock.withLock {
             let removedKeys = Array((lifecyclesByTransportAndScoped.removeValue(forKey: environmentID) ?? [:]).keys)
             cardsByEnv.removeValue(forKey: environmentID)
+            baselineRawCardJSONByEnv.removeValue(forKey: environmentID)
+            baselineRawCardBytesByEnv.removeValue(forKey: environmentID)
+            baselineOverflowedEnvs.remove(environmentID)
             projectsByEnv.removeValue(forKey: environmentID)
             inboxByEnv.removeValue(forKey: environmentID)
             pendingInboxParts.removeValue(forKey: environmentID)
@@ -596,6 +636,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
             threadList.recordLifecycle(item.record, forScopedID: item.scopedID)
         }
         rpcSession.clearEnvironment(environmentID)
+        cardCursorStore.clear(environmentID: environmentID)
         catalog.clearEnvironment(environmentID)
         botSettings.clearEnvironment(environmentID)
         memory.clear(environmentID)

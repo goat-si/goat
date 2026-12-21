@@ -30,17 +30,18 @@ public struct SettingsMachinesPage: View {
             }
             // No empty section when neither row applies (SettingsEnvironmentsRouteScreen.tsx:164-198).
             if model.showsPairing || model.retryMachineID != nil {
+            let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
             Section {
                 if model.showsPairing {
                     Button(action: model.openPairing) {
-                        SettingsHostValueRow(title: model.pairingLabel, value: model.pairingHubLabel, showsChevron: true)
+                        SettingsHostValueRow(title: model.localizedPairingLabel(locale: effectiveLocale), value: model.pairingHubLabel, showsChevron: true)
                     }
                     .disabled(!model.pairingEnabled)
                     .listRowBackground(palette.card.color)
                 }
                 if model.retryMachineID != nil {
                     Button(action: { Task { await model.reconnectRetry() } }) {
-                        Text(model.retryTitle).font(.body).foregroundStyle(palette.foreground.color)
+                        Text(model.localizedRetryTitle(locale: effectiveLocale)).font(.body).foregroundStyle(palette.foreground.color)
                     }
                     .listRowBackground(palette.card.color)
                 }
@@ -124,7 +125,9 @@ public struct SettingsMachinesPage: View {
                         Image(systemName: "plus")
                     }
                     .disabled(!model.pairingEnabled)
-                    .accessibilityLabel(model.pairingLabel)
+                    .accessibilityLabel(
+                        model.localizedPairingLabel(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+                    )
                 }
             }
         }

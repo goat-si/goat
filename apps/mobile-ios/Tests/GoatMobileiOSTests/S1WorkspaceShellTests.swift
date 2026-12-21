@@ -424,15 +424,18 @@ final class S1WorkspaceShellTests: XCTestCase {
         }
         XCTAssertEqual(items.filter { $0 == .pairedHosts || $0 == .settings || $0 == .pairMachine }, [.pairedHosts, .settings, .pairMachine])
 
-        // Paired hosts and Pair a machine push their page under the Settings tab; Settings selects the tab in place.
+        // Paired hosts and Pair a machine push their page above the originating tab on iPhone (so Back returns
+        // to that tab instead of jumping into Settings); Settings selects the Settings tab in place.
         for (item, page) in [(AccountMenuItem.pairedHosts, GoatRouteName.settingsEnvironments), (.pairMachine, .settingsEnvironmentNew)] {
             workspace.selectedTab = .threads
             workspace.presentAccountMenu()
             workspace.selectAccountMenuItem(item)
             XCTAssertFalse(workspace.isAccountMenuPresented)
-            XCTAssertTrue(workspace.navigator.isSettingsOpen, item.title)
+            XCTAssertFalse(workspace.navigator.isSettingsOpen, item.title)
+            XCTAssertEqual(workspace.navigator.selectedTab, .threads, item.title)
             XCTAssertEqual(workspace.navigator.path.map(\.name), [page], item.title)
-            workspace.navigator.selectTab(.threads)
+            workspace.navigator.goBack()
+            XCTAssertEqual(workspace.navigator.activeSlot, .tab(.threads), item.title)
         }
         workspace.presentAccountMenu()
         workspace.selectAccountMenuItem(.settings)

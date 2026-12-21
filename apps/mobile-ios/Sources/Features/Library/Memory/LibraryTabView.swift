@@ -40,7 +40,11 @@ public struct LibraryTabView: View {
     private var activeMachine: MachineSummary? {
         let shared = LibrarySharedSelection(workspace: workspace)
         return model.activeMachine(
-            in: machines, sharedID: shared.id, revision: shared.revision, threads: workspace.untrackedThreads
+            in: machines,
+            sharedID: shared.id,
+            revision: shared.revision,
+            threads: workspace.untrackedThreads,
+            preferredMachineID: workspace.activeMachine?.id
         )
     }
     private var libraryClient: any GoatLibraryClientProtocol { GoatLibraryClientResolver.resolve(workspace.client) }
@@ -72,7 +76,8 @@ public struct LibraryTabView: View {
         switch segment {
         case .files: return GoatL10n.string(.filesTitle, locale: effectiveLocale)
         case .memory: return GoatL10n.string(.memoryTitle, locale: effectiveLocale)
-        case .artifacts: return segment.rawValue
+        case .artifacts:
+            return MobileFeatureL10n.string(.libraryArtifacts, locale: effectiveLocale)
         }
     }
 
@@ -138,8 +143,11 @@ public struct LibraryTabView: View {
                 guard let owner else { return nil }
                 let shared = LibrarySharedSelection(workspace: owner)
                 return model.activeMachine(
-                    in: owner.machines, sharedID: shared.id, revision: shared.revision,
-                    threads: owner.untrackedThreads
+                    in: owner.machines,
+                    sharedID: shared.id,
+                    revision: shared.revision,
+                    threads: owner.untrackedThreads,
+                    preferredMachineID: owner.activeMachine?.id
                 )?.id
             }
         }
@@ -234,7 +242,7 @@ public struct LibraryTabView: View {
                 .font(.system(size: 15))
                 .foregroundStyle(palette.iconMuted.color)
                 .accessibilityHidden(true)
-            Text(model.pathLabel(segment: segment, machine: machine))
+            Text(model.pathLabel(segment: segment, machine: machine, locale: effectiveLocale))
                 .font(.footnote)
                 .foregroundStyle(palette.foregroundMuted.color)
                 .lineLimit(1)

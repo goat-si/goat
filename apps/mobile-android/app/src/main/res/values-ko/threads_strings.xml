@@ -87,4 +87,16 @@
     <string name="threads_hub_recovery_offline">%1$s이(가) 오프라인이에요. 다시 연결되면 이 휴대폰이 자동으로 돌아가요.</string>
     <string name="threads_hub_recovery_checking">%1$s이(가) 돌아왔는지 확인하고 있어요. 이 휴대폰이 자동으로 돌아가요.</string>
     <string name="threads_hub_recovery_back">%1$s이(가) 돌아왔어요. 곧 다시 전환해요.</string>
+    <string name="threads_section_priority">우선순위</string>
+    <string name="threads_section_priority_count">우선순위 (%1$d)</string>
+    <string name="threads_section_threads">스레드</string>
+    <string name="threads_section_working">작업 중</string>
+    <string name="threads_section_snoozed">다시 알림</string>
+    <string name="threads_section_settled">정리됨</string>
+    <string name="threads_bots_running">봇 · %1$d개 실행 중</string>
+    <string name="threads_bots_running_a11y">봇, %1$d개 실행 중</string>
+    <string name="threads_priority_actions">우선순위 작업</string>
+    <string name="threads_priority_mark_all_read">모두 읽음으로 표시</string>
+    <string name="threads_priority_clear_read">읽은 스레드 지우기</string>
+    <string name="threads_untitled">제목 없는 스레드</string>
 </resources>
