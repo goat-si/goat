@@ -307,3 +307,5 @@ export function ProactiveInspectorSection(): ReactNode {
     </section>
   );
 }
+
+export default ProactiveInspectorSection;
