@@ -7,6 +7,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{CloseFrame, Message as AxumWsMsg, WebSocket, WebSocketUpgrade};
@@ -16,26 +17,37 @@ use axum::http::header::AUTHORIZATION;
 use axum::response::Response;
 use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{LiveAccessMode, LiveAccessSurface};
-use goat2_host_kit::live_access::LiveAccessTicket;
+use goat2_host_kit::live_access::{
+    LiveAccessFence, LiveAccessListener, LiveAccessState, LiveAccessTicket,
+};
 use serde_json::json;
-use tokio::sync::OwnedSemaphorePermit;
+use tokio::sync::{OwnedSemaphorePermit, watch};
+use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message as TungMsg;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 use crate::ws::phone::{PhoneAddr, PhoneDeliveryClient};
 
 use super::input::DeviceInputPlatform;
 use super::ws_codec::{
-    MAX_WS_CLIENT_FRAME_BYTES, encode_unified_client_message, is_release_frame,
+    HeldInputState, MAX_WS_CLIENT_FRAME_BYTES, encode_unified_client_message, is_release_frame,
     translate_upstream_binary, translate_upstream_text, validate_serve_emu_client_text,
 };
 use super::{
-    PhoneDevicePreviewState, UPSTREAM_CONNECT_TIMEOUT, admit_device_live_access, check_ticket,
-    error_json, is_valid_hub_device_id, owner_device_preview_admitted, resolve_loopback_target,
+    PhoneDevicePreviewState, UPSTREAM_CONNECT_TIMEOUT, admit_device_live_access,
+    attach_security_headers, check_ticket, error_json, is_valid_hub_device_id,
+    owner_device_preview_admitted, resolve_loopback_target,
 };
 
 pub(super) const MAX_DEVICE_PREVIEW_WS_SESSIONS: usize = 8;
 const MAX_WS_UPSTREAM_FRAME_BYTES: usize = 4 * 1024 * 1024;
+const WS_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+const WS_CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
+const WS_PING_INTERVAL: Duration = Duration::from_secs(30);
+const WS_PONG_TIMEOUT: Duration = Duration::from_secs(15);
+const WS_KEEPALIVE_PAYLOAD: &[u8] = b"goat2-device-preview";
+const RELAY_IOS_PRIME_TIMEOUT: Duration = Duration::from_secs(2);
 
 type UpstreamWs =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
@@ -74,11 +86,11 @@ fn validate_serve_emu_ws_query(raw_query: Option<&str>) -> Result<String, Box<Re
                 host_id = Some(v.into_owned());
             }
             "video" => {
-                if video.is_some() || !matches!(v.as_ref(), "0" | "1") {
+                if video.is_some() || v.as_ref() != "0" {
                     return Err(Box::new(error_json(
                         StatusCode::BAD_REQUEST,
                         "invalid_query",
-                        "video query parameter must be 0 or 1.",
+                        "Only video=0 is allowed on phone serve-emu input WebSocket.",
                     )));
                 }
                 video = Some(v.into_owned());
@@ -195,6 +207,30 @@ fn validate_device_stream_query(
     })
 }
 
+async fn prime_ios_simulator_helper(
+    http: &reqwest::Client,
+    port: u16,
+    ui_token: &str,
+    device: &str,
+    host_id: Option<&str>,
+) {
+    let encoded: String = url::form_urlencoded::byte_serialize(device.as_bytes()).collect();
+    let suffix = match host_id {
+        Some(h) => format!("?hostId={h}"),
+        None => String::new(),
+    };
+    let prime_url = format!(
+        "http://127.0.0.1:{port}/api/device-hub/vendor/serve-sim/helper/{encoded}/stream.mjpeg{suffix}"
+    );
+    let _ = tokio::time::timeout(
+        RELAY_IOS_PRIME_TIMEOUT,
+        http.get(prime_url)
+            .header(AUTHORIZATION, format!("Bearer {ui_token}"))
+            .send(),
+    )
+    .await;
+}
+
 async fn connect_loopback_ws(
     port: u16,
     ui_token: &str,
@@ -216,9 +252,12 @@ async fn connect_loopback_ws(
         ))
     })?;
     req.headers_mut().insert(AUTHORIZATION, auth_header);
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(MAX_WS_UPSTREAM_FRAME_BYTES))
+        .max_frame_size(Some(MAX_WS_UPSTREAM_FRAME_BYTES));
     let (ws, _) = tokio::time::timeout(
         UPSTREAM_CONNECT_TIMEOUT,
-        tokio_tungstenite::connect_async(req),
+        tokio_tungstenite::connect_async_with_config(req, Some(config), false),
     )
     .await
     .map_err(|_| {
@@ -250,20 +289,62 @@ fn acquire_ws_permit(
     })
 }
 
+async fn send_client_bounded(
+    client_tx: &mut futures_util::stream::SplitSink<WebSocket, AxumWsMsg>,
+    msg: AxumWsMsg,
+    timeout: Duration,
+) -> bool {
+    matches!(
+        tokio::time::timeout(timeout, client_tx.send(msg)).await,
+        Ok(Ok(()))
+    )
+}
+
+async fn send_upstream_bounded(
+    upstream_tx: &mut futures_util::stream::SplitSink<UpstreamWs, TungMsg>,
+    msg: TungMsg,
+    timeout: Duration,
+) -> bool {
+    matches!(
+        tokio::time::timeout(timeout, upstream_tx.send(msg)).await,
+        Ok(Ok(()))
+    )
+}
+
+async fn flush_held_inputs(
+    held: &mut HeldInputState,
+    platform: DeviceInputPlatform,
+    upstream_tx: &mut futures_util::stream::SplitSink<UpstreamWs, TungMsg>,
+) {
+    for frame in held.drain_release_frames(platform) {
+        if !send_upstream_bounded(upstream_tx, frame, WS_CLOSE_TIMEOUT).await {
+            break;
+        }
+    }
+}
+
 async fn send_unauthorized_and_close(
     client_tx: &mut futures_util::stream::SplitSink<WebSocket, AxumWsMsg>,
     upstream_tx: &mut futures_util::stream::SplitSink<UpstreamWs, TungMsg>,
 ) {
-    let _ = client_tx
-        .send(AxumWsMsg::Text(r#"{"type":"unauthorized"}"#.into()))
-        .await;
-    let _ = client_tx
-        .send(AxumWsMsg::Close(Some(CloseFrame {
+    // Always close upstream first with a short bound so stalled mobile clients can never pin
+    // loopback device sockets or exhaust `ws_slots`.
+    let _ = send_upstream_bounded(upstream_tx, TungMsg::Close(None), WS_CLOSE_TIMEOUT).await;
+    let _ = send_client_bounded(
+        client_tx,
+        AxumWsMsg::Text(r#"{"type":"unauthorized"}"#.into()),
+        WS_CLOSE_TIMEOUT,
+    )
+    .await;
+    let _ = send_client_bounded(
+        client_tx,
+        AxumWsMsg::Close(Some(CloseFrame {
             code: 1008,
             reason: "access_revoked".into(),
-        })))
-        .await;
-    let _ = upstream_tx.send(TungMsg::Close(None)).await;
+        })),
+        WS_CLOSE_TIMEOUT,
+    )
+    .await;
 }
 
 /// `GET /api/device-hub/vendor/serve-emu/ws` — authenticated Android emulator text-JSON input WS.
@@ -311,12 +392,15 @@ pub(super) async fn get_serve_emu_ws(
     if let Err(resp) = check_ticket(&ticket) {
         return *resp;
     }
-    ws.max_message_size(MAX_WS_CLIENT_FRAME_BYTES)
+    let mut resp = ws
+        .max_message_size(MAX_WS_CLIENT_FRAME_BYTES)
         .max_frame_size(MAX_WS_CLIENT_FRAME_BYTES)
         .on_upgrade(move |socket| async move {
             let _permit = permit;
             run_serve_emu_bridge(state, client, ticket, socket, upstream).await;
-        })
+        });
+    attach_security_headers(&mut resp);
+    resp
 }
 
 async fn run_serve_emu_bridge(
@@ -331,6 +415,10 @@ async fn run_serve_emu_bridge(
     let mut gate_rx = state.auth.gate.subscribe();
     let mut membership_rx = state.auth.phones.watch_membership();
     let mut live_rx = state.host.live_access().map(|f| f.subscribe());
+    let mut ping_interval =
+        tokio::time::interval_at(Instant::now() + WS_PING_INTERVAL, WS_PING_INTERVAL);
+    ping_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut awaiting_pong_since: Option<Instant> = None;
 
     let still_ok = || owner_device_preview_admitted(&state.auth, &client) && ticket.check().is_ok();
     if !still_ok() {
@@ -339,6 +427,7 @@ async fn run_serve_emu_bridge(
     }
 
     loop {
+        let pong_deadline = awaiting_pong_since.map(|sent| sent + WS_PONG_TIMEOUT);
         tokio::select! {
             _ = gate_rx.changed() => {
                 if !still_ok() {
@@ -363,6 +452,33 @@ async fn run_serve_emu_bridge(
                     break;
                 }
             }
+            _ = ping_interval.tick() => {
+                if !still_ok() {
+                    send_unauthorized_and_close(&mut client_tx, &mut upstream_tx).await;
+                    break;
+                }
+                if awaiting_pong_since.is_none() {
+                    if !send_client_bounded(
+                        &mut client_tx,
+                        AxumWsMsg::Ping(WS_KEEPALIVE_PAYLOAD.to_vec().into()),
+                        WS_WRITE_TIMEOUT,
+                    )
+                    .await
+                    {
+                        break;
+                    }
+                    awaiting_pong_since = Some(Instant::now());
+                }
+            }
+            _ = async {
+                match pong_deadline {
+                    Some(deadline) => tokio::time::sleep_until(deadline).await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                let _ = send_upstream_bounded(&mut upstream_tx, TungMsg::Close(None), WS_CLOSE_TIMEOUT).await;
+                break;
+            }
             msg = client_rx.next() => {
                 let Some(Ok(msg)) = msg else { break };
                 if !still_ok() {
@@ -372,17 +488,22 @@ async fn run_serve_emu_bridge(
                 match msg {
                     AxumWsMsg::Text(text) => {
                         if let Some(validated) = validate_serve_emu_client_text(text.as_str())
-                            && upstream_tx.send(TungMsg::Text(validated.into())).await.is_err()
+                            && !send_upstream_bounded(&mut upstream_tx, TungMsg::Text(validated.into()), WS_WRITE_TIMEOUT).await
                         {
                             break;
                         }
                     }
-                    AxumWsMsg::Ping(data) => match client_tx.send(AxumWsMsg::Pong(data)).await {
-                        Ok(()) => {}
-                        Err(_) => break,
-                    },
+                    AxumWsMsg::Pong(_) => {
+                        awaiting_pong_since = None;
+                    }
+                    AxumWsMsg::Ping(data) => {
+                        let ok = send_client_bounded(&mut client_tx, AxumWsMsg::Pong(data), WS_WRITE_TIMEOUT).await;
+                        if !ok {
+                            break;
+                        }
+                    }
                     AxumWsMsg::Close(_) => {
-                        let _ = upstream_tx.send(TungMsg::Close(None)).await;
+                        let _ = send_upstream_bounded(&mut upstream_tx, TungMsg::Close(None), WS_CLOSE_TIMEOUT).await;
                         break;
                     }
                     _ => {}
@@ -396,25 +517,64 @@ async fn run_serve_emu_bridge(
                 }
                 match msg {
                     TungMsg::Text(text) => {
-                        if text.len() > MAX_WS_UPSTREAM_FRAME_BYTES {
-                            break;
-                        }
-                        if client_tx.send(AxumWsMsg::Text(text.to_string().into())).await.is_err() {
+                        let ok = text.len() <= MAX_WS_UPSTREAM_FRAME_BYTES
+                            && send_client_bounded(&mut client_tx, AxumWsMsg::Text(text.to_string().into()), WS_WRITE_TIMEOUT).await;
+                        if !ok {
                             break;
                         }
                     }
-                    TungMsg::Ping(data) => match upstream_tx.send(TungMsg::Pong(data)).await {
-                        Ok(()) => {}
-                        Err(_) => break,
-                    },
+                    TungMsg::Ping(data) => {
+                        let ok = send_upstream_bounded(&mut upstream_tx, TungMsg::Pong(data), WS_WRITE_TIMEOUT).await;
+                        if !ok {
+                            break;
+                        }
+                    }
                     TungMsg::Close(_) => {
-                        let _ = client_tx.send(AxumWsMsg::Close(None)).await;
+                        let _ = send_client_bounded(&mut client_tx, AxumWsMsg::Close(None), WS_CLOSE_TIMEOUT).await;
                         break;
                     }
                     _ => {}
                 }
             }
         }
+    }
+}
+
+struct StreamFenceGuard {
+    fence: LiveAccessFence,
+    live_rx: watch::Receiver<LiveAccessState>,
+    saw_off: Arc<AtomicBool>,
+    _listener: LiveAccessListener,
+}
+
+impl StreamFenceGuard {
+    fn register(fence: LiveAccessFence) -> Self {
+        let live_rx = fence.subscribe();
+        let saw_off = Arc::new(AtomicBool::new(false));
+        let f_cb = fence.clone();
+        let saw_off_cb = saw_off.clone();
+        let listener = fence.on_lowered(move |surface| {
+            if surface == LiveAccessSurface::Devices
+                && f_cb.state().mode(LiveAccessSurface::Devices) == LiveAccessMode::Off
+            {
+                saw_off_cb.store(true, Ordering::Release);
+            }
+        });
+        if fence.state().mode(LiveAccessSurface::Devices) == LiveAccessMode::Off {
+            saw_off.store(true, Ordering::Release);
+        }
+        Self {
+            fence,
+            live_rx,
+            saw_off,
+            _listener: listener,
+        }
+    }
+
+    fn view_ok(&self, auth: &crate::ws::phone::PhoneAuth, client: &PhoneDeliveryClient) -> bool {
+        owner_device_preview_admitted(auth, client)
+            && !self.saw_off.load(Ordering::Acquire)
+            && self.fence.state().mode(LiveAccessSurface::Devices) >= LiveAccessMode::View
     }
 }
 
@@ -429,6 +589,16 @@ pub(super) async fn get_device_stream(
         Ok(q) => q,
         Err(resp) => return *resp,
     };
+    let Some(fence) = state.host.live_access() else {
+        return error_json(
+            StatusCode::FORBIDDEN,
+            "live_access_off",
+            "This machine does not share live access to devices with other devices.",
+        );
+    };
+    // Register synchronous `on_lowered` Off latch & watch receiver BEFORE admission/upgrade so no
+    // transient `Control -> Off -> View` / `Control -> Off -> Control` window can escape revocation.
+    let fence_guard = StreamFenceGuard::register(fence);
     let view_ticket = match admit_device_live_access(state.host.as_ref(), LiveAccessMode::View) {
         Ok(t) => t,
         Err(resp) => return *resp,
@@ -450,6 +620,23 @@ pub(super) async fn get_device_stream(
         Ok(target) => target,
         Err(resp) => return *resp,
     };
+    if parsed.platform == DeviceInputPlatform::Ios {
+        prime_ios_simulator_helper(
+            &state.http,
+            port,
+            &ui_token,
+            &parsed.device,
+            parsed.host_id.as_deref(),
+        )
+        .await;
+    }
+    if !fence_guard.view_ok(&state.auth, &client) {
+        return error_json(
+            StatusCode::FORBIDDEN,
+            "live_access_revoked",
+            "Live access on this machine changed; open the live view again.",
+        );
+    }
     let upstream_path = {
         let mut ser = url::form_urlencoded::Serializer::new(String::new());
         ser.append_pair("device", &parsed.device);
@@ -480,11 +667,28 @@ pub(super) async fn get_device_stream(
             "Device preview requires a listed owner phone pairing with orchestration:operate scope.",
         );
     }
-    if let Err(resp) = check_ticket(&view_ticket) {
+    if fence_guard.saw_off.load(Ordering::Acquire) {
+        return error_json(
+            StatusCode::FORBIDDEN,
+            "live_access_revoked",
+            "Live access on this machine changed; open the live view again.",
+        );
+    }
+    if control_ticket.is_none()
+        && let Err(resp) = check_ticket(&view_ticket)
+    {
         return *resp;
     }
+    if !fence_guard.view_ok(&state.auth, &client) {
+        return error_json(
+            StatusCode::FORBIDDEN,
+            "live_access_off",
+            "This machine does not share live access to devices with other devices.",
+        );
+    }
     let platform = parsed.platform;
-    ws.max_message_size(MAX_WS_CLIENT_FRAME_BYTES)
+    let mut resp = ws
+        .max_message_size(MAX_WS_CLIENT_FRAME_BYTES)
         .max_frame_size(MAX_WS_CLIENT_FRAME_BYTES)
         .on_upgrade(move |socket| async move {
             let _permit = permit;
@@ -492,20 +696,22 @@ pub(super) async fn get_device_stream(
                 state,
                 client,
                 platform,
-                view_ticket,
+                fence_guard,
                 control_ticket,
                 socket,
                 upstream,
             )
             .await;
-        })
+        });
+    attach_security_headers(&mut resp);
+    resp
 }
 
 async fn run_unified_device_stream(
     state: PhoneDevicePreviewState,
     client: Arc<PhoneDeliveryClient>,
     platform: DeviceInputPlatform,
-    view_ticket: LiveAccessTicket,
+    mut fence_guard: StreamFenceGuard,
     mut control_ticket: Option<LiveAccessTicket>,
     socket: WebSocket,
     upstream: UpstreamWs,
@@ -514,102 +720,126 @@ async fn run_unified_device_stream(
     let (mut upstream_tx, mut upstream_rx) = upstream.split();
     let mut gate_rx = state.auth.gate.subscribe();
     let mut membership_rx = state.auth.phones.watch_membership();
-    let fence = state.host.live_access();
-    let mut live_rx = fence.as_ref().map(|f| f.subscribe());
-    let saw_off = Arc::new(AtomicBool::new(false));
-    let _lowered_listener = fence.as_ref().map(|f| {
-        let f_cb = f.clone();
-        let saw_off = saw_off.clone();
-        f.on_lowered(move |surface| {
-            if surface == LiveAccessSurface::Devices
-                && f_cb.state().mode(LiveAccessSurface::Devices) == LiveAccessMode::Off
-            {
-                saw_off.store(true, Ordering::Release);
-            }
-        })
-    });
-    if fence
-        .as_ref()
-        .is_none_or(|f| f.state().mode(LiveAccessSurface::Devices) == LiveAccessMode::Off)
-        || (control_ticket.is_none() && view_ticket.check().is_err())
-    {
-        saw_off.store(true, Ordering::Release);
-    }
     let mut upstream_input_unavailable = false;
+    let mut held = HeldInputState::default();
+    let mut ping_interval =
+        tokio::time::interval_at(Instant::now() + WS_PING_INTERVAL, WS_PING_INTERVAL);
+    ping_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut awaiting_pong_since: Option<Instant> = None;
 
-    let view_ok = || {
-        owner_device_preview_admitted(&state.auth, &client)
-            && !saw_off.load(Ordering::Acquire)
-            && fence
-                .as_ref()
-                .is_some_and(|f| f.state().mode(LiveAccessSurface::Devices) >= LiveAccessMode::View)
-    };
-    if !view_ok() {
+    if !fence_guard.view_ok(&state.auth, &client) {
         send_unauthorized_and_close(&mut client_tx, &mut upstream_tx).await;
         return;
     }
+    if control_ticket.as_ref().is_some_and(|t| t.check().is_err()) {
+        control_ticket = None;
+    }
 
     if platform == DeviceInputPlatform::Android {
-        let connected = control_ticket.as_ref().is_some_and(|t| t.check().is_ok());
-        let _ = client_tx
-            .send(AxumWsMsg::Text(
+        let connected = control_ticket.is_some();
+        if !send_client_bounded(
+            &mut client_tx,
+            AxumWsMsg::Text(
                 json!({ "type": "input", "connected": connected })
                     .to_string()
                     .into(),
-            ))
-            .await;
-    } else if control_ticket.is_none() {
-        let _ = client_tx
-            .send(AxumWsMsg::Text(
+            ),
+            WS_WRITE_TIMEOUT,
+        )
+        .await
+        {
+            return;
+        }
+    } else if control_ticket.is_none()
+        && !send_client_bounded(
+            &mut client_tx,
+            AxumWsMsg::Text(
                 json!({ "type": "input", "connected": false })
                     .to_string()
                     .into(),
-            ))
-            .await;
+            ),
+            WS_WRITE_TIMEOUT,
+        )
+        .await
+    {
+        return;
     }
 
     loop {
+        let pong_deadline = awaiting_pong_since.map(|sent| sent + WS_PONG_TIMEOUT);
         tokio::select! {
             _ = gate_rx.changed() => {
-                if !view_ok() {
+                if !fence_guard.view_ok(&state.auth, &client) {
+                    flush_held_inputs(&mut held, platform, &mut upstream_tx).await;
                     send_unauthorized_and_close(&mut client_tx, &mut upstream_tx).await;
                     break;
                 }
             }
             _ = membership_rx.changed() => {
-                if !view_ok() {
+                if !fence_guard.view_ok(&state.auth, &client) {
+                    flush_held_inputs(&mut held, platform, &mut upstream_tx).await;
                     send_unauthorized_and_close(&mut client_tx, &mut upstream_tx).await;
                     break;
                 }
             }
-            _ = async {
-                match live_rx.as_mut() {
-                    Some(rx) => rx.changed().await.is_ok(),
-                    None => std::future::pending().await,
-                }
-            } => {
-                if !view_ok() {
+            _ = fence_guard.live_rx.changed() => {
+                if !fence_guard.view_ok(&state.auth, &client) {
+                    flush_held_inputs(&mut held, platform, &mut upstream_tx).await;
                     send_unauthorized_and_close(&mut client_tx, &mut upstream_tx).await;
                     break;
                 }
-                if let Some(ref ticket) = control_ticket
-                    && ticket.check().is_err()
-                {
+                if control_ticket.as_ref().is_some_and(|t| t.check().is_err()) {
                     control_ticket = None;
-                    if client_tx
-                        .send(AxumWsMsg::Text(
-                            json!({ "type": "input", "connected": false }).to_string().into(),
-                        ))
-                        .await
-                        .is_err()
+                    flush_held_inputs(&mut held, platform, &mut upstream_tx).await;
+                    if !send_client_bounded(
+                        &mut client_tx,
+                        AxumWsMsg::Text(json!({ "type": "input", "connected": false }).to_string().into()),
+                        WS_WRITE_TIMEOUT,
+                    )
+                    .await
                     {
                         break;
                     }
                 }
             }
+            _ = ping_interval.tick() => {
+                if !fence_guard.view_ok(&state.auth, &client) {
+                    flush_held_inputs(&mut held, platform, &mut upstream_tx).await;
+                    send_unauthorized_and_close(&mut client_tx, &mut upstream_tx).await;
+                    break;
+                }
+                if awaiting_pong_since.is_none() {
+                    if !send_client_bounded(
+                        &mut client_tx,
+                        AxumWsMsg::Ping(WS_KEEPALIVE_PAYLOAD.to_vec().into()),
+                        WS_WRITE_TIMEOUT,
+                    )
+                    .await
+                    {
+                        flush_held_inputs(&mut held, platform, &mut upstream_tx).await;
+                        break;
+                    }
+                    awaiting_pong_since = Some(Instant::now());
+                }
+            }
+            _ = async {
+                match pong_deadline {
+                    Some(deadline) => tokio::time::sleep_until(deadline).await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                flush_held_inputs(&mut held, platform, &mut upstream_tx).await;
+                let _ = send_upstream_bounded(&mut upstream_tx, TungMsg::Close(None), WS_CLOSE_TIMEOUT).await;
+                break;
+            }
             msg = client_rx.next() => {
-                let Some(Ok(msg)) = msg else { break };
-                if !view_ok() {
+                let Some(Ok(msg)) = msg else {
+                    flush_held_inputs(&mut held, platform, &mut upstream_tx).await;
+                    let _ = send_upstream_bounded(&mut upstream_tx, TungMsg::Close(None), WS_CLOSE_TIMEOUT).await;
+                    break;
+                };
+                if !fence_guard.view_ok(&state.auth, &client) {
+                    flush_held_inputs(&mut held, platform, &mut upstream_tx).await;
                     send_unauthorized_and_close(&mut client_tx, &mut upstream_tx).await;
                     break;
                 }
@@ -618,43 +848,54 @@ async fn run_unified_device_stream(
                         let can_control = control_ticket.as_ref().is_some_and(|t| t.check().is_ok());
                         if !can_control {
                             control_ticket = None;
-                            let _ = client_tx
-                                .send(AxumWsMsg::Text(
-                                    json!({ "type": "input", "connected": false }).to_string().into(),
-                                ))
-                                .await;
+                            flush_held_inputs(&mut held, platform, &mut upstream_tx).await;
+                            let _ = send_client_bounded(
+                                &mut client_tx,
+                                AxumWsMsg::Text(json!({ "type": "input", "connected": false }).to_string().into()),
+                                WS_WRITE_TIMEOUT,
+                            )
+                            .await;
                             continue;
                         }
-                        if let Some((frames, gap)) = encode_unified_client_message(platform, text.as_str()) {
+                        if let Some((frames, gap)) = encode_unified_client_message(platform, text.as_str(), &mut held) {
                             let total = frames.len();
                             let mut failed = false;
                             for (i, frame) in frames.iter().enumerate() {
-                                if !view_ok()
+                                if !fence_guard.view_ok(&state.auth, &client)
                                     || control_ticket.as_ref().is_none_or(|t| t.check().is_err())
                                 {
                                     if i > 0 {
                                         for owed in frames[i..].iter().filter(|m| is_release_frame(m)) {
-                                            let _ = upstream_tx.send(owed.clone()).await;
+                                            let _ = send_upstream_bounded(&mut upstream_tx, owed.clone(), WS_CLOSE_TIMEOUT).await;
                                         }
                                     }
                                     control_ticket = None;
-                                    if !view_ok() {
+                                    flush_held_inputs(&mut held, platform, &mut upstream_tx).await;
+                                    if !fence_guard.view_ok(&state.auth, &client) {
                                         send_unauthorized_and_close(&mut client_tx, &mut upstream_tx).await;
                                         return;
                                     }
-                                    let _ = client_tx
-                                        .send(AxumWsMsg::Text(
-                                            json!({ "type": "input", "connected": false }).to_string().into(),
-                                        ))
-                                        .await;
+                                    let _ = send_client_bounded(
+                                        &mut client_tx,
+                                        AxumWsMsg::Text(json!({ "type": "input", "connected": false }).to_string().into()),
+                                        WS_WRITE_TIMEOUT,
+                                    )
+                                    .await;
                                     break;
                                 }
-                                if upstream_tx.send(frame.clone()).await.is_err() {
+                                if !send_upstream_bounded(&mut upstream_tx, frame.clone(), WS_WRITE_TIMEOUT).await {
                                     failed = true;
                                     break;
                                 }
                                 if !gap.is_zero() && i + 1 < total {
-                                    tokio::time::sleep(gap).await;
+                                    // Race swipe pacing gap against live revocation so a lowering
+                                    // preempts immediately and flushes owed release frames.
+                                    tokio::select! {
+                                        _ = tokio::time::sleep(gap) => {}
+                                        _ = gate_rx.changed() => {}
+                                        _ = membership_rx.changed() => {}
+                                        _ = fence_guard.live_rx.changed() => {}
+                                    }
                                 }
                             }
                             if failed {
@@ -662,12 +903,19 @@ async fn run_unified_device_stream(
                             }
                         }
                     }
-                    AxumWsMsg::Ping(data) => match client_tx.send(AxumWsMsg::Pong(data)).await {
-                        Ok(()) => {}
-                        Err(_) => break,
-                    },
+                    AxumWsMsg::Pong(_) => {
+                        awaiting_pong_since = None;
+                    }
+                    AxumWsMsg::Ping(data) => {
+                        let ok = send_client_bounded(&mut client_tx, AxumWsMsg::Pong(data), WS_WRITE_TIMEOUT).await;
+                        if !ok {
+                            flush_held_inputs(&mut held, platform, &mut upstream_tx).await;
+                            break;
+                        }
+                    }
                     AxumWsMsg::Close(_) => {
-                        let _ = upstream_tx.send(TungMsg::Close(None)).await;
+                        flush_held_inputs(&mut held, platform, &mut upstream_tx).await;
+                        let _ = send_upstream_bounded(&mut upstream_tx, TungMsg::Close(None), WS_CLOSE_TIMEOUT).await;
                         break;
                     }
                     _ => {}
@@ -675,7 +923,8 @@ async fn run_unified_device_stream(
             }
             msg = upstream_rx.next() => {
                 let Some(Ok(msg)) = msg else { break };
-                if !view_ok() {
+                if !fence_guard.view_ok(&state.auth, &client) {
+                    flush_held_inputs(&mut held, platform, &mut upstream_tx).await;
                     send_unauthorized_and_close(&mut client_tx, &mut upstream_tx).await;
                     break;
                 }
@@ -690,7 +939,7 @@ async fn run_unified_device_stream(
                             &bytes,
                             can_control,
                             &mut upstream_input_unavailable,
-                        ) && client_tx.send(AxumWsMsg::Text(out.into())).await.is_err()
+                        ) && !send_client_bounded(&mut client_tx, AxumWsMsg::Text(out.into()), WS_WRITE_TIMEOUT).await
                         {
                             break;
                         }
@@ -703,17 +952,19 @@ async fn run_unified_device_stream(
                             text.as_str(),
                             can_control,
                             &mut upstream_input_unavailable,
-                        ) && client_tx.send(AxumWsMsg::Text(out.into())).await.is_err()
+                        ) && !send_client_bounded(&mut client_tx, AxumWsMsg::Text(out.into()), WS_WRITE_TIMEOUT).await
                         {
                             break;
                         }
                     }
-                    TungMsg::Ping(data) => match upstream_tx.send(TungMsg::Pong(data)).await {
-                        Ok(()) => {}
-                        Err(_) => break,
-                    },
+                    TungMsg::Ping(data) => {
+                        let ok = send_upstream_bounded(&mut upstream_tx, TungMsg::Pong(data), WS_WRITE_TIMEOUT).await;
+                        if !ok {
+                            break;
+                        }
+                    }
                     TungMsg::Close(_) => {
-                        let _ = client_tx.send(AxumWsMsg::Close(None)).await;
+                        let _ = send_client_bounded(&mut client_tx, AxumWsMsg::Close(None), WS_CLOSE_TIMEOUT).await;
                         break;
                     }
                     _ => {}

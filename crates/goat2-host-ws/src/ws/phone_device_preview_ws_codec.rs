@@ -14,6 +14,9 @@ pub(super) const MAX_WS_CLIENT_FRAME_BYTES: usize = 64 * 1024;
 const MAX_ANDROID_TEXT_BYTES: usize = 300;
 const SWIPE_MAX_STEPS: usize = 12;
 const SWIPE_MIN_STEPS: usize = 2;
+const MAX_HELD_KEYS: usize = 32;
+const IOS_HID_USAGE_MIN: u16 = 0x04;
+const IOS_HID_USAGE_MAX: u16 = 0xE7;
 
 const IOS_MSG_TOUCH: u8 = 0x03;
 const IOS_MSG_BUTTON: u8 = 0x04;
@@ -22,6 +25,60 @@ const IOS_MSG_ORIENTATION: u8 = 0x07;
 const IOS_TAG_SCREEN_CONFIG: u8 = 0x82;
 const IOS_TAG_INPUT_ADMITTED: u8 = 0x83;
 const HID_LEFT_SHIFT: u16 = 225;
+
+/// Tracks currently held live pointer touch and iOS HID keys on one `/ws/device-stream` socket
+/// so lowering `Control -> View`, revoking access, `releaseHid`, or client disconnect flushes
+/// owed release frames (`end` / `up`) and never leaves a pointer or key stuck pressed.
+#[derive(Debug, Default)]
+pub(super) struct HeldInputState {
+    active_touch: Option<(f64, f64)>,
+    held_ios_keys: Vec<u16>,
+}
+
+impl HeldInputState {
+    pub(super) fn drain_release_frames(&mut self, platform: DeviceInputPlatform) -> Vec<TungMsg> {
+        let mut out = Vec::new();
+        if let Some((x, y)) = self.active_touch.take()
+            && let Some(msg) = encode_touch(platform, "end", x, y)
+        {
+            out.push(msg);
+        }
+        if platform == DeviceInputPlatform::Ios {
+            for usage in self.held_ios_keys.drain(..) {
+                out.push(tagged_ios_binary(
+                    IOS_MSG_KEY,
+                    json!({ "type": "up", "usage": usage }),
+                ));
+            }
+        } else {
+            self.held_ios_keys.clear();
+        }
+        out
+    }
+
+    fn record_touch(&mut self, phase: &str, x: f64, y: f64) {
+        match phase {
+            "begin" | "down" | "move" => self.active_touch = Some((x, y)),
+            "end" | "up" => self.active_touch = None,
+            _ => {}
+        }
+    }
+
+    fn record_ios_key(&mut self, phase: &str, usage: u16) {
+        match phase {
+            "down"
+                if !self.held_ios_keys.contains(&usage)
+                    && self.held_ios_keys.len() < MAX_HELD_KEYS =>
+            {
+                self.held_ios_keys.push(usage);
+            }
+            "up" => {
+                self.held_ios_keys.retain(|&u| u != usage);
+            }
+            _ => {}
+        }
+    }
+}
 
 fn is_unit_coord(v: f64) -> bool {
     v.is_finite() && (0.0..=1.0).contains(&v)
@@ -235,6 +292,7 @@ fn encode_touch(platform: DeviceInputPlatform, phase: &str, x: f64, y: f64) -> O
 pub(super) fn encode_unified_client_message(
     platform: DeviceInputPlatform,
     text: &str,
+    held: &mut HeldInputState,
 ) -> Option<(Vec<TungMsg>, Duration)> {
     if text.len() > MAX_WS_CLIENT_FRAME_BYTES {
         return None;
@@ -243,7 +301,9 @@ pub(super) fn encode_unified_client_message(
     let mut gap = Duration::ZERO;
     let out = match parsed {
         UnifiedClientMessage::Touch { phase, x, y } => {
-            vec![encode_touch(platform, &phase, x, y)?]
+            let msg = encode_touch(platform, &phase, x, y)?;
+            held.record_touch(&phase, x, y);
+            vec![msg]
         }
         UnifiedClientMessage::Tap { x, y } => vec![
             encode_touch(platform, "begin", x, y)?,
@@ -307,9 +367,12 @@ pub(super) fn encode_unified_client_message(
             DeviceInputPlatform::Ios => {
                 let phase = phase.as_deref()?;
                 let usage = usage?;
-                if !matches!(phase, "down" | "up") || usage == 0 {
+                if !matches!(phase, "down" | "up")
+                    || !(IOS_HID_USAGE_MIN..=IOS_HID_USAGE_MAX).contains(&usage)
+                {
                     return None;
                 }
+                held.record_ios_key(phase, usage);
                 vec![tagged_ios_binary(
                     IOS_MSG_KEY,
                     json!({ "type": phase, "usage": usage }),
@@ -347,7 +410,7 @@ pub(super) fn encode_unified_client_message(
                 json!({ "orientation": orientation.as_str() }),
             )]
         }
-        UnifiedClientMessage::ReleaseHid => Vec::new(),
+        UnifiedClientMessage::ReleaseHid => held.drain_release_frames(platform),
     };
     Some((out, gap))
 }

@@ -13,6 +13,13 @@ pub(super) async fn forward(host: Arc<dyn WsHost>, tx: Tx, machine: MachineRef, 
     let fail = |code: &str, message: &str| {
         error(&tx.unbounded(), Some(sub_id.clone()), None, code, message)
     };
+    if !goat2_host_mesh::caller_authority::still_allowed() {
+        fail(
+            "not_authorized",
+            "The phone session is no longer authorized",
+        );
+        return;
+    }
     let Some(dialer) = host.peer_dialer() else {
         fail("not_available", "The remote machine is unavailable");
         return;
@@ -49,6 +56,13 @@ pub(super) async fn forward(host: Arc<dyn WsHost>, tx: Tx, machine: MachineRef, 
         fail("internal", "Could not encode the artifact subscription");
         return;
     };
+    if !goat2_host_mesh::caller_authority::still_allowed() {
+        fail(
+            "not_authorized",
+            "The phone session is no longer authorized",
+        );
+        return;
+    }
     if !matches!(
         tokio::time::timeout(
             Duration::from_secs(10),
@@ -63,6 +77,13 @@ pub(super) async fn forward(host: Arc<dyn WsHost>, tx: Tx, machine: MachineRef, 
     while let Ok(Some(Ok(message))) =
         tokio::time::timeout(Duration::from_secs(90), socket.next()).await
     {
+        if !goat2_host_mesh::caller_authority::still_allowed() {
+            fail(
+                "not_authorized",
+                "The phone session is no longer authorized",
+            );
+            return;
+        }
         match message {
             Message::Text(text) => {
                 let Ok(frame) = serde_json::from_str::<HostFrame>(&text) else {

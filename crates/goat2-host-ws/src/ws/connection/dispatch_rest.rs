@@ -217,7 +217,14 @@ pub(super) async fn dispatch_rest(frame: ClientFrame, cx: FrameCx<'_>) {
             if let Some(machine) = remote_thread::remote_machine(app.host.as_ref(), machine) {
                 let tx = tx.for_subscription(); let live = tx.live.clone();
                 let host = app.host.clone(); let id = sub_id.clone();
-                let handle = tokio::spawn(async move { remote_artifacts::forward(host, tx, machine, id).await });
+                let authority = phone.as_ref().map(phone::PhoneSession::authority);
+                let handle = tokio::spawn(async move {
+                    let fut = remote_artifacts::forward(host, tx, machine, id);
+                    match authority {
+                        Some(auth) => auth.scope(fut).await,
+                        None => fut.await,
+                    }
+                });
                 subs.insert(sub_id, Sub::new(handle, None, live));
                 return;
             }

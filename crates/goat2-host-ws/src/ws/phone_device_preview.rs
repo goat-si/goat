@@ -62,7 +62,7 @@ pub(super) struct PhoneDevicePreviewState {
     pub(super) auth: PhoneAuth,
     data_dir: Option<PathBuf>,
     bound_port: Option<u16>,
-    http: reqwest::Client,
+    pub(super) http: reqwest::Client,
     pub(super) ws_slots: Arc<tokio::sync::Semaphore>,
 }
 
@@ -856,3 +856,7 @@ mod tests;
 #[cfg(test)]
 #[path = "phone_device_preview_ws_tests.rs"]
 mod ws_tests;
+
+#[cfg(test)]
+#[path = "phone_device_preview_ws_revocation_tests.rs"]
+mod ws_revocation_tests;

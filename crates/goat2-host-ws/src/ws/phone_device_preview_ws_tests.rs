@@ -48,7 +48,7 @@ const VERIFIED_KEY: &str = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE";
 const TEST_UI_TOKEN: &str = "test-loopback-ui-token-b19";
 
 #[derive(Debug, Clone)]
-enum UpstreamWsMsg {
+pub(super) enum UpstreamWsMsg {
     Text(String),
     Binary(Vec<u8>),
 }
@@ -184,22 +184,22 @@ impl Drop for AbortOnDrop {
     }
 }
 
-struct WsHarness {
-    phone_addr: SocketAddr,
-    phones: Arc<Phones>,
-    gate: PhoneGate,
+pub(super) struct WsHarness {
+    pub(super) phone_addr: SocketAddr,
+    pub(super) phones: Arc<Phones>,
+    pub(super) gate: PhoneGate,
     _phone_srv: AbortOnDrop,
     _upstream_srv: AbortOnDrop,
     _temp_guard: goat2_host_mesh::temp_web_sessions::TemporaryWebSessionGuard,
     _dir: tempfile::TempDir,
-    recorded_inputs: Arc<Mutex<Vec<RecordedCommand>>>,
+    pub(super) recorded_inputs: Arc<Mutex<Vec<RecordedCommand>>>,
     scoped_ticket_seen: Arc<Mutex<Vec<bool>>>,
-    recorded_http: RecordedHttp,
+    pub(super) recorded_http: RecordedHttp,
     upstream_ws_queries: Arc<Mutex<Vec<String>>>,
-    upstream_ws_rx: mpsc::UnboundedReceiver<UpstreamWsMsg>,
+    pub(super) upstream_ws_rx: mpsc::UnboundedReceiver<UpstreamWsMsg>,
 }
 
-async fn spawn_ws_harness(
+pub(super) async fn spawn_ws_harness(
     live_access: Option<LiveAccessFence>,
     inflight_gate: Option<InflightGate>,
 ) -> WsHarness {
@@ -486,7 +486,7 @@ async fn spawn_ws_harness(
     }
 }
 
-fn assert_security_headers(headers: &HeaderMap) {
+pub(super) fn assert_security_headers(headers: &HeaderMap) {
     assert_eq!(
         headers.get(CACHE_CONTROL).and_then(|v| v.to_str().ok()),
         Some("no-store")
@@ -500,7 +500,7 @@ fn assert_security_headers(headers: &HeaderMap) {
     assert!(headers.get("access-control-allow-origin").is_none());
 }
 
-fn ws_request(addr: SocketAddr, path: &str, who: &str) -> axum::http::Request<()> {
+pub(super) fn ws_request(addr: SocketAddr, path: &str, who: &str) -> axum::http::Request<()> {
     let mut req = format!("ws://{addr}{path}")
         .into_client_request()
         .expect("ws req");
@@ -509,7 +509,7 @@ fn ws_request(addr: SocketAddr, path: &str, who: &str) -> axum::http::Request<()
     req
 }
 
-async fn next_text_json<S>(ws: &mut S) -> Value
+pub(super) async fn next_text_json<S>(ws: &mut S) -> Value
 where
     S: futures_util::Stream<Item = Result<TungMsg, tokio_tungstenite::tungstenite::Error>> + Unpin,
 {
@@ -735,7 +735,8 @@ async fn b19_ws_device_stream_bridges_ios_binary_and_android_text_and_enforces_l
     }
     assert_eq!(received_tags, vec![0x03, 0x04, 0x06, 0x07]);
 
-    // Lower live access Control -> View: host emits input connected=false and drops further input.
+    // Lower live access Control -> View: host flushes owed touch end + key up releases, emits
+    // input connected=false, and drops further input.
     fence.set(RemoteLiveAccess {
         devices: LiveAccessMode::View,
         desktop: LiveAccessMode::Off,
@@ -744,6 +745,20 @@ async fn b19_ws_device_stream_bridges_ios_binary_and_android_text_and_enforces_l
     let v_low = next_text_json(&mut ws).await;
     assert_eq!(v_low["type"], "input");
     assert_eq!(v_low["connected"], false);
+
+    // Drain the 2 owed release frames (0x03 touch end, 0x06 key up) flushed on Control -> View.
+    let mut release_tags = Vec::new();
+    for _ in 0..2 {
+        let msg = tokio::time::timeout(Duration::from_secs(3), h.upstream_ws_rx.recv())
+            .await
+            .expect("release timeout")
+            .expect("release msg");
+        let UpstreamWsMsg::Binary(bytes) = msg else {
+            panic!("expected serve-sim binary release frame, got {msg:?}");
+        };
+        release_tags.push(bytes[0]);
+    }
+    assert_eq!(release_tags, vec![0x03, 0x06]);
 
     // Sending input after lowering must NOT reach upstream and reports input=false.
     ws.send(TungMsg::Text(r#"{"type":"button","button":"home"}"#.into()))
@@ -814,6 +829,12 @@ async fn b19_ws_device_stream_bridges_ios_binary_and_android_text_and_enforces_l
     assert_eq!(android_up[2]["type"], "text");
     assert_eq!(android_up[2]["text"], "hello");
     let _ = android_ws.close(None).await;
+    // Closing mid-drag flushes the owed Android touch up release frame.
+    let android_up_rel = tokio::time::timeout(Duration::from_secs(3), h.upstream_ws_rx.recv())
+        .await
+        .expect("android close flush")
+        .expect("msg");
+    assert!(matches!(android_up_rel, UpstreamWsMsg::Text(ref s) if s.contains("\"up\"")));
 
     // Direct /api/device-hub/vendor/serve-emu/ws proxy + pairing revocation.
     let emu_req = ws_request(
@@ -892,6 +913,7 @@ async fn b19_ws_routes_reject_bad_queries_origin_unauthorized_and_keep_serve_sim
         "/ws/device-stream?device=SIM-1&platform=ios&wsTicket=tok",
         "/api/device-hub/vendor/serve-emu/ws",
         "/api/device-hub/vendor/serve-emu/ws?device=emu&hostId=remote",
+        "/api/device-hub/vendor/serve-emu/ws?device=emu&video=1",
         "/api/device-hub/vendor/serve-emu/ws?device=emu&video=2",
         "/api/device-hub/vendor/serve-emu/ws?device=emu&wsTicket=tok",
     ] {
@@ -943,55 +965,4 @@ async fn b19_ws_routes_reject_bad_queries_origin_unauthorized_and_keep_serve_sim
     assert_eq!(off.status(), StatusCode::FORBIDDEN);
     let v: Value = off.json().await.expect("json");
     assert_eq!(v["code"], "live_access_off");
-}
-
-#[tokio::test]
-async fn b19_post_device_input_drops_inflight_command_when_live_access_revoked() {
-    let fence = LiveAccessFence::new(RemoteLiveAccess {
-        devices: LiveAccessMode::Control,
-        desktop: LiveAccessMode::Off,
-        browser: LiveAccessMode::Off,
-    });
-    let entered = Arc::new(Notify::new());
-    let (release_tx, release_rx) = oneshot::channel();
-    let release_slot = Arc::new(Mutex::new(Some(release_rx)));
-    let h = spawn_ws_harness(Some(fence.clone()), Some((entered.clone(), release_slot))).await;
-    let client = reqwest::Client::new();
-    let url = format!("http://{}/api/device/input", h.phone_addr);
-
-    let req_task = tokio::spawn(async move {
-        client
-            .post(url)
-            .header("x-test-phone", "owner")
-            .json(&json!({
-                "deviceId": "SIM-UUID-1",
-                "hostId": "local",
-                "input": { "type": "tap", "x": 2000, "y": 3000 }
-            }))
-            .send()
-            .await
-            .expect("inflight input")
-    });
-    entered.notified().await;
-    // Lower and re-raise while in flight: generation-bound ticket must still refuse!
-    fence.set(RemoteLiveAccess {
-        devices: LiveAccessMode::View,
-        desktop: LiveAccessMode::Off,
-        browser: LiveAccessMode::Off,
-    });
-    fence.set(RemoteLiveAccess {
-        devices: LiveAccessMode::Control,
-        desktop: LiveAccessMode::Off,
-        browser: LiveAccessMode::Off,
-    });
-    let _ = release_tx.send(());
-    let resp = req_task.await.expect("join");
-    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
-    assert_security_headers(resp.headers());
-    let body: Value = resp.json().await.expect("json");
-    assert_eq!(body["code"], "live_access_revoked");
-    assert!(
-        h.recorded_inputs.lock().expect("inputs").is_empty(),
-        "revoked in-flight input must not execute"
-    );
 }
