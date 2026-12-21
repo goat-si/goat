@@ -123,7 +123,7 @@ public enum ThreadWorkLogMetrics {
     /// `MOTION_TOKENS.durations.disclosureMs` (`packages/motion/src/tokens.ts:11`).
     public static let disclosureAnimation = Animation.easeInOut(duration: 0.18)
     public static let labelFont = Font.system(.subheadline)
-    public static let detailFont = Font.system(.caption2, design: .monospaced)
+    public static let detailFont = Font.system(size: GoatTypography.minimumPointSize, design: .monospaced)
 }
 
 /// Chevron that turns as its row opens (`ThreadDisclosureChevron`, `thread-work-log.tsx:214-252`).

@@ -77,6 +77,7 @@ public struct GoatAppRootView: View {
     @State private var workspaceViewModel: WorkspaceViewModel
     @State private var draftLifecycleObserver: ComposerDraftLifecycleObserver
     private let draftStore: ComposerDraftStore
+    private let memoryPressureHandler: GoatMemoryPressureHandler?
 
     public init(
         client: any GoatCoreClientProtocol = UnconfiguredGoatCoreClient(),
@@ -84,7 +85,8 @@ public struct GoatAppRootView: View {
         protectedDataGate: ProtectedDataGate? = nil,
         cutoverGate: BootstrapCutoverGate? = nil,
         migrator: LegacyExpoSecureStoreMigrator? = nil,
-        draftStore: ComposerDraftStore = .live
+        draftStore: ComposerDraftStore = .live,
+        memoryPressureHandler: GoatMemoryPressureHandler? = nil
     ) {
         let resolvedGate = cutoverGate ?? migrator.map { BootstrapCutoverGate(migrator: $0) }
         let workspace = WorkspaceViewModel(
@@ -96,6 +98,7 @@ public struct GoatAppRootView: View {
         GoatAppDestinations.register(into: workspace.navigator.registry, workspace: workspace)
         _workspaceViewModel = State(initialValue: workspace)
         self.draftStore = draftStore
+        self.memoryPressureHandler = memoryPressureHandler
         _draftLifecycleObserver = State(initialValue: ComposerDraftLifecycleObserver(store: draftStore))
     }
 
@@ -124,7 +127,12 @@ public struct GoatAppRootView: View {
             }
             #if canImport(UIKit)
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
-                GoatImageCache.shared.trimMemory()
+                // When hosted inside `GoatAppBootstrap`, its `memoryPressureHandler` already handles the
+                // notification off `@MainActor`. Standalone/preview roots fall back to trimming off `@MainActor`.
+                guard memoryPressureHandler == nil else { return }
+                Task.detached(priority: .utility) {
+                    _ = await GoatMemoryPressureHandler.standaloneFallback.handleMemoryWarningAsync()
+                }
             }
             #endif
             .onChange(of: workspaceViewModel.selectedTab) { _, _ in

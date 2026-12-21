@@ -137,6 +137,13 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     static let maxConcurrentBotRefreshes = 3
     static let botRefreshCooldownSeconds: TimeInterval = 10.0
     var remotePoolBotsRefreshInFlight: Bool = false
+    var remotePoolBotsRefreshTask: Task<Void, Never>?
+    var remotePoolHubRetryDelaysNs: [UInt64] = [2_000_000_000, 5_000_000_000, 10_000_000_000]
+    var remotePoolHubRetryAttemptByHub: [String: Int] = [:]
+    var remotePoolHubRetryTaskByHub: [String: Task<Void, Never>] = [:]
+    var remotePoolHubRetryTokenByHub: [String: UUID] = [:]
+    var remotePoolHubRetryPendingHubs: Set<String> = []
+    var remotePoolHubRetryExhaustedKeyByHub: [String: String] = [:]
     var cachedUsageLedgerByEnv: [String: (fetchedAt: Date, rawJSON: String)] = [:]
     var cachedPRListPagesByKey: [String: (fetchedAt: Date, page: PullRequestListPage)] = [:]
     var cachedPRStatsByKey: [String: (fetchedAt: Date, counts: PullRequestDiffCounts)] = [:]
@@ -235,6 +242,9 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
                 self.notifyTerminalsChanged()
             }
         }
+        frames.onHostStatusPoolOwnerUpdated = { [weak self] envID, owner in
+            self?.handleHostStatusPoolOwnerUpdated(environmentID: envID, owner: owner)
+        }
         frames.botSettings.onTerminalStateChanged = { [weak self] envID, termID, status, exitCode in
             guard let self else { return }
             self.updateCachedTerminalStatus(environmentID: envID, sessionID: termID, status: status, exitCode: exitCode)
@@ -260,7 +270,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     deinit {
         frames.botSettings.cancelAllHostStatusWaiters()
         stopReconnectAndNetworkMonitoring()
-        let (openPairingHandle, pendingBotSignals, pendingBurstWork) = lock.withLock { () -> (String?, [SingleShotSignal], DispatchWorkItem?) in
+        let (openPairingHandle, pendingBotSignals, pendingBurstWork, retryTasks, refreshTask) = lock.withLock { () -> (String?, [SingleShotSignal], DispatchWorkItem?, [Task<Void, Never>], Task<Void, Never>?) in
             let handle = activePairingHandleID
             activePairingHandleID = nil
             activePairingHandleGeneration = 0
@@ -269,9 +279,20 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             let burst = workspaceBurstWorkItem
             workspaceBurstWorkItem = nil
             workspaceBurstGeneration &+= 1
-            return (handle, signals, burst)
+            let tasks = Array(remotePoolHubRetryTaskByHub.values)
+            remotePoolHubRetryTaskByHub.removeAll()
+            remotePoolHubRetryTokenByHub.removeAll()
+            remotePoolHubRetryPendingHubs.removeAll()
+            let activeRefresh = remotePoolBotsRefreshTask
+            remotePoolBotsRefreshTask = nil
+            remotePoolBotsRefreshInFlight = false
+            return (handle, signals, burst, tasks, activeRefresh)
         }
         pendingBurstWork?.cancel()
+        refreshTask?.cancel()
+        for task in retryTasks {
+            task.cancel()
+        }
         for sig in pendingBotSignals {
             sig.signal()
         }

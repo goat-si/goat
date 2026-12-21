@@ -160,6 +160,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     var shouldNotifyCardThreadChanged: (@Sendable (_ environmentID: String, _ rawThreadID: String) -> Bool)?
     var onThreadChanged: (@Sendable (_ environmentID: String, _ rawThreadID: String) -> Void)?
     var onCardsCaughtUp: (@Sendable (_ environmentID: String) -> Void)?
+    var onHostStatusPoolOwnerUpdated: (@Sendable (_ environmentID: String, _ owner: LivePoolOwnerRecord?) -> Void)?
     var onPushTargetUpdated: (@Sendable (_ environmentID: String, _ target: HostPushTarget) -> Void)?
     var onNotificationDismissed: (@Sendable (_ environmentID: String, _ socketID: String, _ event: HostNotificationDismissEvent) -> Void)?
     var onPhoneAlert: (@Sendable (_ environmentID: String, _ socketID: String, _ event: HostPhoneAlertEvent) -> Void)? {

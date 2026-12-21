@@ -27,6 +27,11 @@ public protocol GoatBotFullServicing: Sendable {
     func deleteRoutine(botID: String, routineID: String) async throws
     /// Updates the bot's (or chat tab's) active model / effort / runtime selection via `update_bot` or `change_thread`.
     func updateModel(botID: String, chatID: String, configuration: ComposerConfiguration) async throws -> GoatBotModelState
+    func isRosterSyncing(machineID: String?) async -> Bool
+}
+
+public extension GoatBotFullServicing {
+    func isRosterSyncing(machineID: String?) async -> Bool { false }
 }
 
 public extension GoatBotFullServicing {
@@ -58,20 +63,22 @@ public actor PreviewGoatBotFullService: GoatBotFullServicing {
     private static func key(_ botID: String, _ chatID: String) -> String { "\(botID)/\(chatID)" }
 
     private func snapshot(_ botID: String, _ chatID: String) -> GoatBotChatSnapshot {
-        if let stored = chats[Self.key(botID, chatID)] { return stored }
-        let fresh = rosterMembers[botID].map { Self.memberChat($0, chatID: chatID) }
-            ?? GoatBotFullFixtures.chat(botID: botID, chatID: chatID)
+        let normalized = HostScopedThreadID.rawThreadID(from: botID)
+        if let stored = chats[Self.key(botID, chatID)] ?? chats[Self.key(normalized, chatID)] { return stored }
+        let fresh = (rosterMembers[botID] ?? rosterMembers[normalized]).map { Self.memberChat($0, chatID: chatID) }
+            ?? GoatBotFullFixtures.chat(botID: normalized, chatID: chatID)
         chats[Self.key(botID, chatID)] = fresh
         return fresh
     }
 
     private func home(_ botID: String) -> GoatBotHomeSnapshot {
-        if let stored = homes[botID] { return stored }
+        let normalized = HostScopedThreadID.rawThreadID(from: botID)
+        if let stored = homes[botID] ?? homes[normalized] { return stored }
         // The demo's hosts report routine create, edit and delete, and the phone holds settings:write.
         let access = GoatBotRoutineAccess(crud: true, canWrite: true, botThreadID: botID)
-        let fresh = rosterMembers[botID].map {
+        let fresh = (rosterMembers[botID] ?? rosterMembers[normalized]).map {
             GoatBotHomeSnapshot(botID: botID, machineLabel: $0.machineName, routines: [], channels: .ready([]), routineAccess: access)
-        } ?? GoatBotFullFixtures.home(botID: botID, routineAccess: access)
+        } ?? GoatBotFullFixtures.home(botID: normalized, routineAccess: access)
         homes[botID] = fresh
         return fresh
     }
@@ -85,7 +92,7 @@ public actor PreviewGoatBotFullService: GoatBotFullServicing {
         let snapshot = try await workspaceClient.loadWorkspaceSnapshot()
         let members = BotRosterEntry.entries(from: snapshot.bots)
             .filter { $0.kind == .member }
-            .compactMap { entry in snapshot.bots.first { $0.id == entry.id } }
+            .compactMap { entry in snapshot.bots.first { entry.matches($0) } }
             .map { bot in
                 let machine = snapshot.machines.first { $0.id == bot.machineID }
                 return GoatBotFullBot(

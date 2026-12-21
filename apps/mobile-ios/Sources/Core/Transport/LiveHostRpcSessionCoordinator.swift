@@ -36,10 +36,20 @@ final class LiveHostRpcSessionCoordinator: @unchecked Sendable {
 
     private struct DesiredSubscription: Equatable {
         let scopeID: String
+        let ffiScopeID: String
         let environmentID: String
         let topic: String
         let paramsJSON: String?
         var cursor: String?
+    }
+
+    private static func resolvedFFIScopeID(scopeID: String, environmentID: String, topic: String) -> String {
+        if scopeID.utf8.count <= 128 { return scopeID }
+        return UniFFINativeClientBridge.boundedSubscriptionScopeID(
+            environmentID: environmentID,
+            topic: topic,
+            paramsJSON: scopeID
+        )
     }
 
     let maxPendingPerEnv: UInt32
@@ -205,6 +215,7 @@ final class LiveHostRpcSessionCoordinator: @unchecked Sendable {
                 )
                 stored = DesiredSubscription(
                     scopeID: existing.scopeID,
+                    ffiScopeID: existing.ffiScopeID,
                     environmentID: existing.environmentID,
                     topic: existing.topic,
                     paramsJSON: nextParams,
@@ -218,13 +229,15 @@ final class LiveHostRpcSessionCoordinator: @unchecked Sendable {
                         let evicted = list.remove(at: oldestIdx)
                         desiredBySubID = desiredBySubID.filter { $0.value.scopeID != evicted.scopeID }
                         #if canImport(GoatClientCore)
-                        _ = try? ffiHandle.removeScope(scopeId: evicted.scopeID)
+                        _ = try? ffiHandle.removeScope(scopeId: evicted.ffiScopeID)
                         #endif
                         threadIndices = list.indices.filter { list[$0].scopeID.hasPrefix(Self.threadScopePrefix) }
                     }
                 }
+                let ffiScope = Self.resolvedFFIScopeID(scopeID: scopeID, environmentID: environmentID, topic: topic)
                 stored = DesiredSubscription(
                     scopeID: scopeID,
+                    ffiScopeID: ffiScope,
                     environmentID: environmentID,
                     topic: topic,
                     paramsJSON: effectiveParams,
@@ -238,7 +251,7 @@ final class LiveHostRpcSessionCoordinator: @unchecked Sendable {
             #if canImport(GoatClientCore)
             do {
                 let frame = try ffiHandle.subscribe(
-                    scopeId: scopeID,
+                    scopeId: stored.ffiScopeID,
                     socketId: socketID,
                     attachmentEpoch: epoch,
                     topic: FfiStreamTopic(environmentId: environmentID, topic: topic, cursor: stored.cursor),
@@ -413,7 +426,7 @@ final class LiveHostRpcSessionCoordinator: @unchecked Sendable {
             lastCloseCodeByEnv.removeValue(forKey: environmentID)
             let epoch = attachmentEpochByEnv.removeValue(forKey: environmentID) ?? 0
             revokedEnvs.remove(environmentID)
-            let scopes = Set((desiredSubscriptionsByEnv.removeValue(forKey: environmentID) ?? []).map(\.scopeID))
+            let scopes = Set((desiredSubscriptionsByEnv.removeValue(forKey: environmentID) ?? []).map(\.ffiScopeID))
             desiredBySubID = desiredBySubID.filter { $0.value.environmentID != environmentID }
             clearPendingLocked(for: environmentID)
             #if canImport(GoatClientCore)

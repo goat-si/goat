@@ -330,18 +330,28 @@ public final class BotsViewModel {
             return cachedProjection.projection
         }
         perfProjectionComputeCount &+= 1
-        var botsByID: [String: BotRosterItem] = [:]
-        botsByID.reserveCapacity(bots.count)
+        let entries = BotRosterEntry.entries(from: bots)
+        var botsByCanonical: [String: BotRosterItem] = [:]
+        botsByCanonical.reserveCapacity(bots.count)
         var hasWorking = false
         for bot in bots {
-            if botsByID[bot.id] == nil {
-                botsByID[bot.id] = bot
+            let key = "\(bot.machineID)::\(bot.id)"
+            if botsByCanonical[key] == nil {
+                botsByCanonical[key] = bot
             }
             if bot.activityState == .working {
                 hasWorking = true
             }
         }
-        let entries = BotRosterEntry.entries(from: bots)
+        var botsByID: [String: BotRosterItem] = [:]
+        botsByID.reserveCapacity(entries.count)
+        for entry in entries {
+            let rawID = HostScopedThreadID.parse(entry.id)?.threadID ?? entry.id
+            let key = "\(entry.machineID)::\(rawID)"
+            if let matched = botsByCanonical[key] ?? bots.first(where: { entry.matches($0) }) {
+                botsByID[entry.id] = matched
+            }
+        }
         let sections = BotRosterSections.resolve(
             entries: entries,
             customPinnedIds: resolvedPinnedIDs(),
