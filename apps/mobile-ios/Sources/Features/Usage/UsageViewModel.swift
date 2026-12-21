@@ -444,6 +444,7 @@ public final class UsageViewModel {
         resetCreditStatus = nil
         resetCreditIsError = false
         let previousSnapshot = snapshot
+        let generationBefore = reloadGeneration
         applyOptimisticCreditDecrement(accountID: accountID, environmentID: environmentID, creditID: creditID)
         defer { resettingAccountID = nil }
         do {
@@ -456,11 +457,13 @@ public final class UsageViewModel {
             resetCreditIsError = result.outcome != .reset
             if result.outcome == .reset {
                 await reload(service, refreshing: true)
-            } else {
+            } else if reloadGeneration == generationBefore {
                 snapshot = previousSnapshot
             }
         } catch {
-            snapshot = previousSnapshot
+            if reloadGeneration == generationBefore {
+                snapshot = previousSnapshot
+            }
             resetCreditStatus = error.localizedDescription
             resetCreditIsError = true
         }

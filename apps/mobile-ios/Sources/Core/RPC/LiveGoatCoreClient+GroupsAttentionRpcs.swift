@@ -60,8 +60,13 @@ public struct OpenedProjectFolderRecord: Sendable, Equatable {
 }
 
 public struct SurfaceIconURLRecord: Sendable, Equatable {
-    public let url: String
-    public let expiresAt: String?
+    public let relativeURL: String
+    public let expiresAtMs: UInt64?
+
+    public init(relativeURL: String, expiresAtMs: UInt64? = nil) {
+        self.relativeURL = relativeURL
+        self.expiresAtMs = expiresAtMs
+    }
 }
 
 // MARK: - Protocol Seam
@@ -442,10 +447,13 @@ extension LiveGoatCoreClient: GoatGroupsAttentionAndExtendedRpcsProtocol {
         )
         let payload = Self.rpcPayload(raw)
         let asset = (payload["assetUrl"] as? [String: Any]) ?? payload
-        guard let url = (asset["url"] as? String)?.rpcTrimmedNonEmpty else {
+        guard let relativeURL = (asset["relativeUrl"] as? String)?.rpcTrimmedNonEmpty else {
             throw GoatCoreError.rpcFailure(message: "Host did not return a surface icon URL.")
         }
-        return SurfaceIconURLRecord(url: url, expiresAt: (asset["expiresAt"] as? String)?.rpcTrimmedNonEmpty)
+        return SurfaceIconURLRecord(
+            relativeURL: relativeURL,
+            expiresAtMs: LiveGoatCoreClientProjections.uint64Value(asset["expiresAt"])
+        )
     }
 
     // MARK: Private Helpers
@@ -517,17 +525,42 @@ extension DeferredLiveGoatCoreClient: MobileGroupsAttentionForwarding {}
 
 extension MobileGroupsAttentionForwarding {
     private func liveTarget() async throws -> LiveGoatCoreClient { try await mobileLiveClient(self) }
-    private func syncLiveTarget() -> LiveGoatCoreClient? {
-        if let gated = self as? CutoverGatedGoatCoreClient { return gated.underlying as? LiveGoatCoreClient }
-        if let deferred = self as? DeferredLiveGoatCoreClient { return deferred.resolveForPenPairing() as? LiveGoatCoreClient }
-        return self as? LiveGoatCoreClient
-    }
 
     public func listDeleteReceipts(environmentID: String?) async throws -> [ThreadDeleteReceiptRecord] { try await liveTarget().listDeleteReceipts(environmentID: environmentID) }
     public func restoreDeletedThread(environmentID: String?, receiptID: String) async throws -> String? { try await liveTarget().restoreDeletedThread(environmentID: environmentID, receiptID: receiptID) }
     public func purgeDeleteReceipt(environmentID: String?, receiptID: String) async throws -> String { try await liveTarget().purgeDeleteReceipt(environmentID: environmentID, receiptID: receiptID) }
-    public func subscribeThreadGroups(environmentID: String?) -> AsyncStream<ThreadGroupsSubscriptionEvent> { syncLiveTarget()?.subscribeThreadGroups(environmentID: environmentID) ?? AsyncStream { $0.finish() } }
-    public func subscribeAttention(environmentID: String?, afterSequence: UInt64?) -> AsyncStream<ThreadAttentionSubscriptionEvent> { syncLiveTarget()?.subscribeAttention(environmentID: environmentID, afterSequence: afterSequence) ?? AsyncStream { $0.finish() } }
+    public func subscribeThreadGroups(environmentID: String?) -> AsyncStream<ThreadGroupsSubscriptionEvent> {
+        AsyncStream { continuation in
+            let task = Task {
+                guard let live = try? await mobileLiveClient(self) else {
+                    continuation.finish()
+                    return
+                }
+                for await event in live.subscribeThreadGroups(environmentID: environmentID) {
+                    if Task.isCancelled { break }
+                    continuation.yield(event)
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+    public func subscribeAttention(environmentID: String?, afterSequence: UInt64?) -> AsyncStream<ThreadAttentionSubscriptionEvent> {
+        AsyncStream { continuation in
+            let task = Task {
+                guard let live = try? await mobileLiveClient(self) else {
+                    continuation.finish()
+                    return
+                }
+                for await event in live.subscribeAttention(environmentID: environmentID, afterSequence: afterSequence) {
+                    if Task.isCancelled { break }
+                    continuation.yield(event)
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
     public func createThreadGroup(environmentID: String?, title: String?, projectID: String?, members: [ThreadGroupMemberInputRecord], rollbackOnEmpty: Bool?) async throws -> ThreadGroupRecord {
         try await liveTarget().createThreadGroup(environmentID: environmentID, title: title, projectID: projectID, members: members, rollbackOnEmpty: rollbackOnEmpty)
     }

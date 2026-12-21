@@ -19,7 +19,9 @@ public final class ThreadsGroupsAndAttentionStore {
     public private(set) var lastAttentionGapByEnvironment: [String: ThreadAttentionGapRecord] = [:]
 
     @ObservationIgnored private var groupTasksByEnv: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var groupTaskGenerationByEnv: [String: UInt64] = [:]
     @ObservationIgnored private var attentionTasksByEnv: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var attentionTaskGenerationByEnv: [String: UInt64] = [:]
     @ObservationIgnored private var attentionReducersByEnv: [String: ThreadAttentionCursorReducer] = [:]
 
     public init() {}
@@ -63,6 +65,7 @@ public final class ThreadsGroupsAndAttentionStore {
 
         // Cancel removed environments.
         for envID in Array(groupTasksByEnv.keys) where !targetSet.contains(envID) {
+            groupTaskGenerationByEnv[envID, default: 0] &+= 1
             groupTasksByEnv.removeValue(forKey: envID)?.cancel()
             groupsByEnvironment.removeValue(forKey: envID)
             groupsSupportedByEnvironment.removeValue(forKey: envID)
@@ -70,9 +73,12 @@ public final class ThreadsGroupsAndAttentionStore {
             groupsRefusalByEnvironment.removeValue(forKey: envID)
         }
         for envID in Array(attentionTasksByEnv.keys) where !targetSet.contains(envID) {
+            attentionTaskGenerationByEnv[envID, default: 0] &+= 1
             attentionTasksByEnv.removeValue(forKey: envID)?.cancel()
             attentionServedByEnvironment.removeValue(forKey: envID)
-            attentionEvents.removeAll { $0.environmentID == envID }
+            attentionReducersByEnv.removeValue(forKey: envID)
+            lastAttentionGapByEnvironment.removeValue(forKey: envID)
+            rebuildAttentionEvents()
         }
 
         // Start new environments.
@@ -87,8 +93,14 @@ public final class ThreadsGroupsAndAttentionStore {
     }
 
     public func stopAll() {
+        for envID in Array(groupTasksByEnv.keys) {
+            groupTaskGenerationByEnv[envID, default: 0] &+= 1
+        }
         for task in groupTasksByEnv.values { task.cancel() }
         groupTasksByEnv.removeAll()
+        for envID in Array(attentionTasksByEnv.keys) {
+            attentionTaskGenerationByEnv[envID, default: 0] &+= 1
+        }
         for task in attentionTasksByEnv.values { task.cancel() }
         attentionTasksByEnv.removeAll()
         groupsLiveByEnvironment.removeAll()
@@ -99,11 +111,13 @@ public final class ThreadsGroupsAndAttentionStore {
         rpcs: any GoatGroupsAttentionAndExtendedRpcsProtocol,
         environmentID: String
     ) {
+        let generation = groupTaskGenerationByEnv[environmentID, default: 0] &+ 1
+        groupTaskGenerationByEnv[environmentID] = generation
         groupTasksByEnv[environmentID]?.cancel()
         let stream = rpcs.subscribeThreadGroups(environmentID: environmentID)
         groupTasksByEnv[environmentID] = Task { @MainActor [weak self] in
-            for await event in stream {
-                guard let self, !Task.isCancelled else { break }
+            loop: for await event in stream {
+                guard let self, !Task.isCancelled, self.groupTaskGenerationByEnv[environmentID] == generation else { break loop }
                 switch event {
                 case .snapshot(let env, _, let incoming, let cursor, _, _):
                     let existing = self.groupsByEnvironment[env] ?? []
@@ -121,9 +135,10 @@ public final class ThreadsGroupsAndAttentionStore {
                         self.groupsSupportedByEnvironment[env] = false
                     }
                     self.groupsRefusalByEnvironment[env] = message.isEmpty ? code : message
+                    break loop
                 }
             }
-            if let self {
+            if let self, self.groupTaskGenerationByEnv[environmentID] == generation {
                 self.groupsLiveByEnvironment[environmentID] = false
                 self.groupTasksByEnv.removeValue(forKey: environmentID)
             }
@@ -134,6 +149,8 @@ public final class ThreadsGroupsAndAttentionStore {
         rpcs: any GoatGroupsAttentionAndExtendedRpcsProtocol,
         environmentID: String
     ) {
+        let generation = attentionTaskGenerationByEnv[environmentID, default: 0] &+ 1
+        attentionTaskGenerationByEnv[environmentID] = generation
         attentionTasksByEnv[environmentID]?.cancel()
         let afterSeq = attentionReducersByEnv[environmentID]?.lastSequence
         if attentionReducersByEnv[environmentID] == nil {
@@ -142,8 +159,8 @@ public final class ThreadsGroupsAndAttentionStore {
         let stream = rpcs.subscribeAttention(environmentID: environmentID, afterSequence: afterSeq)
         attentionServedByEnvironment[environmentID] = true
         attentionTasksByEnv[environmentID] = Task { @MainActor [weak self] in
-            for await event in stream {
-                guard let self, !Task.isCancelled else { break }
+            loop: for await event in stream {
+                guard let self, !Task.isCancelled, self.attentionTaskGenerationByEnv[environmentID] == generation else { break loop }
                 switch event {
                 case .batch(let env, _, let incoming, let gap, _):
                     var reducer = self.attentionReducersByEnv[env] ?? ThreadAttentionCursorReducer()
@@ -156,9 +173,10 @@ public final class ThreadsGroupsAndAttentionStore {
                     self.rebuildAttentionEvents()
                 case .refused(let env, _, _, _):
                     self.attentionServedByEnvironment[env] = false
+                    break loop
                 }
             }
-            if let self {
+            if let self, self.attentionTaskGenerationByEnv[environmentID] == generation {
                 self.attentionTasksByEnv.removeValue(forKey: environmentID)
             }
         }
@@ -363,12 +381,13 @@ extension ThreadsViewModel {
 
     /// Resolves live thread group sections against `threads`, scoped by current machine & project filters.
     public func resolvedThreadGroupSections(threads: [ThreadSummary]) -> [ResolvedThreadGroupSection] {
-        let projectScope = showsTerminals ? nil : selectedProjectName
+        let projectScope = showsTerminals ? nil : scopedProjectKey(in: projectOptions(from: threads))
         return ThreadGroupResolution.resolveSections(
             groups: groupsAndAttention.allGroups,
             threads: threads,
             machineFilter: selectedMachineID,
-            projectFilter: projectScope
+            projectFilter: projectScope,
+            projectCatalog: projectRepositoryCatalog
         )
     }
 

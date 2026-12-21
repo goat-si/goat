@@ -461,8 +461,11 @@ struct UsageAccountDetail: View {
                 confirmingOption = nil
             }
         } message: {
+            let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
             if let desc = confirmingOption?.confirmDescription {
                 Text(desc)
+            } else if let credits = account.resetCredits {
+                Text(UsageResetCreditChoice.banked(count: credits.availableCount, expiresIn: credits.expiresIn, locale: effectiveLocale).confirmDescription)
             }
         }
     }

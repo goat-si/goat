@@ -238,9 +238,30 @@ extension LiveGoatCoreClient: GoatBotWorkClientProtocol {
                 clientRequestID: UUID().uuidString
             )
             return .applied
-        } catch let structured as LiveStructuredRPCError where structured.reason.lowercased() == "not_found" {
+        } catch let structured as LiveStructuredRPCError where Self.isBotStallNotFoundError(structured) {
+            return .alreadyCleared
+        } catch let coreError as GoatCoreError where Self.isBotStallNotFoundCoreError(coreError) {
             return .alreadyCleared
         }
+    }
+
+    /// Host `work_stall_wait` / `work_stall_stop` answer `{"code":"not_found","reason":"thread_not_found"}`
+    /// when a stall is already cleared; `UniFFINativeClientBridge+Mapping.swift:21` maps `reason` ahead of `code`.
+    static func isBotStallNotFoundError(_ error: LiveStructuredRPCError) -> Bool {
+        let reason = error.reason.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if reason == "not_found" || reason == "thread_not_found" {
+            return true
+        }
+        let msg = error.message.lowercased()
+        return msg.contains("thread_not_found") || msg.contains("not_found")
+    }
+
+    static func isBotStallNotFoundCoreError(_ error: GoatCoreError) -> Bool {
+        if case .rpcFailure(let message) = error {
+            let lower = message.lowercased()
+            return lower.contains("thread_not_found") || lower.contains("not_found")
+        }
+        return false
     }
 
     public func sendChatApproval(

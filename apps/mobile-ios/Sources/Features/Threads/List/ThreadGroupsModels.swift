@@ -209,11 +209,14 @@ public enum ThreadGroupResolution {
     }
 
     /// Resolves `ThreadGroupRecord`s against loaded `ThreadSummary` rows, matching direct and owner-machine cards.
+    /// Per `crates/goat2-contracts/src/thread_group.rs:83-85`, when `group.projectID` is absent the group is shown
+    /// under every project that holds at least one matching member.
     public static func resolveSections(
         groups: [ThreadGroupRecord],
         threads: [ThreadSummary],
         machineFilter: String? = nil,
-        projectFilter: String? = nil
+        projectFilter: String? = nil,
+        projectCatalog: ThreadProjectRepositoryCatalog = .empty
     ) -> [ResolvedThreadGroupSection] {
         var byMachineAndRaw: [String: [String: ThreadSummary]] = [:]
         var byRawFallback: [String: ThreadSummary] = [:]
@@ -224,23 +227,17 @@ public enum ThreadGroupResolution {
                 byRawFallback[raw] = thread
             }
         }
-        let filteredGroups = groups.filter { group in
+        let targetRepoIdentity = projectFilter.flatMap { ThreadProjectRepositoryCatalog.repositoryIdentity(fromUnifiedKey: $0) }
+        let sortedGroups = groups.sorted { lhs, rhs in
+            if lhs.position != rhs.position { return lhs.position < rhs.position }
+            return lhs.groupID < rhs.groupID
+        }
+        return sortedGroups.compactMap { group -> ResolvedThreadGroupSection? in
             if let machineFilter, !machineFilter.isEmpty {
                 let matchesOwner = group.environmentID == machineFilter || group.ownerMachine == machineFilter
                 let matchesMember = group.members.contains { $0.machineID == machineFilter }
-                guard matchesOwner || matchesMember else { return false }
+                guard matchesOwner || matchesMember else { return nil }
             }
-            if let projectFilter, !projectFilter.isEmpty {
-                if let gp = group.projectID, !gp.isEmpty {
-                    guard gp == projectFilter || projectFilter.contains(gp) else { return false }
-                }
-            }
-            return true
-        }
-        return filteredGroups.sorted { lhs, rhs in
-            if lhs.position != rhs.position { return lhs.position < rhs.position }
-            return lhs.groupID < rhs.groupID
-        }.map { group in
             var matched: [ThreadSummary] = []
             var seenIDs = Set<String>()
             var unresolved = 0
@@ -262,6 +259,25 @@ public enum ThreadGroupResolution {
                     }
                 } else {
                     unresolved += 1
+                }
+            }
+            if let projectFilter, !projectFilter.isEmpty {
+                let hasMatchingMember = matched.contains {
+                    projectCatalog.matches(thread: $0, selectedProjectKey: projectFilter)
+                }
+                if let gp = group.projectID, !gp.isEmpty {
+                    let directMatch = gp == projectFilter
+                        || projectFilter == "\(group.environmentID):\(gp)"
+                        || projectFilter == "\(group.ownerMachine):\(gp)"
+                    let repoMatch: Bool = {
+                        guard let targetRepoIdentity else { return false }
+                        let byEnv = projectCatalog.repositoryIdentity(environmentId: group.environmentID, projectId: gp, cwd: nil)
+                        let byOwner = projectCatalog.repositoryIdentity(environmentId: group.ownerMachine, projectId: gp, cwd: nil)
+                        return byEnv == targetRepoIdentity || byOwner == targetRepoIdentity
+                    }()
+                    guard directMatch || repoMatch || hasMatchingMember else { return nil }
+                } else {
+                    guard hasMatchingMember else { return nil }
                 }
             }
             return ResolvedThreadGroupSection(

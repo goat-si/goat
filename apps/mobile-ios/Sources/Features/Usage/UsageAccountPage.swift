@@ -69,13 +69,36 @@ func pooledUsageAccounts(_ environments: [UsageEnvironmentRecord], now: Date = D
             continue
         }
         if let credits = account.resetCredits {
-            // Manage rights stay with any report that can redeem (creditReportWins prefers the redeem source).
-            let canManage = credits.canManage || (accounts[index].resetCredits?.canManage ?? false)
-            if isNewer(account.checkedAt, than: creditCheckedAt[account.id]) {
+            // Manage rights and redemption routing stay with a report that can actually redeem
+            // (`creditReportWins` prefers a manageable source), while balance/expiry follows the newest report.
+            let existing = accounts[index].resetCredits
+            let existingCanManage = existing?.canManage ?? false
+            let newer = isNewer(account.checkedAt, than: creditCheckedAt[account.id])
+            if let existing {
+                var merged = existing
+                if newer {
+                    merged.availableCount = credits.availableCount
+                    merged.expiresIn = credits.expiresIn
+                    merged.nextExpiresAt = credits.nextExpiresAt
+                    creditCheckedAt[account.id] = .some(account.checkedAt)
+                }
+                if credits.canManage && (!existingCanManage || newer) {
+                    merged.canManage = true
+                    merged.environmentID = credits.environmentID
+                    merged.providerInstanceID = credits.providerInstanceID
+                    merged.nextCreditID = credits.nextCreditID
+                    merged.options = credits.options
+                } else if !existingCanManage && newer {
+                    merged.environmentID = credits.environmentID
+                    merged.providerInstanceID = credits.providerInstanceID
+                    merged.nextCreditID = credits.nextCreditID
+                    merged.options = credits.options
+                }
+                accounts[index].resetCredits = merged
+            } else {
                 accounts[index].resetCredits = credits
                 creditCheckedAt[account.id] = .some(account.checkedAt)
             }
-            accounts[index].resetCredits?.canManage = canManage
         }
         if let plan = account.plan, !plan.isEmpty, isNewer(account.checkedAt, than: planCheckedAt[account.id]) {
             accounts[index].plan = plan

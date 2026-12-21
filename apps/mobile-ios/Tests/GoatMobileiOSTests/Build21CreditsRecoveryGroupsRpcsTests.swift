@@ -551,7 +551,7 @@ final class Build21CreditsRecoveryGroupsRpcsTests: XCTestCase {
             case "work_stall_wait":
                 return (true, "{}", nil)
             case "work_stall_stop":
-                return (false, nil, "not_found: stall already cleared")
+                return (false, nil, "thread_not_found: stall already cleared")
             case "send_chat_approval":
                 return (true, "{}", nil)
             default:
@@ -581,15 +581,15 @@ final class Build21CreditsRecoveryGroupsRpcsTests: XCTestCase {
         XCTAssertEqual(waitCall.1["threadId"] as? String, "thr-w1")
         XCTAssertEqual(waitCall.1["runId"] as? String, "run-w1")
 
-        // Direct stopStalledBotWork sends work_stall_stop
-        let stopRes = try? await client.stopStalledBotWork(
+        // Direct stopStalledBotWork maps host `thread_not_found` -> .alreadyCleared
+        let stopRes = try await client.stopStalledBotWork(
             environmentID: Self.hubEnvID,
             workerThreadID: "thr-w1",
             runID: "run-w1",
             lastActivityAt: "2026-12-22T00:00:00Z"
         )
         XCTAssertNotNil(box.calls.first(where: { $0.0 == "work_stall_stop" }))
-        _ = stopRes
+        XCTAssertEqual(stopRes, .alreadyCleared)
 
         // send_chat_approval exact wire contract + 64-char validation
         let binding = ChatApprovalTargetBindingRecord(
@@ -699,7 +699,7 @@ final class Build21CreditsRecoveryGroupsRpcsTests: XCTestCase {
                 ]), nil)
             case "surface_icon_url":
                 return (true, LiveGoatCoreClientProjections.encodeJSON([
-                    "assetUrl": ["url": "/api/assets/tok/surface-icon.png", "expiresAt": "2026-12-22T01:00:00Z"],
+                    "assetUrl": ["relativeUrl": "/api/assets/tok/surface-icon.png", "expiresAt": 1_800_000_000_000],
                 ]), nil)
             default:
                 return (true, "{}", nil)
@@ -729,7 +729,8 @@ final class Build21CreditsRecoveryGroupsRpcsTests: XCTestCase {
 
         let validHash = String(repeating: "b", count: 64)
         let icon = try await client.mintSurfaceIconURL(environmentID: Self.hubEnvID, iconHash: validHash)
-        XCTAssertEqual(icon.url, "/api/assets/tok/surface-icon.png")
+        XCTAssertEqual(icon.relativeURL, "/api/assets/tok/surface-icon.png")
+        XCTAssertEqual(icon.expiresAtMs, 1_800_000_000_000)
 
         // Reject invalid iconHash length
         do {
@@ -741,5 +742,221 @@ final class Build21CreditsRecoveryGroupsRpcsTests: XCTestCase {
             Set(box.methods),
             ["import_from_dev", "artifact_render_open", "bot_api", "list_desktop_apps", "open_project_folder", "surface_icon_url"]
         )
+    }
+
+    // MARK: - 6. C-Gate R1 Regressions (Forwarding Gate, Pooling, Concurrent Rollback, Sub Lifecycle, Project Filter)
+
+    func testCutoverGatedDeferredForwardingEnforcesGateAndForwardsStreams() async throws {
+        let fake = FakeNativeClientBridge()
+        let (live, hubSocket) = try await makeConnectedHubClient(fake: fake)
+
+        // Blocked cutover gate (protected data unavailable -> incomplete) MUST refuse streams and send zero subscribe frames
+        let lockedData = ProtectedDataGate(provider: FakeProtectedDataProvider(available: false))
+        let blockedMigrator = LegacyExpoSecureStoreMigrator(
+            reader: LegacyExpoSecureStoreReader(backend: InMemoryKeychainBackend(), protectedDataGate: lockedData),
+            protectedDataGate: lockedData
+        )
+        let blockedGate = BootstrapCutoverGate(migrator: blockedMigrator)
+        _ = await blockedGate.awaitMigration(waitForUnlock: false)
+        let blockedClient = CutoverGatedGoatCoreClient(underlying: live, cutoverGate: blockedGate)
+        let rawBefore = fake.rawFramesSent.count
+        var blockedEvents: [ThreadGroupsSubscriptionEvent] = []
+        for await ev in blockedClient.subscribeThreadGroups(environmentID: Self.hubEnvID) {
+            blockedEvents.append(ev)
+        }
+        XCTAssertTrue(blockedEvents.isEmpty)
+        XCTAssertEqual(fake.rawFramesSent.count, rawBefore)
+
+        // Ready nested CutoverGatedGoatCoreClient MUST unwrap recursively via mobileLiveClient and deliver real frames
+        let unlockedData = ProtectedDataGate(provider: FakeProtectedDataProvider(available: true))
+        let readyMigrator = LegacyExpoSecureStoreMigrator(
+            reader: LegacyExpoSecureStoreReader(backend: InMemoryKeychainBackend(), protectedDataGate: unlockedData),
+            protectedDataGate: unlockedData
+        )
+        let readyGate = BootstrapCutoverGate(migrator: readyMigrator)
+        _ = await readyGate.awaitMigration(waitForUnlock: false)
+        let innerGated = CutoverGatedGoatCoreClient(underlying: live, cutoverGate: readyGate)
+        let readyClient = CutoverGatedGoatCoreClient(underlying: innerGated, cutoverGate: readyGate)
+        let vm = ThreadsViewModel()
+        vm.syncThreadGroupsAndAttention(client: readyClient, connectedMachineIDs: [Self.hubEnvID])
+        for _ in 0..<200 where !fake.rawFramesSent.contains(where: { $0.text.contains("subscribe_thread_groups") }) {
+            await Task.yield()
+        }
+        let sentFrames = fake.rawFramesSent.compactMap { LiveGoatCoreClientProjections.parseJSONObject($0.text) }
+        let groupSub = try XCTUnwrap(sentFrames.last(where: { ($0["type"] as? String) == "subscribe_thread_groups" }))
+        let groupSubID = try XCTUnwrap(groupSub["subId"] as? String)
+        fake.emitInboundFrame(
+            environmentID: Self.hubEnvID,
+            socketID: hubSocket,
+            rawJSON: LiveGoatCoreClientProjections.encodeJSON([
+                "type": "thread_groups",
+                "subId": groupSubID,
+                "groups": [
+                    [
+                        "groupId": "tg_gated",
+                        "title": "Gated Group",
+                        "ownerMachine": Self.hubNodeID,
+                        "members": [],
+                        "createdBy": "person",
+                        "rollbackOnEmpty": false,
+                        "position": 0,
+                        "revision": 1,
+                        "createdAt": "2026-12-22T00:00:00Z",
+                        "updatedAt": "2026-12-22T00:00:00Z",
+                    ],
+                ],
+            ])
+        )
+        for _ in 0..<200 where vm.groupsAndAttention.allGroups.isEmpty {
+            await Task.yield()
+        }
+        XCTAssertEqual(vm.groupsAndAttention.allGroups.map(\.groupID), ["tg_gated"])
+
+        // Removing environment clears attention reducer & prevents resurrection; refusal breaks out cleanly
+        let attnSub = try XCTUnwrap(sentFrames.last(where: { ($0["type"] as? String) == "subscribe_attention" }))
+        let attnSubID = try XCTUnwrap(attnSub["subId"] as? String)
+        fake.emitInboundFrame(
+            environmentID: Self.hubEnvID,
+            socketID: hubSocket,
+            rawJSON: LiveGoatCoreClientProjections.encodeJSON([
+                "type": "attention",
+                "subId": attnSubID,
+                "events": [[
+                    "botId": "b1", "botName": "GOAT", "threadId": "t1",
+                    "eventId": "ev-99", "sequence": 99, "kind": "question",
+                    "generation": 1, "occurredAt": "2026-12-22T02:00:00Z",
+                ]],
+            ])
+        )
+        for _ in 0..<200 where vm.groupsAndAttention.attentionEvents.isEmpty {
+            await Task.yield()
+        }
+        XCTAssertEqual(vm.groupsAndAttention.attentionEvents.map(\.eventID), ["ev-99"])
+        vm.syncThreadGroupsAndAttention(client: readyClient, connectedMachineIDs: [])
+        XCTAssertTrue(vm.groupsAndAttention.attentionEvents.isEmpty)
+        XCTAssertNil(vm.groupsAndAttention.lastAttentionSequence(for: Self.hubEnvID))
+    }
+
+    func testPooledUsageAccountsPreservesManageableRoutingAndConcurrentRollbackDoesNotClobber() async throws {
+        let now = Date(timeIntervalSince1970: 50_000)
+        let olderManageable = UsageLimitAccount(
+            id: "codex-acct",
+            provider: .codex,
+            name: "Codex",
+            resetCredits: UsageResetCredits(
+                availableCount: 3,
+                expiresIn: "4d",
+                canManage: true,
+                nextCreditID: "cred-A",
+                options: [UsageResetCreditOption(creditID: "cred-A", label: "Reset A", availableCount: 3)],
+                environmentID: "env-A",
+                providerInstanceID: "inst-A"
+            ),
+            checkedAt: now.addingTimeInterval(-60)
+        )
+        let newerReadOnly = UsageLimitAccount(
+            id: "codex-acct",
+            provider: .codex,
+            name: "Codex",
+            resetCredits: UsageResetCredits(
+                availableCount: 1,
+                expiresIn: "2d",
+                canManage: false,
+                nextCreditID: nil,
+                options: [],
+                environmentID: "env-B",
+                providerInstanceID: "inst-B"
+            ),
+            checkedAt: now
+        )
+        let pooled = pooledUsageAccounts([
+            UsageEnvironmentRecord(id: "env-A", label: "A", enabled: true, connected: true, limits: [olderManageable]),
+            UsageEnvironmentRecord(id: "env-B", label: "B", enabled: true, connected: true, limits: [newerReadOnly]),
+        ], now: now)
+        let credits = try XCTUnwrap(pooled.first?.resetCredits)
+        // Balance follows newer report, while manageable routing stays pinned to env-A!
+        XCTAssertEqual(credits.availableCount, 1)
+        XCTAssertEqual(credits.expiresIn, "2d")
+        XCTAssertTrue(credits.canManage)
+        XCTAssertEqual(credits.environmentID, "env-A")
+        XCTAssertEqual(credits.providerInstanceID, "inst-A")
+        XCTAssertEqual(credits.nextCreditID, "cred-A")
+
+        // Concurrent refresh during failing redeemResetCredit must NOT clobber newer snapshot
+        final class RacyUsageService: UsageServiceProtocol, @unchecked Sendable {
+            var newerSnapshot: UsageSnapshot
+            var onRedeemStarted: (@MainActor () async -> Void)?
+            init(newerSnapshot: UsageSnapshot) { self.newerSnapshot = newerSnapshot }
+            func loadUsage(window: UsageWindow) async throws -> UsageSnapshot { newerSnapshot }
+            func consumeResetCredit(accountID: String) async throws -> UsageResetCreditOutcome { .noCredit }
+            func consumeResetCredit(accountID: String, environmentID: String?, creditID: String?) async throws -> UsageResetCreditResult {
+                await onRedeemStarted?()
+                throw GoatCoreError.rpcFailure(message: "Network dropped")
+            }
+        }
+        let staleSnap = UsageSnapshot(environments: [
+            UsageEnvironmentRecord(id: "env-A", label: "A", enabled: true, connected: true, limits: [olderManageable]),
+        ])
+        let freshSnap = UsageSnapshot(environments: [
+            UsageEnvironmentRecord(id: "env-A", label: "A", enabled: true, connected: true, totals: UsageTotals(totalTokens: 99_999), limits: [olderManageable]),
+        ])
+        let racy = RacyUsageService(newerSnapshot: freshSnap)
+        let vm = UsageViewModel(service: racy, initialSnapshot: staleSnap)
+        racy.onRedeemStarted = {
+            await vm.refresh()
+        }
+        await vm.redeemResetCredit(accountID: "inst-A", environmentID: "env-A", creditID: "cred-A")
+        XCTAssertEqual(vm.snapshot.environments.first?.totals.totalTokens, 99_999)
+        XCTAssertTrue(vm.resetCreditIsError)
+    }
+
+    func testThreadGroupsProjectFilterSupportsUnifiedRepoKeysAndExcludesUnmatchedProjectlessGroups() {
+        let catalog = ThreadProjectRepositoryCatalog(projects: [
+            NewTaskProjectOption(
+                id: "proj-goat",
+                environmentId: "env-1",
+                title: "goat",
+                workspaceRoot: "/Users/dev/goat",
+                repositoryIdentity: "github.com/goat-si/goat"
+            ),
+        ])
+        let goatThread = ThreadSummary(
+            id: HostScopedThreadID.format(environmentID: "env-1", threadID: "t-goat"),
+            title: "Goat task", projectName: "goat", machineName: "Studio",
+            previewText: "", runState: .idle, unreadCount: 0, isPinned: false, isArchived: false,
+            machineID: "env-1", projectID: "proj-goat", projectTitle: "goat"
+        )
+        let otherThread = ThreadSummary(
+            id: HostScopedThreadID.format(environmentID: "env-1", threadID: "t-other"),
+            title: "Other task", projectName: "other", machineName: "Studio",
+            previewText: "", runState: .idle, unreadCount: 0, isPinned: false, isArchived: false,
+            machineID: "env-1", projectID: "proj-other", projectTitle: "other"
+        )
+        let repoGroup = ThreadGroupRecord(
+            groupID: "tg-repo", environmentID: "env-1", title: "Goat Group",
+            ownerMachine: "env-1", projectID: "proj-goat",
+            members: [ThreadGroupMemberRecord(machineID: "env-1", threadID: "t-goat")],
+            position: 0
+        )
+        let matchingProjectless = ThreadGroupRecord(
+            groupID: "tg-none-match", environmentID: "env-1", title: "Cross Group",
+            ownerMachine: "env-1", projectID: nil,
+            members: [ThreadGroupMemberRecord(machineID: "env-1", threadID: "t-goat")],
+            position: 1
+        )
+        let unmatchedProjectless = ThreadGroupRecord(
+            groupID: "tg-none-other", environmentID: "env-1", title: "Other Group",
+            ownerMachine: "env-1", projectID: nil,
+            members: [ThreadGroupMemberRecord(machineID: "env-1", threadID: "t-other")],
+            position: 2
+        )
+        let unifiedKey = ThreadProjectRepositoryCatalog.unifiedKey(forRepositoryIdentity: "github.com/goat-si/goat")
+        let sections = ThreadGroupResolution.resolveSections(
+            groups: [repoGroup, matchingProjectless, unmatchedProjectless],
+            threads: [goatThread, otherThread],
+            projectFilter: unifiedKey,
+            projectCatalog: catalog
+        )
+        XCTAssertEqual(sections.map(\.id), ["tg-repo", "tg-none-match"])
     }
 }
