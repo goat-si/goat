@@ -98,16 +98,72 @@ Plan audit (independent reviewer, Codex gpt-6.1-terra xhigh, 2026-12-21): FAIL w
 - P2 dry runs and surfaces: dry runs stay synchronous (no UI sends them); contract codegen, the MCP
   catalog status schema and the fake host are in the verification list.
 
+Code review round 1 (Codex gpt-6.1-terra xhigh, on 9184b17d18): FAIL, two P1 and three P2.
+
+- P1 a scheduler run's error was published under a fresh id, so a "Dream now" that joined it never
+  settled: fixed in 1c0684010b (`MemoryService::run_transactional_dream_at` names the run and
+  `run_transactional_dream_as` runs under that id).
+- P1 `try_admit` cleared the cancel flag after the slot became visible, losing a Cancel in between:
+  fixed in 1c0684010b. `claim_slot`, `release_slot` and `cancel_current_dream` share the active
+  run id lock, and the legacy cycle and recovery claim through them too.
+- P2 release could clear a newly admitted run's stage: fixed (release clears stage and id first).
+- P2 hosts that never announce proposals would not reload: fixed (the reload key includes
+  `dreamLastRunAt`).
+- P2 a skipped run's note is never shown: kept. A settled skip shows no notice. The bar already
+  shows the live stage, and the notes are host-internal strings without translations.
+
+Code review round 2 (same reviewer, on 1c0684010b): NEAR-PASS, no P0/P1. Its P2 (a "Dream now" that
+joined a dry run never settled because dry runs published no outcome) is fixed in 367cf68ab7.
+
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `fix/dreaming-async-timeout-and-pending-lock` | this lane | both bugs | pending |
+| `fix/dreaming-async-timeout-and-pending-lock` | this lane | both bugs | code 367cf68ab7 on base 82d50d2e69 (2026-12-21), devlog commit after it |
 
 ## Verification Proofs
 
-Pending (Build and Check phases).
+Failing first, observed on the base code with the new tests:
+
+- `cargo test -p goat2-host-memory --lib async_now_tests` at 82d50d2e69 plus the tests: 3 failed.
+  The read and the dismiss failed with `Conflict { current_revision: "dream_l1_pending" }`, and
+  `memory_dream_now` hit the 10 s bound while the gated LLM run was still blocked.
+- `npx vitest run src/settings/memory/useMemoryDreamActions.hook.test.ts
+  src/settings/memory/useMemoryDreamReview.hook.test.ts` with the base hooks: 8 failed, 1 passed
+  (the older-host test). Seven Dreaming status ticks made 7 `memory_dream_pending` requests; the
+  hook settled a `running` answer at once.
+
+Green on 367cf68ab7 (this VM, Linux):
+
+- `cargo test --locked -p goat2-host-memory`: 369 passed, 0 failed (14 in `async_now_tests`,
+  `unavailable_agentic_dream...` and `pending_l1_approval_lifecycle...` included).
+- The 14 async and lifecycle tests 50 times with `RUST_TEST_THREADS=4` while a web typecheck ran:
+  50 passed, 0 failed.
+- `cargo test --locked -p goat2-contracts --test generated --test memory_contract`: 7 and 10 passed
+  (`dream_recent_outcomes_are_additive_and_roundtrip` included); TS and schema regenerated with
+  `GOAT2_CONTRACTS_BLESS=1`.
+- `cargo fmt --all -- --check`: exit 0. `cargo clippy --locked -p goat2-host-memory --all-targets --
+  -D warnings`: exit 0.
+- `cargo check --locked -p goat2-host-core` (dispatches `memory_dream_now` into this crate): exit 0.
+- `npx vitest run src/settings/memory src/host/memory.test.ts src/host/fakeMemory.test.ts
+  src/settings/MemorySettingsPage src/app` in `apps/web`: 260 passed. `npx vitest run
+  src/memoryFeed.test.ts` in `packages/goat2-client`: 12 passed.
+- `pnpm -C apps/web typecheck`, `pnpm -C packages/goat2-client typecheck`,
+  `pnpm -C packages/contracts-rs typecheck`: exit 0.
+- `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings. `node scripts/check-ratchets.ts`:
+  exit 0 (MCP catalog codegen check included).
+
+NOT RUN: a live "Dream now" on a real host with codex/gpt-6-luna (no paired host here).
+NOT RUN: macOS build, Playwright and e2e, `cargo test --workspace`.
+NOT RUN: the opt-in CI labels (`ci:rust-test`, `ci:rust-full`, `ci:web`).
+NOT RUN: `scripts/disk-preflight.sh` passing. It exits 1 on this VM because kache and the OpenSSL
+headers are missing (193 GB free). Only targeted crate builds ran here.
 
 ## Open Gaps
 
-Pending.
+1. Live proof on a real host: run "Dream now" with an LLM model and confirm the bar stays on and
+   then shows the run's result, and that no "revision mismatch" appears during the run.
+2. Older desktop builds talking to this host show "Dreaming..." after the click, without the final
+   notice. Their bar still follows the live stage.
+3. The host-error id fix is covered by construction and by the join test on the success path. No
+   test forces a host error in the middle of a run that a "Dream now" joined.
