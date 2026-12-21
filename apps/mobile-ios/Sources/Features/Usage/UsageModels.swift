@@ -217,19 +217,71 @@ public enum UsageLimitStatus: String, Sendable, Equatable {
     }
 }
 
+public struct UsageResetCreditOption: Identifiable, Sendable, Equatable {
+    public var id: String { creditID }
+    public var creditID: String
+    public var label: String
+    public var availableCount: Int
+    public var expiresAt: Date?
+    public var confirmDescription: String
+
+    public init(
+        creditID: String,
+        label: String,
+        availableCount: Int,
+        expiresAt: Date? = nil,
+        confirmDescription: String = "Redeeming a reset credit clears your current rate-limit window."
+    ) {
+        self.creditID = creditID
+        self.label = label
+        self.availableCount = availableCount
+        self.expiresAt = expiresAt
+        self.confirmDescription = confirmDescription
+    }
+}
+
+public struct UsageResetCreditResult: Sendable, Equatable {
+    public var outcome: UsageResetCreditOutcome
+    public var warning: String?
+
+    public init(outcome: UsageResetCreditOutcome, warning: String? = nil) {
+        self.outcome = outcome
+        self.warning = warning
+    }
+}
+
 public struct UsageResetCredits: Sendable, Equatable {
     public var availableCount: Int
     public var expiresIn: String?
     public var canManage: Bool
+    public var nextCreditID: String?
+    public var nextExpiresAt: Date?
+    public var options: [UsageResetCreditOption]
+    public var environmentID: String?
+    public var providerInstanceID: String?
 
     /// RN UsageLimitsSection.tsx:280-303.
     public var showsAction: Bool { availableCount > 0 }
     public func actionDisabled(busy: Bool) -> Bool { busy || !canManage }
 
-    public init(availableCount: Int, expiresIn: String? = nil, canManage: Bool = false) {
+    public init(
+        availableCount: Int,
+        expiresIn: String? = nil,
+        canManage: Bool = false,
+        nextCreditID: String? = nil,
+        nextExpiresAt: Date? = nil,
+        options: [UsageResetCreditOption] = [],
+        environmentID: String? = nil,
+        providerInstanceID: String? = nil
+    ) {
         self.availableCount = availableCount
         self.expiresIn = expiresIn
         self.canManage = canManage
+        self.nextCreditID = nextCreditID
+        self.nextExpiresAt = nextExpiresAt
+        self.options = options
+        self.environmentID = environmentID
+        self.providerInstanceID = providerInstanceID
     }
 }
 

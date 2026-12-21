@@ -67,6 +67,7 @@ public struct SettingsArchivedThreadsPage: View {
                     }
                 }
             }
+            SettingsDeletedThreadsSection(model: model)
         }
         #if os(iOS)
         .listStyle(.insetGrouped)

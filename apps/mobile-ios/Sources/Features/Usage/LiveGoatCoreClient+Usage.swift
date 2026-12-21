@@ -123,7 +123,11 @@ public final class UsageRustBridge: @unchecked Sendable {
         }
         let d = decoded.data
         let inlineLimits = d.limits.compactMap { $0.toModel(machineLabel: label) }
-        let mergedLimits = LiveGoatCoreClient.mergeUsageLimits(primary: inlineLimits, fallback: fallbackLimits)
+        let mergedLimits = LiveGoatCoreClient.hydrateResetCreditContext(
+            LiveGoatCoreClient.mergeUsageLimits(primary: inlineLimits, fallback: fallbackLimits),
+            environmentID: environmentID,
+            connected: true
+        )
         let totals = UsageTotals(
             totalTokens: Int(clamping: d.totals.totalTokens),
             costUsd: d.totals.costUsd,
@@ -642,7 +646,11 @@ extension LiveGoatCoreClient {
             (ledger["limits"] as? [[String: Any]]) ?? (root["limits"] as? [[String: Any]]) ?? (ledger["providerLimits"] as? [[String: Any]]),
             machineLabel: label
         )
-        let limits = Self.mergeUsageLimits(primary: inlineLimits, fallback: providerLimits)
+        let limits = Self.hydrateResetCreditContext(
+            Self.mergeUsageLimits(primary: inlineLimits, fallback: providerLimits),
+            environmentID: envID,
+            connected: true
+        )
         return UsageEnvironmentRecord(
             id: envID, label: label, enabled: true, connected: true, hubEnabled: hubEnabled,
             hasSummary: totals.totalTokens > 0 || !daily.isEmpty || !providers.isEmpty || !limits.isEmpty,
@@ -748,9 +756,12 @@ extension LiveGoatCoreClient {
             case "reauth", "unauthenticated": .reauth
             default: windows.isEmpty ? .unknown : (exhaustedAny ? .blocked : .ready)
             }
-            let rc = (row["resetCredits"] as? [String: Any]).map {
-                UsageResetCredits(availableCount: max(0, intValue($0["availableCount"])), expiresIn: $0["expiresIn"] as? String, canManage: false)
-            }
+            let rc = Self.parseResetCreditsWire(
+                row["resetCredits"] as? [String: Any],
+                environmentID: nil,
+                providerInstanceID: (row["providerInstanceId"] as? String) ?? id,
+                canManage: true
+            )
             return UsageLimitAccount(
                 id: id, provider: p, name: name.isEmpty ? p.label : name,
                 email: (row["accountLabel"] as? String) ?? (row["email"] as? String), plan: row["plan"] as? String,

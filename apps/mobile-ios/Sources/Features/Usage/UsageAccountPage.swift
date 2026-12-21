@@ -108,6 +108,7 @@ final class UsageAccountViewModel {
     private(set) var loading = false
     private(set) var error: String?
     private(set) var creditStatus: String?
+    private(set) var creditIsError = false
     private(set) var redeeming = false
 
     init(request: SettingsRouteRequest, service: (any UsageServiceProtocol)? = nil, initialSnapshot: UsageSnapshot = .noEnvironments) {
@@ -144,16 +145,29 @@ final class UsageAccountViewModel {
         }
     }
 
-    func redeemCredit() async {
+    func redeemCredit(creditID: String? = nil, locale: Locale? = nil) async {
         guard let service, let account, !redeeming else { return }
         redeeming = true
+        creditStatus = nil
+        creditIsError = false
+        let targetAccountID = account.resetCredits?.providerInstanceID ?? account.id
+        let envID = account.resetCredits?.environmentID
+        let effectiveCreditID = creditID ?? account.resetCredits?.nextCreditID
         defer { redeeming = false }
         do {
-            let outcome = try await service.consumeResetCredit(accountID: account.id)
-            creditStatus = UsageFormatting.resetCreditOutcome(outcome)
-            await refresh()
+            let result = try await service.consumeResetCredit(
+                accountID: targetAccountID,
+                environmentID: envID,
+                creditID: effectiveCreditID
+            )
+            creditStatus = UsageFormatting.resetCreditFeedback(result, locale: locale)
+            creditIsError = result.outcome != .reset
+            if result.outcome == .reset {
+                await refresh()
+            }
         } catch {
             creditStatus = error.localizedDescription
+            creditIsError = true
         }
     }
 }
@@ -171,11 +185,18 @@ struct UsageAccountPage: View {
 
     @ViewBuilder
     private func content(now: Date) -> some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         Group {
             if let account = model.account(at: now) {
-                UsageAccountDetail(account: account, now: now, selectedWindow: model.window(of: account),
-                                   creditStatus: model.creditStatus, redeeming: model.redeeming,
-                                   onRedeem: { Task { await model.redeemCredit() } })
+                UsageAccountDetail(
+                    account: account,
+                    now: now,
+                    selectedWindow: model.window(of: account),
+                    creditStatus: model.creditStatus,
+                    creditIsError: model.creditIsError,
+                    redeeming: model.redeeming,
+                    onRedeem: { creditID in Task { await model.redeemCredit(creditID: creditID, locale: effectiveLocale) } }
+                )
             } else if model.loading {
                 ProgressView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)

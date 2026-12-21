@@ -142,17 +142,26 @@ public enum UsageFormatting {
     }
 
     /// `UsageLimitsSection.tsx:221-234`.
-    public static func resetCreditOutcome(_ outcome: UsageResetCreditOutcome) -> String {
+    public static func resetCreditOutcome(_ outcome: UsageResetCreditOutcome, locale: Locale? = nil) -> String {
+        let isKo = locale.map { GoatL10n.isKoreanLocale($0) } ?? false
         switch outcome {
         case .reset:
-            return "Reset applied. Your windows have cleared."
+            return isKo ? "초기화 크레딧을 사용했습니다. 한도가 초기화되었습니다." : "Reset applied. Your windows have cleared."
         case .nothingToReset:
-            return "Nothing to reset right now."
+            return isKo ? "지금 초기화할 한도가 없습니다." : "Nothing to reset right now."
         case .noCredit:
-            return "No reset credit left."
+            return isKo ? "남은 초기화 크레딧이 없습니다." : "No reset credit left."
         case .alreadyRedeemed:
-            return "That credit was already redeemed."
+            return isKo ? "이미 사용한 초기화 크레딧입니다." : "That credit was already redeemed."
         }
+    }
+
+    public static func resetCreditFeedback(_ result: UsageResetCreditResult, locale: Locale? = nil) -> String {
+        let base = resetCreditOutcome(result.outcome, locale: locale)
+        guard let warning = result.warning?.trimmingCharacters(in: .whitespacesAndNewlines), !warning.isEmpty else {
+            return base
+        }
+        return "\(base) \(warning)"
     }
 
     /// `UsageQuotaRow.tsx:10-12`.
@@ -250,8 +259,25 @@ public struct UsageResetCreditChoice: Sendable, Equatable {
     public var confirmDescription: String
     public var availableCount: Int
 
-    public static func banked(count: Int, expiresIn: String?) -> UsageResetCreditChoice {
+    public static func banked(count: Int, expiresIn: String?, locale: Locale? = nil) -> UsageResetCreditChoice {
+        let isKo = locale.map { GoatL10n.isKoreanLocale($0) } ?? false
         let summary: String
+        if isKo {
+            if count == 0 {
+                summary = "보유한 초기화 크레딧 없음"
+            } else if let expiresIn {
+                summary = "초기화 크레딧 \(count)개 보유 · 다음 만료까지 \(expiresIn)"
+            } else {
+                summary = "초기화 크레딧 \(count)개 보유"
+            }
+            return UsageResetCreditChoice(
+                summary: summary,
+                actionLabel: "초기화 사용",
+                confirmTitle: "초기화 크레딧을 사용할까요?",
+                confirmDescription: "계정의 초기화 크레딧 1개를 사용해 현재 속도 제한 창을 초기화합니다. 이 작업은 취소할 수 없습니다.",
+                availableCount: count
+            )
+        }
         if count == 0 {
             summary = "No reset credits banked"
         } else {

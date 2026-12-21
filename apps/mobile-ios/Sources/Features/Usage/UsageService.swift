@@ -12,6 +12,7 @@ public protocol UsageServiceProtocol: Sendable {
     /// On-demand scoped ledger query for a single remote fleet peer (`query_usage { machine }`).
     func loadPeerUsage(peer: UsagePeer, window: UsageWindow, forceRefresh: Bool) async -> UsagePeerLedgerQueryResult
     func consumeResetCredit(accountID: String) async throws -> UsageResetCreditOutcome
+    func consumeResetCredit(accountID: String, environmentID: String?, creditID: String?) async throws -> UsageResetCreditResult
 }
 
 public extension UsageServiceProtocol {
@@ -22,6 +23,12 @@ public extension UsageServiceProtocol {
     func loadPeerUsage(peer: UsagePeer, window: UsageWindow, forceRefresh: Bool) async -> UsagePeerLedgerQueryResult {
         _ = (peer, window, forceRefresh)
         return .failed
+    }
+
+    func consumeResetCredit(accountID: String, environmentID: String?, creditID: String?) async throws -> UsageResetCreditResult {
+        _ = (environmentID, creditID)
+        let outcome = try await consumeResetCredit(accountID: accountID)
+        return UsageResetCreditResult(outcome: outcome, warning: nil)
     }
 }
 
@@ -364,10 +371,32 @@ public final class ClientUsageService: UsageServiceProtocol, @unchecked Sendable
     }
 
     public func consumeResetCredit(accountID: String) async throws -> UsageResetCreditOutcome {
-        _ = accountID
-        throw GoatCoreError.rpcFailure(
-            message: "Reset credits can only be redeemed from GOAT on desktop."
+        try await consumeResetCredit(accountID: accountID, environmentID: nil, creditID: nil).outcome
+    }
+
+    public func consumeResetCredit(
+        accountID: String,
+        environmentID: String?,
+        creditID: String?
+    ) async throws -> UsageResetCreditResult {
+        let liveClient = try await mobileLiveClient(client)
+        let resolvedEnvID: String? = {
+            if let explicit = environmentID?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
+                return explicit
+            }
+            return cacheLock.withLock {
+                cachedWorkspace?.snapshot.machines.first(where: { $0.status == .online || $0.status == .degraded })?.id
+            }
+        }()
+        let result = try await liveClient.consumeUsageResetCredit(
+            environmentID: resolvedEnvID,
+            accountID: accountID,
+            creditID: creditID
         )
+        if result.outcome == .reset {
+            cacheLock.withLock { cachedWorkspace = nil }
+        }
+        return result
     }
 }
 
