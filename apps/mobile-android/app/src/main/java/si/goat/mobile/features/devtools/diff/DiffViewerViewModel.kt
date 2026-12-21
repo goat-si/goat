@@ -66,6 +66,22 @@ class DiffViewerViewModel(
     private var cachedLinkedPrRef: PullRequestRef? = null
     private var linkedPrResolved = false
 
+    suspend fun collectInlinePrOutcomes() {
+        DiffReviewCommentDispatcher.outcomes.collect { event ->
+            val expectedKey = scopedThreadKey() ?: return@collect
+            if (event.threadKey != expectedKey) return@collect
+            when (val outcome = event.outcome) {
+                is DiffInlinePrCommentOutcome.Posted -> _uiState.update {
+                    it.copy(actionBannerMessage = "Posted review comment & PR #${outcome.ref.number} inline comment.")
+                }
+                is DiffInlinePrCommentOutcome.Failed -> _uiState.update {
+                    it.copy(actionBannerMessage = "Posted to thread; PR inline comment failed: ${outcome.message}")
+                }
+                is DiffInlinePrCommentOutcome.NoLinkedPr, is DiffInlinePrCommentOutcome.Skipped -> Unit
+            }
+        }
+    }
+
     internal fun attachClient(client: GoatCoreClient) {
         if (client !== activeClient) {
             activeClient = client
@@ -418,7 +434,11 @@ class DiffViewerViewModel(
         }
     }
 
-    fun submitReviewComment(target: DiffLineCommentTarget?, commentBody: String) {
+    fun submitReviewComment(
+        target: DiffLineCommentTarget?,
+        commentBody: String,
+        postToLinkedPr: Boolean = true,
+    ) {
         val trimmed = commentBody.trim(); if (trimmed.isEmpty()) return
         val threadKey = scopedThreadKey()
         if (threadKey.isNullOrBlank()) {
@@ -437,7 +457,30 @@ class DiffViewerViewModel(
                     val created = PrReviewCommentItem("local-${UUID.randomUUID()}", "You", trimmed, postedPath, target?.unifiedLineNumber, false)
                     if (postedPath.isNotEmpty()) localCommentsByFile.getOrPut(postedPath) { mutableListOf() }.add(created)
                     ReviewCommentSelectionStore.clear()
-                    val banner = if (result is CoreActionResult.QueuedOffline) "Queued review comment for delivery." else "Posted review comment."
+                    val prOutcome = if (postToLinkedPr && target != null) {
+                        val envId = resolvedEnvironmentId().orEmpty()
+                        val rawTid = rawThreadId().orEmpty()
+                        if (envId.isNotEmpty() && rawTid.isNotEmpty()) {
+                            DiffReviewCommentDispatcher.submitInlinePrReviewComment(
+                                coreClient = activeClient,
+                                environmentId = envId,
+                                threadId = rawTid,
+                                target = target,
+                                commentBody = trimmed,
+                                cachedPrRef = resolveLinkedPrRef(),
+                            )
+                        } else {
+                            DiffInlinePrCommentOutcome.NoLinkedPr
+                        }
+                    } else {
+                        DiffInlinePrCommentOutcome.NoLinkedPr
+                    }
+                    val banner = when (prOutcome) {
+                        is DiffInlinePrCommentOutcome.Posted -> "Posted review comment & PR #${prOutcome.ref.number} inline comment."
+                        is DiffInlinePrCommentOutcome.Failed -> "Posted to thread; PR inline comment failed: ${prOutcome.message}"
+                        is DiffInlinePrCommentOutcome.NoLinkedPr, is DiffInlinePrCommentOutcome.Skipped ->
+                            if (result is CoreActionResult.QueuedOffline) "Queued review comment for delivery." else "Posted review comment."
+                    }
                     _uiState.update { cur ->
                         cur.copy(
                             isSubmittingComment = false,

@@ -270,6 +270,7 @@ fun DiffViewerScreen(
         if (state.snapshotState is DiffViewerLoadState.Idle) {
             viewModel.load()
         }
+        viewModel.collectInlinePrOutcomes()
     }
 
     LaunchedEffect(coreClient, resolvedEnvironmentId, threadId) {
@@ -775,10 +776,9 @@ fun DiffViewerScreen(
                 val activeTarget = commentTarget
                 val trimmed = commentDraft.trim()
                 if (trimmed.isNotEmpty()) {
-                    viewModel.submitReviewComment(activeTarget, trimmed)
-                    if (activeTarget != null && onSubmitReviewComment != null) {
-                        onSubmitReviewComment(activeTarget, trimmed)
-                    }
+                    val inlineHandler = if (activeTarget != null) onSubmitReviewComment else null
+                    viewModel.submitReviewComment(activeTarget, trimmed, postToLinkedPr = inlineHandler == null)
+                    if (activeTarget != null && inlineHandler != null) inlineHandler(activeTarget, trimmed)
                 }
                 showCommentSheet = false
                 commentTarget = null

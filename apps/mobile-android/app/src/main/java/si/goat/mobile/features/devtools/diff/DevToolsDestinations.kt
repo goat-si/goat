@@ -151,6 +151,7 @@ fun GoatDestinationRegistry.registerDevToolsDestinations(coreClient: GoatCoreCli
     register(GoatRouteName.ThreadReview) { route ->
         val reviewRoute = route as GoatRoute.ThreadReview
         val navigator = LocalGoatNavigator.current
+        val reviewScope = rememberCoroutineScope()
         val args = resolveThreadReviewArgs(reviewRoute, coreClient)
         DiffViewerScreen(
             threadId = args.scopedThreadId,
@@ -161,6 +162,18 @@ fun GoatDestinationRegistry.registerDevToolsDestinations(coreClient: GoatCoreCli
                 { navigator.push(GoatRoute.GitOverview(reviewRoute.ref)) }
             } else {
                 null
+            },
+            onSubmitReviewComment = { target, commentBody ->
+                reviewScope.launch {
+                    DiffReviewCommentDispatcher.submitInlinePrReviewComment(
+                        coreClient = coreClient,
+                        environmentId = args.environmentId,
+                        threadId = reviewRoute.ref.threadId,
+                        target = target,
+                        commentBody = commentBody,
+                        emitOutcomeKey = args.scopedThreadId,
+                    )
+                }
             },
         )
     }

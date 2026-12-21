@@ -42,7 +42,9 @@ import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatRadius
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.settings.BindSettingsLiveSubscriptions
 import si.goat.mobile.features.settings.LocalSettingsWorkspaceDock
+import si.goat.mobile.features.settings.rememberSettingsLiveSubscriptionSnapshot
 import si.goat.mobile.features.settings.SettingsActions
 import si.goat.mobile.features.settings.SettingsChecklist
 import si.goat.mobile.features.settings.SettingsChecklistStatus
@@ -79,6 +81,16 @@ import si.goat.mobile.features.settings.settingsHubShowsBack
 fun SettingsHubScreen(viewModel: SettingsSuiteViewModel, actions: SettingsActions, modifier: Modifier = Modifier) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { if (state.loadState is SettingsSuiteLoadState.Idle) viewModel.load() }
+    val connectedEnvIds = remember(state.loadState) {
+        (state.loadState as? SettingsSuiteLoadState.Loaded)
+            ?.snapshot
+            ?.environments
+            ?.filter { it.connected }
+            ?.map { it.id }
+            .orEmpty()
+    }
+    BindSettingsLiveSubscriptions(environmentIds = connectedEnvIds)
+    val liveSubscriptions by rememberSettingsLiveSubscriptionSnapshot()
     val colors = GoatTheme.colors
     var searchExpanded by remember { mutableStateOf(false) }
     val searching = SettingsHubSearchBar.isSearching(searchExpanded, state.query)
@@ -231,6 +243,36 @@ fun SettingsHubScreen(viewModel: SettingsSuiteViewModel, actions: SettingsAction
                     contentPadding = PaddingValues(start = 20.dp, top = 16.dp, end = 20.dp, bottom = 16.dp + dock.bottomClearance),
                     verticalArrangement = Arrangement.spacedBy(20.dp),
                 ) {
+                    if (liveSubscriptions.activeClones.isNotEmpty()) item(key = "settings-live-clones") {
+                        val activeClone = liveSubscriptions.activeClones.first()
+                        Surface(
+                            color = colors.card,
+                            shape = RoundedCornerShape(GoatRadius.Card),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(GoatLayout.BorderWidth, colors.border, RoundedCornerShape(GoatRadius.Card)),
+                        ) {
+                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = activeClone.stage?.ifBlank { null } ?: "Cloning repository",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = colors.foreground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = buildString {
+                                        append(activeClone.detail?.ifBlank { null } ?: activeClone.remoteUrl)
+                                        activeClone.percent?.let { pct -> append(" · $pct%") }
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.foregroundMuted,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
                     if (SettingsChecklist.visibleWhenQuery(state.query) && shownSteps.isNotEmpty()) item {
                         val doneCount = shownSteps.count { completed(it.first) }
                         val isCollapsed = SettingsChecklist.isCollapsed(

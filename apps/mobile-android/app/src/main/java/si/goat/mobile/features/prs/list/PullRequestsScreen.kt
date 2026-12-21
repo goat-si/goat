@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.prs.data.BindPullRequestRefreshesSubscriptions
 import si.goat.mobile.features.prs.data.ChangeRequestTerminology
 import si.goat.mobile.features.prs.data.PullRequestAction
 import si.goat.mobile.features.prs.data.PullRequestFilterOptionKind
@@ -111,6 +112,13 @@ fun PullRequestsScreen(
     LaunchedEffect(holder) { holder.start() }
 
     val uiState by holder.uiState.collectAsStateWithLifecycle()
+    BindPullRequestRefreshesSubscriptions(
+        coreClient = coreClient,
+        environmentIds = uiState.targetEnvironmentIds,
+        onActiveChanged = { active ->
+            if (active) holder.startLiveSubscriptions() else holder.stopLiveSubscriptions()
+        },
+    )
     val listState = rememberLazyListState()
 
     var nameDialogTarget by remember { mutableStateOf<SavedViewNameDialogState?>(null) }

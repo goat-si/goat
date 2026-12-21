@@ -1,5 +1,6 @@
 package si.goat.mobile.features.prs.list
 
+import si.goat.mobile.features.prs.data.PullRequestLiveSubscriptionStore
 import si.goat.mobile.features.prs.data.PullRequestRefreshSignals
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
@@ -70,6 +71,8 @@ class PullRequestListStateHolder(
     private var refreshJob: Job? = null
     private var loadMoreJob: Job? = null
     private var statsJob: Job? = null
+    private var liveSubscriptionJob: Job? = null
+    private val seenRefreshEpochByEnv = mutableMapOf<String, Long>()
     private var actionPending = false
 
     private val pagesByEnv = LinkedHashMap<String, PullRequestListPages>()
@@ -121,7 +124,23 @@ class PullRequestListStateHolder(
         scope.launch(dispatcher) {
             PullRequestRefreshSignals.anyChange.collect { if (environmentsLoaded) reloadForCurrentScope(resetPages = true) }
         }
+        startLiveSubscriptions()
     }
+
+    fun startLiveSubscriptions() {
+        if (liveSubscriptionJob?.isActive == true) return
+        liveSubscriptionJob = scope.launch(dispatcher) {
+            PullRequestLiveSubscriptionStore.refreshEpochByEnv.collect { epochs ->
+                val targetEnvs = environments.mapTo(mutableSetOf()) { it.id }
+                val bumped = epochs.any { (envId, epoch) ->
+                    (targetEnvs.isEmpty() || envId in targetEnvs) && seenRefreshEpochByEnv.put(envId, epoch) != epoch
+                }
+                if (bumped && environmentsLoaded) reloadForCurrentScope(resetPages = true)
+            }
+        }
+    }
+
+    fun stopLiveSubscriptions() { liveSubscriptionJob?.cancel(); liveSubscriptionJob = null }
 
     private suspend fun refreshEnvironmentsAndReload() {
         when (val res = coreClient.loadPullRequestEnvironments()) {

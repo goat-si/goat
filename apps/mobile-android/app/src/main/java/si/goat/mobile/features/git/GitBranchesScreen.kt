@@ -35,6 +35,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -116,6 +117,30 @@ class GitBranchesController(
     val uiState: StateFlow<GitBranchesUiState> = _uiState.asStateFlow()
 
     private val loadedCursors = mutableSetOf<Int?>()
+    private var liveSubscriptionJob: Job? = null
+    private var lastAppliedBranchEvent: VcsBranchChangedEvent? = null
+
+    fun startLiveSubscriptions() {
+        if (liveSubscriptionJob?.isActive == true) return
+        liveSubscriptionJob = scope.launch {
+            GitLiveSubscriptionStore.branchesByCwd.collect { byCwd ->
+                val current = _uiState.value.status ?: return@collect
+                val cwd = current.cwd?.trim().takeUnless { it.isNullOrEmpty() } ?: return@collect
+                val event = byCwd[cwd] ?: return@collect
+                if (event == lastAppliedBranchEvent) return@collect
+                lastAppliedBranchEvent = event
+                _uiState.update { state ->
+                    val st = state.status ?: return@update state
+                    state.copy(status = st.copy(refName = event.refName, isRepo = event.isRepo))
+                }
+            }
+        }
+    }
+
+    fun stopLiveSubscriptions() {
+        liveSubscriptionJob?.cancel()
+        liveSubscriptionJob = null
+    }
 
     fun load() {
         loadedCursors.clear()
@@ -305,6 +330,16 @@ fun GitBranchesDestination(
         active = true
         onDispose { active = false }
     }
+    BindGitLiveSubscriptions(
+        coreClient = coreClient,
+        environmentId = route.ref.environmentId,
+        cwd = uiState.status?.cwd,
+        threadId = route.ref.threadId,
+        active = active,
+        onActiveChanged = { liveActive ->
+            if (liveActive) controller.startLiveSubscriptions() else controller.stopLiveSubscriptions()
+        },
+    )
     LaunchedEffect(route.ref) { controller.load() }
 
     val colors = GoatTheme.colors
