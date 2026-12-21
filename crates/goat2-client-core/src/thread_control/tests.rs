@@ -506,8 +506,10 @@ fn resend_fold_projects_checkpoint_and_live_queue_steer_resend_lifecycle() {
     assert_eq!(hold.stoppable_native_turn_id.as_deref(), Some("turn-42"));
     assert_eq!(
         snap0.switch_blocker.primary_kind,
-        SwitchBlockerKind::ActiveRun
+        SwitchBlockerKind::StartHold
     );
+    assert!(snap0.switch_blocker.blocked_by_active_run);
+    assert!(snap0.switch_blocker.blocked_by_start_hold);
     assert!(!snap0.switch_blocker.can_switch_cross_provider);
 
     // Live events: steer enters send window, then run finishes with unknown outcome -> holds both
@@ -705,5 +707,199 @@ fn resend_fold_respects_fenced_and_restart_survivor_start_hold() {
     assert_eq!(
         snap_fenced.switch_blocker.primary_kind,
         SwitchBlockerKind::Fenced
+    );
+}
+
+#[test]
+fn cgate_regression_execution_fence_is_not_log_fence_and_checkpoint_preserves_live_card_state() {
+    // P1-1: B-08 executionFence must NOT trigger log-failure fenced state
+    let bot_card = r#"{
+        "id": "t-bot",
+        "status": "idle",
+        "executionFence": "bot_api_confined"
+    }"#;
+    let snap = project_thread_control_fold(None, Some(bot_card), None).expect("bot card");
+    assert!(!snap.fenced);
+    assert!(snap.switch_blocker.can_switch_cross_provider);
+
+    // P1-5: persisted checkpoint line omits wire-only fenced/startHold -> must NOT wipe live state
+    let mut proj = ThreadControlFoldProjector::new();
+    proj.apply_card_overlay_json(
+        r#"{"id":"t1","status":"running","activeRunId":"r1","fenced":{"reason":"disk"},"startHold":{"runId":"r1","reason":"unowned_turn","nativeTurnId":"nt-1"}}"#,
+    )
+    .unwrap();
+    proj.apply_event_json(
+        r#"{"type":"checkpoint","fold":{"activeRunId":"r1","activeRunInputIds":[],"activeRunReachedEngine":false,"queuedInputs":[],"heldInputs":[],"openRequests":[]},"card":{"id":"t1","status":"running","queueRevision":9}}"#,
+    )
+    .unwrap();
+    let after_cp = proj.snapshot();
+    assert!(
+        after_cp.fenced,
+        "persisted checkpoint must not wipe live fenced"
+    );
+    assert!(
+        after_cp.start_hold.is_some(),
+        "persisted checkpoint must not wipe live startHold"
+    );
+    assert_eq!(after_cp.queue_revision, Some(9));
+
+    // Partial card overlay with only queueRevision must not wipe fenced/startHold
+    proj.apply_card_overlay_json(r#"{"queueRevision":10}"#)
+        .unwrap();
+    let after_partial = proj.snapshot();
+    assert!(after_partial.fenced);
+    assert!(after_partial.start_hold.is_some());
+    assert_eq!(after_partial.queue_revision, Some(10));
+
+    // Full served card (card_changed) omitting fenced/startHold clears them
+    proj.apply_event_json(r#"{"type":"card_changed","card":{"id":"t1","status":"idle"}}"#)
+        .unwrap();
+    let after_live = proj.snapshot();
+    assert!(!after_live.fenced);
+    assert!(after_live.start_hold.is_none());
+}
+
+#[test]
+fn cgate_regression_guard_stale_seq_aba_race_fail_rollback_and_unsequenced_clobber() {
+    let mut guard = ModelSwitchGuard::default();
+    let sel_a = r#"{"instanceId":"codex","model":"gpt-6.1-sol"}"#;
+    let sel_b = r#"{"instanceId":"claudeAgent","model":"claude-opus-4-6"}"#;
+    let sel_c = r#"{"instanceId":"antigravity","model":"gemini-2.5-pro"}"#;
+
+    // P1-2: A -> B confirmed at seq 11, then begin B -> A; stale snapshot A at seq 10 must NOT confirm!
+    guard
+        .reconcile_snapshot("t1", sel_b, Some(11), 1_000)
+        .unwrap();
+    guard
+        .begin_switch("t1", "req-ba", sel_a, None, Some(11), 2_000)
+        .unwrap();
+    let stale_a = guard
+        .reconcile_snapshot("t1", sel_a, Some(10), 2_500)
+        .unwrap();
+    assert_eq!(
+        stale_a.action,
+        ModelSwitchReconcileAction::HoldPendingStaleSeq
+    );
+    assert!(stale_a.snapped_back_prevented);
+    assert!(
+        stale_a.pending.is_some(),
+        "pending switch must remain active"
+    );
+
+    // P1-4: unsequenced snapshot during pending switch must NOT overwrite sequenced latest_host_snapshot
+    let _ = guard.reconcile_snapshot("t1", sel_b, None, 2_600).unwrap();
+    // P1-3: external snapshot C at seq 12 arrives while InFlight, then fail_switch rolls back to C (not stale B)!
+    guard
+        .begin_switch("t1", "req-bc", sel_a, None, Some(11), 3_000)
+        .unwrap();
+    let held_c = guard
+        .reconcile_snapshot("t1", sel_c, Some(12), 3_200)
+        .unwrap();
+    assert_eq!(
+        held_c.action,
+        ModelSwitchReconcileAction::HoldPendingInFlight
+    );
+    let rolled = guard.fail_switch("t1", "req-bc", Some("refused")).unwrap();
+    assert_eq!(rolled.outcome, SwitchFailOutcome::RolledBack);
+    assert!(
+        rolled
+            .effective_selection_json
+            .as_deref()
+            .is_some_and(|s| s.contains("gemini-2.5-pro")),
+        "must roll back to freshest host snapshot C at seq 12"
+    );
+}
+
+#[test]
+fn cgate_regression_resend_summary_upgrade_inactive_hold_handoff_id_and_ultracode_mapping() {
+    // P2-1: real request.opened after ensure_resend updates summary while keeping original openedAt
+    let mut proj = ThreadControlFoldProjector::new();
+    proj.apply_events_json(
+        r#"[
+            {"type":"input.accepted","inputId":"i1","text":"hi","mode":"followup","from":{"kind":"user"}},
+            {"type":"run.started","runId":"r1","inputIds":["i1"],"at":"2026-12-21T10:00:00Z"},
+            {"type":"run.finished","runId":"r1","outcome":"unknown","at":"2026-12-21T10:00:05Z"},
+            {"type":"request.opened","requestId":"resend:r1","runId":"r1","kind":"resend","summary":"Engine crashed before start. Retry?","at":"2026-12-21T10:00:06Z"}
+        ]"#,
+    )
+    .unwrap();
+    let s1 = proj.snapshot();
+    assert_eq!(
+        s1.open_resend_items[0].summary,
+        "Engine crashed before start. Retry?"
+    );
+    assert_eq!(
+        s1.open_resend_items[0].opened_at.as_deref(),
+        Some("2026-12-21T10:00:05Z")
+    );
+
+    // P2-2: inactive startHold (activeRunId != hold.runId) must NOT expose stoppable_native_turn_id
+    let inactive_hold = project_thread_control_fold(
+        Some(r#"{"activeRunId":null,"activeRunInputIds":[],"activeRunReachedEngine":false,"queuedInputs":[],"heldInputs":[],"openRequests":[]}"#),
+        Some(r#"{"startHold":{"runId":"r-old","reason":"unowned_turn","nativeTurnId":"nt-9"}}"#),
+        None,
+    )
+    .unwrap();
+    let h = inactive_hold.start_hold.as_ref().expect("hold present");
+    assert!(!h.is_active);
+    assert!(h.stoppable_native_turn_id.is_none());
+
+    // P2-3: superseded handoff completion does not clear newer handoff; branch.switched clears handoff
+    let mut hp = ThreadControlFoldProjector::new();
+    hp.apply_events_json(
+        r#"[
+            {"type":"provider.switched","contextHandoffId":"h-2"},
+            {"type":"item.completed","runId":"r1","item":{"type":"handoff","contextHandoffId":"h-1","handoffStatus":"ready"}}
+        ]"#,
+    )
+    .unwrap();
+    assert!(
+        hp.snapshot().has_pending_handoff,
+        "older h-1 must not clear h-2"
+    );
+    hp.apply_event_json(r#"{"type":"branch.switched"}"#)
+        .unwrap();
+    assert!(
+        !hp.snapshot().has_pending_handoff,
+        "branch.switched clears handoff"
+    );
+
+    // P2-5 + P3-1 + P3-2: effort=ultracode on low/medium/high/max emits ONE accurate mapping,
+    // "extra high" alias works, and duplicate ID followed by null strips cleanly without dual membership.
+    let ultra = model_switch_plan(
+        "claude-opus-4-6",
+        Some("claudeAgent"),
+        Some("claudeAgent"),
+        Some(r#"[{"id":"effort","value":"ultracode"}]"#),
+        Some(claude_descriptors_json()),
+    )
+    .unwrap();
+    assert_eq!(ultra.stripped_option_ids, Vec::<String>::new());
+    assert_eq!(ultra.mapped_options.len(), 2);
+    assert_eq!(ultra.mapped_options[0].to_value_json, "\"max\"");
+    assert_eq!(ultra.mapped_options[1].to_id, "ultracode");
+
+    let dup_null = model_switch_plan(
+        "claude-opus-4-6",
+        Some("claudeAgent"),
+        Some("claudeAgent"),
+        Some(r#"[{"id":"effort","value":"high"},{"id":"effort","value":null}]"#),
+        Some(claude_descriptors_json()),
+    )
+    .unwrap();
+    assert!(dup_null.sanitized_options.is_empty());
+    assert_eq!(dup_null.stripped_option_ids, vec!["effort"]);
+
+    let space_extra = model_switch_plan(
+        "claude-opus-4-6",
+        Some("claudeAgent"),
+        Some("codex"),
+        Some(r#"[{"id":"reasoningEffort","value":"extra high"}]"#),
+        Some(claude_descriptors_json()),
+    )
+    .unwrap();
+    assert_eq!(
+        space_extra.sanitized_options[0].value_string.as_deref(),
+        Some("max")
     );
 }

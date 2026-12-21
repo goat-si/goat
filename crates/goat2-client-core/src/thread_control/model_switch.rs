@@ -216,9 +216,8 @@ fn classify_effort_tier(raw: &str) -> Option<EffortTier> {
         "low" => Some(EffortTier::Low),
         "medium" | "med" | "standard" | "normal" | "default" | "auto" => Some(EffortTier::Medium),
         "high" => Some(EffortTier::High),
-        "xhigh" | "max" | "extra_high" | "extrahigh" | "very_high" | "highest" => {
-            Some(EffortTier::Max)
-        }
+        "xhigh" | "max" | "extra_high" | "extrahigh" | "extra high" | "extra-high"
+        | "very_high" | "highest" => Some(EffortTier::Max),
         _ => None,
     }
 }
@@ -241,10 +240,13 @@ fn parse_requested_options(
     requested_options_json: Option<&str>,
     stripped: &mut Vec<String>,
 ) -> Result<Vec<ProviderOptionSelection>, ThreadControlError> {
-    let Some(raw) = requested_options_json.and_then(trim_non_empty) else {
+    let Some(raw_full) = requested_options_json else {
         return Ok(Vec::new());
     };
-    check_json_size(raw, MAX_MODEL_SWITCH_JSON_BYTES)?;
+    check_json_size(raw_full, MAX_MODEL_SWITCH_JSON_BYTES)?;
+    let Some(raw) = trim_non_empty(raw_full) else {
+        return Ok(Vec::new());
+    };
     if raw == "null" {
         return Ok(Vec::new());
     }
@@ -279,6 +281,7 @@ fn parse_requested_options(
             continue;
         };
         let Some(raw_val) = obj.get("value") else {
+            raw_valid.retain(|existing| existing.id != id);
             push_unique(stripped, id);
             continue;
         };
@@ -287,9 +290,11 @@ fn parse_requested_options(
         } else if let Some(text) = raw_val.as_str().and_then(trim_non_empty) {
             ProviderOptionSelectionValue::Text(text.to_owned())
         } else {
+            raw_valid.retain(|existing| existing.id != id);
             push_unique(stripped, id);
             continue;
         };
+        stripped.retain(|existing| existing != id);
         raw_valid.retain(|existing| existing.id != id);
         raw_valid.push(ProviderOptionSelection {
             id: id.to_owned(),
@@ -302,10 +307,13 @@ fn parse_requested_options(
 fn parse_option_descriptors(
     option_descriptors_json: Option<&str>,
 ) -> Result<DescriptorsInput, ThreadControlError> {
-    let Some(raw) = option_descriptors_json.and_then(trim_non_empty) else {
+    let Some(raw_full) = option_descriptors_json else {
         return Ok(DescriptorsInput::Omitted);
     };
-    check_json_size(raw, MAX_MODEL_SWITCH_JSON_BYTES)?;
+    check_json_size(raw_full, MAX_MODEL_SWITCH_JSON_BYTES)?;
+    let Some(raw) = trim_non_empty(raw_full) else {
+        return Ok(DescriptorsInput::Omitted);
+    };
     if raw == "null" {
         return Ok(DescriptorsInput::Omitted);
     }
@@ -502,9 +510,13 @@ fn expand_legacy_options(
     requested: Vec<ProviderOptionSelection>,
     descriptors: &[ParsedDescriptor],
     mapped: &mut Vec<MappedModelOption>,
+    stripped: &mut Vec<String>,
 ) -> Vec<ProviderOptionSelection> {
     let has_ultracode_bool = descriptors.iter().any(|d| {
         d.id == ULTRACODE_OPTION_ID && matches!(d.kind, ParsedDescriptorKind::Boolean { .. })
+    });
+    let effort_select_desc = descriptors.iter().find(|d| {
+        d.id == EFFORT_OPTION_ID && matches!(d.kind, ParsedDescriptorKind::Select { .. })
     });
     let has_persistence_bool = descriptors.iter().any(|d| {
         d.id == PERSISTENCE_MODE_OPTION && matches!(d.kind, ParsedDescriptorKind::Boolean { .. })
@@ -517,16 +529,24 @@ fn expand_legacy_options(
             && opt.id == EFFORT_OPTION_ID
             && matches!(&opt.value, ProviderOptionSelectionValue::Text(v) if v.eq_ignore_ascii_case(ULTRACODE_OPTION_ID))
         {
-            expanded.push(ProviderOptionSelection {
-                id: EFFORT_OPTION_ID.to_owned(),
-                value: ProviderOptionSelectionValue::Text("xhigh".to_owned()),
-            });
-            mapped.push(MappedModelOption {
-                from_id: EFFORT_OPTION_ID.to_owned(),
-                to_id: EFFORT_OPTION_ID.to_owned(),
-                from_value_json: "\"ultracode\"".to_owned(),
-                to_value_json: "\"xhigh\"".to_owned(),
-            });
+            if let Some(desc) = effort_select_desc
+                && let Some(resolved_choice) = match_select_choice(desc, "xhigh", true)
+                    .or_else(|| desc.selectable_choices().last().map(|c| c.id.clone()))
+            {
+                let to_val = ProviderOptionSelectionValue::Text(resolved_choice);
+                expanded.push(ProviderOptionSelection {
+                    id: EFFORT_OPTION_ID.to_owned(),
+                    value: to_val.clone(),
+                });
+                mapped.push(MappedModelOption {
+                    from_id: EFFORT_OPTION_ID.to_owned(),
+                    to_id: EFFORT_OPTION_ID.to_owned(),
+                    from_value_json: "\"ultracode\"".to_owned(),
+                    to_value_json: value_to_json_string(&to_val),
+                });
+            } else {
+                push_unique(stripped, EFFORT_OPTION_ID);
+            }
             if !explicit_ids.contains(ULTRACODE_OPTION_ID) {
                 expanded.push(ProviderOptionSelection {
                     id: ULTRACODE_OPTION_ID.to_owned(),
@@ -570,7 +590,7 @@ fn sanitize_against_descriptors(
     mapped: &mut Vec<MappedModelOption>,
     stripped: &mut Vec<String>,
 ) -> Vec<ProviderOptionSelection> {
-    let expanded = expand_legacy_options(requested, descriptors, mapped);
+    let expanded = expand_legacy_options(requested, descriptors, mapped, stripped);
 
     let target_reasoning_select = descriptors
         .iter()

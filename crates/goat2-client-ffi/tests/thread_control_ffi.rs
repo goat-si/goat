@@ -209,8 +209,9 @@ fn ffi_thread_control_fold_projector_and_one_shot_helper() {
     assert_eq!(hold.stoppable_native_turn_id.as_deref(), Some("nt-7"));
     assert_eq!(
         snap0.switch_blocker.primary_kind,
-        FfiSwitchBlockerKind::ActiveRun
+        FfiSwitchBlockerKind::StartHold
     );
+    assert!(snap0.switch_blocker.blocked_by_active_run);
 
     let events = r#"[
         {"type": "run.finished", "runId": "run-1", "outcome": "unknown", "at": "2026-12-21T15:00:00Z"},
@@ -254,15 +255,18 @@ fn ffi_thread_control_fold_projector_and_one_shot_helper() {
 #[test]
 fn ffi_thread_control_enforces_payload_caps_and_rejects_bad_json() {
     let oversized_opts = " ".repeat(MAX_MODEL_SWITCH_JSON_BYTES + 1);
-    let err_opts = model_switch_plan(
+    let err_ws = model_switch_plan(
         "gpt-6.1-sol".into(),
         Some("codex".into()),
         None,
         Some(oversized_opts),
         None,
     )
-    .expect("whitespace-only trims to empty");
-    assert_eq!(err_opts.resolved_provider_instance_id, "codex");
+    .expect_err("oversized whitespace-only string must fail size check before trim");
+    assert!(matches!(
+        err_ws,
+        FfiThreadControlError::PayloadTooLarge { .. }
+    ));
 
     let oversized_real = format!("[{}]", "\"a\",".repeat(MAX_MODEL_SWITCH_JSON_BYTES / 3));
     let err_large = model_switch_plan(

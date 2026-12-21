@@ -376,18 +376,32 @@ pub struct ModelSwitchGuardHandle {
 impl ModelSwitchGuardHandle {
     #[uniffi::constructor]
     pub fn new() -> Arc<Self> {
-        Arc::new(Self {
-            inner: Mutex::new(ModelSwitchGuard::default()),
+        catch_unwind(AssertUnwindSafe(|| {
+            Arc::new(Self {
+                inner: Mutex::new(ModelSwitchGuard::default()),
+            })
+        }))
+        .unwrap_or_else(|_| {
+            Arc::new(Self {
+                inner: Mutex::new(ModelSwitchGuard::default()),
+            })
         })
     }
 
     #[uniffi::constructor]
     pub fn with_timeouts(in_flight_timeout_ms: i64, echo_timeout_ms: i64) -> Arc<Self> {
-        Arc::new(Self {
-            inner: Mutex::new(ModelSwitchGuard::new(ModelSwitchGuardConfig {
-                in_flight_timeout_ms,
-                echo_timeout_ms,
-            })),
+        catch_unwind(AssertUnwindSafe(|| {
+            Arc::new(Self {
+                inner: Mutex::new(ModelSwitchGuard::new(ModelSwitchGuardConfig {
+                    in_flight_timeout_ms,
+                    echo_timeout_ms,
+                })),
+            })
+        }))
+        .unwrap_or_else(|_| {
+            Arc::new(Self {
+                inner: Mutex::new(ModelSwitchGuard::default()),
+            })
         })
     }
 
@@ -810,8 +824,15 @@ pub struct ThreadControlFoldProjectorHandle {
 impl ThreadControlFoldProjectorHandle {
     #[uniffi::constructor]
     pub fn new() -> Arc<Self> {
-        Arc::new(Self {
-            inner: Mutex::new(ThreadControlFoldProjector::new()),
+        catch_unwind(AssertUnwindSafe(|| {
+            Arc::new(Self {
+                inner: Mutex::new(ThreadControlFoldProjector::new()),
+            })
+        }))
+        .unwrap_or_else(|_| {
+            Arc::new(Self {
+                inner: Mutex::new(ThreadControlFoldProjector::new()),
+            })
         })
     }
 

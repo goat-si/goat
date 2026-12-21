@@ -74,8 +74,10 @@ pub struct ThreadControlFoldProjector {
     pending_steers: Vec<ProjectedQueuedInput>,
     starting_input_ids: Vec<String>,
     open_requests: Vec<ProjectedOpenRequest>,
+    synthesized_request_ids: HashSet<String>,
     last_run_outcome: Option<String>,
     has_pending_handoff: bool,
+    pending_handoff_id: Option<String>,
     queue_revision: Option<u64>,
     fenced: bool,
     start_hold: Option<RawStartHold>,
@@ -117,6 +119,7 @@ impl ThreadControlFoldProjector {
                 at.and_then(trim_non_empty).map(str::to_owned),
                 None,
             ));
+            self.synthesized_request_ids.insert(req_id.clone());
         }
         if let Some(pos) = self.held_inputs.iter().position(|h| h.run_id == run_id) {
             return pos;
@@ -186,21 +189,69 @@ impl ThreadControlFoldProjector {
                     .collect()
             })
             .unwrap_or_default();
+        self.synthesized_request_ids.clear();
         self.last_run_outcome = json_str_trimmed(fold, "lastRunOutcome");
-        self.has_pending_handoff = fold.get("pendingHandoff").is_some_and(|v| !v.is_null());
+        if let Some(ph) = fold.get("pendingHandoff").filter(|v| !v.is_null()) {
+            self.has_pending_handoff = true;
+            self.pending_handoff_id = ph
+                .as_object()
+                .and_then(|obj| json_str_trimmed(obj, "contextHandoffId"));
+        } else {
+            self.has_pending_handoff = false;
+            self.pending_handoff_id = None;
+        }
+        if self
+            .start_hold
+            .as_ref()
+            .is_some_and(|h| self.active_run_id.as_deref() != Some(h.run_id.as_str()))
+        {
+            self.start_hold = None;
+        }
         self.enforce_starting_invariant();
     }
 
-    fn apply_card_obj(&mut self, card: &serde_json::Map<String, Value>) {
+    fn is_full_served_card(card: &serde_json::Map<String, Value>) -> bool {
+        card.contains_key("id")
+            || card.contains_key("status")
+            || card.contains_key("cardSeq")
+            || card.contains_key("appliedSeq")
+            || card.contains_key("engine")
+            || card.contains_key("kind")
+    }
+
+    fn apply_card_obj(
+        &mut self,
+        card: &serde_json::Map<String, Value>,
+        persisted_checkpoint: bool,
+    ) {
         if let Some(rev) = json_u64(card.get("queueRevision")) {
             self.queue_revision = Some(rev);
         }
-        self.fenced = card.get("fenced").is_some_and(|v| !v.is_null())
-            || card.get("executionFence").is_some_and(|v| !v.is_null());
-        self.start_hold = card
-            .get("startHold")
-            .and_then(Value::as_object)
-            .and_then(parse_start_hold);
+        if persisted_checkpoint {
+            // Persisted checkpoint cards strip wire-only `fenced` and `startHold`: never wipe
+            // live wire-only state when absent; only adopt them if explicitly present and non-null.
+            if card.get("fenced").is_some_and(|v| !v.is_null()) {
+                self.fenced = true;
+            }
+            if let Some(hold) = card
+                .get("startHold")
+                .and_then(Value::as_object)
+                .and_then(parse_start_hold)
+            {
+                self.start_hold = Some(hold);
+            }
+        } else {
+            let full_card = Self::is_full_served_card(card);
+            if card.contains_key("fenced") || full_card {
+                self.fenced = card.get("fenced").is_some_and(|v| !v.is_null());
+            }
+            if card.contains_key("startHold") || full_card {
+                self.start_hold = card
+                    .get("startHold")
+                    .and_then(Value::as_object)
+                    .and_then(parse_start_hold);
+            }
+        }
         if self.active_run_id.is_none()
             && let Some(active) = json_str_trimmed(card, "activeRunId")
         {
@@ -238,20 +289,29 @@ impl ThreadControlFoldProjector {
         let line_at = obj.get("at").and_then(Value::as_str);
 
         match tag.as_str() {
-            "checkpoint" | "thread_caught_up" => {
+            "checkpoint" => {
                 if let Some(fold) = obj.get("fold").and_then(Value::as_object) {
                     self.apply_fold_obj(fold);
                 }
                 if let Some(card) = obj.get("card").and_then(Value::as_object) {
-                    self.apply_card_obj(card);
+                    self.apply_card_obj(card, true);
+                }
+                return;
+            }
+            "thread_caught_up" => {
+                if let Some(fold) = obj.get("fold").and_then(Value::as_object) {
+                    self.apply_fold_obj(fold);
+                }
+                if let Some(card) = obj.get("card").and_then(Value::as_object) {
+                    self.apply_card_obj(card, false);
                 }
                 return;
             }
             "card_updated" | "card_changed" | "thread.card" => {
                 if let Some(card) = obj.get("card").and_then(Value::as_object) {
-                    self.apply_card_obj(card);
+                    self.apply_card_obj(card, false);
                 } else {
-                    self.apply_card_obj(obj);
+                    self.apply_card_obj(obj, false);
                 }
                 return;
             }
@@ -349,14 +409,29 @@ impl ThreadControlFoldProjector {
                     let status = json_str_trimmed(item, "handoffStatus")
                         .unwrap_or_default()
                         .to_ascii_lowercase();
-                    if status == "ready" || status == "failed" {
+                    let item_handoff_id = json_str_trimmed(item, "contextHandoffId");
+                    let matches_active = match (&self.pending_handoff_id, &item_handoff_id) {
+                        (Some(active_id), Some(cid)) => active_id == cid,
+                        (Some(_), None) => false,
+                        (None, _) => true,
+                    };
+                    if (status == "ready" || status == "failed") && matches_active {
                         self.has_pending_handoff = false;
+                        self.pending_handoff_id = None;
                     }
                 }
             }
-            "provider.switched" | "provider_switched" => self.has_pending_handoff = true,
+            "provider.switched" | "provider_switched" => {
+                self.has_pending_handoff = true;
+                self.pending_handoff_id = json_str_trimmed(obj, "contextHandoffId");
+            }
+            "branch.switched" | "branch_switched" => {
+                self.has_pending_handoff = false;
+                self.pending_handoff_id = None;
+            }
             "session.cleared" | "session_cleared" => {
                 self.has_pending_handoff = false;
+                self.pending_handoff_id = None;
                 self.start_hold = None;
             }
             "request.opened" | "request_opened" => {
@@ -369,9 +444,11 @@ impl ThreadControlFoldProjector {
                         .iter_mut()
                         .find(|r| r.request_id == opened.request_id)
                     {
-                        if opened.response_mode.as_deref() == Some("message")
-                            && opened.resumed_after_restart
-                        {
+                        let was_synthesized =
+                            self.synthesized_request_ids.remove(&opened.request_id);
+                        let is_resumed_message = opened.response_mode.as_deref() == Some("message")
+                            && opened.resumed_after_restart;
+                        if was_synthesized || is_resumed_message {
                             let preserved = existing.opened_at.clone();
                             *existing = opened;
                             existing.opened_at = preserved;
@@ -383,6 +460,7 @@ impl ThreadControlFoldProjector {
             }
             "request.resolved" | "request_resolved" => {
                 if let Some(req_id) = json_str_trimmed(obj, "requestId") {
+                    self.synthesized_request_ids.remove(&req_id);
                     self.open_requests.retain(|r| r.request_id != req_id);
                     if let Some(pos) = self.held_inputs.iter().position(|h| h.request_id == req_id)
                     {
@@ -537,8 +615,11 @@ impl ThreadControlFoldProjector {
             });
         };
         self.apply_fold_obj(fold_obj);
-        if let Some(raw_card) = card_json.and_then(trim_non_empty).filter(|s| *s != "null") {
-            self.apply_card_overlay_json(raw_card)?;
+        if let Some(raw_card) = card_json {
+            check_json_size(raw_card, MAX_THREAD_CONTROL_FOLD_JSON_BYTES)?;
+            if let Some(trimmed) = trim_non_empty(raw_card).filter(|s| *s != "null") {
+                self.apply_card_overlay_json(trimmed)?;
+            }
         }
         Ok(())
     }
@@ -556,7 +637,7 @@ impl ThreadControlFoldProjector {
                 reason: "expected a JSON object for card overlay".to_owned(),
             });
         };
-        self.apply_card_obj(card_obj);
+        self.apply_card_obj(card_obj, false);
         Ok(())
     }
 
@@ -723,7 +804,7 @@ impl ThreadControlFoldProjector {
         let h = self.start_hold.as_ref()?;
         let is_active = !self.fenced && self.active_run_id.as_deref() == Some(h.run_id.as_str());
         let stoppable_native_turn_id =
-            if !self.fenced && matches!(h.reason, StartHoldReasonKind::UnownedTurn) {
+            if is_active && matches!(h.reason, StartHoldReasonKind::UnownedTurn) {
                 h.native_turn_id.clone()
             } else {
                 None
@@ -790,6 +871,11 @@ impl ThreadControlFoldProjector {
                 SwitchBlockerKind::Fenced,
                 Some(SWITCH_BLOCKER_FENCED_MSG.to_owned()),
             )
+        } else if blocked_by_start_hold {
+            (
+                SwitchBlockerKind::StartHold,
+                Some(SWITCH_BLOCKER_START_HOLD_MSG.to_owned()),
+            )
         } else if blocked_by_active_run {
             (
                 SwitchBlockerKind::ActiveRun,
@@ -814,11 +900,6 @@ impl ThreadControlFoldProjector {
             (
                 SwitchBlockerKind::OpenRunlessRequest,
                 Some(SWITCH_BLOCKER_RUNLESS_MSG.to_owned()),
-            )
-        } else if blocked_by_start_hold {
-            (
-                SwitchBlockerKind::StartHold,
-                Some(SWITCH_BLOCKER_START_HOLD_MSG.to_owned()),
             )
         } else {
             (SwitchBlockerKind::None, None)
@@ -849,6 +930,15 @@ pub fn project_thread_control_fold(
     card_json: Option<&str>,
     events_json: Option<&str>,
 ) -> Result<ThreadControlFoldSnapshot, ThreadControlError> {
+    if let Some(raw) = checkpoint_fold_json {
+        check_json_size(raw, MAX_THREAD_CONTROL_FOLD_JSON_BYTES)?;
+    }
+    if let Some(raw) = card_json {
+        check_json_size(raw, MAX_THREAD_CONTROL_FOLD_JSON_BYTES)?;
+    }
+    if let Some(raw) = events_json {
+        check_json_size(raw, MAX_THREAD_CONTROL_FOLD_JSON_BYTES)?;
+    }
     let mut projector = ThreadControlFoldProjector::new();
     if let Some(fold) = checkpoint_fold_json
         .and_then(trim_non_empty)

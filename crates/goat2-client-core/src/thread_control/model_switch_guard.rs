@@ -295,7 +295,15 @@ impl ModelSwitchGuard {
             Some(_) => ModelSwitchKind::CrossProvider,
         };
 
-        let min_confirm_seq = baseline_seq.or(slot.latest_host_seq).or(slot.confirmed_seq);
+        let min_confirm_seq = [
+            baseline_seq,
+            slot.latest_host_seq,
+            slot.confirmed_seq,
+            slot.pending.as_ref().and_then(|p| p.min_confirm_seq),
+        ]
+        .into_iter()
+        .flatten()
+        .max();
 
         slot.pending = Some(PendingEntry {
             generation,
@@ -429,11 +437,19 @@ impl ModelSwitchGuard {
         }
 
         let failed = slot.pending.take();
-        if slot.confirmed.is_none() {
-            slot.confirmed = slot
-                .latest_host_snapshot
-                .clone()
-                .or_else(|| failed.and_then(|p| p.baseline));
+        if let Some(latest) = slot.latest_host_snapshot.clone() {
+            let latest_not_older = match (slot.latest_host_seq, slot.confirmed_seq) {
+                (Some(latest_seq), Some(conf_seq)) => latest_seq >= conf_seq,
+                _ => true,
+            };
+            if slot.confirmed.is_none() || latest_not_older {
+                slot.confirmed = Some(latest);
+                if let Some(seq) = slot.latest_host_seq {
+                    slot.confirmed_seq = Some(slot.confirmed_seq.map_or(seq, |prev| prev.max(seq)));
+                }
+            }
+        } else if slot.confirmed.is_none() {
+            slot.confirmed = failed.and_then(|p| p.baseline);
         }
 
         Ok(SwitchFailResult {
@@ -467,15 +483,20 @@ impl ModelSwitchGuard {
         let config = self.config;
         let slot = self.ensure_slot(&key)?;
 
-        let is_newer_or_equal_seq = match (snapshot_seq, slot.latest_host_seq) {
-            (Some(incoming), Some(prev)) => incoming >= prev,
-            _ => true,
-        };
-        if is_newer_or_equal_seq {
-            slot.latest_host_snapshot = Some(snapshot.clone());
-            if let Some(seq) = snapshot_seq {
-                slot.latest_host_seq = Some(seq);
+        // Never overwrite a sequenced host snapshot with an unsequenced or older snapshot.
+        match (snapshot_seq, slot.latest_host_seq) {
+            (Some(incoming), Some(prev)) if incoming >= prev => {
+                slot.latest_host_snapshot = Some(snapshot.clone());
+                slot.latest_host_seq = Some(incoming);
             }
+            (Some(incoming), None) => {
+                slot.latest_host_snapshot = Some(snapshot.clone());
+                slot.latest_host_seq = Some(incoming);
+            }
+            (None, None) => {
+                slot.latest_host_snapshot = Some(snapshot.clone());
+            }
+            (Some(_), Some(_)) | (None, Some(_)) => {}
         }
 
         let Some(pending) = slot.pending.clone() else {
@@ -492,7 +513,7 @@ impl ModelSwitchGuard {
             }
             slot.confirmed = Some(snapshot.clone());
             if let Some(seq) = snapshot_seq {
-                slot.confirmed_seq = Some(seq);
+                slot.confirmed_seq = Some(slot.confirmed_seq.map_or(seq, |prev| prev.max(seq)));
             }
             return Ok(ModelSwitchReconcileResult {
                 action: ModelSwitchReconcileAction::AdoptSnapshot,
@@ -502,11 +523,30 @@ impl ModelSwitchGuard {
             });
         };
 
+        // 1. Stale sequence number must be rejected BEFORE target match or timeout adoption so
+        // an out-of-order snapshot (e.g. A->B->A race) can never prematurely confirm or regress seq.
+        let min_seq_floor = pending
+            .min_confirm_seq
+            .into_iter()
+            .chain(slot.confirmed_seq)
+            .max();
+        if let (Some(incoming), Some(floor)) = (snapshot_seq, min_seq_floor)
+            && incoming < floor
+        {
+            return Ok(ModelSwitchReconcileResult {
+                action: ModelSwitchReconcileAction::HoldPendingStaleSeq,
+                effective_selection_json: serialize_model_selection(&pending.target)?,
+                snapped_back_prevented: true,
+                pending: slot.pending_view(&key)?,
+            });
+        }
+
+        // 2. Snapshot matches pending target (and is not stale-seq) -> host echoed our switch.
         if model_selections_match(&snapshot, &pending.target) {
             slot.pending = None;
             slot.confirmed = Some(snapshot.clone());
             if let Some(seq) = snapshot_seq {
-                slot.confirmed_seq = Some(seq);
+                slot.confirmed_seq = Some(slot.confirmed_seq.map_or(seq, |prev| prev.max(seq)));
             }
             return Ok(ModelSwitchReconcileResult {
                 action: ModelSwitchReconcileAction::ConfirmedBySnapshot,
@@ -516,6 +556,7 @@ impl ModelSwitchGuard {
             });
         }
 
+        // 3. Timeout check so UI can never stay wedged indefinitely.
         let timed_out = match pending.phase {
             PendingSwitchPhase::InFlight => {
                 now_ms.saturating_sub(pending.started_at_ms) >= config.in_flight_timeout_ms
@@ -529,7 +570,7 @@ impl ModelSwitchGuard {
             slot.pending = None;
             slot.confirmed = Some(snapshot.clone());
             if let Some(seq) = snapshot_seq {
-                slot.confirmed_seq = Some(seq);
+                slot.confirmed_seq = Some(slot.confirmed_seq.map_or(seq, |prev| prev.max(seq)));
             }
             return Ok(ModelSwitchReconcileResult {
                 action: ModelSwitchReconcileAction::ExpiredAdoptSnapshot,
@@ -539,17 +580,7 @@ impl ModelSwitchGuard {
             });
         }
 
-        if let (Some(incoming), Some(min_seq)) = (snapshot_seq, pending.min_confirm_seq)
-            && incoming < min_seq
-        {
-            return Ok(ModelSwitchReconcileResult {
-                action: ModelSwitchReconcileAction::HoldPendingStaleSeq,
-                effective_selection_json: serialize_model_selection(&pending.target)?,
-                snapped_back_prevented: true,
-                pending: slot.pending_view(&key)?,
-            });
-        }
-
+        // 4. Snapshot still carries pre-switch baseline -> reject snap-back.
         if pending
             .baseline
             .as_ref()
@@ -563,6 +594,7 @@ impl ModelSwitchGuard {
             });
         }
 
+        // 5. Third selection (neither baseline nor target).
         match pending.phase {
             PendingSwitchPhase::InFlight => Ok(ModelSwitchReconcileResult {
                 action: ModelSwitchReconcileAction::HoldPendingInFlight,
@@ -574,7 +606,7 @@ impl ModelSwitchGuard {
                 slot.pending = None;
                 slot.confirmed = Some(snapshot.clone());
                 if let Some(seq) = snapshot_seq {
-                    slot.confirmed_seq = Some(seq);
+                    slot.confirmed_seq = Some(slot.confirmed_seq.map_or(seq, |prev| prev.max(seq)));
                 }
                 Ok(ModelSwitchReconcileResult {
                     action: ModelSwitchReconcileAction::SupersededByExternalSnapshot,
