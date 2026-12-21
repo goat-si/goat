@@ -148,8 +148,7 @@ impl InternalPenSocketBridge {
         Self::with_wall_clock(
             inner,
             environment_id,
-            initial_now_ms,
-            Self::system_now_ms(),
+            (initial_now_ms, Self::system_now_ms()),
             policy_token,
             is_speech,
             options,
@@ -157,12 +156,10 @@ impl InternalPenSocketBridge {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn with_wall_clock(
         inner: Weak<MegazordInner>,
         environment_id: String,
-        initial_now_ms: u64,
-        started_wall_ms: u64,
+        (initial_now_ms, started_wall_ms): (u64, u64),
         policy_token: u64,
         is_speech: bool,
         options: FfiManagedSocketOptions,
