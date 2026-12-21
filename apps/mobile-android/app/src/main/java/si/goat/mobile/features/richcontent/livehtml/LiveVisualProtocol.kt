@@ -19,6 +19,7 @@ const val LIVE_VISUAL_MAX_HEIGHT: Int = 20_000
 const val LIVE_VISUAL_DEFAULT_HEIGHT: Int = 220
 const val LIVE_VISUAL_TOUCH_RECENCY_MS: Long = 1500L
 const val WIDGET_STREAM_MAX_BYTES: Int = 256 * 1024
+const val HTML_RENDER_MAX_FRAGMENT_BYTES: Int = 4 * 1024 * 1024
 const val LIVE_VISUAL_MAX_CRASH_RECOVERIES: Int = 3
 const val LIVE_VISUAL_ANDROID_BRIDGE_NAME: String = "GoatLiveVisualBridge"
 
@@ -274,9 +275,13 @@ fun buildLiveVisualVisibilityScript(visible: Boolean): String {
     return "(function(){if(typeof window.__goatVizVisibility===\"function\"){window.__goatVizVisibility($flag);}})();true;"
 }
 
-fun buildLiveVisualPatchScript(payload: LiveVisualPatchPayload): String {
-    val cappedHtml = if (payload.html.length > WIDGET_STREAM_MAX_BYTES) {
-        payload.html.substring(0, WIDGET_STREAM_MAX_BYTES)
+fun buildLiveVisualPatchScript(
+    payload: LiveVisualPatchPayload,
+    maxBytes: Int = WIDGET_STREAM_MAX_BYTES,
+): String {
+    val effectiveCap = maxBytes.coerceAtLeast(WIDGET_STREAM_MAX_BYTES)
+    val cappedHtml = if (payload.html.length > effectiveCap) {
+        payload.html.substring(0, effectiveCap)
     } else {
         payload.html
     }

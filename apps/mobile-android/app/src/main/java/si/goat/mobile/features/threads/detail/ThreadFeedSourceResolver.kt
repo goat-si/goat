@@ -130,10 +130,13 @@ object ThreadFeedSourceResolver {
                 val lineCounts = if (call.additions != null || call.deletions != null) {
                     ThreadFeedLineCounts(call.additions ?: 0, call.deletions ?: 0)
                 } else null
+                val effectiveCallText = call.commandOrPath.ifBlank {
+                    if (kind == ThreadFeedItemKind.DYNAMIC_TOOL) call.toolName else ""
+                }
                 entries.add(ThreadFeedSourceEntry.Activity(ThreadFeedActivity(
                     id = item.id + ":tool", createdAt = at, runId = item.runId, kind = kind,
                     lifecycle = lifecycle, action = action, label = call.summary.ifBlank { call.toolName },
-                    callText = call.commandOrPath, detail = detail, exitCode = call.exitCode,
+                    callText = effectiveCallText, detail = detail, exitCode = call.exitCode,
                     lineCounts = lineCounts,
                     indicatesFailure = call.status == ToolCallStatus.FAILED,
                     isUsageLimit = call.isUsageLimit,
