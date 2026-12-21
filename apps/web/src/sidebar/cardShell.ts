@@ -90,6 +90,8 @@ export interface Goat2SidebarCard {
   readonly pullRequests?: ReadonlyArray<{ readonly state: string }> | null | undefined;
   /** The repository grouping key of the card's folder, served by its owning host (ThreadCard.repositoryKey). */
   readonly repositoryKey?: string | undefined;
+  /** Shallow-safe first-parent root commit SHA (40 lowercase hex) used as guarded 2nd-tier grouping key. */
+  readonly rootCommitSha?: string | undefined;
   /** The main checkout of the card's folder, served by its owning host (absent from older hosts; folderPlacement.ts). */
   readonly checkout?: { readonly mainRoot?: string | null | undefined } | null | undefined;
   readonly engine: { readonly providerInstanceId: string; readonly modelSelection: { readonly instanceId: string; readonly model: string; readonly options?: ReadonlyArray<{ readonly id: string; readonly value: string | boolean }> | null }; readonly runtimeMode: string; readonly cwd: string };

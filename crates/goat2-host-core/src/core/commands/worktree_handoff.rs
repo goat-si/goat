@@ -437,10 +437,7 @@ pub async fn bind_worktree(
         }
     };
 
-    let project_title = repo_root
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "repo".to_owned());
+    let project_title = crate::worktree::prepare::project_title_for_root(&repo_root, "repo");
     let req = PrepareRequest {
         project_title,
         project_root: repo_root.clone(),
