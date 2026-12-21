@@ -47,6 +47,7 @@ sealed interface ThreadFeedRow {
         val standInGroupId: String? = null,
         val live: Boolean = false,
         val expanded: Boolean = false,
+        val inlineDiffState: FileChangeInlineDiffState? = null,
     ) : ThreadFeedRow {
         val canExpand: Boolean get() = activity.canExpand
         val failed: Boolean get() = activity.outcome == ThreadFeedActivityOutcome.FAILURE

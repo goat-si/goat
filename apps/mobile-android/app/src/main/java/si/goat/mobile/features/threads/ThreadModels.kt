@@ -77,6 +77,11 @@ data class DiffPayload(
     val additions: Int,
     val deletions: Int,
     val hunkLines: List<String>,
+    val patch: String? = null,
+    val patchOmitted: Boolean = false,
+    val changedPaths: List<String> = emptyList(),
+    val status: ToolCallStatus = ToolCallStatus.SUCCEEDED,
+    val hasLineCounts: Boolean = true,
 )
 
 enum class InlineDecisionState {

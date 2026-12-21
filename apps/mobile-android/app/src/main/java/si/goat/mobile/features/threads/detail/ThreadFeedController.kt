@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.threads.ApprovalPresentation
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.CoreConnectionState
@@ -19,8 +20,12 @@ import si.goat.mobile.features.threads.PendingApproval
 import si.goat.mobile.features.threads.PendingUserInput
 import si.goat.mobile.features.threads.ProviderApprovalDecision
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
+import si.goat.mobile.features.threads.ThreadFeedActivity
+import si.goat.mobile.features.threads.ThreadFeedActivityOutcome
+import si.goat.mobile.features.threads.ThreadFeedItemKind
 import si.goat.mobile.features.threads.UserInputQuestion
 import si.goat.mobile.features.threads.resolveApprovalPresentation
+import si.goat.mobile.features.threads.resolveThreadControlOperationsClient
 import si.goat.mobile.features.threads.openQuestions
 import si.goat.mobile.features.threads.openApprovals
 import si.goat.mobile.features.threads.ComposerAttachment
@@ -58,6 +63,7 @@ private data class FeedLocalState(
     /** First reply wins (`PendingApprovalCard.tsx:161-170`): requests the machine said are no longer open. */
     val closedRequestIds: Set<String> = emptySet(),
     val errorMessage: String? = null,
+    val inlineDiffByItemId: Map<String, FileChangeInlineDiffState> = emptyMap(),
 )
 
 /**
@@ -75,6 +81,9 @@ class ThreadFeedController(
     private val requests = ThreadPendingRequestsState()
     private val local = MutableStateFlow(FeedLocalState())
     private val olderHistoryInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val inlineDiffCache = FileChangeInlineDiffCache()
+    private val inlineDiffInFlightLock = Any()
+    private val inlineDiffInFlight = HashSet<String>()
 
     private val connectionStateFlow = coreClient.workspace
         .map { it.connectionState }
@@ -109,7 +118,7 @@ class ThreadFeedController(
             resolvedSource
         }
         feedState.observeLatestRun(source.latestRun)
-        val rows = feedState.rows(source)
+        val rows = attachInlineDiffStates(feedState.rows(source), state.inlineDiffByItemId)
         val approvals = snapshot.openApprovals()
         val approvalIndex = state.approvalIndex.coerceIn(0, (approvals.size - 1).coerceAtLeast(0))
         val approval = approvals.getOrNull(approvalIndex)
@@ -149,9 +158,164 @@ class ThreadFeedController(
 
     fun toggleWorkGroup(groupId: String) = bump { feedState.toggleWorkGroup(groupId); it }
 
-    fun toggleWorkRow(rowId: String, standInGroupId: String?) = bump {
-        feedState.toggleWorkRow(rowId, standInGroupId)
-        it
+    fun toggleWorkRow(rowId: String, standInGroupId: String?) {
+        val targetRow = uiState.value.rows
+            .filterIsInstance<ThreadFeedRow.WorkRow>()
+            .firstOrNull { it.activity.id == rowId }
+        bump {
+            feedState.toggleWorkRow(rowId, standInGroupId)
+            it
+        }
+        val activity = targetRow?.activity ?: return
+        if (feedState.isWorkRowExpanded(rowId) && needsLazyInlineDiffFetch(activity)) {
+            ensureFileChangeInlineDiffLoaded(activity, forceRefresh = false)
+        }
+    }
+
+    fun retryFileChangeDiff(rowId: String) {
+        val activity = uiState.value.rows
+            .filterIsInstance<ThreadFeedRow.WorkRow>()
+            .firstOrNull { it.activity.id == rowId }
+            ?.activity
+            ?: return
+        if (needsLazyInlineDiffFetch(activity)) {
+            ensureFileChangeInlineDiffLoaded(activity, forceRefresh = true)
+        }
+    }
+
+    private fun needsLazyInlineDiffFetch(activity: ThreadFeedActivity): Boolean =
+        activity.kind == ThreadFeedItemKind.FILE_CHANGE &&
+            activity.outcome != ThreadFeedActivityOutcome.FAILURE &&
+            activity.patchOmitted &&
+            activity.inlineDiff.isNullOrBlank()
+
+    private fun attachInlineDiffStates(
+        rows: List<ThreadFeedRow>,
+        byItemId: Map<String, FileChangeInlineDiffState>,
+    ): List<ThreadFeedRow> {
+        var changed = false
+        val enriched = rows.map { row ->
+            if (row !is ThreadFeedRow.WorkRow || !row.expanded) return@map row
+            val activity = row.activity
+            if (activity.kind != ThreadFeedItemKind.FILE_CHANGE || activity.outcome == ThreadFeedActivityOutcome.FAILURE) {
+                return@map row
+            }
+            val diffState = resolveInlineDiffStateForExpandedActivity(activity, byItemId) ?: return@map row
+            changed = true
+            row.copy(inlineDiffState = diffState)
+        }
+        return if (changed) enriched else rows
+    }
+
+    private fun resolveInlineDiffStateForExpandedActivity(
+        activity: ThreadFeedActivity,
+        byItemId: Map<String, FileChangeInlineDiffState>,
+    ): FileChangeInlineDiffState? {
+        val inline = activity.inlineDiff?.takeIf { it.isNotBlank() }
+        if (inline != null) {
+            val cacheKey = "inline:${activity.resolvedTurnItemId}:${inline.length}:${inline.hashCode()}"
+            return inlineDiffCache.get(cacheKey) ?: FileChangeInlineDiffExtractor.buildLoadedState(
+                rawPatch = inline,
+                targetPaths = activity.changedFiles.ifEmpty { listOf(activity.label) },
+                fallbackDisplayPath = activity.label,
+            ).also { inlineDiffCache.put(cacheKey, it) }
+        }
+        if (!activity.patchOmitted) return null
+        val itemId = activity.resolvedTurnItemId
+        return byItemId[itemId] ?: inlineDiffCache.get(itemId)
+    }
+
+    private fun ensureFileChangeInlineDiffLoaded(
+        activity: ThreadFeedActivity,
+        forceRefresh: Boolean,
+    ) {
+        val itemId = activity.resolvedTurnItemId
+        if (itemId.isBlank()) return
+        if (!forceRefresh) {
+            val cached = inlineDiffCache.get(itemId)
+            if (cached != null) {
+                if (local.value.inlineDiffByItemId[itemId] != cached) {
+                    bump { it.copy(inlineDiffByItemId = putBoundedDiffState(it.inlineDiffByItemId, itemId, cached)) }
+                }
+                return
+            }
+        } else {
+            inlineDiffCache.remove(itemId)
+        }
+        val acquired = synchronized(inlineDiffInFlightLock) { inlineDiffInFlight.add(itemId) }
+        if (!acquired) return
+
+        val ops = resolveThreadControlOperationsClient(coreClient)
+        if (ops == null) {
+            synchronized(inlineDiffInFlightLock) { inlineDiffInFlight.remove(itemId) }
+            bump {
+                it.copy(
+                    inlineDiffByItemId = putBoundedDiffState(
+                        it.inlineDiffByItemId,
+                        itemId,
+                        FileChangeInlineDiffState.Error("Diff lookup unavailable."),
+                    ),
+                )
+            }
+            return
+        }
+
+        bump {
+            it.copy(
+                inlineDiffByItemId = putBoundedDiffState(
+                    it.inlineDiffByItemId,
+                    itemId,
+                    FileChangeInlineDiffState.Loading,
+                ),
+            )
+        }
+        val targetPaths = activity.changedFiles.ifEmpty { listOf(activity.label) }
+        scope.launch {
+            try {
+                val nextState = when (val res = ops.getTurnItem(threadId, itemId, activity.runId)) {
+                    is CoreValueResult.Success -> FileChangeInlineDiffExtractor.extractFromTurnItemResponse(
+                        root = res.value,
+                        targetPaths = targetPaths,
+                        fallbackDisplayPath = activity.label,
+                    ).also { inlineDiffCache.put(itemId, it) }
+                    is CoreValueResult.Failure -> FileChangeInlineDiffState.Error(
+                        res.message.ifBlank { "Could not load diff." },
+                    )
+                }
+                bump { it.copy(inlineDiffByItemId = putBoundedDiffState(it.inlineDiffByItemId, itemId, nextState)) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                val category = error::class.simpleName ?: "Error"
+                bump {
+                    it.copy(
+                        inlineDiffByItemId = putBoundedDiffState(
+                            it.inlineDiffByItemId,
+                            itemId,
+                            FileChangeInlineDiffState.Error("Could not load diff ($category)."),
+                        ),
+                    )
+                }
+            } finally {
+                synchronized(inlineDiffInFlightLock) { inlineDiffInFlight.remove(itemId) }
+            }
+        }
+    }
+
+    private fun putBoundedDiffState(
+        current: Map<String, FileChangeInlineDiffState>,
+        itemId: String,
+        state: FileChangeInlineDiffState,
+    ): Map<String, FileChangeInlineDiffState> {
+        val next = LinkedHashMap<String, FileChangeInlineDiffState>(current.size + 1)
+        next.putAll(current)
+        next.remove(itemId)
+        next[itemId] = state
+        while (next.size > MAX_INLINE_DIFF_UI_ENTRIES) {
+            val eldest = next.keys.firstOrNull() ?: break
+            next.remove(eldest)
+        }
+        return next
     }
 
     fun selectedValues(requestId: String, questionId: String): List<String> =
@@ -318,6 +482,7 @@ private fun errorText(result: CoreActionResult): String? = when (result) {
  * threads and repeated pagination stay bounded for 120Hz scrolling and memory safety.
  */
 internal const val MAX_THREAD_HISTORY_ITEMS: Int = 500
+private const val MAX_INLINE_DIFF_UI_ENTRIES: Int = 128
 
 private fun isSnapshotAtHistoryCap(snapshot: ThreadDetailSnapshot): Boolean =
     snapshot.items.size >= MAX_THREAD_HISTORY_ITEMS ||

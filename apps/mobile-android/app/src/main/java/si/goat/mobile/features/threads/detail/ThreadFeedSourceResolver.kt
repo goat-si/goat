@@ -143,13 +143,32 @@ object ThreadFeedSourceResolver {
             }
             if (item.diff != null || item.kind == ThreadMessageKind.DIFF) {
                 val diff = item.diff
-                val file = diff?.filePath ?: item.authorLabel
+                val file = diff?.filePath?.takeIf { it.isNotBlank() } ?: item.authorLabel
+                val failed = diff?.status == ToolCallStatus.FAILED
+                val lifecycle = when (diff?.status) {
+                    ToolCallStatus.FAILED -> ThreadFeedLifecycle.FAILED
+                    ToolCallStatus.RUNNING -> ThreadFeedLifecycle.IN_PROGRESS
+                    else -> ThreadFeedLifecycle.COMPLETED
+                }
+                val inlineDiff = if (failed) {
+                    null
+                } else {
+                    diff?.patch?.takeIf { it.isNotBlank() }
+                        ?: diff?.hunkLines?.takeIf { it.isNotEmpty() }?.joinToString("\n")
+                        ?: if (diff?.patchOmitted == true) null else item.body.takeIf { it.isNotBlank() && it != file }
+                }
+                val changedFiles = diff?.changedPaths?.takeIf { it.isNotEmpty() } ?: listOf(file)
+                val lineCounts = diff?.takeIf { it.hasLineCounts }?.let { ThreadFeedLineCounts(it.additions, it.deletions) }
                 entries.add(ThreadFeedSourceEntry.Activity(ThreadFeedActivity(
                     id = item.id + ":diff", createdAt = at, runId = item.runId,
-                    kind = ThreadFeedItemKind.FILE_CHANGE, lifecycle = ThreadFeedLifecycle.COMPLETED,
-                    action = ThreadFeedToolAction.EDIT, label = file, changedFiles = listOf(file),
-                    lineCounts = diff?.let { ThreadFeedLineCounts(it.additions, it.deletions) },
-                    inlineDiff = diff?.hunkLines?.joinToString("\n") ?: item.body,
+                    kind = ThreadFeedItemKind.FILE_CHANGE, lifecycle = lifecycle,
+                    action = ThreadFeedToolAction.EDIT, label = file, changedFiles = changedFiles,
+                    lineCounts = lineCounts,
+                    detail = if (failed) item.body.takeIf { it.isNotBlank() } else null,
+                    inlineDiff = inlineDiff,
+                    patchOmitted = !failed && diff?.patchOmitted == true && inlineDiff == null,
+                    turnItemId = item.id,
+                    indicatesFailure = failed,
                 )))
             }
             if (item.kind == ThreadMessageKind.TOOL || item.kind == ThreadMessageKind.DIFF || item.kind == ThreadMessageKind.SUBAGENT) continue

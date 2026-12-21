@@ -69,6 +69,7 @@ data class ThreadFeedActions(
     val workspaceFlow: StateFlow<WorkspaceSnapshot>? = null,
     val currentEnvironmentId: String? = null,
     val resolveDeliverySource: ((threadId: String?, machine: String?) -> ThreadDeliverySourceResolution?)? = null,
+    val onRetryFileChangeDiff: ((rowId: String) -> Unit)? = null,
 )
 
 /** Optional test observer invoked on each [ThreadFeedList] composition; always null in production. */
@@ -360,6 +361,9 @@ private fun ThreadFeedRowView(
                     else -> null
                 },
                 onLongPress = { onCopy(row.key, row.activity.copyText) },
+                inlineDiffState = row.inlineDiffState,
+                onCopyDiff = { diffText -> onCopy(row.key, diffText) },
+                onRetryInlineDiff = actions.onRetryFileChangeDiff?.let { retry -> { retry(row.activity.id) } },
             )
         }
         is ThreadFeedRow.ErrorRow -> ThreadWorkErrorRow(

@@ -250,6 +250,7 @@ fun ThreadDetailScreen(
             boardFlow = wave11f.board,
             workspaceFlow = coreClient.workspace,
             currentEnvironmentId = environmentId,
+            onRetryFileChangeDiff = feedController::retryFileChangeDiff,
         )
     }
 
