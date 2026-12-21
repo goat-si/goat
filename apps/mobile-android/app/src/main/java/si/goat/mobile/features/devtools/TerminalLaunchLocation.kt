@@ -369,6 +369,16 @@ internal fun applyResolvedWorktreePath(
         item
     }
 
+internal fun preserveSessionWorktree(
+    previous: TerminalSessionItem?,
+    incoming: TerminalSessionItem,
+): TerminalSessionItem =
+    if (incoming.worktreePath == null && previous?.worktreePath != null && incoming.cwd == previous.cwd) {
+        incoming.copy(worktreePath = previous.worktreePath)
+    } else {
+        incoming
+    }
+
 internal fun mergeCreatedSessionIntoSnapshot(
     fetched: CoreValueResult<TerminalSnapshot>,
     currentSnapshot: TerminalSnapshot?,
