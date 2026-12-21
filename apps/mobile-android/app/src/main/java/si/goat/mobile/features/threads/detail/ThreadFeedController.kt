@@ -183,8 +183,9 @@ class ThreadFeedController(
         )
         if (snapshot == null) return ThreadFeedUiState(presentation = presentation, errorMessage = state.errorMessage)
         val atHistoryCap = isSnapshotAtHistoryCap(snapshot)
+        val boundedSnapshot = capSnapshotHistory(snapshot)
         val mergedSnapshot = DeferredWorkPageHelper.mergeDeferredTurnItemsIntoSnapshot(
-            snapshot = capSnapshotHistory(snapshot),
+            snapshot = boundedSnapshot,
             deferredByRunId = state.deferredTurnItemsByRunId,
         )
         val resolvedSource = ThreadFeedSourceResolver.resolve(mergedSnapshot)
