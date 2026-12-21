@@ -25,6 +25,8 @@ mod cache;
 pub mod cache_shell_ffi;
 pub mod cloud_auth_ffi;
 pub mod composer_outbox_ffi;
+pub mod composer_subagent_ffi;
+pub use composer_subagent_ffi::*;
 pub mod core_platform_ffi;
 pub mod domains_mvp_ffi;
 pub mod domains_parity_ffi;

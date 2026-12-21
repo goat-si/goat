@@ -27,6 +27,7 @@ pub mod batcher;
 pub mod changes;
 pub mod cloud_auth;
 pub mod composer;
+pub mod composer_subagent;
 pub mod contract_verify;
 pub mod contracts;
 pub mod cursor;
