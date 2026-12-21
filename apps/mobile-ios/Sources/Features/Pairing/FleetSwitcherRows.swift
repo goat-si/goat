@@ -467,7 +467,7 @@ struct FleetOfflineHubBanner: View {
 public struct OfflineHubRecoveryBannerView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
-    @State private var delayElapsed: Bool
+    @State private var satisfiedDelayKey: String?
     @State private var confirmStandby: OfflineHubBannerEnvironment?
 
     public let catalogReady: Bool
@@ -477,6 +477,7 @@ public struct OfflineHubRecoveryBannerView: View {
     public let failedOver: Bool
     public let failbackProbeId: String?
     public let immediate: Bool
+    public let contentInsets: EdgeInsets
     public let onSwitchToMachine: ((String) -> Void)?
     public let onPromoteToHub: ((String) -> Void)?
     public let onManageMachines: (() -> Void)?
@@ -489,6 +490,7 @@ public struct OfflineHubRecoveryBannerView: View {
         failedOver: Bool = false,
         failbackProbeId: String? = nil,
         immediate: Bool = false,
+        contentInsets: EdgeInsets = EdgeInsets(),
         onSwitchToMachine: ((String) -> Void)? = nil,
         onPromoteToHub: ((String) -> Void)? = nil,
         onManageMachines: (() -> Void)? = nil
@@ -500,10 +502,10 @@ public struct OfflineHubRecoveryBannerView: View {
         self.failedOver = failedOver
         self.failbackProbeId = failbackProbeId
         self.immediate = immediate
+        self.contentInsets = contentInsets
         self.onSwitchToMachine = onSwitchToMachine
         self.onPromoteToHub = onPromoteToHub
         self.onManageMachines = onManageMachines
-        self._delayElapsed = State(initialValue: immediate || failedOver)
     }
 
     private var recovery: OfflineHubRecoveryState {
@@ -525,25 +527,27 @@ public struct OfflineHubRecoveryBannerView: View {
     public var body: some View {
         let state = recovery
         let active = state.kind != .none
+        let key = delayKey
+        let canShow = active && (immediate || state.kind == .failedOverToStandby || satisfiedDelayKey == key)
         let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         Group {
-            if active && delayElapsed {
+            if canShow {
                 bannerContent(state: state, locale: effectiveLocale)
+                    .padding(contentInsets)
             }
         }
-        .task(id: delayKey) {
+        .task(id: key) {
             guard state.kind != .none else {
-                delayElapsed = false
+                satisfiedDelayKey = nil
                 return
             }
             if immediate || state.kind == .failedOverToStandby {
-                delayElapsed = true
+                satisfiedDelayKey = key
                 return
             }
-            delayElapsed = false
             try? await Task.sleep(for: .milliseconds(Int64(FleetModel.offlineHubQuietResumeDelayMs)))
             if !Task.isCancelled {
-                delayElapsed = true
+                satisfiedDelayKey = key
             }
         }
         .alert(
@@ -631,7 +635,7 @@ public struct OfflineHubRecoveryBannerView: View {
         let showPromote = standby != nil && onPromoteToHub != nil
         let showManage = standby == nil && onManageMachines != nil
         if showUse || showPromote || showManage {
-            HStack(spacing: 8) {
+            PairingFlowLayout(spacing: 8, alignment: .leading) {
                 if let standby, showUse {
                     Button { onSwitchToMachine?(standby.environmentId) } label: {
                         Text(OfflineHubRecoveryCopy.useStandbyAction(standbyLabel: standby.label, locale: locale))
@@ -705,6 +709,7 @@ struct ThreadsOfflineHubBannerHost: View {
             preferredHubId: preferred,
             activeHubId: activeStandbyHubID,
             failedOver: hubFailedOver,
+            contentInsets: EdgeInsets(top: 8, leading: 16, bottom: 0, trailing: 16),
             onSwitchToMachine: { standbyID in
                 activeStandbyHubID = standbyID
                 hubFailedOver = true
@@ -721,8 +726,6 @@ struct ThreadsOfflineHubBannerHost: View {
             },
             onManageMachines: workspace.openEnvironmentSettingsAction
         )
-        .padding(.horizontal, 16)
-        .padding(.top, 8)
         .onReceive(
             NotificationCenter.default.publisher(for: .goatMachineDeviceOverridesDidChange)
                 .receive(on: DispatchQueue.main)

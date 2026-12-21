@@ -53,7 +53,6 @@ extension LiveGoatCoreClient {
 
     struct LiveServerControlsSnapshot: Sendable {
         let settings: ServerControlsSettings
-        let emergencyStopped: Bool?
     }
 
     /// Bounded one-shot `subscribe_settings` hydration for Server Controls (`S1-P0-4`) so full
@@ -79,10 +78,7 @@ extension LiveGoatCoreClient {
                     throw GoatCoreError.rpcFailure(message: "Missing settings payload.")
                 }
                 let decoded = ServerControlsWireCodec.decodeSettings(from: settingsObj, fallback: fallback)
-                let emergencyStopped = (frame["computerUseEmergencyStopped"] as? Bool)
-                    ?? (settingsObj["computerUseEmergencyStopped"] as? Bool)
-                    ?? (settingsObj["emergencyStopped"] as? Bool)
-                return LiveServerControlsSnapshot(settings: decoded, emergencyStopped: emergencyStopped)
+                return LiveServerControlsSnapshot(settings: decoded)
             }
         ) else {
             return nil
@@ -316,16 +312,19 @@ extension LiveGoatCoreClient {
         let paired = lock.withLock { pairedMachines[envID] }
         let localName = paired?.displayName ?? envID
 
+        let catalogNode = frames.catalog.localNodeID(forTransport: envID)
+        let pairedNode = paired?.nodeID.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Prefer distinct valid catalog localNodeID (matching `resolveExecutionMachineWireID`),
+        // else valid `envID` (keeping host envID over Pen QR nodeID), else valid non-Pen `pairedNode`.
         let localChoiceID: String = {
-            if MobileWireRoutingBridge.isValidHostEnvironmentID(envID) {
-                return envID
-            }
-            if let catalogNode = frames.catalog.localNodeID(forTransport: envID),
+            if let catalogNode, catalogNode != envID,
                MobileWireRoutingBridge.isValidHostEnvironmentID(catalogNode) {
                 return catalogNode
             }
-            if let pairedNode = paired?.nodeID.trimmingCharacters(in: .whitespacesAndNewlines),
-               !pairedNode.isEmpty,
+            if MobileWireRoutingBridge.isValidHostEnvironmentID(envID) {
+                return envID
+            }
+            if let pairedNode, !pairedNode.isEmpty,
                MobileWireRoutingBridge.isValidHostEnvironmentID(pairedNode) {
                 return pairedNode
             }
@@ -338,7 +337,11 @@ extension LiveGoatCoreClient {
         }
         choices.append(SettingsHostExecutionChoice(id: localChoiceID, label: "\(localName) (This computer)"))
 
-        var seenIDs: Set<String> = [SettingsMachineCopy.lastUsedID, "hub", localChoiceID]
+        var localAliases: Set<String> = [localChoiceID, envID]
+        if let catalogNode, !catalogNode.isEmpty { localAliases.insert(catalogNode) }
+        if let pairedNode, !pairedNode.isEmpty { localAliases.insert(pairedNode) }
+
+        var seenIDs: Set<String> = Set([SettingsMachineCopy.lastUsedID, "hub"]).union(localAliases)
         let peerPairs: [(String, String)] = frames.catalog.liveFleetPeers()
             .filter { $0.transportEnvironmentID == envID }.map { ($0.nodeID, $0.label) }
             + snap.fleetPeers.map { ($0.nodeID, $0.name) }
@@ -349,8 +352,7 @@ extension LiveGoatCoreClient {
 
         let rawSelected = snap.defaultExecutionMachineSetting ?? SettingsMachineCopy.lastUsedID
         let selectedID: String
-        if let pairedNode = paired?.nodeID,
-           rawSelected == pairedNode,
+        if localAliases.contains(rawSelected),
            !choices.contains(where: { $0.id == rawSelected }) {
             selectedID = localChoiceID
         } else {
@@ -398,28 +400,26 @@ extension LiveGoatCoreClient {
         returnedSettings: [String: Any]?
     ) {
         let prior = frames.botSettings.snapshot(for: environmentID)
-        let isFullReturnedSettings = returnedSettings.map { $0.count > 1 } ?? false
-        if isFullReturnedSettings, let returnedSettings {
-            var updated = returnedSettings
-            updated["defaultExecutionMachine"] = value
-            _ = frames.botSettings.handleFrame(
-                "settings",
-                root: ["settings": updated],
-                rawJSON: nil,
-                environmentID: environmentID
-            )
-            return
-        }
+        var settingsPayload = returnedSettings ?? [:]
+        settingsPayload["defaultExecutionMachine"] = value
         _ = frames.botSettings.handleFrame(
             "settings",
-            root: ["settings": ["defaultExecutionMachine": value]],
+            root: ["settings": settingsPayload],
             rawJSON: nil,
             environmentID: environmentID
         )
-        if let threadSettings = prior.threadServerSettings {
+        let hasThreadSettings = returnedSettings.map { obj in
+            obj["autoResumeLimitedThreads"] != nil
+                || obj["snoozeLimitedThreads"] != nil
+                || obj["sidebarAutoSettleOnMerge"] != nil
+                || obj["sidebarAutoSettleAfterDays"] != nil
+                || obj["autoSettleAfterDays"] != nil
+        } ?? false
+        if !hasThreadSettings, let threadSettings = prior.threadServerSettings {
             frames.botSettings.updateLocalThreadServerSettings(environmentID: environmentID, settings: threadSettings)
         }
-        if let homeClaim = prior.goatBotHomeClaim {
+        let hasHomeClaim = returnedSettings.map { $0.keys.contains("goatBotHome") } ?? false
+        if !hasHomeClaim, let homeClaim = prior.goatBotHomeClaim {
             frames.botSettings.updateHostReportedGoatBotHomeClaim(environmentID: environmentID, claim: homeClaim)
         }
     }
@@ -595,7 +595,8 @@ final class LiveHostExecutionMachineService: SettingsHostExecutionMachineServing
     }
 
     func save(machineID: String) async throws -> Bool {
-        guard let envID = loadedEnvironmentID ?? primaryEnvironmentID(), let live = try? await mobileLiveClient(client) else { return false }
+        guard let envID = loadedEnvironmentID ?? primaryEnvironmentID() else { return false }
+        let live = try await mobileLiveClient(client)
         return try await live.saveDefaultExecutionMachine(environmentID: envID, machineID: machineID)
     }
 }

@@ -207,6 +207,33 @@ private final class StaticMachinesClient: SettingsMachinesClienting {
     }
 }
 
+@MainActor
+private final class ControlledServerControlsService: SettingsServerControlsServing {
+    var loadContinuations: [CheckedContinuation<[ServerControlsEnvironmentState], any Error>] = []
+    var updatedPatches: [ServerControlsPatch] = []
+
+    func loadEnvironments(environmentIDs: [String]) async throws -> [ServerControlsEnvironmentState] {
+        try await withCheckedThrowingContinuation { cont in
+            loadContinuations.append(cont)
+        }
+    }
+
+    func updateSettings(environmentID: String, patch: ServerControlsPatch) async throws -> ServerControlsSettings {
+        updatedPatches.append(patch)
+        var settings = ServerControlsSettings()
+        settings.apply(patch)
+        return settings
+    }
+
+    func removeComputerUseAllowedApp(environmentID: String, app: String) async throws -> [String] { [] }
+    func resumeComputerUse(environmentID: String) async throws -> ComputerUseControlSnapshot {
+        ComputerUseControlSnapshot(emergencyStopped: false)
+    }
+    func checkFleetUpdates(environmentID: String) async throws -> FleetUpdateCheckSnapshot {
+        FleetUpdateCheckSnapshot(checkedAt: "", checkingMore: false)
+    }
+}
+
 /// Red-first regression suite for Build 20 P0 Lane iOS-20C:
 /// `S1-P0-4`, `S1-P0-5`, `S1-P1-7`, `S1-P1-8`, `S1-P2-1`, `S2-P1-9`, `S2-P1-14` (Fleet KO).
 final class Build20SettingsMemoryFleetTests: XCTestCase {
@@ -295,10 +322,13 @@ final class Build20SettingsMemoryFleetTests: XCTestCase {
         )
         bridge.inner.rpcResponder = { method, paramsJSON in
             if method == "computer_use_permissions" {
-                return (true, #"{"computerUsePermissions":{"enabled":true,"state":"ready","accessibility":"granted","screenRecording":"granted","emergencyStopped":true}}"#, nil)
+                return (true, #"{"computerUsePermissions":{"enabled":true,"state":"ready","accessibility":"granted","screenRecording":"granted"}}"#, nil)
             }
             if method == "rescan_global_skills" {
-                return (true, #"{"globalSkills":{"skills":[]}}"#, nil)
+                return (true, #"{"globalSkills":{"skills":[{"name":"goat-docs","scope":"built_in","enabled":true}]}}"#, nil)
+            }
+            if method == "resume_computer_use" {
+                return (true, #"{"computerUseState":{"emergencyStopped":false}}"#, nil)
             }
             if method == "update_settings" {
                 return (true, #"{"settings":\#(paramsJSON)}"#, nil)
@@ -310,11 +340,18 @@ final class Build20SettingsMemoryFleetTests: XCTestCase {
             socketID: "sock-1",
             rawJSON: #"{"type":"settings","settings":\#(hostSettingsJSON)}"#
         )
+        // Real host pushes `HostFrame::ComputerUseState` on connect and transitions (`connection.rs:136-141`).
+        bridge.inner.emitInboundFrame(
+            environmentID: envID,
+            socketID: "sock-1",
+            rawJSON: #"{"type":"computer_use_state","emergencyStopped":true}"#
+        )
         await client.waitForDrainIdle()
 
         let service = LiveSettingsServerControlsService(
             client: client,
-            machines: { [SettingsMachineRecord(id: envID, label: "Mac Studio", status: .online)] }
+            machines: { [SettingsMachineRecord(id: envID, label: "Mac Studio", status: .online)] },
+            cache: ServerControlsConfirmedCache()
         )
         let model = SettingsServerControlsModel(
             page: .agentBehavior,
@@ -331,7 +368,12 @@ final class Build20SettingsMemoryFleetTests: XCTestCase {
         XCTAssertEqual(model.uniformKeepAwakeWhileAgentsWork, false)
         XCTAssertEqual(model.uniformAutomaticServerUpdates, false)
         XCTAssertEqual(model.uniformNewWorktreesStartFromOrigin, false)
+        XCTAssertEqual(model.builtInSkillEnabled(.goatDocs), false, "Authoritative HostSettings.disabledBuiltInSkills must not be clobbered by rescan_global_skills")
         XCTAssertEqual(model.anyComputerUseEmergencyStopped, true)
+
+        await model.resumeComputerUse(environmentID: envID)
+        XCTAssertEqual(model.anyComputerUseEmergencyStopped, false)
+        XCTAssertFalse(client.frames.livePreview.computerUseEmergencyStopped(for: envID))
 
         let added = await model.addBlockedBrowserHost("social.example")
         XCTAssertTrue(added)
@@ -900,9 +942,203 @@ final class Build20SettingsMemoryFleetTests: XCTestCase {
         XCTAssertNil(vm.activeStandbyHubID)
         XCTAssertEqual(vm.offlineHubRecoveryState.kind, .none)
 
-        // Promote standby to Hub persists to overrides store.
-        vm.promoteToHub("mini")
+        // Promote standby to Hub persists to overrides store and updates openPairing() replaceEnvironmentId.
+        var openedRoute: SettingsRouteRequest?
+        let vmWithRoute = SettingsMachinesViewModel(
+            client: client,
+            overridesStore: overrides,
+            onOpen: { openedRoute = $0 }
+        )
+        await vmWithRoute.load()
+        vmWithRoute.promoteToHub("mini")
         XCTAssertEqual(overrides.selectedHubID, "mini")
-        XCTAssertEqual(vm.hubLabel, "Mac mini")
+        XCTAssertEqual(vmWithRoute.hubLabel, "Mac mini")
+        vmWithRoute.openPairing()
+        XCTAssertEqual(openedRoute?.params["replaceEnvironmentId"], "mini")
+    }
+
+    // MARK: - C-Gate P0-1 & P1-2: Late Hydration Fail-Closed & Slow Load vs Completed Write
+
+    @MainActor
+    func testS1P04LateHydrationWithExistingBlockedHostsFailsClosedInsteadOfWiping() async throws {
+        let envID = "env-b20c-late-hydrate-\(UUID().uuidString)"
+        let record = PersistedPairedMachineRecord(
+            environmentID: envID,
+            nodeID: "ab23cd45ef67gh23ij45kl67mn",
+            displayName: "Mac Studio",
+            remoteNoisePubB64: "bm9pc2VwdWI=",
+            relays: ["https://relay.example"],
+            direct: [],
+            hostAddress: "studio.local",
+            routeKindRaw: "penRelay"
+        )
+        let (client, bridge) = await Self.makeConnectedLiveClient(
+            records: [record],
+            primaryEnvID: envID,
+            settingsBodyJSON: nil
+        )
+        bridge.inner.rpcResponder = { _, _ in (true, "{}", nil) }
+
+        let cache = ServerControlsConfirmedCache()
+        let service = LiveSettingsServerControlsService(
+            client: client,
+            machines: { [SettingsMachineRecord(id: envID, label: "Mac Studio", status: .online)] },
+            cache: cache,
+            liveReadTimeout: .milliseconds(50)
+        )
+        // Initial load times out on subscribe_settings -> unhydrated empty list.
+        _ = try await service.loadEnvironments(environmentIDs: [envID])
+        XCTAssertFalse(cache.isHydrated(envID))
+
+        // Host now answers subscribe_settings with existing blocked hosts when updateSettings runs.
+        bridge.setHostSettingsBodyJSON(#"{"blockedBrowserHosts":["bank.example","corp.internal"]}"#)
+        var patch = ServerControlsPatch()
+        patch.blockedBrowserHosts = ["new-only.example"]
+        do {
+            _ = try await service.updateSettings(environmentID: envID, patch: patch)
+            XCTFail("Expected unhydrated blockedBrowserHosts write to fail closed when host already has entries")
+        } catch {
+            XCTAssertFalse(
+                bridge.inner.recordedRPCs.contains(where: { $0.method == "update_settings" }),
+                "Must never send stale pre-hydration replacement list that wipes existing host entries"
+            )
+            XCTAssertTrue(cache.isHydrated(envID))
+            XCTAssertEqual(cache.get(envID)?.blockedBrowserHosts, ["bank.example", "corp.internal"])
+        }
+    }
+
+    @MainActor
+    func testS1P04SlowLoadDoesNotOverwriteCompletedWrite() async {
+        let service = ControlledServerControlsService()
+        let model = SettingsServerControlsModel(
+            page: .agentBehavior,
+            environmentIDs: ["studio"],
+            service: service
+        )
+
+        // Initial load completes so targets are populated and writable.
+        let initialLoad = Task { await model.load() }
+        await Task.yield()
+        await Task.yield()
+        service.loadContinuations.removeFirst().resume(returning: [
+            ServerControlsEnvironmentState(
+                environmentID: "studio",
+                label: "Mac Studio",
+                canWrite: true,
+                settings: ServerControlsSettings(finalConfirm: false)
+            ),
+        ])
+        await initialLoad.value
+        XCTAssertEqual(model.uniformFinalConfirm, false)
+
+        // Start a slow refresh, complete a write while it's in flight, then let the stale refresh land.
+        let slowLoad = Task { await model.load() }
+        await Task.yield()
+        await Task.yield()
+        await model.setFinalConfirm(true)
+        XCTAssertEqual(model.uniformFinalConfirm, true)
+
+        service.loadContinuations.removeFirst().resume(returning: [
+            ServerControlsEnvironmentState(
+                environmentID: "studio",
+                label: "Mac Studio",
+                canWrite: true,
+                settings: ServerControlsSettings(finalConfirm: false)
+            ),
+        ])
+        await slowLoad.value
+        XCTAssertEqual(model.uniformFinalConfirm, true, "Stale load finishing after a completed write must not clobber confirmed settings")
+    }
+
+    // MARK: - C-Gate P1-3 & P2-2: Catalog LocalNodeID Precedence, Dedup & Sibling BotSettings Preservation
+
+    @MainActor
+    func testS1P05CatalogLocalNodeConsistencyDeduplicationAndSiblingBotSettingsPreserved() async throws {
+        let envID = "env-phone-studio"
+        let penNodeID = "ab23cd45ef67gh23ij45kl67mn"
+        let hostNodeID = "alpha-studio-node"
+        let record = PersistedPairedMachineRecord(
+            environmentID: envID,
+            nodeID: penNodeID,
+            displayName: "Mac Studio",
+            remoteNoisePubB64: "bm9pc2VwdWI=",
+            relays: ["https://relay.example"],
+            direct: [],
+            hostAddress: "studio.local",
+            routeKindRaw: "penRelay"
+        )
+        let (client, bridge) = await Self.makeConnectedLiveClient(records: [record], primaryEnvID: envID)
+        client.frames.catalog.recordLocalNodeID(hostNodeID, forTransport: envID)
+        bridge.inner.emitInboundFrame(
+            environmentID: envID,
+            socketID: "sock-1",
+            rawJSON: #"{"type":"settings","settings":{"defaultExecutionMachine":"last","autoResumeLimitedThreads":true,"snoozeLimitedThreads":true,"sidebarAutoSettleOnMerge":false,"goatBotHome":{"environmentId":"home-1","claimedAt":1000,"claimId":"c1"}}}"#
+        )
+        bridge.inner.emitInboundFrame(
+            environmentID: envID,
+            socketID: "sock-1",
+            rawJSON: #"{"type":"fleet","homeNodeId":"\#(hostNodeID)","machines":[{"status":{"machine":{"nodeId":"\#(hostNodeID)","name":"Mac Studio"},"state":"online","enabled":true},"penNodeId":"\#(penNodeID)"},{"status":{"machine":{"nodeId":"desk-b","name":"Desk B"},"state":"online","enabled":true},"penNodeId":"cd45ef67gh23ij45kl67mn23ab"}]}"#
+        )
+        await client.waitForDrainIdle()
+        // Host returns a 2-key partial settings dict (missing threadServerSettings & goatBotHome).
+        bridge.inner.rpcResponder = { _, _ in
+            (true, #"{"settings":{"defaultExecutionMachine":"\#(hostNodeID)","finalConfirm":true}}"#, nil)
+        }
+
+        let before = try await client.loadHostExecutionSnapshot(environmentID: envID)
+        XCTAssertEqual(before.choices.filter { $0.id == hostNodeID }.count, 1, "Local machine must not be duplicated by fleet peers")
+        XCTAssertFalse(before.choices.contains(where: { $0.id == penNodeID }))
+
+        let saved = try await client.saveDefaultExecutionMachine(environmentID: envID, machineID: envID)
+        XCTAssertTrue(saved)
+
+        let after = try await client.loadHostExecutionSnapshot(environmentID: envID)
+        XCTAssertEqual(after.selectedID, hostNodeID)
+        XCTAssertTrue(after.choices.contains(where: { $0.id == after.selectedID }))
+
+        let botSnap = client.frames.botSettings.snapshot(for: envID)
+        XCTAssertEqual(botSnap.threadServerSettings?.autoResumeLimitedThreads, true, "Sibling threadServerSettings must not be clobbered on partial update_settings response")
+        XCTAssertEqual(botSnap.threadServerSettings?.autoSettleOnMerge, false)
+        XCTAssertEqual(botSnap.goatBotHomeClaim?.environmentID, "home-1", "Sibling goatBotHomeClaim must not be clobbered on partial update_settings response")
+    }
+
+    // MARK: - C-Gate P1-4: Double-Toggle Failure Rolls Back to Confirmed Baseline
+
+    @MainActor
+    func testS1P17HubNodesDoubleToggleFailureRollsBackToConfirmedBaseline() async {
+        let service = ControlledHubNodesService()
+        service.snapshotsByHub["hub-a"] = SettingsHubNodesSnapshot(
+            hubID: "hub-a",
+            hubLabel: "Hub A",
+            hubConnected: true,
+            autoJoinCloudMachines: false,
+            connectProxyEnabled: false,
+            nodes: []
+        )
+        let vm = SettingsHubNodesViewModel(service: service)
+        await vm.load()
+        XCTAssertEqual(vm.snapshot?.autoJoinCloudMachines, false)
+
+        let op1 = Task { await vm.setAutoJoinCloudMachines(true) }
+        await Task.yield()
+        await Task.yield()
+        XCTAssertEqual(vm.snapshot?.autoJoinCloudMachines, true)
+
+        let op2 = Task { await vm.setAutoJoinCloudMachines(false) }
+        await Task.yield()
+        await Task.yield()
+        XCTAssertEqual(vm.snapshot?.autoJoinCloudMachines, false)
+
+        // Both RPCs fail -> must roll back to confirmed baseline `false`, never unconfirmed optimistic `true`!
+        let conts = service.autoJoinContinuations
+        service.autoJoinContinuations.removeAll()
+        XCTAssertEqual(conts.count, 2)
+        conts[0].resume(throwing: GoatCoreError.rpcFailure(message: "Op 1 failed"))
+        conts[1].resume(throwing: GoatCoreError.rpcFailure(message: "Op 2 failed"))
+        await op1.value
+        await op2.value
+
+        XCTAssertEqual(vm.snapshot?.autoJoinCloudMachines, false, "Double-toggle failure must restore server-confirmed baseline (false), not unconfirmed optimistic true")
+        XCTAssertEqual(vm.actionError, "Op 2 failed")
     }
 }

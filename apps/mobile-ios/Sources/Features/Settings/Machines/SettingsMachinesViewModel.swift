@@ -224,7 +224,7 @@ public final class SettingsMachinesViewModel {
 
     public func openPairing() {
         guard pairingEnabled else { return }
-        if let hubID = records.first?.id {
+        if let hubID = effectiveHubRecord?.id {
             onOpen(SettingsRouteRequest(.settingsEnvironmentNew, params: ["intent": "change-hub", "replaceEnvironmentId": hubID]))
         } else {
             onOpen(SettingsRouteRequest(.settingsEnvironmentNew, params: ["intent": "hub"]))

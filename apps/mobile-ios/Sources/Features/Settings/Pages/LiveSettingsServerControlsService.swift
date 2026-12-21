@@ -107,14 +107,15 @@ public final class LiveSettingsServerControlsService: SettingsServerControlsServ
                 ) {
                     settings = liveSnap.settings
                     hydratedFromHost = true
-                    if let stopped = liveSnap.emergencyStopped {
-                        emergencyStopped = stopped
-                    }
                 }
 
-                // Hydrate Computer Use `enabled`, readiness, and emergency-stop state from
-                // canonical `computer_use_permissions`. `cuaStrictInputGuards` is NOT in
-                // `ComputerUsePermissions` and stays `nil` unless confirmed by `HostSettings`.
+                // Hydrate live host-wide emergency stop state from `HostFrame::ComputerUseState`
+                // (`crates/goat2-host-ws/src/ws/connection.rs:136-141`).
+                emergencyStopped = live.frames.livePreview.computerUseEmergencyStopped(for: machine.id)
+
+                // Hydrate Computer Use `enabled` and readiness from canonical `computer_use_permissions`.
+                // `cuaStrictInputGuards` is NOT in `ComputerUsePermissions` and stays `nil` unless
+                // confirmed by `HostSettings`.
                 let reqID = UUID().uuidString
                 if let raw = try? await live.performCanonicalRPC(
                     environmentID: machine.id,
@@ -131,16 +132,14 @@ public final class LiveSettingsServerControlsService: SettingsServerControlsServ
                     if let enabled = (perms["enabled"] as? Bool) ?? (perms["computerUseEnabled"] as? Bool) {
                         settings.enableCua = enabled
                     }
-                    if let stopped = Self.parseEmergencyStopped(root: root, perms: perms) {
-                        emergencyStopped = stopped
-                    }
                     readiness = Self.parseReadiness(perms)
                 }
 
-                // Hydrate live built-in skill enabled/disabled status from `rescan_global_skills`
-                // only when built-in records are actually present so an empty inventory never wipes
-                // `disabledBuiltInSkills` hydrated from `HostSettings`.
-                if let sec = client as? any GoatSecondarySettingsClientProtocol,
+                // Only fall back to `rescan_global_skills` for `disabledBuiltInSkills` when
+                // `HostSettings` did not hydrate from `subscribe_settings` so authoritative
+                // open/future disabled skill names are never clobbered.
+                if !hydratedFromHost,
+                   let sec = client as? any GoatSecondarySettingsClientProtocol,
                    let skillsInv = try? await sec.rescanGlobalSkills(
                        environmentID: machine.id,
                        threadID: nil,
@@ -181,8 +180,7 @@ public final class LiveSettingsServerControlsService: SettingsServerControlsServ
         }
 
         // Fail closed on transport/cutover errors and only send canonical GOAT 2 `update_settings` keys.
-        let payload = ServerControlsWireCodec.encodePatch(patch, wireContract: .goat2)
-        guard !payload.isEmpty else {
+        guard !ServerControlsWireCodec.encodePatch(patch, wireContract: .goat2).isEmpty else {
             throw GoatCoreError.rpcFailure(
                 message: "This host setting is only supported on GOAT desktop or web."
             )
@@ -194,24 +192,29 @@ public final class LiveSettingsServerControlsService: SettingsServerControlsServ
             )
         }
         // Fail closed if writing full-replacement `blockedBrowserHosts` without prior HostSettings
-        // hydration (`S1-P0-4`): attempt one-shot hydration first, and refuse if host did not answer
-        // so adding one host can never silently wipe existing host entries.
+        // hydration (`S1-P0-4`): hydrate first, and refuse to send a pre-hydration replacement list
+        // whenever the host has existing entries (or did not respond) so existing entries can never
+        // be silently wiped.
         if patch.blockedBrowserHosts != nil, !cache.isHydrated(environmentID) {
-            if let liveSnap = await live.readLiveServerControlsSnapshot(
+            let unhydratedBaseline = cache.get(environmentID)?.blockedBrowserHosts ?? []
+            guard let liveSnap = await live.readLiveServerControlsSnapshot(
                 environmentID: environmentID,
                 fallback: cache.get(environmentID) ?? ServerControlsSettings(),
                 timeout: liveReadTimeout
-            ) {
-                cache.set(liveSnap.settings, for: environmentID, hydrated: true)
-                if let stopped = liveSnap.emergencyStopped {
-                    cache.setEmergencyStopped(stopped, for: environmentID)
-                }
-            } else {
+            ) else {
                 throw GoatCoreError.rpcFailure(
                     message: "Could not load current host settings before updating blocked browser hosts. Try again."
                 )
             }
+            cache.set(liveSnap.settings, for: environmentID, hydrated: true)
+            if !liveSnap.settings.blockedBrowserHosts.isEmpty
+                || liveSnap.settings.blockedBrowserHosts != unhydratedBaseline {
+                throw GoatCoreError.rpcFailure(
+                    message: "Loaded existing blocked browser hosts from this computer. Refresh and try again."
+                )
+            }
         }
+        let payload = ServerControlsWireCodec.encodePatch(patch, wireContract: .goat2)
         let paramsJSON = LiveGoatCoreClientProjections.encodeJSON(payload)
         let raw = try await live.performCanonicalRPC(
             environmentID: environmentID,
@@ -259,6 +262,9 @@ public final class LiveSettingsServerControlsService: SettingsServerControlsServ
         }
         let snap = try await sec.resumeComputerUse(environmentID: environmentID)
         cache.setEmergencyStopped(snap.stopped, for: environmentID)
+        if let live = try? await mobileLiveClient(client) {
+            live.frames.livePreview.setComputerUseEmergencyStopped(snap.stopped, for: environmentID)
+        }
         return snap
     }
 
@@ -272,17 +278,6 @@ public final class LiveSettingsServerControlsService: SettingsServerControlsServ
             force: true,
             hosts: ["local"]
         )
-    }
-
-    private static func parseEmergencyStopped(root: [String: Any], perms: [String: Any]) -> Bool? {
-        if let stopped = (perms["emergencyStopped"] as? Bool) ?? (perms["stopped"] as? Bool) {
-            return stopped
-        }
-        if let stateObj = root["computerUseState"] as? [String: Any],
-           let stopped = (stateObj["emergencyStopped"] as? Bool) ?? (stateObj["stopped"] as? Bool) {
-            return stopped
-        }
-        return (root["emergencyStopped"] as? Bool) ?? (root["computerUseEmergencyStopped"] as? Bool)
     }
 
     private static func parseReadiness(_ perms: [String: Any]) -> SettingsComputerUseReadinessInfo {

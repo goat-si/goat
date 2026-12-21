@@ -14,7 +14,8 @@ extension SettingsMemoryRouteViewModel {
                     do {
                         for try await status in stream {
                             guard !Task.isCancelled, let self, gen == self.connectionGeneration else { break }
-                            try await self.refresh(environmentID: environmentID, status: status)
+                            try await self.refresh(environmentID: environmentID, status: status, generation: gen)
+                            guard gen == self.connectionGeneration else { break }
                             self.state = .connected
                             await self.syncV2()
                             if !responded {
@@ -96,7 +97,8 @@ extension SettingsMemoryRouteViewModel {
         try? await client.loadMemoryExternalSources(environmentID: environmentID)
     }
 
-    func refresh(environmentID: String, status: GoatCoreMemoryLiveStatus) async throws {
+    func refresh(environmentID: String, status: GoatCoreMemoryLiveStatus, generation: Int? = nil) async throws {
+        let expectedGen = generation ?? connectionGeneration
         async let filesTask = client.listMemoryFiles(environmentID: environmentID, includeConflicts: true)
         async let runsTask = client.listMemoryHistoryRuns(environmentID: environmentID, limit: 100)
         async let promptTask = client.loadMemoryEffectivePrompt(environmentID: environmentID)
@@ -106,6 +108,7 @@ extension SettingsMemoryRouteViewModel {
         let prompt = try await promptTask
         let external = await externalTask
         try Task.checkCancellation()
+        guard expectedGen == connectionGeneration else { return }
         liveStatus = status
         snapshot = GoatCoreMemorySnapshot(status: nil, files: files, available: true)
         baseV2Snapshot = SettingsMemoryV2Builder.buildSnapshot(
@@ -246,8 +249,10 @@ extension SettingsMemoryRouteViewModel {
                     result = try await live.revertMemoryRun(environmentID: environmentID, runID: runID)
                 }
                 if gen == self.connectionGeneration, let status = self.liveStatus {
-                    try? await self.refresh(environmentID: environmentID, status: status)
-                    await self.syncV2()
+                    try? await self.refresh(environmentID: environmentID, status: status, generation: gen)
+                    if gen == self.connectionGeneration {
+                        await self.syncV2()
+                    }
                 }
                 return SettingsMemoryV2RevertFeedback(
                     restoredCount: result.restoredFiles.count,

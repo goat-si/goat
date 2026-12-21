@@ -18,9 +18,9 @@ public final class SettingsHubNodesViewModel {
     @ObservationIgnored private let onOpen: @MainActor (SettingsRouteRequest) -> Void
     @ObservationIgnored private var refreshGeneration: Int = 0
     @ObservationIgnored private var autoJoinMutationGenByHub: [String: Int] = [:]
-    @ObservationIgnored private var pendingAutoJoinByHub: [String: (generation: Int, value: Bool)] = [:]
+    @ObservationIgnored private var pendingAutoJoinByHub: [String: (generation: Int, value: Bool, baseline: Bool)] = [:]
     @ObservationIgnored private var connectProxyMutationGenByHub: [String: Int] = [:]
-    @ObservationIgnored private var pendingConnectProxyByHub: [String: (generation: Int, value: Bool)] = [:]
+    @ObservationIgnored private var pendingConnectProxyByHub: [String: (generation: Int, value: Bool, baseline: Bool)] = [:]
     @ObservationIgnored private var checkingAllHubs: Set<String> = []
     @ObservationIgnored private var busyNodeIDsByHub: [String: Set<String>] = [:]
 
@@ -128,22 +128,25 @@ public final class SettingsHubNodesViewModel {
 
     public func setAutoJoinCloudMachines(_ enabled: Bool) async {
         guard let hubID = snapshot?.hubID else { return }
-        let previousValue = snapshot?.autoJoinCloudMachines ?? !enabled
+        let baseline = pendingAutoJoinByHub[hubID]?.baseline ?? (snapshot?.autoJoinCloudMachines ?? !enabled)
         let gen = (autoJoinMutationGenByHub[hubID] ?? 0) &+ 1
         autoJoinMutationGenByHub[hubID] = gen
-        pendingAutoJoinByHub[hubID] = (gen, enabled)
+        pendingAutoJoinByHub[hubID] = (gen, enabled, baseline)
         actionError = nil
         snapshot?.autoJoinCloudMachines = enabled
         do {
             try await service.setAutoJoinCloudMachines(hubID: hubID, enabled: enabled)
             if pendingAutoJoinByHub[hubID]?.generation == gen {
                 pendingAutoJoinByHub.removeValue(forKey: hubID)
+            } else if var current = pendingAutoJoinByHub[hubID] {
+                current.baseline = enabled
+                pendingAutoJoinByHub[hubID] = current
             }
         } catch {
-            guard pendingAutoJoinByHub[hubID]?.generation == gen else { return }
+            guard let pending = pendingAutoJoinByHub[hubID], pending.generation == gen else { return }
             pendingAutoJoinByHub.removeValue(forKey: hubID)
             if snapshot?.hubID == hubID {
-                snapshot?.autoJoinCloudMachines = previousValue
+                snapshot?.autoJoinCloudMachines = pending.baseline
             }
             if selectedTarget?.id == hubID {
                 actionError = SettingsHostErrorText.message(error)
@@ -183,22 +186,25 @@ public final class SettingsHubNodesViewModel {
 
     public func setConnectProxy(_ enabled: Bool) async {
         guard let hubID = snapshot?.hubID else { return }
-        let previousValue = snapshot?.connectProxyEnabled ?? !enabled
+        let baseline = pendingConnectProxyByHub[hubID]?.baseline ?? (snapshot?.connectProxyEnabled ?? !enabled)
         let gen = (connectProxyMutationGenByHub[hubID] ?? 0) &+ 1
         connectProxyMutationGenByHub[hubID] = gen
-        pendingConnectProxyByHub[hubID] = (gen, enabled)
+        pendingConnectProxyByHub[hubID] = (gen, enabled, baseline)
         actionError = nil
         snapshot?.connectProxyEnabled = enabled
         do {
             try await service.setConnectProxy(hubID: hubID, enabled: enabled)
             if pendingConnectProxyByHub[hubID]?.generation == gen {
                 pendingConnectProxyByHub.removeValue(forKey: hubID)
+            } else if var current = pendingConnectProxyByHub[hubID] {
+                current.baseline = enabled
+                pendingConnectProxyByHub[hubID] = current
             }
         } catch {
-            guard pendingConnectProxyByHub[hubID]?.generation == gen else { return }
+            guard let pending = pendingConnectProxyByHub[hubID], pending.generation == gen else { return }
             pendingConnectProxyByHub.removeValue(forKey: hubID)
             if snapshot?.hubID == hubID {
-                snapshot?.connectProxyEnabled = previousValue
+                snapshot?.connectProxyEnabled = pending.baseline
             }
             if selectedTarget?.id == hubID {
                 actionError = SettingsHostErrorText.message(error)
