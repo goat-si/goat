@@ -1,0 +1,18 @@
+{
+  "provider": "openai",
+  "label": "OpenAI",
+  "hasStoredKey": true,
+  "keySource": "vault",
+  "ready": true,
+  "supportsRealtime": true,
+  "supportsStt": true,
+  "supportsTts": true,
+  "defaultVoice": "marin",
+  "voices": [
+    {
+      "id": "marin",
+      "name": "Marin",
+      "category": "builtin"
+    }
+  ]
+}
