@@ -96,6 +96,17 @@ enum class MermaidFlowDirection(val code: String) {
 
     val isHorizontal: Boolean
         get() = this == LEFT_RIGHT || this == RIGHT_LEFT
+
+    /**
+     * Maps horizontal flow directions to vertical equivalents for narrow portrait phone viewports
+     * (`LEFT_RIGHT -> TOP_DOWN`, `RIGHT_LEFT -> BOTTOM_TOP`) while keeping vertical directions unchanged.
+     */
+    fun reflowForPortraitVertical(): MermaidFlowDirection = when (this) {
+        LEFT_RIGHT -> TOP_DOWN
+        RIGHT_LEFT -> BOTTOM_TOP
+        TOP_DOWN -> TOP_DOWN
+        BOTTOM_TOP -> BOTTOM_TOP
+    }
 }
 
 /** Node shape hint parsed from Mermaid flowchart/state node syntax. */
