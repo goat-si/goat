@@ -9,6 +9,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import java.util.concurrent.ConcurrentHashMap
+import si.goat.mobile.core.ffi.DirectCoreUtilityUniFfi
 import si.goat.mobile.core.ffi.UniFFINativeClientBridge
 import si.goat.mobile.core.ffi.UniFFIReflectionSupport
 
@@ -139,6 +140,7 @@ internal object GoatThemePaletteBridge {
         val trimmed = rawId?.trim().orEmpty()
         if (trimmed.isEmpty()) return GoatThemePaletteId.STOCK
         normalizeOverride?.let { return it(trimmed) }
+        DirectCoreUtilityUniFfi.normalizeMobileThemeId(trimmed)?.let { return mapRustThemeEnumName(it) }
         if (UniFFINativeClientBridge.isAvailable()) {
             val topLevel = UniFFIReflectionSupport.loadClassOrNull(TOP_LEVEL_CLASS)
             if (topLevel != null && UniFFIReflectionSupport.findMethod(topLevel, "normalizeMobileThemeId", 1) != null) {
@@ -155,6 +157,7 @@ internal object GoatThemePaletteBridge {
 
     fun resolvePalette(id: GoatThemePaletteId, isDark: Boolean): RustMobileThemePaletteTokens {
         resolveOverride?.let { return it(id.rustThemeId, isDark) }
+        DirectCoreUtilityUniFfi.resolveMobileThemePalette(id.rustThemeId, isDark)?.let { return it }
         if (UniFFINativeClientBridge.isAvailable()) {
             val topLevel = UniFFIReflectionSupport.loadClassOrNull(TOP_LEVEL_CLASS)
             if (topLevel != null && UniFFIReflectionSupport.findMethod(topLevel, "resolveMobileThemePalette", 2) != null) {

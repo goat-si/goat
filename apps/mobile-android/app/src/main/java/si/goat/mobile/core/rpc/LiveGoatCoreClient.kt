@@ -321,6 +321,10 @@ class LiveGoatCoreClient private constructor(
         reconnectHost = { envId -> hostConnector.reconnectHostById(envId) },
         removeHost = ::removeHost,
         switchActiveHost = ::switchActiveHost,
+        updateHostConnection = { envId, label, url -> hostConnector.updateHost(envId, label, url) },
+        addHostDirectAddress = { envId, addr -> hostConnector.addHostDirectAddress(envId, addr) },
+        removeHostDirectAddress = { envId, addr -> hostConnector.removeHostDirectAddress(envId, addr) },
+        pairedHostLookup = { envId -> pairingController.getHost(envId) },
     )
     private val botServices = ConcurrentHashMap<Pair<String?, String?>, GoatBotFullService>()
 

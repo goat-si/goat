@@ -32,6 +32,7 @@ import si.goat.mobile.features.threads.PendingThreadDraft
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadRunBoundary
 import si.goat.mobile.core.models.ThreadSummary
+import si.goat.mobile.core.ffi.DirectCoreUtilityUniFfi
 import si.goat.mobile.core.ffi.UniFFINativeClientBridge
 import si.goat.mobile.core.ffi.UniFFIReflectionSupport
 import si.goat.mobile.features.threads.responseCapability
@@ -572,6 +573,7 @@ internal object LiveGoatCoreClientProjections {
     private const val FFI_TOP_LEVEL_CLASS = "${UniFFINativeClientBridge.PKG}.Goat_client_coreKt"
 
     fun threadBaselineScopeKey(environmentId: String, threadId: String): String {
+        DirectCoreUtilityUniFfi.threadBaselineScopeKey(environmentId, threadId)?.let { return it }
         val rust = runCatching {
             val topLevel = UniFFIReflectionSupport.loadClassOrNull(FFI_TOP_LEVEL_CLASS) ?: return@runCatching null
             UniFFIReflectionSupport.invokeStatic(topLevel, "threadBaselineScopeKey", environmentId, threadId)?.toString()
@@ -580,6 +582,7 @@ internal object LiveGoatCoreClientProjections {
     }
 
     fun legacyThreadBaselineScopeKey(environmentId: String, threadId: String): String {
+        DirectCoreUtilityUniFfi.legacyThreadBaselineScopeKey(environmentId, threadId)?.let { return it }
         val rust = runCatching {
             val topLevel = UniFFIReflectionSupport.loadClassOrNull(FFI_TOP_LEVEL_CLASS) ?: return@runCatching null
             UniFFIReflectionSupport.invokeStatic(topLevel, "legacyThreadBaselineScopeKey", environmentId, threadId)?.toString()
@@ -588,11 +591,7 @@ internal object LiveGoatCoreClientProjections {
     }
 
     fun resolveNativeHandle(bridge: NativeClientBridge): Any? =
-        if (bridge is UniFFINativeClientBridge) {
-            UniFFIReflectionSupport.readProperty(bridge, "handle")
-        } else {
-            null
-        }
+        if (bridge is UniFFINativeClientBridge) bridge.rawHandle else null
 
     fun resolveRustSubHandle(bridge: NativeClientBridge, accessorName: String): Any? {
         val nativeHandle = resolveNativeHandle(bridge) ?: return null

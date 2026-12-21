@@ -400,4 +400,12 @@ interface NativeClientBridge {
     fun setSocketCloseDetailListener(
         listener: ((environmentId: String, socketId: String, code: Int, reason: String, refusalReason: String?) -> Unit)?,
     ) {}
+
+    /**
+     * Optional observer receiving the observed Pen transport path (`"DIRECT"`, `"RELAY"`, `"UNKNOWN"`)
+     * when a managed Pen socket opens.
+     */
+    fun setSocketOpenPathListener(
+        listener: ((environmentId: String, socketId: String, path: String) -> Unit)?,
+    ) {}
 }

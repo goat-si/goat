@@ -8,6 +8,7 @@ import si.goat.mobile.features.git.LiveGitHostCalls
 import si.goat.mobile.features.settings.machines.EnvironmentCapabilities
 import si.goat.mobile.features.settings.machines.EnvironmentDetailData
 import si.goat.mobile.features.settings.machines.EnvironmentDetailSummary
+import si.goat.mobile.features.settings.machines.EnvironmentDirectAddress
 import si.goat.mobile.features.settings.machines.EnvironmentDirectConnectionState
 import si.goat.mobile.features.settings.machines.EnvironmentProviderInfo
 import si.goat.mobile.features.settings.machines.WorktreeCleanupSettings
@@ -50,19 +51,47 @@ internal fun LiveSettingsSuiteService.loadEnvironmentDetailImpl(environmentId: S
             worktreeCleanupPreview = cleanupJson.optBoolean("worktreeCleanupPreview", true),
         )
     } else WorktreeCleanupSettings()
-    val directActive = host.routeKind == ConnectionRouteKind.DIRECT_LAN || host.routeKind == ConnectionRouteKind.TAILSCALE
+    val persisted = pairedHostLookup(environmentId)
+    val manualSet = persisted?.manualDirect?.mapTo(HashSet()) { it.lowercase(Locale.US) }.orEmpty()
+    val savedAddresses = persisted?.direct.orEmpty().map { addr ->
+        val networkLabel = when {
+            addr.contains(".ts.net", ignoreCase = true) -> "MagicDNS"
+            addr.startsWith("100.") -> "Tailnet"
+            else -> "LAN"
+        }
+        EnvironmentDirectAddress(
+            address = addr,
+            networkLabel = networkLabel,
+            addedOnPhone = addr.lowercase(Locale.US) in manualSet,
+        )
+    }
+    val displayUrl = persisted?.direct?.firstOrNull()?.takeIf { it.isNotBlank() }
+        ?: persisted?.relays?.firstOrNull()?.takeIf { it.isNotBlank() }
+        ?: host.endpointSummary.ifBlank { null }
+    val directActive = connected && runtime.isObservedDirectPath(environmentId)
+    val causeCode = when {
+        directActive -> null
+        !connected -> "offline"
+        savedAddresses.isEmpty() -> "no_direct_addresses"
+        else -> "relay_active"
+    }
     val serverVersion = meta?.serverVersion ?: hostSettings?.optNullableString("hostVersion")
         ?: hostStatus?.takeIf { it.contractsVersion > 0 }?.let { "contracts v${it.contractsVersion}" } ?: ""
     return M4CResult.Success(
         EnvironmentDetailData(
-            environmentId = host.id, label = host.name, displayUrl = host.endpointSummary.ifBlank { null },
-            connected = connected, enabled = machineEnabledOverrides[host.id] ?: true, machineKind = meta?.platform,
+            environmentId = host.id, label = persisted?.label?.takeIf { it.isNotBlank() } ?: host.name, displayUrl = displayUrl,
+            connected = connected, enabled = persisted?.isEnabled ?: machineEnabledOverrides[host.id] ?: true, machineKind = meta?.platform,
             localEnvironmentCount = ws.hosts.size, currentHub = currentHub,
             canMaintain = false, canManageProviders = false, canUpdateSettings = false,
             memoryReachable = memoryReachable, serverVersion = serverVersion,
             capabilities = EnvironmentCapabilities(false, "desktop-managed", false, false),
             worktreeCleanup = worktreeCleanup, providers = providers,
-            directConnection = EnvironmentDirectConnectionState(if (directActive) "Direct" else "Relay", if (directActive) null else "relay_active"),
+            directConnection = EnvironmentDirectConnectionState(
+                activePath = if (directActive) "Direct" else "Relay",
+                causeCode = causeCode,
+                relays = persisted?.relays.orEmpty(),
+                savedAddresses = savedAddresses,
+            ),
         ),
     )
 }

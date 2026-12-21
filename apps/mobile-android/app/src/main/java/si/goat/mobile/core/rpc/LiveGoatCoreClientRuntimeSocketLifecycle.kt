@@ -167,6 +167,7 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
         }
         if (matchesActive) {
             rt.attachedSockets.remove(envId, active!!)
+            rt.activeTransportPathByEnv.remove(envId)
             rt.frames.botRoster.disconnect(envId, active.socketId)
             rt.connectedSocketIdsByEnv.remove(envId, active.socketId)
         }

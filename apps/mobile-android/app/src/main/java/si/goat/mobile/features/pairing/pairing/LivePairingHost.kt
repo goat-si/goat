@@ -2,15 +2,21 @@ package si.goat.mobile.features.pairing.pairing
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.auth.LiveCloudAuthAndQrController
 import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.models.WorkspaceSnapshot
+import si.goat.mobile.core.storage.HostStorageFailure
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
+import si.goat.mobile.core.transport.PairingLinkParser
+import si.goat.mobile.core.transport.PairingParseResult
+import si.goat.mobile.core.transport.ParsedPairingPayload
 import si.goat.mobile.features.devtools.CoreValueResult
 
 /**
@@ -28,17 +34,103 @@ internal class LivePairingHost(
     private val onSelectHost: suspend (String) -> CoreActionResult,
     private val onReconnectHost: suspend (String) -> CoreActionResult,
     private val onForgetHost: suspend (String) -> CoreActionResult,
+    private val onSetEnvironmentEnabled: suspend (String, Boolean) -> CoreActionResult = { envId, enabled ->
+        if (pairingController.setHostEnabled(envId, enabled) == null) {
+            CoreActionResult.Rejected("Unknown environment '$envId'.")
+        } else if (enabled) {
+            onReconnectHost(envId)
+        } else {
+            CoreActionResult.Accepted
+        }
+    },
+    private val onUpdateEnvironment: suspend (String, String, String) -> CoreActionResult = { envId, label, url ->
+        val cleanLabel = label.trim()
+        val urlCheck = LiveGoatCoreClientPairing.validateHostUrl(url, pairingController.compiledRelaysForParsing())
+        when {
+            cleanLabel.isEmpty() -> CoreActionResult.Rejected("Enter a machine label.")
+            urlCheck is LiveGoatCoreClientPairing.HostUrlValidation.Invalid ->
+                CoreActionResult.Rejected(urlCheck.reason)
+            pairingController.updateHost(envId, cleanLabel, url) == null ->
+                CoreActionResult.Rejected("Unknown environment '$envId'.")
+            else -> CoreActionResult.Accepted
+        }
+    },
+    private val fleetDependentsProvider: (String) -> List<String> = { emptyList() },
     private val clockMs: () -> Long = { System.currentTimeMillis() },
 ) : PairingHost {
 
     @Volatile
     private var rememberedHubId: String? = null
+    private val snapshotRevision = MutableStateFlow(0L)
 
     override val accountSession: StateFlow<AccountSessionSnapshot> = cloudAuth.accountSession
 
-    override val connections: StateFlow<PairingConnectionsSnapshot> = workspaceFlow
-        .map(::buildConnectionsSnapshot)
-        .stateIn(scope, SharingStarted.Eagerly, buildConnectionsSnapshot(workspaceFlow.value))
+    override val connections: StateFlow<PairingConnectionsSnapshot> = combine(workspaceFlow, snapshotRevision) { ws, _ ->
+        buildConnectionsSnapshot(ws)
+    }.stateIn(scope, SharingStarted.Eagerly, buildConnectionsSnapshot(workspaceFlow.value))
+
+    override suspend fun connectHub(
+        pairingUrl: String,
+        routeFor: String?,
+        preferRoute: Boolean,
+    ): HubConnectResult {
+        val trimmed = pairingUrl.trim()
+        if (trimmed.isEmpty()) {
+            return HubConnectResult.Failed("Enter a GOAT 2 pairing link or QR code.", diagnosis = null)
+        }
+        val compiledRelays = pairingController.compiledRelaysForParsing()
+        return when (val parsed = PairingLinkParser.parse(trimmed, compiledRelays, clockMs() / 1000L)) {
+            is PairingParseResult.Invalid -> HubConnectResult.Failed(parsed.reason, diagnosis = null)
+            is PairingParseResult.Valid -> when (val payload = parsed.payload) {
+                is ParsedPairingPayload.PenQr -> {
+                    if (!routeFor.isNullOrBlank()) {
+                        verifyPenRoute(routeFor, trimmed, resumeNodeId = null)?.let { mismatch ->
+                            return HubConnectResult.Failed(mismatch, diagnosis = null)
+                        }
+                    }
+                    when (val outcome = pairingController.runPenPairingForHost(trimmed) {}) {
+                        is PenPairingOutcome.Failed -> HubConnectResult.Failed(outcome.message, diagnosis = null)
+                        is PenPairingOutcome.Finished -> when (val view = outcome.view) {
+                            is PenPairingView.Paired -> {
+                                val envId = pairingController.lastPairedEnvironmentId
+                                    ?: pairingController.allHosts().firstOrNull { it.nodeId == (view.machineNodeId ?: payload.qr.nodeId) }?.environmentId
+                                    ?: return HubConnectResult.Failed("Pairing completed without an environment id.", diagnosis = null)
+                                snapshotRevision.update { it + 1L }
+                                HubConnectResult.Connected(envId)
+                            }
+                            is PenPairingView.Refused -> HubConnectResult.Failed(view.reason, diagnosis = null)
+                            is PenPairingView.NotPaired -> HubConnectResult.Failed(view.reason, diagnosis = null)
+                            PenPairingView.NotConfirmed -> HubConnectResult.Failed(
+                                "Pairing timed out waiting for confirmation on your computer.",
+                                diagnosis = null,
+                            )
+                            else -> HubConnectResult.Failed("Pairing cancelled.", diagnosis = null)
+                        }
+                    }
+                }
+                is ParsedPairingPayload.DirectHostUrl -> HubConnectResult.Unsupported(
+                    "Direct HTTP/HTTPS pairing requires a GOAT 2 Pen QR payload from your computer.",
+                )
+                is ParsedPairingPayload.ManualCode -> HubConnectResult.Failed(
+                    "GOAT 2 pairs via QR code or goat2://pair link (the 6-digit code confirms an active pairing).",
+                    diagnosis = null,
+                )
+                is ParsedPairingPayload.PenTokenLink -> HubConnectResult.Failed(
+                    "Pairing link is missing a binary Pen QR payload. Scan the QR shown on your computer.",
+                    diagnosis = null,
+                )
+            }
+        }
+    }
+
+    override suspend fun hubDependentsNotice(environmentId: String, hubLabel: String): String? {
+        val labels = fleetDependentsProvider(environmentId).map { it.trim() }.filter { it.isNotEmpty() }
+        if (labels.isEmpty()) return null
+        val joined = if (labels.size <= 1) labels.first() else "${labels.dropLast(1).joinToString(", ")} and ${labels.last()}"
+        val one = labels.size == 1
+        return "$joined ${if (one) "is" else "are"} reached only through $hubLabel, so " +
+            "${if (one) "it goes" else "they go"} too, with ${if (one) "its" else "their"} drafts and unsent messages."
+    }
 
     override suspend fun rememberHub(intent: ConnectHubIntent, environmentId: String): CoreActionResult {
         val trimmed = environmentId.trim()
@@ -48,6 +140,7 @@ internal class LivePairingHost(
             if (result != CoreActionResult.Accepted) return result
         }
         rememberedHubId = trimmed
+        snapshotRevision.update { it + 1L }
         return CoreActionResult.Accepted
     }
 
@@ -123,31 +216,56 @@ internal class LivePairingHost(
     )
 
     override suspend fun recoverPenIdentities(): CoreActionResult {
-        pairingController.allHosts().forEach { host ->
+        pairingController.allHosts().filter { it.isEnabled }.forEach { host ->
             val result = onReconnectHost(host.environmentId)
             if (result != CoreActionResult.Accepted) return result
         }
         return CoreActionResult.Accepted
     }
 
-    override suspend fun reconnectEnvironment(environmentId: String): CoreActionResult = onReconnectHost(environmentId)
-    override suspend fun removeEnvironment(environmentId: String): CoreActionResult = onForgetHost(environmentId)
+    override suspend fun reconnectEnvironment(environmentId: String): CoreActionResult =
+        onReconnectHost(environmentId).also { snapshotRevision.update { rev -> rev + 1L } }
+
+    override suspend fun removeEnvironment(environmentId: String): CoreActionResult =
+        onForgetHost(environmentId).also { snapshotRevision.update { rev -> rev + 1L } }
+
+    override suspend fun setEnvironmentEnabled(environmentId: String, enabled: Boolean): CoreActionResult =
+        onSetEnvironmentEnabled(environmentId, enabled).also { snapshotRevision.update { rev -> rev + 1L } }
+
+    override suspend fun updateEnvironment(environmentId: String, label: String, url: String): CoreActionResult =
+        onUpdateEnvironment(environmentId, label, url).also { snapshotRevision.update { rev -> rev + 1L } }
+
+    override suspend fun setPullRequestRouting(environmentId: String, routing: PullRequestRouting): CoreActionResult {
+        val known = pairingController.getHost(environmentId) != null ||
+            workspaceFlow.value.hosts.any { it.id == environmentId }
+        if (!known) return CoreActionResult.Rejected("Unknown environment '$environmentId'.")
+        return try {
+            pairingController.setPullRequestRouting(environmentId, routing)
+            snapshotRevision.update { it + 1L }
+            CoreActionResult.Accepted
+        } catch (failure: HostStorageFailure) {
+            CoreActionResult.Unavailable(failure.message.orEmpty())
+        }
+    }
 
     private fun buildConnectionsSnapshot(snapshot: WorkspaceSnapshot): PairingConnectionsSnapshot {
         val persistedByEnv = pairingController.allHosts().associateBy { it.environmentId }
         val envs = snapshot.hosts.map { host ->
             val persisted = persistedByEnv[host.id]
+            val enabled = persisted?.isEnabled ?: true
             val phase = when {
+                !enabled -> ConnectionPhase.OFFLINE
                 host.authExpired -> ConnectionPhase.ERROR
                 host.isOnline -> ConnectionPhase.CONNECTED
                 host.isActive && snapshot.connectionState is CoreConnectionState.Connecting -> ConnectionPhase.CONNECTING
                 host.isActive && snapshot.connectionState is CoreConnectionState.AuthExpired -> ConnectionPhase.ERROR
                 else -> ConnectionPhase.OFFLINE
             }
-            val statusText = when (phase) {
-                ConnectionPhase.CONNECTED -> "Connected · ${host.routeKind.label}"
-                ConnectionPhase.CONNECTING -> "Connecting…"
-                ConnectionPhase.ERROR -> "Pairing refused — re-pair required"
+            val statusText = when {
+                !enabled -> "Off"
+                phase == ConnectionPhase.CONNECTED -> "Connected · ${host.routeKind.label}"
+                phase == ConnectionPhase.CONNECTING -> "Connecting…"
+                phase == ConnectionPhase.ERROR -> "Pairing refused — re-pair required"
                 else -> "Offline"
             }
             val displayUrl = persisted?.direct?.firstOrNull()?.takeIf { it.isNotBlank() }
@@ -156,14 +274,15 @@ internal class LivePairingHost(
                 ?: host.routeKind.label
             SavedEnvironment(
                 environmentId = host.id,
-                label = host.name,
+                label = persisted?.label?.takeIf { it.isNotBlank() } ?: host.name,
                 displayUrl = displayUrl,
-                isEnabled = true,
+                isEnabled = enabled,
                 isRelayManaged = persisted == null,
                 statusText = statusText,
                 phase = phase,
                 connectionFailed = phase == ConnectionPhase.ERROR,
                 canRetry = persisted != null,
+                pullRequestRouting = pairingController.getPullRequestRouting(host.id),
             )
         }
         return PairingConnectionsSnapshot(

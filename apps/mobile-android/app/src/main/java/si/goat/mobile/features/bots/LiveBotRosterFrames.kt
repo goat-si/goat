@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.update
 import org.json.JSONObject
 import si.goat.mobile.core.models.BotRunStatus
 import si.goat.mobile.core.models.BotSummary
+import si.goat.mobile.core.ffi.DirectCoreUtilityUniFfi
 import si.goat.mobile.core.ffi.UniFFINativeClientBridge
 import si.goat.mobile.core.ffi.UniFFIReflectionSupport
 import si.goat.mobile.core.models.WorkspaceSnapshot
@@ -360,6 +361,11 @@ internal object BotAvatarPathContract {
 
     fun validate(path: String): String? {
         validateOverride?.let { return it(path) }
+        when (val direct = DirectCoreUtilityUniFfi.validateBotAvatarPath(path)) {
+            is DirectCoreUtilityUniFfi.AvatarPathResult.Valid -> return direct.canonicalPath
+            DirectCoreUtilityUniFfi.AvatarPathResult.Rejected -> return null
+            null -> Unit
+        }
         if (UniFFINativeClientBridge.isAvailable()) {
             val topLevel = UniFFIReflectionSupport.loadClassOrNull(TOP_LEVEL_CLASS)
             if (topLevel != null && UniFFIReflectionSupport.findMethod(topLevel, "validateBotAvatarPath", 1) != null) {
@@ -382,6 +388,7 @@ internal object BotAvatarPathContract {
 
     fun isValid(path: String): Boolean {
         isValidOverride?.let { return it(path) }
+        DirectCoreUtilityUniFfi.isValidBotAvatarPath(path)?.let { return it }
         if (UniFFINativeClientBridge.isAvailable()) {
             val topLevel = UniFFIReflectionSupport.loadClassOrNull(TOP_LEVEL_CLASS)
             if (topLevel != null && UniFFIReflectionSupport.findMethod(topLevel, "isValidBotAvatarPath", 1) != null) {
