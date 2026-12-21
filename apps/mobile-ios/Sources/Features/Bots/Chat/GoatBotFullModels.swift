@@ -436,6 +436,27 @@ public enum GoatBotStreamEvent: Sendable, Equatable {
     case turnRunning(Bool)
 }
 
+/// A cross-provider switch deferred by the host until the running turn completes
+/// (Host `actor/switch.rs:57-105`, RN `GoatBotDeferredSwitch.tsx:23-89`).
+public struct GoatBotDeferredSwitchInfo: Sendable, Equatable, Hashable {
+    public let targetProviderID: String
+    public let targetProviderLabel: String
+    public let targetModelID: String
+    public let targetModelLabel: String
+
+    public init(
+        targetProviderID: String,
+        targetProviderLabel: String,
+        targetModelID: String,
+        targetModelLabel: String
+    ) {
+        self.targetProviderID = targetProviderID
+        self.targetProviderLabel = targetProviderLabel
+        self.targetModelID = targetModelID
+        self.targetModelLabel = targetModelLabel
+    }
+}
+
 public struct GoatBotChatSnapshot: Sendable, Equatable {
     public static let maxCachedRows = 400
 
@@ -455,6 +476,9 @@ public struct GoatBotChatSnapshot: Sendable, Equatable {
     public let briefing: GoatBotBriefing?
     /// Active model/provider state for this specific chat tab, when known by the host.
     public let modelState: GoatBotModelState?
+    /// Provider instance currently executing the in-flight run (when different from `modelState`,
+    /// the host has deferred a cross-provider switch until the active run completes).
+    public let activeTurnProviderInstanceID: String?
     /// Pagination metadata from `HostFrame::Page`.
     public let hasMoreHistory: Bool
     public let oldestSeq: UInt64?
@@ -479,6 +503,7 @@ public struct GoatBotChatSnapshot: Sendable, Equatable {
         turnRunning: Bool = false,
         briefing: GoatBotBriefing? = nil,
         modelState: GoatBotModelState? = nil,
+        activeTurnProviderInstanceID: String? = nil,
         hasMoreHistory: Bool = false,
         oldestSeq: UInt64? = nil,
         activeWork: [GoatBotActiveWorkItem] = [],
@@ -497,6 +522,7 @@ public struct GoatBotChatSnapshot: Sendable, Equatable {
         self.turnRunning = turnRunning
         self.briefing = briefing
         self.modelState = modelState
+        self.activeTurnProviderInstanceID = activeTurnProviderInstanceID
         self.hasMoreHistory = hasMoreHistory
         self.oldestSeq = oldestSeq
         self.activeWork = activeWork

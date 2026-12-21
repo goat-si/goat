@@ -93,38 +93,76 @@ extension GoatBotFullViewModel {
 
     public func updateModel(_ configuration: ComposerConfiguration) {
         guard let bot, let chatID else { return }
-        let previous = activeModelState ?? bot.modelState
-        let models = previous?.availableModels ?? []
+        let switchState = modelSwitchState
+        let currentState = activeModelState ?? bot.modelState
+        if switchState.inFlightCount == 0 {
+            switchState.baselineBeforeChain = currentState
+            switchState.lastCommittedModelState = nil
+        }
+        if turnRunning, switchState.runningProviderInstanceID == nil {
+            syncRunningProviderState(turnRunning: true, snapshotProviderInstanceID: nil)
+        }
+        let models = currentState?.availableModels ?? []
         let matched = ComposerModelOption.resolve(
             in: models,
             modelID: configuration.modelID,
-            providerInstanceID: configuration.providerInstanceID,
-            fallbackProviderID: previous?.providerID
+            providerInstanceID: configuration.providerInstanceID
         )
+        var nextConfig = configuration
+        if nextConfig.providerInstanceID == nil {
+            nextConfig.providerInstanceID = matched?.providerInstanceID
+        }
+        let nextProviderID = matched?.providerLabel
+            ?? nextConfig.providerInstanceID
+            ?? currentState?.providerID
         activeModelState = GoatBotModelState(
-            providerID: matched?.providerLabel ?? previous?.providerID,
-            configuration: configuration,
+            providerID: nextProviderID,
+            configuration: nextConfig,
             availableModels: models,
-            canChange: previous?.canChange ?? true,
-            canUpdateRuntime: previous?.canUpdateRuntime ?? true
+            canChange: currentState?.canChange ?? true,
+            canUpdateRuntime: currentState?.canUpdateRuntime ?? true
         )
+        switchState.requestSeq &+= 1
+        let seq = switchState.requestSeq
+        switchState.inFlightCount += 1
         let captured = generation
-        Task { [weak self] in
+        let previousTask = switchState.chainTask
+        let serviceBotID = canonicalServiceBotID(for: bot)
+        let nextTask = Task { [weak self] in
+            _ = await previousTask?.value
             guard let self else { return }
+            guard captured == self.generation else { return }
+            let state = self.modelSwitchState
+            // Coalesce intermediate queued requests if a newer switch was enqueued while waiting.
+            guard seq == state.requestSeq else {
+                state.inFlightCount = max(0, state.inFlightCount - 1)
+                return
+            }
             do {
                 let updated = try await self.service.updateModel(
-                    botID: bot.id,
+                    botID: serviceBotID,
                     chatID: chatID,
-                    configuration: configuration
+                    configuration: nextConfig
                 )
                 guard captured == self.generation else { return }
-                self.activeModelState = updated
+                state.inFlightCount = max(0, state.inFlightCount - 1)
+                state.lastCommittedModelState = updated
+                state.lastCommittedAt = self.now()
+                if seq == state.requestSeq {
+                    self.activeModelState = updated
+                }
             } catch {
-                guard captured == self.generation, !(error is CancellationError) else { return }
-                self.activeModelState = previous
-                self.banner = Self.message(for: error)
+                guard captured == self.generation else { return }
+                state.inFlightCount = max(0, state.inFlightCount - 1)
+                if seq == state.requestSeq {
+                    self.activeModelState = state.lastCommittedModelState ?? state.baselineBeforeChain
+                    if !(error is CancellationError) {
+                        self.banner = Self.message(for: error)
+                    }
+                }
             }
         }
+        switchState.chainTask = nextTask
     }
 
     public var hasDraft: Bool {

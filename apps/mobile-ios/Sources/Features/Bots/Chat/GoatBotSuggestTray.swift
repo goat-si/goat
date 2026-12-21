@@ -1,17 +1,61 @@
 import SwiftUI
 
-/// RN GoatBotSuggestTray (features/goat-bot/GoatBotSuggestTray.tsx:62-125): a plain rounded list right above the box,
-/// one row per suggestion with its label and a muted description. It has no header and no close control on iOS (RN
-/// dismisses it only with Android's Back button); it closes when nothing matches or after a pick.
+/// RN GoatBotSuggestTray + Recessed Precision section headers & dismiss button:
+/// bounded rounded list above the composer supporting `$` skills, `@` bots/machines/threads, and `/` commands.
 struct GoatBotSuggestTray: View {
+    struct Section: Identifiable, Equatable {
+        let id: String
+        let title: String
+        let items: [GoatBotSuggestion]
+    }
+
     @Environment(\.goatPalette) private var palette
     let items: [GoatBotSuggestion]
     let onSelect: (GoatBotSuggestion) -> Void
+    let onDismiss: (() -> Void)?
+    let loadAvatar: BotAvatarImageLoader?
     /// The rows' own height, measured; the tray is never taller than its rows.
     @State private var rowsHeight: CGFloat = 0
 
     /// RN TRAY_MAX_HEIGHT.
     static let maxHeight: CGFloat = 220
+
+    init(
+        items: [GoatBotSuggestion],
+        loadAvatar: BotAvatarImageLoader? = nil,
+        onSelect: @escaping (GoatBotSuggestion) -> Void,
+        onDismiss: (() -> Void)? = nil
+    ) {
+        self.items = items
+        self.loadAvatar = loadAvatar
+        self.onSelect = onSelect
+        self.onDismiss = onDismiss
+    }
+
+    static func sectionTitle(for kind: GoatBotSuggestion.Kind) -> String {
+        switch kind {
+        case .bot: "Bots"
+        case .machine: "Machines"
+        case .thread: "Threads"
+        case .skill: "Skills"
+        case .command: "Commands"
+        }
+    }
+
+    static func groupedSections(_ items: [GoatBotSuggestion]) -> [Section] {
+        var sections: [Section] = []
+        for item in items {
+            let title = sectionTitle(for: item.kind)
+            if let lastIdx = sections.indices.last, sections[lastIdx].title == title {
+                var updated = sections[lastIdx].items
+                updated.append(item)
+                sections[lastIdx] = Section(id: sections[lastIdx].id, title: title, items: updated)
+            } else {
+                sections.append(Section(id: "\(sections.count):\(title)", title: title, items: [item]))
+            }
+        }
+        return sections
+    }
 
     var body: some View {
         viewport
@@ -25,9 +69,6 @@ struct GoatBotSuggestTray: View {
             .accessibilityLabel("Suggestions")
     }
 
-    /// The tray is as tall as its rows, at most `maxHeight`, and gives way when the screen leaves less (RN caps it to the
-    /// space left above the composer). ImageRenderer does not paint ScrollView contents, so headless renders draw the
-    /// stack, clipped to the same height; iOS keeps the scroller.
     @ViewBuilder
     private var viewport: some View {
         #if os(iOS)
@@ -48,40 +89,134 @@ struct GoatBotSuggestTray: View {
     }
 
     private var rows: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(items) { item in
-                Button { onSelect(item) } label: {
-                    HStack(spacing: 10) {
-                        Text(item.label)
-                            .font(.footnote)
-                            .foregroundStyle(palette.foreground.color)
-                            .lineLimit(1)
-                            .layoutPriority(1)
-                        if !item.description.isEmpty {
-                            Text(item.description)
-                                .font(.caption)
-                                .foregroundStyle(palette.foregroundMuted.color)
-                                .lineLimit(1)
-                        }
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, 16)
-                    .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
-                    .contentShape(Rectangle())
+        let sections = Self.groupedSections(items)
+        return VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
+                sectionHeader(section.title, showsDismiss: index == 0 && onDismiss != nil)
+                ForEach(section.items) { item in
+                    suggestionRow(item)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(Self.accessibilityLabel(item))
             }
         }
     }
 
-    /// RN accessibilityLabelOf.
+    private func sectionHeader(_ title: String, showsDismiss: Bool) -> some View {
+        HStack(spacing: 0) {
+            Text(title)
+                .font(.caption.weight(.bold))
+                .tracking(0.8)
+                .foregroundStyle(palette.foregroundMuted.color)
+                .textCase(.uppercase)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+            if showsDismiss, let onDismiss {
+                Button(action: onDismiss) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(palette.iconMuted.color)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle().inset(by: -10))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Dismiss suggestions")
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 2)
+    }
+
+    private func suggestionRow(_ item: GoatBotSuggestion) -> some View {
+        Button { onSelect(item) } label: {
+            HStack(spacing: 10) {
+                if item.kind == .bot, let bot = item.bot {
+                    BotFaceAvatarView(
+                        face: bot.face,
+                        botID: bot.botID,
+                        isMain: bot.isMain,
+                        machineID: bot.machineID,
+                        size: 20,
+                        eyeColor: palette.screen.color,
+                        loadAvatar: loadAvatar
+                    )
+                    .accessibilityHidden(true)
+                }
+                Text(item.label)
+                    .font(.footnote)
+                    .foregroundStyle(palette.foreground.color)
+                    .lineLimit(1)
+                    .layoutPriority(1)
+                if !item.description.isEmpty {
+                    Text(item.description)
+                        .font(.caption)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Self.accessibilityLabel(item))
+    }
+
+    /// RN accessibilityLabelOf (`GoatBotSuggestTray.tsx:14-20`).
     static func accessibilityLabel(_ item: GoatBotSuggestion) -> String {
         if item.action != nil { return "\(item.label), \(item.description)" }
         switch item.kind {
+        case .bot: return "Tag bot \(item.label)"
         case .thread: return "Mention thread \(item.label)"
         case .machine: return "Mention machine \(item.label)"
-        case .command: return "Insert \(item.label)"
+        case .skill, .command: return "Insert \(item.label)"
+        }
+    }
+}
+
+/// RN `GoatBotTargetChip` (`GoatBotAnsweringChip.tsx:96-130`): `"To <bot>"` chip above the bot composer
+/// plus inline refusal notice when a hand-typed leading `@handle` matches no active bot.
+struct GoatBotTargetChipView: View {
+    @Environment(\.goatPalette) private var palette
+    let target: GoatBotComposerTarget?
+    let unknownHandle: String?
+    let onClear: () -> Void
+
+    var body: some View {
+        if target != nil || unknownHandle != nil {
+            VStack(alignment: .leading, spacing: 4) {
+                if let target {
+                    HStack(spacing: 4) {
+                        Text("To \(target.name)")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(palette.foreground.color)
+                            .lineLimit(1)
+                            .accessibilityLabel("Sending to \(target.name)")
+                        Button(action: onClear) {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(palette.iconMuted.color)
+                                .frame(
+                                    width: GoatTokens.Layout.minTouchTarget,
+                                    height: GoatTokens.Layout.minTouchTarget
+                                )
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Stop sending to \(target.name)")
+                    }
+                    .padding(.leading, 12)
+                    .background(palette.card.color, in: Capsule())
+                    .overlay(Capsule().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth))
+                }
+                if let unknownHandle {
+                    Text("No active bot is named \(unknownHandle). Pick one from the @ list.")
+                        .font(.caption)
+                        .foregroundStyle(palette.danger.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }

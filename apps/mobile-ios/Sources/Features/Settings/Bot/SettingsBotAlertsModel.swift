@@ -21,7 +21,7 @@ final class SettingsBotAlertsModel {
             error = nil
         } catch {
             computers = []
-            self.error = error.localizedDescription
+            self.error = SettingsBotErrorFormatter.message(error, fallback: error.localizedDescription)
         }
     }
 
@@ -34,7 +34,7 @@ final class SettingsBotAlertsModel {
             try await save(computerID, choice)
             await refresh()
         } catch {
-            self.error = error.localizedDescription
+            self.error = SettingsBotErrorFormatter.message(error, fallback: error.localizedDescription)
         }
         savingID = nil
     }

@@ -9,6 +9,7 @@ public protocol GoatBotClientCalls: Sendable {
     func goatBotLoadOlderChat(botID: String, chatID: String, before: UInt64) async throws -> GoatBotChatSnapshot
     func goatBotChatEvents(botID: String, chatID: String) -> AsyncThrowingStream<GoatBotStreamEvent, any Error>
     func goatBotSend(botID: String, chatID: String, text: String, attachments: [ComposerAttachmentItem], clientKey: String) async throws
+    func goatBotCancelQueued(botID: String, chatID: String, inputID: String) async throws
     func goatBotStopTurn(botID: String, chatID: String) async throws
     func goatBotResetSession(botID: String, chatID: String) async throws
     func goatBotResetMemory(botID: String) async throws
@@ -49,6 +50,9 @@ public extension GoatBotClientCalls {
     }
     func goatBotSend(botID: String, chatID: String, text: String, attachments: [ComposerAttachmentItem], clientKey: String) async throws {
         throw unattached("send")
+    }
+    func goatBotCancelQueued(botID: String, chatID: String, inputID: String) async throws {
+        throw unattached("cancelQueued")
     }
     func goatBotStopTurn(botID: String, chatID: String) async throws { throw unattached("stopTurn") }
     func goatBotResetSession(botID: String, chatID: String) async throws { throw unattached("resetSession") }
@@ -128,6 +132,9 @@ public struct ClientGoatBotFullService: GoatBotFullServicing {
     }
     public func send(botID: String, chatID: String, text: String, attachments: [ComposerAttachmentItem], clientKey: String) async throws {
         try await calls.goatBotSend(botID: botID, chatID: chatID, text: text, attachments: attachments, clientKey: clientKey)
+    }
+    public func cancelQueued(botID: String, chatID: String, inputID: String) async throws {
+        try await calls.goatBotCancelQueued(botID: botID, chatID: chatID, inputID: inputID)
     }
     public func stopTurn(botID: String, chatID: String) async throws { try await calls.goatBotStopTurn(botID: botID, chatID: chatID) }
     public func resetSession(botID: String, chatID: String) async throws {

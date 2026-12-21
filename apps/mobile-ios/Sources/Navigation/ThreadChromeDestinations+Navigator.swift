@@ -5,6 +5,7 @@ private enum ThreadSideChatInFlightGate {
     static var startingThreadIDs: Set<String> = []
     static var archivingThreadIDs: Set<String> = []
     static var backingThreadIDs: Set<String> = []
+    static var followingThreadIDs: Set<String> = []
 }
 
 @MainActor
@@ -21,10 +22,9 @@ extension ThreadChromeDestinations {
     /// Git's quick action, pull and default-branch confirmation come from the Git lane's `ThreadGitChromeBridge`
     /// (RN `ThreadGitControls.tsx:236-303`); View PR opens the in-app `.pullRequest` route once the chrome names
     /// the thread's project (`resolved(projectId:)`, RN `useOpenPullRequest`).
-    /// Side chat (`openSideChat`, `backToMainThread`, `archiveSideChat`) routes through `GoatCoreClientProtocol` +
-    /// `navigator.openLinkedThread` whenever a client and `.thread` route exist.
-    /// Still not routed here (no live iOS client RPC / sheet yet — never wire dead stubs): `followThread`,
-    /// `stopFollowing`, `openComputerUseHistory`.
+    /// Side chat (`openSideChat`, `backToMainThread`, `archiveSideChat`), Computer Use history (`openComputerUseHistory`),
+    /// and bot follow controls (`followThread`, `stopFollowing`) route through `GoatCoreClientProtocol` + `navigator`
+    /// whenever the supporting client capability and route exist.
     @MainActor
     static func routed(
         through navigator: GoatNavigator,
@@ -66,6 +66,12 @@ extension ThreadChromeDestinations {
                 return actions.openChangeRequest?(url) ?? false
             } : nil
         }
+        let computerUseHistory: (() -> Void)? = client.flatMap { client in
+            routedComputerUseHistory(through: navigator, thread: ref, client: client)
+        }
+        let followActions = client.map {
+            routedBotFollowActions(through: navigator, thread: ref, client: $0, onAlert: onAlert)
+        }
         var destinations = ThreadChromeDestinations(
             openReview: when(.threadReview(ref)),
             openGitOverview: when(.gitOverview(ref)),
@@ -89,6 +95,9 @@ extension ThreadChromeDestinations {
             openSideChat: sideChat?.openSideChat,
             backToMainThread: sideChat?.backToMainThread,
             archiveSideChat: sideChat?.archiveSideChat,
+            openComputerUseHistory: computerUseHistory,
+            followThread: followActions?.followThread,
+            stopFollowing: followActions?.stopFollowing,
             startNewTask: startNewTask ?? (
                 navigator.registry.canDraw(draft)
                     ? { navigator.selectDetail(.thread(.draft(GoatThreadDraft()))) }
@@ -285,6 +294,110 @@ extension ThreadChromeDestinations {
             )
             actions.mergeBack?(target)
         }
+    }
+
+    /// Routes "Computer use history" (`openComputerUseHistory`) to the thread-scoped
+    /// `SettingsComputerUseAndSkillsView` when the client supports `GoatSecondarySettingsClientProtocol`
+    /// and the Settings destination is registered.
+    @MainActor
+    static func routedComputerUseHistory(
+        through navigator: GoatNavigator,
+        thread ref: GoatThreadRef,
+        client: any GoatCoreClientProtocol
+    ) -> (() -> Void)? {
+        guard client is any GoatSecondarySettingsClientProtocol else { return nil }
+        let clientThreadID = resolvedClientThreadID(ref: ref, client: client)
+        let route = GoatRoute.settingsPage(
+            .settingsEnvironmentAgentBehavior,
+            GoatRouteParams([
+                "environmentId": ref.environmentId,
+                "threadId": clientThreadID,
+                "section": "computerUse",
+            ])
+        )
+        guard navigator.registry.canDraw(route) else { return nil }
+        return {
+            navigator.navigate(route)
+        }
+    }
+
+    /// Routes "Ask a bot to follow…" (`followThread`) and "Stop following" (`stopFollowing`) through
+    /// `GoatBotClientCalls` whenever the client exposes bot calls and the `.goatBot` route is registered.
+    @MainActor
+    static func routedBotFollowActions(
+        through navigator: GoatNavigator,
+        thread ref: GoatThreadRef,
+        client: any GoatCoreClientProtocol,
+        onAlert: (@MainActor (ThreadChromeAlert) -> Void)? = nil
+    ) -> (followThread: (() -> Void)?, stopFollowing: (() -> Void)?) {
+        guard let botClient = client as? any GoatBotClientCalls,
+              navigator.registry.canDraw(.goatBot())
+        else { return (nil, nil) }
+
+        let rawThreadID = HostScopedThreadID.rawThreadID(from: ref.threadId)
+        guard !rawThreadID.isEmpty else { return (nil, nil) }
+
+        func reportError(title: String, message: String) {
+            if let onAlert {
+                onAlert(ThreadChromeAlert(title: title, message: message))
+            } else {
+                ThreadGitActionFeedbackStore.shared.recordFailure(title: title, description: message, for: ref)
+            }
+        }
+
+        func dispatchFollow(stop: Bool) {
+            let gateKey = "\(stop ? "stop" : "follow"):\(ref.environmentId):\(rawThreadID)"
+            guard ThreadSideChatInFlightGate.followingThreadIDs.insert(gateKey).inserted else { return }
+            Task { @MainActor in
+                defer { ThreadSideChatInFlightGate.followingThreadIDs.remove(gateKey) }
+                do {
+                    let bots = try await botClient.goatBotList()
+                    let candidates = bots.filter { $0.isConnected && !$0.chats.isEmpty }
+                    // Never fall back to a bot on another computer (RN `cross_environment_follow` guardrail).
+                    let targetEnv = ref.environmentId.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let matchingEnvCandidates = targetEnv.isEmpty
+                        ? candidates
+                        : candidates.filter { $0.machineID == targetEnv }
+                    let preferred = matchingEnvCandidates.first(where: \.isMain)
+                        ?? matchingEnvCandidates.first
+                    guard let bot = preferred, let chat = bot.chats.first else {
+                        reportError(
+                            title: stop ? "Could not stop following" : "No bot available",
+                            message: "No connected bot is available on this computer."
+                        )
+                        return
+                    }
+                    let link = "[Thread](goat-thread://v1/\(rawThreadID))"
+                    let text = stop
+                        ? "Stop following this thread: \(link)"
+                        : "Please follow this thread and update me on important changes: \(link)"
+                    try await botClient.goatBotSend(
+                        botID: bot.id,
+                        chatID: chat.id,
+                        text: text,
+                        attachments: [],
+                        clientKey: "thread-follow-\(UUID().uuidString.lowercased())"
+                    )
+                    ThreadGitActionFeedbackStore.shared.recordSuccess(
+                        title: stop ? "Asked \(bot.name) to stop following" : "Asked \(bot.name) to follow",
+                        description: nil,
+                        for: ref
+                    )
+                } catch is CancellationError {
+                    return
+                } catch {
+                    reportError(
+                        title: stop ? "Could not stop following" : "Could not follow thread",
+                        message: error.localizedDescription
+                    )
+                }
+            }
+        }
+
+        return (
+            followThread: { dispatchFollow(stop: false) },
+            stopFollowing: { dispatchFollow(stop: true) }
+        )
     }
 
     private static func resolvedClientThreadID(

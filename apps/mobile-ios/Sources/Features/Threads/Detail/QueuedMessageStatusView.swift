@@ -44,39 +44,6 @@ public enum QueuedMessagePresentation {
     }
 }
 
-/// Renders the footer status ("Pending" vs formatted `createdAt`) and typed wait reason below a queued user message.
-public struct QueuedMessageStatusView: View {
-    @Environment(\.goatPalette) private var palette
-    public let entry: OutboxMessageEntry
-    public let acknowledged: Bool
-    public let onRetry: (() -> Void)?
-
-    public init(
-        entry: OutboxMessageEntry,
-        acknowledged: Bool = false,
-        onRetry: (() -> Void)? = nil
-    ) {
-        self.entry = entry
-        self.acknowledged = acknowledged
-        self.onRetry = onRetry
-    }
-
-    public var body: some View {
-        let metaColor = ThreadRNFeedStyle.footerSecondaryInk(for: palette).color
-        VStack(alignment: .trailing, spacing: 4) {
-            Text(QueuedMessagePresentation.statusLabel(for: entry, acknowledged: acknowledged))
-                .font(ThreadRNFeedStyle.footerTimestampFont)
-                .foregroundStyle(metaColor)
-                .goatTabularDigits()
-                .lineLimit(1)
-
-            if !acknowledged {
-                QueuedMessageWaitReasonView(entry: entry, onRetry: onRetry)
-            }
-        }
-    }
-}
-
 /// The wait reason under a queued message and, for a failed upload, Retry (RN PendingMessageWaitReason.tsx:62-139).
 /// The feed's message footer already shows "Pending", so the queued bubble adds only this.
 public struct QueuedMessageWaitReasonView: View {

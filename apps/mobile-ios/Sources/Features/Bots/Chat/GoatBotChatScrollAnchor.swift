@@ -47,6 +47,9 @@ struct GoatBotFeedAnchorState: Equatable, Sendable {
     /// True while an inline disclosure (`GoatBotStepsMarkView`, collapsible bubble, proposal details)
     /// is expanding or collapsing so geometry callbacks do not fight `UIScrollView` offset or cull rows.
     var isDisclosureSettling: Bool = false
+    /// True during a programmatic jump away from bottom (e.g. Find reveal) so initial near-bottom
+    /// animation frames do not re-latch `isFollowingBottom = true` (`P2-3`).
+    var isProgrammaticJumpSettling: Bool = false
     var disclosureSettleGeneration: UInt64 = 0
 
     mutating func beginLanding(key: String) -> Bool {
@@ -55,6 +58,7 @@ struct GoatBotFeedAnchorState: Equatable, Sendable {
         isFollowingBottom = true
         consecutiveUnsettledAnchors = 0
         isDisclosureSettling = false
+        isProgrammaticJumpSettling = false
         return true
     }
 
@@ -64,6 +68,7 @@ struct GoatBotFeedAnchorState: Equatable, Sendable {
         lastAnchoredKey = nil
         consecutiveUnsettledAnchors = 0
         isDisclosureSettling = false
+        isProgrammaticJumpSettling = false
         disclosureSettleGeneration &+= 1
     }
 
@@ -72,6 +77,7 @@ struct GoatBotFeedAnchorState: Equatable, Sendable {
     @discardableResult
     mutating func beginDisclosureToggle() -> UInt64 {
         isDisclosureSettling = true
+        isProgrammaticJumpSettling = false
         consecutiveUnsettledAnchors = 0
         disclosureSettleGeneration &+= 1
         return disclosureSettleGeneration
@@ -84,6 +90,22 @@ struct GoatBotFeedAnchorState: Equatable, Sendable {
         isDisclosureSettling = false
         consecutiveUnsettledAnchors = 0
         return isFollowingBottom && !userScrolling && !contentFits
+    }
+
+    /// Starts a programmatic jump away from bottom (e.g., Find reveal), holding `isFollowingBottom = false`
+    /// across the jump animation so early near-bottom frames do not re-latch bottom follow (`P2-3`).
+    @discardableResult
+    mutating func beginProgrammaticJump() -> UInt64 {
+        isFollowingBottom = false
+        isProgrammaticJumpSettling = true
+        consecutiveUnsettledAnchors = 0
+        disclosureSettleGeneration &+= 1
+        return disclosureSettleGeneration
+    }
+
+    mutating func finishProgrammaticJump(generation: UInt64) {
+        guard generation == disclosureSettleGeneration else { return }
+        isProgrammaticJumpSettling = false
     }
 
     /// Releases bottom-following before a programmatic jump up (such as tapping the `"N new messages"`
@@ -108,6 +130,9 @@ struct GoatBotFeedAnchorState: Equatable, Sendable {
         old: GoatBotFeedScrollGeometry?,
         new: GoatBotFeedScrollGeometry
     ) -> Bool {
+        if isProgrammaticJumpSettling {
+            return false
+        }
         if isDisclosureSettling {
             if new.contentFits {
                 isFollowingBottom = true

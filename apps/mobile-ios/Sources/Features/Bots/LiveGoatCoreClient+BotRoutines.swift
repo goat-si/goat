@@ -81,22 +81,20 @@ extension LiveGoatCoreClient {
         (try? Date(value, strategy: .iso8601))
     }
 
+    private func remoteRoutinePairingMessage(for target: ConfirmedBotTarget) -> String {
+        let state = botSettingsMachineSnapshot()
+        let home = resolveBotSettingsHomeState()
+        let label = botSettingsMachineLabel(for: target.botEnvironmentID, home: home, state: state)
+        return "Pair directly with \(label) to manage routines on that computer."
+    }
+
     public func goatBotLoadHome(botID: String) async throws -> GoatBotHomeSnapshot {
         let target = try confirmedBotTarget(botID, thread: nil)
         let env = target.transportEnvironmentID
-        let rows = try await routineRows(env)
-        _ = frames.botSettings.sessionStore.ingestRoutinesJSON(
-            environmentID: env,
-            rawJSON: LiveGoatCoreClientProjections.encodeJSON(["tasks": rows])
-        )
-        // RN botRoutines.ts:38-40: only include routines bound to this bot's session thread.
-        let matchingRows = rows.filter { row in
-            guard let bound = (row["boundThreadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !bound.isEmpty else {
-                return false
-            }
-            return bound == target.sessionThreadID || bound == target.threadID
-        }
+        let state = botSettingsMachineSnapshot()
+        let home = resolveBotSettingsHomeState()
+        let machineLabel = botSettingsMachineLabel(for: target.botEnvironmentID, home: home, state: state)
+
         let channels: GoatBotChannelsState
         do {
             switch try await loadBotSettingsChannels() {
@@ -111,32 +109,76 @@ extension LiveGoatCoreClient {
             }
         } catch is CancellationError { throw CancellationError() }
         catch { channels = .unreadable }
+
+        // Scheduled task frames (`list_scheduled_tasks` / `update_scheduled_task` / `run_scheduled_task` /
+        // `delete_scheduled_task` / `create_scheduled_task`) are 1-hop frames without a `machine` field.
+        // Never query or mutate routines on the secondary transport host for a remote Pool Hub bot (`S1-P1-4`).
+        if target.remoteMachine != nil {
+            let confirmedAfter = try confirmedBotTarget(botID, thread: nil)
+            guard confirmedAfter.asSettingsRef == target.asSettingsRef else { throw CancellationError() }
+            return GoatBotHomeSnapshot(
+                botID: botID,
+                machineLabel: machineLabel,
+                routines: [],
+                channels: channels,
+                routineAccess: .readOnly
+            )
+        }
+
+        let rows = try await routineRows(env)
+        _ = frames.botSettings.sessionStore.ingestRoutinesJSON(
+            environmentID: env,
+            rawJSON: LiveGoatCoreClientProjections.encodeJSON(["tasks": rows])
+        )
+        // RN botRoutines.ts:38-40: only include routines bound to this bot's session thread.
+        let matchingRows = rows.filter { row in
+            guard let bound = (row["boundThreadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !bound.isEmpty else {
+                return false
+            }
+            return bound == target.sessionThreadID || bound == target.threadID
+        }
         let confirmedAfter = try confirmedBotTarget(botID, thread: nil)
         guard confirmedAfter.asSettingsRef == target.asSettingsRef else { throw CancellationError() }
         let grant = frames.botSettings.snapshot(for: env)
         return GoatBotHomeSnapshot(botID: botID,
-            machineLabel: botSettingsDisplayName(for: target.botEnvironmentID, record: botSettingsMachineSnapshot().records[target.botEnvironmentID]),
+            machineLabel: machineLabel,
             routines: try matchingRows.map { try routine($0, environmentID: env) }, channels: channels,
             routineAccess: GoatBotRoutineAccess(crud: grant.mobileRoutineCrud, canWrite: grant.canManageAccount,
                                                 botThreadID: target.sessionThreadID))
     }
 
     public func goatBotSetRoutineEnabled(botID: String, routineID: String, enabled: Bool) async throws -> GoatBotRoutine {
-        let env = try confirmedBotTarget(botID, thread: nil).transportEnvironmentID
+        let target = try confirmedBotTarget(botID, thread: nil)
+        guard target.remoteMachine == nil else {
+            throw GoatCoreError.rpcFailure(message: remoteRoutinePairingMessage(for: target))
+        }
+        let env = target.transportEnvironmentID
         let result = try await changeEnabled(env, id: routineID, enabled: enabled)
         return try routine(result, environmentID: env)
     }
 
     public func goatBotRunRoutineNow(botID: String, routineID: String) async throws {
-        try await runScheduledTaskNow(environmentID: confirmedBotTarget(botID, thread: nil).transportEnvironmentID, taskID: routineID)
+        let target = try confirmedBotTarget(botID, thread: nil)
+        guard target.remoteMachine == nil else {
+            throw GoatCoreError.rpcFailure(message: remoteRoutinePairingMessage(for: target))
+        }
+        try await runScheduledTaskNow(environmentID: target.transportEnvironmentID, taskID: routineID)
     }
 
     public func goatBotDeleteRoutine(botID: String, routineID: String) async throws {
-        try await deleteRoutine(environmentID: confirmedBotTarget(botID, thread: nil).transportEnvironmentID, id: routineID)
+        let target = try confirmedBotTarget(botID, thread: nil)
+        guard target.remoteMachine == nil else {
+            throw GoatCoreError.rpcFailure(message: remoteRoutinePairingMessage(for: target))
+        }
+        try await deleteRoutine(environmentID: target.transportEnvironmentID, id: routineID)
     }
 
     public func goatBotUpsertCheckIn(botID: String, botThreadID: String, timeOfDay: String, weekdays: [Int]) async throws {
         let target = try confirmedBotTarget(botID, thread: botThreadID)
+        guard target.remoteMachine == nil else {
+            throw GoatCoreError.rpcFailure(message: remoteRoutinePairingMessage(for: target))
+        }
         let env = target.transportEnvironmentID
         guard frames.botSettings.snapshot(for: env).canManageRoutines else {
             throw GoatCoreError.rpcFailure(message: GoatBotRoutineCrudCopy.settingsWriteRequired)

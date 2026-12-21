@@ -28,7 +28,7 @@ final class SettingsBotProactiveModel {
                     canWrite: previous.canWrite, canOperate: previous.canOperate,
                     discordTokenConfigured: previous.discordTokenConfigured, settings: previous.settings, audit: previous.audit)
             } else { snapshot = nil }
-            self.error = "Couldn't load Proactive Bot settings. Try again."
+            self.error = SettingsBotErrorFormatter.message(error, fallback: "Couldn't load Proactive Bot settings. Try again.")
         }
     }
     func update(_ change: (inout SettingsBotProactiveSettings) -> Void) async {
@@ -36,7 +36,7 @@ final class SettingsBotProactiveModel {
         var next = snapshot.settings; change(&next)
         busy = true; error = nil; feedback = nil
         do { try await save(snapshot.environmentID, next); await refresh() }
-        catch { self.error = "Couldn't save Proactive Bot settings. Try again." }
+        catch { self.error = SettingsBotErrorFormatter.message(error, fallback: "Couldn't save Proactive Bot settings. Try again.") }
         busy = false
     }
     func saveTime(_ text: String) async {
@@ -50,7 +50,7 @@ final class SettingsBotProactiveModel {
         guard let snapshot, snapshot.connected, snapshot.canOperate, snapshot.settings.enabled, !busy else { return }
         busy = true; error = nil
         do { feedback = try await run(snapshot.environmentID); await refresh() }
-        catch { self.error = "Couldn't run the briefing. Try again." }
+        catch { self.error = SettingsBotErrorFormatter.message(error, fallback: "Couldn't run the briefing. Try again.") }
         busy = false
     }
     func setToken(_ value: String?) async -> Bool {
@@ -58,13 +58,13 @@ final class SettingsBotProactiveModel {
         busy = true; error = nil
         defer { busy = false }
         do { try await token(snapshot.environmentID, value); await refresh(); return true }
-        catch { self.error = "Couldn't update the Discord token. Try again."; return false }
+        catch { self.error = SettingsBotErrorFormatter.message(error, fallback: "Couldn't update the Discord token. Try again."); return false }
     }
     func unmuteSource(kind: String, sourceID: String) async {
         guard let snapshot, snapshot.connected, snapshot.canOperate, !busy else { return }
         busy = true; error = nil
         do { try await unmute(snapshot.environmentID, kind, sourceID); await refresh() }
-        catch { self.error = "Couldn't unmute this source. Try again." }
+        catch { self.error = SettingsBotErrorFormatter.message(error, fallback: "Couldn't unmute this source. Try again.") }
         busy = false
     }
 }

@@ -363,6 +363,7 @@ public enum ThreadHeaderLogic {
                 add(.openComputerUseHistory, ThreadMenuEntry(
                     id: "input-history",
                     title: isKo ? "컴퓨터 조작 기록" : "Computer use history",
+                    symbol: "desktopcomputer",
                     action: .openComputerUseHistory
                 ))
             }
@@ -370,11 +371,13 @@ public enum ThreadHeaderLogic {
                 add(.followThread, ThreadMenuEntry(
                     id: "bot-follow",
                     title: isKo ? "봇에게 팔로우 요청…" : "Ask a bot to follow…",
+                    symbol: "bell",
                     action: .followThread
                 ))
                 add(.stopFollowing, ThreadMenuEntry(
                     id: "bot-stop-following",
                     title: isKo ? "팔로우 중지" : "Stop following",
+                    symbol: "bell.slash",
                     action: .stopFollowing
                 ))
             }

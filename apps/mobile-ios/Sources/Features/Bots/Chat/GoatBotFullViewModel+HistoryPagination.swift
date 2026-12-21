@@ -265,6 +265,7 @@ extension GoatBotFullViewModel {
             liveStatus = phase
         case .turnRunning(let running):
             turnRunning = running
+            syncRunningProviderState(turnRunning: running, snapshotProviderInstanceID: nil)
             if running {
                 let readAt = now()
                 for idx in rows.indices.reversed() {

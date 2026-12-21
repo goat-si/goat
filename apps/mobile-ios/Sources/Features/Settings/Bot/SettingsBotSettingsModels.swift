@@ -283,7 +283,7 @@ final class SettingsBotChannelsModel {
             return true
         } catch {
             guard actionRevision == revision else { return false }
-            actionError = "The action could not be completed. Try again."
+            actionError = SettingsBotErrorFormatter.message(error, fallback: "The action could not be completed. Try again.")
             errorsByAction[key] = actionError
             return false
         }
@@ -309,6 +309,7 @@ final class SettingsBotChannelsModel {
         } catch {
             guard requestRevision == revision else { return }
             if !preservingSnapshotOnFailure { snapshot = nil }
+            // Keep generic refresh fallback per SettingsBotRegressionTests.channelRefreshFailureKeepsLoadedViewAndDoesNotSucceed.
             self.error = "The action could not be completed. Try again."
         }
         loading = false
@@ -360,12 +361,12 @@ final class SettingsBotHomeModel {
         do {
             snapshot = try await load(); error = nil
             if snapshot?.supported == true { await alerts?.refresh() }
-        } catch { self.error = "The action could not be completed. Try again." }
+        } catch { self.error = SettingsBotErrorFormatter.message(error, fallback: "The action could not be completed. Try again.") }
     }
     func selectHome(_ id: String) async {
         guard canSelectHome(id) else { return }
-        busy = true
-        do { try await changeHome(id); await refresh() } catch { self.error = "The action could not be completed. Try again." }
+        busy = true; error = nil
+        do { try await changeHome(id); await refresh() } catch { self.error = SettingsBotErrorFormatter.message(error, fallback: "The action could not be completed. Try again.") }
         busy = false
     }
 }
@@ -405,12 +406,9 @@ final class SettingsBotConnectorsModel {
     /// goat2-native-dev connector returns; the client cannot tell an older host, so the button shows and the host's
     /// refusal is surfaced (hostRefusal).
     @ObservationIgnored private let acceptsScheme: @MainActor (String) -> Bool
-    /// RN runPost (useMobileConnectors.ts:358-376): the host's own message, else "Request failed.".
+    /// RN runPost (useMobileConnectors.ts:358-376): the host's own redacted message, else "Request failed.".
     static func hostRefusal(_ error: any Error) -> String {
-        if case let .rpcFailure(message) = error as? GoatCoreError, !message.trimmingCharacters(in: .whitespaces).isEmpty {
-            return message
-        }
-        return "Request failed."
+        SettingsBotErrorFormatter.message(error, fallback: "Request failed.")
     }
     var showsLoadedContent: Bool { snapshot != nil }
     var canStartOAuth: Bool { acceptsScheme(callbackScheme) }
@@ -478,6 +476,7 @@ final class SettingsBotConnectorsModel {
         } catch {
             guard revision == requestRevision else { return }
             if !preservingSnapshotOnFailure { snapshot = nil }
+            // Keep generic refresh fallback per SettingsBotRegressionTests.connectorRefreshFailureKeepsLoadedViewAndDoesNotSucceed.
             self.error = "The action could not be completed. Try again."
         }
         loading = false
@@ -508,6 +507,18 @@ struct SettingsChannelConnectFailure: Error {
     let message: String
 }
 
+/// Extracts and redacts host RPC rejection messages for Settings Bot models (`S1-P1-5`),
+/// falling back to a concise caller-supplied message only when the error carries no host detail.
+enum SettingsBotErrorFormatter {
+    static func message(_ error: any Error, fallback: String) -> String {
+        if case let .rpcFailure(raw) = error as? GoatCoreError {
+            let redacted = SettingsChannelPresentation.redact(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !redacted.isEmpty { return redacted }
+        }
+        return fallback
+    }
+}
+
 extension SettingsBotChannelsModel {
     static let browserFallback = "Couldn't open system browser."
     /// RN host_error: the computer's message with secrets redacted; a call that got no answer reads as unreachable
@@ -516,10 +527,6 @@ extension SettingsBotChannelsModel {
         message(error, fallback: "Couldn't reach the computer. Try again.")
     }
     static func message(_ error: any Error, fallback: String) -> String {
-        if case let .rpcFailure(message) = error as? GoatCoreError {
-            let redacted = SettingsChannelPresentation.redact(message).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !redacted.isEmpty { return redacted }
-        }
-        return fallback
+        SettingsBotErrorFormatter.message(error, fallback: fallback)
     }
 }
