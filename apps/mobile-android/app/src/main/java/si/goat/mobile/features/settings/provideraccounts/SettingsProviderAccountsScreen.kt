@@ -32,7 +32,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
@@ -67,9 +66,9 @@ internal fun SettingsProviderAccountsScreen(
     routeEnvironmentId: String? = null,
     modifier: Modifier = Modifier,
 ) {
-    val authClient = remember(viewModel) { viewModel.resolveProviderAuthClient() }
-    val scope = rememberCoroutineScope()
-    val controller = remember(authClient) { authClient?.let { ProviderAuthController(it, scope) } }
+    // Re-check lazily when loadState advances (e.g., after CutoverGatedGoatCoreClient creates LiveGoatCoreClient);
+    // SettingsSuiteViewModel caches the controller on viewModelScope so it survives config changes.
+    val controller = remember(viewModel, suiteState.loadState) { viewModel.providerAuthController() }
     val colors = GoatTheme.colors
 
     if (controller == null) {
@@ -497,29 +496,31 @@ private fun ProviderInteractionBody(
             }
         }
         is ProviderAuthInteraction.Credentials -> {
-            for (field in interaction.fields) {
-                OutlinedTextField(
-                    value = drafts[field.name].orEmpty(),
-                    onValueChange = { controller.updateDraftValue(environmentId, provider.instanceId, field.name, it) },
-                    label = { Text(field.label) },
+            if (flow.isActive) {
+                for (field in interaction.fields) {
+                    OutlinedTextField(
+                        value = drafts[field.name].orEmpty(),
+                        onValueChange = { controller.updateDraftValue(environmentId, provider.instanceId, field.name, it) },
+                        label = { Text(field.label) },
+                        enabled = !busy,
+                        singleLine = true,
+                        visualTransformation = if (field.secret) PasswordVisualTransformation() else VisualTransformation.None,
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.None,
+                            autoCorrectEnabled = false,
+                            keyboardType = if (field.secret) KeyboardType.Password else KeyboardType.Ascii,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Button(
+                    onClick = { controller.submitCredentials(environmentId, provider) },
                     enabled = !busy,
-                    singleLine = true,
-                    visualTransformation = if (field.secret) PasswordVisualTransformation() else VisualTransformation.None,
-                    keyboardOptions = KeyboardOptions(
-                        capitalization = KeyboardCapitalization.None,
-                        autoCorrectEnabled = false,
-                        keyboardType = if (field.secret) KeyboardType.Password else KeyboardType.Ascii,
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            Button(
-                onClick = { controller.submitCredentials(environmentId, provider) },
-                enabled = !busy,
-                colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
-                modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
-            ) {
-                Text("Connect")
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
+                    modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+                ) {
+                    Text("Connect")
+                }
             }
         }
         else -> Unit
@@ -542,7 +543,7 @@ private fun ProviderInteractionBody(
         }
     }
 
-    if (flow.isActive && flow.flowId != null && flow.acceptsCallback && !signInUrl.isNullOrBlank()) {
+    if (flow.isActive && flow.flowId != null && flow.acceptsCallback) {
         val callbackDraft = drafts[ProviderAuthController.FIELD_CALLBACK].orEmpty()
         OutlinedTextField(
             value = callbackDraft,

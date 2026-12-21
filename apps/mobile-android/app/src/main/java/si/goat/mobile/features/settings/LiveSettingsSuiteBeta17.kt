@@ -7,6 +7,7 @@ import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.persistence.HotShellOverlayGoatCoreClient
 import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.features.settings.notifications.SettingsPreviewSuppression
@@ -47,7 +48,7 @@ internal object LiveSettingsBeta17Registry {
 
     fun onClientAttached(client: GoatCoreClient) {
         ProviderAuthClientRegistry.onClientAttached(client)
-        cutoverWrapperRef = if (client is CutoverGatedGoatCoreClient) {
+        cutoverWrapperRef = if (client is CutoverGatedGoatCoreClient || client is HotShellOverlayGoatCoreClient) {
             WeakReference(client.settingsSuite)
         } else {
             null

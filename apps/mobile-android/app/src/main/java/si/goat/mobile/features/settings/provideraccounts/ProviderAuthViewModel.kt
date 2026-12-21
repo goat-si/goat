@@ -209,13 +209,12 @@ class ProviderAuthController(
     ) {
         val key = accountKey(environmentId, instanceId)
         if (key in _uiState.value.busyKeys) return
-        _uiState.update { it.copy(busyKeys = it.busyKeys + key, errorByKey = it.errorByKey - key) }
+        // Wipe ephemeral credentials/terminal input immediately before awaiting the RPC.
+        _uiState.update { it.copy(busyKeys = it.busyKeys + key, draftValuesByKey = it.draftValuesByKey - key, errorByKey = it.errorByKey - key) }
         scope.launch {
             try {
                 when (val res = client.respondProviderAuth(environmentId, instanceId, flowId, interactionId, response)) {
-                    is CoreValueResult.Success -> _uiState.update {
-                        it.copy(draftValuesByKey = it.draftValuesByKey - key, errorByKey = it.errorByKey - key)
-                    }
+                    is CoreValueResult.Success -> _uiState.update { it.copy(errorByKey = it.errorByKey - key) }
                     is CoreValueResult.Failure -> _uiState.update {
                         it.copy(errorByKey = it.errorByKey + (key to res.message.ifBlank { LiveProviderAuthClient.MSG_UPDATE_FAILED }))
                     }
@@ -232,13 +231,12 @@ class ProviderAuthController(
         val key = accountKey(environmentId, provider.instanceId)
         val callbackUrl = _uiState.value.draftValuesByKey[key]?.get(FIELD_CALLBACK).orEmpty().trim()
         if (callbackUrl.isEmpty() || key in _uiState.value.busyKeys) return
-        _uiState.update { it.copy(busyKeys = it.busyKeys + key, errorByKey = it.errorByKey - key) }
+        // Wipe callback URL containing OAuth code immediately before awaiting the RPC.
+        _uiState.update { it.copy(busyKeys = it.busyKeys + key, draftValuesByKey = it.draftValuesByKey - key, errorByKey = it.errorByKey - key) }
         scope.launch {
             try {
                 when (val res = client.completeProviderAuth(environmentId, provider.instanceId, flowId, callbackUrl)) {
-                    is CoreValueResult.Success -> _uiState.update {
-                        it.copy(draftValuesByKey = it.draftValuesByKey - key, errorByKey = it.errorByKey - key)
-                    }
+                    is CoreValueResult.Success -> _uiState.update { it.copy(errorByKey = it.errorByKey - key) }
                     is CoreValueResult.Failure -> _uiState.update {
                         it.copy(errorByKey = it.errorByKey + (key to res.message.ifBlank { LiveProviderAuthClient.MSG_UPDATE_FAILED }))
                     }
@@ -253,13 +251,12 @@ class ProviderAuthController(
         val flowId = provider.effectiveAuthState.flowId ?: return
         val key = accountKey(environmentId, provider.instanceId)
         if (key in _uiState.value.busyKeys) return
-        _uiState.update { it.copy(busyKeys = it.busyKeys + key, errorByKey = it.errorByKey - key) }
+        // Wipe any unsent drafts immediately upon cancellation.
+        _uiState.update { it.copy(busyKeys = it.busyKeys + key, draftValuesByKey = it.draftValuesByKey - key, errorByKey = it.errorByKey - key) }
         scope.launch {
             try {
                 when (val res = client.cancelProviderAuth(environmentId, provider.instanceId, flowId)) {
-                    is CoreValueResult.Success -> _uiState.update {
-                        it.copy(draftValuesByKey = it.draftValuesByKey - key, errorByKey = it.errorByKey - key)
-                    }
+                    is CoreValueResult.Success -> _uiState.update { it.copy(errorByKey = it.errorByKey - key) }
                     is CoreValueResult.Failure -> _uiState.update {
                         it.copy(errorByKey = it.errorByKey + (key to res.message.ifBlank { LiveProviderAuthClient.MSG_UPDATE_FAILED }))
                     }

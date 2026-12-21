@@ -56,7 +56,10 @@ internal class LiveGoatCoreClientUsageAndCatalog(
         val providersArr = root.optJSONArray("providers") ?: return
         val targetEnv = root.optJSONObject("machine")?.optNonNullString("nodeId")?.trim()
             ?.takeIf { it.isNotEmpty() } ?: environmentId
-        providerAccountsStore.receiveProvidersFrame(targetEnv, root)
+        // Paired phones manage directly paired host providers only (iOS LiveGoatCoreClient+ProviderAccounts.swift:229).
+        if (root.isNull("machine")) {
+            providerAccountsStore.receiveProvidersFrame(environmentId, root)
+        }
         val instanceMap = LinkedHashMap<String, String>()
         val instancesMap = HashMap<String, LinkedHashSet<String>>()
         val modelOptions = ArrayList<ComposerModelOption>()

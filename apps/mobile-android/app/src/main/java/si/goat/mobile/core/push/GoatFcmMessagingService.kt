@@ -151,9 +151,9 @@ object GoatPushMessageHandler {
         val kind = payload["kind"]?.trim()?.lowercase().orEmpty()
         if (kind == "settings_test") return
         val deepLinkUrl = GoatDeepLink.buildNotificationDeepLinkUrl(payload) ?: return
-        val envId = listOf("environmentId", "environment_id", "machineId", "machine_id", "nodeId", "node_id")
+        val realEnvId = listOf("environmentId", "environment_id", "machineId", "machine_id", "nodeId", "node_id")
             .firstNotNullOfOrNull { key -> payload[key]?.trim()?.takeIf { it.isNotEmpty() } }
-            ?: "fcm"
+        val envId = realEnvId ?: "fcm"
         val threadId = listOf("threadId", "thread_id", "taskId", "task_id")
             .firstNotNullOfOrNull { key -> payload[key]?.trim()?.takeIf { it.isNotEmpty() } }
         val eventId = listOf("eventId", "event_id", "google.message_id")
@@ -174,6 +174,7 @@ object GoatPushMessageHandler {
             .put("kind", alertKind)
             .put("resolvedDeepLink", deepLinkUrl)
             .apply {
+                if (realEnvId == null) put("syntheticEnv", true)
                 threadId?.let { put("threadId", it) }
                 listOf("botId", "bot_id").firstNotNullOfOrNull { payload[it]?.trim()?.takeIf(String::isNotEmpty) }
                     ?.let { put("botId", it) }

@@ -6,9 +6,12 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.persistence.HotShellOverlayGoatCoreClient
 import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
@@ -73,8 +76,6 @@ interface ProviderAuthClient {
         const val METHOD_PROVIDER_AUTH_LOGOUT: String = "provider_auth_logout"
         const val METHOD_REFRESH_PROVIDERS: String = "refresh_providers"
         const val CAPABILITY_PROVIDER_AUTH: String = "provider_auth"
-        const val CAPABILITY_REMOTE_PROVIDER_FLOWS: String = "remote_provider_flows"
-        const val CAPABILITY_REMOTE_SETTINGS: String = "remote_settings"
     }
 }
 
@@ -104,11 +105,7 @@ internal class LiveProviderAccountsStore {
             val existing = entriesByEnv[environmentId] ?: return
             entriesByEnv[environmentId] = existing.map { record ->
                 if (record.instanceId == instanceId) {
-                    val nextStatus = when (authState.phase) {
-                        ProviderAuthPhase.SUCCEEDED -> "authenticated"
-                        ProviderAuthPhase.IDLE -> if (record.authStatus == "authenticated" && authState.flowId == null) record.authStatus else record.authStatus
-                        else -> record.authStatus
-                    }
+                    val nextStatus = if (authState.phase == ProviderAuthPhase.SUCCEEDED) "authenticated" else record.authStatus
                     record.copy(authStatus = nextStatus, authFlow = authState)
                 } else {
                     record
@@ -158,6 +155,15 @@ internal class LiveProviderAuthClient(
     private val _environments = MutableStateFlow<Map<String, ProviderEnvironmentSnapshot>>(emptyMap())
     override val environments: StateFlow<Map<String, ProviderEnvironmentSnapshot>> = _environments.asStateFlow()
 
+    init {
+        syncSnapshots()
+        runtime.scope.launch {
+            combine(store.version, runtime.workspaceFlow) { _, _ -> Unit }.collect {
+                syncSnapshots()
+            }
+        }
+    }
+
     private fun freshCid(): String = "crq-${UUID.randomUUID()}"
 
     fun syncSnapshots(): Map<String, ProviderEnvironmentSnapshot> {
@@ -190,16 +196,8 @@ internal class LiveProviderAuthClient(
 
     private fun canManageProvidersOn(targetEnvId: String): Boolean {
         val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(targetEnvId)
-        if (transportEnv.isNullOrBlank()) return false
-        if (!runtime.frames.hostSupportsCapability(transportEnv, ProviderAuthClient.CAPABILITY_PROVIDER_AUTH)) {
-            return false
-        }
-        if (machineRef != null) {
-            if (!runtime.frames.hostSupportsCapability(transportEnv, ProviderAuthClient.CAPABILITY_REMOTE_PROVIDER_FLOWS)) {
-                return false
-            }
-        }
-        return true
+        if (transportEnv.isNullOrBlank() || machineRef != null) return false
+        return runtime.frames.hostSupportsCapability(transportEnv, ProviderAuthClient.CAPABILITY_PROVIDER_AUTH)
     }
 
     override suspend fun refreshProviders(
@@ -347,14 +345,7 @@ internal class LiveProviderAuthClient(
             return CoreValueResult.Failure(MSG_DESKTOP_ONLY, isUnavailable = true)
         }
         if (machineRef != null) {
-            val requiredCap = if (method == ProviderAuthClient.METHOD_PROVIDER_AUTH_LOGOUT) {
-                ProviderAuthClient.CAPABILITY_REMOTE_SETTINGS
-            } else {
-                ProviderAuthClient.CAPABILITY_REMOTE_PROVIDER_FLOWS
-            }
-            if (!runtime.frames.hostSupportsCapability(transportEnv, requiredCap)) {
-                return CoreValueResult.Failure(MSG_PROVIDER_UNAVAILABLE, isUnavailable = true)
-            }
+            return CoreValueResult.Failure(MSG_PROVIDER_UNAVAILABLE, isUnavailable = true)
         }
         val entry = store.entries(envId)?.firstOrNull { it.instanceId == instId }
             ?: return CoreValueResult.Failure(MSG_PROVIDER_UNAVAILABLE, isUnavailable = true)
@@ -557,7 +548,11 @@ internal object ProviderAuthClientRegistry {
     }
 
     fun onClientAttached(client: GoatCoreClient) {
-        cutoverWrapperRef = if (client is CutoverGatedGoatCoreClient) WeakReference(client.settingsSuite) else null
+        cutoverWrapperRef = if (client is CutoverGatedGoatCoreClient || client is HotShellOverlayGoatCoreClient) {
+            WeakReference(client.settingsSuite)
+        } else {
+            null
+        }
         (client.settingsSuite as? LiveSettingsSuiteService)?.let(::registerLiveService)
     }
 
@@ -574,7 +569,7 @@ internal object ProviderAuthClientRegistry {
     fun resolveForClient(client: GoatCoreClient): ProviderAuthClient? = when (client) {
         is LiveGoatCoreClient -> resolve(client.settingsSuite)
         is PreviewGoatCoreClient -> previewSingleton
-        is CutoverGatedGoatCoreClient -> {
+        is CutoverGatedGoatCoreClient, is HotShellOverlayGoatCoreClient -> {
             onClientAttached(client)
             resolve(client.settingsSuite)
         }

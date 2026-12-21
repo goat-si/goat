@@ -153,11 +153,15 @@ internal class LiveCloudAndNewTaskCalls(
         if (cleanEnv.isEmpty() || cleanAccount.isEmpty()) {
             return CoreValueResult.Failure("Provider account is required to redeem a reset credit.")
         }
+        val sourceMatch = parseUsageLimitSourceTarget(cleanAccount)
+        if (sourceMatch != null && cleanCredit == null) {
+            return CoreValueResult.Failure("A reset credit identifier is required for this account.")
+        }
         val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(cleanEnv)
         if (transportEnv.isNullOrBlank()) {
             return CoreValueResult.Failure("Host is not connected.", isUnavailable = true)
         }
-        val params = buildConsumeResetCreditParams(cleanAccount, cleanCredit, machineRef)
+        val params = buildConsumeResetCreditParams(cleanAccount, cleanCredit, sourceMatch, machineRef)
         return when (val res = runtime.performCanonicalRpc(transportEnv, METHOD_PROVIDER_CONSUME_RESET_CREDIT, params, freshCid())) {
             is CoreValueResult.Failure -> {
                 val code = res.errorCode?.trim()?.lowercase().orEmpty()
@@ -181,9 +185,9 @@ internal class LiveCloudAndNewTaskCalls(
     private fun buildConsumeResetCreditParams(
         accountId: String,
         creditId: String?,
+        sourceMatch: Pair<String, String>?,
         machineRef: JSONObject?,
     ): JSONObject {
-        val sourceMatch = parseUsageLimitSourceTarget(accountId)
         val params = JSONObject()
         if (sourceMatch != null && creditId != null) {
             params.put("sourceId", sourceMatch.first)

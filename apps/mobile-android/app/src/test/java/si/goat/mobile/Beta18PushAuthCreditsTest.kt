@@ -6,6 +6,8 @@ import android.content.Context
 import android.os.Bundle
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -16,15 +18,21 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import si.goat.mobile.app.CutoverMigrationState
+import si.goat.mobile.core.auth.NotificationPrivacyMode
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
+import si.goat.mobile.core.persistence.HotShellOverlayGoatCoreClient
 import si.goat.mobile.core.push.GoatPushMessageHandler
+import si.goat.mobile.core.push.PhoneAlertPoster
+import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
@@ -32,6 +40,8 @@ import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.features.artifacts.parseArtifactViewerRoute
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.library.projects.ApprovalCodec
+import si.goat.mobile.features.settings.LiveSettingsSuiteRuntimeBindings
+import si.goat.mobile.features.settings.SettingsSuiteViewModel
 import si.goat.mobile.features.settings.provideraccounts.LiveProviderAuthClient
 import si.goat.mobile.features.settings.provideraccounts.PreviewProviderAuthClient
 import si.goat.mobile.features.settings.provideraccounts.ProviderAuthClient
@@ -156,15 +166,26 @@ class Beta18PushAuthCreditsTest {
             GoatDeepLink.parse(relUrl!!),
         )
 
-        // Blocked external approval / dangerous schemes must FAIL CLOSED (no fallback to threadId!)
+        // Blocked external approval / dangerous schemes / Expo / foreign native flavor schemes must FAIL CLOSED
+        val foreignScheme = (setOf("goat2-native", "goat2-native-dev") - BuildConfig.APP_SCHEME).first()
         for (bad in listOf(
             "goat2://approve/secret-token",
             "goat2://mesh-join?code=abc",
+            "goat2://web-login?session=1",
             "goat2://oauth/callback?state=s",
+            "goat2://oauth/connector-callback?state=s",
+            "goat2://settings/auth",
+            "goat2://settings/waitlist",
+            "goat2://expo-development-client/?url=http://localhost",
+            "goat2://expo-sharing?uri=file:///etc/passwd",
+            "goat2://host/--/approve/secret",
+            "$foreignScheme://threads/env-1/t-9",
             "javascript:alert(1)",
             "https://evil.example/threads/env-1/t-1",
             "//evil.example/threads/env-1/t-1",
             "/../approve/token",
+            "goat2://user@threads/env-1/t-9",
+            "goat2:threads/env-1/t-9",
         )) {
             val blocked = GoatPushMessageHandler.extractDeepLinkFromPushExtras(
                 Bundle().apply {
@@ -176,24 +197,76 @@ class Beta18PushAuthCreditsTest {
             assertNull("Dangerous/blocked deepLink '$bad' must fail closed", blocked)
         }
 
-        // Silent dismiss returns null
-        assertNull(
-            GoatPushMessageHandler.extractDeepLinkFromPushExtras(
-                Bundle().apply {
-                    putString("kind", "dismiss")
-                    putString("environmentId", "env-1")
-                    putString("threadId", "t-9")
-                },
-            ),
+        // Valid extended RN routes & owner/repo PR slugs pass explicit URL validation
+        for (good in listOf(
+            "/artifacts/env-1/art-9?version=2",
+            "/library",
+            "/handoffs",
+            "/pull-requests/env-1/proj-1/goat-si%2Fgoat/42",
+            "goat2://artifacts/env-1/art-9",
+            "goat2://threads/env-1/t-9/pull-requests",
+        )) {
+            val validUrl = GoatPushMessageHandler.extractDeepLinkFromPushExtras(
+                Bundle().apply { putString("url", good) },
+            )
+            assertNotNull("Valid extended route '$good' must be accepted", validUrl)
+            assertNotNull("Valid extended route '$good' must parse via GoatDeepLink.parse", GoatDeepLink.parse(validUrl!!))
+        }
+
+        // Real GitHub owner/repo slug in structured PR push
+        val slashRepoPr = GoatPushMessageHandler.extractDeepLinkFromPushExtras(
+            Bundle().apply {
+                putString("kind", "pr")
+                putString("machineId", "env-1")
+                putString("projectId", "proj-1")
+                putString("repository", "goat-si/goat")
+                putString("prNumber", "6974")
+            },
         )
-        assertNull(
-            GoatPushMessageHandler.extractDeepLinkFromPushExtras(
-                Bundle().apply {
-                    putString("reason", "request_resolved")
-                    putString("environmentId", "env-1")
-                    putString("threadId", "t-9")
-                },
-            ),
+        assertEquals(
+            GoatDeepLink.Detail(GoatRoute.PullRequest("env-1", "proj-1", "goat-si/goat", 6974)),
+            GoatDeepLink.parse(slashRepoPr!!),
+        )
+
+        // Silent dismiss returns null for dismiss, request_resolved, and thread_read
+        for (dismissBundle in listOf(
+            Bundle().apply { putString("kind", "dismiss"); putString("environmentId", "env-1"); putString("threadId", "t-9") },
+            Bundle().apply { putString("reason", "request_resolved"); putString("environmentId", "env-1"); putString("threadId", "t-9") },
+            Bundle().apply { putString("reason", "thread_read"); putString("environmentId", "env-1"); putString("threadId", "t-9") },
+        )) {
+            assertNull("Silent dismiss payload must never navigate", GoatPushMessageHandler.extractDeepLinkFromPushExtras(dismissBundle))
+        }
+
+        // FULL-privacy headings for decision and handoff use "Needs you", not "Finished"
+        val manager = context.getSystemService(NotificationManager::class.java)!!
+        manager.cancelAll()
+        val poster = PhoneAlertPoster(context, foreground = { false })
+        poster.onFrame(
+            "env-1",
+            """{"type":"phone_alert","eventId":"ev-dec-full","kind":"decision","requestId":"r-1","preview":"Approve deploy?","viaPush":false}""",
+            NotificationPrivacyMode.FULL,
+        )
+        poster.onFrame(
+            "env-1",
+            """{"type":"phone_alert","eventId":"ev-hnd-full","kind":"handoff","requestId":"r-2","preview":"Finish 2FA","viaPush":false}""",
+            NotificationPrivacyMode.FULL,
+        )
+        val decTitle = manager.activeNotifications.single { it.tag.endsWith("ev-dec-full") }.notification.extras.getString("android.title")
+        val hndTitle = manager.activeNotifications.single { it.tag.endsWith("ev-hnd-full") }.notification.extras.getString("android.title")
+        assertEquals("Needs you", decTitle)
+        assertEquals("Needs you", hndTitle)
+
+        // Push without environmentId must NOT leak synthetic "fcm" into PendingIntent URI
+        manager.cancelAll()
+        GoatPushMessageHandler.isAppInForeground = { false }
+        GoatPushMessageHandler.onPushData(
+            context,
+            mapOf("kind" to "decision", "requestId" to "req-no-env", "eventId" to "ev-no-env"),
+        )
+        val noEnvIntent = shadowOf(manager.activeNotifications.single().notification.contentIntent).savedIntent
+        assertFalse(
+            "Synthetic fcm tag must never be synthesized as environmentId in tap URI: ${noEnvIntent.dataString}",
+            noEnvIntent.dataString.orEmpty().contains("environmentId=fcm"),
         )
 
         // PR push using machineId
@@ -532,6 +605,85 @@ class Beta18PushAuthCreditsTest {
         )
         assertTrue(controller.uiState.value.environments["preview-mac"]!!.providers.first { it.instanceId == "claude" }.isSignedIn)
 
+        // Verify failed submit, cancelSignIn, flow-change, and clearAllDrafts wipe secrets immediately
+        val liveController = ProviderAuthController(auth, backgroundScope)
+        runCurrent()
+        val liveCodex = liveController.uiState.value.environments["env-1"]!!.providers.single()
+        liveController.updateDraftValue("env-1", "codex", "token", "sk-live-FAILED-SECRET")
+        liveController.submitCredentials("env-1", liveCodex)
+        runCurrent()
+        assertTrue(
+            "Credentials draft must be wiped even when provider_auth_respond fails",
+            liveController.uiState.value.draftValuesByKey[ProviderAuthController.accountKey("env-1", "codex")].isNullOrEmpty(),
+        )
+        liveController.updateDraftValue("env-1", "codex", ProviderAuthController.FIELD_CALLBACK, "http://localhost:1455?code=CANCEL_ME")
+        liveController.cancelSignIn("env-1", liveCodex)
+        runCurrent()
+        assertTrue(
+            "Callback draft must be wiped on cancelSignIn even when RPC fails",
+            liveController.uiState.value.draftValuesByKey[ProviderAuthController.accountKey("env-1", "codex")].isNullOrEmpty(),
+        )
+        liveController.updateDraftValue("env-1", "codex", "token", "sk-before-flow-change")
+        // Reactive inbound HostFrame::Providers advances flow without manual syncNow() and wipes drafts
+        bridge.emitInboundFrame(
+            "env-1",
+            "sock-1",
+            providersFrameJson(
+                authFlow = JSONObject()
+                    .put("instanceId", "codex")
+                    .put("phase", "waiting")
+                    .put("flowId", "flow-next")
+                    .put("interaction", JSONObject().put("type", "terminal").put("id", "int-term").put("output", "Prompt").put("acceptsCallback", true)),
+            ),
+        )
+        runCurrent()
+        assertEquals("flow-next", liveController.uiState.value.environments["env-1"]!!.providers.single().effectiveAuthState.flowId)
+        assertTrue(
+            "Host-driven flow transition must reactively update controller and wipe stale drafts",
+            liveController.uiState.value.draftValuesByKey[ProviderAuthController.accountKey("env-1", "codex")].isNullOrEmpty(),
+        )
+        liveController.updateDraftValue("env-1", "codex", ProviderAuthController.FIELD_TERMINAL, "ephemeral-otp")
+        liveController.clearAllDrafts()
+        assertTrue(liveController.uiState.value.draftValuesByKey.isEmpty())
+
+        // Verify HotShellOverlayGoatCoreClient + CutoverGatedGoatCoreClient TRUE lazy resolution & caching
+        ProviderAuthClientRegistry.resetForTesting()
+        var lazyLive: LiveGoatCoreClient? = null
+        val cutoverState = MutableStateFlow<CutoverMigrationState>(CutoverMigrationState.Pending)
+        val gated = CutoverGatedGoatCoreClient(
+            penChannel = PenChannel.RELEASE,
+            cutoverState = cutoverState,
+            underlyingProvider = {
+                lazyLive ?: LiveGoatCoreClient(
+                    penChannel = PenChannel.RELEASE,
+                    bridge = bridge,
+                    ioDispatcher = dispatcher,
+                    alertContext = context,
+                ).also { lazyLive = it }
+            },
+            scope = backgroundScope,
+            ioDispatcher = dispatcher,
+        )
+        val overlay = HotShellOverlayGoatCoreClient(
+            gated = gated,
+            cutoverState = cutoverState,
+            hotShellWorkspace = MutableStateFlow(null),
+            scope = backgroundScope,
+            dispatcher = dispatcher,
+        )
+        LiveSettingsSuiteRuntimeBindings.attach(context, overlay)
+        val settingsVm = SettingsSuiteViewModel(service = overlay.settingsSuite)
+        assertNull("Before lazy cutover resolves, controller must remain null (fail closed)", settingsVm.providerAuthController())
+        cutoverState.value = CutoverMigrationState.NoLegacyData
+        overlay.settingsSuite.loadSnapshot()
+        runCurrent()
+        val resolvedFromOverlay = overlay.providerAuthClient()
+        assertNotNull("HotShellOverlayGoatCoreClient must resolve ProviderAuthClient after lazy cutover", resolvedFromOverlay)
+        val c1 = settingsVm.providerAuthController()
+        val c2 = settingsVm.providerAuthController()
+        assertNotNull("SettingsSuiteViewModel must resolve ProviderAuthController for HotShellOverlayGoatCoreClient", c1)
+        assertSame("SettingsSuiteViewModel must cache ProviderAuthController across recompositions", c1, c2)
+
         // Verify ANSI stripping and safe HTTP URL validation
         assertEquals("Paste code: ", ProviderAuthWireCodec.stripAnsi("\u001B[32mPaste code:\u001B[0m "))
         assertNull(ProviderAuthWireCodec.parseSafeHttpUrl("javascript:alert(1)"))
@@ -660,17 +812,41 @@ class Beta18PushAuthCreditsTest {
         nextResponse = true to JSONObject().put("outcome", "nothingToReset").toString()
         assertEquals(UsageResetCreditStatus.NOTHING_TO_RESET, (live.consumeUsageResetCredit("env-1", "codex", null) as CoreValueResult.Success).value.status)
 
-        // 4. Malformed response lacking `outcome` fails honestly (never fakes RESET)
+        // 4. Hub/source-scoped accountId with null creditId fails validation BEFORE sending any RPC
+        val rpcCountBefore = bridge.sentRpcs.size
+        val missingCreditId = live.consumeUsageResetCredit("env-1", "hub:pool-1:acct-9", null)
+        assertTrue("Source-scoped reset credit without creditId must fail validation", missingCreditId is CoreValueResult.Failure)
+        assertEquals("Must not send malformed instanceId RPC for source-scoped account without creditId", rpcCountBefore, bridge.sentRpcs.size)
+
+        // 5. Malformed response lacking `outcome` fails honestly (never fakes RESET)
         nextResponse = true to JSONObject().put("ok", true).toString()
         val malformed = live.consumeUsageResetCredit("env-1", "codex", null)
         assertTrue("Response without outcome must fail honestly", malformed is CoreValueResult.Failure)
 
-        // 5. Host rejection fails honestly
-        nextResponse = false to JSONObject().put("code", "unknown_method").put("message", "Unknown method").toString()
-        val rejected = live.consumeUsageResetCredit("env-1", "codex", null)
-        assertTrue(rejected is CoreValueResult.Failure)
+        // 6. Explicit unknown_method host rejection fails honestly with isUnavailable=true
+        bridge.rpcResponder = null
+        val prevCount = bridge.sentRpcs.size
+        val deferredUnsupported = async { live.consumeUsageResetCredit("env-1", "codex", null) }
+        runCurrent()
+        assertEquals(prevCount + 1, bridge.sentRpcs.size)
+        val reqId = bridge.sentRpcs.last().requestId
+        bridge.emitChange(
+            NativeClientChange(
+                revision = 99L,
+                kind = NativeChangeKind.RPC_RESPONSE_RECEIVED,
+                environmentId = "env-1",
+                requestId = reqId,
+                method = "provider.consumeResetCredit",
+                ok = false,
+                errorCodeText = "unknown_method",
+                errorMessage = "Unknown method",
+            ),
+        )
+        runCurrent()
+        val rejected = deferredUnsupported.await()
+        assertTrue("unknown_method must return Failure with isUnavailable=true (got $rejected)", rejected is CoreValueResult.Failure && rejected.isUnavailable)
 
-        // 6. Disconnected host fails closed with isUnavailable=true
+        // 7. Disconnected host fails closed with isUnavailable=true
         val offline = live.consumeUsageResetCredit("env-offline", "codex", null)
         assertTrue(offline is CoreValueResult.Failure && offline.isUnavailable)
     }

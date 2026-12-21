@@ -168,19 +168,21 @@ internal class PhoneAlertPoster(
         val repository = (frame.opt("repository") as? String)?.trim()?.takeIf { it.isNotEmpty() && !it.contains("..") && it.none(Char::isISOControl) }
         val prNumber = (frame.opt("prNumber") as? String)?.trim()?.takeIf { it.toIntOrNull()?.let { n -> n > 0 } == true }
         val scheme = BuildConfig.APP_SCHEME
-        val normalizedThreadId = thread?.let { RustWave2WireAndFindAdapter.unwrapThreadId(it, env) }
+        val syntheticEnv = frame.optBoolean("syntheticEnv", false)
+        val realEnv = if (syntheticEnv) null else env
+        val normalizedThreadId = thread?.let { RustWave2WireAndFindAdapter.unwrapThreadId(it, realEnv ?: env) }
         val preResolved = (frame.opt("resolvedDeepLink") as? String)?.let(GoatDeepLink::validateNotificationExplicitUrl)
         val uri = when {
             preResolved != null -> Uri.parse(preResolved).buildUpon().appendQueryParameter("eventId", event).build()
             (legacy || normalizedThreadId == null) && bot != null && kind !in setOf("artifact", "pr", "pull_request", "pull-request") ->
                 Uri.parse("$scheme://bot").buildUpon()
                     .appendQueryParameter("botId", bot)
-                    .appendQueryParameter("rosterEnvironmentId", env)
+                    .apply { realEnv?.let { appendQueryParameter("rosterEnvironmentId", it) } }
                     .appendQueryParameter("eventId", event)
                     .build()
             else -> {
                 val framePayload = buildMap {
-                    put("environmentId", env)
+                    realEnv?.let { put("environmentId", it) }
                     put("kind", kind)
                     thread?.let { put("threadId", it) }
                     bot?.let { put("botId", it) }
@@ -249,7 +251,8 @@ internal class PhoneAlertPoster(
             })
         if (privacy == NotificationPrivacyMode.FULL) {
             val name = if (legacy) frame.opt("botName") as? String else thread?.let { threadName(env, it) }
-            notification.setContentTitle(alertHeading(context.resources.configuration.locales[0].language, kind,
+            val headingKind = if (kind == "decision" || kind == "handoff") "needs_you" else kind
+            notification.setContentTitle(alertHeading(context.resources.configuration.locales[0].language, headingKind,
                 name, if (legacy) frame.optString("kind") else null))
             notification.setContentText(if (legacy) "" else alertPreviewLine(frame.opt("preview") as? String).orEmpty())
         }

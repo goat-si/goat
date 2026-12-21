@@ -198,30 +198,47 @@ sealed interface GoatDeepLink {
             return reason in SILENT_DISMISS_REASONS
         }
 
+        private fun isBlockedNotificationPath(rawPath: String): Boolean {
+            val trimmed = rawPath.trim('/').lowercase()
+            if (trimmed.isEmpty() || RustDeepLinkRouterBridge.isBlockedPath(trimmed)) return true
+            val expoIdx = trimmed.indexOf("/--/")
+            if (expoIdx >= 0) {
+                val afterExpo = trimmed.substring(expoIdx + 4)
+                if (afterExpo.isEmpty() || RustDeepLinkRouterBridge.isBlockedPath(afterExpo)) return true
+            }
+            return false
+        }
+
         /**
          * Validates and normalizes an explicit `url` / `deepLink` field from a push notification.
          * Accepts this build's allowed app schemes (`GoatDeepLink.schemes`) or a safe relative path
-         * (`/threads/env/tid`, `/decisions`, `/bot?...`). Fails closed on blocked approval links,
-         * dangerous schemes, path traversal, or unroutable URLs.
+         * (`/threads/env/tid`, `/decisions`, `/artifacts/env/id`, `/bot?...`). Fails closed on
+         * blocked approval links, dangerous schemes, userinfo (`@`), control/CRLF chars, path
+         * traversal, or unroutable URLs without conflating Rust's narrower route table with blocks.
          */
         internal fun validateNotificationExplicitUrl(rawUrl: String): String? {
             val trimmed = rawUrl.trim()
-            if (trimmed.isEmpty() || trimmed.any { it.isISOControl() }) return null
+            if (trimmed.isEmpty() || trimmed.any { it.isISOControl() || it == '\\' }) return null
+            val lower = trimmed.lowercase()
+            if (lower.contains("%0d") || lower.contains("%0a") || lower.contains("%5c") || lower.contains("%252e")) {
+                return null
+            }
             val candidate = when {
                 trimmed.startsWith("/") -> {
                     if (trimmed.startsWith("//")) return null
                     val pathPart = trimmed.substringBefore('#').substringBefore('?')
-                    if (RustDeepLinkRouterBridge.isBlockedPath(pathPart)) return null
+                    if (pathPart.contains('@') || isBlockedNotificationPath(pathPart)) return null
                     "${appScheme}://${trimmed.removePrefix("/")}"
                 }
-                trimmed.contains(":") -> {
-                    val scheme = trimmed.substringBefore(':').lowercase()
+                trimmed.contains("://") -> {
+                    val scheme = trimmed.substringBefore("://").lowercase()
                     if (scheme !in schemes) return null
+                    val body = trimmed.substringAfter("://").substringBefore('#').substringBefore('?')
+                    if (body.isEmpty() || body.contains('@') || isBlockedNotificationPath(body)) return null
                     trimmed
                 }
                 else -> return null
             }
-            if (!RustDeepLinkRouterBridge.validateUrlSecurity(candidate)) return null
             if (parse(candidate) == null) return null
             return candidate
         }
