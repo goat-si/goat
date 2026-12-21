@@ -321,7 +321,7 @@ class Beta19NewTaskBotMenusW5BTest {
         assertEquals("Main", searchCall.params.getJSONObject("input").getString("query"))
         assertEquals("linux-node-1", searchCall.params.getJSONObject("machine").getString("nodeId"))
 
-        // CUA permissions and desktop apps also route via uploadEnvironmentId + machine ref.
+        // CUA permissions route via uploadEnvironmentId + machine ref.
         val reason = NewTaskTriggerSupport.fetchComputerUseUnavailableReason(
             coreClient = client,
             environmentId = "linux-node-1",
@@ -329,18 +329,31 @@ class Beta19NewTaskBotMenusW5BTest {
             isFleetTarget = true,
         )
         assertEquals("Grant screen recording", reason)
-        val apps = NewTaskTriggerSupport.fetchDesktopApps(
+        assertEquals("env-hub", client.rpcCalls[1].environmentId)
+        assertEquals("linux-node-1", client.rpcCalls[1].params.getJSONObject("machine").getString("nodeId"))
+
+        // list_desktop_apps is local-host-only (closed Rust frame without `machine`): fleet skips RPC cleanly.
+        val fleetApps = NewTaskTriggerSupport.fetchDesktopApps(
             coreClient = client,
             environmentId = "linux-node-1",
             uploadEnvironmentId = "env-hub",
             isFleetTarget = true,
         )
-        assertEquals(1, apps.size)
-        assertEquals("com.apple.Safari", apps.single().bundleId)
-        assertEquals("env-hub", client.rpcCalls[1].environmentId)
-        assertEquals("linux-node-1", client.rpcCalls[1].params.getJSONObject("machine").getString("nodeId"))
+        assertTrue(fleetApps.isEmpty())
+        assertEquals(2, client.rpcCalls.size)
+
+        // Local host calls list_desktop_apps with NO `machine` field.
+        val localApps = NewTaskTriggerSupport.fetchDesktopApps(
+            coreClient = client,
+            environmentId = "env-hub",
+            uploadEnvironmentId = "env-hub",
+            isFleetTarget = false,
+        )
+        assertEquals(1, localApps.size)
+        assertEquals("com.apple.Safari", localApps.single().bundleId)
         assertEquals("env-hub", client.rpcCalls[2].environmentId)
-        assertEquals("linux-node-1", client.rpcCalls[2].params.getJSONObject("machine").getString("nodeId"))
+        assertEquals("list_desktop_apps", client.rpcCalls[2].method)
+        assertFalse(client.rpcCalls[2].params.has("machine"))
     }
 
     @Test

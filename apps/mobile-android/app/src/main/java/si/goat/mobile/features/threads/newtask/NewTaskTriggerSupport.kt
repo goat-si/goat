@@ -217,19 +217,22 @@ object NewTaskTriggerSupport {
         }
     }
 
-    /** Fetches CUA desktop apps ONLY when the user drills into `@app:` (never on bare `@`). */
+    /**
+     * Fetches CUA desktop apps ONLY when the user drills into `@app:` (never on bare `@`).
+     * Rust `ClientFrame::ListDesktopApps` (`closed_list_desktop_apps`, `additionalProperties = false`)
+     * is local-host-only and has no `machine` field, so fleet remote targets return empty without
+     * issuing a frame or leaking hub apps as remote apps.
+     */
     suspend fun fetchDesktopApps(
         coreClient: GoatCoreClient,
         environmentId: String,
         uploadEnvironmentId: String = environmentId,
         isFleetTarget: Boolean = false,
     ): List<AppCandidate> {
+        if (isFleetTarget) return emptyList()
         val rpc = coreClient as? LiveViewHostRpc ?: return emptyList()
-        val params = JSONObject().apply {
-            buildFleetMachineRef(coreClient, environmentId, isFleetTarget)?.let { put("machine", it) }
-        }
         val res = runCatching {
-            rpc.performLiveViewRpc(uploadEnvironmentId, "list_desktop_apps", params, null)
+            rpc.performLiveViewRpc(uploadEnvironmentId, "list_desktop_apps", JSONObject(), null)
         }.getOrNull() as? CoreValueResult.Success ?: return emptyList()
         val root = runCatching { JSONObject(res.value) }.getOrNull() ?: return emptyList()
         val container = root.optJSONObject("desktopApps") ?: root
