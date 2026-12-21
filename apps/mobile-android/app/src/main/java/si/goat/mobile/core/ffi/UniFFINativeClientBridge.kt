@@ -71,11 +71,6 @@ class UniFFINativeClientBridge internal constructor(
     private fun socketCallbackExecutor(environmentId: String): UniFFIPenSocketProxy.PerKeySerializingExecutor =
         socketCallbackExecutors.computeIfAbsent(environmentId) { UniFFIPenSocketProxy.PerKeySerializingExecutor(callbackPool) }
 
-    private fun dispatchOffJna(environmentId: String, bulk: Boolean = false, task: () -> Unit) {
-        val exec = socketCallbackExecutor(environmentId)
-        try { if (bulk) exec.executeBulk(task) else exec.executeUrgent(task) } catch (_: RejectedExecutionException) {}
-    }
-
     override fun setInboundFrameListener(listener: ((String, String, String) -> Unit)?) { inboundFrameListener = listener }
     override fun setSocketCloseDetailListener(listener: ((String, String, Int, String, String?) -> Unit)?) { socketCloseDetailListener = listener }
     override fun setSocketOpenPathListener(listener: ((String, String, String) -> Unit)?) { socketOpenPathListener = listener }
@@ -119,33 +114,48 @@ class UniFFINativeClientBridge internal constructor(
     }
 
     override fun openManagedSocket(environmentId: String, options: PenOpenSocketRequest, nowMs: Long) {
+        val isSpeechRoute = options.wsPath.trim().startsWith("/ws/speech")
         val managedOptions = (DirectNativeClientUniFfi.defaultManagedSocketOptions() ?: RustManagedSocketOptions()).copy(
             passthroughMode = RustManagedPassthroughMode.ALL_NON_PING,
             includeSchemaBinary = false,
             autoReplyPing = true,
         )
+        // Pure-JVM passthrough coalescer/barrier (zero Rust re-entry on JNA/Tokio callback thread):
+        // preserves card_changed -> cards_changed batching (<=256), local/remote cards_reset barriers,
+        // bot_* priority, and closedSockets fencing while Rust owns attach/ingest/ping/close.
+        val passthroughDispatcher = UniFFIPenSocketProxy.Dispatcher(
+            environmentId = environmentId,
+            callbackExecutor = socketCallbackExecutor(environmentId),
+            onAttach = { socketId, _ -> recordedAttachmentEpoch(environmentId, socketId) ?: 0L },
+            onIngest = { _, _, _, _ -> },
+            onSendRaw = { _, _ -> },
+            onClosed = { socketId, _, code, reason, refusalReason, _ ->
+                socketCloseDetailListener?.invoke(environmentId, socketId, code, reason, refusalReason)
+            },
+            onInboundFrame = { socketId, text -> inboundFrameListener?.invoke(environmentId, socketId, text) },
+            onOpenPath = { socketId, path -> socketOpenPathListener?.invoke(environmentId, socketId, path) },
+            onOfferZstd = null,
+        )
         val listener = object : RustManagedSocketListener {
             override fun onOpen(event: RustManagedSocketOpenEvent) {
                 recordAttachmentEpoch(event.environmentId, event.socketId, event.attachmentEpoch)
-                dispatchOffJna(event.environmentId) { socketOpenPathListener?.invoke(event.environmentId, event.socketId, event.path) }
+                if (!isSpeechRoute && event.socketId.isNotBlank()) {
+                    synchronized(zstdOfferLock) { offeredZstdSockets.add(event.socketId) }
+                }
+                passthroughDispatcher.onOpen(event.socketId, event.path)
             }
 
             override fun onClose(event: RustManagedSocketCloseEvent) {
                 attachmentEpochsBySocket.remove(event.environmentId to event.socketId)
                 synchronized(zstdOfferLock) { offeredZstdSockets.remove(event.socketId) }
-                dispatchOffJna(event.environmentId) {
-                    socketCloseDetailListener?.invoke(event.environmentId, event.socketId, event.code, event.reason, event.refusalReason)
-                }
+                passthroughDispatcher.onClose(event.socketId, event.code, event.reason, event.clean, event.refusalReason, event.error)
             }
 
             override fun onPassthroughFrame(frame: RustManagedPassthroughFrame) {
-                dispatchOffJna(frame.environmentId, bulk = UniFFIPenSocketProxy.isBulkInboundFrameType(frame.frameType)) {
-                    inboundFrameListener?.invoke(frame.environmentId, frame.socketId, frame.rawJson)
-                }
+                passthroughDispatcher.onTextFrame(frame.socketId, frame.rawJson)
             }
         }
         if (session.openManagedSocketWithOptions(environmentId, options, managedOptions, listener, nowMs)) return
-        val isSpeechRoute = options.wsPath.trim().startsWith("/ws/speech")
         val dispatcher = UniFFIPenSocketProxy.Dispatcher(
             environmentId = environmentId,
             callbackExecutor = socketCallbackExecutor(environmentId),
@@ -253,7 +263,7 @@ class UniFFINativeClientBridge internal constructor(
 
     override fun queryShellCards(environmentId: String?, limit: Int): List<NativeShellCardRecord> {
         val v3Cards = session.queryRootCardsPage(
-            RustRootCardsPageQuery(environmentId = environmentId, rootOnly = false, archived = null, limit = limit),
+            RustRootCardsPageQuery(environmentId = environmentId, rootOnly = false, archived = false, limit = limit),
         )?.cards
         return if (!v3Cards.isNullOrEmpty()) v3Cards.map(LiveGoatCoreClientProjections::shellCardV3ToRecord)
         else session.queryShellCards(environmentId, limit)

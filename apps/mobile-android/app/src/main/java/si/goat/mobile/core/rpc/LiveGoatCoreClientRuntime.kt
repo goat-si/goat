@@ -15,6 +15,7 @@ import si.goat.mobile.core.ffi.NativeClientBridge
 import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.ffi.PenPhoneIdentityRecord
 import si.goat.mobile.core.ffi.RpcScopeIdCompactor
+import si.goat.mobile.core.ffi.RustCardQueryCursor
 import si.goat.mobile.core.ffi.RustManagedSocketInfo
 import si.goat.mobile.core.ffi.RustRootCardsPageQuery
 import si.goat.mobile.core.ffi.RustShellCardsPage
@@ -99,13 +100,18 @@ internal class LiveGoatCoreClientRuntime(
     internal val presenceSequence = AtomicLong()
     internal val activeThreadIdsByEnv = ConcurrentHashMap<String, String>()
 
-    internal val reconnect = LiveGoatCoreClientReconnect(
+    internal val reconnect: LiveGoatCoreClientReconnect = LiveGoatCoreClientReconnect(
         scope = scope,
         hostLookup = hostLookup,
         allHostsProvider = allHostsProvider,
         isConnected = ::isConnected,
         hasPendingSocket = { pendingSockets.containsKey(it) },
-        reconnectHost = { reconnectHostCallback?.invoke(it) },
+        reconnectHost = { host ->
+            reconnectHostCallback?.invoke(host)
+            if (!isConnected(host.environmentId) && !pendingSockets.containsKey(host.environmentId)) {
+                reconnect.ensureRecoveryArmed(host.environmentId, clockMs())
+            }
+        },
         baseDelayMs = reconnectBaseDelayMs,
         dialLock = ::dialLock,
         activeEnvironmentIdProvider = { activeEnvironmentId },
@@ -293,7 +299,7 @@ internal class LiveGoatCoreClientRuntime(
                         batches += 1
                     }
                     val resolvedNeedsYou = latestNeedsYouCount
-                        ?: if (pendingWorkspaceInvalidation) shellSummaryCounts()?.totalNeedsYou?.toInt() else null
+                        ?: if (pendingWorkspaceInvalidation && !frames.hasAuthoritativeInbox()) shellSummaryCounts()?.totalNeedsYou?.toInt() else null
                     resolvedNeedsYou?.let { count ->
                         workspaceFlow.update { cur -> if (cur.needsYouCount == count) cur else cur.copy(needsYouCount = count) }
                     }
@@ -407,12 +413,49 @@ internal class LiveGoatCoreClientRuntime(
     }
 
     private fun buildRustV3BaselineJson(environmentId: String, cursorJson: String): String? {
+        val bridge = uniBridge ?: return null
         val cursorObj = runCatching { JSONObject(cursorJson) }.getOrNull() ?: return null
-        val v3Cards = uniBridge?.queryRootCardsPage(
-            RustRootCardsPageQuery(environmentId = environmentId, rootOnly = false, archived = null, limit = RUST_V3_HYDRATE_LIMIT),
-        )?.cards ?: return null
-        val rawBlobs = v3Cards.mapNotNull { rec ->
-            rec.payload.takeIf { it.isNotEmpty() }?.toString(Charsets.UTF_8)?.trim()?.takeIf { it.startsWith("{") }
+        val localNodeMap = frames.localNodeIdToEnvironmentIdSnapshot()
+        val targetMachineIds = LinkedHashSet<String>().apply {
+            add(environmentId)
+            val remotes = cursorObj.optJSONArray("remotes")
+            if (remotes != null) {
+                for (i in 0 until remotes.length()) {
+                    val rawNode = remotes.optJSONObject(i)?.optString("nodeId", "")?.trim().orEmpty()
+                    if (rawNode.isNotEmpty()) {
+                        add(rawNode)
+                        LiveGoatCoreClientProjections.canonicalizeMachineNodeId(rawNode, localNodeMap)?.let(::add)
+                    }
+                }
+            }
+        }
+        val rawBlobs = ArrayList<String>()
+        val seenKeys = HashSet<Pair<String, String>>()
+        for (machineId in targetMachineIds) {
+            var cursor: RustCardQueryCursor? = null
+            val seenCursors = HashSet<RustCardQueryCursor>()
+            var pages = 0
+            while (true) {
+                val page = bridge.queryRootCardsPage(
+                    RustRootCardsPageQuery(
+                        environmentId = machineId, rootOnly = false, archived = null,
+                        cursor = cursor, limit = RUST_V3_HYDRATE_PAGE_LIMIT,
+                    ),
+                ) ?: return null
+                for (rec in page.cards) {
+                    val raw = rec.payload.takeIf { it.isNotEmpty() }?.toString(Charsets.UTF_8)?.trim() ?: return null
+                    if (!raw.startsWith("{")) return null
+                    val cardObj = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+                    // Fail closed on synthetic streaming placeholders so subscribe_cards performs a full initial sync.
+                    if (cardObj.has("totalUtf16Len")) return null
+                    if (seenKeys.add(rec.machineId to rec.threadId)) rawBlobs.add(raw)
+                }
+                if (!page.hasMore) break
+                val next = page.nextCursor ?: return null
+                pages += 1
+                if (pages >= MAX_V3_HYDRATE_PAGES_PER_MACHINE || !seenCursors.add(next)) return null
+                cursor = next
+            }
         }
         return if (rawBlobs.isEmpty()) null else LiveGoatCoreClientCardsPolicy.serializePersistedBaseline(cursorObj, rawBlobs)
     }
@@ -430,11 +473,13 @@ internal class LiveGoatCoreClientRuntime(
 
     private fun persistCardsCursor(environmentId: String, cursorJson: String?) {
         if (environmentId.isBlank()) return
+        val hasIncompletePages = frames.cardPagesFor(environmentId).any { it.remaining > 0 }
+        val effectiveCursor = if (cursorJson.isNullOrBlank() || hasIncompletePages) null else cursorJson
         runCatching {
-            if (cursorJson.isNullOrBlank()) uniBridge?.clearCardSyncCursor(environmentId)
-            else uniBridge?.setCardSyncCursor(environmentId, cursorJson)
+            if (effectiveCursor == null) uniBridge?.clearCardSyncCursor(environmentId)
+            else uniBridge?.setCardSyncCursor(environmentId, effectiveCursor)
         }
-        val baseline = if (cursorJson.isNullOrBlank()) null else frames.persistableCardsBaselineJson(environmentId)
+        val baseline = if (effectiveCursor == null) null else frames.persistableCardsBaselineJson(environmentId)
         runCatching { cardsCursorStore?.put("baseline:$environmentId", baseline.orEmpty()) }
     }
 
@@ -536,7 +581,8 @@ internal class LiveGoatCoreClientRuntime(
 
     companion object {
         private const val MAX_DRAIN_BATCHES_PER_PASS: Int = 64
-        private const val RUST_V3_HYDRATE_LIMIT: Int = 500
+        private const val RUST_V3_HYDRATE_PAGE_LIMIT: Int = 256
+        private const val MAX_V3_HYDRATE_PAGES_PER_MACHINE: Int = 64
         const val DEFAULT_ZOMBIE_PROBE_TIMEOUT_MS: Long = 5_000L
         const val MAX_CACHED_THREAD_FLOWS: Int = 16
 

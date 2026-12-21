@@ -87,6 +87,7 @@ internal data class NativeThreadBaselineRecord(
 /** Pure JSON & Rust-DTO projections translating Wave 18-A SQLite v3 shell cards, activity, and outbox entries to UI models. */
 internal object LiveGoatCoreClientProjections {
     private val UTC_TZ: TimeZone = TimeZone.getTimeZone("UTC")
+    private const val PRIORITY_FLAG_PINNED: Int = 1 shl 3
     private val UUID_REGEX = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
     private val RFC3339_PATTERNS = arrayOf(
         "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", "yyyy-MM-dd'T'HH:mm:ss'Z'",
@@ -125,7 +126,7 @@ internal object LiveGoatCoreClientProjections {
         )
     }
 
-    /** Wave 18-A SQLite v3 projection preserving Rust keyset ordering & `parentThreadId`. */
+    /** Wave 18-A SQLite v3 projection preserving Rust keyset ordering, `isPinned`, `isArchived`, & `parentThreadId`. */
     fun projectShellCardsV3(
         cards: List<RustShellCardV3Record>, hostsById: Map<String, HostConnectionSummary>, nowMs: Long = System.currentTimeMillis(),
     ): List<ThreadSummary> = cards.map { card ->
@@ -139,6 +140,8 @@ internal object LiveGoatCoreClientProjections {
             needsAttention = card.needsYou,
             isRunning = card.running,
             environmentId = card.machineId,
+            isPinned = (card.priorityFlags and PRIORITY_FLAG_PINNED) != 0,
+            isArchived = card.archived,
             isOwnedByMe = true,
             lastMessagePreview = "",
             updatedEpochMs = card.updatedAtMs,

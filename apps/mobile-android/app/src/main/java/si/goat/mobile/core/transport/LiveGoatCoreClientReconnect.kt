@@ -50,7 +50,7 @@ internal class LiveGoatCoreClientReconnect(
     private val pendingSocketOpenedAtMs: (String) -> Long? = { null },
     private val onStalledPendingSocket: ((String, Long) -> Unit)? = null,
     private val onHubFailoverChanged: ((RustHubFailoverState) -> Unit)? = null,
-    private val pendingDialTimeoutMs: Long = DEFAULT_PENDING_DIAL_TIMEOUT_MS,
+    internal val pendingDialTimeoutMs: Long = DEFAULT_PENDING_DIAL_TIMEOUT_MS,
     private val offlineWatchdogIntervalMs: Long = DEFAULT_OFFLINE_WATCHDOG_INTERVAL_MS,
 ) {
     internal data class SocketMonitor(
@@ -85,11 +85,13 @@ internal class LiveGoatCoreClientReconnect(
 
     @Volatile private var fleetTickerJob: Job? = null
     @Volatile private var offlineWatchdogJob: Job? = null
+    @Volatile private var offlineWatchdogDeadlineMs: Long = Long.MAX_VALUE
     @Volatile private var consecutiveTestWatchdogPasses: Int = 0
     @Volatile private var foreground = true
     @Volatile private var homeHostId: String? = null
     @Volatile private var lastFocusedEnvId: String? = null
     @Volatile private var lastObservedFailoverState: RustHubFailoverState? = null
+    @Volatile private var lastSyncedCandidateIds: List<String> = emptyList()
     @Volatile private var boundClockMs: (() -> Long)? = null
 
     fun bindClock(clock: () -> Long) { boundClockMs = clock }
@@ -106,24 +108,27 @@ internal class LiveGoatCoreClientReconnect(
     internal fun configureHubFailover(config: RustHubFailoverConfig): Boolean = supervisor.configureHubFailover(config)
     internal fun setPreferredHub(preferredHubId: String?, nowMs: Long = nowMs()): RustHubFailoverState? =
         supervisor.setPreferredHub(preferredHubId, nowMs)?.also(::observeFailoverState)
-    internal fun syncHubFailoverCandidates(preferredHubId: String? = homeHostId, nowMs: Long = nowMs()): RustHubFailoverState? =
-        supervisor.setHubFailoverCandidates(
+    internal fun syncHubFailoverCandidates(preferredHubId: String? = homeHostId, nowMs: Long = nowMs()): RustHubFailoverState? {
+        val enabledIds = allHostsProvider()
+            .filter { it.isEnabled && !isRevoked(it.environmentId) && !isUserDisconnected(it.environmentId) }
+            .map { it.environmentId }
+        lastSyncedCandidateIds = enabledIds
+        return supervisor.setHubFailoverCandidates(
             preferredHubId,
-            allHostsProvider().filter { it.isEnabled && !isRevoked(it.environmentId) && !isUserDisconnected(it.environmentId) }
-                .map { RustHubCandidate(it.environmentId, desktopClass = true, standby = true) },
+            enabledIds.map { RustHubCandidate(it, desktopClass = true, standby = true) },
             nowMs,
         )?.also(::observeFailoverState)
+    }
+
     internal fun promoteStandbyHub(environmentId: String, nowMs: Long = nowMs()): RustHubFailoverState? {
         val clean = environmentId.trim().takeIf { it.isNotEmpty() } ?: return null
+        val prevHome = homeHostId
+        syncCatalog(preferredHomeId = clean, skipCloseForEnvId = clean)
         val state = supervisor.promoteStandbyHub(clean, nowMs)?.also(::observeFailoverState)
-        if (state != null) {
-            homeHostId = clean
-            socketMonitors[clean]?.directIdleDeadlineMs = null
-            syncCatalog(preferredHomeId = clean, skipCloseForEnvId = clean)
-            if (isConnected(clean)) supervisor.onSocketConnected(clean, nowMs)
-        }
+        if (state != null) applyHomeHubPromotion(clean, prevHome, nowMs)
         return state
     }
+
     internal fun reportHubHealth(environmentId: String, health: RustHubHealth, nowMs: Long = nowMs()): RustHubFailoverState? =
         supervisor.reportHubHealth(environmentId, health, nowMs)?.also(::observeFailoverState)
     internal fun resetHubFailoverFailures(nowMs: Long = nowMs()): RustHubFailoverState? =
@@ -146,20 +151,58 @@ internal class LiveGoatCoreClientReconnect(
             homeHostId = nextHub
             socketMonitors[nextHub]?.directIdleDeadlineMs = null
         }
-        if (prev?.activeHubId != next.activeHubId || prev?.failedOver != next.failedOver) onHubFailoverChanged?.invoke(next)
+        val transitioned = if (prev == null) next.failedOver else (prev.activeHubId != next.activeHubId || prev.failedOver != next.failedOver)
+        if (transitioned) onHubFailoverChanged?.invoke(next)
         val probeId = next.failbackProbeId?.takeIf { it.isNotBlank() && it != prev?.failbackProbeId }
         if (probeId != null && eligible(probeId, supersedePending = false)) scope.launch { retry(probeId, supersedePending = false) }
     }
 
+    private fun applyHomeHubPromotion(clean: String, prevHome: String?, now: Long) {
+        homeHostId = clean
+        socketMonitors[clean]?.directIdleDeadlineMs = null
+        syncCatalog(preferredHomeId = clean, skipCloseForEnvId = clean)
+        if (isConnected(clean)) {
+            val keepPrevDirect = prevHome != null && prevHome != clean && isConnected(prevHome)
+            val actions = supervisor.onSocketConnected(clean, now)
+            dispatchSupervisorActions(actions, now, skipCloseForEnvId = if (keepPrevDirect) prevHome else null)
+            if (keepPrevDirect) {
+                val demoteActions = supervisor.onSocketConnected(prevHome!!, now)
+                dispatchSupervisorActions(demoteActions, now)
+                socketMonitors[prevHome]?.let { prevTracked ->
+                    val idleMs = if (prevTracked.monitor.isDirectLan) DIRECT_LAN_IDLE_CLOSE_MS else DIRECT_RELAY_IDLE_CLOSE_MS
+                    prevTracked.directIdleDeadlineMs = now + idleMs
+                }
+            }
+        }
+    }
+
     internal fun setHomeHostId(environmentId: String?) {
         val clean = environmentId?.trim()?.takeIf { it.isNotEmpty() }
+        val prevHome = homeHostId
+        val now = nowMs()
         homeHostId = clean
-        if (clean != null) socketMonitors[clean]?.directIdleDeadlineMs = null
-        syncCatalog(preferredHomeId = clean, skipCloseForEnvId = clean)
-        if (clean != null) {
-            supervisor.setPreferredHub(clean, nowMs())?.also(::observeFailoverState)
-            if (isConnected(clean)) supervisor.onSocketConnected(clean, nowMs())
+        if (clean == null) {
+            syncCatalog(preferredHomeId = null)
+            supervisor.setPreferredHub(null, now)?.also(::observeFailoverState)
+            return
         }
+        applyHomeHubPromotion(clean, prevHome, now)
+        supervisor.setPreferredHub(clean, now)?.also(::observeFailoverState)
+    }
+
+    internal fun dialFailedOverHub(environmentId: String, nowMs: Long = nowMs()) {
+        if (!foreground) return
+        val st = supervisor.hostState(environmentId)
+        if (isBlockedByFloorOrCircuit(st, nowMs)) {
+            if (!hasPendingTimer(environmentId) && !hasPendingSocket(environmentId)) scheduleFromSupervisorState(environmentId, st, nowMs)
+            armOfflineWatchdog(nowMs)
+            return
+        }
+        if (eligible(environmentId, supersedePending = false)) {
+            cancelPendingTimer(environmentId)
+            scope.launch { retry(environmentId, supersedePending = false) }
+        }
+        armOfflineWatchdog(nowMs)
     }
 
     private fun syncCatalog(preferredHomeId: String? = null, skipCloseForEnvId: String? = null): List<SupervisorAction> {
@@ -174,7 +217,19 @@ internal class LiveGoatCoreClientReconnect(
                 h.routeKind == ConnectionRouteKind.DIRECT_LAN || h.routeKind == ConnectionRouteKind.TAILSCALE,
             )
         }
-        return supervisor.syncCatalog(specs, homeHostId).also { dispatchSupervisorActions(it, nowMs(), skipCloseForEnvId) }
+        val actions = supervisor.syncCatalog(specs, homeHostId).also { dispatchSupervisorActions(it, nowMs(), skipCloseForEnvId) }
+        val enabledIds = hosts
+            .filter { it.isEnabled && !isRevoked(it.environmentId) && !isUserDisconnected(it.environmentId) }
+            .map { it.environmentId }
+        if (enabledIds != lastSyncedCandidateIds) {
+            lastSyncedCandidateIds = enabledIds
+            supervisor.setHubFailoverCandidates(
+                homeHostId,
+                enabledIds.map { RustHubCandidate(it, desktopClass = true, standby = true) },
+                nowMs(),
+            )?.also(::observeFailoverState)
+        }
+        return actions
     }
 
     private fun dispatchSupervisorActions(actions: List<SupervisorAction>, nowMs: Long, skipCloseForEnvId: String? = null) {
@@ -286,7 +341,8 @@ internal class LiveGoatCoreClientReconnect(
         if (hostLookup(environmentId)?.isEnabled == false) return DialSlotDecision(permitted = false)
         val hosts = allHostsProvider()
         syncCatalog(preferredHomeId = if (isExplicitDemand) environmentId else null)
-        if (homeHostId != null && homeHostId != environmentId && !isExplicitDemand && hosts.size > MAX_ACTIVE_MOBILE_SOCKETS) {
+        val isFailbackProbe = lastObservedFailoverState?.failbackProbeId?.let { it == environmentId } == true
+        if (homeHostId != null && homeHostId != environmentId && !isExplicitDemand && !isFailbackProbe && hosts.size > MAX_ACTIVE_MOBILE_SOCKETS) {
             return DialSlotDecision(permitted = false)
         }
         if (isExplicitDemand) {
@@ -328,7 +384,11 @@ internal class LiveGoatCoreClientReconnect(
     }
     fun cancelKeepaliveMonitor(environmentId: String) = unregisterKeepaliveMonitor(environmentId)
     private fun stopFleetTicker() = synchronized(tickerLock) { fleetTickerJob?.cancel(); fleetTickerJob = null }
-    private fun stopOfflineWatchdog() = synchronized(tickerLock) { offlineWatchdogJob?.cancel(); offlineWatchdogJob = null }
+    private fun stopOfflineWatchdog() = synchronized(tickerLock) {
+        offlineWatchdogJob?.cancel()
+        offlineWatchdogJob = null
+        offlineWatchdogDeadlineMs = Long.MAX_VALUE
+    }
     fun resetBackoff(environmentId: String) { cancelPendingTimer(environmentId); supervisor.clearHostForManualRetry(environmentId) }
     fun hasPendingTimer(environmentId: String): Boolean = reconnectJobs[environmentId]?.isActive == true
 
@@ -404,6 +464,10 @@ internal class LiveGoatCoreClientReconnect(
                 val loopStart = nowMs()
                 syncMonitorsAndFocus(loopStart)
                 if (socketMonitors.isEmpty()) break
+                if (isTestDispatcher && socketMonitors.entries.all { (envId, t) ->
+                        supervisor.hostState(envId) !is SupervisorHostState.Connected && t.directIdleDeadlineMs == null
+                    }
+                ) break
                 val waitMs = computeNextFleetWakeMs(loopStart)
                 delay(waitMs)
                 if (!isActive || !foreground || socketMonitors.isEmpty()) break
@@ -423,26 +487,40 @@ internal class LiveGoatCoreClientReconnect(
     }
 
     /**
-     * Event-driven, exact-deadline one-shot foreground `0/N` recovery watchdog (Board seq 920 P0):
-     * arms ONLY when foregrounded with zero connected hosts and either (a) a pending dial that
-     * could hang past [pendingDialTimeoutMs], (b) a pending Hub failover deadline, or (c) an
-     * auto-recovery Hub target stranded with zero pending sockets and zero reconnect timers.
-     * Self-rearms on subsequent opens/closes in production; zero busy-spin, zero idle loops.
+     * Event-driven, exact-deadline foreground `0/N` recovery watchdog (Board seq 920 P0):
+     * tracks an absolute [offlineWatchdogDeadlineMs] so repeated calls never starve earlier
+     * deadlines, cancels cleanly when nothing needs recovery, and self-rearms after every pass.
      */
     private fun armOfflineWatchdog(now: Long = nowMs()) = synchronized(tickerLock) {
         if (!foreground || hasAnyConnectedHost() || !hasAnyOfflineEligibleHost()) {
             offlineWatchdogJob?.cancel()
             offlineWatchdogJob = null
+            offlineWatchdogDeadlineMs = Long.MAX_VALUE
             return
         }
         val isTestDispatcher = isTestDispatcherScope()
         if (isTestDispatcher && consecutiveTestWatchdogPasses >= MAX_TEST_DISPATCHER_WATCHDOG_PASSES) return
-        val waitMs = computeNextOfflineWatchdogWakeMs(now) ?: return
-        offlineWatchdogJob?.cancel()
+        val waitMs = computeNextOfflineWatchdogWakeMs(now)
+        if (waitMs == null) {
+            offlineWatchdogJob?.cancel()
+            offlineWatchdogJob = null
+            offlineWatchdogDeadlineMs = Long.MAX_VALUE
+            return
+        }
+        val targetDeadline = now + waitMs
+        val existing = offlineWatchdogJob
+        if (existing != null && existing.isActive && offlineWatchdogDeadlineMs <= targetDeadline) return
+        existing?.cancel()
+        offlineWatchdogDeadlineMs = targetDeadline
         offlineWatchdogJob = scope.launch {
             val start = nowMs()
             delay(waitMs)
-            synchronized(tickerLock) { if (offlineWatchdogJob == coroutineContext[Job]) offlineWatchdogJob = null }
+            synchronized(tickerLock) {
+                if (offlineWatchdogJob == coroutineContext[Job]) {
+                    offlineWatchdogJob = null
+                    offlineWatchdogDeadlineMs = Long.MAX_VALUE
+                }
+            }
             if (!isActive || !foreground || hasAnyConnectedHost()) return@launch
             val afterDelay = nowMs()
             if (isTestDispatcher && (afterDelay - start) < (waitMs / 2L).coerceAtLeast(1L)) return@launch
@@ -484,32 +562,39 @@ internal class LiveGoatCoreClientReconnect(
     }
 
     private fun runOfflineWatchdogPass(now: Long) {
-        reapStalledPendingSockets(now)
-        syncCatalog()
-        tickSupervisor(now)
-        if (!foreground || hasAnyConnectedHost()) return
-        val allHosts = allHostsProvider()
-        val maxTargets = if (allHosts.size > MAX_ACTIVE_MOBILE_SOCKETS) 1 else MAX_ACTIVE_MOBILE_SOCKETS
-        val activeId = activeEnvironmentIdProvider()?.trim()?.takeIf { it.isNotEmpty() }
-        val preferredHub = currentHomeHostId()
-        val targets = allHosts
-            .filter { it.isEnabled && !isConnected(it.environmentId) && !isRevoked(it.environmentId) && !isUserDisconnected(it.environmentId) }
-            .sortedWith(compareByDescending<PersistedPairedHost> { it.environmentId == preferredHub }.thenByDescending { it.environmentId == activeId })
-            .take(maxTargets)
-        for (host in targets) {
-            val id = host.environmentId
-            val st = supervisor.hostState(id)
-            if (isBlockedByFloorOrCircuit(st, now)) {
-                if (!hasPendingTimer(id) && !hasPendingSocket(id)) scheduleFromSupervisorState(id, st, now)
-                continue
+        try {
+            reapStalledPendingSockets(now)
+            syncCatalog()
+            tickSupervisor(now)
+            if (!foreground || hasAnyConnectedHost()) return
+            val allHosts = allHostsProvider()
+            val maxTargets = if (allHosts.size > MAX_ACTIVE_MOBILE_SOCKETS) 1 else MAX_ACTIVE_MOBILE_SOCKETS
+            val activeId = activeEnvironmentIdProvider()?.trim()?.takeIf { it.isNotEmpty() }
+            val preferredHub = currentHomeHostId()
+            val targets = allHosts
+                .filter { it.isEnabled && !isConnected(it.environmentId) && !isRevoked(it.environmentId) && !isUserDisconnected(it.environmentId) }
+                .sortedWith(compareByDescending<PersistedPairedHost> { it.environmentId == preferredHub }.thenByDescending { it.environmentId == activeId })
+                .take(maxTargets)
+            for (host in targets) {
+                val id = host.environmentId
+                val st = supervisor.hostState(id)
+                if (isBlockedByFloorOrCircuit(st, now) || (st is SupervisorHostState.Backoff && st.retryAtMs > now)) {
+                    if (!hasPendingTimer(id) && !hasPendingSocket(id)) scheduleFromSupervisorState(id, st, now)
+                    continue
+                }
+                if (hasPendingSocket(id) || hasPendingTimer(id)) continue
+                if (st is SupervisorHostState.Connecting) {
+                    val closedState = supervisor.onSocketClosed(id, 1006, "stalled_connecting", now)
+                    if (isBlockedByFloorOrCircuit(closedState, now) || (closedState is SupervisorHostState.Backoff && closedState.retryAtMs > now)) {
+                        scheduleFromSupervisorState(id, closedState, now)
+                        continue
+                    }
+                }
+                GoatCoreLog.i("Foreground offline watchdog recovering stalled host env=$id state=${st::class.simpleName}")
+                retry(id, supersedePending = false)
             }
-            if (hasPendingSocket(id) || hasPendingTimer(id)) continue
-            if (st is SupervisorHostState.Disconnected || st is SupervisorHostState.Connecting || st is SupervisorHostState.Suspended) {
-                supervisor.clearHostForManualRetry(id)
-                syncCatalog()
-            }
-            GoatCoreLog.i("Foreground offline watchdog recovering stalled host env=$id state=${st::class.simpleName}")
-            retry(id, supersedePending = false)
+        } finally {
+            if (foreground && !hasAnyConnectedHost()) armOfflineWatchdog(nowMs())
         }
     }
 
@@ -555,11 +640,14 @@ internal class LiveGoatCoreClientReconnect(
         for ((envId, tracked) in socketMonitors.entries) {
             if (envId != homeHostId) hasDirectPeer = true
             val pongDeadline = tracked.awaitingPongDeadlineMs
-            minWait = minOf(
-                minWait,
-                if (pongDeadline != null) (pongDeadline - now).coerceAtLeast(1L)
-                else (keepaliveIntervalMs - (now - tracked.lastSyncedInboundMs).coerceAtLeast(0L)).coerceAtLeast(1L),
-            )
+            val supState = supervisor.hostState(envId)
+            if (pongDeadline != null) {
+                minWait = minOf(minWait, (pongDeadline - now).coerceAtLeast(1L))
+            } else if (supState is SupervisorHostState.Connected) {
+                val effectiveLast = maxOf(tracked.lastSyncedInboundMs, supState.lastActivityAtMs)
+                val remaining = keepaliveIntervalMs - (now - effectiveLast).coerceAtLeast(0L)
+                minWait = minOf(minWait, if (remaining > 0L) remaining else DIRECT_MONITOR_STEP_MS)
+            }
             tracked.directIdleDeadlineMs?.let { minWait = minOf(minWait, (it - now).coerceAtLeast(1L)) }
         }
         supervisor.hubFailoverNextDeadlineMs(now)?.let { if (it > now) minWait = minOf(minWait, (it - now).coerceAtLeast(1L)) }
@@ -631,7 +719,7 @@ internal class LiveGoatCoreClientReconnect(
         const val DIRECT_MONITOR_STEP_MS: Long = 5_000L
         const val DEFAULT_PENDING_DIAL_TIMEOUT_MS: Long = 35_000L
         const val DEFAULT_OFFLINE_WATCHDOG_INTERVAL_MS: Long = 15_000L
-        private const val MAX_TEST_DISPATCHER_WATCHDOG_PASSES: Int = 3
+        private const val MAX_TEST_DISPATCHER_WATCHDOG_PASSES: Int = 6
         const val DEFAULT_STAGGER_WAVE_SIZE: Int = 4
         const val DEFAULT_STAGGER_WAVE_DELAY_MS: Long = 120L
 
