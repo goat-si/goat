@@ -691,6 +691,7 @@ internal class LiveGoatCoreClientCardsStore(
                 doPagination = paginationDirty || doCards
                 cardsDirty = false; metadataDirty = false; paginationDirty = false
                 snapshotGen = ++cardsSnapshotGen
+                catchupGuard.onPublishStarted(snapshotGen)
                 if (doCards || doMeta) {
                     val (deduped, meta) = LiveGoatCoreClientCardsPolicy.dedupCardsAndMetadata(
                         cardsByEnv = cardsByEnv,
@@ -711,51 +712,57 @@ internal class LiveGoatCoreClientCardsStore(
             if (waitForInFlightPublish) synchronized(cardsPublishLock) {}
             return
         }
-        val nextCursor = ThreadPageCursor(nextCursor = nextPage?.before, hasMore = nextPage != null)
-        val sorted = if (doCards) {
-            rawCards.sortedWith(compareByDescending<ThreadSummary> { it.isPinned }.thenByDescending { it.updatedEpochMs })
-        } else null
-        synchronized(cardsPublishLock) {
-            if (sorted != null) {
-                if (snapshotGen >= lastPublishedCardsGen) {
-                    lastPublishedCardsGen = snapshotGen
-                    catchupGuard.recordPublish(clockMs())
-                    val applyPagination = doPagination && snapshotGen >= lastPublishedPaginationGen
-                    if (applyPagination) lastPublishedPaginationGen = snapshotGen
-                    publishCardsCount.incrementAndGet()
-                    val metaChanged = allMeta != null && snapshotGen >= lastPublishedMetaGen && latestThreadsListMetadata != allMeta
-                    if (metaChanged) {
+        var published = false
+        try {
+            val nextCursor = ThreadPageCursor(nextCursor = nextPage?.before, hasMore = nextPage != null)
+            val sorted = if (doCards) {
+                rawCards.sortedWith(compareByDescending<ThreadSummary> { it.isPinned }.thenByDescending { it.updatedEpochMs })
+            } else null
+            synchronized(cardsPublishLock) {
+                if (sorted != null) {
+                    if (snapshotGen >= lastPublishedCardsGen) {
+                        lastPublishedCardsGen = snapshotGen
+                        catchupGuard.recordPublish(clockMs())
+                        val applyPagination = doPagination && snapshotGen >= lastPublishedPaginationGen
+                        if (applyPagination) lastPublishedPaginationGen = snapshotGen
+                        publishCardsCount.incrementAndGet()
+                        val metaChanged = allMeta != null && snapshotGen >= lastPublishedMetaGen && latestThreadsListMetadata != allMeta
+                        if (metaChanged) {
+                            lastPublishedMetaGen = snapshotGen
+                            latestThreadsListMetadata = allMeta!!
+                        }
+                        var workspaceSliceChanged = false
+                        workspaceFlow.update { current ->
+                            val nextCacheSummary = current.cacheSummary.copy(
+                                cachedThreadsCount = sorted.size,
+                                durableMetadataPreserved = true,
+                            )
+                            val targetPagination = if (applyPagination) nextCursor else current.threadPagination
+                            // ThreadsViewModel.workspaceSliceFlow drops cacheSummary-only updates; reset per CAS retry.
+                            workspaceSliceChanged = current.threads != sorted || current.threadPagination != targetPagination
+                            if (!workspaceSliceChanged && current.cacheSummary == nextCacheSummary) current else {
+                                current.copy(threads = sorted, cacheSummary = nextCacheSummary, threadPagination = targetPagination)
+                            }
+                        }
+                        if (metaChanged && !workspaceSliceChanged) _threadsListMetadata.notifyChanged()
+                    }
+                } else {
+                    if (doMeta && allMeta != null && snapshotGen >= lastPublishedMetaGen && latestThreadsListMetadata != allMeta) {
                         lastPublishedMetaGen = snapshotGen
                         latestThreadsListMetadata = allMeta!!
+                        _threadsListMetadata.notifyChanged()
                     }
-                    var workspaceSliceChanged = false
-                    workspaceFlow.update { current ->
-                        val nextCacheSummary = current.cacheSummary.copy(
-                            cachedThreadsCount = sorted.size,
-                            durableMetadataPreserved = true,
-                        )
-                        val targetPagination = if (applyPagination) nextCursor else current.threadPagination
-                        // ThreadsViewModel.workspaceSliceFlow drops cacheSummary-only updates; reset per CAS retry.
-                        workspaceSliceChanged = current.threads != sorted || current.threadPagination != targetPagination
-                        if (!workspaceSliceChanged && current.cacheSummary == nextCacheSummary) current else {
-                            current.copy(threads = sorted, cacheSummary = nextCacheSummary, threadPagination = targetPagination)
+                    if (doPagination && snapshotGen >= lastPublishedPaginationGen) {
+                        lastPublishedPaginationGen = snapshotGen
+                        workspaceFlow.update { current ->
+                            if (current.threadPagination == nextCursor) current else current.copy(threadPagination = nextCursor)
                         }
-                    }
-                    if (metaChanged && !workspaceSliceChanged) _threadsListMetadata.notifyChanged()
-                }
-            } else {
-                if (doMeta && allMeta != null && snapshotGen >= lastPublishedMetaGen && latestThreadsListMetadata != allMeta) {
-                    lastPublishedMetaGen = snapshotGen
-                    latestThreadsListMetadata = allMeta!!
-                    _threadsListMetadata.notifyChanged()
-                }
-                if (doPagination && snapshotGen >= lastPublishedPaginationGen) {
-                    lastPublishedPaginationGen = snapshotGen
-                    workspaceFlow.update { current ->
-                        if (current.threadPagination == nextCursor) current else current.copy(threadPagination = nextCursor)
                     }
                 }
             }
+            published = true
+        } finally {
+            if (!published) synchronized(cardsLock) { catchupGuard.onPublishAborted(snapshotGen) }
         }
         val readyCaughtUpEnvs = synchronized(cardsLock) { catchupGuard.onPublishCompleted(snapshotGen) }
         if (readyCaughtUpEnvs.isNotEmpty()) {

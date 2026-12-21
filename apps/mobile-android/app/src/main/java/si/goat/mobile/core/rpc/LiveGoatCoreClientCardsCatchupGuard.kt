@@ -39,6 +39,8 @@ internal class LiveGoatCoreClientCardsCatchupGuard(
     private val mutationGenByEnv = HashMap<String, Long>()
     private val lastCatchupByKey = HashMap<CatchupKey, CatchupSignature>()
     private val pendingCaughtUpEnvs = LinkedHashMap<String, Long>()
+    private val inFlightSnapshotGens = HashSet<Long>()
+    private var maxCompletedSnapshotGen: Long = 0L
     private var publishedSnapshotGen: Long = 0L
     @Volatile
     private var lastPublishAtMs: Long = Long.MIN_VALUE
@@ -79,10 +81,20 @@ internal class LiveGoatCoreClientCardsCatchupGuard(
         lastPublishAtMs = nowMs
     }
 
+    /** Records that [snapshotGen] has been snapshotted under `cardsLock` and is now in flight. */
+    fun onPublishStarted(snapshotGen: Long) {
+        inFlightSnapshotGens.add(snapshotGen)
+    }
+
+    /** Cleans up an aborted in-flight publish so it never strands the contiguous watermark. */
+    fun onPublishAborted(snapshotGen: Long) {
+        inFlightSnapshotGens.remove(snapshotGen)
+    }
+
     /**
      * Enqueues a local `onCardsCaughtUp(environmentId)` notification to fire strictly after
-     * `workspaceFlow` has published [requiredSnapshotGen]. Returns `true` if deferred, or `false`
-     * if [requiredSnapshotGen] is already published and the caller can invoke immediately.
+     * `workspaceFlow` has contiguously published up to [requiredSnapshotGen]. Returns `true` if
+     * deferred, or `false` if [requiredSnapshotGen] is already published.
      */
     fun deferCaughtUpUntilPublished(environmentId: String, requiredSnapshotGen: Long): Boolean {
         if (requiredSnapshotGen <= publishedSnapshotGen) return false
@@ -92,12 +104,18 @@ internal class LiveGoatCoreClientCardsCatchupGuard(
     }
 
     /**
-     * Marks [completedSnapshotGen] as visible in `workspaceFlow` and drains all deferred local
-     * `onCardsCaughtUp` environment IDs whose required generation has now been published.
+     * Marks [completedSnapshotGen] finished, advances the contiguous published watermark only up to
+     * `min(inFlightSnapshotGens) - 1` (or `maxCompletedSnapshotGen` when none remain in flight), and
+     * drains all deferred local `onCardsCaughtUp` environment IDs whose required generation is now visible.
      */
     fun onPublishCompleted(completedSnapshotGen: Long): List<String> {
-        if (completedSnapshotGen > publishedSnapshotGen) {
-            publishedSnapshotGen = completedSnapshotGen
+        inFlightSnapshotGens.remove(completedSnapshotGen)
+        if (completedSnapshotGen > maxCompletedSnapshotGen) {
+            maxCompletedSnapshotGen = completedSnapshotGen
+        }
+        val contiguousPublishedGen = inFlightSnapshotGens.minOrNull()?.minus(1L) ?: maxCompletedSnapshotGen
+        if (contiguousPublishedGen > publishedSnapshotGen) {
+            publishedSnapshotGen = contiguousPublishedGen
         }
         if (pendingCaughtUpEnvs.isEmpty()) return emptyList()
         var ready: ArrayList<String>? = null
