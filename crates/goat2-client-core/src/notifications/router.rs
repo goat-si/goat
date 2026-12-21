@@ -504,10 +504,9 @@ pub(super) fn canonicalize_id(field: &str, raw: &str) -> Result<String, Notifica
             reason: format!("`{field}` must be 1..=256 bytes"),
         });
     }
-    if trimmed.chars().any(char::is_control)
-        || trimmed.contains('/')
-        || trimmed.contains('\\')
-        || trimmed == "."
+    if trimmed.chars().any(|c| {
+        c.is_control() || c.is_whitespace() || matches!(c, '/' | '\\' | '?' | '#' | '&' | '=' | '%')
+    }) || trimmed == "."
         || trimmed == ".."
         || has_residual_path_escape(trimmed)
     {
@@ -519,6 +518,20 @@ pub(super) fn canonicalize_id(field: &str, raw: &str) -> Result<String, Notifica
 }
 
 pub(super) fn has_residual_path_escape(raw: &str) -> bool {
-    let lower = raw.to_ascii_lowercase();
-    lower.contains("%2e") || lower.contains("%2f") || lower.contains("%5c")
+    let bytes = raw.as_bytes();
+    for i in 0..bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            )
+        {
+            let decoded = ((hi << 4) | lo) as u8;
+            if decoded < 0x20 || decoded == 0x7f || matches!(decoded, b'.' | b'/' | b'\\' | b'%') {
+                return true;
+            }
+        }
+    }
+    false
 }

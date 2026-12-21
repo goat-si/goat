@@ -454,25 +454,36 @@ impl PenSocketListener for DeviceStreamSocketAdapter {
         generation: u64,
         path: PenPathKind,
     ) -> Result<(), PenListenerError> {
-        {
+        let matched = {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if guard.active_socket_id.as_deref() == Some(socket_id.as_str())
                 && guard.active_generation == generation
             {
                 guard.state = FfiDeviceStreamSessionState::Streaming;
+                true
+            } else {
+                false
             }
+        };
+        if !matched {
+            return Ok(());
         }
         invoke_device_listener(|| self.listener.on_open(path))
     }
 
     fn on_text_frame(
         &self,
-        _socket_id: String,
-        _generation: u64,
+        socket_id: String,
+        generation: u64,
         text: String,
     ) -> Result<(), PenListenerError> {
         let ready_update = {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.active_socket_id.as_deref() != Some(socket_id.as_str())
+                || guard.active_generation != generation
+            {
+                return Ok(());
+            }
             guard.apply_control_json(&text).ok().flatten()
         };
         if let Some(ready) = ready_update {
@@ -483,12 +494,17 @@ impl PenSocketListener for DeviceStreamSocketAdapter {
 
     fn on_binary_frame(
         &self,
-        _socket_id: String,
-        _generation: u64,
+        socket_id: String,
+        generation: u64,
         data: Vec<u8>,
     ) -> Result<(), PenListenerError> {
         let dispatch = {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.active_socket_id.as_deref() != Some(socket_id.as_str())
+                || guard.active_generation != generation
+            {
+                return Ok(());
+            }
             guard.ingest_binary_payload(&data)
         };
         match dispatch {
@@ -525,6 +541,14 @@ impl PenSocketListener for DeviceStreamSocketAdapter {
         }
         invoke_device_listener(|| self.listener.on_close(event))
     }
+}
+
+fn run_device_stream_contained<T>(
+    f: impl FnOnce() -> Result<T, FfiParityStoreError>,
+) -> Result<T, FfiParityStoreError> {
+    std::panic::catch_unwind(AssertUnwindSafe(f)).map_err(|_| FfiParityStoreError::Internal {
+        reason: "device stream session operation panicked".into(),
+    })?
 }
 
 /// Sync-only UniFFI session handle driving binary `/ws/device-stream` image streaming and
@@ -588,18 +612,18 @@ impl DeviceStreamSessionHandle {
         transport: Arc<PenTransportManager>,
         config: FfiDeviceStreamSessionConfig,
     ) -> Result<Arc<Self>, FfiParityStoreError> {
-        Self::build(Some(transport), config)
+        run_device_stream_contained(|| Self::build(Some(transport), config))
     }
 
     #[uniffi::constructor]
     pub fn new_standalone(
         config: FfiDeviceStreamSessionConfig,
     ) -> Result<Arc<Self>, FfiParityStoreError> {
-        Self::build(None, config)
+        run_device_stream_contained(|| Self::build(None, config))
     }
 
     pub fn ws_path(&self) -> Result<String, FfiParityStoreError> {
-        Ok(self.lock_inner()?.ws_path.clone())
+        run_device_stream_contained(|| Ok(self.lock_inner()?.ws_path.clone()))
     }
 
     /// Opens the underlying `/ws/device-stream` Pen WebSocket and attaches `listener`.
@@ -608,120 +632,129 @@ impl DeviceStreamSessionHandle {
         options: PenOpenOptions,
         listener: Arc<dyn DeviceStreamListener>,
     ) -> Result<(), FfiParityStoreError> {
-        let transport =
-            self.transport
-                .as_ref()
-                .ok_or_else(|| FfiParityStoreError::InvalidInput {
-                    reason: "standalone device stream handle has no PenTransportManager".into(),
-                })?;
-        if !is_device_stream_route(&options.ws_path) {
-            return Err(FfiParityStoreError::InvalidInput {
-                reason: "ws_path must target /ws/device-stream".into(),
-            });
-        }
-        let socket_id = options.socket_id.clone();
-        let generation = options.generation;
-        {
-            let mut guard = self.lock_inner()?;
-            if guard.access_mode == FfiLiveViewAccessMode::Off {
+        run_device_stream_contained(|| {
+            let transport =
+                self.transport
+                    .as_ref()
+                    .ok_or_else(|| FfiParityStoreError::InvalidInput {
+                        reason: "standalone device stream handle has no PenTransportManager".into(),
+                    })?;
+            if !is_device_stream_route(&options.ws_path) {
                 return Err(FfiParityStoreError::InvalidInput {
-                    reason: "device live access is off".into(),
+                    reason: "ws_path must target /ws/device-stream".into(),
                 });
             }
-            if matches!(
-                guard.state,
-                FfiDeviceStreamSessionState::Connecting | FfiDeviceStreamSessionState::Streaming
-            ) {
-                return Err(FfiParityStoreError::InvalidInput {
-                    reason: "device stream session is already open".into(),
-                });
-            }
-            guard.state = FfiDeviceStreamSessionState::Connecting;
-            guard.active_socket_id = Some(socket_id.clone());
-            guard.active_generation = generation;
-            guard.input_ready = false;
-        }
-        let adapter = Arc::new(DeviceStreamSocketAdapter {
-            state: Arc::clone(&self.inner),
-            listener,
-        });
-        if let Err(err) = transport.open_socket(options, adapter) {
-            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if guard.active_socket_id.as_deref() == Some(socket_id.as_str())
-                && guard.active_generation == generation
+            let socket_id = options.socket_id.clone();
+            let generation = options.generation;
             {
-                guard.active_socket_id = None;
-                guard.state = FfiDeviceStreamSessionState::Idle;
+                let mut guard = self.lock_inner()?;
+                if guard.access_mode == FfiLiveViewAccessMode::Off {
+                    return Err(FfiParityStoreError::InvalidInput {
+                        reason: "device live access is off".into(),
+                    });
+                }
+                if matches!(
+                    guard.state,
+                    FfiDeviceStreamSessionState::Connecting
+                        | FfiDeviceStreamSessionState::Streaming
+                ) {
+                    return Err(FfiParityStoreError::InvalidInput {
+                        reason: "device stream session is already open".into(),
+                    });
+                }
+                guard.state = FfiDeviceStreamSessionState::Connecting;
+                guard.active_socket_id = Some(socket_id.clone());
+                guard.active_generation = generation;
+                guard.input_ready = false;
             }
-            return Err(FfiParityStoreError::Internal {
-                reason: err.to_string(),
+            let adapter = Arc::new(DeviceStreamSocketAdapter {
+                state: Arc::clone(&self.inner),
+                listener,
             });
-        }
-        Ok(())
+            if let Err(err) = transport.open_socket(options, adapter) {
+                let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                if guard.active_socket_id.as_deref() == Some(socket_id.as_str())
+                    && guard.active_generation == generation
+                {
+                    guard.active_socket_id = None;
+                    guard.state = FfiDeviceStreamSessionState::Idle;
+                }
+                return Err(FfiParityStoreError::Internal {
+                    reason: err.to_string(),
+                });
+            }
+            Ok(())
+        })
     }
 
     pub fn set_access_mode(&self, mode: FfiLiveViewAccessMode) -> Result<(), FfiParityStoreError> {
-        let mut guard = self.lock_inner()?;
-        guard.access_mode = mode;
-        Ok(())
+        run_device_stream_contained(|| {
+            let mut guard = self.lock_inner()?;
+            guard.access_mode = mode;
+            Ok(())
+        })
     }
 
     pub fn set_privacy_curtain(
         &self,
         curtain: FfiPrivacyCurtainState,
     ) -> Result<(), FfiParityStoreError> {
-        let mut guard = self.lock_inner()?;
-        guard.privacy_curtain = curtain;
-        Ok(())
+        run_device_stream_contained(|| {
+            let mut guard = self.lock_inner()?;
+            guard.privacy_curtain = curtain;
+            Ok(())
+        })
     }
 
     /// Validates control permissions + privacy curtain, encodes simulator/emulator input, and
     /// queues it onto the active `/ws/device-stream` socket.
     pub fn send_input(&self, input: FfiDeviceStreamInput) -> Result<(), FfiParityStoreError> {
-        let socket_id = {
-            let guard = self.lock_inner()?;
-            if guard.access_mode != FfiLiveViewAccessMode::Control {
-                return Err(FfiParityStoreError::InvalidInput {
-                    reason: "device stream input requires Control access mode".into(),
-                });
-            }
-            if guard.privacy_curtain != FfiPrivacyCurtainState::Clear {
-                return Err(FfiParityStoreError::InvalidInput {
-                    reason: "device stream input blocked while privacy curtain is engaged".into(),
-                });
-            }
-            if guard.state != FfiDeviceStreamSessionState::Streaming {
-                return Err(FfiParityStoreError::InvalidInput {
-                    reason: "device stream session is not streaming".into(),
-                });
-            }
-            guard
-                .active_socket_id
-                .clone()
-                .ok_or_else(|| FfiParityStoreError::InvalidInput {
-                    reason: "no active device stream socket".into(),
-                })?
-        };
-        let transport =
-            self.transport
-                .as_ref()
-                .ok_or_else(|| FfiParityStoreError::InvalidInput {
-                    reason: "standalone device stream handle has no PenTransportManager".into(),
-                })?;
-        // Validate input before sending so errors surface cleanly.
-        let _ = encode_device_stream_input_json(&input).map_err(|e| {
-            FfiParityStoreError::InvalidInput {
-                reason: e.to_string(),
-            }
-        })?;
-        transport
-            .send_device_stream_input(socket_id, input)
-            .map_err(|e| FfiParityStoreError::Internal {
-                reason: e.to_string(),
+        run_device_stream_contained(|| {
+            let socket_id = {
+                let guard = self.lock_inner()?;
+                if guard.access_mode != FfiLiveViewAccessMode::Control {
+                    return Err(FfiParityStoreError::InvalidInput {
+                        reason: "device stream input requires Control access mode".into(),
+                    });
+                }
+                if guard.privacy_curtain != FfiPrivacyCurtainState::Clear {
+                    return Err(FfiParityStoreError::InvalidInput {
+                        reason: "device stream input blocked while privacy curtain is engaged"
+                            .into(),
+                    });
+                }
+                if guard.state != FfiDeviceStreamSessionState::Streaming {
+                    return Err(FfiParityStoreError::InvalidInput {
+                        reason: "device stream session is not streaming".into(),
+                    });
+                }
+                guard
+                    .active_socket_id
+                    .clone()
+                    .ok_or_else(|| FfiParityStoreError::InvalidInput {
+                        reason: "no active device stream socket".into(),
+                    })?
+            };
+            let transport =
+                self.transport
+                    .as_ref()
+                    .ok_or_else(|| FfiParityStoreError::InvalidInput {
+                        reason: "standalone device stream handle has no PenTransportManager".into(),
+                    })?;
+            let _ = encode_device_stream_input_json(&input).map_err(|e| {
+                FfiParityStoreError::InvalidInput {
+                    reason: e.to_string(),
+                }
             })?;
-        let mut guard = self.lock_inner()?;
-        guard.inputs_sent = guard.inputs_sent.saturating_add(1);
-        Ok(())
+            transport
+                .send_device_stream_input(socket_id, input)
+                .map_err(|e| FfiParityStoreError::Internal {
+                    reason: e.to_string(),
+                })?;
+            let mut guard = self.lock_inner()?;
+            guard.inputs_sent = guard.inputs_sent.saturating_add(1);
+            Ok(())
+        })
     }
 
     /// Validates control permissions + privacy curtain and encodes simulator/emulator input to
@@ -730,21 +763,24 @@ impl DeviceStreamSessionHandle {
         &self,
         input: FfiDeviceStreamInput,
     ) -> Result<String, FfiParityStoreError> {
-        {
-            let guard = self.lock_inner()?;
-            if guard.access_mode != FfiLiveViewAccessMode::Control {
-                return Err(FfiParityStoreError::InvalidInput {
-                    reason: "device stream input requires Control access mode".into(),
-                });
+        run_device_stream_contained(|| {
+            {
+                let guard = self.lock_inner()?;
+                if guard.access_mode != FfiLiveViewAccessMode::Control {
+                    return Err(FfiParityStoreError::InvalidInput {
+                        reason: "device stream input requires Control access mode".into(),
+                    });
+                }
+                if guard.privacy_curtain != FfiPrivacyCurtainState::Clear {
+                    return Err(FfiParityStoreError::InvalidInput {
+                        reason: "device stream input blocked while privacy curtain is engaged"
+                            .into(),
+                    });
+                }
             }
-            if guard.privacy_curtain != FfiPrivacyCurtainState::Clear {
-                return Err(FfiParityStoreError::InvalidInput {
-                    reason: "device stream input blocked while privacy curtain is engaged".into(),
-                });
-            }
-        }
-        encode_device_stream_input_json(&input).map_err(|e| FfiParityStoreError::InvalidInput {
-            reason: e.to_string(),
+            encode_device_stream_input_json(&input).map_err(|e| FfiParityStoreError::InvalidInput {
+                reason: e.to_string(),
+            })
         })
     }
 
@@ -754,52 +790,72 @@ impl DeviceStreamSessionHandle {
         &self,
         data: Vec<u8>,
     ) -> Result<Option<FfiDeviceStreamBinaryFrame>, FfiParityStoreError> {
-        let mut guard = self.lock_inner()?;
-        match guard.ingest_binary_payload(&data)? {
-            DeviceStreamBinaryDispatch::Image(frame) => Ok(Some(frame)),
-            DeviceStreamBinaryDispatch::Control { .. }
-            | DeviceStreamBinaryDispatch::InputReady(_) => Ok(None),
-        }
+        run_device_stream_contained(|| {
+            let mut guard = self.lock_inner()?;
+            match guard.ingest_binary_payload(&data)? {
+                DeviceStreamBinaryDispatch::Image(frame) => Ok(Some(frame)),
+                DeviceStreamBinaryDispatch::Control { .. }
+                | DeviceStreamBinaryDispatch::InputReady(_) => Ok(None),
+            }
+        })
     }
 
     /// Applies one inbound JSON control frame (screen dimensions, privacy curtain, input readiness).
     pub fn ingest_text_frame(&self, text: String) -> Result<(), FfiParityStoreError> {
-        let mut guard = self.lock_inner()?;
-        let _ = guard.apply_control_json(&text)?;
-        Ok(())
+        run_device_stream_contained(|| {
+            let mut guard = self.lock_inner()?;
+            let _ = guard.apply_control_json(&text)?;
+            Ok(())
+        })
     }
 
     /// Cleanly closes the underlying `/ws/device-stream` socket.
     pub fn close(&self, reason: String) -> Result<bool, FfiParityStoreError> {
-        let socket_id = {
-            let mut guard = self.lock_inner()?;
-            guard.state = FfiDeviceStreamSessionState::Closed;
-            guard.input_ready = false;
-            guard.active_socket_id.take()
-        };
-        let (Some(transport), Some(sid)) = (&self.transport, socket_id) else {
-            return Ok(false);
-        };
-        transport
-            .close_socket(sid, 1000, reason)
-            .map_err(|e| FfiParityStoreError::Internal {
-                reason: e.to_string(),
-            })
+        run_device_stream_contained(|| {
+            let socket_id = {
+                let mut guard = self.lock_inner()?;
+                guard.state = FfiDeviceStreamSessionState::Closed;
+                guard.input_ready = false;
+                guard.active_socket_id.take()
+            };
+            let (Some(transport), Some(sid)) = (&self.transport, socket_id) else {
+                return Ok(false);
+            };
+            transport
+                .close_socket(sid, 1000, reason)
+                .map_err(|e| FfiParityStoreError::Internal {
+                    reason: e.to_string(),
+                })
+        })
     }
 
     pub fn stats(&self) -> Result<FfiDeviceStreamSessionStats, FfiParityStoreError> {
-        Ok(self.lock_inner()?.snapshot_stats())
+        run_device_stream_contained(|| Ok(self.lock_inner()?.snapshot_stats()))
     }
 }
 
 #[cfg(test)]
 impl DeviceStreamSessionHandle {
     pub(crate) fn attach_test_socket(&self, socket_id: &str) {
+        self.attach_test_socket_gen(socket_id, 1);
+    }
+
+    pub(crate) fn attach_test_socket_gen(&self, socket_id: &str, generation: u64) {
         let mut guard = self.inner.lock().unwrap();
         guard.active_socket_id = Some(socket_id.to_owned());
-        guard.active_generation = 1;
+        guard.active_generation = generation;
         guard.state = FfiDeviceStreamSessionState::Streaming;
         guard.input_ready = true;
+    }
+
+    pub(crate) fn test_adapter(
+        &self,
+        listener: Arc<dyn DeviceStreamListener>,
+    ) -> Arc<dyn PenSocketListener> {
+        Arc::new(DeviceStreamSocketAdapter {
+            state: Arc::clone(&self.inner),
+            listener,
+        })
     }
 }
 

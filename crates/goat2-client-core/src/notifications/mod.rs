@@ -14,6 +14,7 @@
 
 mod privacy;
 mod push_normalizer;
+mod push_url;
 mod registry;
 mod router;
 

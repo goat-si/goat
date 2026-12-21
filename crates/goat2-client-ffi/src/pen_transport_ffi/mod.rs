@@ -41,6 +41,7 @@ pub use direct_hints::{PenDirectHintCache, PenHintStoreError, pen_direct_hint_ca
 mod callback_dispatch;
 mod codec;
 pub(crate) mod device_stream_binary;
+mod device_stream_codec;
 mod lifecycle;
 mod manager;
 mod terminal_binary;

@@ -52,6 +52,16 @@ fn device_stream_and_live_voice_v2_route_classifiers_enforce_strict_bounds() {
     assert!(!pen_is_device_stream_route(
         "/ws/device-stream/%2e%2e".into()
     ));
+    assert!(!pen_is_device_stream_route(
+        "/ws/device-stream/%252e%252e/admin".into()
+    ));
+    assert!(!pen_is_device_stream_route(
+        "/ws/device-stream%2ffoo".into()
+    ));
+    assert!(!pen_is_device_stream_route("/ws/device-stream//foo".into()));
+    assert!(!pen_is_device_stream_route(
+        "/ws/device-stream/\u{0085}bad".into()
+    ));
     assert!(!pen_is_device_stream_route("/ws/device-stream-evil".into()));
     assert!(!pen_is_device_stream_route("/ws/speech/live/v2/s1".into()));
 
@@ -128,6 +138,53 @@ fn device_stream_d1_and_raw_image_frames_round_trip_and_parse_dimensions() {
     // Random garbage fails closed.
     assert!(!pen_is_device_stream_binary_frame(b"NOPE1234".to_vec()));
     assert!(pen_decode_device_stream_frame(b"NOPE1234".to_vec()).is_err());
+
+    // WebP VP8L (25 bytes minimal header), VP8X (30 bytes), and VP8 (30 bytes) parse cleanly.
+    let mut vp8l = vec![0u8; 25];
+    vp8l[0..4].copy_from_slice(b"RIFF");
+    vp8l[8..12].copy_from_slice(b"WEBP");
+    vp8l[12..16].copy_from_slice(b"VP8L");
+    vp8l[20] = 0x2F;
+    let packed: u32 = (390 - 1) | ((844 - 1) << 14);
+    vp8l[21..25].copy_from_slice(&packed.to_le_bytes());
+    let dec_vp8l = pen_decode_device_stream_frame(vp8l).expect("decode 25B VP8L");
+    assert_eq!(dec_vp8l.format, FfiDeviceStreamImageFormat::Webp);
+    assert_eq!((dec_vp8l.width, dec_vp8l.height), (390, 844));
+
+    let mut vp8x = vec![0u8; 30];
+    vp8x[0..4].copy_from_slice(b"RIFF");
+    vp8x[8..12].copy_from_slice(b"WEBP");
+    vp8x[12..16].copy_from_slice(b"VP8X");
+    vp8x[24..27].copy_from_slice(&[0x85, 0x01, 0x00]); // 389 + 1 = 390
+    vp8x[27..30].copy_from_slice(&[0x4B, 0x03, 0x00]); // 843 + 1 = 844
+    let dec_vp8x = pen_decode_device_stream_frame(vp8x).expect("decode VP8X");
+    assert_eq!((dec_vp8x.width, dec_vp8x.height), (390, 844));
+
+    let mut vp8 = vec![0u8; 30];
+    vp8[0..4].copy_from_slice(b"RIFF");
+    vp8[8..12].copy_from_slice(b"WEBP");
+    vp8[12..16].copy_from_slice(b"VP8 ");
+    vp8[23..26].copy_from_slice(&[0x9D, 0x01, 0x2A]);
+    vp8[26..28].copy_from_slice(&640u16.to_le_bytes());
+    vp8[28..30].copy_from_slice(&480u16.to_le_bytes());
+    let dec_vp8 = pen_decode_device_stream_frame(vp8).expect("decode VP8");
+    assert_eq!((dec_vp8.width, dec_vp8.height), (640, 480));
+
+    // SEMU H.264 packet decodes cleanly; empty 16-byte SEMU is rejected.
+    let mut semu = Vec::new();
+    semu.extend_from_slice(b"SEMU");
+    semu.extend_from_slice(&[1, 1, 0, 0]);
+    semu.extend_from_slice(&123_456u64.to_be_bytes());
+    semu.extend_from_slice(&[0x00, 0x00, 0x00, 0x01, 0x65]);
+    assert!(pen_is_device_stream_binary_frame(semu.clone()));
+    let dec_semu = pen_decode_device_stream_frame(semu).expect("decode SEMU");
+    assert_eq!(dec_semu.format, FfiDeviceStreamImageFormat::H264);
+    assert!(dec_semu.keyframe);
+    assert_eq!(dec_semu.timestamp_ms, 123_456);
+    assert_eq!(dec_semu.data, vec![0x00, 0x00, 0x00, 0x01, 0x65]);
+    assert!(!pen_is_device_stream_binary_frame(
+        b"SEMU\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00".to_vec()
+    ));
 }
 
 #[test]
@@ -343,6 +400,54 @@ fn decode_inbound_binary_demux_handles_device_stream_fail_closed() {
             ..
         }
     ));
+
+    // Oversize (> 8 MiB) binary on device stream fails closed with 1009.
+    let huge = vec![0xFFu8; (8 * 1024 * 1024) + 1];
+    let (bad_huge, _) = decode_inbound_binary_frame(
+        &mut neg,
+        &term,
+        "ds",
+        false,
+        true,
+        &huge,
+        &PassThroughBinaryProcessor,
+    );
+    assert!(matches!(
+        bad_huge,
+        InboundBinaryOutcome::Reject {
+            close_code: 1009,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn send_live_voice_pcm16_rejects_multi_chunk_batch_atomically_on_queue_full() {
+    use goat2_mobile_transport::pen::client::MAX_OUTBOUND_QUEUE_FRAMES;
+
+    let mgr = PenTransportManager::new(PenTransportConfig::default()).expect("manager");
+    mgr.insert_test_active_slot("speech-full", true);
+    // Fill queue to MAX_OUTBOUND_QUEUE_FRAMES - 1 so a 3-chunk PCM16 batch cannot fit.
+    for _ in 0..(MAX_OUTBOUND_QUEUE_FRAMES - 1) {
+        mgr.send_live_voice_control("speech-full".into(), r#"{"kind":"ping"}"#.into())
+            .expect("fill");
+    }
+    let before = mgr.stats().total_frames_out;
+    let err = mgr
+        .send_live_voice_pcm16(
+            "speech-full".into(),
+            vec![0x11u8; MAX_LIVE_VOICE_PCM_CHUNK_BYTES * 2 + 1024],
+        )
+        .expect_err("must reject without partial write");
+    assert!(matches!(err, PenTransportError::QueueFull { .. }));
+    assert_eq!(mgr.stats().total_frames_out, before);
+    let drained = mgr.drain_test_outbound_frames("speech-full");
+    assert_eq!(drained.len(), MAX_OUTBOUND_QUEUE_FRAMES - 1);
+    assert!(
+        drained
+            .iter()
+            .all(|f| matches!(f, OutboundWsFrame::Text(_)))
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -419,6 +524,7 @@ async fn active_ws_session_delivers_binary_device_stream_frames_and_rejects_bad_
         cancel_tx,
         cancel_rx,
         outbound: Arc::new(goat2_mobile_transport::pen::client::BoundedOutboundQueue::new()),
+        outbound_write_lock: Mutex::new(()),
         negotiation: Arc::new(Mutex::new(SocketNegotiationState::default())),
         terminal_binary: Mutex::new(TerminalBinaryNegotiation::default()),
         relay: Mutex::new(None),

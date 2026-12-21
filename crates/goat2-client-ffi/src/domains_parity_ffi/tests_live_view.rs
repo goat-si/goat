@@ -101,3 +101,146 @@ fn device_stream_session_handle_enforces_access_mode_curtain_and_ingests_frames(
     assert_eq!(stats.inputs_sent, 1);
     assert!(stats.input_ready);
 }
+
+#[test]
+fn device_stream_adapter_fences_stale_generations_contains_panics_and_rolls_back_open() {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use crate::pen_transport_ffi::{PenCloseEvent, PenOpenOptions, PenPathKind};
+
+    struct RecordingListener {
+        opens: AtomicUsize,
+        frames: AtomicUsize,
+        controls: Mutex<Vec<String>>,
+        panic_on_control: bool,
+    }
+    impl DeviceStreamListener for RecordingListener {
+        fn on_open(&self, _: PenPathKind) -> Result<(), FfiDeviceStreamListenerError> {
+            self.opens.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+        fn on_image_frame(
+            &self,
+            _: crate::pen_transport_ffi::FfiDeviceStreamBinaryFrame,
+        ) -> Result<(), FfiDeviceStreamListenerError> {
+            self.frames.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+        fn on_control_event(&self, event_json: String) -> Result<(), FfiDeviceStreamListenerError> {
+            if self.panic_on_control {
+                panic!("boom in foreign listener");
+            }
+            self.controls.lock().unwrap().push(event_json);
+            Ok(())
+        }
+        fn on_input_ready(&self, _: bool) -> Result<(), FfiDeviceStreamListenerError> {
+            Ok(())
+        }
+        fn on_close(&self, _: PenCloseEvent) -> Result<(), FfiDeviceStreamListenerError> {
+            Ok(())
+        }
+    }
+
+    let mgr = PenTransportManager::new(PenTransportConfig::default()).expect("manager");
+    let handle = DeviceStreamSessionHandle::new(
+        Arc::clone(&mgr),
+        FfiDeviceStreamSessionConfig {
+            environment_id: "env-1".into(),
+            device_id: "SIM-1".into(),
+            host_id: "local".into(),
+            platform: "ios".into(),
+            access_mode: FfiLiveViewAccessMode::Control,
+        },
+    )
+    .expect("handle");
+
+    let listener = Arc::new(RecordingListener {
+        opens: AtomicUsize::new(0),
+        frames: AtomicUsize::new(0),
+        controls: Mutex::new(Vec::new()),
+        panic_on_control: false,
+    });
+
+    // open() rejects non-device-stream ws_path and rolls back cleanly on Pen open_socket error.
+    let bad_opts = PenOpenOptions {
+        socket_id: "ds-bad".into(),
+        generation: 1,
+        node_id: "node-1".into(),
+        remote_noise_pub_b64: "invalid".into(),
+        local_noise_key_b64: "invalid".into(),
+        local_sign_key_b64: String::new(),
+        relays: vec![],
+        fallback_relays: vec![],
+        direct: vec![],
+        service: "goat".into(),
+        ws_path: "/ws/device-stream".into(),
+        timeout_ms: 1000,
+    };
+    assert!(
+        handle
+            .open(
+                bad_opts,
+                Arc::clone(&listener) as Arc<dyn DeviceStreamListener>
+            )
+            .is_err()
+    );
+    assert_eq!(
+        handle.stats().unwrap().state,
+        FfiDeviceStreamSessionState::Idle
+    );
+
+    // Generation 2 is active with privacy curtain engaged; stale generation 1 callbacks MUST NOT
+    // clear privacy curtain, mutate frames, or fire listener callbacks.
+    handle.attach_test_socket_gen("ds-gen2", 2);
+    handle
+        .set_privacy_curtain(FfiPrivacyCurtainState::Engaged {
+            reason: FfiPrivacyCurtainReason::SecureField,
+        })
+        .expect("engage curtain");
+
+    let adapter = handle.test_adapter(Arc::clone(&listener) as Arc<dyn DeviceStreamListener>);
+    adapter
+        .on_open("ds-gen2".into(), 1, PenPathKind::Direct)
+        .expect("stale open ignored");
+    adapter
+        .on_text_frame(
+            "ds-gen2".into(),
+            1,
+            r#"{"privacyCurtain":false,"inputReady":true}"#.into(),
+        )
+        .expect("stale text ignored");
+    adapter
+        .on_binary_frame("ds-gen2".into(), 1, sample_png_bytes(100, 200))
+        .expect("stale binary ignored");
+
+    assert_eq!(listener.opens.load(Ordering::SeqCst), 0);
+    assert_eq!(listener.frames.load(Ordering::SeqCst), 0);
+    assert!(listener.controls.lock().unwrap().is_empty());
+    assert_eq!(
+        handle.stats().unwrap().privacy_curtain,
+        FfiPrivacyCurtainState::Engaged {
+            reason: FfiPrivacyCurtainReason::SecureField
+        }
+    );
+
+    // Matching generation 2 delivers frame cleanly.
+    adapter
+        .on_binary_frame("ds-gen2".into(), 2, sample_png_bytes(390, 844))
+        .expect("gen2 binary");
+    assert_eq!(listener.frames.load(Ordering::SeqCst), 1);
+
+    // Listener panic is contained as Err(PenListenerError::Failed) without unwinding.
+    let panicking = Arc::new(RecordingListener {
+        opens: AtomicUsize::new(0),
+        frames: AtomicUsize::new(0),
+        controls: Mutex::new(Vec::new()),
+        panic_on_control: true,
+    });
+    let panic_adapter = handle.test_adapter(panicking);
+    assert!(
+        panic_adapter
+            .on_text_frame("ds-gen2".into(), 2, r#"{"inputReady":true}"#.into())
+            .is_err()
+    );
+}

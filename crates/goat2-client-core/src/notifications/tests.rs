@@ -649,19 +649,63 @@ fn push_normalizer_parses_deep_links_and_blocks_quishing_and_traversal_fail_clos
         }
     );
 
-    // Fail-closed security blocks: Quishing, javascript:, untrusted https host, traversal.
+    // Fail-closed security blocks: Quishing, opaque goat2-approve, oauth, userinfo, custom port,
+    // javascript:, untrusted https host, traversal, double-encoded %252e, query/fragment injection.
     for malicious in [
         r#"{"url":"goat2-approve://approve/req-1","threadId":"thr-safe"}"#,
+        r#"{"url":"goat2-approve:mesh/v1?token=secret"}"#,
         r#"{"url":"goat2://approve/req-1"}"#,
         r#"{"url":"goat2://mesh-join/token-1"}"#,
         r#"{"url":"goat2://web-login/sess-1"}"#,
+        r#"{"url":"goat2://oauth/callback?state=1"}"#,
+        r#"{"url":"goat2://attacker:pw@thread/thr-1"}"#,
+        r#"{"url":"goat2://handoffs:8443/env-1/ho-1"}"#,
         r#"{"url":"javascript:alert(1)"}"#,
         r#"{"url":"https://evil.example.com/threads/env-1/thr-1"}"#,
         r#"{"url":"goat2://threads/env-1/..%2fsecret"}"#,
+        r#"{"url":"goat2://inbox?filter=approvals%26evil%3D1"}"#,
+        r#"{"url":"goat2://thread/thr-1?env=env-1%3Fx=1"}"#,
+        r#"{"kind":"turn_completed","environmentId":"env-1","threadId":"thr-1?admin=1&redirect=evil#frag"}"#,
+        r#"{"kind":"bot_reply","environmentId":"env-1&evil=1"}"#,
+        r#"{"kind":"turn_completed","environmentId":"env-1","threadId":"%252e%252e%252fapprove"}"#,
     ] {
         assert!(
             normalize_push_payload_json(Some(PushPlatform::Apns), malicious).is_err(),
             "must block malicious push payload: {malicious}"
         );
     }
+
+    // RFC 3986 uppercase scheme normalization succeeds for valid links.
+    let upper = normalize_push_payload_json(
+        Some(PushPlatform::Fcm),
+        r#"{"url":"GOAT2-DEV://handoffs/env-9/ho-11"}"#,
+    )
+    .expect("uppercase scheme");
+    assert_eq!(
+        upper.route,
+        CanonicalPushRoute::Handoff {
+            environment_id: Some("env-9".into()),
+            machine_id: None,
+            handoff_id: Some("ho-11".into()),
+            thread_id: None,
+        }
+    );
+
+    // APNs badge-only silent dismiss without explicit `kind`.
+    let apns_badge_only = normalize_push_payload_json(
+        Some(PushPlatform::Apns),
+        r#"{"aps":{"content-available":1,"badge":0}}"#,
+    )
+    .expect("apns badge-only silent dismiss");
+    assert_eq!(
+        apns_badge_only.route,
+        CanonicalPushRoute::SilentDismiss {
+            environment_id: None,
+            machine_id: None,
+            thread_id: None,
+            request_id: None,
+            badge_count: Some(0),
+        }
+    );
+    assert_eq!(apns_badge_only.canonical_path, None);
 }

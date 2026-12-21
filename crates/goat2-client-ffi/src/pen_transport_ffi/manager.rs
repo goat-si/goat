@@ -58,6 +58,8 @@ pub(super) struct SocketSlot {
     pub(super) cancel_tx: watch::Sender<bool>,
     pub(super) cancel_rx: watch::Receiver<bool>,
     pub(super) outbound: Arc<BoundedOutboundQueue>,
+    /// Serializes multi-frame outbound headroom checks and enqueues per socket.
+    pub(super) outbound_write_lock: Mutex<()>,
     pub(super) negotiation: Arc<Mutex<SocketNegotiationState>>,
     pub(super) terminal_binary: Mutex<TerminalBinaryNegotiation>,
     /// The relay that carries the socket (`None` before it opened or on a direct path).
@@ -382,6 +384,7 @@ impl PenTransportManager {
             cancel_tx,
             cancel_rx,
             outbound: Arc::new(BoundedOutboundQueue::new()),
+            outbound_write_lock: Mutex::new(()),
             negotiation: Arc::new(Mutex::new(SocketNegotiationState::default())),
             terminal_binary: Mutex::new(TerminalBinaryNegotiation::default()),
             relay: Mutex::new(None),
@@ -506,6 +509,7 @@ impl PenTransportManager {
                 cancel_tx,
                 cancel_rx,
                 outbound: Arc::new(BoundedOutboundQueue::new()),
+                outbound_write_lock: Mutex::new(()),
                 negotiation: Arc::new(Mutex::new(SocketNegotiationState::default())),
                 terminal_binary: Mutex::new(TerminalBinaryNegotiation::default()),
                 relay: Mutex::new(None),
@@ -634,6 +638,10 @@ impl PenTransportManager {
                 });
             }
             let slot = self.lookup_active_slot(&socket_id)?;
+            let _write_guard = slot
+                .outbound_write_lock
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             slot.outbound
                 .try_push(OutboundWsFrame::Text(text))
                 .map_err(|e| PenTransportError::QueueFull {
@@ -662,6 +670,10 @@ impl PenTransportManager {
                     reason: "invalid PCM16 speech frame".into(),
                 });
             }
+            let _write_guard = slot
+                .outbound_write_lock
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             slot.outbound
                 .try_push(OutboundWsFrame::Binary(data))
                 .map_err(|e| PenTransportError::QueueFull {

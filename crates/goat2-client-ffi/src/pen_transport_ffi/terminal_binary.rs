@@ -514,6 +514,7 @@ impl PenTransportManager {
             cancel_tx,
             cancel_rx,
             outbound: Arc::new(goat2_mobile_transport::pen::client::BoundedOutboundQueue::new()),
+            outbound_write_lock: Mutex::new(()),
             negotiation: Arc::new(Mutex::new(SocketNegotiationState::default())),
             terminal_binary: Mutex::new(TerminalBinaryNegotiation::default()),
             relay: Mutex::new(None),

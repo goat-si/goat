@@ -59,26 +59,32 @@ pub fn is_live_voice_v2_route(ws_path: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
 }
 
-/// Whether `ws_path` is a `/ws/device-stream` route (exact `/ws/device-stream` or
-/// `/ws/device-stream/...`, percent-decoded without query/fragment, rejecting traversal or control
-/// bytes): only there may binary device-preview frames pass through and device inputs be sent.
+/// Whether `ws_path` is a strict `/ws/device-stream` route (exact `/ws/device-stream` or
+/// `/ws/device-stream/<segment>...`, rejecting percent escapes, empty segments, traversal,
+/// backslashes, whitespace, and ASCII/Unicode control characters in the path).
 pub fn is_device_stream_route(ws_path: &str) -> bool {
-    let Some(decoded) = percent_decode_route_path(ws_path) else {
-        return false;
-    };
-    if decoded
-        .iter()
-        .any(|&b| b <= 0x20 || b == 0x7f || b == b'\\')
+    let raw_path = ws_path.split(['?', '#']).next().unwrap_or_default();
+    if raw_path.is_empty()
+        || raw_path.contains('%')
+        || raw_path.contains("//")
+        || raw_path.contains('\\')
+        || raw_path
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace())
     {
         return false;
     }
-    let Ok(path_str) = std::str::from_utf8(&decoded) else {
+    if raw_path == "/ws/device-stream" {
+        return true;
+    }
+    let Some(rest) = raw_path.strip_prefix("/ws/device-stream/") else {
         return false;
     };
-    if path_str.split('/').any(|seg| seg == ".." || seg == ".") {
+    if rest.is_empty() || rest.ends_with('/') {
         return false;
     }
-    path_str == "/ws/device-stream" || path_str.starts_with("/ws/device-stream/")
+    rest.split('/')
+        .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
 }
 
 /// The production `client_ws.zstd/1` decoder of Rust Pen sockets ([crate::zstd_bridge::decode_z1]): a granted `Z1`

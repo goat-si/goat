@@ -10,9 +10,6 @@ use goat2_client_core::domains::live_voice::{
     parse_live_v2_started,
 };
 
-const MIN_LIVE_VOICE_SAMPLE_RATE_HZ: i32 = 8_000;
-const MAX_LIVE_VOICE_SAMPLE_RATE_HZ: i32 = 48_000;
-
 use super::{FfiLiveVoiceEnvelope, FfiLiveVoiceError, FfiLiveVoiceState, to_json_string};
 use crate::pen_transport_ffi::device_stream_binary::validate_live_voice_pcm16;
 use crate::pen_transport_ffi::{
@@ -20,6 +17,8 @@ use crate::pen_transport_ffi::{
     PenTransportManager, is_live_voice_v2_route,
 };
 
+const MIN_LIVE_VOICE_SAMPLE_RATE_HZ: i32 = 8_000;
+const MAX_LIVE_VOICE_SAMPLE_RATE_HZ: i32 = 48_000;
 const MAX_LIVE_VOICE_DOWNLINK_PCM_BYTES: usize = 256 * 1024;
 const SAFE_LIVE_VOICE_LISTENER_FAILURE: &str =
     "foreign live voice listener raised an unexpected exception";
@@ -187,6 +186,15 @@ fn invoke_voice_listener(
     }
 }
 
+fn run_live_voice_contained<T>(
+    f: impl FnOnce() -> Result<T, FfiLiveVoiceError>,
+) -> Result<T, FfiLiveVoiceError> {
+    std::panic::catch_unwind(AssertUnwindSafe(f)).map_err(|_| FfiLiveVoiceError::ProtocolError {
+        code: "internal_panic".to_owned(),
+        reason: "live voice transport operation panicked".to_owned(),
+    })?
+}
+
 fn current_unix_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -201,22 +209,26 @@ impl PenSocketListener for LiveVoiceV2SocketAdapter {
         generation: u64,
         path: PenPathKind,
     ) -> Result<(), PenListenerError> {
-        let envelope = {
+        let (matched, envelope) = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if guard.active_socket_id.as_deref() == Some(socket_id.as_str())
                 && guard.active_generation == generation
             {
                 guard.socket_open = true;
-                guard
+                let env = guard
                     .session
                     .apply(LiveVoiceEvent::MediaConnected)
                     .ok()
                     .and_then(|tr| to_json_string(&tr).ok())
-                    .map(|json| guard.envelope(json))
+                    .map(|json| guard.envelope(json));
+                (true, env)
             } else {
-                None
+                (false, None)
             }
         };
+        if !matched {
+            return Ok(());
+        }
         invoke_voice_listener(|| self.listener.on_open(path))?;
         if let Some(env) = envelope {
             invoke_voice_listener(|| self.listener.on_event(env))?;
@@ -293,19 +305,22 @@ impl PenSocketListener for LiveVoiceV2SocketAdapter {
         generation: u64,
         data: Vec<u8>,
     ) -> Result<(), PenListenerError> {
-        let chunk = {
+        let result = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if guard.active_socket_id.as_deref() != Some(socket_id.as_str())
                 || guard.active_generation != generation
             {
                 return Ok(());
             }
-            guard.ingest_downlink_pcm16(data).ok().flatten()
+            guard.ingest_downlink_pcm16(data)
         };
-        if let Some(audio) = chunk {
-            invoke_voice_listener(|| self.listener.on_audio_downlink(audio))?;
+        match result {
+            Ok(Some(audio)) => invoke_voice_listener(|| self.listener.on_audio_downlink(audio)),
+            Ok(None) => Ok(()),
+            Err(err) => Err(PenListenerError::Failed {
+                reason: err.to_string(),
+            }),
         }
-        Ok(())
     }
 
     fn on_close(&self, event: PenCloseEvent) -> Result<(), PenListenerError> {
@@ -399,7 +414,7 @@ impl LiveVoiceV2TransportHandle {
         close_reason: Option<&str>,
     ) -> Result<FfiLiveVoiceEnvelope, FfiLiveVoiceError> {
         let is_barge_in = matches!(event, LiveVoiceEvent::TriggerBargeIn { .. });
-        let (envelope, socket_id, controls, should_close) = {
+        let (envelope, socket_id, was_open, controls, should_close) = {
             let mut guard = self.lock_state()?;
             let transition = guard.session.apply(event)?;
             if is_barge_in && transition.accepted {
@@ -418,30 +433,42 @@ impl LiveVoiceV2TransportHandle {
             }
             let payload_json = to_json_string(&transition)?;
             let sid = guard.active_socket_id.clone();
+            let open_before = guard.socket_open;
             let env = guard.envelope(payload_json);
             if close_now {
                 guard.socket_open = false;
                 guard.active_socket_id = None;
             }
-            (env, sid, controls, close_now)
+            (env, sid, open_before, controls, close_now)
         };
         if let (Some(transport), Some(sid)) = (&self.transport, socket_id) {
-            for raw in controls {
-                transport
-                    .send_live_voice_control(sid.clone(), raw)
-                    .map_err(|e| FfiLiveVoiceError::ProtocolError {
-                        code: "control_send_failed".to_owned(),
-                        reason: e.to_string(),
-                    })?;
-                let mut guard = self.lock_state()?;
-                guard.controls_sent = guard.controls_sent.saturating_add(1);
-            }
             if should_close {
+                // Best-effort teardown control frames ONLY when socket was open; never abort
+                // before `close_socket` so pending or backpressured sockets can never leak.
+                if was_open {
+                    for raw in controls {
+                        if transport.send_live_voice_control(sid.clone(), raw).is_ok() {
+                            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                            guard.controls_sent = guard.controls_sent.saturating_add(1);
+                        }
+                    }
+                }
                 let _ = transport.close_socket(
                     sid,
                     1000,
                     close_reason.unwrap_or("session_ended").to_owned(),
                 );
+            } else {
+                for raw in controls {
+                    transport
+                        .send_live_voice_control(sid.clone(), raw)
+                        .map_err(|e| FfiLiveVoiceError::ProtocolError {
+                            code: "control_send_failed".to_owned(),
+                            reason: e.to_string(),
+                        })?;
+                    let mut guard = self.lock_state()?;
+                    guard.controls_sent = guard.controls_sent.saturating_add(1);
+                }
             }
         }
         Ok(envelope)
@@ -456,7 +483,7 @@ impl LiveVoiceV2TransportHandle {
         environment_id: String,
         sample_rate_hz: i32,
     ) -> Result<Arc<Self>, FfiLiveVoiceError> {
-        Self::build(Some(transport), environment_id, sample_rate_hz)
+        run_live_voice_contained(|| Self::build(Some(transport), environment_id, sample_rate_hz))
     }
 
     #[uniffi::constructor]
@@ -464,7 +491,7 @@ impl LiveVoiceV2TransportHandle {
         environment_id: String,
         sample_rate_hz: i32,
     ) -> Result<Arc<Self>, FfiLiveVoiceError> {
-        Self::build(None, environment_id, sample_rate_hz)
+        run_live_voice_contained(|| Self::build(None, environment_id, sample_rate_hz))
     }
 
     /// Validates `/ws/speech/live/v2/{session_id}` against `started_json`, primes the
@@ -476,146 +503,157 @@ impl LiveVoiceV2TransportHandle {
         started_json: String,
         listener: Arc<dyn LiveVoiceV2TransportListener>,
     ) -> Result<FfiLiveVoiceEnvelope, FfiLiveVoiceError> {
-        let transport = self
-            .transport
-            .as_ref()
-            .ok_or_else(|| FfiLiveVoiceError::InvalidInput {
-                field: "transport".to_owned(),
-                reason: "standalone live voice handle has no PenTransportManager".to_owned(),
-            })?;
-        if !is_live_voice_v2_route(&options.ws_path) {
-            return Err(FfiLiveVoiceError::InvalidInput {
-                field: "ws_path".to_owned(),
-                reason: "ws_path must target /ws/speech/live/v2/<session_id>".to_owned(),
-            });
-        }
-        let started = parse_live_v2_started(200, &started_json)?;
-        let expected_path = format!("/ws/speech/live/v2/{}", started.session_id);
-        if options.ws_path != expected_path {
-            return Err(FfiLiveVoiceError::InvalidInput {
-                field: "ws_path".to_owned(),
-                reason: "ws_path session_id does not match started_json sessionId".to_owned(),
-            });
-        }
-        let socket_id = options.socket_id.clone();
-        let generation = options.generation;
-        let envelope = {
-            let mut guard = self.lock_state()?;
-            if guard.active_socket_id.is_some() {
-                return Err(FfiLiveVoiceError::InvalidTransition {
-                    from: guard.session.state().as_str().to_owned(),
-                    event: "open_session".to_owned(),
-                    reason: "a live voice transport socket is already open".to_owned(),
+        run_live_voice_contained(|| {
+            let transport =
+                self.transport
+                    .as_ref()
+                    .ok_or_else(|| FfiLiveVoiceError::InvalidInput {
+                        field: "transport".to_owned(),
+                        reason: "standalone live voice handle has no PenTransportManager"
+                            .to_owned(),
+                    })?;
+            if !is_live_voice_v2_route(&options.ws_path) {
+                return Err(FfiLiveVoiceError::InvalidInput {
+                    field: "ws_path".to_owned(),
+                    reason: "ws_path must target /ws/speech/live/v2/<session_id>".to_owned(),
                 });
             }
-            guard.session.apply(LiveVoiceEvent::BeginConnect {
-                target_ref,
-                provider: None,
-                voice: None,
-                model: None,
-            })?;
-            let tr = guard
-                .session
-                .apply(LiveVoiceEvent::SessionStarted { started })?;
-            guard.active_socket_id = Some(socket_id.clone());
-            guard.active_generation = generation;
-            guard.socket_open = false;
-            let payload_json = to_json_string(&tr)?;
-            guard.envelope(payload_json)
-        };
-        let adapter = Arc::new(LiveVoiceV2SocketAdapter {
-            transport: Arc::clone(transport),
-            inner: Arc::clone(&self.inner),
-            listener,
-        });
-        if let Err(err) = transport.open_socket(options, adapter) {
-            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if guard.active_socket_id.as_deref() == Some(socket_id.as_str())
-                && guard.active_generation == generation
-            {
-                guard.active_socket_id = None;
+            let started = parse_live_v2_started(200, &started_json)?;
+            let expected_path = format!("/ws/speech/live/v2/{}", started.session_id);
+            if options.ws_path != expected_path {
+                return Err(FfiLiveVoiceError::InvalidInput {
+                    field: "ws_path".to_owned(),
+                    reason: "ws_path session_id does not match started_json sessionId".to_owned(),
+                });
+            }
+            let socket_id = options.socket_id.clone();
+            let generation = options.generation;
+            let envelope = {
+                let mut guard = self.lock_state()?;
+                if guard.active_socket_id.is_some() {
+                    return Err(FfiLiveVoiceError::InvalidTransition {
+                        from: guard.session.state().as_str().to_owned(),
+                        event: "open_session".to_owned(),
+                        reason: "a live voice transport socket is already open".to_owned(),
+                    });
+                }
+                guard.session.apply(LiveVoiceEvent::BeginConnect {
+                    target_ref,
+                    provider: None,
+                    voice: None,
+                    model: None,
+                })?;
+                let tr = guard
+                    .session
+                    .apply(LiveVoiceEvent::SessionStarted { started })?;
+                guard.active_socket_id = Some(socket_id.clone());
+                guard.active_generation = generation;
                 guard.socket_open = false;
-                let _ = guard.session.apply(LiveVoiceEvent::FailSession {
+                let payload_json = to_json_string(&tr)?;
+                guard.envelope(payload_json)
+            };
+            let adapter = Arc::new(LiveVoiceV2SocketAdapter {
+                transport: Arc::clone(transport),
+                inner: Arc::clone(&self.inner),
+                listener,
+            });
+            if let Err(err) = transport.open_socket(options, adapter) {
+                let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                if guard.active_socket_id.as_deref() == Some(socket_id.as_str())
+                    && guard.active_generation == generation
+                {
+                    guard.active_socket_id = None;
+                    guard.socket_open = false;
+                    let _ = guard.session.apply(LiveVoiceEvent::FailSession {
+                        code: "open_failed".to_owned(),
+                        reason: err.to_string(),
+                    });
+                }
+                return Err(FfiLiveVoiceError::ProtocolError {
                     code: "open_failed".to_owned(),
                     reason: err.to_string(),
                 });
             }
-            return Err(FfiLiveVoiceError::ProtocolError {
-                code: "open_failed".to_owned(),
-                reason: err.to_string(),
-            });
-        }
-        Ok(envelope)
+            Ok(envelope)
+        })
     }
 
     /// Sends validated PCM16 audio uplink frames (`<= 64 KiB`, chunked at 16 KiB) on the open
     /// `/ws/speech/live/v2/` socket. Returns `0` silently when muted.
     pub fn send_pcm16_uplink(&self, pcm16: Vec<u8>) -> Result<i32, FfiLiveVoiceError> {
-        let _ = validate_live_voice_pcm16(&pcm16).map_err(|e| FfiLiveVoiceError::InvalidInput {
-            field: "pcm16".to_owned(),
-            reason: e.to_string(),
-        })?;
-        let socket_id = {
-            let guard = self.lock_state()?;
-            let snap = guard.session.snapshot();
-            if snap.muted {
-                return Ok(0);
-            }
-            if !guard.socket_open || !snap.state.is_live_audio() || !snap.mic_active {
-                return Err(FfiLiveVoiceError::InvalidTransition {
-                    from: snap.state.as_str().to_owned(),
-                    event: "send_pcm16_uplink".to_owned(),
-                    reason: "live voice audio uplink requires an open active session".to_owned(),
-                });
-            }
-            guard
-                .active_socket_id
-                .clone()
-                .ok_or_else(|| FfiLiveVoiceError::InvalidTransition {
-                    from: snap.state.as_str().to_owned(),
-                    event: "send_pcm16_uplink".to_owned(),
-                    reason: "no active live voice socket".to_owned(),
+        run_live_voice_contained(|| {
+            let _ =
+                validate_live_voice_pcm16(&pcm16).map_err(|e| FfiLiveVoiceError::InvalidInput {
+                    field: "pcm16".to_owned(),
+                    reason: e.to_string(),
+                })?;
+            let socket_id = {
+                let guard = self.lock_state()?;
+                let snap = guard.session.snapshot();
+                if snap.muted {
+                    return Ok(0);
+                }
+                if !guard.socket_open || !snap.state.is_live_audio() || !snap.mic_active {
+                    return Err(FfiLiveVoiceError::InvalidTransition {
+                        from: snap.state.as_str().to_owned(),
+                        event: "send_pcm16_uplink".to_owned(),
+                        reason: "live voice audio uplink requires an open active session"
+                            .to_owned(),
+                    });
+                }
+                guard.active_socket_id.clone().ok_or_else(|| {
+                    FfiLiveVoiceError::InvalidTransition {
+                        from: snap.state.as_str().to_owned(),
+                        event: "send_pcm16_uplink".to_owned(),
+                        reason: "no active live voice socket".to_owned(),
+                    }
                 })?
-        };
-        let transport = self
-            .transport
-            .as_ref()
-            .ok_or_else(|| FfiLiveVoiceError::InvalidInput {
-                field: "transport".to_owned(),
-                reason: "standalone live voice handle has no PenTransportManager".to_owned(),
-            })?;
-        let byte_len = pcm16.len() as i64;
-        let frames = transport
-            .send_live_voice_pcm16(socket_id, pcm16)
-            .map_err(|e| FfiLiveVoiceError::ProtocolError {
-                code: "pcm_send_failed".to_owned(),
-                reason: e.to_string(),
-            })?;
-        let mut guard = self.lock_state()?;
-        guard.uplink_frames_sent = guard.uplink_frames_sent.saturating_add(i64::from(frames));
-        guard.uplink_bytes_sent = guard.uplink_bytes_sent.saturating_add(byte_len);
-        Ok(frames as i32)
+            };
+            let transport =
+                self.transport
+                    .as_ref()
+                    .ok_or_else(|| FfiLiveVoiceError::InvalidInput {
+                        field: "transport".to_owned(),
+                        reason: "standalone live voice handle has no PenTransportManager"
+                            .to_owned(),
+                    })?;
+            let byte_len = pcm16.len() as i64;
+            let frames = transport
+                .send_live_voice_pcm16(socket_id, pcm16)
+                .map_err(|e| FfiLiveVoiceError::ProtocolError {
+                    code: "pcm_send_failed".to_owned(),
+                    reason: e.to_string(),
+                })?;
+            let mut guard = self.lock_state()?;
+            guard.uplink_frames_sent = guard.uplink_frames_sent.saturating_add(i64::from(frames));
+            guard.uplink_bytes_sent = guard.uplink_bytes_sent.saturating_add(byte_len);
+            Ok(frames as i32)
+        })
     }
 
     pub fn trigger_barge_in(
         &self,
         reason: Option<String>,
     ) -> Result<FfiLiveVoiceEnvelope, FfiLiveVoiceError> {
-        self.dispatch_and_flush(
-            LiveVoiceEvent::TriggerBargeIn {
-                reason,
-                expected_output_generation: None,
-                expected_turn_id: None,
-            },
-            None,
-        )
+        run_live_voice_contained(|| {
+            self.dispatch_and_flush(
+                LiveVoiceEvent::TriggerBargeIn {
+                    reason,
+                    expected_output_generation: None,
+                    expected_turn_id: None,
+                },
+                None,
+            )
+        })
     }
 
     pub fn send_typed_input(
         &self,
         text: String,
     ) -> Result<FfiLiveVoiceEnvelope, FfiLiveVoiceError> {
-        self.dispatch_and_flush(LiveVoiceEvent::TypedInput { text }, None)
+        run_live_voice_contained(|| {
+            self.dispatch_and_flush(LiveVoiceEvent::TypedInput { text }, None)
+        })
     }
 
     pub fn decide_approval(
@@ -623,70 +661,82 @@ impl LiveVoiceV2TransportHandle {
         request_id: String,
         approve: bool,
     ) -> Result<FfiLiveVoiceEnvelope, FfiLiveVoiceError> {
-        self.dispatch_and_flush(
-            LiveVoiceEvent::DecideApproval {
-                request_id,
-                approve,
-            },
-            None,
-        )
+        run_live_voice_contained(|| {
+            self.dispatch_and_flush(
+                LiveVoiceEvent::DecideApproval {
+                    request_id,
+                    approve,
+                },
+                None,
+            )
+        })
     }
 
     pub fn cancel_job(&self, job_id: String) -> Result<FfiLiveVoiceEnvelope, FfiLiveVoiceError> {
-        self.dispatch_and_flush(LiveVoiceEvent::CancelJob { job_id }, None)
+        run_live_voice_contained(|| {
+            self.dispatch_and_flush(LiveVoiceEvent::CancelJob { job_id }, None)
+        })
     }
 
     pub fn send_control_json(&self, control_json: String) -> Result<(), FfiLiveVoiceError> {
-        let socket_id = {
-            let guard = self.lock_state()?;
-            if !guard.socket_open {
-                return Err(FfiLiveVoiceError::InvalidTransition {
-                    from: guard.session.state().as_str().to_owned(),
-                    event: "send_control_json".to_owned(),
-                    reason: "live voice socket is not open".to_owned(),
-                });
-            }
-            guard
-                .active_socket_id
-                .clone()
-                .ok_or_else(|| FfiLiveVoiceError::InvalidTransition {
-                    from: guard.session.state().as_str().to_owned(),
-                    event: "send_control_json".to_owned(),
-                    reason: "no active live voice socket".to_owned(),
+        run_live_voice_contained(|| {
+            let socket_id = {
+                let guard = self.lock_state()?;
+                if !guard.socket_open {
+                    return Err(FfiLiveVoiceError::InvalidTransition {
+                        from: guard.session.state().as_str().to_owned(),
+                        event: "send_control_json".to_owned(),
+                        reason: "live voice socket is not open".to_owned(),
+                    });
+                }
+                guard.active_socket_id.clone().ok_or_else(|| {
+                    FfiLiveVoiceError::InvalidTransition {
+                        from: guard.session.state().as_str().to_owned(),
+                        event: "send_control_json".to_owned(),
+                        reason: "no active live voice socket".to_owned(),
+                    }
                 })?
-        };
-        let transport = self
-            .transport
-            .as_ref()
-            .ok_or_else(|| FfiLiveVoiceError::InvalidInput {
-                field: "transport".to_owned(),
-                reason: "standalone live voice handle has no PenTransportManager".to_owned(),
-            })?;
-        transport
-            .send_live_voice_control(socket_id, control_json)
-            .map_err(|e| FfiLiveVoiceError::ProtocolError {
-                code: "control_send_failed".to_owned(),
-                reason: e.to_string(),
-            })?;
-        let mut guard = self.lock_state()?;
-        guard.controls_sent = guard.controls_sent.saturating_add(1);
-        Ok(())
+            };
+            let transport =
+                self.transport
+                    .as_ref()
+                    .ok_or_else(|| FfiLiveVoiceError::InvalidInput {
+                        field: "transport".to_owned(),
+                        reason: "standalone live voice handle has no PenTransportManager"
+                            .to_owned(),
+                    })?;
+            transport
+                .send_live_voice_control(socket_id, control_json)
+                .map_err(|e| FfiLiveVoiceError::ProtocolError {
+                    code: "control_send_failed".to_owned(),
+                    reason: e.to_string(),
+                })?;
+            let mut guard = self.lock_state()?;
+            guard.controls_sent = guard.controls_sent.saturating_add(1);
+            Ok(())
+        })
     }
 
     pub fn set_muted(&self, muted: bool) -> Result<FfiLiveVoiceEnvelope, FfiLiveVoiceError> {
-        self.dispatch_and_flush(LiveVoiceEvent::SetMuted { muted }, None)
+        run_live_voice_contained(|| {
+            self.dispatch_and_flush(LiveVoiceEvent::SetMuted { muted }, None)
+        })
     }
 
     pub fn on_app_backgrounded(&self) -> Result<FfiLiveVoiceEnvelope, FfiLiveVoiceError> {
-        self.dispatch_and_flush(LiveVoiceEvent::AppBackgrounded, Some("background"))
+        run_live_voice_contained(|| {
+            self.dispatch_and_flush(LiveVoiceEvent::AppBackgrounded, Some("background"))
+        })
     }
 
     pub fn end_session(
         &self,
         reason: Option<String>,
     ) -> Result<FfiLiveVoiceEnvelope, FfiLiveVoiceError> {
-        let close_reason = reason.clone().unwrap_or_else(|| "user_end".to_owned());
-        self.dispatch_and_flush(LiveVoiceEvent::EndSession { reason }, Some(&close_reason))
+        run_live_voice_contained(|| {
+            let close_reason = reason.clone().unwrap_or_else(|| "user_end".to_owned());
+            self.dispatch_and_flush(LiveVoiceEvent::EndSession { reason }, Some(&close_reason))
+        })
     }
 
     /// Validates and gates one downlink PCM16 frame (automatically dropping stale frames while a
@@ -695,7 +745,7 @@ impl LiveVoiceV2TransportHandle {
         &self,
         pcm16: Vec<u8>,
     ) -> Result<Option<FfiLiveVoiceAudioChunk>, FfiLiveVoiceError> {
-        self.lock_state()?.ingest_downlink_pcm16(pcm16)
+        run_live_voice_contained(|| self.lock_state()?.ingest_downlink_pcm16(pcm16))
     }
 
     /// Ingests one Live v2 server JSON frame and flushes any generated control frames (e.g. resync).
@@ -704,18 +754,22 @@ impl LiveVoiceV2TransportHandle {
         raw_json: String,
         now_ms: i64,
     ) -> Result<FfiLiveVoiceEnvelope, FfiLiveVoiceError> {
-        self.dispatch_and_flush(LiveVoiceEvent::IngestServerFrame { raw_json, now_ms }, None)
+        run_live_voice_contained(|| {
+            self.dispatch_and_flush(LiveVoiceEvent::IngestServerFrame { raw_json, now_ms }, None)
+        })
     }
 
     pub fn snapshot_json(&self) -> Result<FfiLiveVoiceEnvelope, FfiLiveVoiceError> {
-        let guard = self.lock_state()?;
-        let snap = guard.session.snapshot();
-        let payload_json = to_json_string(&snap)?;
-        Ok(guard.envelope(payload_json))
+        run_live_voice_contained(|| {
+            let guard = self.lock_state()?;
+            let snap = guard.session.snapshot();
+            let payload_json = to_json_string(&snap)?;
+            Ok(guard.envelope(payload_json))
+        })
     }
 
     pub fn stats(&self) -> Result<FfiLiveVoiceTransportStats, FfiLiveVoiceError> {
-        Ok(self.lock_state()?.stats())
+        run_live_voice_contained(|| Ok(self.lock_state()?.stats()))
     }
 }
 
@@ -743,5 +797,40 @@ impl LiveVoiceV2TransportHandle {
         guard.active_generation = 1;
         guard.socket_open = true;
         Ok(())
+    }
+
+    pub(crate) fn attach_test_pending_session(
+        &self,
+        socket_id: &str,
+        generation: u64,
+        target_ref: &str,
+        started_json: &str,
+    ) -> Result<(), FfiLiveVoiceError> {
+        let started = parse_live_v2_started(200, started_json)?;
+        let mut guard = self.lock_state()?;
+        guard.session.apply(LiveVoiceEvent::BeginConnect {
+            target_ref: target_ref.to_owned(),
+            provider: None,
+            voice: None,
+            model: None,
+        })?;
+        guard
+            .session
+            .apply(LiveVoiceEvent::SessionStarted { started })?;
+        guard.active_socket_id = Some(socket_id.to_owned());
+        guard.active_generation = generation;
+        guard.socket_open = false;
+        Ok(())
+    }
+
+    pub(crate) fn test_adapter(
+        &self,
+        listener: Arc<dyn LiveVoiceV2TransportListener>,
+    ) -> Arc<dyn PenSocketListener> {
+        Arc::new(LiveVoiceV2SocketAdapter {
+            transport: Arc::clone(self.transport.as_ref().expect("transport")),
+            inner: Arc::clone(&self.inner),
+            listener,
+        })
     }
 }

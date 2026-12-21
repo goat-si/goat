@@ -300,3 +300,153 @@ fn live_voice_v2_transport_handle_streams_pcm_gates_barge_in_and_flushes_control
     assert_eq!(stats.barge_in_count, 1);
     assert!(stats.controls_sent >= 3);
 }
+
+#[test]
+fn live_voice_v2_transport_adapter_fences_open_resyncs_gaps_fails_bad_pcm_and_closes_pending() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use crate::pen_transport_ffi::{PenOpenOptions, PenPathKind};
+
+    struct CountingVoiceListener {
+        opens: AtomicUsize,
+        events: AtomicUsize,
+    }
+    impl LiveVoiceV2TransportListener for CountingVoiceListener {
+        fn on_open(&self, _: PenPathKind) -> Result<(), FfiLiveVoiceListenerError> {
+            self.opens.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+        fn on_audio_downlink(
+            &self,
+            _: FfiLiveVoiceAudioChunk,
+        ) -> Result<(), FfiLiveVoiceListenerError> {
+            Ok(())
+        }
+        fn on_event(&self, _: FfiLiveVoiceEnvelope) -> Result<(), FfiLiveVoiceListenerError> {
+            self.events.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+        fn on_barge_in_cut(&self, _: Option<String>) -> Result<(), FfiLiveVoiceListenerError> {
+            Ok(())
+        }
+        fn on_close(&self, _: FfiLiveVoiceTransportClose) -> Result<(), FfiLiveVoiceListenerError> {
+            Ok(())
+        }
+    }
+
+    let mgr = PenTransportManager::new(PenTransportConfig::default()).expect("manager");
+    let handle =
+        LiveVoiceV2TransportHandle::new(Arc::clone(&mgr), "env-1".into(), 16_000).expect("handle");
+    let listener = Arc::new(CountingVoiceListener {
+        opens: AtomicUsize::new(0),
+        events: AtomicUsize::new(0),
+    });
+
+    // 1. open_session rejects ws_path session_id mismatch with started_json.
+    let mismatch_opts = PenOpenOptions {
+        socket_id: "lv-mismatch".into(),
+        generation: 1,
+        node_id: "node-1".into(),
+        remote_noise_pub_b64: "invalid".into(),
+        local_noise_key_b64: "invalid".into(),
+        local_sign_key_b64: String::new(),
+        relays: vec![],
+        fallback_relays: vec![],
+        direct: vec![],
+        service: "goat".into(),
+        ws_path: "/ws/speech/live/v2/other-session".into(),
+        timeout_ms: 1000,
+    };
+    assert!(
+        handle
+            .open_session(
+                mismatch_opts.clone(),
+                "thread:thr_1".into(),
+                sample_started_json(),
+                Arc::clone(&listener) as Arc<dyn LiveVoiceV2TransportListener>,
+            )
+            .is_err()
+    );
+
+    // 2. open_session rolls back cleanly when Pen open_socket fails.
+    let rollback_opts = PenOpenOptions {
+        ws_path: "/ws/speech/live/v2/sess-ffi-1".into(),
+        ..mismatch_opts
+    };
+    assert!(
+        handle
+            .open_session(
+                rollback_opts,
+                "thread:thr_1".into(),
+                sample_started_json(),
+                Arc::clone(&listener) as Arc<dyn LiveVoiceV2TransportListener>,
+            )
+            .is_err()
+    );
+    assert_eq!(handle.stats().unwrap().state, FfiLiveVoiceState::Failed);
+
+    // 3. Closing while socket is Pending (P1-2) closes the pending slot without leaking it!
+    let handle_pending = LiveVoiceV2TransportHandle::new(Arc::clone(&mgr), "env-1".into(), 16_000)
+        .expect("handle pending");
+    mgr.insert_test_pending_speech_slot("lv-pending-1", 1);
+    assert_eq!(mgr.stats().pending_opens, 1);
+    handle_pending
+        .attach_test_pending_session("lv-pending-1", 1, "thread:thr_1", &sample_started_json())
+        .expect("attach pending");
+    handle_pending
+        .on_app_backgrounded()
+        .expect("background while pending must succeed and close slot");
+    assert_eq!(mgr.stats().pending_opens, 0);
+
+    // 4. Adapter generation fencing on_open, sequence-gap automatic Resync flush, and fail-closed
+    //    malformed downlink PCM16 error.
+    let handle_live = LiveVoiceV2TransportHandle::new(Arc::clone(&mgr), "env-1".into(), 16_000)
+        .expect("handle live");
+    mgr.insert_test_active_slot("lv-adapter-1", true);
+    handle_live
+        .attach_test_open_session("lv-adapter-1", "thread:thr_1", &sample_started_json())
+        .expect("attach live");
+    let adapter =
+        handle_live.test_adapter(Arc::clone(&listener) as Arc<dyn LiveVoiceV2TransportListener>);
+
+    // Stale generation on_open must NOT invoke listener.
+    adapter
+        .on_open("lv-adapter-1".into(), 99, PenPathKind::Direct)
+        .expect("stale open ignored");
+    assert_eq!(listener.opens.load(Ordering::SeqCst), 0);
+
+    // Sequence gap (seq: 5 when last_seq == 0) automatically flushes a `resync` control frame.
+    adapter
+        .on_text_frame(
+            "lv-adapter-1".into(),
+            1,
+            json!({
+                "v": 2,
+                "sessionId": "sess-ffi-1",
+                "epoch": "ep-ffi-1",
+                "seq": 5,
+                "scopeRevision": 1,
+                "payload": {
+                    "kind": "phase",
+                    "turnId": "t-1",
+                    "outputGeneration": "gen-1",
+                    "input": "listening",
+                    "output": "playing"
+                }
+            })
+            .to_string(),
+        )
+        .expect("gap handled");
+    let out = mgr.drain_test_outbound_frames("lv-adapter-1");
+    assert!(
+        out.iter()
+            .any(|f| matches!(f, OutboundWsFrame::Text(t) if t.contains("\"kind\":\"resync\"")))
+    );
+
+    // Malformed odd-byte downlink PCM16 returns Err(PenListenerError::Failed) so Pen closes 1011.
+    assert!(
+        adapter
+            .on_binary_frame("lv-adapter-1".into(), 1, vec![1, 2, 3])
+            .is_err()
+    );
+}
