@@ -316,11 +316,13 @@ internal class LiveTerminalFrameState(
                     updated.add(seeded to revisionCounter.incrementAndGet())
                 } else {
                     flushBufferOutputLocked(existing, clockMs())
+                    val nextCwd = seeded.cwd.ifBlank { existing.session.cwd }
                     val merged = existing.session.copy(
                         environmentId = seeded.environmentId.ifBlank { existing.session.environmentId },
                         threadId = seeded.threadId.ifBlank { existing.session.threadId },
-                        cwd = seeded.cwd.ifBlank { existing.session.cwd },
-                        worktreePath = seeded.worktreePath ?: existing.session.worktreePath,
+                        cwd = nextCwd,
+                        worktreePath = seeded.worktreePath
+                            ?: if (nextCwd == existing.session.cwd) existing.session.worktreePath else null,
                         status = seeded.status,
                         exitCode = seeded.exitCode ?: existing.session.exitCode,
                         dimensions = seeded.dimensions,
