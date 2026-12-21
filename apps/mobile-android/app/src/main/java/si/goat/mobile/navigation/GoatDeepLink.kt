@@ -177,7 +177,7 @@ sealed interface GoatDeepLink {
         internal fun validateNotificationExplicitUrl(rawUrl: String): String? {
             val t = rawUrl.trim()
             val low = t.lowercase()
-            if (t.isEmpty() || t.any { it.isISOControl() || it == '\\' } || listOf("%0d", "%0a", "%5c", "%252e").any(low::contains)) return null
+            if (t.isEmpty() || t.length > 2048 || t.any { it.isISOControl() || it == '\\' } || hasUnsafePercentEscape(low)) return null
             val candidate = when {
                 t.startsWith("/") -> {
                     val p = t.substringBefore('#').substringBefore('?')
@@ -192,7 +192,26 @@ sealed interface GoatDeepLink {
                 }
                 else -> return null
             }
+            val parsedUri = runCatching { java.net.URI(candidate) }.getOrNull() ?: return null
+            if (parsedUri.port != -1 || !parsedUri.rawUserInfo.isNullOrEmpty()) return null
             return candidate.takeIf { parse(it) != null }
+        }
+
+        private fun hasUnsafePercentEscape(lower: String): Boolean {
+            if (lower.contains("%2e") || lower.contains("%5c") || lower.contains("%25") || lower.contains("%7f")) return true
+            var i = lower.indexOf('%')
+            while (i >= 0 && i + 2 < lower.length) {
+                val hi = Character.digit(lower[i + 1], 16)
+                val lo = Character.digit(lower[i + 2], 16)
+                if (hi >= 0 && lo >= 0 && ((hi shl 4) or lo) < 0x20) return true
+                i = lower.indexOf('%', i + 1)
+            }
+            return false
+        }
+
+        private fun isForeignNativeFlavorScheme(rawUrl: String): Boolean {
+            val scheme = rawUrl.trim().substringBefore("://", "").lowercase()
+            return (scheme == "goat2-native" || scheme == "goat2-native-dev") && scheme != appScheme.lowercase()
         }
 
         fun isSilentNotificationDismiss(data: Map<String, String>): Boolean {
@@ -235,64 +254,56 @@ sealed interface GoatDeepLink {
             ) = ResolvedPushNotification(dismiss, url, alertKindFor(kind), env, thread, event, bot, req, art, projectId, repo, prNum, version, machineLabel, rawExplicitUrl, preview)
 
             directPushNormalizer(RustPushPlatform.FCM, data)?.let { norm ->
-                val env = norm.environmentId ?: norm.machineId
+                val topEnv = norm.environmentId ?: norm.machineId
                 if (norm.route is RustCanonicalPushRoute.SilentDismiss) {
-                    return makeResolved(true, null, norm.kind, env, norm.threadId, norm.eventId, norm.botId, norm.requestId, null, null, null)
+                    return makeResolved(true, null, norm.kind, topEnv, norm.threadId, norm.eventId, norm.botId, norm.requestId, null, null, null)
                 }
                 if (norm.route is RustCanonicalPushRoute.Ignore) return null
-                if (rawExplicitUrl != null) {
-                    val safeUrl = validateNotificationExplicitUrl(rawExplicitUrl) ?: return null
-                    return makeResolved(false, safeUrl, norm.kind, env, norm.threadId, norm.eventId ?: firstId(flat, EVENT_KEYS), norm.botId, norm.requestId, firstId(flat, ARTIFACT_KEYS), firstCleanText(flat, REPO_KEYS), firstPosInt(flat, PR_NUM_KEYS)?.toString())
-                }
-                val (url, artId, repo, prNum, reqOut, botOut, threadOut) = renderCanonicalRoute(norm, projectId, version, machineLabel)
-                return url?.let { makeResolved(false, it, norm.kind, env, threadOut, norm.eventId ?: firstId(flat, EVENT_KEYS), botOut, reqOut, artId, repo, prNum) }
+                if (rawExplicitUrl != null && isForeignNativeFlavorScheme(rawExplicitUrl)) return null
+                val rendered = renderCanonicalRoute(norm, projectId, version, machineLabel)
+                val safeUrl = rendered.url?.takeIf { parse(it) != null } ?: return null
+                return makeResolved(
+                    false, safeUrl, norm.kind, rendered.envId ?: topEnv, rendered.threadId,
+                    norm.eventId ?: firstId(flat, EVENT_KEYS), rendered.botId, rendered.reqId,
+                    rendered.artifactId, rendered.repo, rendered.prNum,
+                )
             }
 
-            if (directPushAvailableProbe()) {
-                if (rawExplicitUrl != null) {
-                    val safeUrl = validateNotificationExplicitUrl(rawExplicitUrl) ?: return null
-                    val env = firstId(flat, ENV_KEYS); val thr = firstId(flat, THREAD_KEYS)
-                    return makeResolved(false, safeUrl, flat["kind"], env, thr, firstId(flat, EVENT_KEYS), firstId(flat, BOT_KEYS), firstId(flat, REQUEST_KEYS), firstId(flat, ARTIFACT_KEYS), firstCleanText(flat, REPO_KEYS), firstPosInt(flat, PR_NUM_KEYS)?.toString())
-                }
-                // Bare repo slug without `/` (e.g. `repository="goat"`) with projectId + prNumber.
-                val kind = flat["kind"].orEmpty().trim().lowercase()
-                val env = firstId(flat, ENV_KEYS); val repo = firstCleanText(flat, REPO_KEYS); val prNum = firstPosInt(flat, PR_NUM_KEYS)
-                if (kind in setOf("pr", "pull_request", "pull-request") && env != null && projectId != null && repo != null && !repo.contains('/') && prNum != null) {
-                    val url = "${appScheme}://pull-requests/${encodeUriPart(env)}/${encodeUriPart(projectId)}/${encodeUriPart(repo)}/$prNum"
-                    return makeResolved(false, url, kind, env, firstId(flat, THREAD_KEYS), firstId(flat, EVENT_KEYS), null, null, null, repo, prNum.toString())
-                }
-                return null
-            }
+            // Fail closed unconditionally when native Rust .so rejected the push payload.
+            if (directPushAvailableProbe()) return null
 
             return resolvePushFallbackJvm(flat, rawExplicitUrl, projectId, version, machineLabel, preview)
         }
 
-        private data class RenderedRoute(val url: String?, val artifactId: String?, val repo: String?, val prNum: String?, val reqId: String?, val botId: String?, val threadId: String?)
+        private data class RenderedRoute(val url: String?, val envId: String?, val artifactId: String?, val repo: String?, val prNum: String?, val reqId: String?, val botId: String?, val threadId: String?)
 
         private fun renderCanonicalRoute(norm: RustNormalizedPushNotification, projectId: String?, version: String?, machineLabel: String?): RenderedRoute {
             val env = norm.environmentId ?: norm.machineId
             val kind = norm.kind?.trim()?.lowercase().orEmpty()
             return when (val r = norm.route) {
-                is RustCanonicalPushRoute.Thread -> RenderedRoute(threadDeepLink(r.environmentId ?: env, r.threadId, norm.requestId) ?: "${appScheme}://threads", null, null, null, norm.requestId, norm.botId, r.threadId)
+                is RustCanonicalPushRoute.Thread -> {
+                    val tEnv = r.environmentId ?: r.machineId ?: env
+                    RenderedRoute(threadDeepLink(tEnv, r.threadId, norm.requestId) ?: "${appScheme}://threads", tEnv, null, null, null, norm.requestId, norm.botId, r.threadId)
+                }
                 is RustCanonicalPushRoute.Bot -> {
                     val bEnv = r.environmentId ?: r.machineId ?: env
                     val u = if (r.botId != null) "${appScheme}://bot${buildQuery(listOf("botId" to r.botId, "rosterEnvironmentId" to bEnv))}"
                     else threadDeepLink(bEnv, r.threadId ?: norm.threadId, norm.requestId) ?: "${appScheme}://bot"
-                    RenderedRoute(u, null, null, null, norm.requestId, r.botId ?: norm.botId, r.threadId ?: norm.threadId)
+                    RenderedRoute(u, bEnv, null, null, null, norm.requestId, r.botId ?: norm.botId, r.threadId ?: norm.threadId)
                 }
                 is RustCanonicalPushRoute.Decision -> {
                     val dEnv = r.environmentId ?: r.machineId ?: env
                     val req = r.requestId ?: r.decisionId ?: norm.requestId
                     val u = threadDeepLink(dEnv, r.threadId ?: norm.threadId, req)
                         ?: "${appScheme}://decisions${buildQuery(listOf("requestId" to req, "environmentId" to dEnv, "kind" to if (kind == "decision") "decision" else null))}"
-                    RenderedRoute(u, null, null, null, req, norm.botId, r.threadId ?: norm.threadId)
+                    RenderedRoute(u, dEnv, null, null, null, req, norm.botId, r.threadId ?: norm.threadId)
                 }
                 is RustCanonicalPushRoute.Handoff -> {
                     val hEnv = r.environmentId ?: r.machineId ?: env
                     val req = r.handoffId ?: norm.requestId
                     val u = threadDeepLink(hEnv, r.threadId ?: norm.threadId, req)
                         ?: "${appScheme}://decisions${buildQuery(listOf("requestId" to req, "environmentId" to hEnv, "kind" to "handoff"))}"
-                    RenderedRoute(u, null, null, null, req, norm.botId, r.threadId ?: norm.threadId)
+                    RenderedRoute(u, hEnv, null, null, null, req, norm.botId, r.threadId ?: norm.threadId)
                 }
                 is RustCanonicalPushRoute.PullRequest -> {
                     val pEnv = r.environmentId ?: r.machineId ?: env
@@ -307,21 +318,30 @@ sealed interface GoatDeepLink {
                             "${appScheme}://threads/${encodeUriPart(pEnv)}/${encodeUriPart(prThread)}/pull-requests"
                         else -> "${appScheme}://pull-requests"
                     }
-                    RenderedRoute(u, null, r.repository, prNumStr, norm.requestId, norm.botId, r.threadId ?: norm.threadId)
+                    RenderedRoute(u, pEnv, null, r.repository, prNumStr, norm.requestId, norm.botId, r.threadId ?: norm.threadId)
                 }
                 is RustCanonicalPushRoute.Artifact -> {
                     val aEnv = r.environmentId ?: r.machineId ?: env
                     val u = if (aEnv != null) "${appScheme}://artifacts/${encodeUriPart(aEnv)}/${encodeUriPart(r.artifactId)}${buildQuery(listOf("version" to version, "machineLabel" to machineLabel))}"
                     else threadDeepLink(aEnv, r.threadId ?: norm.threadId, norm.requestId) ?: "${appScheme}://library"
-                    RenderedRoute(u, r.artifactId, null, null, norm.requestId, norm.botId, r.threadId ?: norm.threadId)
+                    RenderedRoute(u, aEnv, r.artifactId, null, null, norm.requestId, norm.botId, r.threadId ?: norm.threadId)
                 }
                 is RustCanonicalPushRoute.Inbox -> {
+                    val iEnv = r.environmentId ?: r.machineId ?: env
                     val u = when { r.filter == "artifacts" -> "${appScheme}://library"; kind in setOf("turn_completed", "turn_failed") -> "${appScheme}://threads"; else -> "${appScheme}://inbox" }
-                    RenderedRoute(u, null, null, null, norm.requestId, norm.botId, norm.threadId)
+                    RenderedRoute(u, iEnv, null, null, null, norm.requestId, norm.botId, norm.threadId)
                 }
-                is RustCanonicalPushRoute.Pairing -> RenderedRoute("${appScheme}://pair${buildQuery(listOf("code" to r.inviteCode))}", null, null, null, norm.requestId, norm.botId, norm.threadId)
-                is RustCanonicalPushRoute.Settings -> RenderedRoute(if (r.section != null) "${appScheme}://settings/${encodeUriPart(r.section)}" else "${appScheme}://settings", null, null, null, norm.requestId, norm.botId, norm.threadId)
-                is RustCanonicalPushRoute.SilentDismiss, is RustCanonicalPushRoute.Ignore -> RenderedRoute(null, null, null, null, null, null, null)
+                is RustCanonicalPushRoute.Pairing -> RenderedRoute("${appScheme}://pair${buildQuery(listOf("code" to r.inviteCode))}", env, null, null, null, norm.requestId, norm.botId, norm.threadId)
+                is RustCanonicalPushRoute.Settings -> {
+                    val sec = r.section?.trim()?.takeIf { it.isNotEmpty() }
+                    val u = when {
+                        sec == null -> "${appScheme}://settings"
+                        sec.lowercase() in setOf("auth", "waitlist") -> null
+                        else -> "${appScheme}://settings/${encodeUriPart(sec)}"
+                    }
+                    RenderedRoute(u, env, null, null, null, norm.requestId, norm.botId, norm.threadId)
+                }
+                is RustCanonicalPushRoute.SilentDismiss, is RustCanonicalPushRoute.Ignore -> RenderedRoute(null, null, null, null, null, null, null, null)
             }
         }
 

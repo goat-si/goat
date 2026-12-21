@@ -125,11 +125,21 @@ internal class LiveCloudAuthAndQrController(
     )
 
     private fun ensureHydrated() {
+        synchronized(lock) { if (hydrated) return }
+        try {
+            cloudAuthManager.restoreSession(clockMs())
+        } catch (_: FfiCloudAuthException.Conflict) {
+            // Terminal pending-wipe / commit mismatch: fail closed permanently until signIn().
+            synchronized(lock) { hydrated = true }
+            return
+        } catch (_: FfiCloudAuthException) {
+            // Fail closed on SecretStoreFailed / locked keystore / tampered marker without latching hydrated,
+            // so a retry after keystore unlock can restore cleanly instead of falsely surfacing SIGNED_IN.
+            return
+        } catch (_: Throwable) {
+            return
+        }
         synchronized(lock) { if (hydrated) return; hydrated = true }
-        val vaultConflict = try {
-            cloudAuthManager.restoreSession(clockMs()); false
-        } catch (_: FfiCloudAuthException.Conflict) { true } catch (_: Throwable) { false }
-        if (vaultConflict) return
         val rawMeta = runCatching { secretStore?.getString(MobileOAuthContract.CLOUD_META_SECRET_KEY) }.getOrNull()
         val rawTokens = runCatching { secretStore?.getString(MobileOAuthContract.CLOUD_TOKENS_SECRET_KEY) }.getOrNull()
         val rawPending = runCatching { secretStore?.getString(MobileOAuthContract.PENDING_OAUTH_FLOW_SECRET_KEY) }.getOrNull()

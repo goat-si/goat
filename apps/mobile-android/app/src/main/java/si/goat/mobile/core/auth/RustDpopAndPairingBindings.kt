@@ -172,9 +172,18 @@ class AndroidDpopSigner(
 /** Direct compile-time facade over Rust `PenPairingService` (`DirectCloudAuthUniFfi` + [NativeClientBridge]). */
 class RustPenPairingServiceAdapter(private val bridge: NativeClientBridge) {
     fun compiledRelays(): List<String> = bridge.compiledRelays()
-    fun newPenIdentity(): PenPhoneIdentityRecord = DirectCloudAuthUniFfi.newPenIdentity() ?: bridge.newPenIdentity()
+    fun newPenIdentity(): PenPhoneIdentityRecord =
+        if (DirectCloudAuthUniFfi.defaultCloudAuthConfig() != null) {
+            DirectCloudAuthUniFfi.newPenIdentity() ?: throw IllegalStateException("Rust Pen identity generation failed")
+        } else {
+            bridge.newPenIdentity()
+        }
     fun identityFromNoiseKey(noiseKeyB64: String): PenPhoneIdentityRecord =
-        DirectCloudAuthUniFfi.identityFromNoiseKey(noiseKeyB64) ?: bridge.identityFromNoiseKey(noiseKeyB64)
+        if (DirectCloudAuthUniFfi.defaultCloudAuthConfig() != null) {
+            DirectCloudAuthUniFfi.identityFromNoiseKey(noiseKeyB64) ?: throw IllegalArgumentException("Invalid Pen noise key")
+        } else {
+            bridge.identityFromNoiseKey(noiseKeyB64)
+        }
     fun pairOpen(dial: PenPairingDialRequest, inviteSecretB64: String): PenPairingOpenedRecord = bridge.pairOpen(dial, inviteSecretB64)
     fun pairRequest(pairingId: String, method: String, path: String, body: String, timeoutMs: Long = 25_000L): PenPairingHttpResponse =
         bridge.pairRequest(pairingId, method, path, body, timeoutMs)

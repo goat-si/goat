@@ -7,6 +7,7 @@ import si.goat.mobile.core.auth.b64UrlDecode
 import si.goat.mobile.core.auth.b64UrlEncode
 import si.goat.mobile.core.ffi.DirectCloudAuthUniFfi
 import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
+import si.goat.mobile.core.rpc.optNullableString
 import java.net.URI
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
@@ -87,18 +88,18 @@ object PairingLinkParser {
         val o = runCatching { JSONObject(rawJson) }.getOrNull()
             ?: return PairingParseResult.Invalid("Malformed pairing parser output.")
         if (o.optInt("schemaVersion", 0) != 1) return PairingParseResult.Invalid("Unsupported pairing parser schema.")
-        val routeKind = when (o.optString("routeKind", "").trim()) {
+        val routeKind = when (o.optNullableString("routeKind")?.trim().orEmpty()) {
             "tailscale_direct" -> ConnectionRouteKind.TAILSCALE
             "direct_lan" -> ConnectionRouteKind.DIRECT_LAN
             else -> ConnectionRouteKind.PEN_RELAY
         }
-        return when (o.optString("kind", "").trim()) {
+        return when (o.optNullableString("kind")?.trim().orEmpty()) {
             "pen_qr" -> {
                 val qr = o.optJSONObject("penQr") ?: return PairingParseResult.Invalid("Missing Pen QR payload.")
                 val version = qr.optInt("version", 0)
-                val nodeId = qr.optString("nodeId", "").trim()
-                val pub = qr.optString("serverNoisePubB64", "").trim()
-                val sec = qr.optString("secretB64", "").trim()
+                val nodeId = qr.optNullableString("nodeId")?.trim().orEmpty()
+                val pub = qr.optNullableString("serverNoisePubB64")?.trim().orEmpty()
+                val sec = qr.optNullableString("secretB64")?.trim().orEmpty()
                 if ((version != 1 && version != 2) || nodeId.isEmpty() || pub.isEmpty() || sec.isEmpty()) {
                     return PairingParseResult.Invalid("Incomplete Pen QR payload.")
                 }
@@ -117,18 +118,18 @@ object PairingLinkParser {
                 )
             }
             "pen_token_link" -> {
-                val scheme = o.optString("scheme", "").trim()
-                val token = o.optString("token", "").trim()
+                val scheme = o.optNullableString("scheme")?.trim().orEmpty()
+                val token = o.optNullableString("token")?.trim().orEmpty()
                 if (scheme.isEmpty() || token.isEmpty()) PairingParseResult.Invalid("Incomplete Pen token link.")
                 else PairingParseResult.Valid(ParsedPairingPayload.PenTokenLink(scheme, token, routeKind))
             }
             "direct_host_url" -> {
-                val origin = o.optString("hostOrigin", "").trim()
+                val origin = o.optNullableString("hostOrigin")?.trim().orEmpty()
                 if (origin.isEmpty()) PairingParseResult.Invalid("Missing direct host origin.")
-                else PairingParseResult.Valid(ParsedPairingPayload.DirectHostUrl(origin, o.optString("token", "").trim(), routeKind))
+                else PairingParseResult.Valid(ParsedPairingPayload.DirectHostUrl(origin, o.optNullableString("token")?.trim().orEmpty(), routeKind))
             }
             "manual_code" -> {
-                val code = o.optString("code", "").trim()
+                val code = o.optNullableString("code")?.trim().orEmpty()
                 if (code.isEmpty()) PairingParseResult.Invalid("Missing manual pairing code.")
                 else PairingParseResult.Valid(ParsedPairingPayload.ManualCode(code))
             }

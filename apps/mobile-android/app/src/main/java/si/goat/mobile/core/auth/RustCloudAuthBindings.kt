@@ -155,7 +155,7 @@ object RustCloudAuthManagerAdapter {
     }
 
     internal fun validateConfig(config: FfiCloudAuthConfig) {
-        if (!VAULT_NAMESPACE_REGEX.matches(config.vaultNamespace) || config.maxDpopNonceOrigins !in 1..256) {
+        if (!VAULT_NAMESPACE_REGEX.matches(config.vaultNamespace) || config.vaultNamespace.contains("..") || config.maxDpopNonceOrigins !in 1..256) {
             throw FfiCloudAuthException.InvalidInput()
         }
     }

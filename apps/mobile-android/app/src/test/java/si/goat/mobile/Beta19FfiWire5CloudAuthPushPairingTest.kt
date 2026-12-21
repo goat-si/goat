@@ -157,8 +157,67 @@ class Beta19FfiWire5CloudAuthPushPairingTest {
         val err = runCatching { RustCloudAuthManagerAdapter.open(secretBridge, signer) }.exceptionOrNull()
         assertTrue("Rust Conflict must propagate directly, got $err", err is FfiCloudAuthException.Conflict)
 
+        // P3 #6 parity: vaultNamespace containing ".." must fail closed with InvalidInput.
+        assertTrue(
+            runCatching {
+                RustCloudAuthManagerAdapter.open(secretBridge, signer, FfiCloudAuthConfig(vaultNamespace = "goat..evil"))
+            }.exceptionOrNull() is FfiCloudAuthException.InvalidInput,
+        )
+
         // Standalone PenPairingService seam compiles & returns null safely in headless stub mode.
         assertNull(RustPenPairingServiceAdapter.openStandaloneService(PenChannel.RELEASE))
+    }
+
+    @Test
+    fun liveCloudAuthControllerFailsClosedOnSecretStoreFailedAndRetriesAfterUnlock() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val bridge = FakeNativeClientBridge()
+        val store = InMemorySecretStore()
+        // Pre-seed metadata as if a prior session existed before keystore locked / state marker tampered.
+        store.putString(
+            si.goat.mobile.core.auth.MobileOAuthContract.CLOUD_META_SECRET_KEY,
+            JSONObject().put("accountId", "acct-persisted").put("email", "a@goat.si").put("machines", JSONArray()).toString(),
+        )
+        var failRestore = true
+        val binding = object : RustCloudAuthManagerBinding by RecordingCloudAuthBinding() {
+            override fun restoreSession(nowMs: Long): FfiCloudSessionMeta? {
+                if (failRestore) throw FfiCloudAuthException.SecretStoreFailed("keystore locked")
+                return FfiCloudSessionMeta("acct-persisted", FfiCloudSessionState.AUTHENTICATED, 2_000_000L)
+            }
+        }
+        val pairing = LiveGoatCoreClientPairing(
+            bridge = bridge, penChannel = PenChannel.RELEASE, secretStore = store,
+            onPairingState = {}, onHostPaired = {}, onOpenManagedSocket = { _, _ -> },
+            ioDispatcher = dispatcher, clockMs = { 1_700_000_000_000L },
+        )
+        val penHttp = LivePenHttp(
+            channel = PenChannel.RELEASE, socketFor = { "s1" }, hostFor = { null },
+            identityFor = { pairing.getOrCreatePhoneIdentity() },
+            execute = { _, _ -> JSONObject().put("status", 200).put("body", "{}") },
+            ioDispatcher = dispatcher,
+        )
+        val wsFlow = MutableStateFlow(
+            WorkspaceSnapshot(
+                connectionState = CoreConnectionState.Disconnected, activeEnvironmentName = null, accountInitial = "J",
+                hosts = emptyList(), needsYouCount = 0, bots = emptyList(), threads = emptyList(), inboxItems = emptyList(), librarySections = emptyList(),
+            ),
+        )
+        val controller = LiveCloudAuthAndQrController(
+            bridge = bridge, penChannel = PenChannel.RELEASE, secretStore = store,
+            pairingControllerProvider = { pairing }, penHttp = penHttp, workspaceFlow = wsFlow,
+            onReconnectHost = { CoreActionResult.Accepted }, cloudAuthManager = binding,
+            ioDispatcher = dispatcher, clockMs = { 1_700_000_000_000L },
+        )
+
+        // While Rust restoreSession throws SecretStoreFailed, controller MUST stay SIGNED_OUT (fail closed).
+        val whileLocked = controller.refreshCloudAccount() as CoreValueResult.Success
+        assertEquals(si.goat.mobile.features.library.projects.CloudAccountStatus.SIGNED_OUT, whileLocked.value.status)
+
+        // Once keystore unlocks, hydrated was not latched so retry hydrates cleanly.
+        failRestore = false
+        val afterUnlock = controller.refreshCloudAccount() as CoreValueResult.Success
+        assertEquals(si.goat.mobile.features.library.projects.CloudAccountStatus.SIGNED_IN, afterUnlock.value.status)
+        assertEquals("acct-persisted", afterUnlock.value.account?.accountId)
     }
 
     @Test
@@ -300,10 +359,13 @@ class Beta19FfiWire5CloudAuthPushPairingTest {
         val rejected = PairingLinkParser.parse("ABCDEF12")
         assertTrue("Rust rejection must fail closed without JVM fallback, got $rejected", rejected is PairingParseResult.Invalid)
 
-        // 2d. Malformed or wrong-schema Rust JSON fails closed
+        // 2d. Malformed, wrong-schema, or JSON-null Rust payloads fail closed / never produce literal "null"
         assertTrue(PairingLinkParser.decodeRustParsedJson("not-json") is PairingParseResult.Invalid)
         assertTrue(PairingLinkParser.decodeRustParsedJson("""{"schemaVersion":2,"kind":"manual_code","code":"ABCDEF"}""") is PairingParseResult.Invalid)
         assertTrue(PairingLinkParser.decodeRustParsedJson("""{"schemaVersion":1,"kind":"pen_qr","penQr":{"version":2}}""") is PairingParseResult.Invalid)
+        assertTrue(PairingLinkParser.decodeRustParsedJson("""{"schemaVersion":1,"kind":"manual_code","code":null}""") is PairingParseResult.Invalid)
+        val nullTokenHost = (PairingLinkParser.decodeRustParsedJson("""{"schemaVersion":1,"kind":"direct_host_url","hostOrigin":"https://studio.ts.net","token":null}""") as PairingParseResult.Valid).payload as ParsedPairingPayload.DirectHostUrl
+        assertEquals("", nullTokenHost.token)
     }
 
     // ---- 3. R-19D Push Deep-Link & GoatFcmMessagingService Cutover ----
@@ -383,9 +445,43 @@ class Beta19FfiWire5CloudAuthPushPairingTest {
         setRustRoute(RustCanonicalPushRoute.Ignore("test_notification"), kind = "settings_test")
         assertNull(GoatDeepLink.buildNotificationDeepLinkUrl(mapOf("kind" to "settings_test")))
 
-        // Fail-closed: when Rust rejects (returns null while native .so available), structured invalid payload returns null (no JVM fallback)
+        // Fail-closed: when Rust rejects (returns null while native .so available), ALL payloads fail closed (zero fallback)
         GoatDeepLink.directPushNormalizer = { _, _ -> null }
         assertNull(GoatDeepLink.buildNotificationDeepLinkUrl(mapOf("kind" to "needs_you", "environmentId" to "env-1", "threadId" to "t-1")))
+        assertNull(GoatDeepLink.buildNotificationDeepLinkUrl(mapOf("url" to "/threads/env-1/t-1/files/.%2e/secret")))
+        assertNull(GoatDeepLink.buildNotificationDeepLinkUrl(mapOf("kind" to "pr", "environmentId" to "env-1", "projectId" to "p1", "repository" to "goat", "prNumber" to "42")))
+
+        // P1 #1: Hardened explicit URL validator rejects .%2e, %2e., %00-%1f, %7f, custom port, and >2048 chars
+        for (unsafe in listOf(
+            "/threads/env-1/t-1/files/.%2e/secret",
+            "/threads/env-1/t-1/files/%2e./secret",
+            "/threads/env-1/t-1%00",
+            "/threads/env-1/t-1%1f",
+            "/threads/env-1/t-1%7f",
+            "goat2://threads:8443/env-1/t-1",
+            "/" + "a".repeat(2050),
+        )) {
+            assertNull("Unsafe explicit URL must fail closed: $unsafe", GoatDeepLink.validateNotificationExplicitUrl(unsafe))
+        }
+
+        // P2 #2 & #3: Allowlisted HTTPS universal link normalized by Rust preserves route-level envId/threadId, and Thread uses machineId
+        setRustRoute(RustCanonicalPushRoute.Thread("env-uni", null, "t-uni", null), envId = null)
+        val uniResolved = GoatDeepLink.resolvePushNotification(mapOf("url" to "https://app.goat.si/threads/env-uni/t-uni"))
+        assertNotNull("Rust-normalized HTTPS universal link must succeed", uniResolved)
+        assertEquals("${BuildConfig.APP_SCHEME}://threads/env-uni/t-uni", uniResolved!!.deepLinkUrl)
+        assertEquals("env-uni", uniResolved.environmentId)
+        assertEquals("t-uni", uniResolved.threadId)
+
+        setRustRoute(RustCanonicalPushRoute.Thread(null, "mach-7", "t-7", null), envId = null)
+        val machResolved = GoatDeepLink.resolvePushNotification(mapOf("kind" to "needs_you"))
+        assertEquals("${BuildConfig.APP_SCHEME}://threads/mach-7/t-7", machResolved?.deepLinkUrl)
+        assertEquals("mach-7", machResolved?.environmentId)
+
+        // Blocked Settings sections fail closed even when Rust returns Settings(section)
+        setRustRoute(RustCanonicalPushRoute.Settings("auth"))
+        assertNull(GoatDeepLink.buildNotificationDeepLinkUrl(mapOf("url" to "goat2://settings/auth")))
+        setRustRoute(RustCanonicalPushRoute.Settings("waitlist"))
+        assertNull(GoatDeepLink.buildNotificationDeepLinkUrl(mapOf("url" to "goat2://settings/waitlist")))
 
         // Fail-closed: foreign native flavor scheme rejected even if Rust returned a route
         val foreignScheme = (setOf("goat2-native", "goat2-native-dev") - BuildConfig.APP_SCHEME).first()
