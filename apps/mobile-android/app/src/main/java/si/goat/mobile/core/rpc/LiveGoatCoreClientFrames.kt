@@ -739,22 +739,19 @@ internal class LiveGoatCoreClientFrames(
         val openAsks = root.optInt("threadOpenAsks", -1)
         val badgeCount = if (root.has("badgeCount") && !root.isNull("badgeCount")) root.optInt("badgeCount", -1) else -1
         if (badgeCount >= 0) {
-            val hasAuthoritative = synchronized(inboxLock) {
+            val hasAuth = synchronized(inboxLock) {
                 disconnectedInboxEnvs.remove(environmentId)
                 dismissedBadgeCountByEnv[environmentId] = badgeCount.coerceAtLeast(0)
                 inboxByEnv.isNotEmpty()
             }
-            publishInbox(updateItems = hasAuthoritative)
+            publishInbox(updateItems = hasAuth)
         }
-        if (rawThreadId.isNotEmpty()) {
-            val scopedId = HostScopedThreadId.format(environmentId, rawThreadId)
-            invalidateCardDigestScoped(scopedId)
-            cardsStore.applyNotificationDismissedToCard(environmentId, scopedId, reason, openAsks)
-            if (reason == "thread_read") {
-                threadFlows[scopedId]?.update { current ->
-                    if (current == null || current.unreadBelowCount == 0) current else current.copy(unreadBelowCount = 0)
-                }
-            }
+        if (rawThreadId.isEmpty()) return
+        val scopedId = HostScopedThreadId.format(environmentId, rawThreadId)
+        invalidateCardDigestScoped(scopedId)
+        cardsStore.applyNotificationDismissedToCard(environmentId, scopedId, reason, openAsks)
+        if (reason == "thread_read") {
+            threadFlows[scopedId]?.update { c -> if (c == null || c.unreadBelowCount == 0) c else c.copy(unreadBelowCount = 0) }
         }
     }
 
@@ -769,18 +766,17 @@ internal class LiveGoatCoreClientFrames(
         val localNodeMap = localNodeIdToEnvironmentIdSnapshot()
         return cards.filter { card ->
             val id = card.optNonNullString("id").trim()
-            if (id.isEmpty()) true else {
-                val node = card.optJSONObject("machine")?.optNonNullString("nodeId").orEmpty().trim()
-                val canonicalEnv = if (node.isEmpty()) envId
-                else LiveGoatCoreClientProjections.canonicalizeMachineNodeId(node, localNodeMap) ?: envId
-                val raw = card.toString()
-                var h = -3750763034362895579L
-                for (i in 0 until raw.length) h = (h xor raw[i].code.toLong()) * 1099511628211L
-                val sig = h to ((raw.length.toLong() shl 32) or (raw.hashCode().toLong() and 0xFFFFFFFFL))
-                val key = "$node\u0000$id"
-                cardDigestIndexByScopedId[HostScopedThreadId.format(canonicalEnv, id)] = envId to key
-                envMap.put(key, sig) != sig
-            }
+            if (id.isEmpty()) return@filter true
+            val node = card.optJSONObject("machine")?.optNonNullString("nodeId").orEmpty().trim()
+            val canonicalEnv = if (node.isEmpty()) envId
+            else LiveGoatCoreClientProjections.canonicalizeMachineNodeId(node, localNodeMap) ?: envId
+            val raw = card.toString()
+            var h = -3750763034362895579L
+            for (i in 0 until raw.length) h = (h xor raw[i].code.toLong()) * 1099511628211L
+            val sig = h to ((raw.length.toLong() shl 32) or (raw.hashCode().toLong() and 0xFFFFFFFFL))
+            val key = "$node\u0000$id"
+            cardDigestIndexByScopedId[HostScopedThreadId.format(canonicalEnv, id)] = envId to key
+            envMap.put(key, sig) != sig
         }
     }
 
