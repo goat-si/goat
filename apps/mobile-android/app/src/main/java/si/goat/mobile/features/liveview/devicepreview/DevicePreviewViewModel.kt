@@ -34,6 +34,7 @@ class DevicePreviewUiState(
     val orientation: DeviceOrientation = DeviceOrientation.PORTRAIT,
     val consecutiveErrors: Int = 0,
     val errorMessage: Wave11FText? = null,
+    val errorIsActionNotice: Boolean = false,
     val loadError: String? = null,
     val shuttingDown: Boolean = false,
     val controlsVisible: Boolean = true,
@@ -94,6 +95,7 @@ class DevicePreviewUiState(
         orientation: DeviceOrientation = this.orientation,
         consecutiveErrors: Int = this.consecutiveErrors,
         errorMessage: Wave11FText? = this.errorMessage,
+        errorIsActionNotice: Boolean = this.errorIsActionNotice,
         loadError: String? = this.loadError,
         shuttingDown: Boolean = this.shuttingDown,
         controlsVisible: Boolean = this.controlsVisible,
@@ -116,6 +118,7 @@ class DevicePreviewUiState(
         orientation = orientation,
         consecutiveErrors = consecutiveErrors,
         errorMessage = errorMessage,
+        errorIsActionNotice = errorIsActionNotice,
         loadError = loadError,
         shuttingDown = shuttingDown,
         controlsVisible = controlsVisible,
@@ -149,6 +152,7 @@ class DevicePreviewUiState(
             orientation == other.orientation &&
             consecutiveErrors == other.consecutiveErrors &&
             errorMessage == other.errorMessage &&
+            errorIsActionNotice == other.errorIsActionNotice &&
             loadError == other.loadError &&
             shuttingDown == other.shuttingDown &&
             controlsVisible == other.controlsVisible &&
@@ -173,6 +177,7 @@ class DevicePreviewUiState(
         result = 31 * result + orientation.hashCode()
         result = 31 * result + consecutiveErrors
         result = 31 * result + (errorMessage?.hashCode() ?: 0)
+        result = 31 * result + errorIsActionNotice.hashCode()
         result = 31 * result + (loadError?.hashCode() ?: 0)
         result = 31 * result + shuttingDown.hashCode()
         result = 31 * result + controlsVisible.hashCode()
@@ -240,6 +245,8 @@ class DevicePreviewViewModel(
                     frameWidth = 0,
                     frameHeight = 0,
                     inputConnected = false,
+                    errorMessage = null,
+                    errorIsActionNotice = false,
                     controlsVisible = true,
                 ).failClosed()
             } else {
@@ -249,8 +256,12 @@ class DevicePreviewViewModel(
     }
 
     fun selectDevice(key: DevicePreviewKey) {
+        var previousKeyToRelease: DevicePreviewKey? = null
         _uiState.update { state ->
             if (state.previews.none { it.key == key } || state.selectedKey == key) return@update state
+            if (state.selected?.capabilities?.usesHubStream == true) {
+                previousKeyToRelease = state.selectedKey
+            }
             state.copy(
                 selectedKey = key,
                 streamGeneration = state.streamGeneration + 1,
@@ -258,9 +269,12 @@ class DevicePreviewViewModel(
                 frameWidth = 0,
                 frameHeight = 0,
                 inputConnected = false,
+                errorMessage = null,
+                errorIsActionNotice = false,
                 controlsVisible = true,
             ).failClosed()
         }
+        previousKeyToRelease?.let { cancelTouch(it) }
     }
 
     fun setLiveAccess(access: DeviceLiveAccess) {
@@ -292,7 +306,9 @@ class DevicePreviewViewModel(
                 frameHeight = height,
                 inputConnected = true,
                 consecutiveErrors = 0,
-                errorMessage = null,
+                // Clear transient stream errors on healthy frame, but keep action/input notices
+                // visible until a subsequent input succeeds, device changes, or stream reloads.
+                errorMessage = if (state.errorIsActionNotice) state.errorMessage else null,
             )
         }
         val access = acceptedAccess ?: return
@@ -316,6 +332,7 @@ class DevicePreviewViewModel(
                 controlsVisible = true,
                 consecutiveErrors = state.consecutiveErrors + 1,
                 errorMessage = Wave11FText.Raw(message),
+                errorIsActionNotice = false,
             )
         }
     }
@@ -323,7 +340,14 @@ class DevicePreviewViewModel(
     fun onActionNotice(message: String) {
         val clean = message.trim()
         if (clean.isEmpty()) return
-        _uiState.update { it.copy(errorMessage = Wave11FText.Raw(clean)) }
+        _uiState.update { it.copy(errorMessage = Wave11FText.Raw(clean), errorIsActionNotice = true) }
+    }
+
+    fun clearActionNotice() {
+        _uiState.update { state ->
+            if (!state.errorIsActionNotice && state.errorMessage == null) state
+            else state.copy(errorMessage = null, errorIsActionNotice = false)
+        }
     }
 
     fun onOrientation(orientation: DeviceOrientation) {
@@ -388,6 +412,55 @@ class DevicePreviewViewModel(
         return input
     }
 
+    fun pressKey(domKey: String, isDown: Boolean = true): Boolean {
+        val state = _uiState.value
+        val selected = state.selected ?: return false
+        if (!selected.capabilities.usesHubStream || !state.canControl) return false
+        val normalized = DevicePreviewLiveInput.normalizeRelayKey(domKey) ?: return false
+        viewModelScope.launch {
+            try {
+                client.sendKey(selected.key, normalized, isDown)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                reportActionError(error)
+            }
+        }
+        return true
+    }
+
+    fun sendText(text: String): Boolean {
+        val state = _uiState.value
+        val selected = state.selected ?: return false
+        if (!selected.capabilities.usesHubStream || !state.canControl || text.isEmpty()) return false
+        viewModelScope.launch {
+            try {
+                client.sendText(selected.key, text)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                reportActionError(error)
+            }
+        }
+        return true
+    }
+
+    fun cancelTouch(key: DevicePreviewKey? = _uiState.value.selectedKey) {
+        val targetKey = key ?: return
+        val targetDevice = _uiState.value.previews.firstOrNull { it.key == targetKey }
+            ?: _uiState.value.selected?.takeIf { it.key == targetKey }
+        if (targetDevice != null && !targetDevice.capabilities.usesHubStream) return
+        viewModelScope.launch {
+            try {
+                client.releaseHid(targetKey)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                // Best-effort HID release on pointer cancel.
+            }
+        }
+    }
+
     fun shutdown() {
         val state = _uiState.value
         val selected = state.selected ?: return
@@ -402,7 +475,12 @@ class DevicePreviewViewModel(
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
-                _uiState.update { it.copy(errorMessage = Wave11FText.Res(R.string.w11f_device_could_not_shut_down)) }
+                _uiState.update {
+                    it.copy(
+                        errorMessage = Wave11FText.Res(R.string.w11f_device_could_not_shut_down),
+                        errorIsActionNotice = true,
+                    )
+                }
             } finally {
                 _uiState.update { it.copy(shuttingDown = false) }
             }
@@ -426,6 +504,7 @@ class DevicePreviewViewModel(
                 inputConnected = false,
                 consecutiveErrors = 0,
                 errorMessage = null,
+                errorIsActionNotice = false,
                 controlsVisible = true,
             ).failClosed()
         }
@@ -487,6 +566,20 @@ class DevicePreviewViewModel(
         _uiState.update { it.copy(showToolVersionsDialog = false) }
     }
 
+    private fun reportActionError(error: Exception) {
+        val detail = error.message?.trim()?.ifEmpty { null }
+        _uiState.update {
+            it.copy(
+                errorMessage = if (detail != null) {
+                    Wave11FText.Raw(detail)
+                } else {
+                    Wave11FText.Res(R.string.w11f_device_could_not_send_action)
+                },
+                errorIsActionNotice = true,
+            )
+        }
+    }
+
     private fun dispatch(key: DevicePreviewKey, input: DeviceInput) {
         viewModelScope.launch {
             try {
@@ -494,16 +587,7 @@ class DevicePreviewViewModel(
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                val detail = error.message?.trim()?.ifEmpty { null }
-                _uiState.update {
-                    it.copy(
-                        errorMessage = if (detail != null) {
-                            Wave11FText.Raw(detail)
-                        } else {
-                            Wave11FText.Res(R.string.w11f_device_could_not_send_action)
-                        },
-                    )
-                }
+                reportActionError(error)
             }
         }
     }

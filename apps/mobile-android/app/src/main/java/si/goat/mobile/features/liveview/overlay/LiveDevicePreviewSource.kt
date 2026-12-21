@@ -5,12 +5,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.features.devtools.CoreValueResult
@@ -18,6 +20,7 @@ import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 import java.util.Collections
+import java.util.UUID
 import si.goat.mobile.features.liveview.devicepreview.DeviceHardwareButton
 import si.goat.mobile.features.liveview.devicepreview.DeviceHostStatus
 import si.goat.mobile.features.liveview.devicepreview.DeviceHostStatusEntry
@@ -29,59 +32,22 @@ import si.goat.mobile.features.liveview.devicepreview.DevicePreview
 import si.goat.mobile.features.liveview.devicepreview.DevicePreviewClient
 import si.goat.mobile.features.liveview.devicepreview.DevicePreviewHostState
 import si.goat.mobile.features.liveview.devicepreview.DevicePreviewKey
+import si.goat.mobile.features.liveview.devicepreview.DevicePreviewKind
+import si.goat.mobile.features.liveview.devicepreview.DevicePreviewLiveInput
 import si.goat.mobile.features.liveview.devicepreview.DevicePreviewSource
 import si.goat.mobile.features.liveview.devicepreview.DevicePreviewViewModel
 import si.goat.mobile.features.liveview.devicepreview.DeviceToolVersion
 import si.goat.mobile.features.liveview.devicepreview.DeviceToolVersions
+import si.goat.mobile.features.liveview.devicepreview.DeviceTouchGestureSynthesizer
+import si.goat.mobile.features.liveview.devicepreview.HUB_STREAM_POLL_INTERVAL_MS
+import si.goat.mobile.features.liveview.devicepreview.NormalizedDevicePoint
 import si.goat.mobile.features.liveview.devicepreview.PHYSICAL_IOS_POLL_INTERVAL_MS
 import si.goat.mobile.features.liveview.devicepreview.physicalIosRetryDelayMs
+import si.goat.mobile.features.liveview.devicepreview.unmapIosTouch
 import java.util.concurrent.ConcurrentHashMap
 
-internal fun parsePreviewImageDimensions(bytes: ByteArray): Pair<Int, Int>? {
-    fun u16(offset: Int): Int =
-        if (offset + 1 < bytes.size) ((bytes[offset].toInt() and 0xFF) shl 8) or (bytes[offset + 1].toInt() and 0xFF) else 0
-    fun u32(offset: Int): Int = (u16(offset) shl 16) or u16(offset + 2)
-
-    if (bytes.size >= 24 &&
-        (bytes[0].toInt() and 0xFF) == 0x89 &&
-        bytes[1].toInt() == 0x50 &&
-        bytes[2].toInt() == 0x4E &&
-        bytes[3].toInt() == 0x47 &&
-        bytes[12].toInt() == 0x49 &&
-        bytes[13].toInt() == 0x48 &&
-        bytes[14].toInt() == 0x44 &&
-        bytes[15].toInt() == 0x52
-    ) {
-        val w = u32(16)
-        val h = u32(20)
-        return if (w > 0 && h > 0) w to h else null
-    }
-    if (bytes.size < 4 || (bytes[0].toInt() and 0xFF) != 0xFF || (bytes[1].toInt() and 0xFF) != 0xD8) return null
-    var offset = 2
-    while (offset + 4 <= bytes.size) {
-        if ((bytes[offset].toInt() and 0xFF) != 0xFF) {
-            offset += 1
-            continue
-        }
-        val marker = bytes[offset + 1].toInt() and 0xFF
-        if (marker == 0xD9 || marker == 0xDA) break
-        if (marker == 0x00 || marker == 0x01 || marker in 0xD0..0xD8) {
-            offset += 2
-            continue
-        }
-        val length = u16(offset + 2)
-        if (length < 2 || offset + 2 + length > bytes.size) break
-        val isSof = marker in 0xC0..0xC3 || marker in 0xC5..0xC7 || marker in 0xC9..0xCB || marker in 0xCD..0xCF
-        if (isSof) {
-            if (length < 7 || offset + 9 > bytes.size) break
-            val h = u16(offset + 5)
-            val w = u16(offset + 7)
-            return if (w > 0 && h > 0) w to h else null
-        }
-        offset += 2 + length
-    }
-    return null
-}
+internal fun parsePreviewImageDimensions(bytes: ByteArray): Pair<Int, Int>? =
+    DevicePreviewLiveInput.parsePreviewImageDimensions(bytes)
 
 private val DEVICE_ORIENTATION_CYCLE = listOf(
     "portrait",
@@ -102,6 +68,7 @@ private fun toDeviceOrientation(wire: String): DeviceOrientation = when (wire) {
 
 internal class LiveDevicePreviewSource(
     private val coreClient: GoatCoreClient,
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
 ) : DevicePreviewSource {
     private val liveRpc: LiveViewHostRpc? get() = coreClient as? LiveViewHostRpc
     // AND-P0-4: Must start as null (unloaded) so DevicePreviewDestination never auto-closes on Frame 1
@@ -114,6 +81,7 @@ internal class LiveDevicePreviewSource(
         val environmentId: String?,
         val viewModel: DevicePreviewViewModel,
         val connScope: CoroutineScope,
+        val refreshSignal: Channel<Unit> = Channel(Channel.CONFLATED),
         @Volatile var pollJob: Job? = null,
         @Volatile var closed: Boolean = false,
     )
@@ -123,6 +91,7 @@ internal class LiveDevicePreviewSource(
     private val activeViewModels = Collections.newSetFromMap(ConcurrentHashMap<DevicePreviewViewModel, Boolean>())
     private val environmentByDeviceKey = ConcurrentHashMap<DevicePreviewKey, String>()
     private val orientationByDeviceKey = ConcurrentHashMap<DevicePreviewKey, String>()
+    private val touchSynthesizer = DeviceTouchGestureSynthesizer()
 
     @Volatile
     private var lastConnectedEnvironmentId: String? = null
@@ -138,6 +107,56 @@ internal class LiveDevicePreviewSource(
 
     private fun resolveEnvironmentIdFor(key: DevicePreviewKey): String? =
         environmentByDeviceKey[key] ?: lastConnectedEnvironmentId
+
+    private fun matchingViewModels(key: DevicePreviewKey): List<DevicePreviewViewModel> =
+        activeViewModels.filter { vm ->
+            vm.uiState.value.selectedKey == key || vm.uiState.value.selected?.key == key
+        }
+
+    private fun triggerFrameRefresh(key: DevicePreviewKey) {
+        val connections = synchronized(connectionLock) {
+            activeConnections.values.filterNot { it.closed }
+        }
+        for (conn in connections) {
+            val st = conn.viewModel.uiState.value
+            if (st.selectedKey == key || st.selected?.key == key) {
+                conn.refreshSignal.trySend(Unit)
+            }
+        }
+    }
+
+    private suspend fun dispatchPhoneRelayInput(
+        key: DevicePreviewKey,
+        relayInput: JSONObject,
+        surfaceNoticeOnFailure: Boolean = true,
+    ): Boolean {
+        val envId = resolveEnvironmentIdFor(key)
+        val params = DevicePreviewLiveInput.encodePhoneInputRpcParams(key, relayInput)
+        val res = liveRpc?.performLiveViewRpc(
+            environmentId = envId,
+            method = "device_settings",
+            params = params,
+            clientRequestId = "crq-${UUID.randomUUID()}",
+        ) ?: CoreValueResult.Failure("Live view host is unavailable.", isUnavailable = true)
+        return when (res) {
+            is CoreValueResult.Success -> {
+                for (vm in matchingViewModels(key)) vm.clearActionNotice()
+                triggerFrameRefresh(key)
+                true
+            }
+            is CoreValueResult.Failure -> {
+                if (surfaceNoticeOnFailure) {
+                    val notice = if (res.isUnavailable || DevicePreviewLiveInput.isStreamRelayUnavailableMessage(res.message)) {
+                        SIMULATOR_STREAM_INPUT_NOTICE
+                    } else {
+                        res.message
+                    }
+                    for (vm in matchingViewModels(key)) vm.onActionNotice(notice)
+                }
+                false
+            }
+        }
+    }
 
     override val client: DevicePreviewClient = object : DevicePreviewClient {
         override suspend fun sendInput(key: DevicePreviewKey, input: DeviceInput) {
@@ -166,19 +185,21 @@ internal class LiveDevicePreviewSource(
                         .put("value", nextOrientation)
                         .toString()
                 }
-                // Rust `DeviceActionInput` (`crates/goat2-host-device/src/device/types.rs:487-600`) does not
-                // define `tap`/`swipe`/`button` variants; simulator/emulator touch and hardware button input
-                // requires the `serve-sim` / `serve-emu` WebSocket channel rather than `/api/device/action`.
-                // Surface a non-crashing honest notice instead of throwing or posting invalid JSON.
+                // seq 802 P0-C7: Synthesize live touch phases (BEGIN/MOVE/END -> Tap/Swipe) and dispatch
+                // real simulator/emulator tap/swipe/button commands via canonical `device_settings` `phoneInput`.
                 input is DeviceInput.Tap ||
                     input is DeviceInput.Touch ||
                     input is DeviceInput.Swipe ||
                     input is DeviceInput.Button -> {
-                    for (vm in activeViewModels) {
-                        if (vm.uiState.value.selectedKey == key || vm.uiState.value.selected?.key == key) {
-                            vm.onActionNotice(SIMULATOR_STREAM_INPUT_NOTICE)
-                        }
+                    val effective = if (input is DeviceInput.Touch) {
+                        val picturePoint = normalizeTouchToPictureSpace(key, selected, input)
+                        touchSynthesizer.ingest(key, input.phase, picturePoint.x, picturePoint.y, clockMs()) ?: return
+                    } else {
+                        input
                     }
+                    val relayInput = DevicePreviewLiveInput.encodePhoneRelayInput(effective, selected?.platform)
+                        ?: return
+                    dispatchPhoneRelayInput(key, relayInput)
                     return
                 }
                 else -> return
@@ -186,19 +207,69 @@ internal class LiveDevicePreviewSource(
             val res = liveRpc?.performDeviceHttpPost(envId, path, body)
                 ?: CoreValueResult.Failure("Live view host is unavailable.", isUnavailable = true)
             if (res is CoreValueResult.Failure) {
-                if (rotatedPrevious != null) {
-                    orientationByDeviceKey[key] = rotatedPrevious
+                if (rotatedPrevious != null && rotatedNext != null) {
+                    orientationByDeviceKey.replace(key, rotatedNext, rotatedPrevious)
                 }
                 error(res.message)
             }
             if (rotatedNext != null) {
                 val parsedOrientation = toDeviceOrientation(rotatedNext)
-                for (vm in activeViewModels) {
-                    if (vm.uiState.value.selectedKey == key || vm.uiState.value.selected?.key == key) {
-                        vm.onOrientation(parsedOrientation)
-                    }
-                }
+                for (vm in matchingViewModels(key)) vm.onOrientation(parsedOrientation)
             }
+            triggerFrameRefresh(key)
+        }
+
+        override suspend fun sendKey(key: DevicePreviewKey, domKey: String, isDown: Boolean) {
+            if (!isDown) return
+            val selected = _devices.value.orEmpty().firstOrNull { it.key == key }
+            val normalized = DevicePreviewLiveInput.normalizeRelayKey(domKey) ?: return
+            if (selected?.physical == true && selected.platform == DevicePlatform.IOS) {
+                val envId = resolveEnvironmentIdFor(key)
+                val cmd = JSONObject()
+                    .put("type", "keyPress")
+                    .put("key", normalized)
+                    .put("modifiers", JSONArray())
+                val path = "/api/device/physical-ios/${urlEncodeSegment(key.deviceId)}/act"
+                val res = liveRpc?.performDeviceHttpPost(envId, path, JSONObject().put("command", cmd).toString())
+                    ?: CoreValueResult.Failure("Live view host is unavailable.", isUnavailable = true)
+                if (res is CoreValueResult.Failure) error(res.message)
+                triggerFrameRefresh(key)
+                return
+            }
+            val relayInput = DevicePreviewLiveInput.encodePhoneRelayKeyInput(normalized, isDown = true) ?: return
+            dispatchPhoneRelayInput(key, relayInput)
+        }
+
+        override suspend fun sendText(key: DevicePreviewKey, text: String) {
+            if (text.isEmpty()) return
+            val bounded = text.take(DevicePreviewLiveInput.MAX_ANDROID_TEXT_CHARS)
+            val selected = _devices.value.orEmpty().firstOrNull { it.key == key }
+            if (selected?.physical == true && selected.platform == DevicePlatform.IOS) {
+                val envId = resolveEnvironmentIdFor(key)
+                val cmd = JSONObject().put("type", "typeText").put("text", bounded)
+                val path = "/api/device/physical-ios/${urlEncodeSegment(key.deviceId)}/act"
+                val res = liveRpc?.performDeviceHttpPost(envId, path, JSONObject().put("command", cmd).toString())
+                    ?: CoreValueResult.Failure("Live view host is unavailable.", isUnavailable = true)
+                if (res is CoreValueResult.Failure) error(res.message)
+                triggerFrameRefresh(key)
+                return
+            }
+            for (ch in bounded) {
+                val relayInput = DevicePreviewLiveInput.encodePhoneRelayKeyInput(ch.toString(), isDown = true)
+                    ?: continue
+                if (!dispatchPhoneRelayInput(key, relayInput)) break
+            }
+        }
+
+        override suspend fun releaseHid(key: DevicePreviewKey) {
+            touchSynthesizer.clear(key)
+            val selected = _devices.value.orEmpty().firstOrNull { it.key == key }
+            if (selected?.physical == true && selected.platform == DevicePlatform.IOS) return
+            dispatchPhoneRelayInput(
+                key = key,
+                relayInput = DevicePreviewLiveInput.encodePhoneRelayReleaseHid(),
+                surfaceNoticeOnFailure = false,
+            )
         }
 
         override suspend fun shutdown(key: DevicePreviewKey) {
@@ -295,15 +366,20 @@ internal class LiveDevicePreviewSource(
                         val gen = snap.streamGeneration
                         val path = screenshotPathFor(selected)
                         val targetEnvId = resolveEnvironmentIdFor(selected.key) ?: conn.environmentId
-                        val res = liveRpc?.fetchDeviceHttpBytes(targetEnvId, path)
+                        val httpRes = liveRpc?.fetchDeviceHttpBytes(targetEnvId, path)
                             ?: CoreValueResult.Failure("Live view host is unavailable.", isUnavailable = true)
-                        val nextDelayMs = when (res) {
+                        val resolvedRes = if (httpRes is CoreValueResult.Failure && httpRes.isUnavailable) {
+                            fetchPhoneRelayFrame(targetEnvId, selected.key) ?: httpRes
+                        } else {
+                            httpRes
+                        }
+                        val nextDelayMs = when (resolvedRes) {
                             is CoreValueResult.Failure -> {
-                                conn.viewModel.onStreamError(selected.key, gen, res.message)
+                                conn.viewModel.onStreamError(selected.key, gen, resolvedRes.message)
                                 physicalIosRetryDelayMs(conn.viewModel.uiState.value.consecutiveErrors)
                             }
                             is CoreValueResult.Success -> {
-                                val bytes = res.value.first
+                                val bytes = resolvedRes.value.first
                                 if (bytes.isEmpty()) {
                                     conn.viewModel.onStreamError(selected.key, gen, "No device preview frame available.")
                                     physicalIosRetryDelayMs(conn.viewModel.uiState.value.consecutiveErrors)
@@ -313,11 +389,20 @@ internal class LiveDevicePreviewSource(
                                         conn.viewModel.onScreenSize(dims.first, dims.second)
                                     }
                                     conn.viewModel.onFrame(selected.key, gen, bytes, dims?.first ?: 0, dims?.second ?: 0)
-                                    PHYSICAL_IOS_POLL_INTERVAL_MS
+                                    if (selected.capabilities.usesHubStream) {
+                                        HUB_STREAM_POLL_INTERVAL_MS
+                                    } else {
+                                        PHYSICAL_IOS_POLL_INTERVAL_MS
+                                    }
                                 }
                             }
                         }
-                        delay(nextDelayMs)
+                        if (resolvedRes is CoreValueResult.Success) {
+                            val wakeup = withTimeoutOrNull(nextDelayMs) { conn.refreshSignal.receiveCatching() }
+                            if (wakeup != null && wakeup.isClosed) break
+                        } else {
+                            delay(nextDelayMs)
+                        }
                     } else {
                         delay(PHYSICAL_IOS_POLL_INTERVAL_MS)
                     }
@@ -361,8 +446,45 @@ internal class LiveDevicePreviewSource(
                 }
                 conn.pollJob?.cancel()
                 conn.pollJob = null
+                conn.refreshSignal.close()
             }
+            viewModel.uiState.value.selectedKey?.let { touchSynthesizer.clear(it) }
             connScope.cancel()
+        }
+    }
+
+    private fun normalizeTouchToPictureSpace(
+        key: DevicePreviewKey,
+        selected: DevicePreview?,
+        touch: DeviceInput.Touch,
+    ): NormalizedDevicePoint {
+        val raw = NormalizedDevicePoint(touch.x, touch.y)
+        if (selected?.kind != DevicePreviewKind.IOS_SIMULATOR) return raw
+        val vmState = matchingViewModels(key).firstOrNull()?.uiState?.value ?: return raw
+        val portraitFramebuffer = vmState.screenWidth > 0 &&
+            vmState.screenHeight > 0 &&
+            vmState.screenWidth <= vmState.screenHeight
+        return unmapIosTouch(raw, vmState.orientation, portraitFramebuffer)
+    }
+
+    private suspend fun fetchPhoneRelayFrame(
+        environmentId: String?,
+        key: DevicePreviewKey,
+    ): CoreValueResult<Pair<ByteArray, String>>? {
+        val rpc = liveRpc ?: return null
+        val res = rpc.performLiveViewRpc(
+            environmentId = environmentId,
+            method = "device_settings",
+            params = DevicePreviewLiveInput.encodePhoneFrameRpcParams(key),
+            clientRequestId = "crq-${UUID.randomUUID()}",
+        )
+        if (res !is CoreValueResult.Success) return null
+        return when (val parsed = DevicePreviewLiveInput.parsePhoneRelayFrameResponse(res.value, ::decodeBase64Strict)) {
+            is DevicePreviewLiveInput.ParsedPhoneRelayFrame.Image ->
+                CoreValueResult.Success(parsed.bytes to parsed.mimeType)
+            is DevicePreviewLiveInput.ParsedPhoneRelayFrame.Unavailable ->
+                CoreValueResult.Failure("Device screen is unavailable (${parsed.reason}).")
+            null -> null
         }
     }
 
@@ -372,7 +494,8 @@ internal class LiveDevicePreviewSource(
             return "/api/device/physical-ios/$encodedId/screenshot"
         }
         val vendor = if (device.platform == DevicePlatform.ANDROID) "serve-emu" else "serve-sim"
-        val hostQuery = device.hostId.takeIf { it.isNotBlank() }?.let { "&hostId=${urlEncodeSegment(it)}" }.orEmpty()
+        // crates/goat2-host-ws/src/ws/phone_device_preview.rs:248 only allows hostId=local on phone HTTP.
+        val hostQuery = if (device.hostId == "local") "&hostId=local" else ""
         return "/api/device-hub/vendor/$vendor/api/screenshot?device=$encodedId$hostQuery"
     }
 

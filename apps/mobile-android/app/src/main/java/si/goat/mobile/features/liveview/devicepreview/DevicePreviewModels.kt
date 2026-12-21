@@ -263,6 +263,21 @@ fun remapIosTouch(
     }
 }
 
+/** Inverse of [remapIosTouch]: restores canonical picture-space coordinates for Rust `PhoneRelayInput`. */
+fun unmapIosTouch(
+    point: NormalizedDevicePoint,
+    orientation: DeviceOrientation,
+    portraitFramebuffer: Boolean,
+): NormalizedDevicePoint {
+    if (!portraitFramebuffer) return point
+    return when (orientation) {
+        DeviceOrientation.LANDSCAPE_LEFT -> NormalizedDevicePoint(1.0 - point.y, point.x)
+        DeviceOrientation.LANDSCAPE_RIGHT -> NormalizedDevicePoint(point.y, 1.0 - point.x)
+        DeviceOrientation.PORTRAIT_UPSIDE_DOWN -> NormalizedDevicePoint(1.0 - point.x, 1.0 - point.y)
+        DeviceOrientation.PORTRAIT -> point
+    }
+}
+
 enum class DeviceTouchPhase {
     BEGIN,
     MOVE,
@@ -354,6 +369,8 @@ fun deviceHardwareInput(kind: DevicePreviewKind, button: DeviceHardwareButton): 
 
 const val PHYSICAL_IOS_POLL_INTERVAL_MS = 600L
 const val PHYSICAL_IOS_POLL_TIMEOUT_MS = 10_000L
+/** Interactive simulator/emulator frame cadence (faster than physical iOS polling while active). */
+const val HUB_STREAM_POLL_INTERVAL_MS = 200L
 
 /** min(10000, 1000 * 2^max(0, errors-1)), matching nextPhysicalIosRetryDelayMs. */
 fun physicalIosRetryDelayMs(consecutiveErrors: Int): Long {
@@ -381,4 +398,10 @@ interface DevicePreviewClient {
     suspend fun retryHost(hostId: String)
     /** Inspects host device tool versions without installing/starting (RN `deviceEnvironment.list` with `{ inspectOnly: true }`). */
     suspend fun inspectDeviceTools()
+    /** Sends a normalized DOM key event (RN `stream.ts:sendKey` / Rust `PhoneRelayInput::PressKey`). */
+    suspend fun sendKey(key: DevicePreviewKey, domKey: String, isDown: Boolean = true) {}
+    /** Sends printable text to an Android emulator/device (RN `stream.ts:sendText`). */
+    suspend fun sendText(key: DevicePreviewKey, text: String) {}
+    /** Releases any held touch/HID input on gesture cancel or disconnect (`PhoneRelayInput::ReleaseHid`). */
+    suspend fun releaseHid(key: DevicePreviewKey) {}
 }
