@@ -63,13 +63,59 @@ public func inboxMachineKey(
     return (item.machineID, name.flatMap { $0.isEmpty ? nil : $0 } ?? item.machineID)
 }
 
+/// True when a known machine is offline or disconnected (`.offline`, `.connecting`, `.authExpired`),
+/// matching RN's connected-host `needsYou` rule (`S3-02`) so offline hosts never leak stale items
+/// or permanently stick counts in the Inbox.
+public func inboxMachineIsOffline(_ status: MachineConnectionStatus) -> Bool {
+    switch status {
+    case .online, .degraded:
+        return false
+    case .offline, .connecting, .authExpired:
+        return true
+    }
+}
+
+/// Excludes stale inbox items belonging to known offline/disconnected machines while preserving
+/// items from connected (`.online` / `.degraded`) machines or uncataloged relayed machine IDs.
+public func inboxLiveItems(
+    _ items: [InboxDecisionItem],
+    machines: [MachineSummary]
+) -> [InboxDecisionItem] {
+    guard !machines.isEmpty else { return items }
+    var statusByID: [String: MachineConnectionStatus] = [:]
+    statusByID.reserveCapacity(machines.count)
+    for machine in machines {
+        if statusByID[machine.id] == nil {
+            statusByID[machine.id] = machine.status
+        }
+    }
+    return items.filter { item in
+        guard let status = statusByID[item.machineID] else { return true }
+        return !inboxMachineIsOffline(status)
+    }
+}
+
+/// Authoritative connected-host Inbox badge count (`S3-02`): excludes offline/disconnected machines
+/// and parent-routed items, plus any clamped/unlisted approvals.
+public func inboxNeedsYouCount(
+    items: [InboxDecisionItem],
+    machines: [MachineSummary],
+    unlistedApprovals: Int = 0
+) -> Int {
+    inboxQueueWaitingCount(
+        items: inboxLiveItems(items, machines: machines),
+        unlistedApprovals: unlistedApprovals
+    )
+}
+
 public func inboxMachineGroups(
     items: [InboxDecisionItem],
     machines: [MachineSummary]
 ) -> [InboxMachineGroup] {
+    let liveItems = inboxLiveItems(items, machines: machines)
     var order: [String] = []
     var grouped: [String: (label: String, items: [InboxDecisionItem])] = [:]
-    for item in items {
+    for item in liveItems {
         let key = inboxMachineKey(for: item, machines: machines)
         if grouped[key.id] == nil {
             order.append(key.id)
@@ -89,8 +135,9 @@ public func inboxMachineScopedQueue(
     machines: [MachineSummary],
     machineID: String?
 ) -> [InboxDecisionItem] {
-    guard let machineID, !machineID.isEmpty else { return items }
-    return items.filter { inboxMachineKey(for: $0, machines: machines).id == machineID }
+    let liveItems = inboxLiveItems(items, machines: machines)
+    guard let machineID, !machineID.isEmpty else { return liveItems }
+    return liveItems.filter { inboxMachineKey(for: $0, machines: machines).id == machineID }
 }
 
 public struct InboxNoMatchRecovery: Sendable, Equatable {
