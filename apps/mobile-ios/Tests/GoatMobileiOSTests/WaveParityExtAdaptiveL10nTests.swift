@@ -4,7 +4,7 @@ import XCTest
 @testable import GoatMobileiOSCore
 
 // Wave-Parity-iOS-2: Focused verification for PAR-05 (iOS Extension Targets & App Group),
-// PAR-15 (iPad Split-View Drag-and-Drop), and PAR-16 (Sources/Resources/Localizable.xcstrings 9-locale expansion).
+// PAR-15 (iPad Split-View Drag-and-Drop), and PAR-16 (Resources/Localizable.xcstrings 9-locale expansion).
 
 // MARK: - PAR-05: Extension Targets, App Group & Shared Handoff Contracts
 
@@ -407,11 +407,11 @@ final class WaveParityAdaptiveDragDropTests: XCTestCase {
     }
 }
 
-// MARK: - PAR-16: Sources/Resources/Localizable.xcstrings 9-Locale Expansion Audit
+// MARK: - PAR-16: Canonical Resources/Localizable.xcstrings 9-Locale Expansion Audit
 
 final class WaveParityXcstringsLocalizationTests: XCTestCase {
     private static let requiredNineLocales: [String] = [
-        "en", "ko", "ja", "zh-Hans", "es", "fr", "de", "pt-BR", "ru",
+        "en", "ko", "ja", "zh", "es", "fr", "de", "pt-BR", "ru",
     ]
 
     private static let requiredAuditedDomainPrefixes: [String] = [
@@ -499,23 +499,24 @@ final class WaveParityXcstringsLocalizationTests: XCTestCase {
 
     func testExpandedSourcesXcstringsCoversAllNineLocalesZeroMissingAndSupersetOfBaseline() throws {
         let root = Self.mobileIOSRoot()
-        let expandedURL = root.appendingPathComponent("Sources/Resources/Localizable.xcstrings")
-        let baselineURL = root.appendingPathComponent("Resources/Localizable.xcstrings")
+        let canonicalURL = root.appendingPathComponent("Resources/Localizable.xcstrings")
+        let orphanURL = root.appendingPathComponent("Sources/Resources/Localizable.xcstrings")
 
-        XCTAssertTrue(FileManager.default.fileExists(atPath: expandedURL.path), "Missing Sources/Resources/Localizable.xcstrings")
-        let expanded = try JSONDecoder().decode(XCStringsCatalog.self, from: Data(contentsOf: expandedURL))
-        let baseline = try JSONDecoder().decode(XCStringsCatalog.self, from: Data(contentsOf: baselineURL))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: canonicalURL.path), "Missing canonical Resources/Localizable.xcstrings")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: orphanURL.path), "Orphan Sources/Resources/Localizable.xcstrings must stay deleted")
+        let expanded = try JSONDecoder().decode(XCStringsCatalog.self, from: Data(contentsOf: canonicalURL))
 
         XCTAssertEqual(expanded.sourceLanguage, "en")
         XCTAssertEqual(expanded.version, "1.0")
 
-        // Must preserve every baseline key AND expand significantly across Settings/PR/DevTools/Bots/Threads/Adaptive/Extensions.
-        let missingBaseline = Set(baseline.strings.keys).subtracting(Set(expanded.strings.keys))
-        XCTAssertTrue(missingBaseline.isEmpty, "Expanded catalog dropped baseline keys: \(missingBaseline.sorted().prefix(10))")
+        // Must preserve every typed GoatL10nKey AND carry >= 350 newly audited parity keys across Settings/PR/DevTools/Bots/Threads/Adaptive/Extensions.
+        let typedBaselineKeys = Set(GoatL10nKey.allCases.map(\.rawValue))
+        let missingBaseline = typedBaselineKeys.subtracting(Set(expanded.strings.keys))
+        XCTAssertTrue(missingBaseline.isEmpty, "Canonical catalog dropped baseline keys: \(missingBaseline.sorted().prefix(10))")
         XCTAssertGreaterThanOrEqual(
             expanded.strings.count,
-            baseline.strings.count + 350,
-            "Expected >= 350 newly audited parity keys beyond the 378 baseline keys"
+            typedBaselineKeys.count + 350,
+            "Expected >= 350 newly audited parity keys beyond the \(typedBaselineKeys.count) typed baseline keys"
         )
 
         for prefix in Self.requiredAuditedDomainPrefixes {

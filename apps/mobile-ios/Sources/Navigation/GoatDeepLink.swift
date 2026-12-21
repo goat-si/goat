@@ -155,7 +155,7 @@ public enum GoatDeepLink: Equatable, Sendable {
     public static func fromNotificationUserInfo(_ userInfo: [AnyHashable: Any]) -> GoatDeepLink? {
         if isSilentNotificationDismiss(userInfo) { return nil }
         let payload = flattenedNotificationPayload(userInfo)
-        let kind = (payload["kind"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        let kind = (firstNonEmptyString(in: payload, keys: ["kind", "type", "category"]) ?? "").lowercased()
         if kind == SettingsTestNotification.kind { return nil }
 
         for urlKey in ["url", "deepLink", "deep_link", "link"] {
@@ -167,16 +167,98 @@ public enum GoatDeepLink: Equatable, Sendable {
                 return parse(url)
             }
         }
+        return routeFromNotificationPayload(payload, kind: kind)
+    }
 
-        let envID = firstNonEmptyString(in: payload, keys: ["environmentId", "environment_id", "machineId", "machine_id", "nodeId", "node_id"]) ?? ""
-        let botID = firstNonEmptyString(in: payload, keys: ["botId", "bot_id"])
-        if kind == "bot_reply", let botID {
+    private static func routeFromNotificationPayload(_ payload: [String: Any], kind: String) -> GoatDeepLink? {
+        let envID = safeNotificationID(
+            in: payload,
+            keys: ["environmentId", "environment_id", "rosterEnvironmentId", "roster_environment_id", "machineId", "machine_id", "nodeId", "node_id"]
+        ) ?? ""
+        let botID = safeNotificationID(in: payload, keys: ["botId", "bot_id"])
+        let threadID = safeNotificationID(in: payload, keys: ["threadId", "thread_id"])
+
+        func makeThreadRef(_ rawThreadID: String) -> GoatThreadRef {
+            let scoped = envID.isEmpty ? rawThreadID : HostScopedThreadID.format(environmentID: envID, threadID: rawThreadID)
+            let resolvedEnv = envID.isEmpty ? (HostScopedThreadID.environmentID(from: rawThreadID) ?? "") : envID
+            return GoatThreadRef(environmentId: resolvedEnv, threadId: scoped)
+        }
+
+        if ["bot_reply", "goat-bot-attention", "bot"].contains(kind) {
             return .detail(.goatBot(botId: botID, rosterEnvironmentId: envID.isEmpty ? nil : envID))
         }
-        if let threadID = firstNonEmptyString(in: payload, keys: ["threadId", "thread_id"]) {
-            let scoped = envID.isEmpty ? threadID : HostScopedThreadID.format(environmentID: envID, threadID: threadID)
-            let resolvedEnv = envID.isEmpty ? (HostScopedThreadID.environmentID(from: threadID) ?? "") : envID
-            return .detail(.thread(.existing(GoatThreadRef(environmentId: resolvedEnv, threadId: scoped))))
+
+        let artifactID = safeNotificationID(in: payload, keys: ["artifactId", "artifact_id"])
+        let isArtifactKind = ["artifact", "artifact_ready", "artifact_updated", "artifact_created"].contains(kind)
+        if isArtifactKind || artifactID != nil {
+            if let artifactID, !envID.isEmpty {
+                var params: [String: String] = ["environmentId": envID, "artifactId": artifactID]
+                if let label = firstNonEmptyString(in: payload, keys: ["machineLabel", "machine_label", "machineName", "machine_name"]),
+                   !containsControlChar(label) {
+                    params["machineLabel"] = label
+                }
+                if let version = firstPositiveInt(in: payload, keys: ["version", "artifactVersion", "artifact_version"]) {
+                    params["version"] = String(version)
+                }
+                if (payload["showActions"] as? Bool) == true
+                    || (payload["showActions"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "true" {
+                    params["showActions"] = "true"
+                }
+                return .route(.artifactViewer(GoatRouteParams(params)))
+            }
+            if let threadID {
+                return .detail(.thread(.existing(makeThreadRef(threadID))))
+            }
+            return .tab(.library)
+        }
+
+        let isPRKind = ["pr", "pull_request", "pull_requests", "pr_update", "pr_review", "pr_comment", "pr_checks", "pr_merged"].contains(kind)
+        let repository = safeNotificationID(in: payload, keys: ["repository", "repo", "prRepository", "pr_repository"])
+        let prNumberKeys = (isPRKind || repository != nil)
+            ? ["prNumber", "pr_number", "pullRequestNumber", "pull_request_number", "number"]
+            : ["prNumber", "pr_number", "pullRequestNumber", "pull_request_number"]
+        let prNumber = firstPositiveInt(in: payload, keys: prNumberKeys)
+        if isPRKind || prNumber != nil || repository != nil {
+            if !envID.isEmpty,
+               let projectID = safeNotificationID(in: payload, keys: ["projectId", "project_id"]),
+               let repository,
+               let prNumber {
+                let prHost = safeNotificationID(in: payload, keys: ["host", "prHost", "pr_host"])
+                let prThreadID = threadID.map { makeThreadRef($0).threadId }
+                let prNavURL = safeExternalHTTPURL(in: payload, keys: ["navigationUrl", "navigation_url", "prUrl", "pr_url"])
+                return .detail(.pullRequest(
+                    environmentId: envID,
+                    projectId: projectID,
+                    repository: repository,
+                    number: prNumber,
+                    host: prHost,
+                    threadId: prThreadID,
+                    navigationUrl: prNavURL
+                ))
+            }
+            if let threadID {
+                return .route(.threadPullRequests(makeThreadRef(threadID)))
+            }
+            return .route(.pullRequests)
+        }
+
+        let decisionID = safeNotificationID(in: payload, keys: ["decisionId", "decision_id"])
+        let isDecisionKind = ["decision", "decisions", "decision_request", "approval", "approval_request", "needs_approval"].contains(kind)
+        if isDecisionKind || decisionID != nil {
+            return .route(.decisions)
+        }
+
+        let handoffID = safeNotificationID(in: payload, keys: ["handoffId", "handoff_id"])
+        let isHandoffKind = ["handoff", "human_handoff", "handoff_request", "needs_handoff"].contains(kind)
+        if isHandoffKind || handoffID != nil {
+            if let threadID {
+                return .detail(.thread(.existing(makeThreadRef(threadID))))
+            }
+            return .route(.decisions)
+        }
+
+        if let threadID {
+            return .detail(.thread(.existing(makeThreadRef(threadID))))
         }
         if let botID {
             if !envID.isEmpty,
@@ -187,8 +269,54 @@ public enum GoatDeepLink: Equatable, Sendable {
             }
             return .detail(.goatBot(botId: botID, rosterEnvironmentId: envID.isEmpty ? nil : envID))
         }
-        if kind == "needs_you" || firstNonEmptyString(in: payload, keys: ["requestId", "request_id"]) != nil {
+        if kind == "needs_you" || safeNotificationID(in: payload, keys: ["requestId", "request_id"]) != nil {
             return .tab(.inbox)
+        }
+        if !envID.isEmpty {
+            return .settingsPage(.settingsEnvironmentDetail(environmentId: envID))
+        }
+        return nil
+    }
+
+    private static func containsControlChar(_ text: String) -> Bool {
+        text.unicodeScalars.contains { scalar in
+            let v = scalar.value
+            return v <= 0x1F || v == 0x7F || (v >= 0x80 && v <= 0x9F) || v == 0x2028 || v == 0x2029
+        }
+    }
+
+    private static func safeNotificationID(in dict: [String: Any], keys: [String]) -> String? {
+        guard let raw = firstNonEmptyString(in: dict, keys: keys),
+              !containsControlChar(raw) else { return nil }
+        let slashSegments = raw.split(separator: "/")
+        let backslashSegments = raw.split(separator: "\\")
+        guard !slashSegments.contains(".."), !backslashSegments.contains("..") else { return nil }
+        return raw
+    }
+
+    private static func safeExternalHTTPURL(in dict: [String: Any], keys: [String]) -> String? {
+        guard let raw = firstNonEmptyString(in: dict, keys: keys),
+              !containsControlChar(raw),
+              let url = URL(string: raw),
+              let scheme = url.scheme?.lowercased(),
+              (scheme == "https" || scheme == "http"),
+              let host = url.host, !host.isEmpty else { return nil }
+        return raw
+    }
+
+    private static func firstPositiveInt(in dict: [String: Any], keys: [String]) -> Int? {
+        for key in keys {
+            guard let raw = dict[key] else { continue }
+            if let intVal = raw as? Int, intVal > 0 { return intVal }
+            if let int64Val = raw as? Int64, int64Val > 0, int64Val <= Int64(Int.max) { return Int(int64Val) }
+            if let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() {
+                let intVal = number.intValue
+                if intVal > 0, Double(intVal) == number.doubleValue { return intVal }
+            }
+            if let str = (raw as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               let intVal = Int(str), intVal > 0 {
+                return intVal
+            }
         }
         return nil
     }

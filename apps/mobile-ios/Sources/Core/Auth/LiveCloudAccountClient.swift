@@ -139,6 +139,7 @@ private struct MobileSession: Codable, Sendable {
     let entitlement: String?
     var roomKey: String?
     var relay: String?
+    var provider: String?
 }
 
 private final class RoomPresence: PenAccountRoomEvents {
@@ -190,11 +191,19 @@ actor LiveCloudAccountClient: CloudAccountClient {
     private var assertion: String?
     private var pending: CloudPendingApproval?
     private var browser: MobileLoginBrowser?
+    private var appleAuthorizer: (any AppleSignInAuthorizing)?
+    private let makeAppleAuthorizer: @MainActor () -> any AppleSignInAuthorizing
     private var authInFlight = false
     private var fence = MobileSessionFence()
     private var room: (id: String, events: RoomPresence)?
 
-    init(client: CutoverGatedGoatCoreClient) { self.client = client }
+    init(
+        client: CutoverGatedGoatCoreClient,
+        makeAppleAuthorizer: @escaping @MainActor () -> any AppleSignInAuthorizing = { SystemAppleSignInAuthorizer() }
+    ) {
+        self.client = client
+        self.makeAppleAuthorizer = makeAppleAuthorizer
+    }
 
     /// Runs synchronous blocking UniFFI network calls off the actor and Swift cooperative pool
     /// so `cancelBrowserSignIn()` and `loadSnapshot()` are never blocked during HTTP timeouts.
@@ -242,7 +251,7 @@ actor LiveCloudAccountClient: CloudAccountClient {
                 status: signingIn ? .signingIn : .signedOut,
                 roomState: .disconnected,
                 browserSignIn: browser == nil ? .none : .inBrowser,
-                supportsAppleSignIn: false
+                supportsAppleSignIn: AppleSignInCoordinator.supportsNativeAppleSignIn
             )
         }
         let (state, availability) = room?.events.current() ?? (.disconnected, [:])
@@ -255,7 +264,7 @@ actor LiveCloudAccountClient: CloudAccountClient {
                 CloudAccountMachine(nodeId: $0.nodeId, name: $0.name, online: availability[$0.nodeId] ?? true)
             },
             pendingApproval: pending,
-            supportsAppleSignIn: false
+            supportsAppleSignIn: AppleSignInCoordinator.supportsNativeAppleSignIn
         )
     }
 
@@ -283,20 +292,27 @@ actor LiveCloudAccountClient: CloudAccountClient {
     private static var now: Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
 
     func startGoogleSignIn() async throws -> CloudAccountSnapshot {
-        try await authenticate(restoring: nil, supersedeExisting: true)
+        try await authenticate(provider: .google, restoring: nil, supersedeExisting: true)
     }
 
+    private enum SignInProvider { case google, apple }
+
     private func authenticate(
+        provider: SignInProvider,
         restoring: MobileSession?,
         supersedeExisting: Bool = false
     ) async throws -> CloudAccountSnapshot {
         guard !fence.signingOut else { throw MobileLoginError.refused }
+        if provider == .apple, !AppleSignInCoordinator.supportsNativeAppleSignIn { throw MobileLoginError.refused }
         guard session?.accountId == restoring?.accountId else { throw MobileLoginError.accountMismatch }
         var supersededBrowser: MobileLoginBrowser?
-        if authInFlight || browser != nil {
+        var supersededApple: (any AppleSignInAuthorizing)?
+        if authInFlight || browser != nil || appleAuthorizer != nil {
             guard supersedeExisting else { throw MobileLoginError.alreadyInProgress }
             supersededBrowser = browser
+            supersededApple = appleAuthorizer
             browser = nil
+            appleAuthorizer = nil
         }
         fence.invalidate()
         let token = fence.generation
@@ -305,12 +321,12 @@ actor LiveCloudAccountClient: CloudAccountClient {
             if fence.generation == token {
                 authInFlight = false
                 self.browser = nil
+                self.appleAuthorizer = nil
             }
         }
-        if let supersededBrowser {
-            await supersededBrowser.cancel()
-            try fence.check(token)
-        }
+        if let supersededBrowser { await supersededBrowser.cancel() }
+        if let supersededApple { await supersededApple.cancel() }
+        try fence.check(token)
 
         let (live, vault, service) = try await context()
         try fence.check(token)
@@ -321,94 +337,113 @@ actor LiveCloudAccountClient: CloudAccountClient {
 
         do {
             let identity = try resolvePhoneIdentity(restoring: restoring, bridge: live.bridge)
-            let scheme = CloudMobileLogin.normalizedScheme(live.identity.urlScheme)
-            let deviceName = LiveGoatCoreClientPairing.sanitizedDeviceName()
-            let serviceBox = UncheckedSendableBox(value: service)
-            let started = try await startRustDeviceLogin(
-                serviceBox: serviceBox,
-                noiseKeyB64: identity.noiseKeyB64,
-                deviceName: deviceName
-            )
-            try fence.check(token)
-
-            let login = try CloudMobileLogin(start: started, scheme: scheme)
-            let browser = await MainActor.run { MobileLoginBrowser() }
-            try fence.check(token)
-            self.browser = browser
-
-            let callback: URL
-            do {
-                callback = try await browser.open(login.url, scheme: login.scheme)
-            } catch is MobileLoginBrowserUserCancelled {
+            let completed: (account: String, email: String, members: [CloudOfferedComputer], entitlement: String?, assertion: String, providerName: String)
+            switch provider {
+            case .google:
+                completed = try await performGoogleSignIn(live: live, vault: vault, service: service, identity: identity, restoring: restoring, token: token)
+            case .apple:
+                let authorizer = await MainActor.run { makeAppleAuthorizer() }
                 try fence.check(token)
-                self.browser = nil
-                authInFlight = false
-                if restoring == nil { return snapshot() }
-                throw CancellationError()
-            } catch let loginError as MobileLoginError {
-                GoatCoreLog.warning("Google sign-in failed at stage=browser error=\(loginError)")
-                throw loginError
+                self.appleAuthorizer = authorizer
+                let verified = try await AppleSignInCoordinator.signIn(
+                    noiseKeyB64: identity.noiseKeyB64,
+                    loginUrl: CloudMobileLogin.origin,
+                    deviceName: LiveGoatCoreClientPairing.sanitizedDeviceName(),
+                    restoringAccountID: restoring?.accountId,
+                    authorizer: authorizer,
+                    exchanger: PenPairingAppleTokenExchanger(service: service, queue: Self.ffiQueue)
+                )
+                try fence.check(token)
+                self.appleAuthorizer = nil
+                completed = (verified.accountId, verified.email, verified.members, verified.entitlement, verified.assertionJson, "apple")
             }
+            let value = MobileSession(
+                accountId: completed.account,
+                email: completed.email,
+                phoneKey: identity.noiseKeyB64,
+                keyRef: restoring?.keyRef ?? ("goat.native.cloud.identity." + UUID().uuidString),
+                members: completed.members,
+                entitlement: completed.entitlement,
+                roomKey: restoring?.roomKey,
+                relay: restoring?.relay,
+                provider: completed.providerName
+            )
+            try save(value, vault)
+            self.assertion = completed.assertion
+            authInFlight = false
+            return snapshot()
+        } catch is MobileLoginBrowserUserCancelled {
             try fence.check(token)
             self.browser = nil
-
-            let handoffCode = try verifyOAuthCallbackWithRust(
-                callbackURL: callback.absoluteString,
-                redirectURI: login.redirect,
-                state: login.state,
-                vault: vault
-            )
-
-            try await login.redeem(handoffCode)
-            try fence.check(token)
-
-            var interval = login.interval
-            while ContinuousClock.now < login.deadline {
-                let raw = try await pollRustDeviceToken(
-                    serviceBox: serviceBox,
-                    noiseKeyB64: identity.noiseKeyB64,
-                    deviceCode: login.deviceCode
-                )
-                try fence.check(token)
-
-                let answer = try CloudDeviceTokenPollResponse.decode(raw)
-                if answer.pending {
-                    if answer.slowDown == true { interval = min(interval + 5, 30) }
-                    try await Task.sleep(for: .seconds(interval))
-                    try fence.check(token)
-                    continue
-                }
-                guard let account = answer.accountId, !account.isEmpty,
-                      let assertion = answer.assertionJson, !assertion.isEmpty else {
-                    GoatCoreLog.warning("Google sign-in failed at stage=token_poll reason=missing_assertion")
-                    throw MobileLoginError.tokenPollFailed(detail: "incomplete sign-in assertion")
-                }
-                guard ContinuousClock.now < login.deadline else { throw MobileLoginError.tokenPollTimedOut }
-                guard restoring == nil || restoring?.accountId == account else { throw MobileLoginError.accountMismatch }
-                let value = MobileSession(
-                    accountId: account,
-                    email: answer.email ?? "",
-                    phoneKey: identity.noiseKeyB64,
-                    keyRef: restoring?.keyRef ?? ("goat.native.cloud.identity." + UUID().uuidString),
-                    members: answer.members ?? [],
-                    entitlement: answer.entitlement,
-                    roomKey: restoring?.roomKey,
-                    relay: restoring?.relay
-                )
-                try save(value, vault)
-                self.assertion = assertion
-                authInFlight = false
-                return snapshot()
-            }
-            throw MobileLoginError.tokenPollTimedOut
+            self.appleAuthorizer = nil
+            authInFlight = false
+            if restoring == nil { return snapshot() }
+            throw CancellationError()
         } catch is CancellationError {
             throw CancellationError()
         } catch let loginError as MobileLoginError {
+            if provider == .apple { GoatCoreLog.warning("Apple sign-in failed error=\(loginError)") }
             throw loginError
         } catch {
-            GoatCoreLog.warning("Google sign-in failed unexpectedly error=\(type(of: error))")
+            GoatCoreLog.warning("\(provider == .apple ? "Apple" : "Google") sign-in failed unexpectedly error=\(type(of: error))")
             throw MobileLoginError.refused
         }
+    }
+
+    private func performGoogleSignIn(
+        live: LiveGoatCoreClient,
+        vault: MobileCloudVault,
+        service: GoatClientCore.PenPairingService,
+        identity: PenPhoneIdentityRecord,
+        restoring: MobileSession?,
+        token: UUID
+    ) async throws -> (account: String, email: String, members: [CloudOfferedComputer], entitlement: String?, assertion: String, providerName: String) {
+        let scheme = CloudMobileLogin.normalizedScheme(live.identity.urlScheme)
+        let deviceName = LiveGoatCoreClientPairing.sanitizedDeviceName()
+        let serviceBox = UncheckedSendableBox(value: service)
+        let started = try await startRustDeviceLogin(serviceBox: serviceBox, noiseKeyB64: identity.noiseKeyB64, deviceName: deviceName)
+        try fence.check(token)
+
+        let login = try CloudMobileLogin(start: started, scheme: scheme)
+        let browser = await MainActor.run { MobileLoginBrowser() }
+        try fence.check(token)
+        self.browser = browser
+
+        let callback: URL
+        do {
+            callback = try await browser.open(login.url, scheme: login.scheme)
+        } catch let loginError as MobileLoginError {
+            GoatCoreLog.warning("Google sign-in failed at stage=browser error=\(loginError)")
+            throw loginError
+        }
+        try fence.check(token)
+        self.browser = nil
+
+        let handoffCode = try verifyOAuthCallbackWithRust(callbackURL: callback.absoluteString, redirectURI: login.redirect, state: login.state, vault: vault)
+        try await login.redeem(handoffCode)
+        try fence.check(token)
+
+        var interval = login.interval
+        while ContinuousClock.now < login.deadline {
+            let raw = try await pollRustDeviceToken(serviceBox: serviceBox, noiseKeyB64: identity.noiseKeyB64, deviceCode: login.deviceCode)
+            try fence.check(token)
+            let answer = try CloudDeviceTokenPollResponse.decode(raw)
+            if answer.pending {
+                if answer.slowDown == true { interval = min(interval + 5, 30) }
+                try await Task.sleep(for: .seconds(interval))
+                try fence.check(token)
+                continue
+            }
+            guard let account = answer.accountId, !account.isEmpty,
+                  let assertion = answer.assertionJson, !assertion.isEmpty else {
+                GoatCoreLog.warning("Google sign-in failed at stage=token_poll reason=missing_assertion")
+                throw MobileLoginError.tokenPollFailed(detail: "incomplete sign-in assertion")
+            }
+            guard ContinuousClock.now < login.deadline else { throw MobileLoginError.tokenPollTimedOut }
+            guard restoring == nil || restoring?.accountId == account else { throw MobileLoginError.accountMismatch }
+            return (account, answer.email ?? "", answer.members ?? [], answer.entitlement, assertion, "google")
+        }
+        throw MobileLoginError.tokenPollTimedOut
     }
 
     private func resolvePhoneIdentity(
@@ -542,13 +577,18 @@ actor LiveCloudAccountClient: CloudAccountClient {
     func cancelBrowserSignIn() async throws -> CloudAccountSnapshot {
         fence.invalidate()
         authInFlight = false
-        let previous = browser
+        let previousBrowser = browser
+        let previousApple = appleAuthorizer
         browser = nil
-        await previous?.cancel()
+        appleAuthorizer = nil
+        await previousBrowser?.cancel()
+        await previousApple?.cancel()
         return snapshot()
     }
 
-    func startAppleSignIn() async throws -> CloudAccountSnapshot { throw MobileLoginError.refused }
+    func startAppleSignIn() async throws -> CloudAccountSnapshot {
+        try await authenticate(provider: .apple, restoring: nil, supersedeExisting: true)
+    }
 
     /// Forwards network/lifecycle transitions to Rust `PenPairingService.updateAccountRoomNetworkState`.
     func updateRoomNetworkState(_ state: CloudRoomNetworkState) {
@@ -595,13 +635,8 @@ actor LiveCloudAccountClient: CloudAccountClient {
 
     private func dial(_ member: CloudOfferedComputer, in session: MobileSession) -> PenServiceDial {
         PenServiceDial(
-            nodeId: member.nodeId,
-            remoteNoisePubB64: member.noisePub,
-            localNoiseKeyB64: session.phoneKey,
-            relays: member.relays,
-            direct: [],
-            service: "goat2",
-            timeoutMs: 15_000
+            nodeId: member.nodeId, remoteNoisePubB64: member.noisePub, localNoiseKeyB64: session.phoneKey,
+            relays: member.relays, direct: [], service: "goat2", timeoutMs: 15_000
         )
     }
 
@@ -611,7 +646,8 @@ actor LiveCloudAccountClient: CloudAccountClient {
             throw MobileLoginError.refused
         }
         if assertion == nil {
-            _ = try await authenticate(restoring: saved)
+            let provider: SignInProvider = saved.provider == "apple" ? .apple : .google
+            _ = try await authenticate(provider: provider, restoring: saved)
         }
         guard let session, session.keyRef == saved.keyRef, !fence.signingOut,
               let member = session.members.first(where: { $0.nodeId == nodeId && $0.noisePub == selected.noisePub }),
@@ -623,10 +659,7 @@ actor LiveCloudAccountClient: CloudAccountClient {
             let deviceName = LiveGoatCoreClientPairing.sanitizedDeviceName()
             let raw = try await Self.runBlockingFFI {
                 try serviceBox.value.requestAccountPhoneAdmit(
-                    dial: dialBox.value,
-                    assertionJson: assertion,
-                    deviceName: deviceName,
-                    platform: "ios"
+                    dial: dialBox.value, assertionJson: assertion, deviceName: deviceName, platform: "ios"
                 )
             }
             let result = try JSONDecoder().decode(Admission.self, from: Data(raw.utf8))
@@ -636,12 +669,8 @@ actor LiveCloudAccountClient: CloudAccountClient {
                   let expiry, expiry.timeIntervalSinceNow > 0, result.code.count == 6,
                   result.code.utf8.allSatisfy({ (48...57).contains($0) }) else { throw MobileLoginError.refused }
             pending = CloudPendingApproval(
-                requestId: result.requestId,
-                nodeId: nodeId,
-                machineName: member.name,
-                code: result.code,
-                expiresAtMs: Int64(expiry.timeIntervalSince1970 * 1000),
-                startedAtMs: Self.now
+                requestId: result.requestId, nodeId: nodeId, machineName: member.name, code: result.code,
+                expiresAtMs: Int64(expiry.timeIntervalSince1970 * 1000), startedAtMs: Self.now
             )
             return snapshot()
         } catch is CancellationError {
@@ -684,12 +713,8 @@ actor LiveCloudAccountClient: CloudAccountClient {
         let events = RoomPresence(account: session.accountId)
         do {
             let id = try service.subscribeAccountRoom(
-                noiseKeyB64: session.phoneKey,
-                accountId: session.accountId,
-                roomKeyB64: key,
-                relayUrl: relay,
-                entitlement: session.entitlement ?? "",
-                events: events
+                noiseKeyB64: session.phoneKey, accountId: session.accountId, roomKeyB64: key,
+                relayUrl: relay, entitlement: session.entitlement ?? "", events: events
             )
             room = (id, events)
         } catch { throw MobileLoginError.refused }
@@ -700,10 +725,13 @@ actor LiveCloudAccountClient: CloudAccountClient {
         defer { fence.endSignOut() }
         authInFlight = false
         let previous = browser
+        let previousApple = appleAuthorizer
         browser = nil
+        appleAuthorizer = nil
         pending = nil
         assertion = nil
         await previous?.cancel()
+        await previousApple?.cancel()
         guard let client, let vault, let service else { throw MobileLoginError.refused }
         let live = try await mobileLiveClient(client)
         if let room { service.stopAccountRoom(roomId: room.id); self.room = nil }
@@ -745,17 +773,11 @@ extension LiveGoatCoreClient {
     fileprivate func admitMobileAccountHost(member: CloudOfferedComputer, environment: String, session: MobileSession) throws {
         do {
             try admitCloudAccountMachine(
-                environmentID: environment,
-                nodeID: member.nodeId,
-                displayName: member.name,
-                remoteNoisePubB64: member.noisePub,
-                relays: member.relays,
-                phoneKey: session.phoneKey,
-                keyRef: session.keyRef
+                environmentID: environment, nodeID: member.nodeId, displayName: member.name,
+                remoteNoisePubB64: member.noisePub, relays: member.relays,
+                phoneKey: session.phoneKey, keyRef: session.keyRef
             )
-        } catch {
-            throw MobileLoginError.refused
-        }
+        } catch { throw MobileLoginError.refused }
     }
 
     fileprivate func forgetMobileAccountHosts(keyRef: String) async throws {
