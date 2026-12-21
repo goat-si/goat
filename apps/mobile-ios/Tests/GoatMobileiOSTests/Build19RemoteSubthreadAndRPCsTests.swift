@@ -630,6 +630,7 @@ final class Build19RemoteSubthreadAndRPCsTests: XCTestCase {
             ("board_action", #"{"action":{"kind":"list"}}"#),
             ("resolve_request", #"{"threadId":"thr-1","requestId":"req-1","outcome":"accept"}"#),
             ("forge_providers", #"{"threadId":"thr-1"}"#),
+            ("remove_worktree", #"{"threadId":"thr-1"}"#),
             ("get_machine_new_thread_options", "{}"),
         ] {
             _ = try await client.performCanonicalRPC(
@@ -651,6 +652,7 @@ final class Build19RemoteSubthreadAndRPCsTests: XCTestCase {
             "board_action",
             "resolve_request",
             "forge_providers",
+            "remove_worktree",
             "get_machine_new_thread_options",
         ]
         for method in expectedRoutedMethods {
@@ -690,6 +692,7 @@ final class Build19RemoteSubthreadAndRPCsTests: XCTestCase {
             ("computer_use_permissions", "{}"),
             ("rescan_global_skills", "{}"), // LocalUiOnly without threadId (`phone_policy.rs:470`)
             ("forge_providers", "{}"),      // LocalUiOnly without threadId (`phone_policy.rs:84`)
+            ("remove_worktree", #"{"path":"/srv/.wt/a"}"#), // Closed frame forbids machine without threadId (`client_frame_machines.rs:268`)
         ]
         for (method, paramsJSON) in forbiddenRemoteMethods {
             do {
@@ -733,6 +736,70 @@ final class Build19RemoteSubthreadAndRPCsTests: XCTestCase {
         } catch let err as GoatCoreError {
             XCTAssertEqual(err, .environmentOffline(environmentID: "offline-peer"))
         }
+
+        // 5. Revoked paired machine MUST NOT bypass revocation via Hub fleet relay (C-Gate R2 P1 #1).
+        client.lock.withLock {
+            client.pairedMachines["env-revoked-lidge"] = PersistedPairedMachineRecord(
+                environmentID: "env-revoked-lidge",
+                nodeID: Self.lidgeNodeID,
+                displayName: "Revoked lidge",
+                remoteNoisePubB64: Data(repeating: 0x22, count: 32).base64EncodedString(),
+                relays: [],
+                direct: [],
+                hostAddress: "",
+                routeKindRaw: "pen_relay"
+            )
+            client.revokedEnvIDs.insert("env-revoked-lidge")
+        }
+        bridge.clearRecords()
+        do {
+            _ = try await client.performCanonicalRPC(
+                environmentID: "env-revoked-lidge",
+                method: "send_input",
+                paramsJSON: #"{"threadId":"thr-1","text":"hi"}"#,
+                clientRequestID: UUID().uuidString
+            )
+            XCTFail("Revoked paired machine must fail closed and never relay through Hub")
+        } catch let err as GoatCoreError {
+            XCTAssertEqual(err, .environmentOffline(environmentID: "env-revoked-lidge"))
+        }
+        XCTAssertTrue(bridge.recordedRPCs.isEmpty, "Revoked paired machine must emit zero wire RPCs")
+    }
+
+    func testOfflineResolveDecisionOnRemoteSubthreadEnqueuesUnderHubTransportWithMachine() async throws {
+        let (client, bridge, _, _) = try await makeConnectedHubClient(remoteSettings: true)
+        let remoteOptionsJSON = LiveGoatCoreClientProjections.encodeJSON([
+            "machineNewThreadOptions": ["projects": [], "providers": remoteAntigravityProvidersPayload()],
+        ])
+        let pageJSON = LiveGoatCoreClientProjections.encodeJSON([
+            "type": "page",
+            "threadId": "thr_offline_appr",
+            "hasMore": false,
+            "lines": [
+                ["v": 1, "seq": 1, "at": "2026-12-22T00:10:00Z", "type": "request.opened", "requestId": "req-off-1", "itemId": "item-off-1", "kind": "approval"],
+                ["v": 1, "seq": 2, "at": "2026-12-22T00:10:01Z", "type": "item.completed", "item": ["id": "item-off-1", "type": "approval_request", "requestId": "req-off-1", "requestKind": "command", "prompt": "Run build"]],
+            ],
+        ])
+        bridge.inner.rpcResponder = { method, _ in
+            method == "get_machine_new_thread_options" ? (true, remoteOptionsJSON, nil) : (true, pageJSON, nil)
+        }
+        _ = try await client.loadThreadDetail(
+            threadID: "\(Self.hubEnvID)::goat2-remote:\(Self.lidgeNodeID):thr_offline_appr",
+            machineID: nil
+        )
+
+        // Hub disconnects -> resolving or dismissing the remote approval must enqueue under Hub envID with `machine`.
+        client.lock.withLock { _ = client.socketIDByEnv.removeValue(forKey: Self.hubEnvID) }
+        try await client.resolveDecision(decisionID: "req-off-1", action: .approve)
+
+        let hubOutbox = try bridge.listOutbox(environmentID: Self.hubEnvID, scopeID: "thr_offline_appr")
+        XCTAssertEqual(hubOutbox.count, 1, "Remote offline approval must enqueue under Hub transport envID so reconnect drains it")
+        let queuedEntry = try XCTUnwrap(hubOutbox.first)
+        XCTAssertEqual(queuedEntry.kind, .offlineApproval)
+        let queuedPayload = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(queuedEntry.payloadJSON))
+        XCTAssertEqual(queuedPayload["threadId"] as? String, "thr_offline_appr")
+        XCTAssertEqual(queuedPayload["requestId"] as? String, "req-off-1")
+        XCTAssertEqual((queuedPayload["machine"] as? [String: Any])?["nodeId"] as? String, Self.lidgeNodeID)
     }
 
     // MARK: - P0-4: Live Wiring for onTemporaryWebSessionAlert & setCloudEntitlementReader

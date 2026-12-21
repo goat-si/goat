@@ -7,6 +7,31 @@ import Foundation
 extension LiveGoatCoreClient {
     // MARK: - Path 5: Priority Inbox
 
+    private func resolveOfflineApprovalOutboxTarget(
+        for target: InboxRPCTarget
+    ) -> (environmentID: String, machineWire: [String: Any]?) {
+        let scoped = HostScopedThreadID.format(environmentID: target.environmentID, threadID: target.rawThreadID)
+        if let rec = frames.threadList.lifecycleRecord(forScopedID: scoped),
+           let remoteNode = rec.remoteMachineNodeID,
+           !remoteNode.isEmpty {
+            let name = (rec.remoteMachineName?.trimmingCharacters(in: .whitespacesAndNewlines))
+                .flatMap { $0.isEmpty ? nil : $0 } ?? remoteNode
+            return (
+                environmentID: rec.transportEnvironmentID,
+                machineWire: target.remoteMachineWire ?? ["nodeId": remoteNode, "name": name]
+            )
+        }
+        let isDirectlyPaired = lock.withLock { pairedMachines[target.environmentID] != nil }
+        if !isDirectlyPaired, let peer = frames.catalog.fleetPeer(nodeID: target.environmentID) {
+            let name = peer.label.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (
+                environmentID: peer.transportEnvironmentID,
+                machineWire: target.remoteMachineWire ?? ["nodeId": peer.nodeID, "name": name.isEmpty ? peer.nodeID : name]
+            )
+        }
+        return (environmentID: target.environmentID, machineWire: target.remoteMachineWire)
+    }
+
     public func resolveDecision(decisionID: String, action: InboxDecisionAction) async throws {
         let target = try resolveInboxRPCTarget(decisionID: decisionID)
         let outcome = action.providerDecision.rawValue
@@ -20,13 +45,18 @@ extension LiveGoatCoreClient {
         let paramsJSON = LiveGoatCoreClientProjections.encodeJSON(payload)
         let resolvedRoute = try? resolveCanonicalRPCRoute(environmentID: target.environmentID, method: "resolve_request", paramsJSON: paramsJSON)
         if resolvedRoute == nil {
+            let offlineTarget = resolveOfflineApprovalOutboxTarget(for: target)
+            if payload["machine"] == nil, let machine = offlineTarget.machineWire {
+                payload["machine"] = machine
+            }
+            let outboxPayloadJSON = LiveGoatCoreClientProjections.encodeJSON(payload)
             _ = try bridge.enqueueOutbox(
                 entryID: "approval-\(target.requestID)-\(clientRequestID)",
                 clientRequestID: clientRequestID,
-                environmentID: target.environmentID,
+                environmentID: offlineTarget.environmentID,
                 scopeID: target.rawThreadID,
                 kind: .offlineApproval,
-                payloadJSON: paramsJSON,
+                payloadJSON: outboxPayloadJSON,
                 attachmentPaths: []
             )
             return
@@ -144,13 +174,18 @@ extension LiveGoatCoreClient {
         let paramsJSON = LiveGoatCoreClientProjections.encodeJSON(payload)
         let resolvedRoute = try? resolveCanonicalRPCRoute(environmentID: target.environmentID, method: "resolve_request", paramsJSON: paramsJSON)
         if resolvedRoute == nil {
+            let offlineTarget = resolveOfflineApprovalOutboxTarget(for: target)
+            if payload["machine"] == nil, let machine = offlineTarget.machineWire {
+                payload["machine"] = machine
+            }
+            let outboxPayloadJSON = LiveGoatCoreClientProjections.encodeJSON(payload)
             _ = try bridge.enqueueOutbox(
                 entryID: "dismiss-\(target.requestID)-\(clientRequestID)",
                 clientRequestID: clientRequestID,
-                environmentID: target.environmentID,
+                environmentID: offlineTarget.environmentID,
                 scopeID: target.rawThreadID,
                 kind: .offlineApproval,
-                payloadJSON: paramsJSON,
+                payloadJSON: outboxPayloadJSON,
                 attachmentPaths: []
             )
             return

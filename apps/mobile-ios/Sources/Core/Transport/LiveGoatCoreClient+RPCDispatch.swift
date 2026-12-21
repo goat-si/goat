@@ -167,7 +167,7 @@ extension LiveGoatCoreClient {
         // Remote panel workspace & terminals (`remote_panel.rs`)
         "workspace_list_entries", "workspace_read_file", "workspace_write_file", "workspace_create_directory",
         "workspace_asset_url", "workspace_git_status", "workspace_search_entries", "workspace_search_contents",
-        "get_thread_workspace_status", "restore_thread_workspace", "change_thread_workspace", "remove_worktree",
+        "get_thread_workspace_status", "restore_thread_workspace", "change_thread_workspace",
         "terminal_list", "terminal_open", "terminal_open_tui", "terminal_close", "terminal_clear",
         "terminal_restart", "terminal_input", "terminal_resize",
         // Remote panel Git / VCS / PRs / Issues (`remote_panel.rs`)
@@ -189,10 +189,12 @@ extension LiveGoatCoreClient {
     ]
 
     /// Methods allowed with `machine: Some(_)` on paired phones ONLY when scoped to a thread
-    /// (`phone_policy.rs:84` `ForgeProviders`, `:470` `RescanGlobalSkills`).
+    /// (`phone_policy.rs:84` `ForgeProviders`, `:470` `RescanGlobalSkills`,
+    /// `client_frame_machines.rs:268` `RemoveWorktree`).
     static let threadScopedRemoteMachineMethods: Set<String> = [
         "forge_providers",
         "rescan_global_skills",
+        "remove_worktree",
     ]
 
     static func isPhoneAllowedRemoteMachineMethod(_ method: String, paramsJSON: String) -> Bool {
@@ -253,11 +255,16 @@ extension LiveGoatCoreClient {
             )
         }
 
-        let (directSocket, connectedSet, pairedNodeID): (String?, Set<String>, String?) = lock.withLock {
-            let direct = (!revokedEnvIDs.contains(trimmedEnv)) ? socketIDByEnv[trimmedEnv] : nil
+        let (isRevoked, directSocket, connectedSet, pairedNodeID): (Bool, String?, Set<String>, String?) = lock.withLock {
+            let revoked = revokedEnvIDs.contains(trimmedEnv)
+                || pairedMachines.values.contains(where: { $0.nodeID == trimmedEnv && revokedEnvIDs.contains($0.environmentID) })
+            let direct = (!revoked) ? socketIDByEnv[trimmedEnv] : nil
             let connected = Set(socketIDByEnv.keys.filter { !revokedEnvIDs.contains($0) })
             let nodeID = pairedMachines[trimmedEnv]?.nodeID
-            return (direct, connected, nodeID)
+            return (revoked, direct, connected, nodeID)
+        }
+        if isRevoked {
+            throw GoatCoreError.environmentOffline(environmentID: trimmedEnv)
         }
         if let directSocket {
             return CanonicalRPCRoute(

@@ -84,7 +84,9 @@ extension LiveGoatCoreClientFrames {
                     backPatchProviderDrivers(for: environmentID)
                 }
             }
-            receiveProviderAccounts(root, environmentID: environmentID, socketID: socketID, label: machineNameLookup(environmentID))
+            if targetEnv == environmentID {
+                receiveProviderAccounts(root, environmentID: environmentID, socketID: socketID, label: machineNameLookup(environmentID))
+            }
             if catalogUpdated {
                 onProvidersUpdated?(targetEnv)
             }

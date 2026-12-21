@@ -131,13 +131,16 @@ extension LiveGoatCoreClient {
                 return nil
             }
             if let inFlight = inFlightRemoteProviderHydrationTasks[flightKey] {
-                return inFlight
+                return inFlight.task
             }
+            let token = UUID()
             let created = Task<Void, Never> { [weak self] in
                 guard let self else { return }
                 defer {
                     self.lock.withLock {
-                        _ = self.inFlightRemoteProviderHydrationTasks.removeValue(forKey: flightKey)
+                        if self.inFlightRemoteProviderHydrationTasks[flightKey]?.token == token {
+                            _ = self.inFlightRemoteProviderHydrationTasks.removeValue(forKey: flightKey)
+                        }
                     }
                 }
                 let remoteWire: [String: Any] = ["nodeId": nodeID, "name": resolvedName]
@@ -171,7 +174,7 @@ extension LiveGoatCoreClient {
                     GoatCoreLog.warning("Remote provider hydration via get_machine_new_thread_options failed env=\(transportEnv) peer=\(nodeID): \(error)")
                 }
             }
-            inFlightRemoteProviderHydrationTasks[flightKey] = created
+            inFlightRemoteProviderHydrationTasks[flightKey] = (token: token, task: created)
             return created
         }
         await task?.value
@@ -181,7 +184,7 @@ extension LiveGoatCoreClient {
         let prefix = "\(environmentID)::"
         let toCancel: [Task<Void, Never>] = lock.withLock {
             let keys = inFlightRemoteProviderHydrationTasks.keys.filter { $0.hasPrefix(prefix) }
-            return keys.compactMap { inFlightRemoteProviderHydrationTasks.removeValue(forKey: $0) }
+            return keys.compactMap { inFlightRemoteProviderHydrationTasks.removeValue(forKey: $0)?.task }
         }
         for task in toCancel {
             task.cancel()
