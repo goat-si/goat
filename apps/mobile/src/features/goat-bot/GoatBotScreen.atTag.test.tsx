@@ -224,7 +224,7 @@ it("isolates composer keystrokes from GoatBotScreen feed re-renders and tunes Le
     expect(list.props?.estimatedItemSize).toBe(140);
     expect(list.props?.drawDistance).toBe(500);
     expect(list.props?.getItemType).toBe(goatBotChatItemType);
-    expect(list.props?.scrollEventThrottle).toBe(16);
+    expect(list.props?.scrollEventThrottle).toBe(32);
 
     const initialRenderItem = list.props?.renderItem;
     const initialExtraData = list.props?.extraData;
