@@ -86,10 +86,11 @@ internal fun resolveBotComposerModelOption(
     selection: ComposerSelection,
     availableModels: List<ComposerModelOption>,
 ): ComposerModelOption {
-    val exact = availableModels.firstOrNull { option ->
-        option.id == selection.modelId &&
-            (selection.providerInstanceId.isNullOrBlank() || option.providerInstanceId == selection.providerInstanceId)
-    } ?: availableModels.firstOrNull { it.id == selection.modelId }
+    val exact = ComposerModelOption.resolve(
+        models = availableModels,
+        modelId = selection.modelId,
+        providerInstanceId = selection.providerInstanceId,
+    )
     val resolvedProvider = exact?.provider?.takeIf { it.isNotBlank() }
         ?: selection.providerInstanceId?.takeIf { it.isNotBlank() }
             ?.let { inst ->
@@ -108,6 +109,27 @@ internal fun resolveBotComposerModelOption(
         modes = emptyList(),
         providerInstanceId = selection.providerInstanceId,
     )
+}
+
+/**
+ * Resolves 2-row expansion for [GoatBotComposerBar] matching `ThreadComposerBar` & iOS
+ * `GoatBotComposerLayoutMode`: expands cleanly for attachments, explicit newlines, or soft-wrapped
+ * multiline drafts with a hysteresis latch so layout never oscillates between 1-row and 2-row modes.
+ */
+internal fun resolveGoatBotComposerExpanded(
+    text: String,
+    hasAttachments: Boolean,
+    wrappedLineCount: Int,
+    latchedWrapLength: Int?,
+): Pair<Boolean, Int?> {
+    if (text.isEmpty()) return hasAttachments to null
+    val nextLatch = when {
+        wrappedLineCount > 1 -> latchedWrapLength ?: text.length
+        latchedWrapLength != null && text.length < (latchedWrapLength - 4).coerceAtLeast(1) -> null
+        else -> latchedWrapLength
+    }
+    val expanded = hasAttachments || text.contains('\n') || nextLatch != null
+    return expanded to nextLatch
 }
 
 internal fun goatBotComposerPlaceholder(state: GoatBotFullUiState): String {
@@ -171,7 +193,15 @@ internal fun GoatBotComposerBar(
         }
     }
 
-    val expanded = state.attachments.isNotEmpty() || state.composerText.contains('\n')
+    var wrappedLineCount by remember { mutableStateOf(1) }
+    var latchedWrapLength by remember { mutableStateOf<Int?>(null) }
+    val (expanded, nextLatch) = resolveGoatBotComposerExpanded(
+        text = state.composerText,
+        hasAttachments = state.attachments.isNotEmpty(),
+        wrappedLineCount = wrappedLineCount,
+        latchedWrapLength = latchedWrapLength,
+    )
+    if (nextLatch != latchedWrapLength) latchedWrapLength = nextLatch
     val selectedModel = snapshot?.selectedModel
     val availableModels = snapshot?.availableModels.orEmpty()
     val hasModelPicker = selectedModel != null && availableModels.isNotEmpty()
@@ -279,8 +309,9 @@ internal fun GoatBotComposerBar(
                     onValueChange = viewModel::updateComposer,
                     placeholder = goatBotComposerPlaceholder(state),
                     enabled = canSend,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(onSend = { if (state.canSubmit) viewModel.send() }),
+                    onTextLayout = { layout ->
+                        if (layout.lineCount != wrappedLineCount) wrappedLineCount = layout.lineCount
+                    },
                 )
             },
             rail = if (!showModelChip) {

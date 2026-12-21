@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import java.time.ZoneId
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -561,6 +562,12 @@ class GoatBotFullViewModel(
                             edit { it.copy(loadState = GoatBotLoadState.Loaded(result.value)) }
                         }
                     }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Throwable) {
+                if (generation == loadGeneration.get()) {
+                    edit { it.copy(actionErrorMessage = err.message ?: "Could not load earlier messages.") }
                 }
             } finally {
                 edit { it.copy(isLoadingOlderHistory = false) }

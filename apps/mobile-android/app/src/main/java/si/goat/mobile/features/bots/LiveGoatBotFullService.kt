@@ -279,8 +279,12 @@ internal class LiveGoatBotFullService(
             hasMoreHistoryByThread[scopedKey] = false
             return M4CResult.Success(buildSnapshot(route, profile))
         }
-        fetchReadPageIntoFlow(route, rawTid, scopedKey, before = before, prependOlder = true)
-        return M4CResult.Success(buildSnapshot(route, profile))
+        val ok = fetchReadPageIntoFlow(route, rawTid, scopedKey, before = before, prependOlder = true)
+        return if (ok) {
+            M4CResult.Success(buildSnapshot(route, profile))
+        } else {
+            M4CResult.Failure(M4CServiceError.Offline("Could not load earlier messages."))
+        }
     }
 
     override suspend fun selectChatTab(tabId: String, threadId: String): M4CResult<GoatBotFullSnapshot> {
@@ -693,8 +697,8 @@ internal class LiveGoatBotFullService(
         val matching = resolveAvailableModels(route).filter { it.id == modelId }
         val requestedInst = selection.providerInstanceId?.takeIf { it.isNotBlank() }
         val inst = (if (matching.isNotEmpty()) matching.firstOrNull { it.providerInstanceId == requestedInst }?.providerInstanceId ?: matching.firstOrNull { !it.providerInstanceId.isNullOrBlank() }?.providerInstanceId else requestedInst)
-            ?: route.targetNodeId?.let { runtime.frames.usageAndCatalog.providerInstanceId(it, modelId) }
-            ?: runtime.frames.usageAndCatalog.providerInstanceId(transport, modelId)
+            ?: route.targetNodeId?.let { runtime.frames.usageAndCatalog.providerInstanceId(it, modelId, requestedInst) }
+            ?: runtime.frames.usageAndCatalog.providerInstanceId(transport, modelId, requestedInst)
             ?: return M4CResult.Failure(M4CServiceError.ValidationFailed("Choose an available model on this computer."))
         val wireEffort = LiveGoatCoreClientUsageAndCatalog.mapEffortToWire(selection.effort)
         val modelObj = JSONObject().put("instanceId", inst).put("model", modelId).apply {

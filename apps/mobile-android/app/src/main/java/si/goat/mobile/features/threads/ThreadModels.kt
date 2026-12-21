@@ -150,7 +150,46 @@ data class ComposerModelOption(
     val isUnavailable: Boolean = false,
     val subtitle: String? = null,
     val defaultEffort: String? = null,
-)
+) {
+    /** Stable composite key distinguishing shared slugs like `"default"` across providers. */
+    val selectionKey: String get() = "${providerInstanceId.orEmpty()}::$id"
+
+    companion object {
+        /**
+         * Resolves a model option by `(providerInstanceId, modelId)` first so shared slugs like
+         * `"default"` never collide across providers (e.g., Pi stealing Codex/Antigravity's logo).
+         */
+        fun resolve(
+            models: List<ComposerModelOption>,
+            modelId: String,
+            providerInstanceId: String? = null,
+            fallbackProviderId: String? = null,
+        ): ComposerModelOption? {
+            val normalizedId = modelId.trim()
+            if (normalizedId.isEmpty() || models.isEmpty()) return null
+            val hint = providerInstanceId?.trim()?.takeIf { it.isNotEmpty() }
+                ?: fallbackProviderId?.trim()?.takeIf { it.isNotEmpty() }
+            if (hint != null) {
+                models.firstOrNull { it.id == normalizedId && it.providerInstanceId == hint }?.let { return it }
+                val lowerHint = hint.lowercase()
+                models.firstOrNull { opt ->
+                    opt.id == normalizedId && (
+                        opt.providerInstanceId?.lowercase() == lowerHint ||
+                            opt.provider.lowercase() == lowerHint ||
+                            opt.providerInstanceId?.lowercase()?.startsWith(lowerHint) == true
+                        )
+                }?.let { return it }
+                // Never fall back to an unrelated provider's generic `"default"` model when a specific
+                // provider was identified (prevents Pi's `"default"` stealing Codex/Antigravity threads).
+                if (normalizedId.equals("default", ignoreCase = true)) return null
+            } else if (normalizedId.equals("default", ignoreCase = true)) {
+                val matches = models.filter { it.id == normalizedId }
+                return matches.singleOrNull()
+            }
+            return models.firstOrNull { it.id == normalizedId }
+        }
+    }
+}
 
 data class ComposerSelection(
     val modelId: String = "",
@@ -224,6 +263,7 @@ data class ThreadFeedItem(
     val seq: Long? = null,
     val stallNotice: WorkStallNoticePayload? = null,
     val isNotificationAck: Boolean = false,
+    val readAtEpochMs: Long? = null,
 ) {
     /** Stable composite key for 120Hz LazyColumn reuse without ID collisions across item kinds. */
     val compositeKey: String get() = "${kind.wireName}:$id"

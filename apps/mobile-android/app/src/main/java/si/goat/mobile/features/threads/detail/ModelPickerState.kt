@@ -139,7 +139,11 @@ internal data class ModelPickerState(
             is ModelPickerProviderTab.Provider -> if (current.name in availableProviders) return current
             null -> Unit
         }
-        val selectedProvider = models.firstOrNull { it.id == draft.modelId }?.provider
+        val selectedProvider = ComposerModelOption.resolve(
+            models = models,
+            modelId = draft.modelId,
+            providerInstanceId = draft.providerInstanceId,
+        )?.provider
         if (!selectedProvider.isNullOrBlank()) return ModelPickerProviderTab.Provider(selectedProvider)
         return availableProviders.firstOrNull()?.let { ModelPickerProviderTab.Provider(it) }
             ?: ModelPickerProviderTab.Favorites
@@ -154,7 +158,7 @@ internal data class ModelPickerState(
             is ModelPickerProviderTab.Provider -> models.filter { it.provider == tab.name }
         }
         val visibilityFiltered = scoped.filter { option ->
-            val selected = option.id == draft.modelId
+            val selected = rowMarking(option, draft).selectedFill
             val hidden = isHidden(option)
             (!option.isLegacy || revealLegacy || selected) && (!hidden || manageHidden || selected)
         }
@@ -346,13 +350,21 @@ internal data class ModelPickerState(
                 .map { (provider, options) -> ModelPickerGroup(provider, options) }
         }
 
-        fun rowMarking(option: ComposerModelOption, draft: ComposerSelection): ModelRowMarking =
-            ModelRowMarking(
-                selectedFill = option.id == draft.modelId &&
-                    (option.providerInstanceId == null || draft.providerInstanceId == null || option.providerInstanceId == draft.providerInstanceId),
+        fun rowMarking(option: ComposerModelOption, draft: ComposerSelection): ModelRowMarking {
+            val idMatches = option.id == draft.modelId
+            val draftProv = draft.providerInstanceId?.trim()?.takeIf { it.isNotEmpty() }
+            val optProv = option.providerInstanceId?.trim()?.takeIf { it.isNotEmpty() }
+            val providerMatches = when {
+                draftProv != null && optProv != null -> optProv == draftProv
+                draftProv != null && option.id.equals("default", ignoreCase = true) -> false
+                else -> true
+            }
+            return ModelRowMarking(
+                selectedFill = idMatches && providerMatches,
                 trailingCheckmark = false,
                 border = false,
             )
+        }
 
         /** Stage 1 options row summary: null at the default (PHIL-02), else the chosen option. */
         fun optionsSummary(draft: ComposerSelection, model: ComposerModelOption?): String? {

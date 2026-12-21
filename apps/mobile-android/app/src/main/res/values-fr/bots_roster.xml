@@ -68,4 +68,11 @@
         <item quantity="one">%1$d élément à traiter</item>
         <item quantity="other">%1$d éléments à traiter</item>
     </plurals>
+    <string name="bot_chat_receipt_queued">En attente d\'envoi</string>
+    <string name="bot_chat_receipt_sending">Envoi…</string>
+    <string name="bot_chat_receipt_sent">Envoyé</string>
+    <string name="bot_chat_receipt_delivered">Distribué</string>
+    <string name="bot_chat_receipt_read">Lu</string>
+    <string name="bot_chat_receipt_read_time">Lu · %1$s</string>
+    <string name="bot_chat_loading_earlier">Chargement des messages précédents…</string>
 </resources>

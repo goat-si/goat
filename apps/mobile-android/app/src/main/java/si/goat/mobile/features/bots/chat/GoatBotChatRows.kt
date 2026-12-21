@@ -171,6 +171,23 @@ internal fun GoatBotProseRow(
     }
 }
 
+@Composable
+internal fun localizedBotDeliveryReceipt(
+    delivery: GoatBotDelivery,
+    readTimeLabel: String?,
+): String? = when (delivery) {
+    GoatBotDelivery.QUEUED -> stringResource(R.string.bot_chat_receipt_queued)
+    GoatBotDelivery.SENDING -> stringResource(R.string.bot_chat_receipt_sending)
+    GoatBotDelivery.SENT -> stringResource(R.string.bot_chat_receipt_sent)
+    GoatBotDelivery.DELIVERED -> stringResource(R.string.bot_chat_receipt_delivered)
+    GoatBotDelivery.READ -> if (readTimeLabel.isNullOrBlank()) {
+        stringResource(R.string.bot_chat_receipt_read)
+    } else {
+        stringResource(R.string.bot_chat_receipt_read_time, readTimeLabel)
+    }
+    GoatBotDelivery.FAILED -> null
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun GoatBotUserBubble(
@@ -252,7 +269,7 @@ internal fun GoatBotUserBubble(
                 )
             }
             if (showReceipt && entry.delivery != GoatBotDelivery.FAILED) {
-                val receipt = entry.delivery.receiptLabel(botName, entry.readTimeLabel)
+                val receipt = localizedBotDeliveryReceipt(entry.delivery, entry.readTimeLabel)
                 if (!receipt.isNullOrBlank()) {
                     Text(
                         text = receipt,
