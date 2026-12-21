@@ -171,23 +171,13 @@ public final class WorkspaceViewModel {
         logger.error("\(operation, privacy: .public) failed: \(error.localizedDescription)")
     }
 
-<<<<<<< HEAD
-    @ObservationIgnored private var detailViewModels: [ThreadDetailKey: ThreadDetailViewModel] = [:]
-    @ObservationIgnored private var detailAccessOrder: [ThreadDetailKey] = []
-    @ObservationIgnored private var deliveryThreadIndex: ThreadDeliveryThreadIndex = .empty
-    @ObservationIgnored private var workspaceGeneration: UInt64 = 0
-||||||| 6a157475e15
-    @ObservationIgnored private var detailViewModels: [ThreadDetailKey: ThreadDetailViewModel] = [:]
-    @ObservationIgnored private var detailAccessOrder: [ThreadDetailKey] = []
-    @ObservationIgnored private var workspaceGeneration: UInt64 = 0
-=======
     @ObservationIgnored internal var detailViewModels: [ThreadDetailKey: ThreadDetailViewModel] = [:]
     @ObservationIgnored internal var detailAccessOrder: [ThreadDetailKey] = []
+    @ObservationIgnored internal var deliveryThreadIndex: ThreadDeliveryThreadIndex = .empty
     @ObservationIgnored internal var workspaceGeneration: UInt64 = 0
     internal var currentWorkspaceGeneration: UInt64 { workspaceGeneration }
     @ObservationIgnored internal var snapshotCommitGeneration: UInt64 = 0
     @ObservationIgnored internal var lastAppliedLiveRevisionToken: LiveWorkspaceRevisionToken?
->>>>>>> origin/goat2_ios_b18_boot_hotshell_perf
     @ObservationIgnored private let liveRefreshCoalescer = LiveRefreshCoalescer()
     @ObservationIgnored private var liveWorkspaceObserver: LiveNotificationToken?
     @ObservationIgnored private var memoryWarningObserver: LiveNotificationToken?

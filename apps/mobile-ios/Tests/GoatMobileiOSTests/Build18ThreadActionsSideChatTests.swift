@@ -376,7 +376,7 @@ final class Build18ThreadActionsSideChatTests: XCTestCase {
         // User navigates away before RPC returns -> must NOT hijack navigation
         nav.navigate(.thread(.existing(otherRef)))
         try await waitUntil { spy.sideChatCallCount == 1 }
-        try await Task.sleep(nanoseconds: 120_000_000)
+        try await Task.sleep(nanoseconds: 120_000_000) // discipline-allow: test-fixed-sleep settle window to verify stale in-flight mock RPC does not navigate
         XCTAssertEqual(spy.sideChatCallCount, 1)
         XCTAssertEqual(nav.path.last, .thread(.existing(otherRef)), "In-flight side chat completion must not hijack navigation after leaving thread")
 
@@ -540,7 +540,7 @@ final class Build18ThreadActionsSideChatTests: XCTestCase {
                 XCTFail("Timed out waiting for condition")
                 return
             }
-            try await Task.sleep(nanoseconds: 10_000_000)
+            try await Task.sleep(nanoseconds: 10_000_000) // discipline-allow: test-fixed-sleep bounded waitUntil poll interval
         }
     }
 }
@@ -617,7 +617,7 @@ private final class Build18ThreadActionsSpyClient: GoatCoreClientForwarding, Goa
             _sideChatCallCount += 1
             return (_failNextSideChat, _sideChatDelayNs)
         }
-        if delay > 0 { try await Task.sleep(nanoseconds: delay) }
+        if delay > 0 { try await Task.sleep(nanoseconds: delay) } // discipline-allow: test-fixed-sleep simulated in-flight mock spy latency
         if shouldFail {
             throw GoatCoreError.rpcFailure(message: "Side chat refused")
         }

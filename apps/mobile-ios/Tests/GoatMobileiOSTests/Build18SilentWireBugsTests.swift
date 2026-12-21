@@ -579,7 +579,7 @@ final class Build18SilentWireBugsTests: XCTestCase {
         await consumeTask.value
         for _ in 0..<20 {
             if bridge.recordedRPCs.contains(where: { $0.method == "unsubscribe_board" }) { break }
-            try await Task.sleep(for: .milliseconds(25))
+            try await Task.sleep(for: .milliseconds(25)) // discipline-allow: test-fixed-sleep bounded poll interval for in-memory mock RPC
         }
 
         let boardRPCs = bridge.recordedRPCs.filter {
@@ -720,7 +720,10 @@ final class Build18SilentWireBugsTests: XCTestCase {
                 "expiresAt": "2026-12-21T16:00:00Z",
             ])
         )
-        try await Task.sleep(for: .milliseconds(80))
+        for _ in 0..<40 {
+            if service.webSessionLoadCount >= 2 { break }
+            try await Task.sleep(for: .milliseconds(20)) // discipline-allow: test-fixed-sleep bounded poll interval for in-memory MainActor notification refresh
+        }
 
         XCTAssertGreaterThanOrEqual(
             service.webSessionLoadCount,

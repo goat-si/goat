@@ -1149,4 +1149,3 @@ private final class StubLaunchPageClient: GoatCoreClientForwarding, ThreadLaunch
         try await state.run(parentID: parentThreadID, machineID: machineID, cursor: cursor)
     }
 }
-

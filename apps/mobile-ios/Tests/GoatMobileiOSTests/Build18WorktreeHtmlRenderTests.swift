@@ -424,7 +424,7 @@ final class Build18WorktreeHtmlRenderTests: XCTestCase {
         // Bounded poll for the in-flight RPC to be recorded on the fake bridge.
         for _ in 0..<200 {
             if bridge.recordedRPCs.contains(where: { $0.method == "cancel_worktree_setup" }) { break }
-            try await Task.sleep(for: .milliseconds(5))
+            try await Task.sleep(for: .milliseconds(5)) // discipline-allow: test-fixed-sleep bounded poll interval for in-memory mock bridge
         }
         XCTAssertTrue(bridge.recordedRPCs.contains(where: { $0.method == "cancel_worktree_setup" }))
         XCTAssertTrue(controller.isCancelling)
