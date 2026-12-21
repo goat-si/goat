@@ -63,6 +63,8 @@ import si.goat.mobile.features.threads.attach.ComposerAttachmentStrip
 import si.goat.mobile.features.threads.attach.resolve
 import si.goat.mobile.features.git.GitActionProgressOverlay
 import si.goat.mobile.features.liveview.overlay.Wave11FThreadSurfaces
+import si.goat.mobile.features.voice.live.ThreadLiveVoiceOverlayCard
+import si.goat.mobile.features.voice.live.rememberThreadLiveVoiceController
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.designsystem.components.GoatFeedbackBanner
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -716,6 +718,13 @@ private fun ThreadComposerSection(
         }
     }
 
+    val liveVoice = rememberThreadLiveVoiceController(coreClient, environmentId, threadId)
+    var liveVoiceOpen by remember(coreClient, threadId) { mutableStateOf(false) }
+    val liveVoiceActive = liveVoice?.snapshot?.collectAsStateWithLifecycle()?.value?.isActive == true
+    if (liveVoiceOpen && liveVoice != null) {
+        ThreadLiveVoiceOverlayCard(controller = liveVoice, onDismiss = { liveVoiceOpen = false })
+    }
+
     ThreadQueueStripSlot(
         outbox = state.outbox,
         heldTurnId = feedSlice.heldTurnId,
@@ -751,6 +760,8 @@ private fun ThreadComposerSection(
         dictation = if (wave11f.dictationTranscriber == null) null else { m -> Wave11FDictationControl(wave11f, draftStore, state.title, !state.hasSnapshot || state.isSending, state.draftText, viewModel::updateDraftText, viewModel::sendMessage, m) }, // Hook for Wave 11F (N5-201)
         dictationActive = wave11fDictationActive(wave11f), // Hook for Wave 11F (N5-201)
         hasPendingApproval = feedSlice.hasPendingApproval,
+        onStartLiveVoice = liveVoice?.let { c -> { liveVoiceOpen = true; if (!c.snapshot.value.isActive) c.start() } },
+        liveVoiceActive = liveVoiceActive,
     )
 }
 

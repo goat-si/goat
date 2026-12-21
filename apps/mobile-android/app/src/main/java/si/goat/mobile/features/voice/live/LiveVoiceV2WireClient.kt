@@ -128,6 +128,10 @@ object LiveVoiceV2Codec {
                 if (media.sampleRateHz <= 0) return null
                 mediaJson.put("kind", LiveV2Transport.GEMINI_PCM.wireValue).put("format", media.format.wireValue).put("sampleRateHz", media.sampleRateHz)
             }
+            is LiveV2Offer.XaiPcm -> {
+                if (media.sampleRateHz <= 0) return null
+                mediaJson.put("kind", LiveV2Transport.XAI_PCM.wireValue).put("format", media.format.wireValue).put("sampleRateHz", media.sampleRateHz)
+            }
             is LiveV2Offer.LocalStt -> {
                 if (media.sampleRateHz <= 0) return null
                 mediaJson.put("kind", LiveV2Transport.LOCAL_STT.wireValue).put("format", media.format.wireValue).put("sampleRateHz", media.sampleRateHz)
@@ -156,6 +160,11 @@ object LiveVoiceV2Codec {
                 val fmt = LiveV2AudioFormat.fromWire(mediaJson.optStringOrNull("format")) ?: return null
                 val hz = optStrictInt(mediaJson, "sampleRateHz")?.takeIf { it > 0 } ?: return null
                 LiveV2Media.GeminiPcm(fmt, hz)
+            }
+            LiveV2Transport.XAI_PCM.wireValue -> {
+                val fmt = LiveV2AudioFormat.fromWire(mediaJson.optStringOrNull("format")) ?: return null
+                val hz = optStrictInt(mediaJson, "sampleRateHz")?.takeIf { it > 0 } ?: return null
+                LiveV2Media.XaiPcm(fmt, hz)
             }
             LiveV2Transport.LOCAL_STT.wireValue -> {
                 val fmt = LiveV2AudioFormat.fromWire(mediaJson.optStringOrNull("format")) ?: return null
@@ -409,6 +418,10 @@ class LiveVoiceV2WireClient(
         }
         return try {
             Result.success(webSocket.connect("$LIVE_V2_WS_PATH_PREFIX$sessionId"))
+        } catch (c: kotlinx.coroutines.CancellationException) {
+            throw c
+        } catch (err: LiveVoiceV2Error) {
+            Result.failure(err)
         } catch (t: Throwable) {
             Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.DISCONNECTED, recoverable = true, detail = t.message?.take(160) ?: "Failed to open Live Voice WebSocket."))
         }

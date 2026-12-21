@@ -57,6 +57,8 @@ import si.goat.mobile.features.threads.OutboxMessageItem
 import si.goat.mobile.features.threads.OutboxStatus
 import si.goat.mobile.features.threads.attach.ComposerAttachmentStrip
 import si.goat.mobile.features.adaptive.adaptiveComposerInput
+import si.goat.mobile.features.voice.live.ThreadLiveVoiceTriggerButton
+import si.goat.mobile.features.voice.live.shouldShowThreadLiveVoiceTrigger
 import si.goat.mobile.designsystem.components.GoatComposerAttachButton
 import si.goat.mobile.designsystem.components.GoatComposerCapsule
 import si.goat.mobile.designsystem.components.GoatComposerFieldText
@@ -314,6 +316,8 @@ internal fun ThreadComposerBar(
     // Lane A9 hook: explicit placeholder override when needed.
     placeholder: String? = null,
     hasPendingApproval: Boolean = false,
+    onStartLiveVoice: (() -> Unit)? = null,
+    liveVoiceActive: Boolean = false,
 ) {
     val slice = buildThreadComposerRenderSlice(
         state = state,
@@ -334,6 +338,8 @@ internal fun ThreadComposerBar(
         attachButton = attachButton,
         attachmentsStrip = attachmentsStrip,
         dictation = dictation,
+        onStartLiveVoice = onStartLiveVoice,
+        liveVoiceActive = liveVoiceActive,
     )
 }
 
@@ -349,6 +355,8 @@ private fun ThreadComposerBarContent(
     attachButton: (@Composable () -> Unit)?,
     attachmentsStrip: (@Composable () -> Unit)?,
     dictation: (@Composable (Modifier) -> Unit)?,
+    onStartLiveVoice: (() -> Unit)? = null,
+    liveVoiceActive: Boolean = false,
 ) {
     val colors = GoatTheme.colors
     val revisionTracker = remember(slice.threadId) {
@@ -482,15 +490,30 @@ private fun ThreadComposerBarContent(
                     }
                 },
                 action = {
-                    GoatComposerSendButton(
-                        canSend = slice.canSend,
-                        isRunning = slice.isStreaming,
-                        onSend = onSend,
-                        onStop = onStop,
-                        sendContentDescription = slice.sendBlockedReason ?: if (slice.isOffline) "Queue message" else "Send message",
-                        stopContentDescription = "Stop run",
-                        sendIcon = if (slice.isOffline) Icons.Rounded.MoveToInbox else Icons.Rounded.ArrowUpward,
+                    val showLiveVoice = shouldShowThreadLiveVoiceTrigger(
+                        draftText = slice.draftText,
+                        hasAttachments = slice.attachments.isNotEmpty(),
+                        isStreaming = slice.isStreaming,
+                        dictationActive = slice.dictationActive,
+                        hasLiveVoice = onStartLiveVoice != null,
                     )
+                    if (showLiveVoice && onStartLiveVoice != null) {
+                        ThreadLiveVoiceTriggerButton(
+                            enabled = slice.hasSnapshot && !slice.isSending && !slice.isOffline && slice.sendBlockedReason == null,
+                            isActive = liveVoiceActive,
+                            onClick = onStartLiveVoice,
+                        )
+                    } else {
+                        GoatComposerSendButton(
+                            canSend = slice.canSend,
+                            isRunning = slice.isStreaming,
+                            onSend = onSend,
+                            onStop = onStop,
+                            sendContentDescription = slice.sendBlockedReason ?: if (slice.isOffline) "Queue message" else "Send message",
+                            stopContentDescription = "Stop run",
+                            sendIcon = if (slice.isOffline) Icons.Rounded.MoveToInbox else Icons.Rounded.ArrowUpward,
+                        )
+                    }
                 },
             )
         }

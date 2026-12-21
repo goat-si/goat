@@ -68,6 +68,7 @@ data class LiveVoiceV2UiSnapshot(
  * All capture & playback resources MUST be released on [releaseAll].
  */
 interface LiveVoiceAudioBridge {
+    suspend fun requestCapturePermission(): Boolean = true
     fun startCapture(sampleRateHz: Int, onPcmChunk: (ByteArray, Float) -> Unit): Boolean
     fun setCaptureMuted(muted: Boolean)
     fun stopCapture()
@@ -284,6 +285,17 @@ class LiveVoiceV2StateHolder(
     }
 
     private suspend fun connectAndRun(params: StartParams, reconnectAttempt: Int) {
+        val captureSampleRateHz: Int? = when (val offer = params.offer) {
+            is LiveV2Offer.GeminiPcm -> GEMINI_UPLINK_SAMPLE_RATE_HZ
+            is LiveV2Offer.XaiPcm -> offer.sampleRateHz
+            is LiveV2Offer.LocalStt -> offer.sampleRateHz
+            is LiveV2Offer.CodexWebrtc, is LiveV2Offer.OpenaiWebrtc -> null
+        }
+        if (captureSampleRateHz != null && !audioBridge.requestCapturePermission()) {
+            failSession(LiveVoiceV2Error(LiveV2ErrorCode.MIC_DENIED, recoverable = false))
+            return
+        }
+
         val capabilities = _state.value.capabilities ?: wireClient.fetchCapabilities().getOrElse { err ->
             handleConnectionFailure(params, reconnectAttempt, toVoiceError(err))
             return
@@ -308,16 +320,9 @@ class LiveVoiceV2StateHolder(
             return
         }
 
-        // Uplink capture rate comes from the offer (Gemini PCM requires 16 kHz uplink while
-        // returning 24 kHz downlink playback in started.media). WebRTC transports carry audio over
-        // RTC, never over the v2 WebSocket binary channel.
-        val captureSampleRateHz: Int? = when (val offer = params.offer) {
-            is LiveV2Offer.GeminiPcm -> GEMINI_UPLINK_SAMPLE_RATE_HZ
-            is LiveV2Offer.LocalStt -> offer.sampleRateHz
-            is LiveV2Offer.CodexWebrtc, is LiveV2Offer.OpenaiWebrtc -> null
-        }
         val playbackSampleRateHz: Int? = when (val media = started.media) {
             is LiveV2Media.GeminiPcm -> media.sampleRateHz
+            is LiveV2Media.XaiPcm -> media.sampleRateHz
             is LiveV2Media.LocalStt -> media.sampleRateHz
             is LiveV2Media.CodexWebrtc, is LiveV2Media.OpenaiWebrtc -> null
         }
@@ -378,6 +383,7 @@ class LiveVoiceV2StateHolder(
                     is LiveV2Media.CodexWebrtc -> JSONObject().put("kind", "codex_webrtc").put("answer", m.answer)
                     is LiveV2Media.OpenaiWebrtc -> JSONObject().put("kind", "openai_webrtc").put("answer", m.answer)
                     is LiveV2Media.GeminiPcm -> JSONObject().put("kind", "gemini_pcm").put("format", m.format.wireValue).put("sampleRateHz", m.sampleRateHz)
+                    is LiveV2Media.XaiPcm -> JSONObject().put("kind", "xai_pcm").put("format", m.format.wireValue).put("sampleRateHz", m.sampleRateHz)
                     is LiveV2Media.LocalStt -> JSONObject().put("kind", "local_stt").put("format", m.format.wireValue).put("sampleRateHz", m.sampleRateHz)
                 }
                 val acceptedJson = JSONObject()

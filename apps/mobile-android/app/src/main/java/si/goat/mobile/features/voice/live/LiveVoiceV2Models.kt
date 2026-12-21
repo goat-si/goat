@@ -65,6 +65,7 @@ enum class LiveV2Transport(val wireValue: String) {
     CODEX_WEBRTC("codex_webrtc"),
     OPENAI_WEBRTC("openai_webrtc"),
     GEMINI_PCM("gemini_pcm"),
+    XAI_PCM("xai_pcm"),
     LOCAL_STT("local_stt");
 
     companion object {
@@ -77,6 +78,8 @@ enum class LiveV2Provider(val wireValue: String) {
     CODEX("codex"),
     OPENAI("openai"),
     GEMINI("gemini"),
+    XAI("xai"),
+    ELEVENLABS("elevenlabs"),
     LOCAL("local");
 
     companion object {
@@ -274,6 +277,7 @@ sealed interface LiveV2Offer {
     data class CodexWebrtc(val offer: String) : LiveV2Offer
     data class OpenaiWebrtc(val offer: String) : LiveV2Offer
     data class GeminiPcm(val format: LiveV2AudioFormat, val sampleRateHz: Int) : LiveV2Offer
+    data class XaiPcm(val format: LiveV2AudioFormat, val sampleRateHz: Int) : LiveV2Offer
     data class LocalStt(val format: LiveV2AudioFormat, val sampleRateHz: Int) : LiveV2Offer
 }
 
@@ -281,6 +285,7 @@ sealed interface LiveV2Media {
     data class CodexWebrtc(val answer: String) : LiveV2Media
     data class OpenaiWebrtc(val answer: String) : LiveV2Media
     data class GeminiPcm(val format: LiveV2AudioFormat, val sampleRateHz: Int) : LiveV2Media
+    data class XaiPcm(val format: LiveV2AudioFormat, val sampleRateHz: Int) : LiveV2Media
     data class LocalStt(val format: LiveV2AudioFormat, val sampleRateHz: Int) : LiveV2Media
 }
 
