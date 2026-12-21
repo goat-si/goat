@@ -575,7 +575,7 @@ private fun PeerLimitsSection(peer: UsagePeerMachine, nowEpochMs: Long) {
                     if (windows.isEmpty() || peer.stale || !peer.online) {
                         Surface(color = colors.secondarySurface, shape = RoundedCornerShape(6.dp)) {
                             Text(
-                                text = if (windows.isNotEmpty()) "Last known limits" else "No reading",
+                                text = if (windows.isNotEmpty()) "Last known limits" else UsageFormatting.noReadingLabel(),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = colors.foregroundMuted,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),

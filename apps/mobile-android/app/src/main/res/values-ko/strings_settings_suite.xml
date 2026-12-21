@@ -181,7 +181,14 @@
     <string name="settings_suite_crashes">충돌 기록</string>
     <string name="settings_suite_thread_streams">스레드 스트림</string>
     <string name="settings_suite_actions">작업</string>
+    <string name="settings_suite_reading_crash_log">충돌 로그를 읽는 중…</string>
+    <string name="settings_suite_crash_log_unavailable_title">충돌 로그를 사용할 수 없음</string>
+    <string name="settings_suite_crash_log_unavailable_detail">앱의 충돌 로그를 읽을 수 없어요.</string>
     <string name="settings_suite_no_crashes">기록된 충돌 없음</string>
+    <string name="settings_suite_no_crashes_detail_recent">최근 7일 동안 앱이 비정상 종료된 적이 없어요.</string>
+    <string name="settings_suite_no_crashes_detail_unreadable">시스템 충돌 기록을 읽을 수 없어요.</string>
+    <string name="settings_suite_thread_streams_empty">스레드를 열면 실시간 업데이트가 수신되는 상태를 볼 수 있어요.</string>
+    <string name="settings_suite_diagnostics_footer">리포트를 GitHub 이슈에 붙여넣으세요. 여기에는 앱 버전과 시스템이 각 충돌에 대해 기록한 설명이 포함됩니다. 설명에 앱의 일부 값이 인용될 수 있으므로 공유 전에 확인해 주세요. 스트림 리포트에는 ID, 횟수, 응답 길이, 시각만 포함되며 메시지 본문은 절대 포함되지 않고, 붙여넣기 전까지 이 기기에만 저장됩니다.</string>
     <string name="settings_suite_copy_crash_report">충돌 리포트 복사</string>
     <string name="settings_suite_copy_stream_report">스트림 리포트 복사</string>
     <string name="settings_suite_copied">복사됨</string>

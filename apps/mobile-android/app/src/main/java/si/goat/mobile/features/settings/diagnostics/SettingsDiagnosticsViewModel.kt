@@ -57,13 +57,18 @@ fun interface SettingsStreamDiagnosticsSource {
     fun lines(): List<String>
 }
 
+/** Stream diagnostics source that emits live snapshots as thread stream frames arrive. */
+interface ObservableSettingsStreamDiagnosticsSource : SettingsStreamDiagnosticsSource {
+    val linesFlow: StateFlow<List<String>>
+}
+
 /**
  * In-process thread stream diagnostics registry so Settings > Diagnostics actively tracks live
  * thread stream events (metadata-only: ids, counts, UTF-16 reply char counts, bounded transitions,
  * timestamps — NEVER message text) with identifier redaction and bounded retention (20 threads /
  * 12 transitions), matching iOS Build 19 `LiveStreamDiagnosticsStore.swift` (`seq 847`).
  */
-object SettingsThreadStreamDiagnosticsRegistry : SettingsStreamDiagnosticsSource {
+object SettingsThreadStreamDiagnosticsRegistry : ObservableSettingsStreamDiagnosticsSource {
     private const val MAX_TRACKED_THREADS = 20
     private const val MAX_TRANSITIONS_PER_THREAD = 12
 
@@ -81,17 +86,16 @@ object SettingsThreadStreamDiagnosticsRegistry : SettingsStreamDiagnosticsSource
     private val entries = LinkedHashMap<String, String>()
     private val telemetryByThread = LinkedHashMap<String, StreamTelemetry>()
     private val _linesFlow = MutableStateFlow<List<String>>(emptyList())
-    val linesFlow: StateFlow<List<String>> = _linesFlow.asStateFlow()
+    override val linesFlow: StateFlow<List<String>> = _linesFlow.asStateFlow()
 
     fun record(threadId: String, formattedBlock: String) {
         val scrubbed = RustWave2SettingsAdapter.redactDiagnosticsText(formattedBlock)
-        val snapshot = synchronized(lock) {
+        synchronized(lock) {
             entries.remove(threadId)
             entries[threadId] = scrubbed
             trimLocked()
-            entries.values.toList().asReversed()
+            _linesFlow.value = entries.values.toList().asReversed()
         }
-        _linesFlow.value = snapshot
     }
 
     /** Records a live thread stream event using strictly metadata (NEVER message text). */
@@ -110,7 +114,7 @@ object SettingsThreadStreamDiagnosticsRegistry : SettingsStreamDiagnosticsSource
         val cleanEnv = environmentId.trim().ifEmpty { "local" }
         val safeDeltaChars = deltaChars.coerceAtLeast(0).toLong()
         val safeEvents = eventCountDelta.coerceAtLeast(1)
-        val snapshot = synchronized(lock) {
+        synchronized(lock) {
             val prev = telemetryByThread.remove(cleanThread)
             val nextEvents = ((prev?.events ?: 0).toLong() + safeEvents.toLong()).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
             val prevChars = prev?.chars ?: 0L
@@ -154,14 +158,17 @@ object SettingsThreadStreamDiagnosticsRegistry : SettingsStreamDiagnosticsSource
             entries.remove(cleanThread)
             entries[cleanThread] = scrubbed
             trimLocked()
-            entries.values.toList().asReversed()
+            _linesFlow.value = entries.values.toList().asReversed()
         }
-        _linesFlow.value = snapshot
     }
 
     fun recordWorkspaceThreads(threads: List<ThreadSummary>) {
-        val snapshot = synchronized(lock) {
-            for (thread in threads.take(MAX_TRACKED_THREADS)) {
+        synchronized(lock) {
+            val passiveBudget = (MAX_TRACKED_THREADS - telemetryByThread.size).coerceAtLeast(0)
+            if (passiveBudget == 0) return
+            var added = 0
+            for (thread in threads) {
+                if (added >= passiveBudget) break
                 if (telemetryByThread.containsKey(thread.id)) continue
                 val env = thread.environmentId.ifBlank { "local" }
                 val status = when {
@@ -174,16 +181,17 @@ object SettingsThreadStreamDiagnosticsRegistry : SettingsStreamDiagnosticsSource
                 )
                 entries.remove(thread.id)
                 entries[thread.id] = scrubbed
+                added++
             }
             trimLocked()
-            entries.values.toList().asReversed()
+            _linesFlow.value = entries.values.toList().asReversed()
         }
-        _linesFlow.value = snapshot
     }
 
     private fun trimLocked() {
         while (entries.size > MAX_TRACKED_THREADS) {
-            val oldest = entries.keys.firstOrNull() ?: break
+            val passiveOldest = entries.keys.firstOrNull { it !in telemetryByThread }
+            val oldest = passiveOldest ?: entries.keys.firstOrNull() ?: break
             entries.remove(oldest)
             telemetryByThread.remove(oldest)
         }
@@ -197,8 +205,8 @@ object SettingsThreadStreamDiagnosticsRegistry : SettingsStreamDiagnosticsSource
         synchronized(lock) {
             entries.clear()
             telemetryByThread.clear()
+            _linesFlow.value = emptyList()
         }
-        _linesFlow.value = emptyList()
     }
 
     override fun lines(): List<String> = synchronized(lock) {
@@ -339,9 +347,10 @@ class SettingsDiagnosticsViewModel(
     /** Each visit re-reads the log (RN crashLogAtom is not kept alive). */
     fun load() {
         refreshStreams()
-        if (streams === SettingsThreadStreamDiagnosticsRegistry && streamObserverJob == null) {
+        val observable = streams as? ObservableSettingsStreamDiagnosticsSource
+        if (observable != null && streamObserverJob == null) {
             streamObserverJob = viewModelScope.launch {
-                SettingsThreadStreamDiagnosticsRegistry.linesFlow.collect { latest ->
+                observable.linesFlow.collect { latest ->
                     state.update { it.copy(streamLines = latest) }
                 }
             }

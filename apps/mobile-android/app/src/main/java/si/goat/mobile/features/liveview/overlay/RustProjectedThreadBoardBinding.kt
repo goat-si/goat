@@ -109,7 +109,7 @@ internal class RustProjectedThreadBoardBinding(
     private fun upsertEventInSnapshotLocked(incoming: BoardEvent): List<BoardEvent> {
         val current = snapshot.events
         val existingIdx = eventIndexById[incoming.eventId]
-        val nextEvents = when {
+        return when {
             existingIdx != null && existingIdx < current.size && current[existingIdx].eventId == incoming.eventId -> {
                 if (current[existingIdx].seq == incoming.seq) {
                     ArrayList(current).also { it[existingIdx] = incoming }
@@ -117,6 +117,8 @@ internal class RustProjectedThreadBoardBinding(
                     val copy = ArrayList<BoardEvent>(current.size)
                     for (i in current.indices) if (i != existingIdx) copy.add(current[i])
                     insertBoardEventAscending(copy, incoming)
+                    eventIndexById.clear()
+                    for ((idx, ev) in copy.withIndex()) eventIndexById[ev.eventId] = idx
                     copy
                 }
             }
@@ -124,16 +126,18 @@ internal class RustProjectedThreadBoardBinding(
                 ArrayList<BoardEvent>(current.size + 1).apply {
                     addAll(current)
                     add(incoming)
+                    eventIndexById[incoming.eventId] = lastIndex
                 }
             }
             else -> {
                 ArrayList<BoardEvent>(current.size + 1).apply {
                     addAll(current)
                     insertBoardEventAscending(this, incoming)
+                    eventIndexById.clear()
+                    for ((idx, ev) in withIndex()) eventIndexById[ev.eventId] = idx
                 }
             }
         }
-        return nextEvents
     }
 
     private fun upsertMemberInSnapshotLocked(incoming: BoardMembership): List<BoardMembership> {
@@ -145,6 +149,7 @@ internal class RustProjectedThreadBoardBinding(
             ArrayList<BoardMembership>(current.size + 1).apply {
                 addAll(current)
                 add(incoming)
+                memberIndexById[incoming.memberId] = lastIndex
             }
         }
     }
@@ -231,7 +236,6 @@ internal class RustProjectedThreadBoardBinding(
                             synchronized(lock) {
                                 val nextEvents = upsertEventInSnapshotLocked(posted)
                                 snapshot = snapshot.copy(events = nextEvents, highWater = maxOf(snapshot.highWater, posted.seq))
-                                rebuildSnapshotIndexesLocked()
                             }
                             pushIncrementalEventToViewModels(posted, isResolved = false)
                         }
@@ -334,13 +338,11 @@ internal class RustProjectedThreadBoardBinding(
                         receipts = nextReceipts,
                         highWater = maxOf(snapshot.highWater, update.event.seq),
                     )
-                    rebuildSnapshotIndexesLocked()
                     incrementalEvent = update
                 }
                 is ProjectedBoardUpdate.Member -> {
                     val nextMembers = upsertMemberInSnapshotLocked(update.membership)
                     snapshot = snapshot.copy(memberships = nextMembers, activeCount = nextMembers.count { it.active })
-                    rebuildSnapshotIndexesLocked()
                 }
                 is ProjectedBoardUpdate.Receipt -> {
                     val adv = advanceBoardReceipt(snapshot.receipts[update.eventId], update.state)
@@ -562,9 +564,6 @@ internal class RustProjectedThreadBoardBinding(
         for (vm in connectedViewModels) {
             if (vm.uiState.value.isReady) {
                 vm.upsertEvent(event, isResolved = isResolved)
-            } else {
-                pushSnapshotToViewModels()
-                return
             }
         }
     }

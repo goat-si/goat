@@ -130,20 +130,20 @@ fun SettingsDiagnosticsScreen(
                     when (val crash = state.crashState) {
                         SettingsDiagnosticsCrashState.Loading -> DiagnosticsStatusBlock(
                             icon = null,
-                            title = SettingsDiagnosticsCopy.READING_CRASH_LOG,
+                            title = localizedSettingsText(SettingsDiagnosticsCopy.READING_CRASH_LOG),
                             detail = null,
                             loading = true,
                         )
                         SettingsDiagnosticsCrashState.Unavailable -> DiagnosticsStatusBlock(
                             icon = Icons.Outlined.WarningAmber,
-                            title = SettingsDiagnosticsCopy.CRASH_LOG_UNAVAILABLE_TITLE,
-                            detail = SettingsDiagnosticsCopy.CRASH_LOG_UNAVAILABLE_DETAIL,
+                            title = localizedSettingsText(SettingsDiagnosticsCopy.CRASH_LOG_UNAVAILABLE_TITLE),
+                            detail = localizedSettingsText(SettingsDiagnosticsCopy.CRASH_LOG_UNAVAILABLE_DETAIL),
                             loading = false,
                         )
                         is SettingsDiagnosticsCrashState.Empty -> DiagnosticsStatusBlock(
                             icon = Icons.Outlined.CheckCircle,
                             title = localizedSettingsText(SettingsDiagnosticsCopy.NO_CRASHES_TITLE),
-                            detail = crash.detail,
+                            detail = localizedSettingsText(crash.detail),
                             loading = false,
                         )
                         is SettingsDiagnosticsCrashState.Records -> {
@@ -163,7 +163,7 @@ fun SettingsDiagnosticsScreen(
                 DiagnosticsSection(title = streamTitle) {
                     if (state.streamLines.isEmpty()) {
                         Text(
-                            text = SettingsDiagnosticsCopy.THREAD_STREAMS_EMPTY,
+                            text = localizedSettingsText(SettingsDiagnosticsCopy.THREAD_STREAMS_EMPTY),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.foregroundMuted,
                             modifier = Modifier.padding(16.dp),
@@ -188,12 +188,12 @@ fun SettingsDiagnosticsScreen(
 
             item {
                 DiagnosticsSection(
-                    title = SettingsDiagnosticsCopy.ACTIONS_SECTION,
-                    footer = SettingsDiagnosticsCopy.FOOTER,
+                    title = localizedSettingsText(SettingsDiagnosticsCopy.ACTIONS_SECTION),
+                    footer = localizedSettingsText(SettingsDiagnosticsCopy.FOOTER),
                 ) {
                     DiagnosticsActionRow(
                         icon = if (state.crashCopied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
-                        label = state.copyCrashLabel,
+                        label = localizedSettingsText(state.copyCrashLabel),
                         enabled = state.canCopyCrashReport,
                         onClick = {
                             if (viewModel.copyCrashReport { text ->
@@ -206,7 +206,7 @@ fun SettingsDiagnosticsScreen(
                     if (state.showsThreadStreams) {
                         DiagnosticsActionRow(
                             icon = if (state.streamCopied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
-                            label = state.copyStreamLabel,
+                            label = localizedSettingsText(state.copyStreamLabel),
                             enabled = state.canCopyStreamReport,
                             onClick = {
                                 if (viewModel.copyStreamReport { text ->

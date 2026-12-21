@@ -4,13 +4,18 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -203,15 +208,25 @@ internal fun ThreadBoardRescueSection(
         )
     }
 
-    Column(
+    Surface(
         modifier = modifier
+            .fillMaxWidth()
             .background(colors.screen)
             .padding(start = GoatTokens.HeaderEdgePadding, end = GoatTokens.HeaderEdgePadding, bottom = 12.dp),
+        shape = RoundedCornerShape(GoatTokens.CardRadius),
+        color = colors.card,
+        border = androidx.compose.foundation.BorderStroke(GoatTokens.BorderWidth, colors.border),
     ) {
-        BoardCard {
-            BoardCardSection(spacing = 8.dp) {
+        LazyColumn(
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            item(key = "rescue-header") {
                 BoardSectionLabel(stringResource(R.string.w11f_board_manage_live_work))
-                rows.forEachIndexed { index, row ->
+            }
+            itemsIndexed(rows, key = { _, row -> "rescue:${row.memberId}" }) { index, row ->
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (index > 0) BoardHairline()
                     RescueMemberRow(
                         row = row,

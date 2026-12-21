@@ -524,13 +524,14 @@ internal class LiveGoatCoreClientRuntime(
             unsubscribeOnHost(environmentId, prevSubId)
         }
         val savedCursor = frames.cardsCursorFor(environmentId)
+        val includeRemote = LiveGoatCoreClientRuntimeSocketLifecycle.shouldIncludeRemoteForSocket(this, environmentId)
         return subscribeOnHost(
             scopeId = scopeId,
             environmentId = environmentId,
             topic = LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS,
             params = LiveGoatCoreClientRuntimeRouting.buildSubscribeCardsParams(
                 cursor = savedCursor,
-                includeRemote = true,
+                includeRemote = includeRemote,
             ),
             cursor = savedCursor,
         )

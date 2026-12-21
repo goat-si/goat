@@ -302,7 +302,9 @@ class ThreadBoardViewModel(
     fun updateDraft(text: String) {
         _uiState.update { state ->
             val memberId = steerRecipientId(state.recipient) ?: return@update state
-            state.copy(steer = editSteerDraft(state.steer, memberId, text))
+            val nextSteer = editSteerDraft(state.steer, memberId, text)
+            val updated = state.copy(steer = nextSteer)
+            if (nextSteer.target != state.steer.target) updated.withRebuiltProjection() else updated
         }
     }
 
@@ -478,13 +480,16 @@ class ThreadBoardViewModel(
                     inFlightActions = it.rescue.inFlightActions + (memberId to BoardRescueAction.STOP),
                     pendingForceStop = if (it.rescue.pendingForceStop?.memberId == memberId) null else it.rescue.pendingForceStop,
                 ),
-            )
+            ).withRebuiltProjection()
         }
         viewModelScope.launch {
             val result = try {
                 activeClient.stop(threadId, runId)
             } catch (cancelled: CancellationException) {
-                _uiState.update { it.copy(rescue = it.rescue.copy(inFlightActions = it.rescue.inFlightActions - memberId)) }
+                _uiState.update {
+                    it.copy(rescue = it.rescue.copy(inFlightActions = it.rescue.inFlightActions - memberId))
+                        .withRebuiltProjection()
+                }
                 throw cancelled
             } catch (error: Exception) {
                 BoardRescueResult.Failure(error.message?.takeIf { it.isNotEmpty() } ?: error.toString())
@@ -499,6 +504,7 @@ class ThreadBoardViewModel(
                     )
                 }
                 current.copy(rescue = current.rescue.copy(inFlightActions = nextInFlight, alert = nextAlert))
+                    .withRebuiltProjection()
             }
         }
     }
@@ -549,13 +555,16 @@ class ThreadBoardViewModel(
                     pendingForceStop = null,
                     inFlightActions = it.rescue.inFlightActions + (pending.memberId to BoardRescueAction.FORCE_STOP),
                 ),
-            )
+            ).withRebuiltProjection()
         }
         viewModelScope.launch {
             val result = try {
                 activeClient!!.forceStop(pending.threadId, pending.runId)
             } catch (cancelled: CancellationException) {
-                _uiState.update { it.copy(rescue = it.rescue.copy(inFlightActions = it.rescue.inFlightActions - pending.memberId)) }
+                _uiState.update {
+                    it.copy(rescue = it.rescue.copy(inFlightActions = it.rescue.inFlightActions - pending.memberId))
+                        .withRebuiltProjection()
+                }
                 throw cancelled
             } catch (error: Exception) {
                 BoardRescueResult.Failure(error.message?.takeIf { it.isNotEmpty() } ?: error.toString())
@@ -570,6 +579,7 @@ class ThreadBoardViewModel(
                     )
                 }
                 current.copy(rescue = current.rescue.copy(inFlightActions = nextInFlight, alert = nextAlert))
+                    .withRebuiltProjection()
             }
         }
     }

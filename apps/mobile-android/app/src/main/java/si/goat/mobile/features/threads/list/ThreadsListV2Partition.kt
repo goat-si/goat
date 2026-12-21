@@ -145,7 +145,7 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
         val ownerEnvHint = meta.launchedByEnvironmentId?.trim()?.takeIf { it.isNotEmpty() }
             ?: meta.rawLaunchedByEnvironmentId?.trim()?.takeIf { it.isNotEmpty() }
             ?: thread.parentEnvironmentId?.trim()?.takeIf { it.isNotEmpty() }
-            ?: subEnv
+            ?: ""
         val (ownerEnv, ownerRaw) = normalizeThreadRefParts(rawOwner, ownerEnvHint)
         if (ownerRaw.isNotEmpty()) {
             subagentParentByEnvAndRaw[subEnv to subRaw] = ownerEnv to ownerRaw
@@ -161,6 +161,30 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
         }
         return listedByRawIdUnique[rawId]?.id
     }
+    fun walkHiddenSubagent(startEnv: String, startRaw: String): String? {
+        if (subagentParentByEnvAndRaw.isEmpty() || startRaw.isEmpty()) return null
+        var curEnv = startEnv
+        var curRaw = startRaw
+        val visited = HashSet<Pair<String, String>>(4)
+        while (visited.add(curEnv to curRaw)) {
+            val next = if (curEnv.isNotEmpty()) {
+                subagentParentByEnvAndRaw[curEnv to curRaw]
+            } else {
+                val matches = subagentParentByEnvAndRaw.entries.filter { it.key.second == curRaw }
+                if (matches.size == 1) matches.first().value else null
+            } ?: break
+            val (targetEnv, targetRaw) = next
+            if (targetEnv.isNotEmpty()) {
+                lookupListedByRef(targetEnv, targetRaw)?.let { return it }
+            } else {
+                if (curEnv.isNotEmpty()) lookupListedByRef(curEnv, targetRaw)?.let { return it }
+                listedByRawIdUnique[targetRaw]?.id?.let { return it }
+            }
+            curEnv = targetEnv
+            curRaw = targetRaw
+        }
+        return null
+    }
     fun resolveNaturalParentTarget(thread: ThreadSummary): String? {
         val meta = metaMap[thread.id]
         val rawCandidate = meta?.launchedByThreadId?.trim()?.takeIf { it.isNotEmpty() }
@@ -173,53 +197,20 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
         if (explicitEnv.isNotEmpty()) {
             listedById[rawCandidate]?.takeIf { it.environmentId.trim() == explicitEnv }?.let { return it.id }
             lookupListedByRef(explicitEnv, candRaw)?.let { return it }
-            if (subagentParentByEnvAndRaw.isNotEmpty() && candRaw.isNotEmpty()) {
-                var curEnv = explicitEnv
-                var curRaw = candRaw
-                val visited = HashSet<Pair<String, String>>(4)
-                while (visited.add(curEnv to curRaw)) {
-                    val next = subagentParentByEnvAndRaw[curEnv to curRaw] ?: break
-                    lookupListedByRef(next.first, next.second)?.let { return it }
-                    curEnv = next.first
-                    curRaw = next.second
-                }
-            }
-            return null
+            return walkHiddenSubagent(explicitEnv, candRaw)
         }
         // No explicit parent environment on wire: prefer same machine first, then unambiguous cross-machine match
         // (matching iOS Build 18 AA3A5473 `resolveLauncherTarget` parity for remote fleet grandchildren).
-        listedById[rawCandidate]?.let { return it.id }
         val localEnv = thread.environmentId.trim()
         if (localEnv.isNotEmpty()) {
             lookupListedByRef(localEnv, candRaw)?.let { return it }
-            if (subagentParentByEnvAndRaw.isNotEmpty() && candRaw.isNotEmpty()) {
-                var curEnv = localEnv
-                var curRaw = candRaw
-                val visited = HashSet<Pair<String, String>>(4)
-                while (visited.add(curEnv to curRaw)) {
-                    val next = subagentParentByEnvAndRaw[curEnv to curRaw] ?: break
-                    lookupListedByRef(next.first, next.second)?.let { return it }
-                    curEnv = next.first
-                    curRaw = next.second
-                }
-            }
+            walkHiddenSubagent(localEnv, candRaw)?.let { return it }
         }
         listedByRawIdUnique[candRaw]?.takeIf { it.id != thread.id }?.let { return it.id }
-        if (subagentParentByEnvAndRaw.isNotEmpty() && candRaw.isNotEmpty()) {
-            val matchingHidden = subagentParentByEnvAndRaw.keys.filter { it.second == candRaw }
-            if (matchingHidden.size == 1) {
-                var curEnv = matchingHidden.first().first
-                var curRaw = candRaw
-                val visited = HashSet<Pair<String, String>>(4)
-                while (visited.add(curEnv to curRaw)) {
-                    val next = subagentParentByEnvAndRaw[curEnv to curRaw] ?: break
-                    lookupListedByRef(next.first, next.second)?.let { return it }
-                    curEnv = next.first
-                    curRaw = next.second
-                }
-            }
-        }
-        return null
+        listedById[rawCandidate]?.takeIf {
+            it.id != thread.id && (it.environmentId.trim() == localEnv || listedByRawIdUnique[candRaw] != null)
+        }?.let { return it.id }
+        return walkHiddenSubagent("", candRaw)
     }
     fun resolveParentTarget(thread: ThreadSummary): String? {
         if (thread.isPinned) return null

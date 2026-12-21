@@ -301,6 +301,7 @@ internal object LiveNotesWireCodec {
     fun parseConflictCurrent(path: String, raw: String): NoteDocumentItem? {
         val root = runCatching { JSONObject(raw) }.getOrNull() ?: return null
         val current = root.optJSONObject("current")
+            ?: root.optJSONObject("result")?.optJSONObject("current")
             ?: root.optJSONObject("value")?.optJSONObject("current")
             ?: root.optJSONObject("error")?.optJSONObject("current")
             ?: root.optJSONObject("details")?.optJSONObject("current")

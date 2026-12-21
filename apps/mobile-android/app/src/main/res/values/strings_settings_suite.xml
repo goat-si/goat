@@ -181,7 +181,14 @@
     <string name="settings_suite_crashes">Crashes</string>
     <string name="settings_suite_thread_streams">Thread streams</string>
     <string name="settings_suite_actions">Actions</string>
+    <string name="settings_suite_reading_crash_log">Reading crash log…</string>
+    <string name="settings_suite_crash_log_unavailable_title">Crash log unavailable</string>
+    <string name="settings_suite_crash_log_unavailable_detail">The app\'s crash log could not be read.</string>
     <string name="settings_suite_no_crashes">No crashes recorded</string>
+    <string name="settings_suite_no_crashes_detail_recent">Nothing has closed the app in the last 7 days.</string>
+    <string name="settings_suite_no_crashes_detail_unreadable">The system crash history could not be read.</string>
+    <string name="settings_suite_thread_streams_empty">Open a thread to see how its live updates arrive.</string>
+    <string name="settings_suite_diagnostics_footer">Paste the report into a GitHub issue. It contains the app version and the description the system recorded for each crash. A description can quote values from the app, so read it over before sharing. The stream report holds only ids, counts, reply lengths and times, never message text, and stays on this device until you paste it.</string>
     <string name="settings_suite_copy_crash_report">Copy crash report</string>
     <string name="settings_suite_copy_stream_report">Copy stream report</string>
     <string name="settings_suite_copied">Copied</string>

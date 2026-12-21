@@ -50,13 +50,16 @@ import si.goat.mobile.features.bots.LiveBotAvatarCache
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.devtools.LiveThreadsTerminalsStore
 import si.goat.mobile.features.notes.LiveNotesHostCalls
+import si.goat.mobile.features.notes.NoteStartWorkRequest
 import si.goat.mobile.features.notes.NoteWriteRequest
 import si.goat.mobile.features.settings.LiveSettingsSuiteService
 import si.goat.mobile.features.settings.M4CResult
+import si.goat.mobile.features.settings.diagnostics.ObservableSettingsStreamDiagnosticsSource
 import si.goat.mobile.features.settings.diagnostics.SettingsDiagnosticsCopy
 import si.goat.mobile.features.settings.diagnostics.SettingsDiagnosticsViewModel
 import si.goat.mobile.features.settings.diagnostics.SettingsStartupCrashLogStatus
 import si.goat.mobile.features.settings.diagnostics.SettingsThreadStreamDiagnosticsRegistry
+import si.goat.mobile.features.settings.settingsTextResId
 import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.ThreadListStatus
 import si.goat.mobile.features.threads.board.BOARD_CHANNEL_ALL
@@ -85,6 +88,7 @@ import si.goat.mobile.features.usage.UsageLimitGroup
 import si.goat.mobile.features.usage.UsageLimitOriginKind
 import si.goat.mobile.features.usage.UsageLimitWindow
 import si.goat.mobile.features.usage.UsageLimitsPane
+import si.goat.mobile.features.usage.UsageContentPhase
 import si.goat.mobile.features.usage.UsagePeerMachine
 import si.goat.mobile.features.usage.UsageProviderKind
 import si.goat.mobile.features.usage.UsageScope
@@ -389,6 +393,30 @@ class Beta18iOSParityBoardLiveQaNestedTest {
             assertEquals("notes.write", bridge.sentRpcs.last().method)
             assertTrue("Structured NoteError on notes.write must fail honestly", writeRes is CoreValueResult.Failure)
             assertTrue((writeRes as CoreValueResult.Failure).message.contains("read-only"))
+
+            // 4. result-wrapped NoteConflictError on notes.write & notes.delete, and NoteError on notes.start_work.
+            bridge.rpcResponder = { _ ->
+                true to """{"result":{"_tag":"NoteConflictError","reason":"conflict","message":"Edited elsewhere","current":{"path":"plan.md","body":"newer","revision":"rev-2"}}}"""
+            }
+            val conflictWrite = notes.writeNote("env-hub", NoteWriteRequest(path = "plan.md", body = "old", baseRevision = "rev-1"))
+            assertTrue("result-wrapped NoteConflictError on write must surface Conflict", conflictWrite is CoreValueResult.Success && conflictWrite.value is si.goat.mobile.features.notes.NoteWriteOutcome.Conflict)
+            val conflictDelete = notes.deleteNote("env-hub", "plan.md", baseRevision = "rev-1")
+            assertTrue("result-wrapped NoteConflictError on delete must surface Conflict", conflictDelete is CoreValueResult.Success && conflictDelete.value is si.goat.mobile.features.notes.NoteDeleteOutcome.Conflict)
+
+            bridge.rpcResponder = { _ ->
+                true to """{"result":{"_tag":"NoteError","reason":"not_found","message":"Note disappeared before starting work."}}"""
+            }
+            val startRes = notes.startNoteWork(
+                "env-hub",
+                NoteStartWorkRequest(
+                    path = "plan.md",
+                    requestId = "req-start-1",
+                    target = si.goat.mobile.features.notes.NoteWorkTarget.Hub("proj-1"),
+                ),
+            )
+            assertEquals("notes.startWork", bridge.sentRpcs.last().method)
+            assertTrue("Structured NoteError on notes.startWork must fail honestly", startRes is CoreValueResult.Failure)
+            assertTrue((startRes as CoreValueResult.Failure).message.contains("disappeared"))
         } finally {
             runtime.scope.cancel()
         }
@@ -448,6 +476,17 @@ class Beta18iOSParityBoardLiveQaNestedTest {
         assertEquals(listOf("peer-empty-1"), singleEmpty.visibleLimitPeers.map { it.nodeId })
         assertTrue(singleEmpty.collapsedEmptyLimitPeers.isEmpty())
 
+        // All-empty fleet (no active peer at all) must stay READY (limitsEmptyMessage == null) so the
+        // collapsed disclosure card renders instead of being replaced by a generic empty state!
+        val allEmptySnap = UsageSnapshotData(
+            window = UsageWindowRequest("2026-12-15", "2026-12-22", "UTC"),
+            peers = emptyPeers,
+        )
+        val allEmptyState = UsageScreenUiState(scope = UsageScope.Connected, snapshot = allEmptySnap)
+        assertEquals(UsageContentPhase.READY, allEmptyState.limitsContentPhase)
+        assertEquals(null, allEmptyState.limitsEmptyMessage)
+        assertEquals(20, allEmptyState.collapsedEmptyLimitPeers.size)
+
         // EN and KO copy parity with iOS Build 19.
         assertEquals("20 machines without limit readings", UsageFormatting.emptyLimitPeersSummary(emptyPeers, Locale.US))
         assertEquals("한도 정보 없는 머신 20대", UsageFormatting.emptyLimitPeersSummary(emptyPeers, Locale.KOREAN))
@@ -455,6 +494,8 @@ class Beta18iOSParityBoardLiveQaNestedTest {
         assertEquals("온라인 12대 · 오프라인 8대", UsageFormatting.emptyLimitPeersDetail(emptyPeers, Locale.KOREAN))
         assertEquals("Machines not asked: 4", UsageFormatting.omittedMachinesNotice(4, Locale.US))
         assertEquals("조회하지 않은 머신: 4대", UsageFormatting.omittedMachinesNotice(4, Locale.KOREAN))
+        assertEquals("No reading", UsageFormatting.noReadingLabel(Locale.US))
+        assertEquals("측정값 없음", UsageFormatting.noReadingLabel(Locale.KOREAN))
 
         // Compose render check: UsageLimitsPane renders 1 compact summary card, NOT 20 empty worker cards.
         val prevLocale = Locale.getDefault()
@@ -487,7 +528,7 @@ class Beta18iOSParityBoardLiveQaNestedTest {
 
     @Test
     fun diagnosticsHasNativeCopyAndRecordsLiveThreadStreamEventsWithoutMessageText() = runTest(testDispatcher) {
-        // Native copy invariant: zero stale JS/RN terms in user-facing copy.
+        // Native copy invariant: zero stale JS/RN terms in user-facing copy + full l10n mappings.
         val userCopy = listOf(
             SettingsDiagnosticsCopy.FOOTER,
             SettingsDiagnosticsCopy.CRASH_LOG_UNAVAILABLE_DETAIL,
@@ -497,6 +538,21 @@ class Beta18iOSParityBoardLiveQaNestedTest {
         assertFalse(userCopy.contains("JavaScript", ignoreCase = true))
         assertFalse(userCopy.contains("component stack", ignoreCase = true))
         assertFalse(userCopy.contains("expo-updates", ignoreCase = true))
+        listOf(
+            SettingsDiagnosticsCopy.READING_CRASH_LOG,
+            SettingsDiagnosticsCopy.CRASH_LOG_UNAVAILABLE_TITLE,
+            SettingsDiagnosticsCopy.CRASH_LOG_UNAVAILABLE_DETAIL,
+            SettingsDiagnosticsCopy.emptyCrashLogDetail(SettingsStartupCrashLogStatus.KEPT),
+            SettingsDiagnosticsCopy.emptyCrashLogDetail(SettingsStartupCrashLogStatus.UNREADABLE),
+            SettingsDiagnosticsCopy.THREAD_STREAMS_EMPTY,
+            SettingsDiagnosticsCopy.FOOTER,
+            SettingsDiagnosticsCopy.ACTIONS_SECTION,
+            SettingsDiagnosticsCopy.COPY_CRASH_REPORT,
+            SettingsDiagnosticsCopy.COPY_STREAM_REPORT,
+            SettingsDiagnosticsCopy.COPIED,
+        ).forEach { canonical ->
+            assertTrue("Missing Korean l10n resource mapping for: $canonical", settingsTextResId(canonical) != null)
+        }
 
         // Live wire thread frames actively feed SettingsThreadStreamDiagnosticsRegistry without leaking prose.
         val bridge = FakeNativeClientBridge()
@@ -542,13 +598,54 @@ class Beta18iOSParityBoardLiveQaNestedTest {
             assertTrue("Stream line must track event & char metadata", joined.contains("chars=${secretProse.length}"))
             assertFalse("Stream diagnostics must NEVER store message text", joined.contains(secretProse))
 
+            val wrappedObservableSource = object : ObservableSettingsStreamDiagnosticsSource {
+                override val linesFlow = SettingsThreadStreamDiagnosticsRegistry.linesFlow
+                override fun lines(): List<String> = SettingsThreadStreamDiagnosticsRegistry.lines()
+            }
             val diagVm = SettingsDiagnosticsViewModel(
                 crashes = null,
-                streams = SettingsThreadStreamDiagnosticsRegistry,
+                streams = wrappedObservableSource,
                 version = "0.1.0",
                 build = "18",
             )
+            diagVm.load()
+            ShadowLooper.idleMainLooper()
             assertEquals(lines.size, diagVm.uiState.value.streamCount)
+
+            // Live stream update after load() must propagate through wrapped ObservableSettingsStreamDiagnosticsSource!
+            bridge.emitInboundFrame(
+                "env-diag",
+                "sock-1",
+                """{"type":"text_append","threadId":"thr_live_stream_2","itemId":"it_2","streamKind":"assistant_text","text":"ping"}""",
+            )
+            ShadowLooper.idleMainLooper()
+            assertEquals(
+                "Live thread stream arriving while Diagnostics is open must update ViewModel state",
+                2,
+                diagVm.uiState.value.streamCount,
+            )
+
+            // Recording 25 passive workspace threads MUST NOT evict active live stream telemetry entries!
+            val passiveThreads = (1..25).map { idx ->
+                ThreadSummary(
+                    id = "thr_passive_$idx",
+                    title = "Passive $idx",
+                    environmentId = "env-diag",
+                    environmentName = "Mac Studio",
+                    projectName = "goat",
+                    lastMessagePreview = "",
+                    updatedRelativeLabel = "1m",
+                    updatedEpochMs = 10_000L + idx,
+                    unreadCount = 0,
+                    isRunning = false,
+                    needsAttention = false,
+                    isPinned = false,
+                )
+            }
+            SettingsThreadStreamDiagnosticsRegistry.recordWorkspaceThreads(passiveThreads)
+            val afterPassive = SettingsThreadStreamDiagnosticsRegistry.lines().joinToString("\n")
+            assertTrue("Passive workspace threads must not evict live stream telemetry (thr_live_stream_1)", afterPassive.contains("chars=${secretProse.length}"))
+            assertTrue("Passive workspace threads must not evict live stream telemetry (thr_live_stream_2)", afterPassive.contains("chars=4"))
         } finally {
             runtime.scope.cancel()
         }
@@ -576,10 +673,10 @@ class Beta18iOSParityBoardLiveQaNestedTest {
             childrenTotal = 2,
         )
         val pinnedChild = ThreadSummary(
-            id = "peer-a::thr_pinned",
+            id = "hub-env::thr_pinned",
             title = "Pinned Depth-1 Child",
-            environmentId = "peer-a",
-            environmentName = "Peer A",
+            environmentId = "hub-env",
+            environmentName = "Studio",
             projectName = "goat",
             lastMessagePreview = "",
             updatedRelativeLabel = "now",
@@ -588,6 +685,22 @@ class Beta18iOSParityBoardLiveQaNestedTest {
             isRunning = false,
             needsAttention = false,
             isPinned = true,
+            parentThreadId = "thr_root",
+            parentEnvironmentId = null,
+        )
+        val sameMachineChild = ThreadSummary(
+            id = "hub-env::thr_local_d1",
+            title = "Hub Local Depth 1",
+            environmentId = "hub-env",
+            environmentName = "Studio",
+            projectName = "goat",
+            lastMessagePreview = "",
+            updatedRelativeLabel = "now",
+            updatedEpochMs = 48_500L,
+            unreadCount = 0,
+            isRunning = false,
+            needsAttention = false,
+            isPinned = false,
             parentThreadId = "thr_root",
             parentEnvironmentId = null,
         )
@@ -643,12 +756,14 @@ class Beta18iOSParityBoardLiveQaNestedTest {
 
         val result = buildThreadListV2Partition(
             ThreadListV2Input(
-                threads = listOf(hubRoot, pinnedChild, remoteDepth1, remoteDepth2, remoteDepth3),
+                threads = listOf(hubRoot, pinnedChild, sameMachineChild, remoteDepth1, remoteDepth2, remoteDepth3),
                 metadataByThreadId = mapOf(
+                    hubRoot.id to ThreadListItemMetadata(hubRoot.id, "hub-env", launchUnsentCount = 1),
+                    sameMachineChild.id to ThreadListItemMetadata(sameMachineChild.id, "hub-env", launchedByThreadId = "thr_root"),
                     remoteDepth1.id to ThreadListItemMetadata(remoteDepth1.id, "peer-a", launchedByThreadId = "thr_root"),
                     remoteDepth2.id to ThreadListItemMetadata(remoteDepth2.id, "peer-b", launchedByThreadId = "thr_d1", status = ThreadListStatus.WORKING),
                     remoteDepth3.id to ThreadListItemMetadata(remoteDepth3.id, "peer-c", launchedByThreadId = "thr_d2"),
-                    pinnedChild.id to ThreadListItemMetadata(pinnedChild.id, "peer-a", launchedByThreadId = "thr_root"),
+                    pinnedChild.id to ThreadListItemMetadata(pinnedChild.id, "hub-env", launchedByThreadId = "thr_root"),
                 ),
                 launchGroupsExpanded = mapOf(
                     "hub-env:hub-env::thr_root" to true,
@@ -667,7 +782,55 @@ class Beta18iOSParityBoardLiveQaNestedTest {
         val rootMoreRows = result.entries
             .filterIsInstance<ThreadListV2Entry.LaunchMoreRow>()
             .filter { it.parentKey == "hub-env:hub-env::thr_root" }
-        assertTrue("Pinned unfolded child must be subtracted from parent totalCount so no phantom LaunchMoreRow appears", rootMoreRows.isEmpty())
+        assertTrue("Pinned unfolded child must be subtracted from parent totalCount (2 - 1 = 1) so no phantom LaunchMoreRow appears", rootMoreRows.isEmpty())
+
+        // Cross-machine unscoped-ID collision guard (C-Gate P2-5): same-machine parent wins over another
+        // machine's unscoped raw ID, and an ambiguous raw ID on a third machine does NOT hijack onto env-a.
+        val envAUnscoped = ThreadSummary(
+            id = "thr_shared", title = "Env A Shared", environmentId = "env-a", environmentName = "A",
+            projectName = "goat", lastMessagePreview = "", updatedRelativeLabel = "now", updatedEpochMs = 40_000L,
+            unreadCount = 0, isRunning = false, needsAttention = false, isPinned = false,
+        )
+        val envBScoped = ThreadSummary(
+            id = "env-b::thr_shared", title = "Env B Shared", environmentId = "env-b", environmentName = "B",
+            projectName = "goat", lastMessagePreview = "", updatedRelativeLabel = "now", updatedEpochMs = 40_000L,
+            unreadCount = 0, isRunning = false, needsAttention = false, isPinned = false,
+        )
+        val envBChild = ThreadSummary(
+            id = "env-b::child_b", title = "Env B Child", environmentId = "env-b", environmentName = "B",
+            projectName = "goat", lastMessagePreview = "", updatedRelativeLabel = "now", updatedEpochMs = 39_000L,
+            unreadCount = 0, isRunning = false, needsAttention = false, isPinned = false,
+            parentThreadId = "thr_shared", parentEnvironmentId = null,
+        )
+        val envCChild = ThreadSummary(
+            id = "env-c::child_c", title = "Env C Ambiguous Child", environmentId = "env-c", environmentName = "C",
+            projectName = "goat", lastMessagePreview = "", updatedRelativeLabel = "now", updatedEpochMs = 38_000L,
+            unreadCount = 0, isRunning = false, needsAttention = false, isPinned = false,
+            parentThreadId = "thr_shared", parentEnvironmentId = null,
+        )
+        val collisionPartition = buildThreadListV2Partition(
+            ThreadListV2Input(
+                threads = listOf(envAUnscoped, envBScoped, envBChild, envCChild),
+                metadataByThreadId = mapOf(
+                    envBChild.id to ThreadListItemMetadata(envBChild.id, "env-b", launchedByThreadId = "thr_shared"),
+                    envCChild.id to ThreadListItemMetadata(envCChild.id, "env-c", launchedByThreadId = "thr_shared"),
+                ),
+                launchGroupsExpanded = mapOf(
+                    "env-a:thr_shared" to true,
+                    "env-b:env-b::thr_shared" to true,
+                ),
+            ),
+        )
+        val collisionRows = collisionPartition.entries.filterIsInstance<ThreadListV2Entry.ThreadRow>()
+        val idxEnvB = collisionRows.indexOfFirst { it.thread.id == envBScoped.id }
+        val idxChildB = collisionRows.indexOfFirst { it.thread.id == envBChild.id }
+        assertEquals("Same-machine child must fold under env-b::thr_shared", 1, collisionRows[idxChildB].depth)
+        assertEquals("Same-machine child must appear directly beneath env-b::thr_shared", idxEnvB + 1, idxChildB)
+        assertEquals(
+            "Ambiguous cross-machine child on env-c must stay root (depth 0) instead of hijacking env-a",
+            0,
+            collisionRows.first { it.thread.id == envCChild.id }.depth,
+        )
     }
 
     // =========================================================================
@@ -786,17 +949,42 @@ class Beta18iOSParityBoardLiveQaNestedTest {
                 relays = listOf("https://relay.goat.si"),
                 direct = emptyList(),
             )
+            pairing.upsertCloudAdmittedHost(
+                environmentId = "env-air",
+                nodeId = "node-air",
+                label = "MacBook Air",
+                remoteNoisePubB64 = "pk-air",
+                deviceId = "dev-3",
+                relays = listOf("https://relay.goat.si"),
+                direct = emptyList(),
+            )
             runtime.activeEnvironmentId = "env-studio"
             runtime.rebuildHostList()
 
-            // Open & attach Studio as Hub.
+            // Open & attach Studio as Hub, plus attach non-active peer Air on a 3-host fleet.
             assertEquals(CoreActionResult.Accepted, connector.reconnectHostById("env-studio"))
             val studioSock = bridge.openedManagedSockets.last().second.socketId
             bridge.emitInboundFrame("env-studio", studioSock, """{"type":"phone_hello","environmentId":"env-studio"}""")
             assertTrue(runtime.isConnected("env-studio"))
             assertTrue(LiveGoatCoreClientRuntimeSocketLifecycle.shouldIncludeRemoteForSocket(runtime, "env-studio"))
 
-            // 1. Custom Direct Address on connected host must immediately redial with the new direct address!
+            assertEquals(CoreActionResult.Accepted, connector.reconnectHostById("env-air"))
+            val airSock = bridge.openedManagedSockets.last { it.first == "env-air" }.second.socketId
+            bridge.emitInboundFrame("env-air", airSock, """{"type":"phone_hello","environmentId":"env-air"}""")
+            assertTrue("Explicit reconnect on 3rd host must connect", runtime.isConnected("env-air"))
+
+            // 1. Custom Direct Address on connected NON-ACTIVE peer in a 3-host fleet must redial immediately!
+            val openCountBeforeAirDirect = bridge.openedManagedSockets.size
+            val addAirRes = settingsService.addEnvironmentDirectAddress("env-air", "100.64.0.99:47022")
+            assertTrue("Adding custom direct address on non-active peer must succeed", addAirRes is M4CResult.Success<*>)
+            assertTrue(
+                "3-host fleet redial on non-active peer must actually open a fresh socket (explicit demand)",
+                bridge.openedManagedSockets.size > openCountBeforeAirDirect &&
+                    bridge.openedManagedSockets.last().first == "env-air",
+            )
+            assertTrue("100.64.0.99:47022" in bridge.openedManagedSockets.last().second.direct)
+
+            // 1b. Custom Direct Address on connected Hub Studio also redials immediately.
             val openCountBeforeDirect = bridge.openedManagedSockets.size
             val addRes = settingsService.addEnvironmentDirectAddress("env-studio", "100.64.0.10:47022")
             assertTrue("Adding custom direct address must succeed", addRes is M4CResult.Success<*>)
@@ -809,16 +997,35 @@ class Beta18iOSParityBoardLiveQaNestedTest {
             assertTrue("Redialed socket must pass new custom direct address", "100.64.0.10:47022" in redialedReq.direct)
             bridge.emitInboundFrame("env-studio", redialedReq.socketId, """{"type":"phone_hello","environmentId":"env-studio"}""")
 
-            // 2. Set as Hub: promote env-mini while env-studio is connected -> updates homeHostId + transfers includeRemote!
+            // 2. Set as Hub on UNCONNECTED env-mini: must NOT strip env-studio's remote cards until env-mini connects!
             val hubRes = settingsService.setEnvironmentAsHub("env-mini")
             assertTrue("Set as Hub must succeed for enabled peer", hubRes is M4CResult.Success<*>)
+            assertTrue(
+                "Prior connected Hub must retain includeRemote=true until newly promoted Hub connects",
+                LiveGoatCoreClientRuntimeSocketLifecycle.shouldIncludeRemoteForSocket(runtime, "env-studio"),
+            )
             val miniSock = bridge.openedManagedSockets.last { it.first == "env-mini" }.second.socketId
+            bridge.sentSubscriptions.clear()
             bridge.emitInboundFrame("env-mini", miniSock, """{"type":"phone_hello","environmentId":"env-mini"}""")
             assertEquals("env-mini", runtime.activeEnvironmentId)
             assertEquals("env-mini", runtime.reconnect.currentHomeHostId())
             assertTrue(
-                "Promoted Hub must own includeRemote=true remote cards slot",
+                "Once promoted Hub connects, it must own includeRemote=true",
                 LiveGoatCoreClientRuntimeSocketLifecycle.shouldIncludeRemoteForSocket(runtime, "env-mini"),
+            )
+            assertFalse(
+                "Previous Hub must be downgraded to includeRemote=false once promoted Hub connects",
+                LiveGoatCoreClientRuntimeSocketLifecycle.shouldIncludeRemoteForSocket(runtime, "env-studio"),
+            )
+            // refreshCardsAndBotsInPlace on non-Hub Studio must respect includeRemote=false (C-Gate P1-4).
+            bridge.sentSubscriptions.clear()
+            assertTrue(runtime.refreshCardsAndBotsInPlace("env-studio"))
+            val studioRefreshSub = bridge.sentSubscriptions.last {
+                it.environmentId == "env-studio" && it.topic == "subscribe_cards"
+            }
+            assertFalse(
+                "refreshCardsAndBotsInPlace on non-Hub socket must pass includeRemote=false",
+                JSONObject(studioRefreshSub.paramsJson ?: "{}").optBoolean("includeRemote", true),
             )
 
             // 3. Disable Host: Settings setEnvironmentEnabled(false) must persist disabled, disconnect socket,
@@ -835,6 +1042,12 @@ class Beta18iOSParityBoardLiveQaNestedTest {
             assertTrue("Reconnect on disabled host must be rejected", blockedReconnect is CoreActionResult.Rejected)
             val blockedHub = connector.switchActiveHost("env-mini")
             assertTrue("Set as Hub on disabled host must be rejected", blockedHub is CoreActionResult.Rejected)
+
+            // Disabling ALL remaining enabled hosts must transition workspaceFlow to Disconnected + offline (C-Gate P1-5).
+            assertTrue(settingsService.setEnvironmentEnabled("env-air", false) is M4CResult.Success<*>)
+            assertTrue(settingsService.setEnvironmentEnabled("env-studio", false) is M4CResult.Success<*>)
+            assertEquals(CoreConnectionState.Disconnected, workspace.value.connectionState)
+            assertTrue("Workspace must be offline when last enabled host is disabled", workspace.value.isOffline)
 
             // Re-enable Host must persist enabled and allow dialing again!
             val enableRes = settingsService.setEnvironmentEnabled("env-mini", true)

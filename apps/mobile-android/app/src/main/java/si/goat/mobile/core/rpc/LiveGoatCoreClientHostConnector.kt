@@ -83,7 +83,7 @@ internal class LiveGoatCoreClientHostConnector(
             if (loaded.isEmpty()) return@launch
             val hosts = loaded.sortedByDescending { it.environmentId == saved }
             if (runtime.activeEnvironmentId == null) {
-                runtime.activeEnvironmentId = hosts.first().environmentId
+                runtime.activeEnvironmentId = hosts.firstOrNull { it.isEnabled }?.environmentId
             }
             runtime.rebuildHostList()
             runtime.paintHotShellFromCache()
@@ -118,25 +118,34 @@ internal class LiveGoatCoreClientHostConnector(
             return CoreActionResult.Rejected("Enable this machine before reconnecting.")
         }
         runtime.clearUserDisconnected(envId)
-        return tryDial(host)
+        return tryDial(host, explicitDemand = true)
     }
 
-    fun tryDial(host: PersistedPairedHost): CoreActionResult = try {
-        dialHost(host)?.let { CoreActionResult.Unavailable(it) } ?: CoreActionResult.Accepted
-    } catch (cancelled: CancellationException) {
-        throw cancelled
-    } catch (_: Exception) {
-        val message = "Could not connect to ${host.label}."
-        if (runtime.activeEnvironmentId == host.environmentId) {
-            workspaceFlow.update {
-                it.copy(
-                    connectionState = CoreConnectionState.Error(message),
-                    activeEnvironmentName = host.label,
-                    isOffline = true,
-                )
+    fun tryDial(host: PersistedPairedHost, explicitDemand: Boolean = false): CoreActionResult {
+        if (explicitDemand) {
+            LiveGoatCoreClientRuntimeSocketLifecycle.markExplicitDemand(runtime, host.environmentId)
+        }
+        return try {
+            dialHost(host)?.let { CoreActionResult.Unavailable(it) } ?: CoreActionResult.Accepted
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            val message = "Could not connect to ${host.label}."
+            if (runtime.activeEnvironmentId == host.environmentId) {
+                workspaceFlow.update {
+                    it.copy(
+                        connectionState = CoreConnectionState.Error(message),
+                        activeEnvironmentName = host.label,
+                        isOffline = true,
+                    )
+                }
+            }
+            CoreActionResult.Unavailable(message)
+        } finally {
+            if (explicitDemand) {
+                LiveGoatCoreClientRuntimeSocketLifecycle.consumeExplicitDemand(runtime, host.environmentId)
             }
         }
-        CoreActionResult.Unavailable(message)
     }
 
     fun dialHost(host: PersistedPairedHost): String? = try {
@@ -169,10 +178,11 @@ internal class LiveGoatCoreClientHostConnector(
         } catch (failure: HostStorageFailure) {
             return CoreActionResult.Unavailable(failure.message.orEmpty())
         }
+        val previousHome = runtime.reconnect.currentHomeHostId()
         runtime.activeEnvironmentId = host.environmentId
-        runtime.reconnect.setHomeHostId(host.environmentId)
         runtime.rebuildHostList()
         if (runtime.projectConnectedActiveHost(host)) {
+            runtime.reconnect.setHomeHostId(host.environmentId)
             LiveGoatCoreClientRuntimeSocketLifecycle.handoffHubRemoteCards(runtime, host.environmentId)
             return CoreActionResult.Accepted
         }
@@ -187,8 +197,13 @@ internal class LiveGoatCoreClientHostConnector(
             }
             return CoreActionResult.Unavailable(problem)
         }
-        LiveGoatCoreClientRuntimeSocketLifecycle.handoffHubRemoteCards(runtime, host.environmentId)
-        return tryDial(host)
+        // Keep an already-connected previous Hub alive in homeSlot with includeRemote=true while the
+        // newly promoted Hub dials in directSlot; promote homeHostId & hand off remote cards on connect.
+        if (previousHome == null || previousHome == host.environmentId || !runtime.isConnected(previousHome)) {
+            runtime.reconnect.setHomeHostId(host.environmentId)
+        }
+        LiveGoatCoreClientRuntimeSocketLifecycle.scheduleHubRemoteCardsHandoff(runtime, host.environmentId)
+        return tryDial(host, explicitDemand = true)
     }
 
     suspend fun disconnectHost(hostId: String): CoreActionResult {
@@ -251,7 +266,15 @@ internal class LiveGoatCoreClientHostConnector(
                 if (runtime.projectConnectedActiveHost(standby)) {
                     LiveGoatCoreClientRuntimeSocketLifecycle.handoffHubRemoteCards(runtime, standby.environmentId)
                 } else {
-                    tryDial(standby)
+                    LiveGoatCoreClientRuntimeSocketLifecycle.scheduleHubRemoteCardsHandoff(runtime, standby.environmentId)
+                    tryDial(standby, explicitDemand = true)
+                }
+            } else {
+                workspaceFlow.update {
+                    it.copy(
+                        connectionState = CoreConnectionState.Disconnected,
+                        isOffline = true,
+                    )
                 }
             }
         } else {
@@ -323,7 +346,7 @@ internal class LiveGoatCoreClientHostConnector(
         if (!runtime.isConnected(host.environmentId) && !runtime.hasPendingSocket(host.environmentId)) return
         LiveGoatCoreClientRuntimeSocketLifecycle.teardownForRedial(runtime, host.environmentId, reason)
         runtime.clearUserDisconnected(host.environmentId)
-        tryDial(host)
+        tryDial(host, explicitDemand = true)
     }
 
     fun dependentPeerLabelsForHub(hubEnvironmentId: String): List<String> {

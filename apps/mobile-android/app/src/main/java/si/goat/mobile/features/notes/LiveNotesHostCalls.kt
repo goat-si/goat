@@ -130,7 +130,10 @@ internal class LiveNotesHostCalls(
             is CoreValueResult.Failure -> mapWriteFailure(canonicalPath, res)
             is CoreValueResult.Success -> {
                 val root = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
-                val payload = root.optJSONObject("note") ?: root.optJSONObject("value") ?: root
+                val payload = root.optJSONObject("note")
+                    ?: root.optJSONObject("result")
+                    ?: root.optJSONObject("value")
+                    ?: root
                 when {
                     payload.optBoolean("exists", false) ||
                         payload.optString("reason", "").equals("exists", ignoreCase = true) ->
@@ -206,7 +209,7 @@ internal class LiveNotesHostCalls(
             is CoreValueResult.Failure -> mapDeleteFailure(canonicalPath, res)
             is CoreValueResult.Success -> {
                 val root = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
-                val payload = root.optJSONObject("value") ?: root
+                val payload = root.optJSONObject("result") ?: root.optJSONObject("value") ?: root
                 if (payload.optBoolean("conflict", false) || payload.optJSONObject("current") != null) {
                     val current = LiveNotesWireCodec.parseConflictCurrent(canonicalPath, res.value)
                         ?: LiveNotesWireCodec.parseNoteDocument(canonicalPath, payload.toString())
@@ -295,7 +298,7 @@ internal class LiveNotesHostCalls(
             }
             is CoreValueResult.Success -> {
                 val root = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
-                val payload = root.optJSONObject("value") ?: root
+                val payload = root.optJSONObject("result") ?: root.optJSONObject("value") ?: root
                 if (payload.optBoolean("ambiguous", false) ||
                     payload.optString("reason", "").equals("launch_ambiguous", ignoreCase = true)
                 ) {
@@ -303,6 +306,9 @@ internal class LiveNotesHostCalls(
                     return CoreValueResult.Success(
                         NoteStartWorkOutcome.Ambiguous(msg.ifBlank { "Remote launch outcome is unknown." }),
                     )
+                }
+                LiveNotesWireCodec.parseNotesErrorEnvelope(res.value, "Could not start work from note.")?.let { (msg, code) ->
+                    return CoreValueResult.Failure(msg, isUnavailable = false, errorCode = code)
                 }
                 val threadId = if (payload.isNull("threadId")) "" else payload.optString("threadId", "").trim()
                 val resolvedThreadId = threadId.ifEmpty { if (payload.isNull("id")) "" else payload.optString("id", "").trim() }

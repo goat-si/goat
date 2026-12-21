@@ -207,8 +207,17 @@ data class UsageScreenUiState(
         get() {
             if (isNotAttached) return errorMessage ?: GoatCoreClient.USAGE_NOT_ATTACHED_REASON
             if (!errorMessage.isNullOrBlank() && snapshot == null) return errorMessage
-            if (snapshot == null) return null
-            if (limitGroups.isNotEmpty() || visiblePeers.any { it.limitGroups.isNotEmpty() }) return null
+            val snap = snapshot ?: return null
+            if (limitGroups.isNotEmpty() ||
+                visibleLimitPeers.isNotEmpty() ||
+                collapsedEmptyLimitPeers.isNotEmpty() ||
+                snap.limitNotices.isNotEmpty() ||
+                snap.limitRefreshFailedLabels.isNotEmpty() ||
+                mergedSeries?.cursorKeychainEnvs?.isNotEmpty() == true ||
+                mergedSeries?.externalUsageLinks?.isNotEmpty() == true
+            ) {
+                return null
+            }
             return if (selectedEnvironmentIds != null && selectedEnvironmentIds.isEmpty()) {
                 "Select an environment to see limits."
             } else {
