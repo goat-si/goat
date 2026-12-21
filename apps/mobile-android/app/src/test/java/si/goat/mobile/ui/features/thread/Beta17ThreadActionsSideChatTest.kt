@@ -317,11 +317,37 @@ class Beta17ThreadActionsSideChatTest {
     }
 
     @Test
-    fun sideChatBackToMainReplacesRouteWhenParentNotBelowOnStackAndRemoteHidesArchive() {
+    fun sideChatBackToMainReplacesRouteWhenParentNotBelowOnStackAndRemoteHidesHostLocalActions() {
         val nav = registeredNavigator(
             listOf(GoatRoute.Thread(GoatThreadTarget.Existing(sideRef))),
         )
         val ws = workspace(mainStatus = ThreadListStatus.APPROVAL, mainRunning = false)
+        // Local side chat shows parent approval status in subtitle.
+        val localMeta = mapOf(
+            HostScopedThreadId.format(envId, sideRef.threadId) to ThreadListItemMetadata(
+                threadId = HostScopedThreadId.format(envId, sideRef.threadId),
+                environmentId = envId,
+                isSideChat = true,
+                sideChatOfThreadId = mainRef.threadId,
+                canOperate = true,
+                canArchive = true,
+            ),
+        )
+        val localModel = resolveThreadRouteHeaderModel(
+            ref = sideRef,
+            state = ThreadUiState(threadId = sideRef.threadId, title = "Local side", hasSnapshot = true),
+            workspace = ws,
+            loading = false,
+            metadata = localMeta,
+            boardSummary = null,
+            routes = ThreadChromeDestinations.routed(nav, sideRef),
+            onBackToMainThread = {},
+            onArchiveSideChat = {},
+        )
+        assertEquals("Main feature · Needs approval", localModel.subtitle)
+
+        // Remote side chat projects remoteManagementReason, keeps Back to main thread, and hides
+        // Archive side chat, Computer use history, and Follow/Unfollow (RN ThreadHeader.tsx:86-97).
         val remoteMeta = mapOf(
             HostScopedThreadId.format(envId, sideRef.threadId) to ThreadListItemMetadata(
                 threadId = HostScopedThreadId.format(envId, sideRef.threadId),
@@ -329,6 +355,7 @@ class Beta17ThreadActionsSideChatTest {
                 isSideChat = true,
                 sideChatOfThreadId = mainRef.threadId,
                 isRemoteMachine = true,
+                remoteMachineName = "Office Mac Mini",
                 canOperate = true,
                 canArchive = true,
             ),
@@ -340,7 +367,12 @@ class Beta17ThreadActionsSideChatTest {
             loading = false,
             metadata = remoteMeta,
             boardSummary = null,
-            routes = ThreadChromeDestinations.routed(nav, sideRef),
+            routes = ThreadChromeDestinations.routed(
+                navigator = nav,
+                ref = sideRef,
+                followThread = {},
+                stopFollowing = {},
+            ),
             onBackToMainThread = {
                 navigateBackToMainThread(
                     navigator = nav,
@@ -350,11 +382,16 @@ class Beta17ThreadActionsSideChatTest {
                 )
             },
             onArchiveSideChat = {},
+            onOpenComputerUseHistory = {},
         )
-        assertEquals("Main feature · Needs approval", model.subtitle)
+        assertEquals("Manage this thread on Office Mac Mini.", model.chrome.remoteManagementReason)
+        assertEquals("Manage this thread on Office Mac Mini.", model.subtitle)
         val ids = model.menuItems.map { it.id }
         assertTrue("side-chat-back" in ids)
         assertFalse("Remote side chat must hide Archive side chat (RN useSideChatHeader.ts:86)", "side-chat-archive" in ids)
+        assertFalse("Remote-managed thread must hide Computer use history", "input-history" in ids)
+        assertFalse("Remote-managed thread must hide Follow", "bot-follow" in ids)
+        assertFalse("Remote-managed thread must hide Stop following", "bot-stop-following" in ids)
 
         model.menuItems.first { it.id == "side-chat-back" }.onClick()
         assertEquals(1, nav.stack.size)
@@ -441,7 +478,9 @@ class Beta17ThreadActionsSideChatTest {
                 title = "Forked branch",
                 hasSnapshot = true,
                 localWorkspaceAvailable = true,
-                runBoundaries = listOf(ThreadRunBoundary(runId = "run-42")),
+                runBoundaries = listOf(
+                    ThreadRunBoundary(runId = "run-42", startedAtEpochMs = 1_000L, finishedAtEpochMs = 2_000L),
+                ),
             ),
             workspace = ws,
             loading = false,
@@ -502,6 +541,70 @@ class Beta17ThreadActionsSideChatTest {
         assertFalse(botModel.chrome.followAvailable)
         assertFalse(botModel.menuItems.any { it.id == "bot-follow" || it.id == "bot-stop-following" })
         assertNull(headerProjection(mainRef, ThreadUiState(hasSnapshot = true), ws, metadata = metadata).mergeTarget)
+
+        // Merge back stays hidden when streaming, when a newer unfinished run blocks it, when no
+        // run has finished, when canOperate is false, or when the fork target is cross-environment.
+        val finishedRun = ThreadRunBoundary(runId = "run-42", startedAtEpochMs = 1_000L, finishedAtEpochMs = 2_000L)
+        val activeRun = ThreadRunBoundary(runId = "run-43", startedAtEpochMs = 3_000L, finishedAtEpochMs = null)
+        assertNull(
+            headerProjection(
+                forkRef,
+                ThreadUiState(hasSnapshot = true, localWorkspaceAvailable = true, isStreaming = true, runBoundaries = listOf(finishedRun)),
+                ws,
+                metadata = metadata,
+            ).mergeTarget,
+        )
+        assertNull(
+            headerProjection(
+                forkRef,
+                ThreadUiState(hasSnapshot = true, localWorkspaceAvailable = true, runBoundaries = listOf(finishedRun, activeRun)),
+                ws,
+                metadata = metadata,
+            ).mergeTarget,
+        )
+        assertNull(
+            headerProjection(
+                forkRef,
+                ThreadUiState(hasSnapshot = true, localWorkspaceAvailable = true, runBoundaries = emptyList()),
+                ws,
+                metadata = metadata,
+            ).mergeTarget,
+        )
+        val nonOperableMeta = mapOf(
+            HostScopedThreadId.format(envId, forkRef.threadId) to ThreadListItemMetadata(
+                threadId = HostScopedThreadId.format(envId, forkRef.threadId),
+                environmentId = envId,
+                launchedByKind = "fork",
+                rawLaunchedByThreadId = mainRef.threadId,
+                canOperate = false,
+            ),
+        )
+        assertNull(
+            headerProjection(
+                forkRef,
+                ThreadUiState(hasSnapshot = true, localWorkspaceAvailable = true, runBoundaries = listOf(finishedRun)),
+                ws,
+                metadata = nonOperableMeta,
+            ).mergeTarget,
+        )
+        val crossEnvForkMeta = mapOf(
+            HostScopedThreadId.format(envId, forkRef.threadId) to ThreadListItemMetadata(
+                threadId = HostScopedThreadId.format(envId, forkRef.threadId),
+                environmentId = envId,
+                launchedByKind = "fork",
+                rawLaunchedByThreadId = mainRef.threadId,
+                rawLaunchedByEnvironmentId = "env-other",
+                canOperate = true,
+            ),
+        )
+        assertNull(
+            headerProjection(
+                forkRef,
+                ThreadUiState(hasSnapshot = true, localWorkspaceAvailable = true, runBoundaries = listOf(finishedRun)),
+                ws,
+                metadata = crossEnvForkMeta,
+            ).mergeTarget,
+        )
     }
 
     @Test

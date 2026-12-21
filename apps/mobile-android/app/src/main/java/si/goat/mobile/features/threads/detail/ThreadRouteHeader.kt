@@ -146,23 +146,56 @@ internal fun resolveSideChatParentRef(
 }
 
 /**
- * Resolves the merge-back target thread ID for a forked local thread, matching RN
- * `resolveMergeBackTargetThreadId` (`threadRelationships.ts:38-45`) and `!remoteThread`
- * (`ThreadRouteScreen.tsx:974-975`).
+ * Resolves the latest mergeable run ID for a thread, matching RN `resolveLatestMergeBackRun`
+ * (`packages/client-runtime/src/state/threadWorkflows.ts:54-70`): requires a finished run with no
+ * active/streaming run or newer unfinished run blocking it.
  */
-internal fun resolveMergeBackTarget(
-    ref: GoatThreadRef,
+internal fun resolveMergeBackRunId(
+    state: ThreadUiState,
     summary: ThreadSummary?,
     meta: ThreadListItemMetadata?,
 ): String? {
-    if (meta == null || meta.isRemoteMachine) return null
+    if (state.isStreaming || summary?.isRunning == true || meta?.hasActiveRun == true) return null
+    val boundaries = state.runBoundaries
+    if (boundaries.isEmpty()) return null
+    val latestFinishedIdx = boundaries.indexOfLast {
+        it.finishedAtEpochMs != null && it.runId.isNotBlank()
+    }
+    if (latestFinishedIdx < 0) return null
+    val hasNewerUnfinished = boundaries.subList(latestFinishedIdx + 1, boundaries.size)
+        .any { it.finishedAtEpochMs == null }
+    return if (hasNewerUnfinished) null else boundaries[latestFinishedIdx].runId
+}
+
+/**
+ * Resolves the merge-back target thread ID for a forked local operable thread, matching RN
+ * `resolveMergeBackTargetThreadId` (`threadRelationships.ts:38-45`), `!remoteThread`,
+ * `mergeBackRun !== null` (`ThreadRouteScreen.tsx:488-498, 974-975`), and same-environment scope.
+ */
+internal fun resolveMergeBackTarget(
+    ref: GoatThreadRef,
+    state: ThreadUiState,
+    summary: ThreadSummary?,
+    meta: ThreadListItemMetadata?,
+): String? {
+    if (meta == null || meta.isRemoteMachine || !meta.canOperate) return null
     if (!meta.launchedByKind.equals("fork", ignoreCase = true)) return null
+    if (resolveMergeBackRunId(state, summary, meta) == null) return null
     val rawTarget = (meta.rawLaunchedByThreadId ?: meta.launchedByThreadId ?: summary?.parentThreadId)
         ?.trim()
         ?.takeIf { it.isNotEmpty() }
         ?: return null
-    val parsed = HostScopedThreadId.parse(rawTarget, ref.environmentId).threadId
-    return parsed.takeIf { it.isNotEmpty() && it != ref.threadId }
+    val explicitTargetEnv = (
+        meta.rawLaunchedByEnvironmentId
+            ?: meta.launchedByEnvironmentId
+            ?: summary?.parentEnvironmentId
+        )?.trim()?.takeIf { it.isNotEmpty() }
+    val parsed = HostScopedThreadId.parse(rawTarget, explicitTargetEnv ?: ref.environmentId)
+    val resolvedTargetEnv = parsed.environmentId.ifBlank { explicitTargetEnv.orEmpty() }
+    if (ref.environmentId.isNotBlank() && resolvedTargetEnv.isNotBlank() && resolvedTargetEnv != ref.environmentId) {
+        return null
+    }
+    return parsed.threadId.takeIf { it.isNotEmpty() && it != ref.threadId }
 }
 
 /**
@@ -215,6 +248,15 @@ internal fun headerProjection(
         val remoteAllowed = meta?.isRemoteMachine != true || meta.remoteThreadCommandsSupported
         ThreadSideChatRole.MainThread(canOpen = !isSubagent && canOperate && remoteAllowed)
     }
+    val remoteManagementReason = if (meta?.isRemoteMachine == true) {
+        val machineName = meta.remoteMachineName?.takeIf(String::isNotBlank)
+            ?: host?.name?.takeIf(String::isNotBlank)
+            ?: summary?.environmentName?.takeIf(String::isNotBlank)
+            ?: "the remote Mac"
+        "Manage this thread on $machineName."
+    } else {
+        null
+    }
     return ThreadChromeSnapshot(
         threadId = ref.threadId,
         environmentId = ref.environmentId,
@@ -226,9 +268,10 @@ internal fun headerProjection(
         hasWorkspaceRoot = !summary?.workspaceRoot.isNullOrBlank(),
         canOpenTerminal = summary?.canOpenTerminal == true,
         canOperateTerminal = meta?.canOperate ?: true,
-        mergeTarget = resolveMergeBackTarget(ref, summary, meta),
+        mergeTarget = resolveMergeBackTarget(ref, state, summary, meta),
         board = board,
         sideChat = sideChatRole,
+        remoteManagementReason = remoteManagementReason,
         syncStatus = if (loading) ThreadSyncStatus.SYNCHRONIZING else ThreadSyncStatus.READY,
         contentKind = if (loading) ThreadContentKind.LOADING else ThreadContentKind.READY,
     )
@@ -537,6 +580,7 @@ internal fun ThreadRouteHeader(
         }
     }
     val mergeTarget = baseChrome.mergeTarget?.takeIf(String::isNotBlank)
+    val mergeRunId = resolveMergeBackRunId(state, workspace.summaryFor(ref), meta) ?: latestRunId
     val controlOps = coreClient?.let(::resolveThreadControlOperationsClient)
     val defaultMergeBack: (() -> Unit)? = mergeTarget?.let { target ->
         when {
@@ -549,7 +593,7 @@ internal fun ThreadRouteHeader(
                                 threadKey = effectiveThreadKey,
                                 targetThreadId = target,
                                 environmentId = ref.environmentId,
-                                runId = latestRunId,
+                                runId = mergeRunId,
                                 onOpenThread = effectiveOnOpenThread,
                                 onFeedback = feedbackSink,
                             )
@@ -559,7 +603,7 @@ internal fun ThreadRouteHeader(
                     }
                 }
             })
-            controlCoordinator?.isAvailable == true -> ({ controlCoordinator.mergeBack(target, latestRunId) })
+            controlCoordinator?.isAvailable == true -> ({ controlCoordinator.mergeBack(target, mergeRunId) })
             else -> null
         }
     }

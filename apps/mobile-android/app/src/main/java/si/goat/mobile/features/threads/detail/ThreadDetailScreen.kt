@@ -57,6 +57,7 @@ import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.features.threads.MachineInterestLevel
 import si.goat.mobile.features.threads.ThreadListItemMetadata
+import si.goat.mobile.features.threads.ThreadRunBoundary
 import si.goat.mobile.features.threads.ThreadsListClient
 import si.goat.mobile.features.threads.agents.CapsuleStopAction
 import si.goat.mobile.features.threads.agents.CapsuleStopKind
@@ -82,7 +83,8 @@ private data class ThreadHeaderSlice(
     val environmentName: String,
     val hasSnapshot: Boolean,
     val localWorkspaceAvailable: Boolean,
-    val latestRunId: String? = null,
+    val isStreaming: Boolean = false,
+    val runBoundaries: List<ThreadRunBoundary> = emptyList(),
 )
 
 private data class ThreadModelPickerSlice(
@@ -379,7 +381,8 @@ private fun ThreadHeaderSlot(
                     environmentName = it.environmentName,
                     hasSnapshot = it.hasSnapshot,
                     localWorkspaceAvailable = it.localWorkspaceAvailable,
-                    latestRunId = it.runBoundaries.lastOrNull()?.runId,
+                    isStreaming = it.isStreaming,
+                    runBoundaries = it.runBoundaries,
                 )
             }
             .distinctUntilChanged()
@@ -392,7 +395,8 @@ private fun ThreadHeaderSlot(
             environmentName = current.environmentName,
             hasSnapshot = current.hasSnapshot,
             localWorkspaceAvailable = current.localWorkspaceAvailable,
-            latestRunId = current.runBoundaries.lastOrNull()?.runId,
+            isStreaming = current.isStreaming,
+            runBoundaries = current.runBoundaries,
         )
     }
     val headerSlice by headerFlow.collectAsStateWithLifecycle(initialValue = initialHeader)
@@ -407,6 +411,8 @@ private fun ThreadHeaderSlot(
             environmentName = headerSlice.environmentName,
             hasSnapshot = headerSlice.hasSnapshot,
             localWorkspaceAvailable = headerSlice.localWorkspaceAvailable,
+            isStreaming = headerSlice.isStreaming,
+            runBoundaries = headerSlice.runBoundaries,
         )
     }
     val hasQueuedFlow = remember(viewModel) {
@@ -427,7 +433,6 @@ private fun ThreadHeaderSlot(
             onBack = onNavigateBack,
             destinations = destinations,
             onCopyThreadFeedback = viewModel::showFeedback,
-            onOpenSideChat = { viewModel.prepareSideChat(onOpenThread) },
             onOpenComputerUseHistory = onOpenComputerUseHistory,
             controlCoordinator = controlCoordinator,
             hasQueuedMessages = hasQueuedMessages,
@@ -436,7 +441,6 @@ private fun ThreadHeaderSlot(
             threadMetadata = threadMetadata,
             onOpenThread = onOpenThread,
             onFeedback = viewModel::showFeedback,
-            latestRunId = headerSlice.latestRunId,
         )
     }
 }
