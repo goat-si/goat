@@ -232,18 +232,63 @@ public enum MermaidGraphLayoutEngine {
     static let maxCrossingPasses = 4
 
     static let canvasPadding: CGFloat = 24
+    static let portraitCanvasPadding: CGFloat = 16
     static let nodeFontSize: CGFloat = 13
     static let edgeLabelFontSize: CGFloat = 12
     static let nodeLineHeight: CGFloat = 17.5
     static let baseHorizontalLayerGap: CGFloat = 62
     static let baseVerticalLayerGap: CGFloat = 56
+    static let portraitVerticalLayerGap: CGFloat = 44
     static let siblingGap: CGFloat = 28
+    static let portraitSiblingGap: CGFloat = 20
+
+    /// Compact inline viewport width threshold below which horizontal (`LR`/`RL`) flowcharts
+    /// and state graphs automatically reflow to vertical (`TD`/`BT`).
+    public static let portraitVerticalReflowThreshold: CGFloat = 520
+
+    /// Returns whether a parsed diagram should reflow horizontal flow (`LR`/`RL`) to vertical
+    /// (`TD`/`BT`) for the given inline viewport width and user orientation preference.
+    public static func shouldReflowToVertical(
+        diagram: ParsedMermaidDiagram,
+        availableWidth: CGFloat?,
+        preference: MermaidDirectionPreference = .auto
+    ) -> Bool {
+        guard diagram.supportsPortraitVerticalReflow else { return false }
+        switch preference {
+        case .original:
+            return false
+        case .vertical:
+            return true
+        case .auto:
+            guard let availableWidth, availableWidth.isFinite, availableWidth > 0 else {
+                return false
+            }
+            return availableWidth < portraitVerticalReflowThreshold
+        }
+    }
 
     // MARK: - Graph Layout
 
-    public static func layoutGraph(_ diagram: ParsedMermaidDiagram) -> MermaidGraphLayout {
+    public static func layoutGraph(
+        _ diagram: ParsedMermaidDiagram,
+        availableWidth: CGFloat? = nil,
+        directionPreference: MermaidDirectionPreference = .auto
+    ) -> MermaidGraphLayout {
+        let reflowToVertical = shouldReflowToVertical(
+            diagram: diagram,
+            availableWidth: availableWidth,
+            preference: directionPreference
+        )
+        let effectiveDirection = reflowToVertical
+            ? diagram.direction.portraitVerticalReflowed
+            : diagram.direction
+
         if !diagram.subgraphs.isEmpty {
-            return layoutGraphWithSubgraphs(diagram)
+            return layoutGraphWithSubgraphs(
+                diagram,
+                effectiveDirection: effectiveDirection,
+                reflowToVertical: reflowToVertical
+            )
         }
         let nodes = Array(diagram.nodes.prefix(MermaidGraphParser.maxFlowNodes))
         let edges = Array(diagram.edges.prefix(MermaidGraphParser.maxFlowEdges))
@@ -251,17 +296,21 @@ public enum MermaidGraphLayoutEngine {
             return MermaidGraphLayout(
                 width: 200,
                 height: 88,
-                direction: diagram.direction,
+                direction: effectiveDirection,
                 nodes: [],
                 edges: []
             )
         }
 
+        let activeCanvasPadding = reflowToVertical ? portraitCanvasPadding : canvasPadding
+        let activeSiblingGap = reflowToVertical ? portraitSiblingGap : siblingGap
+        let activeVerticalBaseGap = reflowToVertical ? portraitVerticalLayerGap : baseVerticalLayerGap
+
         let ranks = computeRanks(nodes: nodes, edges: edges)
         let maxRank = min(ranks.values.max() ?? 0, maxLayoutLayers - 1)
         let nodesByRank = Dictionary(grouping: nodes) { min(max(ranks[$0.id] ?? 0, 0), maxRank) }
 
-        let rankOrder: [Int] = (diagram.direction == .rightLeft || diagram.direction == .bottomTop)
+        let rankOrder: [Int] = (effectiveDirection == .rightLeft || effectiveDirection == .bottomTop)
             ? Array((0...maxRank).reversed())
             : Array(0...maxRank)
 
@@ -278,12 +327,13 @@ public enum MermaidGraphLayoutEngine {
             measuredByID[node.id] = measureNode(node)
         }
 
-        let isHorizontal = diagram.direction.isHorizontal
+        let isHorizontal = effectiveDirection.isHorizontal
         let layerGaps = computeLayerGaps(
             layers: layers,
             edges: edges,
             visualLayerByID: visualLayerByID,
-            isHorizontal: isHorizontal
+            isHorizontal: isHorizontal,
+            baseVerticalGap: activeVerticalBaseGap
         )
 
         var positionedByID = placeNodes(
@@ -293,7 +343,9 @@ public enum MermaidGraphLayoutEngine {
             visualLayerByID: visualLayerByID,
             measuredByID: measuredByID,
             layerGaps: layerGaps,
-            isHorizontal: isHorizontal
+            isHorizontal: isHorizontal,
+            nodeSiblingGap: activeSiblingGap,
+            padding: activeCanvasPadding
         )
 
         // Compute outer envelope so cycle back-edges arch cleanly around intermediate nodes.
@@ -302,7 +354,7 @@ public enum MermaidGraphLayoutEngine {
             edges: edges,
             positionedByID: positionedByID,
             visualLayerByID: visualLayerByID,
-            direction: diagram.direction,
+            direction: effectiveDirection,
             nodeBounds: nodeBounds
         )
 
@@ -311,8 +363,8 @@ public enum MermaidGraphLayoutEngine {
         for item in positionedEdges {
             fullBounds = fullBounds.union(edgeEnvelope(item))
         }
-        let shiftX = fullBounds.isNull ? 0 : (canvasPadding - fullBounds.minX)
-        let shiftY = fullBounds.isNull ? 0 : (canvasPadding - fullBounds.minY)
+        let shiftX = fullBounds.isNull ? 0 : (activeCanvasPadding - fullBounds.minX)
+        let shiftY = fullBounds.isNull ? 0 : (activeCanvasPadding - fullBounds.minY)
 
         if abs(shiftX) > 0.5 || abs(shiftY) > 0.5 {
             for (id, placed) in positionedByID {
@@ -341,13 +393,13 @@ public enum MermaidGraphLayoutEngine {
             )
         }
 
-        let totalWidth = max((fullBounds.isNull ? 160 : fullBounds.width) + canvasPadding * 2, 180)
-        let totalHeight = max((fullBounds.isNull ? 96 : fullBounds.height) + canvasPadding * 2, 108)
+        let totalWidth = max((fullBounds.isNull ? 160 : fullBounds.width) + activeCanvasPadding * 2, 180)
+        let totalHeight = max((fullBounds.isNull ? 96 : fullBounds.height) + activeCanvasPadding * 2, 108)
 
         return MermaidGraphLayout(
             width: ceil(totalWidth),
             height: ceil(totalHeight),
-            direction: diagram.direction,
+            direction: effectiveDirection,
             nodes: finalNodes,
             edges: finalEdges
         )

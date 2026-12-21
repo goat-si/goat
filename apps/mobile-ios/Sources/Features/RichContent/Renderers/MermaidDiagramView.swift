@@ -18,35 +18,80 @@ import AppKit
 public struct MermaidDiagramView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.locale) private var locale
+    @Environment(\.threadFeedStaticRendering) private var staticRendering
+    @Environment(\.goatHaptics) private var haptics
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
 
     public let source: String
     public let preRenderedSVG: String?
     public let slotID: String?
+    public let availableWidth: CGFloat?
     public let onExpand: ((MermaidExpandPayload) -> Void)?
 
-    @Environment(\.threadFeedStaticRendering) private var staticRendering
     @State private var showSource: Bool = false
     @State private var didCopy: Bool = false
     @State private var expandedDiagram: URL?
-    @Environment(\.goatHaptics) private var haptics
+    @State private var measuredWidth: CGFloat?
+    @State private var directionPreference: MermaidDirectionPreference
+
+    /// Minimum inline scale before falling back to horizontal scrolling so node text stays `>= 12pt`.
+    private static let minInlineFitScale: CGFloat = 0.92
 
     public init(
         source: String,
         preRenderedSVG: String? = nil,
         slotID: String? = nil,
+        availableWidth: CGFloat? = nil,
+        initialDirectionPreference: MermaidDirectionPreference = .auto,
         onExpand: ((MermaidExpandPayload) -> Void)? = nil
     ) {
         self.source = source
         self.preRenderedSVG = preRenderedSVG
         self.slotID = slotID
+        self.availableWidth = availableWidth
+        self._directionPreference = State(initialValue: initialDirectionPreference)
         self.onExpand = onExpand
+    }
+
+    private var isCompactHorizontalSizeClass: Bool {
+        #if os(iOS)
+        return horizontalSizeClass == .compact
+        #else
+        return false
+        #endif
+    }
+
+    private var effectiveViewportWidth: CGFloat? {
+        Self.resolvedViewportWidth(
+            explicitWidth: availableWidth,
+            measuredWidth: measuredWidth,
+            isCompactHorizontalSizeClass: isCompactHorizontalSizeClass
+        )
     }
 
     public var body: some View {
         let parsed = MermaidParser.parse(source)
+        let viewportWidth = effectiveViewportWidth
+        let autoReflows = MermaidGraphLayoutEngine.shouldReflowToVertical(
+            diagram: parsed,
+            availableWidth: viewportWidth,
+            preference: .auto
+        )
+        let isReflowedVertical = MermaidGraphLayoutEngine.shouldReflowToVertical(
+            diagram: parsed,
+            availableWidth: viewportWidth,
+            preference: directionPreference
+        )
 
         VStack(alignment: .leading, spacing: 0) {
-            headerBar(parsed: parsed)
+            headerBar(
+                parsed: parsed,
+                isReflowedVertical: isReflowedVertical,
+                autoReflows: autoReflows
+            )
 
             Rectangle()
                 .fill(palette.hairlineColor)
@@ -67,7 +112,11 @@ public struct MermaidDiagramView: View {
                         fullscreen: false
                     )
                 } else if !parsed.isFallback {
-                    interactiveDiagramPreview(parsed: parsed)
+                    interactiveDiagramPreview(
+                        parsed: parsed,
+                        viewportWidth: viewportWidth,
+                        confirmedWidth: availableWidth ?? measuredWidth
+                    )
                         .threadMediaViewer(
                             isPresented: Binding(get: { expandedDiagram != nil }, set: {
                                 guard !$0 else { return }
@@ -83,13 +132,24 @@ public struct MermaidDiagramView: View {
                 }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .goatCardStyle(palette, radius: GoatTokens.Radius.card)
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.width
+        } action: { newWidth in
+            guard newWidth.isFinite, newWidth > 0 else { return }
+            if let current = measuredWidth, abs(current - newWidth) < 1 { return }
+            measuredWidth = newWidth
+        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(accessibilitySummary(for: parsed))
     }
 
-    private func headerBar(parsed: ParsedMermaidDiagram) -> some View {
+    private func headerBar(
+        parsed: ParsedMermaidDiagram,
+        isReflowedVertical: Bool,
+        autoReflows: Bool
+    ) -> some View {
         HStack(spacing: 4) {
             // RN header: "Mermaid", icon-only Show code / Show diagram and Copy code (`MermaidCodeBlock.tsx:121-140`).
             Text("Mermaid")
@@ -98,6 +158,17 @@ public struct MermaidDiagramView: View {
                 .lineLimit(1)
 
             Spacer(minLength: 8)
+
+            if Self.isDirectionToggleVisible(
+                for: parsed,
+                showSource: showSource,
+                preRenderedSVG: preRenderedSVG
+            ) {
+                directionToggleButton(
+                    isReflowedVertical: isReflowedVertical,
+                    autoReflows: autoReflows
+                )
+            }
 
             if !parsed.isFallback || preRenderedSVG != nil {
                 Button {
@@ -149,13 +220,66 @@ public struct MermaidDiagramView: View {
         .frame(minHeight: GoatTokens.Layout.minTouchTarget)
     }
 
+    private func directionToggleButton(
+        isReflowedVertical: Bool,
+        autoReflows: Bool
+    ) -> some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        let isKorean = GoatL10n.isKoreanLocale(effectiveLocale)
+        let isOverridden = (isReflowedVertical != autoReflows)
+        let label = Self.directionToggleLabel(isVertical: isReflowedVertical, isKorean: isKorean)
+        let accessibilityActionLabel = isReflowedVertical
+            ? (isKorean ? "원본 가로 방향으로 전환" : "Switch diagram to original horizontal layout")
+            : (isKorean ? "세로 방향으로 전환" : "Switch diagram to vertical layout")
+
+        return Button {
+            haptics?.selectionTick()
+            let nextVertical = !isReflowedVertical
+            directionPreference = (nextVertical == autoReflows)
+                ? .auto
+                : (nextVertical ? .vertical : .original)
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: isReflowedVertical ? "arrow.up.arrow.down" : "arrow.left.arrow.right")
+                    .font(.system(size: 11, weight: .semibold))
+                Text(label)
+                    .font(.system(size: 12, weight: .medium))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(
+                isOverridden
+                    ? palette.foreground.color
+                    : ThreadRNFeedStyle.footerSecondaryInk(for: palette).color
+            )
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(isOverridden ? palette.recessedTray.color : Color.clear)
+            )
+            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(accessibilityActionLabel)
+        .accessibilityValue(label)
+    }
+
     // MARK: - Interactive & Exportable Native Vector Previews
 
     @ViewBuilder
-    private func interactiveDiagramPreview(parsed: ParsedMermaidDiagram) -> some View {
+    private func interactiveDiagramPreview(
+        parsed: ParsedMermaidDiagram,
+        viewportWidth: CGFloat?,
+        confirmedWidth: CGFloat?
+    ) -> some View {
         switch parsed.diagramType {
         case .flowchart, .state, .classDiagram, .erDiagram:
-            let layout = MermaidGraphLayoutEngine.layoutGraph(parsed)
+            let layout = MermaidGraphLayoutEngine.layoutGraph(
+                parsed,
+                availableWidth: viewportWidth,
+                directionPreference: directionPreference
+            )
             if staticRendering {
                 MermaidGraphCanvasView(
                     layout: layout,
@@ -163,38 +287,37 @@ public struct MermaidDiagramView: View {
                     colorScheme: colorScheme,
                     fitToContainer: true
                 )
+                .frame(maxWidth: layout.width)
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .center)
                 .padding(8)
             } else {
-                // Wide LR diagrams scroll smoothly without squishing Korean labels; tapping opens 3x fullscreen PNG.
-                ScrollView(.horizontal, showsIndicators: true) {
-                    Button {
-                        haptics?.selectionTick()
-                        expandedDiagram = MermaidDiagramExport.png(
-                            MermaidGraphCanvasView(
-                                layout: layout,
-                                palette: palette,
-                                colorScheme: colorScheme,
-                                fitToContainer: true
-                            ),
-                            palette: palette,
-                            colorScheme: colorScheme,
-                            width: Self.exportWidth(for: CGSize(width: layout.width, height: layout.height))
-                        )
-                    } label: {
-                        MermaidGraphCanvasView(
-                            layout: layout,
-                            palette: palette,
-                            colorScheme: colorScheme,
-                            fitToContainer: false
-                        )
-                        .contentShape(Rectangle())
+                let innerWidth = confirmedWidth
+                    .flatMap { ($0.isFinite && $0 > 0) ? max(120, $0 - 16) : nil }
+                let fitsNatively = innerWidth.map { layout.width <= $0 } ?? false
+                let fitsWithGentleScale = innerWidth.map {
+                    layout.width > $0 && ($0 / max(layout.width, 1)) >= Self.minInlineFitScale
+                } ?? false
+
+                if fitsNatively {
+                    graphFullscreenButton(layout: layout, fitToContainer: false)
+                        .frame(minWidth: 0, maxWidth: .infinity, alignment: .center)
+                        .clipped()
+                        .padding(8)
+                } else if fitsWithGentleScale, let innerWidth {
+                    let scale = innerWidth / max(layout.width, 1)
+                    graphFullscreenButton(layout: layout, fitToContainer: true)
+                        .frame(width: innerWidth, height: ceil(layout.height * scale))
+                        .frame(minWidth: 0, maxWidth: .infinity, alignment: .center)
+                        .clipped()
+                        .padding(8)
+                } else {
+                    // Wide diagrams (e.g. Original LR or multi-column TB) scroll smoothly at 1:1 legibility.
+                    ScrollView(.horizontal, showsIndicators: true) {
+                        graphFullscreenButton(layout: layout, fitToContainer: false)
+                            .padding(8)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Mermaid diagram")
-                    .accessibilityHint("Opens the diagram full screen")
-                    .padding(8)
+                    .frame(height: layout.height + 16)
                 }
-                .frame(height: layout.height + 16)
             }
 
         case .sequence:
@@ -369,6 +492,71 @@ public struct MermaidDiagramView: View {
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
         .padding(12)
+    }
+
+    private func graphFullscreenButton(
+        layout: MermaidGraphLayout,
+        fitToContainer: Bool
+    ) -> some View {
+        Button {
+            haptics?.selectionTick()
+            expandedDiagram = MermaidDiagramExport.png(
+                MermaidGraphCanvasView(
+                    layout: layout,
+                    palette: palette,
+                    colorScheme: colorScheme,
+                    fitToContainer: true
+                ),
+                palette: palette,
+                colorScheme: colorScheme,
+                width: Self.exportWidth(for: CGSize(width: layout.width, height: layout.height))
+            )
+        } label: {
+            MermaidGraphCanvasView(
+                layout: layout,
+                palette: palette,
+                colorScheme: colorScheme,
+                fitToContainer: fitToContainer
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Mermaid diagram")
+        .accessibilityHint("Opens the diagram full screen")
+    }
+
+    /// Resolves the inline width used for automatic portrait vertical reflow:
+    /// explicit override > live measured width > iOS compact size class Frame-0 default (390pt).
+    nonisolated static func resolvedViewportWidth(
+        explicitWidth: CGFloat?,
+        measuredWidth: CGFloat?,
+        isCompactHorizontalSizeClass: Bool
+    ) -> CGFloat? {
+        if let explicitWidth, explicitWidth.isFinite, explicitWidth > 0 {
+            return explicitWidth
+        }
+        if let measuredWidth, measuredWidth.isFinite, measuredWidth > 0 {
+            return measuredWidth
+        }
+        return isCompactHorizontalSizeClass ? 390 : nil
+    }
+
+    /// Direction toggle is only surfaced for originally horizontal (`LR`/`RL`) flowcharts/state graphs
+    /// when rendering the native vector diagram (stays silent on `TD`/`BT`/sequence/xychart/source/SVG).
+    nonisolated static func isDirectionToggleVisible(
+        for parsed: ParsedMermaidDiagram,
+        showSource: Bool,
+        preRenderedSVG: String?
+    ) -> Bool {
+        let hasSVG = preRenderedSVG?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+        return !showSource && !hasSVG && !parsed.isFallback && parsed.supportsPortraitVerticalReflow
+    }
+
+    nonisolated static func directionToggleLabel(isVertical: Bool, isKorean: Bool) -> String {
+        if isKorean {
+            return isVertical ? "세로" : "원본"
+        }
+        return isVertical ? "Vertical" : "Original"
     }
 
     /// Bounds the longest exported PNG side to `<= 3072 px` (`<= 1024 pt` at 3x), matching RN/Android
