@@ -106,6 +106,11 @@ public protocol GoatCoreNewTaskFleetClient: Sendable {
         attachment: ComposerAttachmentItem,
         progress: @escaping @Sendable (Double) -> Void
     ) async throws -> NewTaskUploadedAttachment
+    /// Deletes an unused pending draft upload on the paired host (`delete_attachment_upload`, PR #6872 `#6592`).
+    func deleteAttachmentUpload(
+        transportEnvironmentId: String,
+        attachmentId: String
+    ) async throws
     func startFleetThread(_ request: NewTaskFleetStartRequest) async throws -> GoatThreadRef
     /// RN `fleet.open` (`get_machine_new_thread_options`, `new-task-flow-provider.tsx:539-566`): the fleet machine's
     /// projects, loaded when New thread picks it.
@@ -113,6 +118,11 @@ public protocol GoatCoreNewTaskFleetClient: Sendable {
 }
 
 extension GoatCoreNewTaskFleetClient {
+    public func deleteAttachmentUpload(
+        transportEnvironmentId: String,
+        attachmentId: String
+    ) async throws {}
+
     public func openFleetMachine(environmentId: String) async throws -> [NewTaskProjectOption] {
         throw GoatCoreError.coreBindingNotAttached(operation: "openFleetMachine")
     }

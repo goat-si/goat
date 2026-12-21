@@ -15,8 +15,48 @@ public struct ThreadPendingRequestsView: View {
     public var body: some View {
         let approvals = ThreadPendingRequests.approvals(in: viewModel.messages)
         let questions = ThreadPendingRequests.questions(in: viewModel.messages)
-        if !approvals.isEmpty || !questions.isEmpty {
+        let secrets = ThreadPendingRequests.secretRequests(in: viewModel.messages)
+        let handoffs = ThreadPendingRequests.humanHandoffs(in: viewModel.messages)
+        let usageLimits = ThreadPendingRequests.usageLimitRecoveries(in: viewModel.messages)
+        if !approvals.isEmpty || !questions.isEmpty || !secrets.isEmpty || !handoffs.isEmpty || !usageLimits.isEmpty {
             VStack(spacing: 12) {
+                if let usage = usageLimits.first {
+                    ThreadUsageLimitRecoveryCardView(
+                        card: usage,
+                        isBusy: viewModel.isDecisionBusy(usage.requestID),
+                        onRetry: usage.runID != nil ? {
+                            Task { _ = await viewModel.retryUsageLimit(requestID: usage.requestID, runID: usage.runID) }
+                        } : nil,
+                        onSwitchModel: { viewModel.openModelPickerForUsageLimitRecovery() },
+                        onDismiss: {
+                            Task { _ = await viewModel.dismissUsageLimit(requestID: usage.requestID) }
+                        }
+                    )
+                    .threadFeedTapExcluded()
+                }
+                if let secret = secrets.first {
+                    ThreadSecretRequestCardView(
+                        card: secret,
+                        isSubmitting: viewModel.isDecisionBusy(secret.decisionID),
+                        onSubmit: { submission in
+                            Task { _ = await viewModel.submitSecretRequest(decisionID: secret.decisionID, submission: submission) }
+                        },
+                        onDecline: {
+                            Task { _ = await viewModel.declineSecretRequest(decisionID: secret.decisionID) }
+                        }
+                    )
+                    .threadFeedTapExcluded()
+                }
+                if let handoff = handoffs.first {
+                    ThreadHumanHandoffCardView(
+                        card: handoff,
+                        isResponding: viewModel.isDecisionBusy(handoff.decisionID),
+                        onAction: { action in
+                            Task { _ = await viewModel.respondToHumanHandoff(decisionID: handoff.decisionID, action: action) }
+                        }
+                    )
+                    .threadFeedTapExcluded()
+                }
                 if let approval = approvals[safe: min(approvalIndex, approvals.count - 1)] {
                     VStack(spacing: 8) {
                         ThreadPendingPagerBar(label: "Pending approvals", index: $approvalIndex, count: approvals.count)
@@ -96,6 +136,18 @@ enum ThreadPendingRequests {
 
     static func questions(in messages: [ThreadMessageItem]) -> [ThreadAskRequestCard] {
         pending(messages.compactMap(\.askRequest), id: \.decisionID) { $0.answeredText != nil }
+    }
+
+    static func secretRequests(in messages: [ThreadMessageItem]) -> [ThreadSecretRequestCard] {
+        pending(messages.compactMap(\.secretRequest), id: \.decisionID) { !$0.isPending }
+    }
+
+    static func humanHandoffs(in messages: [ThreadMessageItem]) -> [ThreadHumanHandoffCard] {
+        pending(messages.compactMap(\.humanHandoff), id: \.decisionID) { !$0.isPending }
+    }
+
+    static func usageLimitRecoveries(in messages: [ThreadMessageItem]) -> [ThreadUsageLimitRecoveryCard] {
+        pending(messages.compactMap(\.usageLimitRecovery), id: \.requestID) { !$0.isPending }
     }
 
     private static func pending<Card>(_ cards: [Card], id: KeyPath<Card, String>, settled: (Card) -> Bool) -> [Card] {

@@ -65,10 +65,14 @@ extension LiveGoatCoreClientFeedProjection {
                     ? existingMsg.replacing(isStreaming: false)
                     : existingMsg
             } else {
+                let planCard: ThreadProposedPlanCard? = bodyType == "proposed_plan"
+                    ? ThreadProposedPlanCard(planID: id, markdown: text, status: .pending)
+                    : nil
                 itemMsg = ThreadMessageItem(
                     id: id, role: .assistant, authorLabel: bodyType == "proposed_plan" ? "Plan" : "GOAT",
                     body: text, timestampLabel: "", isStreaming: effectiveStreaming,
                     createdAt: createdAt, updatedAt: updatedAt,
+                    proposedPlan: planCard,
                     attachments: LiveGoatCoreClientProjections.decodeMessageAttachments(item["attachments"]),
                     inlineAttachmentIDs: LiveGoatCoreClientProjections.inlineAttachmentIDs(text: (item["text"] as? String) ?? (item["markdown"] as? String) ?? "", context: item["context"])
                 )

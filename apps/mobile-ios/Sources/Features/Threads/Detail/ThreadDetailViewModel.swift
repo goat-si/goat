@@ -48,6 +48,10 @@ public final class ThreadDetailViewModel {
     public internal(set) var inFlightDecisionIDs: Set<String> = []
     /// Approval requests the host reported as no longer open (settled on another device or closed by the agent).
     public internal(set) var closedApprovalDecisionIDs: Set<String> = []
+    /// Proposed plans already approved or revised locally so stale snapshots never resurrect them.
+    public internal(set) var settledProposedPlanStatusByID: [String: ThreadProposedPlanStatus] = [:]
+    /// Usage-limit recovery cards already retried or dismissed locally.
+    public internal(set) var dismissedUsageLimitIDs: Set<String> = []
     public internal(set) var loadState: ThreadDetailLoadState = .idle {
         didSet {
             perfLoadStateMutationCount &+= 1
@@ -128,6 +132,15 @@ public final class ThreadDetailViewModel {
     }
 
     var ownedStagedFileURLsByID: [String: URL] = [:]
+    /// Server upload IDs registered for staged attachments so removing them fires `delete_attachment_upload`.
+    var uploadedAttachmentIDsByLocalID: [String: (transportEnvironmentID: String, uploadedAttachmentID: String)] = [:]
+    /// Queue / checkpoint-revert / held-turn control state (S2-10).
+    public internal(set) var queueRevision: UInt64?
+    public internal(set) var isQueueMutating: Bool = false
+    public internal(set) var lastCheckpointRevertResult: ThreadCheckpointRevertResult?
+    public internal(set) var isRevertingCheckpoint: Bool = false
+    public internal(set) var heldNativeTurnID: String?
+    public var isCheckpointRevertSheetPresented: Bool = false
     var pendingOptimisticMessages: [ThreadMessageItem] = []
     var recentlyConfirmedMessages: [ThreadMessageItem] = []
     /// Bounded local preview retention across server refreshes (including remote-forwarded sends

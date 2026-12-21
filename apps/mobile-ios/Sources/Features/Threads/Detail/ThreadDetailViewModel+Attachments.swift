@@ -293,5 +293,16 @@ extension ThreadDetailViewModel {
         } else if let ownedURL = ownedStagedFileURLsByID.removeValue(forKey: id) {
             enqueueBackgroundUnlink([ownedURL])
         }
+        if let uploaded = uploadedAttachmentIDsByLocalID.removeValue(forKey: id),
+           let fleetClient = client as? any GoatCoreNewTaskFleetClient {
+            let transportEnvID = uploaded.transportEnvironmentID
+            let uploadedAttachmentID = uploaded.uploadedAttachmentID
+            Task.detached(priority: .utility) {
+                try? await fleetClient.deleteAttachmentUpload(
+                    transportEnvironmentId: transportEnvID,
+                    attachmentId: uploadedAttachmentID
+                )
+            }
+        }
     }
 }

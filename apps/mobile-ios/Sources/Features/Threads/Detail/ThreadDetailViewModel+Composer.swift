@@ -41,7 +41,9 @@ extension ThreadDetailViewModel {
             deliveryDeferred: ComposerSendPresentation.deliveryDeferred(
                 phase: connection.phase,
                 queueCount: runState.queueCount,
-                attachmentUploading: isStagingAttachments
+                attachmentUploading: isStagingAttachments,
+                isDraft: false,
+                isRemoteMachineTarget: ThreadFloatingControlLogic.isRemoteMachineThread(threadID)
             )
         )
     }

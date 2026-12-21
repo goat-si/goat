@@ -253,6 +253,26 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
         notifyWorkspaceChanged(); return details.map(Self.projectOption)
     }
 
+    public func deleteAttachmentUpload(transportEnvironmentId: String, attachmentId: String) async throws {
+        let trimmedAttachmentID = attachmentId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedAttachmentID.isEmpty else { return }
+        let envID = try requireExplicitEnvironmentID(transportEnvironmentId)
+        do {
+            _ = try await performCanonicalRPCWithStructuredError(
+                environmentID: envID,
+                method: "delete_attachment_upload",
+                paramsJSON: LiveGoatCoreClientProjections.encodeJSON(["attachmentId": trimmedAttachmentID]),
+                clientRequestID: UUID().uuidString
+            )
+        } catch let err as LiveStructuredRPCError {
+            let reason = err.reason.lowercased()
+            if reason == "attachment_not_found" || reason == "not_found" {
+                return
+            }
+            throw GoatCoreError.rpcFailure(message: err.message)
+        }
+    }
+
     public func startFleetThread(_ request: NewTaskFleetStartRequest) async throws -> GoatThreadRef {
         let transportEnvID = try requireExplicitEnvironmentID(request.transportEnvironmentId), remoteNodeID = try requireExplicitEnvironmentID(request.environmentId)
         let remoteLabel = frames.catalog.fleetPeer(nodeID: remoteNodeID, connectedTransports: lock.withLock { Set(socketIDByEnv.keys) })?.label ?? request.machineLabel.trimmedNonEmpty ?? remoteNodeID

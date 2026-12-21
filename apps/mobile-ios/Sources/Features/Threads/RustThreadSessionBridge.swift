@@ -62,6 +62,7 @@ public final class RustThreadSessionBridge: @unchecked Sendable {
 
     private let lock = NSLock()
     private var syncedInboxKeys: Set<TrackedKey> = []
+    private var actionableProposedPlanKeys: Set<SessionKey> = []
     private var openSessionRefCounts: [SessionKey: Int] = [:]
     private var activeSurface: ThreadSessionSurface = .workspace
 
@@ -344,8 +345,34 @@ public final class RustThreadSessionBridge: @unchecked Sendable {
         #endif
     }
 
+    public func setActionableProposedPlan(_ actionable: Bool, environmentID: String, threadID: String) {
+        let key = SessionKey(
+            environmentID: Self.normalizedEnvironmentID(environmentID),
+            threadID: HostScopedThreadID.rawThreadID(from: threadID)
+        )
+        lock.withLock {
+            if actionable {
+                actionableProposedPlanKeys.insert(key)
+            } else {
+                actionableProposedPlanKeys.remove(key)
+            }
+        }
+    }
+
+    public func hasActionableProposedPlan(environmentID: String, threadID: String) -> Bool {
+        let key = SessionKey(
+            environmentID: Self.normalizedEnvironmentID(environmentID),
+            threadID: HostScopedThreadID.rawThreadID(from: threadID)
+        )
+        return lock.withLock { actionableProposedPlanKeys.contains(key) }
+    }
+
     private func upsertInboxItemLocked(_ item: InboxDecisionItem, environmentID: String, nowMs: UInt64) {
         let activityMs = item.createdAt.map { UInt64(max(0, ($0.timeIntervalSince1970 * 1000.0).rounded())) } ?? nowMs
+        let rawThreadID = HostScopedThreadID.rawThreadID(from: item.threadID)
+        let hasPlan = actionableProposedPlanKeys.contains(
+            SessionKey(environmentID: environmentID, threadID: rawThreadID)
+        )
         #if canImport(GoatClientCore)
         let kind: FfiActivityItemKind = switch item.kind {
         case .approval, .handoff, .secret: .approval
@@ -358,7 +385,7 @@ public final class RustThreadSessionBridge: @unchecked Sendable {
             hasPendingUserInput: item.kind == .userInput || item.kind == .decision,
             pendingUserInputAtMs: (item.kind == .userInput || item.kind == .decision) ? activityMs : nil,
             hasPendingSubagentRequest: item.routedToParent,
-            pendingGuestMessageCount: 0, hasActionableProposedPlan: false,
+            pendingGuestMessageCount: 0, hasActionableProposedPlan: hasPlan,
             isRunning: false, isFailed: false, failedAtMs: nil, hasRuntimeError: false,
             isSettled: false, isArchived: false, isPinned: false,
             snoozedAtMs: nil, snoozedUntilMs: nil,
