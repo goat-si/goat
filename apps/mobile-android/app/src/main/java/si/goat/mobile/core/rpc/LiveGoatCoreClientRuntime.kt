@@ -54,6 +54,7 @@ internal class LiveGoatCoreClientRuntime(
     val ioDispatcher: CoroutineDispatcher,
     val clockMs: () -> Long,
     reconnectBaseDelayMs: Long = LiveGoatCoreClientReconnect.DEFAULT_BASE_DELAY_MS,
+    private val cardsCursorStore: si.goat.mobile.core.transport.FleetKeyValueStore? = null,
 ) {
     internal data class AttachedSocket(
         val environmentId: String,
@@ -165,6 +166,7 @@ internal class LiveGoatCoreClientRuntime(
     init {
         frames.onCardsCursorUpdated = { envId, cursorJson ->
             rpcCoordinator.updateSubscriptionCursor(envId, "ws:cards:$envId", cursorJson)
+            persistCardsCursor(envId, cursorJson)
         }
         frames.onThreadCursorUpdated = { transportEnvId, scopedId, cursorJson ->
             rpcCoordinator.updateSubscriptionCursor(transportEnvId, "thread:$scopedId", cursorJson)
@@ -496,6 +498,29 @@ internal class LiveGoatCoreClientRuntime(
 
     fun paintHotShellFromCache() = outboxSync.paintHotShellFromCache()
     fun refreshInboxItems() = outboxSync.refreshInboxItems()
+
+    internal fun ensureCardsBaselineHydratedForCursor(environmentId: String) {
+        if (environmentId.isBlank() || frames.cardsCursorFor(environmentId) != null) return
+        val persisted = cardsCursorStore?.get(cardsCursorKey(environmentId))?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return
+        val cachedRecords = runCatching { bridge.queryShellCards(environmentId = environmentId, limit = 10_000) }
+            .getOrDefault(emptyList())
+        if (cachedRecords.isEmpty()) return
+        val hostsMap = workspaceFlow.value.hosts.associateBy { it.id }
+        val projected = LiveGoatCoreClientProjections.projectShellCards(cachedRecords, hostsMap, clockMs())
+        if (frames.restorePersistedCursorIfBaselinePresent(environmentId, persisted, projected)) {
+            rpcCoordinator.updateSubscriptionCursor(environmentId, "ws:cards:$environmentId", persisted)
+        }
+    }
+
+    private fun persistCardsCursor(environmentId: String, cursorJson: String?) {
+        if (environmentId.isBlank()) return
+        runCatching {
+            cardsCursorStore?.put(cardsCursorKey(environmentId), cursorJson.orEmpty())
+        }
+    }
+
+    private fun cardsCursorKey(environmentId: String): String = "cursor:$environmentId"
 
     fun subscribeOnHost(
         scopeId: String,

@@ -44,7 +44,7 @@ internal class LiveGoatCoreClientCardsStore(
     private val threadModels: LiveThreadModels,
     private val onFleetUpdated: () -> Unit,
     private val onCardsCaughtUpProvider: () -> ((String) -> Unit)?,
-    private val onCardsCursorUpdatedProvider: () -> ((String, String) -> Unit)?,
+    private val onCardsCursorUpdatedProvider: () -> ((String, String?) -> Unit)?,
     private val localNodeIdMapProvider: () -> Map<String, String> = { emptyMap() },
     private val clockMs: () -> Long,
     private val coalesceScope: CoroutineScope?,
@@ -96,6 +96,40 @@ internal class LiveGoatCoreClientCardsStore(
     }
 
     fun cardsCursorFor(environmentId: String): String? = cardsCursorByEnv[environmentId]
+
+    /**
+     * Cold-start cursor restoration matching RN `packages/client-runtime/src/goat2/shellMethod.ts`:
+     * NEVER sends a persisted `after` cursor without a hydrated baseline card set for [environmentId],
+     * because the host replays only deltas after `after` and would otherwise wipe prior cards.
+     */
+    fun restorePersistedCursorIfBaselinePresent(
+        environmentId: String,
+        persistedCursorJson: String?,
+        cachedCards: List<ThreadSummary>,
+    ): Boolean {
+        if (environmentId.isBlank() || persistedCursorJson.isNullOrBlank()) return false
+        if (cardsCursorByEnv.containsKey(environmentId)) return true
+        val restored = synchronized(cardsLock) {
+            val existing = cardsByEnv[environmentId]
+            if (existing != null && existing.isNotEmpty()) {
+                true
+            } else if (cachedCards.isEmpty()) {
+                false
+            } else {
+                val envCards = cardsByEnv.getOrPut(environmentId) { LinkedHashMap(cachedCards.size) }
+                for (card in cachedCards) {
+                    envCards.putIfAbsent(card.id, card)
+                }
+                authoritativeCardEnvs.add(environmentId)
+                cardsDirty = true
+                true
+            }
+        }
+        if (!restored) return false
+        cardsCursorByEnv[environmentId] = persistedCursorJson
+        schedulePublishCards()
+        return true
+    }
 
     fun hasAuthoritativeCards(): Boolean = synchronized(cardsLock) { authoritativeCardEnvs.isNotEmpty() }
 
@@ -177,6 +211,7 @@ internal class LiveGoatCoreClientCardsStore(
             paginationDirty = true
         }
         cardsCursorByEnv.remove(environmentId)
+        onCardsCursorUpdatedProvider()?.invoke(environmentId, null)
         _projectsVersion.value += 1L
         val removedNodes = remoteCardHubByNodeId.entries.filter { it.value.first == environmentId }.map { it.key }
         removedNodes.forEach {
@@ -317,22 +352,23 @@ internal class LiveGoatCoreClientCardsStore(
         }
         if (remoteNodeId.isEmpty()) {
             cardsCursorByEnv.remove(environmentId)
+            onCardsCursorUpdatedProvider()?.invoke(environmentId, null)
         } else {
             cardsCursorByEnv[environmentId]?.let { existing ->
-                cardsCursorByEnv[environmentId] =
-                    LiveGoatCoreClientCardMetadata.dropRemoteFromCardCursor(existing, remoteNodeId)
+                val updated = LiveGoatCoreClientCardMetadata.dropRemoteFromCardCursor(existing, remoteNodeId)
+                cardsCursorByEnv[environmentId] = updated
+                onCardsCursorUpdatedProvider()?.invoke(environmentId, updated)
             }
         }
         schedulePublishCards()
     }
 
     fun upsertCards(environmentId: String, cards: List<JSONObject>) {
-        val hostsById = workspaceFlow.value.hosts.associateBy { it.id }
-        val defaultEnvName = hostsById[environmentId]?.name
+        val defaultEnvName = workspaceFlow.value.hosts.firstOrNull { it.id == environmentId }?.name
             ?: workspaceFlow.value.activeEnvironmentName
             ?: environmentId
         val nowMs = clockMs()
-        val settledThreadIds = ArrayList<String>()
+        var settledThreadIds: ArrayList<String>? = null
         synchronized(cardsLock) {
             authoritativeCardEnvs.add(environmentId)
             val envCards = cardsByEnv.getOrPut(environmentId) { LinkedHashMap() }
@@ -378,11 +414,13 @@ internal class LiveGoatCoreClientCardsStore(
                     pinOrderKeyByScopedId.remove(parsed.first.id)
                 }
                 parsed.second?.let { cardProjectIdByScopedId[parsed.first.id] = it }
-                if (!parsed.first.isRunning) settledThreadIds.add(parsed.first.id)
+                if (!parsed.first.isRunning && threadFlows.containsKey(parsed.first.id)) {
+                    (settledThreadIds ?: ArrayList<String>(4).also { settledThreadIds = it }).add(parsed.first.id)
+                }
             }
             if (cards.isNotEmpty()) cardsDirty = true
         }
-        for (scopedId in settledThreadIds) {
+        settledThreadIds?.forEach { scopedId ->
             threadFlows[scopedId]?.update { current ->
                 if (current == null) return@update null
                 val hasOpenBoundary = current.runBoundaries.any { it.finishedAtEpochMs == null }
@@ -487,7 +525,11 @@ internal class LiveGoatCoreClientCardsStore(
         }
         synchronized(cardsLock) {
             if (cardsPublishJob?.isActive == true) return
-            val delayMs = cardsPublishDebounceMs
+            val delayMs = if (resettingCardEnvs.isNotEmpty()) {
+                maxOf(cardsPublishDebounceMs, RESET_BURST_PUBLISH_DEBOUNCE_MS)
+            } else {
+                cardsPublishDebounceMs
+            }
             cardsPublishJob = scope.launch {
                 if (coalesceYieldOnly) yield() else if (delayMs > 0L) delay(delayMs)
                 flushCardsNow(forceIfDirtyOnly = true)
@@ -612,5 +654,10 @@ internal class LiveGoatCoreClientCardsStore(
             base.put("remotes", arr)
         }
         return base.toString()
+    }
+
+    companion object {
+        /** Matches RN `CARD_UPDATE_BATCH_MS = 250` during active reset bursts so 10k-card streams never sort every 48ms. */
+        private const val RESET_BURST_PUBLISH_DEBOUNCE_MS: Long = 250L
     }
 }

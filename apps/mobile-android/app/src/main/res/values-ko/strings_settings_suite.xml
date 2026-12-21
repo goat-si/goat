@@ -76,9 +76,19 @@
     <string name="settings_suite_scope_all_connected_envs">연결된 모든 환경</string>
     <string name="settings_suite_scope_all_projects">모든 프로젝트</string>
     <string name="settings_suite_checklist_header">설정 체크리스트</string>
+    <string name="settings_suite_checklist_progress">%2$d개 중 %1$d개 완료</string>
     <string name="settings_suite_checklist_show">체크리스트 보기</string>
     <string name="settings_suite_checklist_hide">체크리스트 숨기기</string>
     <string name="settings_suite_checklist_reset">진행 상태 초기화</string>
+    <string name="settings_suite_checklist_step_pair_title">컴퓨터 페어링</string>
+    <string name="settings_suite_checklist_step_pair_desc">컴퓨터의 GOAT에서 QR 코드를 스캔하거나 링크를 붙여넣으세요.</string>
+    <string name="settings_suite_checklist_step_verify_title">실시간 연결 확인</string>
+    <string name="settings_suite_checklist_step_verify_desc">페어링된 컴퓨터가 온라인 상태이며 연결 가능한지 확인하세요.</string>
+    <string name="settings_suite_checklist_step_notifications_title">알림 켜기</string>
+    <string name="settings_suite_checklist_step_notifications_desc">에이전트가 작업을 완료하거나 입력이 필요할 때 알림을 받으세요.</string>
+    <string name="settings_suite_checklist_status_pending">설정 안 됨</string>
+    <string name="settings_suite_checklist_status_attention">확인 필요</string>
+    <string name="settings_suite_checklist_status_skipped">건너뜀</string>
     <string name="settings_suite_system_default">시스템 기본값</string>
     <string name="settings_suite_none">없음</string>
 

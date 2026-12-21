@@ -29,8 +29,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import si.goat.mobile.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -71,6 +73,8 @@ import si.goat.mobile.designsystem.theme.GoatTheme
 internal enum class ThreadsListItemContentType {
     FEEDBACK,
     PENDING_DRAFTS,
+    BOTS_FOLD_HEADER,
+    BOTS_FOLD_ROW,
     PRIORITY_HEADER,
     THREADS_DIVIDER,
     PENDING_ROW,
@@ -83,6 +87,8 @@ internal enum class ThreadsListItemContentType {
 }
 
 internal fun threadListV2ContentType(entry: ThreadListV2Entry): ThreadsListItemContentType = when (entry) {
+    is ThreadListV2Entry.BotsFoldHeader -> ThreadsListItemContentType.BOTS_FOLD_HEADER
+    is ThreadListV2Entry.BotsFoldRow -> ThreadsListItemContentType.BOTS_FOLD_ROW
     is ThreadListV2Entry.PriorityHeader -> ThreadsListItemContentType.PRIORITY_HEADER
     is ThreadListV2Entry.ThreadsDivider -> ThreadsListItemContentType.THREADS_DIVIDER
     is ThreadListV2Entry.PendingRow -> ThreadsListItemContentType.PENDING_ROW
@@ -523,13 +529,25 @@ fun ThreadsScreen(
                             contentType = ::threadListV2ContentType,
                         ) { entry ->
                             when (entry) {
+                                is ThreadListV2Entry.BotsFoldHeader -> ThreadListV2BotsFoldHeader(
+                                    entry = entry,
+                                    onToggle = activeViewModel::toggleBotsFold,
+                                )
+
+                                is ThreadListV2Entry.BotsFoldRow -> ThreadListV2BotsFoldRow(
+                                    entry = entry,
+                                    onOpenThread = { onOpenThreadByRef(entry.thread.environmentId, entry.thread.id) },
+                                )
+
                                 is ThreadListV2Entry.PriorityHeader -> ThreadListV2PriorityHeader(
                                     entry = entry,
                                     onMarkAllRead = activeViewModel::markAllPriorityRead,
                                     onClearRead = activeViewModel::clearReadPriority,
                                 )
 
-                                is ThreadListV2Entry.ThreadsDivider -> GoatListSectionHeader(label = "Threads")
+                                is ThreadListV2Entry.ThreadsDivider -> GoatListSectionHeader(
+                                    label = stringResource(R.string.threads_section_threads),
+                                )
 
                                 is ThreadListV2Entry.PendingRow -> {
                                     val onSelectThisDraft = remember(entry.draft, onSelectPendingDraft) {

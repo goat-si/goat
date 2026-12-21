@@ -350,12 +350,13 @@ internal class LiveHostRpcSessionCoordinator(
         desiredByEnv[environmentId]?.get(scopeId)?.bridgeSubscriptionId = subscriptionId
     }
 
-    fun updateSubscriptionCursor(environmentId: String, scopeId: String, cursor: String) = synchronized(lock) {
+    fun updateSubscriptionCursor(environmentId: String, scopeId: String, cursor: String?) = synchronized(lock) {
         val sub = desiredByEnv[environmentId]?.get(scopeId) ?: return@synchronized
-        sub.cursor = cursor
-        if (sub.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS && cursor.isNotBlank()) {
+        val normalized = cursor?.takeIf { it.isNotBlank() }
+        sub.cursor = normalized
+        if (sub.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS) {
             sub.paramsJson = LiveGoatCoreClientRuntimeRouting.buildSubscribeCardsParams(
-                cursor = cursor,
+                cursor = normalized,
                 existingParamsJson = sub.paramsJson,
             ).toString()
         }

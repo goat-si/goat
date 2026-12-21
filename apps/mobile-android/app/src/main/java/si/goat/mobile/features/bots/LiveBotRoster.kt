@@ -441,6 +441,11 @@ internal class LiveBotRoster(
             fetchRemoteHubBots(id, host.name, readyHub.first, force = true)
             return CoreActionResult.Accepted
         }
+        val attached = runtime.resolveAttachedSocket(id)
+        if (attached != null) {
+            runtime.onHostConnected(attached)
+            return CoreActionResult.Accepted
+        }
         return reconnect(id)
     }
 
