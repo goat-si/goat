@@ -192,6 +192,9 @@ public final class SettingsScheduledTasksModel {
         pendingFlushReads.removeAll { $0.0.id == environmentID }
         inFlightEnvironments.remove(environmentID)
         _ = nextRefreshGeneration(for: environmentID)
+        if case .loading = states[environmentID] {
+            states[environmentID] = .failed(GoatL10n.string(.errorComputerOffline))
+        }
         dropCapabilityFailClosed(for: environmentID)
     }
 
@@ -353,8 +356,8 @@ public final class SettingsScheduledTasksModel {
     private func finishBatch(_ reads: [(SettingsScheduledTasksTarget, Int)]) async {
         guard !reads.isEmpty else { return }
         let maxConcurrent = min(Self.maxConcurrentRefreshes, reads.count)
+        var index = 0
         await withTaskGroup(of: Void.self) { group in
-            var index = 0
             func enqueueNext() {
                 guard index < reads.count else { return }
                 let (target, generation) = reads[index]
@@ -368,6 +371,23 @@ public final class SettingsScheduledTasksModel {
                 if Task.isCancelled { break }
                 enqueueNext()
             }
+        }
+        while index < reads.count {
+            let (target, generation) = reads[index]
+            index += 1
+            finalizeIncompleteRefreshIfCurrent(target, generation: generation)
+        }
+    }
+
+    private func finalizeIncompleteRefreshIfCurrent(
+        _ target: SettingsScheduledTasksTarget,
+        generation: Int
+    ) {
+        guard refreshGenerations[target.id] == generation else { return }
+        inFlightEnvironments.remove(target.id)
+        if case .loading = states[target.id] {
+            lastFailureAtByEnv[target.id] = Date()
+            states[target.id] = .failed(GoatL10n.string(.errorRequestTimedOut))
         }
     }
 
@@ -387,9 +407,7 @@ public final class SettingsScheduledTasksModel {
 
     private func finishRefresh(_ target: SettingsScheduledTasksTarget, generation: Int) async {
         defer {
-            if refreshGenerations[target.id] == generation {
-                inFlightEnvironments.remove(target.id)
-            }
+            finalizeIncompleteRefreshIfCurrent(target, generation: generation)
         }
         guard refreshGenerations[target.id] == generation, !Task.isCancelled else { return }
         do {

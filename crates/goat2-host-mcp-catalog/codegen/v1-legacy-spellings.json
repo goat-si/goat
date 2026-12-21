@@ -179,7 +179,6 @@
     "goat_thread_configuration_read",
     "goat_thread_configure",
     "goat_thread_create_many",
-    "goat_thread_delete",
     "goat_thread_handoff_host",
     "goat_thread_lifecycle_receipt",
     "goat_thread_replication_set",

@@ -75,7 +75,7 @@ public final class WorkspaceViewModel {
         get { selectedThreadRef.flatMap { $0.environmentId.isEmpty ? nil : $0.environmentId } }
         set { if newValue == nil { closeSelectedThread() } }
     }
-    public private(set) var activePairingViewModel: PairingViewModel?
+    public internal(set) var activePairingViewModel: PairingViewModel?
     public var isMachinePickerPresented: Bool = false
     /// Set by the Library tab: a pick in the Machines sheet opened from Library stays Library's own
     /// (`LibraryTabScreen.tsx:154-185`) and does not change the shared machine.
@@ -177,6 +177,7 @@ public final class WorkspaceViewModel {
     @ObservationIgnored private var memoryWarningObserver: LiveNotificationToken?
     @ObservationIgnored private var backgroundObserver: LiveNotificationToken?
     @ObservationIgnored private let coldStartHotShellStore: NativeHotShellSnapshotStore?
+    @ObservationIgnored private var hotShellHydrationTask: Task<Void, Never>?
     @ObservationIgnored internal var perfSnapshotApplyCount: Int = 0
     @ObservationIgnored internal var perfSnapshotSkippedIdenticalCount: Int = 0
 
@@ -189,7 +190,8 @@ public final class WorkspaceViewModel {
         biometricAuthorizer: (any BiometricApprovalAuthorizer)? = nil,
         navigator: GoatNavigator? = nil,
         fleetUI: FleetUIStore? = nil,
-        hotShellStore: NativeHotShellSnapshotStore? = nil
+        hotShellStore: NativeHotShellSnapshotStore? = nil,
+        deferHotShellHydration: Bool = (Bundle.main.bundleURL.pathExtension == "app")
     ) {
         let explicitGate = cutoverGate ?? migrator.map { BootstrapCutoverGate(migrator: $0) }
         if let existingGated = client as? CutoverGatedGoatCoreClient {
@@ -263,30 +265,78 @@ public final class WorkspaceViewModel {
         self.backgroundObserver = LiveNotificationToken(bgToken)
         #endif
 
-        // Cold-start hot-shell hydration: if a persisted hot-shell snapshot exists and cutover allows
-        // client startup (or DeferredLiveGoatCoreClient wraps a returning post-cutover app cache),
-        // pre-populate domain slices synchronously without opening SQLite or Keychain so Frame 0
-        // renders cached machines, threads, and bots immediately instead of an offline empty state.
-        hydrateFromHotShellIfAvailable()
+        // Cold-start hot-shell hydration: in production app launches, hop off MainActor with a
+        // generation guard so 21+ hosts and disk JSON reads never stall MainActor on Frame 0.
+        if deferHotShellHydration {
+            scheduleHotShellHydrationOffMainActor(expectedGeneration: workspaceGeneration)
+        } else {
+            hydrateFromHotShellIfAvailable()
+        }
     }
 
     private func hydrateFromHotShellIfAvailable() {
         guard !isBlockedByCutover, _latestSnapshot == nil else { return }
-        if let liveClient = Self.unwrapReadyLiveClient(self.client),
-           let cachedHotShell = liveClient.cachedHotShellWorkspaceSnapshot() {
-            applySnapshot(cachedHotShell, previousMachineID: nil)
-            didHydrateFromHotShell = true
-            return
-        }
-        if Self.isDeferredLiveClient(self.client),
-           let store = coldStartHotShellStore,
-           let cachedHotShell = store.readSync()?.toColdWorkspaceSnapshot() {
+        if let cachedHotShell = Self.readHotShellSnapshot(
+            client: client,
+            coldStartHotShellStore: coldStartHotShellStore
+        ) {
             applySnapshot(cachedHotShell, previousMachineID: nil)
             didHydrateFromHotShell = true
         }
     }
 
-    private static func unwrapReadyLiveClient(_ client: any GoatCoreClientProtocol) -> LiveGoatCoreClient? {
+    private func scheduleHotShellHydrationOffMainActor(expectedGeneration: UInt64) {
+        guard !isBlockedByCutover, _latestSnapshot == nil else { return }
+        let client = self.client
+        let store = self.coldStartHotShellStore
+        hotShellHydrationTask?.cancel()
+        hotShellHydrationTask = Task { @MainActor [weak self] in
+            let cachedHotShell = try? await Self.loadOffMainActor {
+                Self.readHotShellSnapshot(client: client, coldStartHotShellStore: store)
+            }
+            guard let self,
+                  !Task.isCancelled,
+                  self.workspaceGeneration == expectedGeneration,
+                  !self.isBlockedByCutover,
+                  self._latestSnapshot == nil,
+                  let cachedHotShell else {
+                return
+            }
+            self.applySnapshot(cachedHotShell, previousMachineID: nil)
+            self.didHydrateFromHotShell = true
+        }
+    }
+
+    private nonisolated static func readHotShellSnapshot(
+        client: any GoatCoreClientProtocol,
+        coldStartHotShellStore: NativeHotShellSnapshotStore?
+    ) -> WorkspaceSnapshot? {
+        if let liveClient = unwrapReadyLiveClient(client),
+           let cachedHotShell = liveClient.cachedHotShellWorkspaceSnapshot() {
+            return cachedHotShell
+        }
+        if isDeferredLiveClient(client),
+           let store = coldStartHotShellStore,
+           let cachedHotShell = store.readSync()?.toColdWorkspaceSnapshot() {
+            return cachedHotShell
+        }
+        return nil
+    }
+
+    private nonisolated static func loadOffMainActor<T: Sendable>(
+        _ operation: @escaping @Sendable () async throws -> T
+    ) async throws -> T {
+        let worker = Task.detached(priority: .userInitiated) {
+            try await operation()
+        }
+        return try await withTaskCancellationHandler {
+            try await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
+    }
+
+    private nonisolated static func unwrapReadyLiveClient(_ client: any GoatCoreClientProtocol) -> LiveGoatCoreClient? {
         if let live = client as? LiveGoatCoreClient {
             return live
         }
@@ -300,7 +350,7 @@ public final class WorkspaceViewModel {
         return nil
     }
 
-    private static func isDeferredLiveClient(_ client: any GoatCoreClientProtocol) -> Bool {
+    private nonisolated static func isDeferredLiveClient(_ client: any GoatCoreClientProtocol) -> Bool {
         if client is DeferredLiveGoatCoreClient {
             return true
         }
@@ -495,7 +545,6 @@ public final class WorkspaceViewModel {
     public func refresh() async {
         workspaceGeneration &+= 1
         let requestGen = workspaceGeneration
-        let previousMachineID = _latestSnapshot?.activeMachine?.id
 
         if loadPhase == .idle {
             loadPhase = .loading
@@ -523,11 +572,24 @@ public final class WorkspaceViewModel {
                     return
                 }
             }
-            // If cutover just completed and we have no snapshot yet, hydrate synchronously from
+            // If cutover just completed and we have no snapshot yet, hydrate off MainActor from
             // `hot-shell-v1.json` before `loadWorkspaceSnapshot()` begins socket connects/bot grace.
-            hydrateFromHotShellIfAvailable()
-            let next = try await client.loadWorkspaceSnapshot()
+            if _latestSnapshot == nil, !isBlockedByCutover {
+                let clientRef = self.client
+                let storeRef = self.coldStartHotShellStore
+                if let cachedHotShell = try? await Self.loadOffMainActor({
+                    Self.readHotShellSnapshot(client: clientRef, coldStartHotShellStore: storeRef)
+                }), requestGen == workspaceGeneration, _latestSnapshot == nil {
+                    applySnapshot(cachedHotShell, previousMachineID: nil)
+                    didHydrateFromHotShell = true
+                }
+            }
+            let clientRef = self.client
+            let next = try await Self.loadOffMainActor {
+                try await clientRef.loadWorkspaceSnapshot()
+            }
             guard requestGen == workspaceGeneration else { return }
+            let previousMachineID = _latestSnapshot?.activeMachine?.id
             applySnapshot(next, previousMachineID: previousMachineID)
             didHydrateFromHotShell = false
         } catch is CancellationError {
@@ -570,7 +632,10 @@ public final class WorkspaceViewModel {
         let requestGen = workspaceGeneration
         let previousMachineID = snapshot?.activeMachine?.id
         do {
-            let next = try await client.selectMachine(id: id)
+            let clientRef = self.client
+            let next = try await Self.loadOffMainActor {
+                try await clientRef.selectMachine(id: id)
+            }
             guard requestGen == workspaceGeneration else { return }
             applySnapshot(next, previousMachineID: previousMachineID)
             isMachinePickerPresented = false
@@ -584,126 +649,6 @@ public final class WorkspaceViewModel {
                 setFailedPhase(error.localizedDescription)
             }
         }
-    }
-
-    /// Resolves the canonical machine ID for a bot or thread:
-    /// 1) Exact `(botHost, threadID)` match (disambiguates duplicate thread IDs across hosts).
-    /// 2) Unique known thread owner in `snapshot.threads` (e.g. a bot linking to a unique thread on another host).
-    /// 3) Canonical machine ID matching `bot.machineID`.
-    /// 4) Active machine fallback.
-    public func resolvedMachineID(for bot: BotRosterItem, threadID: String? = nil) -> String? {
-        let matchedBotMachineID = snapshot?.machines.first(where: { $0.id == bot.machineID })?.id
-            ?? snapshot?.machines.first(where: { $0.name == bot.machineID })?.id
-
-        if let threadID {
-            let matchingThreads = snapshot?.threads.filter { $0.id == threadID } ?? []
-            if let hostScoped = matchingThreads.first(where: { thread in
-                if let matchedBotMachineID, thread.machineID == matchedBotMachineID {
-                    return true
-                }
-                return thread.machineID == bot.machineID
-            }), !hostScoped.machineID.isEmpty {
-                return canonicalMachineID(for: hostScoped.machineID)
-            }
-            if matchingThreads.count == 1, !matchingThreads[0].machineID.isEmpty {
-                return canonicalMachineID(for: matchingThreads[0].machineID)
-            }
-        }
-        if let matchedBotMachineID {
-            return matchedBotMachineID
-        }
-        return snapshot?.activeMachine?.id
-    }
-
-    /// Opens a newly launched thread only if the user did not switch tabs, active machine,
-    /// or open another thread (including the same thread ID on a different host) while
-    /// post-launch refresh calls were awaiting.
-    @discardableResult
-    public func openLaunchedThreadIfContextUnchanged(
-        _ created: ThreadSummary,
-        expectedTab: WorkspaceTab,
-        expectedActiveMachineID: String?,
-        expectedSelectedThreadID: String?,
-        expectedSelectedThreadMachineID: String? = nil
-    ) -> Bool {
-        guard selectedTab == expectedTab,
-              snapshot?.activeMachine?.id == expectedActiveMachineID,
-              selectedThreadID == expectedSelectedThreadID,
-              selectedThreadMachineID == expectedSelectedThreadMachineID else {
-            return false
-        }
-        openThread(id: created.id, machineID: created.machineID)
-        return true
-    }
-
-    public func openThread(id: String, machineID: String? = nil) {
-        let machine: String?
-        if let explicit = machineID, !explicit.isEmpty {
-            if let snapshot, !snapshot.machines.contains(where: { $0.id == explicit }) {
-                if let threadMachineID = snapshot.threads.first(where: { $0.id == id })?.machineID,
-                   snapshot.machines.contains(where: { $0.id == threadMachineID }) {
-                    machine = threadMachineID
-                } else if let byName = snapshot.machines.first(where: { $0.name == explicit }) {
-                    machine = byName.id
-                } else {
-                    machine = explicit
-                }
-            } else {
-                machine = explicit
-            }
-        } else {
-            let inferred = snapshot?.threads.first(where: { $0.id == id })?.machineID
-                ?? snapshot?.activeMachine?.id
-            machine = inferred.map(canonicalMachineID(for:))
-        }
-        // RN's Bots, Threads and Inbox rows open a thread with `selectWorkspaceDetail`: it becomes the workspace
-        // page (phone push, iPad detail column) and Threads is selected underneath (`AdaptiveWorkspaceLayout.tsx:478-499`).
-        let route = GoatRoute.thread(.existing(GoatThreadRef(environmentId: machine ?? "", threadId: id)))
-        navigator.selectDetail(route)
-    }
-
-    /// Removes the selected thread (and anything pushed above it) from the workspace stack.
-    public func closeSelectedThread() {
-        if let index = navigator.path.firstIndex(where: { $0.name == .thread }) {
-            navigator.path.removeSubrange(index...)
-        }
-    }
-
-    /// Opens Add Environment (RN `SettingsEnvironmentNew`, a card) with the route's intent. The page is drawn
-    /// by the registration in `GoatAppDestinations`; without it (unit tests) only the pairing model is created.
-    /// From a tab (the Machines sheet's Pair a machine, empty states) RN calls `openSettings`, which opens the page
-    /// under the Settings tab (`BotsTabScreen.tsx:966`, `settings-navigation.ts:120-127`); inside Settings the card is
-    /// pushed on the Settings stack.
-    public func presentPairing(route: AddEnvironmentRoute = AddEnvironmentRoute()) {
-        guard !isBlockedByCutover else { return }
-        if activePairingViewModel == nil {
-            activePairingViewModel = PairingViewModel(client: client, identity: identity, route: route)
-        }
-        guard navigator.canOpen(.settingsEnvironmentNew),
-              navigator.path.last?.name != .settingsEnvironmentNew,
-              let page = GoatRoute.settingsPageRoute(.settingsEnvironmentNew, GoatRouteParams(route.settingsParams))
-        else { return }
-        // From a tab RN calls openSettings (the Settings tab with this page); inside Settings it pushes.
-        if navigator.isSettingsOpen {
-            navigator.navigate(page)
-        } else {
-            navigator.openSettings(page)
-        }
-    }
-
-    public func dismissPairing() {
-        activePairingViewModel = nil
-    }
-
-    private func canonicalMachineID(for candidate: String) -> String {
-        guard let machines = snapshot?.machines else { return candidate }
-        if machines.contains(where: { $0.id == candidate }) {
-            return candidate
-        }
-        if let matchedByName = machines.first(where: { $0.name == candidate }) {
-            return matchedByName.id
-        }
-        return candidate
     }
 
     private func applySnapshot(_ next: WorkspaceSnapshot, previousMachineID: String?) {
@@ -734,7 +679,7 @@ public final class WorkspaceViewModel {
 
         let validMachineIDs = Set(next.machines.map(\.id))
         let nextMachineID = next.activeMachine?.id
-        if previousMachineID != nextMachineID {
+        if let previousMachineID, previousMachineID != nextMachineID {
             selectedThreadID = nil
             selectedThreadMachineID = nil
         } else if let selectedMachine = selectedThreadMachineID, !validMachineIDs.contains(selectedMachine) {

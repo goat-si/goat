@@ -33,6 +33,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import si.goat.mobile.R
 import si.goat.mobile.core.media.ArtifactRecord
 import si.goat.mobile.core.media.GoatRichContentHost
@@ -138,8 +140,10 @@ internal suspend fun loadInitialArtifact(
     onStatus: (InitialLoadStatus) -> Unit,
     onArtifact: (ArtifactRecord) -> Unit,
 ) {
-    val cached = cache.readDetail(args.artifactId)?.value?.artifact
-        ?: cache.readList()?.value?.firstOrNull { it.artifactId == args.artifactId }
+    val cached = withContext(Dispatchers.IO) {
+        cache.readDetail(args.artifactId)?.value?.artifact
+            ?: cache.readList()?.value?.firstOrNull { it.artifactId == args.artifactId }
+    }
     if (cached != null) {
         onArtifact(cached)
         return
@@ -154,7 +158,7 @@ internal suspend fun loadInitialArtifact(
     when (result) {
         is HostCallResult.Success -> onArtifact(result.value.artifact)
         is HostCallResult.Failure -> {
-            if (result.error.isDenied) cache.clear()
+            if (result.error.isDenied) withContext(Dispatchers.IO) { cache.clear() }
             onStatus(InitialLoadStatus.FAILED)
         }
     }

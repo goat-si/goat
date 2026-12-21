@@ -1,11 +1,15 @@
 package si.goat.mobile.features.prs.list
 
 import android.content.Context
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import si.goat.mobile.features.prs.data.PullRequestInvolvement
 import si.goat.mobile.features.prs.data.PullRequestListFilters
 import si.goat.mobile.features.prs.data.PullRequestListState
@@ -271,6 +275,7 @@ class InMemoryPullRequestListPreferencesStore(
 class SharedPreferencesPullRequestListPreferencesStore(
     context: Context,
     prefsName: String = DEFAULT_PREFS_NAME,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : PullRequestListPreferencesStore {
     private val prefs = context.applicationContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
     private val mutex = Mutex()
@@ -317,23 +322,30 @@ class SharedPreferencesPullRequestListPreferencesStore(
     override suspend fun applySavedView(view: PullRequestSavedView): Result<Unit> =
         updateListFilters { current -> pullRequestSavedViewPreferences(current, view) }
 
-    private fun persist(
+    private suspend fun persist(
         preferences: PullRequestListPreferences,
         views: List<PullRequestSavedView>,
         status: SavedViewsStatus?,
         nextVisible: List<PullRequestSavedView>,
         nextOverflow: List<PullRequestSavedView>,
     ): Result<Unit> {
-        val encoded = PullRequestListPreferencesCodec.encode(preferences, views)
-        val committed = prefs.edit().putString(KEY_PAYLOAD, encoded).commit()
-        if (!committed) return Result.failure(IllegalStateException("SharedPreferences commit failed"))
-        overflowTail = nextOverflow
-        _state.value = PullRequestListPreferencesState(
-            preferences = preferences,
-            savedViews = nextVisible,
-            savedViewsStatus = status,
-            ready = true,
-        )
+        try {
+            withContext(ioDispatcher) {
+                val encoded = PullRequestListPreferencesCodec.encode(preferences, views)
+                prefs.edit().putString(KEY_PAYLOAD, encoded).apply()
+                overflowTail = nextOverflow
+                _state.value = PullRequestListPreferencesState(
+                    preferences = preferences,
+                    savedViews = nextVisible,
+                    savedViewsStatus = status,
+                    ready = true,
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
         return Result.success(Unit)
     }
 

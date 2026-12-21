@@ -82,7 +82,7 @@ internal class LiveGoatCoreClientHostConnector(
             runtime.paintHotShellFromCache()
             // First wave (active host + up to 3 peers) dials immediately; larger fleets stagger in waves
             // so 21+ paired machines never burst Pen socket handshakes simultaneously.
-            hosts.forEachIndexed { index, host ->
+            hosts.filter { it.isEnabled }.forEachIndexed { index, host ->
                 val staggerMs = LiveGoatCoreClientReconnect.computeWaveStaggerDelayMs(index)
                 if (staggerMs <= 0L) {
                     tryDial(host)
@@ -90,7 +90,7 @@ internal class LiveGoatCoreClientHostConnector(
                     runtime.scope.launch {
                         delay(staggerMs)
                         if (isVisible() &&
-                            pairing.getHost(host.environmentId) != null &&
+                            pairing.getHost(host.environmentId)?.isEnabled == true &&
                             !runtime.isConnected(host.environmentId) &&
                             !runtime.hasPendingSocket(host.environmentId) &&
                             !runtime.reconnect.isUserDisconnected(host.environmentId) &&
@@ -204,6 +204,97 @@ internal class LiveGoatCoreClientHostConnector(
         return CoreActionResult.Accepted
     }
 
+    suspend fun setHostEnabled(hostId: String, enabled: Boolean): CoreActionResult {
+        val pairing = pairingControllerProvider()
+        if (pairing.getHost(hostId) == null) {
+            return CoreActionResult.Rejected("Unknown host '$hostId'.")
+        }
+        try {
+            pairing.setHostEnabled(hostId, enabled)
+        } catch (failure: HostStorageFailure) {
+            return CoreActionResult.Unavailable(failure.message.orEmpty())
+        }
+        return if (enabled) {
+            reconnectHostById(hostId)
+        } else {
+            disconnectHost(hostId)
+        }
+    }
+
+    suspend fun updateHost(hostId: String, label: String, url: String): CoreActionResult {
+        val cleanLabel = label.trim()
+        if (cleanLabel.isEmpty()) return CoreActionResult.Rejected("Enter a machine label.")
+        val pairing = pairingControllerProvider()
+        val urlCheck = LiveGoatCoreClientPairing.validateHostUrl(url, pairing.compiledRelaysForParsing())
+        if (urlCheck is LiveGoatCoreClientPairing.HostUrlValidation.Invalid) {
+            return CoreActionResult.Rejected(urlCheck.reason)
+        }
+        if (pairing.getHost(hostId) == null) {
+            return CoreActionResult.Rejected("Unknown host '$hostId'.")
+        }
+        try {
+            pairing.updateHost(hostId, cleanLabel, url)
+        } catch (failure: HostStorageFailure) {
+            return CoreActionResult.Unavailable(failure.message.orEmpty())
+        } catch (invalid: IllegalArgumentException) {
+            return CoreActionResult.Rejected(invalid.message ?: "Invalid host address.")
+        }
+        runtime.rebuildHostList()
+        return CoreActionResult.Accepted
+    }
+
+    fun addHostDirectAddress(hostId: String, address: String): CoreActionResult {
+        val clean = address.trim()
+        LiveGoatCoreClientPairing.validateDirectAddress(clean)?.let { reason ->
+            return CoreActionResult.Rejected(reason)
+        }
+        val pairing = pairingControllerProvider()
+        val existing = pairing.getHost(hostId) ?: return CoreActionResult.Rejected("Unknown host '$hostId'.")
+        if (existing.direct.any { it.equals(clean, ignoreCase = true) }) {
+            return CoreActionResult.Rejected("That address is already saved.")
+        }
+        return try {
+            pairing.addDirectAddress(hostId, clean)
+            runtime.rebuildHostList()
+            CoreActionResult.Accepted
+        } catch (failure: HostStorageFailure) {
+            CoreActionResult.Unavailable(failure.message.orEmpty())
+        }
+    }
+
+    fun removeHostDirectAddress(hostId: String, address: String): CoreActionResult {
+        val pairing = pairingControllerProvider()
+        if (pairing.getHost(hostId) == null) return CoreActionResult.Rejected("Unknown host '$hostId'.")
+        return try {
+            pairing.removeDirectAddress(hostId, address)
+            runtime.rebuildHostList()
+            CoreActionResult.Accepted
+        } catch (failure: HostStorageFailure) {
+            CoreActionResult.Unavailable(failure.message.orEmpty())
+        }
+    }
+
+    fun dependentPeerLabelsForHub(hubEnvironmentId: String): List<String> {
+        val otherPairedIds = pairingControllerProvider().allHosts()
+            .filter { it.environmentId != hubEnvironmentId }
+            .flatMapTo(HashSet()) { listOf(it.environmentId, it.nodeId) }
+        val allFleet = runtime.frames.fleetState.allMachines().filterNot { it.isLocalHub }
+        val reachableElsewhere = allFleet
+            .filter { it.hubEnvironmentId != hubEnvironmentId }
+            .flatMapTo(HashSet()) { rec -> listOfNotNull(rec.nodeId, rec.penNodeId.takeIf { it.isNotBlank() }) }
+        val seen = LinkedHashSet<String>()
+        val labels = mutableListOf<String>()
+        for (peer in allFleet) {
+            if (peer.hubEnvironmentId != hubEnvironmentId) continue
+            val peerIds = listOfNotNull(peer.nodeId, peer.penNodeId.takeIf { it.isNotBlank() })
+            if (peerIds.any { it in otherPairedIds || it in reachableElsewhere }) continue
+            if (seen.add(peer.nodeId)) {
+                labels.add(peer.name.ifBlank { peer.nodeId })
+            }
+        }
+        return labels
+    }
+
     fun buildPairingHost(
         workspace: StateFlow<WorkspaceSnapshot>,
         cloudAuth: LiveCloudAuthAndQrController,
@@ -217,6 +308,9 @@ internal class LiveGoatCoreClientHostConnector(
         onSelectHost = ::switchActiveHost,
         onReconnectHost = ::reconnectHostById,
         onForgetHost = ::removeHost,
+        onSetEnvironmentEnabled = ::setHostEnabled,
+        onUpdateEnvironment = ::updateHost,
+        fleetDependentsProvider = ::dependentPeerLabelsForHub,
         clockMs = clockMs,
     )
 

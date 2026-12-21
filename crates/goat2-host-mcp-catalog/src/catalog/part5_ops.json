@@ -447,6 +447,34 @@
     ]
   },
   {
+    "path": "thread.delete",
+    "name": "goat_thread_delete",
+    "summary": "Delete an idle owned thread",
+    "description": "A bot may delete its own local worker or launched thread after a person approves this exact call. Active threads and bot sessions are refused.",
+    "guide": "Pass threadId, confirm:true and a unique clientRequestId. A person must approve each call, even in full-access mode. Pending approval does not consume the key. Only local direct workers and local launches are eligible; stop active work first.",
+    "effect": "destructive",
+    "capability": "threads.launch",
+    "requires": "thread",
+    "hostRoutable": false,
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "thread.list",
+    "annotations": { "title": "Delete a thread", "idempotentHint": false, "openWorldHint": false },
+    "inputSchema": {
+      "type": "object",
+      "properties": { "threadId": { "type": "string", "minLength": 1 }, "confirm": { "type": "boolean" }, "clientRequestId": { "type": "string", "minLength": 1 } },
+      "required": ["threadId", "confirm", "clientRequestId"],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": { "deleted": { "type": "boolean" }, "threadId": { "type": "string" } },
+      "required": ["deleted", "threadId"],
+      "additionalProperties": false
+    },
+    "examples": [{ "title": "Delete an owned thread", "args": { "threadId": "thr-1", "confirm": true, "clientRequestId": "delete-thread-1" } }]
+  },
+  {
     "path": "thread.diff",
     "name": "goat_thread_diff",
     "summary": "Read structured file stats and bounded patch diff for a thread",

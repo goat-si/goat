@@ -4,6 +4,7 @@ import SwiftUI
 public struct ThreadWorkToggleRowView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.goatHaptics) private var haptics
+    @Environment(\.locale) private var locale
     public let model: ThreadWorkToggleModel
     public let onToggle: () -> Void
     public let onOpenTurnDiff: ((ThreadFeedCheckpoint) -> Void)?
@@ -15,6 +16,7 @@ public struct ThreadWorkToggleRowView: View {
     }
 
     private var iconColor: Color { ThreadRNFeedStyle.footerIconSubtle(for: palette).color }
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -24,6 +26,7 @@ public struct ThreadWorkToggleRowView: View {
                         .frame(width: ThreadWorkLogMetrics.iconSlot, height: ThreadWorkLogMetrics.iconSlot)
                     Text(thought)
                         .font(ThreadWorkLogMetrics.labelFont)
+                        .lineSpacing(GoatTypography.hangulLineSpacing(for: thought, locale: effectiveLocale))
                         .foregroundStyle(palette.foregroundMuted.color)
                         .lineLimit(4)
                         .truncationMode(.tail)
@@ -254,7 +257,7 @@ public struct ThreadSubagentGroupView: View {
                                 .font(ThreadWorkLogMetrics.labelFont.weight(.medium))
                                 .foregroundStyle(palette.foreground.color)
                             Text(Self.statusSummary(model.subagents.map(\.status)))
-                                .font(.caption2)
+                                .goatFont(.workLog)
                                 .foregroundStyle(summaryInk)
                         }
                         .lineLimit(1)
@@ -310,7 +313,12 @@ public struct ThreadSubagentGroupView: View {
                 Circle()
                     .fill(palette.card.color)
                     .overlay(Circle().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
-                    .overlay(Text("+\(model.subagents.count - 3)").font(.caption2).foregroundStyle(palette.foregroundMuted.color))
+                    .overlay(
+                        Text("+\(model.subagents.count - 3)")
+                            .font(.system(size: GoatTypography.minimumPointSize, weight: .semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(palette.foregroundMuted.color)
+                    )
                     .frame(width: 28, height: 28)
             }
         }
@@ -364,6 +372,7 @@ struct ThreadSubagentProviderMark: View {
 
 private struct ThreadSubagentRowContent: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let subagent: ThreadFeedSubagent
     let onOpenThread: ((String) -> Void)?
 
@@ -371,6 +380,7 @@ private struct ThreadSubagentRowContent: View {
     private var openableChild: String? { onOpenThread == nil ? nil : subagent.childThreadID }
     private var displayTitle: String { formatSubagentDisplayTitle(subagent.title) }
     private var displayDetail: String? { subagentCardDetail(subagent.detail) }
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
 
     var body: some View {
         Button {
@@ -411,7 +421,8 @@ private struct ThreadSubagentRowContent: View {
                     }
                     if let detail = displayDetail {
                         Text(detail)
-                            .font(.caption)
+                            .goatFont(.workLog)
+                            .lineSpacing(GoatTypography.hangulLineSpacing(for: detail, locale: effectiveLocale))
                             .foregroundStyle(subagent.status == .failed ? palette.danger.color : palette.foregroundMuted.color)
                             .lineLimit(3)
                     }

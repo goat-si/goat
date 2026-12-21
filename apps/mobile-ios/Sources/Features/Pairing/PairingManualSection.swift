@@ -3,7 +3,12 @@ import SwiftUI
 /// "Advanced": Pen link, then Address and Code, collapsed by default (RN PairingManualSection.tsx:77-182).
 struct PairingManualSection: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable var viewModel: PairingViewModel
+
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -67,7 +72,7 @@ struct PairingManualSection: View {
                     .padding(.leading, 16)
                 PairingInputRow(
                     label: "Code",
-                    placeholder: "Pairing code",
+                    placeholder: GoatL10n.string(.pairingCodeLabel, locale: effectiveLocale),
                     text: Binding(get: { viewModel.codeInput }, set: { viewModel.codeChanged($0) }),
                     isURL: false,
                     onSubmit: {
@@ -77,7 +82,9 @@ struct PairingManualSection: View {
                 )
             }
             PairingPillButton(
-                title: viewModel.isSubmitting ? "Connecting" : "Connect",
+                title: viewModel.isSubmitting
+                    ? GoatL10n.string(.machinesConnecting, locale: effectiveLocale)
+                    : GoatL10n.string(.actionConnect, locale: effectiveLocale),
                 tone: .primary,
                 isDisabled: viewModel.hubSubmitDisabled
             ) {

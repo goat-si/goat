@@ -201,7 +201,7 @@ internal suspend fun LiveLibraryAndMemoryClients.execListWebhookDeliveries(
 ): CoreValueResult<List<WebhookDeliveryRecord>> {
     val taskId = scheduledTaskId.trim().ifEmpty { return CoreValueResult.Failure("scheduledTaskId is required.") }
     val params = JSONObject().put("scheduledTaskId", taskId).apply { putTrimmed("deliveryId", deliveryId) }
-    return performDirectOneHopRpc(environmentId, "list_webhook_deliveries", params) { root ->
+    return performLocalUiGuardedRpc(environmentId, "list_webhook_deliveries", params) { root ->
         (root.optJSONArray("webhookDeliveries") ?: JSONArray()).mapObjects { obj ->
             val id = obj.optText("id").trim().ifEmpty { obj.optText("deliveryId").trim() }.ifEmpty { return@mapObjects null }
             WebhookDeliveryRecord(
@@ -220,7 +220,7 @@ internal suspend fun LiveLibraryAndMemoryClients.execReplayWebhookDelivery(
 ): CoreValueResult<String> {
     val t = scheduledTaskId.trim(); val d = deliveryId.trim()
     if (t.isEmpty() || d.isEmpty()) return CoreValueResult.Failure("scheduledTaskId and deliveryId are required.")
-    return performDirectOneHopRpc(environmentId, "replay_webhook_delivery", JSONObject().put("scheduledTaskId", t).put("deliveryId", d)) { root ->
+    return performLocalUiGuardedRpc(environmentId, "replay_webhook_delivery", JSONObject().put("scheduledTaskId", t).put("deliveryId", d)) { root ->
         root.optText("webhookDeliveryId").ifBlank { d }
     }
 }
@@ -230,13 +230,13 @@ internal suspend fun LiveLibraryAndMemoryClients.execTestWebhookTask(
 ): CoreValueResult<String> {
     val t = scheduledTaskId.trim().ifEmpty { return CoreValueResult.Failure("scheduledTaskId is required.") }
     val params = JSONObject().put("scheduledTaskId", t).apply { body?.let { put("body", it) } }
-    return performDirectOneHopRpc(environmentId, "test_webhook_task", params) { root ->
+    return performLocalUiGuardedRpc(environmentId, "test_webhook_task", params) { root ->
         root.optText("webhookDeliveryId").ifBlank { root.optJSONObject("scheduledTaskRun")?.optText("runId").orEmpty() }.ifBlank { t }
     }
 }
 
 internal suspend fun LiveLibraryAndMemoryClients.execListAppEventCatalog(environmentId: String): CoreValueResult<List<AppEventCatalogEntry>> =
-    performDirectOneHopRpc(environmentId, "list_app_event_catalog", JSONObject()) { root ->
+    performLocalUiGuardedRpc(environmentId, "list_app_event_catalog", JSONObject()) { root ->
         (root.optJSONArray("appEventCatalog") ?: JSONArray()).mapObjects { obj ->
             val id = obj.optText("connectionId").trim().ifEmpty { obj.optText("id").trim() }.ifEmpty { return@mapObjects null }
             AppEventCatalogEntry(id, obj.optText("label").ifBlank { id },
@@ -257,7 +257,7 @@ internal suspend fun LiveLibraryAndMemoryClients.execListAppEventAttempts(
     environmentId: String, scheduledTaskId: String,
 ): CoreValueResult<List<AppEventAttemptRecord>> {
     val t = scheduledTaskId.trim().ifEmpty { return CoreValueResult.Failure("scheduledTaskId is required.") }
-    return performDirectOneHopRpc(environmentId, "list_app_event_attempts", JSONObject().put("scheduledTaskId", t)) { root ->
+    return performLocalUiGuardedRpc(environmentId, "list_app_event_attempts", JSONObject().put("scheduledTaskId", t)) { root ->
         (root.optJSONArray("appEventAttempts") ?: JSONArray()).mapObjects { parseAppEventAttempt(it) }
     }
 }
@@ -267,7 +267,7 @@ internal suspend fun LiveLibraryAndMemoryClients.execTestAppEventTask(
 ): CoreValueResult<AppEventAttemptRecord> {
     val t = scheduledTaskId.trim().ifEmpty { return CoreValueResult.Failure("scheduledTaskId is required.") }
     val params = JSONObject().put("scheduledTaskId", t).apply { text?.let { put("text", it) } }
-    return performDirectOneHopRpc(environmentId, "test_app_event_task", params) { root ->
+    return performLocalUiGuardedRpc(environmentId, "test_app_event_task", params) { root ->
         parseAppEventAttempt(root.optJSONObject("appEventAttempt") ?: root, fallbackId = t)!!
     }
 }
@@ -345,7 +345,7 @@ internal suspend fun LiveLibraryAndMemoryClients.execGitDeleteBranch(
     val cCwd = cwd.trim(); val cBranch = branch.trim()
     if (cCwd.isEmpty() || cBranch.isEmpty()) return CoreValueResult.Failure("cwd and branch are required for git_delete_branch.")
     val params = JSONObject().put("cwd", cCwd).put("branch", cBranch).put("force", force).apply { putTrimmed("threadId", threadId) }
-    return performRoutedJsonRpc(environmentId, "git_delete_branch", params) { root ->
+    return performLocalUiGuardedRpc(environmentId, "git_delete_branch", params) { root ->
         val obj = root.optJSONObject("gitDeleteBranch") ?: root
         GitDeleteBranchOutcome(obj.optText("branch").ifBlank { cBranch }, obj.optBoolean("deleted", true))
     }

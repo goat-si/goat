@@ -45,7 +45,7 @@ use crate::core::actor::{Msg, NewInput};
 pub use goat2_host_ports::bot::watchdog::*;
 
 mod catch_up;
-mod dismiss;
+pub(super) mod dismiss;
 mod reports;
 mod rows;
 mod waiting;
@@ -55,7 +55,8 @@ pub use catch_up::FAIL_LOG_READS;
 use catch_up::catch_up;
 #[cfg(any(test, feature = "test-support"))]
 pub use catch_up::{RunEnd, fill_starts};
-pub use dismiss::{dismissed_workers, work_dismissed};
+pub(crate) use dismiss::terminal_preparation;
+pub use dismiss::{removed, work_dismissed};
 pub(crate) use reports::is_child_report_of;
 pub use reports::is_final_report;
 use reports::{is_waiting_report, rfc3339_ms, run_of};
@@ -394,23 +395,6 @@ fn observe_seen(host: &Host, card: &ThreadCard, now_ms: i64) -> bool {
         persist(host, false);
     }
     queued
-}
-
-/// A thread was deleted.
-pub fn removed(host: &Host, thread: &ThreadId, now_ms: i64) {
-    let changed = work_ledger::with(host, |l| {
-        if l.entry_for_thread(thread).is_none() {
-            return false;
-        }
-        if let Some(p) = l.removed(thread, now_ms) {
-            enqueue_promotion(l, p, now_ms);
-        }
-        true
-    });
-    if changed {
-        persist(host, true);
-    }
-    publish_rows(host);
 }
 
 /// Write the ledger after a decision; a progress-only change waits for the next tick.

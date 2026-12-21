@@ -669,7 +669,10 @@ final class LiveTF5PerfAAndInboxTests: XCTestCase {
         let delegateURL = sourcesRoot().appendingPathComponent("App/GoatAppDelegate.swift")
         let delegateSource = try String(contentsOf: delegateURL, encoding: .utf8)
         XCTAssertTrue(delegateSource.contains("applicationDidReceiveMemoryWarning"))
-        XCTAssertTrue(delegateSource.contains("bootstrap.handleMemoryWarning()"))
+        XCTAssertTrue(
+            delegateSource.contains("bootstrap.scheduleMemoryWarningTrim()")
+                || delegateSource.contains("bootstrap.handleMemoryWarning()")
+        )
         XCTAssertTrue(delegateSource.contains("GoatAppBootstrap.configureSharedURLCache()"))
 
         final class SpyURLCache: URLCache, @unchecked Sendable {

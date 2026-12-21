@@ -35,8 +35,15 @@ internal object UniFFIReflectionSupport {
         data object Missing : PropertyAccessor
     }
 
+    private fun loadViaClassLoader(name: String): Class<*>? {
+        val loader = UniFFIReflectionSupport::class.java.classLoader
+            ?: Thread.currentThread().contextClassLoader
+            ?: ClassLoader.getSystemClassLoader()
+        return runCatching { loader?.loadClass(name) }.getOrNull()
+    }
+
     private val defaultMarkerClass: Class<*>? =
-        runCatching { Class.forName("kotlin.jvm.internal.DefaultConstructorMarker") }.getOrNull()
+        loadViaClassLoader("kotlin.jvm.internal.DefaultConstructorMarker")
 
     private val classCache = ConcurrentHashMap<String, Class<*>>()
     private val objectInstanceCache = ConcurrentHashMap<String, Any>()
@@ -69,7 +76,7 @@ internal object UniFFIReflectionSupport {
     }
 
     fun loadClassOrNull(name: String): Class<*>? =
-        classCache[name] ?: runCatching { Class.forName(name) }.getOrNull()?.also { classCache.putIfAbsent(name, it) }
+        classCache[name] ?: loadViaClassLoader(name)?.also { classCache.putIfAbsent(name, it) }
 
     fun requireClass(name: String): Class<*> =
         loadClassOrNull(name) ?: throw ClassNotFoundException(name)

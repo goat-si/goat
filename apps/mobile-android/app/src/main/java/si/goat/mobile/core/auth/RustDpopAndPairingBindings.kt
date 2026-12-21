@@ -18,7 +18,6 @@ import java.security.interfaces.ECPublicKey
 import java.security.spec.ECGenParameterSpec
 import java.security.spec.PKCS8EncodedKeySpec
 import java.security.spec.X509EncodedKeySpec
-import java.util.Base64
 
 /**
  * Zero-reflection, R8-safe platform bridges matching Rust UniFFI exports:
@@ -144,8 +143,8 @@ class AndroidDpopSigner(
             generateKeyPair()
         }
         val encoded = JSONObject()
-            .put("priv", Base64.getEncoder().encodeToString(generated.private.encoded))
-            .put("pub", Base64.getEncoder().encodeToString(generated.public.encoded))
+            .put("priv", b64StandardEncode(generated.private.encoded))
+            .put("pub", b64StandardEncode(generated.public.encoded))
             .toString()
         secretStore?.let { store ->
             val persisted = runCatching { store.putString(keyStorageKey, encoded) }.getOrElse {
@@ -160,8 +159,10 @@ class AndroidDpopSigner(
     private fun decodeStoredKeyPair(raw: String): KeyPair? = runCatching {
         val obj = JSONObject(raw)
         val kf = KeyFactory.getInstance("EC")
-        val priv = kf.generatePrivate(PKCS8EncodedKeySpec(Base64.getDecoder().decode(obj.getString("priv"))))
-        val pub = kf.generatePublic(X509EncodedKeySpec(Base64.getDecoder().decode(obj.getString("pub"))))
+        val privBytes = b64StandardDecode(obj.getString("priv")) ?: return null
+        val pubBytes = b64StandardDecode(obj.getString("pub")) ?: return null
+        val priv = kf.generatePrivate(PKCS8EncodedKeySpec(privBytes))
+        val pub = kf.generatePublic(X509EncodedKeySpec(pubBytes))
         KeyPair(pub, priv)
     }.getOrNull()
 
@@ -231,5 +232,72 @@ class RustPenPairingServiceAdapter(private val bridge: NativeClientBridge) {
         bridge.requestAccountPhoneAdmit(dial, assertionJson, deviceName, platform)
 }
 
-internal fun b64UrlEncode(bytes: ByteArray): String = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+private const val B64_STD_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+private const val B64_URL_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+/** Pure-Kotlin RFC 4648 Base64 encoder (safe on Android API 24-25 and JVM unit tests). */
+private fun encodeBase64Internal(bytes: ByteArray, alphabet: String, pad: Boolean): String {
+    if (bytes.isEmpty()) return ""
+    val outLen = if (pad) ((bytes.size + 2) / 3) * 4 else (bytes.size * 4 + 2) / 3
+    val sb = StringBuilder(outLen)
+    var i = 0
+    while (i < bytes.size) {
+        val b0 = bytes[i++].toInt() and 0xFF
+        val has1 = i < bytes.size
+        val b1 = if (has1) bytes[i++].toInt() and 0xFF else 0
+        val has2 = i < bytes.size
+        val b2 = if (has2) bytes[i++].toInt() and 0xFF else 0
+        sb.append(alphabet[(b0 ushr 2) and 0x3F])
+        sb.append(alphabet[((b0 and 0x03) shl 4) or ((b1 ushr 4) and 0x0F)])
+        if (has1) sb.append(alphabet[((b1 and 0x0F) shl 2) or ((b2 ushr 6) and 0x03)]) else if (pad) sb.append('=')
+        if (has2) sb.append(alphabet[b2 and 0x3F]) else if (pad) sb.append('=')
+    }
+    return sb.toString()
+}
+
+/** Pure-Kotlin RFC 4648 Base64/Base64Url decoder (safe on Android API 24-25 and JVM unit tests). */
+private fun decodeBase64Internal(input: String, urlSafe: Boolean): ByteArray? {
+    val clean = if (urlSafe) input else input.filterNot { it == '\r' || it == '\n' }
+    if (clean.isEmpty()) return ByteArray(0)
+    var end = clean.length
+    if (!urlSafe) {
+        var padCount = 0
+        while (end > 0 && clean[end - 1] == '=') {
+            padCount++
+            end--
+        }
+        if (padCount > 2 || (padCount > 0 && clean.length % 4 != 0)) return null
+    }
+    if (end % 4 == 1) return null
+    val out = ByteArray((end * 3) / 4)
+    var outIdx = 0
+    var buffer = 0
+    var bits = 0
+    for (i in 0 until end) {
+        val ch = clean[i]
+        val v = when {
+            ch in 'A'..'Z' -> ch.code - 'A'.code
+            ch in 'a'..'z' -> ch.code - 'a'.code + 26
+            ch in '0'..'9' -> ch.code - '0'.code + 52
+            !urlSafe && ch == '+' -> 62
+            !urlSafe && ch == '/' -> 63
+            urlSafe && ch == '-' -> 62
+            urlSafe && ch == '_' -> 63
+            else -> return null
+        }
+        buffer = (buffer shl 6) or v
+        bits += 6
+        if (bits >= 8) {
+            bits -= 8
+            out[outIdx++] = ((buffer ushr bits) and 0xFF).toByte()
+        }
+    }
+    if (bits > 0 && (buffer and ((1 shl bits) - 1)) != 0) return null
+    return out
+}
+
+internal fun b64StandardEncode(bytes: ByteArray): String = encodeBase64Internal(bytes, B64_STD_ALPHABET, pad = true)
+internal fun b64StandardDecode(input: String): ByteArray? = decodeBase64Internal(input, urlSafe = false)
+internal fun b64UrlEncode(bytes: ByteArray): String = encodeBase64Internal(bytes, B64_URL_ALPHABET, pad = false)
+internal fun b64UrlDecode(input: String): ByteArray? = decodeBase64Internal(input, urlSafe = true)
 internal fun sha256(bytes: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(bytes)

@@ -1,5 +1,8 @@
 package si.goat.mobile.features.pairing.flow
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -193,6 +196,7 @@ fun PairingScanCard(
                 }
             }
         } else {
+            val scanQrLabel = stringResource(R.string.pairing_scan_qr)
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically),
@@ -203,7 +207,7 @@ fun PairingScanCard(
                     .background(colors.card)
                     .border(BorderStroke(GoatTokens.BorderWidth, colors.border), PairingCardShape)
                     .clickable(enabled = !disabled, role = Role.Button, onClickLabel = "Opens the camera to scan a pairing QR code from GOAT Desktop.", onClick = onScanPress)
-                    .semantics(mergeDescendants = true) { contentDescription = "Scan QR code" }
+                    .semantics(mergeDescendants = true) { contentDescription = scanQrLabel }
                     .padding(horizontal = 20.dp, vertical = 24.dp),
             ) {
                 Column(
@@ -219,7 +223,7 @@ fun PairingScanCard(
                     Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, tint = colors.foregroundMuted, modifier = Modifier.size(44.dp))
                     Text("Tap to scan", style = PairingText.smMedium, color = colors.foregroundMuted, textAlign = TextAlign.Center)
                 }
-                Text("Scan QR code", style = PairingText.sm, color = colors.foregroundMuted, textAlign = TextAlign.Center)
+                Text(scanQrLabel, style = PairingText.sm, color = colors.foregroundMuted, textAlign = TextAlign.Center)
             }
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -263,7 +267,7 @@ private fun CameraFallbackStatusCard(
             }
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (showOpenSettings) PairingPill(label = "Open Settings", icon = Icons.Rounded.Settings, tone = PairingPillTone.Primary, onClick = onOpenSettings)
+            if (showOpenSettings) PairingPill(label = stringResource(R.string.a8_composer_open_settings), icon = Icons.Rounded.Settings, tone = PairingPillTone.Primary, onClick = onOpenSettings)
             PairingPill(label = pasteLabel, icon = Icons.Rounded.ContentPaste, tone = if (pastePrimary) PairingPillTone.Primary else PairingPillTone.Secondary, enabled = !disabled && !pasting, onClick = onPasteLink)
             PairingPill(label = "Enter link manually", icon = Icons.Rounded.Keyboard, tone = PairingPillTone.Secondary, enabled = !disabled, onClick = onEnterManual)
         }

@@ -141,12 +141,14 @@ export function foldLatinDiacritics(text: string): string {
 }
 
 export function newProjectFolderName(name: string): string {
-  const slug = foldLatinDiacritics(name)
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+/, "")
-    .slice(0, 64)
-    .replace(/-+$/, "");
+  const slug = trimEndChars(
+    foldLatinDiacritics(name)
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+/, "")
+      .slice(0, 64),
+    "-",
+  );
   if (slug.length === 0) return "project";
   return isWindowsReservedFileName(slug) ? `${slug}-project` : slug;
 }

@@ -49,12 +49,17 @@ internal class LiveGoatCoreClientReconnect(
         if (!active) reconnectJobs.keys.toList().forEach(::cancelPendingTimer)
     }
 
-    private fun eligible(id: String) =
-        foreground && !isConnected(id) && !isRevoked(id) && !isUserDisconnected(id)
+    private fun eligible(id: String, supersedePending: Boolean = true): Boolean =
+        foreground &&
+            hostLookup(id)?.isEnabled == true &&
+            !isConnected(id) &&
+            !isRevoked(id) &&
+            !isUserDisconnected(id) &&
+            (supersedePending || !hasPendingSocket(id))
 
-    private fun retry(id: String) = synchronized(dialLock(id)) {
-        val host = hostLookup(id) ?: return
-        if (!eligible(id)) return
+    private fun retry(id: String, supersedePending: Boolean = true) = synchronized(dialLock(id)) {
+        val host = hostLookup(id)?.takeIf { it.isEnabled } ?: return
+        if (!eligible(id, supersedePending)) return
         try {
             reconnectHost(host)
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
@@ -129,6 +134,7 @@ internal class LiveGoatCoreClientReconnect(
                 hasPendingSocket(environmentId) ||
                 userDisconnectedEnvs.contains(environmentId) ||
                 revokedEnvs.contains(environmentId) ||
+                hostLookup(environmentId)?.isEnabled != true ||
                 !foreground
             ) {
                 return@launch
@@ -136,18 +142,19 @@ internal class LiveGoatCoreClientReconnect(
             if (hostLookup(environmentId) != null) {
                 GoatCoreLog.i("Auto-reconnecting Pen socket env=$environmentId attempt=$attempt delayMs=$delayMs")
             }
-            retry(environmentId)
+            retry(environmentId, supersedePending = false)
         }
         reconnectJobs[environmentId] = job
         if (!foreground) cancelPendingTimer(environmentId)
     }
 
-    fun retryOfflineHostsImmediately(reason: String) {
+    fun retryOfflineHostsImmediately(reason: String, supersedePending: Boolean = true) {
         if (!foreground) return
         val activeId = activeEnvironmentIdProvider()?.trim()?.takeIf { it.isNotEmpty() }
         val targets = allHostsProvider()
+            .filter { it.isEnabled }
             .map { it.environmentId }
-            .filter(::eligible)
+            .filter { eligible(it, supersedePending) }
             .sortedByDescending { it == activeId }
         if (targets.isEmpty()) return
         GoatCoreLog.i("Immediate Pen reconnect triggered reason=$reason hosts=${targets.size}")
@@ -156,16 +163,16 @@ internal class LiveGoatCoreClientReconnect(
             resetBackoff(id)
             val staggerDelayMs = computeWaveStaggerDelayMs(index, waveSize, staggerWaveDelayMs)
             if (staggerDelayMs <= 0L) {
-                // Runtime atomically replaces the pending id before closing the superseded socket.
-                scope.launch { retry(id) }
+                // Runtime atomically replaces the pending id before closing when superseding.
+                scope.launch { retry(id, supersedePending) }
             } else {
                 val job = scope.launch {
                     delay(staggerDelayMs)
                     coroutineContext[Job]?.let { currentJob ->
                         reconnectJobs.remove(id, currentJob)
                     }
-                    if (!eligible(id)) return@launch
-                    retry(id)
+                    if (!eligible(id, supersedePending)) return@launch
+                    retry(id, supersedePending)
                 }
                 reconnectJobs[id] = job
                 if (!foreground) cancelPendingTimer(id)

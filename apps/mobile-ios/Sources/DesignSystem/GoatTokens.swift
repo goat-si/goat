@@ -289,11 +289,15 @@ public enum GoatTokens {
     public enum Typography {
         public static let headerTitle = Font.system(.headline, design: .default, weight: .semibold)
         public static let sectionTitle = Font.system(.subheadline, design: .default, weight: .semibold)
-        public static let rowTitle = Font.system(.callout, design: .default, weight: .medium)
+        public static var rowTitle: Font {
+            Font.system(.callout, design: .default, weight: GoatTypography.resolvedWeight(for: .rowTitle, locale: GoatL10n.activeLocale))
+        }
         public static let body = Font.system(.subheadline, design: .default, weight: .regular)
         public static let caption = Font.system(.footnote, design: .default, weight: .regular)
         public static let badge = Font.system(.caption, design: .default, weight: .semibold)
-        public static let pill = Font.system(.footnote, design: .default, weight: .medium)
+        public static var pill: Font {
+            Font.system(.footnote, design: .default, weight: GoatTypography.resolvedWeight(for: .pill, locale: GoatL10n.activeLocale))
+        }
         public static let mono = Font.system(.footnote, design: .monospaced, weight: .regular)
 
         /// Dynamic Type-safe role resolver clamped strictly to `>= 12pt` (`INV-07`) with Korean `>= 600` emphasis.

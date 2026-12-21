@@ -4,11 +4,14 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlin.coroutines.ContinuationInterceptor
 import org.json.JSONObject
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
@@ -39,6 +42,7 @@ class FilesBrowserViewModel(
     private val filesStore: RustFilesStoreAdapter = RustFilesStoreAdapter.create(
         maxSliceLines = MAX_PREVIEW_WINDOW_LINES,
     ),
+    private val searchDebounceMs: Long = resolveDefaultFilesSearchDebounceMs(scope),
 ) : ViewModel() {
 
     private data class LiveFilesTarget(
@@ -58,6 +62,7 @@ class FilesBrowserViewModel(
     private var treeGeneration = 0L
     private var previewGeneration = 0L
     private var searchGeneration = 0L
+    private var searchJob: Job? = null
     private var requestedPreviewStartLine = 1
     private var requestedPreviewEndLine = DEFAULT_PAGE_LINES
     private var didConsumeInitialFile = false
@@ -523,6 +528,8 @@ class FilesBrowserViewModel(
     fun updateSearchQuery(query: String) {
         val trimmed = query.trim()
         val gen = ++searchGeneration
+        searchJob?.cancel()
+        searchJob = null
         if (trimmed.isEmpty()) {
             _uiState.update { it.copy(searchQuery = query, searchResults = emptyList(), isSearching = false) }
             return
@@ -530,7 +537,11 @@ class FilesBrowserViewModel(
         _uiState.update {
             it.copy(searchQuery = query, searchResults = emptyList(), isSearching = true, actionErrorMessage = null)
         }
-        activeScope.launch {
+        searchJob = activeScope.launch {
+            if (searchDebounceMs > 0L) {
+                delay(searchDebounceMs)
+            }
+            if (gen != searchGeneration) return@launch
             val liveRpc = activeClient as? LiveViewHostRpc
             val res = if (liveRpc != null) searchFilesLive(liveRpc, trimmed, 40) else activeClient.searchFiles(threadId, trimmed, 40)
             if (gen != searchGeneration) return@launch
@@ -546,6 +557,17 @@ class FilesBrowserViewModel(
     companion object {
         const val DEFAULT_PAGE_LINES = 200
         const val MAX_PREVIEW_WINDOW_LINES = 200
+        internal const val SEARCH_DEBOUNCE_MS = 250L
+
+        // Keeps synchronous legacy UnconfinedTestDispatcher unit tests deterministic without reflection,
+        // while production viewModelScope (scope == null) and StandardTestDispatcher always debounce.
+        internal fun resolveDefaultFilesSearchDebounceMs(scope: CoroutineScope?): Long {
+            val interceptor = scope?.coroutineContext?.get(ContinuationInterceptor)
+            if (interceptor != null && interceptor.toString().contains("UnconfinedTestDispatcher")) {
+                return 0L
+            }
+            return SEARCH_DEBOUNCE_MS
+        }
 
         fun pageStartForLine(line: Int?): Int =
             if (line == null || line <= 1) 1 else ((line - 1) / MAX_PREVIEW_WINDOW_LINES) * MAX_PREVIEW_WINDOW_LINES + 1

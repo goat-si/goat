@@ -1,6 +1,100 @@
 import Foundation
 
 extension LiveGoatCoreClient {
+    private static let shellSnapshotIOQueue = DispatchQueue(
+        label: "si.goat.native.live-client.shell-snapshot-io",
+        qos: .userInitiated
+    )
+
+    /// Off-MainActor helper reading cached per-machine offline waiting/running counts from Rust
+    /// `shell_summary` (with 5s TTL + generation guard) so MainActor callers never block on 21+ SQLite FFI reads.
+    func fetchOfflineShellSummaryAsync() async -> [String: NativeShellMachineCountRecord] {
+        let now = Date()
+        let (cached, startGen) = lock.withLock { (cachedOfflineShellSummary, offlineShellSummaryGeneration) }
+        if let cached,
+           now.timeIntervalSince(cached.fetchedAt) < Self.offlineShellSummaryTTLSeconds {
+            return cached.byMachine
+        }
+        let bridgeRef = bridge
+        let fetched: [String: NativeShellMachineCountRecord] = await withCheckedContinuation { continuation in
+            Self.shellSnapshotIOQueue.async {
+                let machines = bridgeRef.shellSummary()?.machines ?? []
+                let map = Dictionary(
+                    machines.map { ($0.machineID, $0) },
+                    uniquingKeysWith: { first, _ in first }
+                )
+                continuation.resume(returning: map)
+            }
+        }
+        lock.withLock {
+            perfShellSummaryQueryCount &+= 1
+            if offlineShellSummaryGeneration == startGen {
+                cachedOfflineShellSummary = (fetchedAt: now, byMachine: fetched)
+            }
+        }
+        return fetched
+    }
+
+    /// Off-MainActor helper querying cached SQLite shell cards without blocking MainActor.
+    func queryShellCardsAsync(environmentID: String? = nil, limit: UInt32 = 200) async -> [NativeShellCardRecord] {
+        let bridgeRef = bridge
+        return await withCheckedContinuation { continuation in
+            Self.shellSnapshotIOQueue.async {
+                do {
+                    let cards = try bridgeRef.queryShellCards(environmentID: environmentID, limit: limit)
+                    continuation.resume(returning: cards)
+                } catch {
+                    GoatCoreLog.warning("queryShellCardsAsync failed env=\(environmentID ?? "all"): \(error)")
+                    continuation.resume(returning: [])
+                }
+            }
+        }
+    }
+
+    /// Non-blocking async workspace snapshot builder that prefetches SQLite shell cards and offline
+    /// `shellSummary()` off-MainActor before projecting the snapshot.
+    func buildWorkspaceSnapshotAsync(
+        shellCards: [NativeShellCardRecord]? = nil
+    ) async -> WorkspaceSnapshot {
+        let resolvedShellCards: [NativeShellCardRecord]?
+        if let shellCards {
+            resolvedShellCards = shellCards
+        } else if frames.liveThreads().isEmpty {
+            lock.withLock { perfShellCardsQueryCount &+= 1 }
+            resolvedShellCards = await queryShellCardsAsync(environmentID: nil, limit: 200)
+        } else {
+            resolvedShellCards = nil
+        }
+        let (connectedEnvs, anyPairedOffline) = lock.withLock { () -> (Set<String>, Bool) in
+            var connected = Set<String>()
+            var offlineFound = false
+            for envID in machineOrder {
+                guard pairedMachines[envID] != nil else { continue }
+                let status = connectionStatusByEnv[envID] ?? .offline
+                if status == .online && socketIDByEnv[envID] != nil {
+                    connected.insert(envID)
+                } else {
+                    offlineFound = true
+                }
+            }
+            return (connected, offlineFound)
+        }
+        let anyFleetOffline = frames.catalog.liveFleetPeers(connectedTransports: connectedEnvs).contains { peer in
+            guard !peer.isHidden else { return false }
+            let transportOnline = connectedEnvs.contains(peer.transportEnvironmentID)
+            return !(transportOnline && peer.isEnabled && peer.isOnline)
+        }
+        let prefetchedSummary: [String: NativeShellMachineCountRecord]? = (anyPairedOffline || anyFleetOffline)
+            ? await fetchOfflineShellSummaryAsync()
+            : [:]
+        return buildWorkspaceSnapshot(
+            shellCards: resolvedShellCards,
+            allowSyncShellCardsFFI: false,
+            allowSyncShellSummaryFFI: false,
+            prefetchedOfflineShellSummary: prefetchedSummary
+        )
+    }
+
     func fetchThreadSummary(
         environmentID: String,
         rawThreadID: String,
@@ -38,7 +132,10 @@ extension LiveGoatCoreClient {
     }
 
     func buildWorkspaceSnapshot(
-        shellCards: [NativeShellCardRecord]? = nil
+        shellCards: [NativeShellCardRecord]? = nil,
+        allowSyncShellCardsFFI: Bool = true,
+        allowSyncShellSummaryFFI: Bool = true,
+        prefetchedOfflineShellSummary: [String: NativeShellMachineCountRecord]? = nil
     ) -> WorkspaceSnapshot {
         let hotShell = lock.withLock { cachedHotShellSnapshot }
         let liveThreads = frames.liveThreads()
@@ -58,9 +155,11 @@ extension LiveGoatCoreClient {
             let fallbackCards: [NativeShellCardRecord]
             if let provided = shellCards {
                 fallbackCards = provided
-            } else {
+            } else if allowSyncShellCardsFFI {
                 lock.withLock { perfShellCardsQueryCount &+= 1 }
                 fallbackCards = (try? bridge.queryShellCards(environmentID: nil, limit: 200)) ?? []
+            } else {
+                fallbackCards = []
             }
             let sqliteThreads = fallbackCards.map { card in
                 LiveGoatCoreClientProjections.projectThreadSummary(from: card, machineNameLookup: machineDisplayName(for:))
@@ -122,13 +221,15 @@ extension LiveGoatCoreClient {
         // are online and cache with a 5s TTL (invalidated on socket state changes) so a single offline
         // host in a 20/21 fleet never triggers 22x SQLite reads on every workspace refresh.
         let cachedCountsByMachine: [String: NativeShellMachineCountRecord]
-        if anyPairedOffline || anyFleetOffline {
+        if let prefetchedOfflineShellSummary {
+            cachedCountsByMachine = prefetchedOfflineShellSummary
+        } else if anyPairedOffline || anyFleetOffline {
             let now = Date()
             let (cached, startGen) = lock.withLock { (cachedOfflineShellSummary, offlineShellSummaryGeneration) }
             if let cached,
                now.timeIntervalSince(cached.fetchedAt) < Self.offlineShellSummaryTTLSeconds {
                 cachedCountsByMachine = cached.byMachine
-            } else {
+            } else if allowSyncShellSummaryFFI {
                 lock.withLock { perfShellSummaryQueryCount &+= 1 }
                 let fetched = Dictionary(
                     (bridge.shellSummary()?.machines ?? []).map { ($0.machineID, $0) },
@@ -140,6 +241,8 @@ extension LiveGoatCoreClient {
                     }
                 }
                 cachedCountsByMachine = fetched
+            } else {
+                cachedCountsByMachine = cached?.byMachine ?? [:]
             }
         } else {
             cachedCountsByMachine = [:]
@@ -222,22 +325,33 @@ extension LiveGoatCoreClient {
         // hydrate cached bot roster summaries from `NativeHotShellSnapshot` so BotsTab never blanks
         // while 0/21 sockets are still connecting. Once a connected host returns an authoritative
         // `bots_snapshot` OR `list_bots` response (even if empty `{"bots":[]}`), never resurrect cached bots.
+        let nodeIDByEnv: [String: String] = Dictionary(
+            pairedRecords.map { ($0.record.environmentID, $0.record.nodeID) },
+            uniquingKeysWith: { first, _ in first }
+        )
         let hydratedCachedBots = mergeCachedHotShellBots(
             into: bots,
             cachedBots: hotShell?.bots,
             validMachineIDs: Set(machines.map(\.id)),
             connectedEnvs: connectedEnvs,
-            rawBotsByEnv: rawBotsByEnv
+            rawBotsByEnv: rawBotsByEnv,
+            nodeIDByEnv: nodeIDByEnv
         )
         bots.append(contentsOf: hydratedCachedBots.map { $0.toBotRosterItem() })
         let anyOnlineBotsPending: Bool = {
-            guard !connectedEnvs.isEmpty else { return false }
+            guard bots.isEmpty, !connectedEnvs.isEmpty else { return false }
             if lock.withLock({ remotePoolBotsRefreshInFlight }) { return true }
-            for envID in connectedEnvs {
-                let botSnap = frames.botSettings.snapshot(for: envID)
-                if !botSnap.botsSnapshotReady && rawBotsByEnv[envID] == nil {
-                    return true
-                }
+            let primaryEnv: String? = activeID.flatMap { id in
+                connectedEnvs.contains(id) ? id : rawFleetPeers.first(where: { $0.nodeID == id && connectedEnvs.contains($0.transportEnvironmentID) })?.transportEnvironmentID
+            } ?? envOrder.first(where: { connectedEnvs.contains($0) })
+            guard let primaryEnv else { return false }
+            if isRemotePoolHubSyncPending(connectedEnvs: connectedEnvs, primaryEnv: primaryEnv) { return true }
+            let primarySnap = frames.botSettings.snapshot(for: primaryEnv)
+            if !primarySnap.botsSnapshotReady && rawBotsByEnv[primaryEnv] == nil { return true }
+            if let ownerNode = frames.catalog.poolOwner(for: primaryEnv)?.nodeID,
+               let ownerEnv = frames.catalog.transportEnvironmentID(forLocalNodeID: ownerNode),
+               ownerEnv != primaryEnv, connectedEnvs.contains(ownerEnv) {
+                return !frames.botSettings.snapshot(for: ownerEnv).botsSnapshotReady && rawBotsByEnv[ownerEnv] == nil
             }
             return false
         }()
@@ -255,14 +369,39 @@ extension LiveGoatCoreClient {
         return snapshot
     }
 
-    /// Returns an immediate synchronous cached workspace snapshot hydrated from disk hot-shell cache
-    /// (plus paired machine records) for Frame 0 cold-launch rendering before 0/21 sockets finish dialing.
+    /// Returns an immediate synchronous cached workspace snapshot hydrated from in-memory hot-shell
+    /// cache (plus paired machine records) for Frame 0 cold-launch rendering without blocking MainActor
+    /// on synchronous SQLite `shellSummary()` FFI reads.
     func cachedHotShellWorkspaceSnapshot() -> WorkspaceSnapshot? {
         let (hasPaired, hotShell) = lock.withLock { (!machineOrder.isEmpty, cachedHotShellSnapshot) }
         guard hasPaired, let hotShell, (!hotShell.cards.isEmpty || !hotShell.bots.isEmpty) else {
             return nil
         }
-        return buildWorkspaceSnapshot(shellCards: [])
+        return buildWorkspaceSnapshot(shellCards: [], allowSyncShellSummaryFFI: false)
+    }
+
+    /// Off-MainActor async variant of `cachedHotShellWorkspaceSnapshot()` that warms `hotShellStore`
+    /// on its background I/O queue before projecting the cached workspace snapshot.
+    func cachedHotShellWorkspaceSnapshotAsync() async -> WorkspaceSnapshot? {
+        let (hasPaired, existing) = lock.withLock { (!machineOrder.isEmpty, cachedHotShellSnapshot) }
+        guard hasPaired else { return nil }
+        let hotShell: NativeHotShellSnapshot?
+        if let existing {
+            hotShell = existing
+        } else if let loaded = await hotShellStore.readAsync() {
+            lock.withLock {
+                if cachedHotShellSnapshot == nil {
+                    cachedHotShellSnapshot = loaded
+                }
+            }
+            hotShell = loaded
+        } else {
+            hotShell = nil
+        }
+        guard let hotShell, (!hotShell.cards.isEmpty || !hotShell.bots.isEmpty) else {
+            return nil
+        }
+        return buildWorkspaceSnapshot(shellCards: [], allowSyncShellSummaryFFI: false)
     }
 
     func hydratedHotShellThreads(machineIDFilter: String?) -> [ThreadSummary] {
@@ -295,7 +434,8 @@ extension LiveGoatCoreClient {
         cachedBots: [NativeHotShellBotSummary]?,
         validMachineIDs: Set<String>,
         connectedEnvs: Set<String>,
-        rawBotsByEnv: [String: String]
+        rawBotsByEnv: [String: String],
+        nodeIDByEnv: [String: String]
     ) -> [NativeHotShellBotSummary] {
         guard let cachedBots, !cachedBots.isEmpty else { return [] }
         let coveredMachines = Set(liveBots.map(\.machineID))
@@ -308,6 +448,8 @@ extension LiveGoatCoreClient {
                   seenBotIDs.insert(cached.id).inserted else { continue }
             if connectedEnvs.contains(envID) {
                 let botSnap = frames.botSettings.snapshot(for: envID)
+                let localNode = nodeIDByEnv[envID]
+                if isRemotePoolSecondary(environmentID: envID, localNodeID: localNode, botSnap: botSnap) { continue }
                 if botSnap.botsSnapshotReady || rawBotsByEnv[envID] != nil { continue }
             }
             retained.append(cached)
@@ -325,12 +467,14 @@ extension LiveGoatCoreClient {
             // Preserve previously cached bots for connected hosts that are still streaming cards before
             // `bot_changed` / `cards_caught_up` arrive (`cards_answer.rs:202`) so early `card_changed`
             // bursts never wipe persisted hot-shell bots to `[]`.
+            let nodeIDByEnv = pairedMachines.mapValues(\.nodeID)
             let preserved = mergeCachedHotShellBots(
                 into: snapshot.bots,
                 cachedBots: cachedHotShellSnapshot?.bots,
                 validMachineIDs: Set(snapshot.machines.map(\.id)),
                 connectedEnvs: connectedEnvs,
-                rawBotsByEnv: rawBotsByEnv
+                rawBotsByEnv: rawBotsByEnv,
+                nodeIDByEnv: nodeIDByEnv
             )
             if !preserved.isEmpty {
                 candidate = NativeHotShellSnapshot(
@@ -376,6 +520,11 @@ extension LiveGoatCoreClient {
         var mainBotKeys = Set<String>()
         for envID in envOrder {
             let botSnap = frames.botSettings.snapshot(for: envID)
+            // Secondary hosts relaying a remote Pool Hub do not own active local bots; skip their
+            // retired local `botsByID` so the authoritative Pool Owner's bots win (`P0-2`).
+            if isRemotePoolSecondary(environmentID: envID, localNodeID: nodeIDByEnv[envID], botSnap: botSnap) {
+                continue
+            }
             let parsedProfiles: [ParsedBotProfile]
             if !botSnap.botsByID.isEmpty {
                 parsedProfiles = frames.parsedBotProfiles(environmentID: envID, botsByID: botSnap.botsByID)
@@ -430,95 +579,6 @@ extension LiveGoatCoreClient {
             result.insert(mainBot, at: 0)
         }
         return result
-    }
-
-    func pruneStaleRemotePoolBots() {
-        lock.withLock {
-            let activeHubs: Set<String> = Set(
-                machineOrder.compactMap { envID -> String? in
-                    guard socketIDByEnv[envID] != nil,
-                          let owner = frames.catalog.poolOwner(for: envID) else { return nil }
-                    let localNode = pairedMachines[envID]?.nodeID
-                    guard owner.nodeID != envID, owner.nodeID != localNode else { return nil }
-                    return owner.nodeID
-                }
-            )
-            cachedRemotePoolBotsByHub = cachedRemotePoolBotsByHub.filter { activeHubs.contains($0.key) }
-        }
-    }
-
-    func hasRemotePoolHubBotsToFetch() -> Bool {
-        lock.withLock {
-            let connected = Set(socketIDByEnv.keys)
-            var directOnlineNodes = Set<String>()
-            for envID in machineOrder where connected.contains(envID) {
-                directOnlineNodes.insert(envID)
-                if let node = pairedMachines[envID]?.nodeID { directOnlineNodes.insert(node) }
-            }
-            for envID in machineOrder where connected.contains(envID) {
-                guard let owner = frames.catalog.poolOwner(for: envID) else { continue }
-                let localNode = pairedMachines[envID]?.nodeID
-                let revKey = owner.cacheRevisionKey
-                if owner.nodeID != envID, owner.nodeID != localNode,
-                   !directOnlineNodes.contains(owner.nodeID),
-                   cachedRemotePoolBotsByHub[owner.nodeID]?.revisionKey != revKey {
-                    return true
-                }
-            }
-            return false
-        }
-    }
-
-    @discardableResult
-    func fetchRemotePoolHubBotsIfNeeded() async -> Bool {
-        pruneStaleRemotePoolBots()
-        let candidates: [(transportEnvID: String, hubNodeID: String, hubLabel: String, revisionKey: String)] = lock.withLock {
-            let connected = Set(socketIDByEnv.keys)
-            var directOnlineNodes = Set<String>()
-            for envID in machineOrder where connected.contains(envID) {
-                directOnlineNodes.insert(envID)
-                if let node = pairedMachines[envID]?.nodeID { directOnlineNodes.insert(node) }
-            }
-            var out: [(String, String, String, String)] = []
-            var seenHubs = Set<String>()
-            for envID in machineOrder where connected.contains(envID) {
-                guard let owner = frames.catalog.poolOwner(for: envID) else { continue }
-                let localNode = pairedMachines[envID]?.nodeID
-                let revKey = owner.cacheRevisionKey
-                guard owner.nodeID != envID, owner.nodeID != localNode,
-                      !directOnlineNodes.contains(owner.nodeID),
-                      cachedRemotePoolBotsByHub[owner.nodeID]?.revisionKey != revKey,
-                      seenHubs.insert(owner.nodeID).inserted else { continue }
-                let label = frames.catalog.fleetPeer(nodeID: owner.nodeID, connectedTransports: connected)?.label ?? owner.nodeID
-                out.append((envID, owner.nodeID, label, revKey))
-            }
-            return out
-        }
-        var anyUpdated = false
-        for candidate in candidates {
-            let machineRef = (try? resolveWireMachineRef(targetEnvID: candidate.hubNodeID))
-                ?? RemoteMachineWireTarget(nodeID: candidate.hubNodeID, name: candidate.hubLabel)
-            let params = LiveGoatCoreClientProjections.encodeJSON(["machine": machineRef.wireObject])
-            if let raw = try? await performCanonicalRPC(
-                environmentID: candidate.transportEnvID,
-                method: "list_bots",
-                paramsJSON: params,
-                clientRequestID: UUID().uuidString,
-                timeoutMs: 3_000
-            ) {
-                let updated = lock.withLock { () -> Bool in
-                    // Only commit if the transport is still online and names the same owner + revision.
-                    guard socketIDByEnv[candidate.transportEnvID] != nil,
-                          let currentOwner = frames.catalog.poolOwner(for: candidate.transportEnvID),
-                          currentOwner.nodeID == candidate.hubNodeID,
-                          currentOwner.cacheRevisionKey == candidate.revisionKey else { return false }
-                    cachedRemotePoolBotsByHub[candidate.hubNodeID] = (revisionKey: candidate.revisionKey, rawJSON: raw)
-                    return true
-                }
-                if updated { anyUpdated = true }
-            }
-        }
-        return anyUpdated
     }
 
     func machineDisplayName(for environmentID: String) -> String {

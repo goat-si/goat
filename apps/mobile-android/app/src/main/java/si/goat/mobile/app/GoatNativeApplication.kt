@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
+import si.goat.mobile.core.ffi.DirectNativeClientListenersUniFfi
 import si.goat.mobile.core.ffi.FfiBoundaryMetricsSnapshot
 import si.goat.mobile.core.transport.FleetSelectionStore
 import si.goat.mobile.core.models.GoatCoreClient
@@ -493,21 +494,30 @@ class GoatNativeApplication : Application() {
         private const val UNIFFI_TOP_LEVEL_CLASS: String = "${UniFFINativeClientBridge.PKG}.Goat_client_coreKt"
 
         /**
-         * Probes class presence without running `<clinit>` (`initialize = false`), ensuring
+         * Probes class presence via [ClassLoader.loadClass] (which never runs `<clinit>`), ensuring
          * UniFFI/JNA native library loading never happens on the main thread before `setContent`.
          */
         internal fun isClassLoadableWithoutInit(
             className: String,
             classLoader: ClassLoader? = GoatNativeApplication::class.java.classLoader,
-        ): Boolean = runCatching {
-            Class.forName(className, false, classLoader)
-        }.isSuccess
+        ): Boolean {
+            val loader = classLoader
+                ?: GoatNativeApplication::class.java.classLoader
+                ?: Thread.currentThread().contextClassLoader
+                ?: return false
+            return runCatching { loader.loadClass(className) != null }.getOrDefault(false)
+        }
 
         internal fun isUniFfiNativeBridgeLinked(
             classLoader: ClassLoader? = GoatNativeApplication::class.java.classLoader,
             fingerprint: String = Build.FINGERPRINT,
         ): Boolean {
             if (fingerprint.equals("robolectric", ignoreCase = true)) return false
+            if (DirectNativeClientListenersUniFfi.IS_DIRECT_COMPILED &&
+                classLoader === GoatNativeApplication::class.java.classLoader
+            ) {
+                return true
+            }
             return isClassLoadableWithoutInit(UNIFFI_HANDLE_CLASS, classLoader) &&
                 isClassLoadableWithoutInit(UNIFFI_TOP_LEVEL_CLASS, classLoader)
         }

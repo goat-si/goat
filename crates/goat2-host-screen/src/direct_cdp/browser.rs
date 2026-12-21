@@ -583,6 +583,7 @@ impl Browser {
                     pending_file_chooser: None,
                     screenshot_scale: None,
                     op_lock: Arc::new(tokio::sync::Mutex::new(())),
+                    paint_state: Default::default(),
                     changed: Arc::new(Notify::new()),
                     load_fired: true,
                 },

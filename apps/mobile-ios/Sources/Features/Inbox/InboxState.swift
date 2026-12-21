@@ -19,6 +19,17 @@ public enum InboxKindFilter: String, CaseIterable, Identifiable, Sendable {
 
     public var id: String { rawValue }
 
+    public func localizedLabel(locale: Locale) -> String {
+        switch self {
+        case .all:
+            return GoatL10n.string(.commonAll, locale: locale)
+        case .decision:
+            return GoatL10n.string(.settingsDecisions, locale: locale)
+        case .approval, .userInput, .handoff, .secret:
+            return rawValue
+        }
+    }
+
     public var chipID: String {
         switch self {
         case .all: return "all"

@@ -254,7 +254,7 @@ public struct DevicePreviewButton: View {
                     .foregroundStyle(palette.icon.color)
                 if !compact {
                     Text(count == 1 ? "One device open" : "\(count) devices open")
-                        .font(.caption.weight(.medium))
+                        .goatFont(.caption, emphasized: true)
                         .foregroundStyle(palette.foreground.color)
                         .lineLimit(1)
                 }
@@ -264,13 +264,13 @@ public struct DevicePreviewButton: View {
             .overlay(alignment: .topTrailing) {
                 if compact, count > 1 {
                     Text("\(count)")
-                        .font(.system(size: 10, weight: .bold))
+                        .font(.system(size: GoatTypography.minimumPointSize, weight: .semibold))
                         .monospacedDigit()
                         .foregroundStyle(palette.primaryForeground.color)
-                        .padding(.horizontal, 4)
-                        .frame(minWidth: 16, minHeight: 16)
+                        .padding(.horizontal, 5)
+                        .frame(minWidth: 18, minHeight: 18)
                         .background(palette.primary.color, in: Capsule())
-                        .padding(6)
+                        .padding(4)
                 }
             }
             .contentShape(Capsule())

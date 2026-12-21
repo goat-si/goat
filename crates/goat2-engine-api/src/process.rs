@@ -18,6 +18,8 @@ pub const HOST_RUNTIME_ENV_KEYS: &[&str] = &[
     "GOAT2_DATA_DIR",
     "GOAT2_HOME",
     "GOAT2_HOST_PORT",
+    // Optional webhook ingress listener. A child host keeps its own address.
+    "GOAT2_WEBHOOK_LISTEN_ADDR",
     "GOAT2_HOST_OWNER",
     "GOAT2_APP_OWNER_ID",
     "GOAT2_SERVICE_UNIT",
@@ -660,6 +662,8 @@ mod tests {
             "GOAT2_HOME",
             "goat2_data_dir",
             "GOAT2_HOST_PORT",
+            "GOAT2_WEBHOOK_LISTEN_ADDR",
+            "goat2_webhook_listen_addr",
             "GOAT2_HOST_OWNER",
             "GOAT2_APP_OWNER_ID",
             "GOAT2_ENGINE_HELPER_ENTRY",

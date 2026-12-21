@@ -1,5 +1,8 @@
 package si.goat.mobile.features.prs.ui
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -108,7 +111,7 @@ fun PullRequestCardHeader(
                 if (onBack != null) {
                     GoatHeaderCircleButton(
                         icon = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
-                        contentDescription = "Back",
+                        contentDescription = stringResource(R.string.action_back),
                         onClick = onBack,
                     )
                 }
@@ -146,7 +149,7 @@ fun PullRequestCardHeader(
             if (onBack != null) {
                 GoatHeaderCircleButton(
                     icon = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
-                    contentDescription = "Back",
+                    contentDescription = stringResource(R.string.action_back),
                     onClick = onBack,
                 )
             }
@@ -174,7 +177,7 @@ fun PullRequestSheetHeader(
         GoatSheetHeader(
             title = title,
             onClose = onClose,
-            closeContentDescription = if (closeIsBack) "Back" else "Close",
+            closeContentDescription = stringResource(if (closeIsBack) R.string.action_back else R.string.action_close),
             trailing = { Row(verticalAlignment = Alignment.CenterVertically, content = actions) },
         )
         if (subtitle != null) {

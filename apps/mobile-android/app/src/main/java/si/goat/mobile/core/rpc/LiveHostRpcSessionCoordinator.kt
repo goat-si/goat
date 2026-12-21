@@ -1,8 +1,10 @@
 package si.goat.mobile.core.rpc
 
 import org.json.JSONObject
+import si.goat.mobile.core.ffi.RpcScopeIdCompactor
 import si.goat.mobile.core.ffi.UniFFINativeClientBridge
 import si.goat.mobile.core.ffi.UniFFIReflectionSupport
+import si.goat.mobile.core.models.GoatCoreLog
 import si.goat.mobile.core.models.HostScopedThreadId
 
 /** Replayed or registered host stream subscription emitted by `RS-6` [LiveHostRpcSessionCoordinator]. */
@@ -88,12 +90,13 @@ private class UniFFIHostRpcAdapter(
         paramsJson: String?,
         cursor: String?,
     ): ReplayedHostSubscription? {
+        val compactScopeId = RpcScopeIdCompactor.compact(scopeId)
         val topicClass = UniFFIReflectionSupport.loadClassOrNull("$pkg.FfiStreamTopic") ?: return null
         val ffiTopic = UniFFIReflectionSupport.constructRecord(topicClass, environmentId, topic, cursor)
         val raw = UniFFIReflectionSupport.invokeInstance(
             handle,
             "subscribe",
-            scopeId,
+            compactScopeId,
             socketId,
             attachmentEpoch,
             ffiTopic,
@@ -117,7 +120,8 @@ private class UniFFIHostRpcAdapter(
     }
 
     override fun removeScope(scopeId: String) {
-        runCatching { UniFFIReflectionSupport.invokeInstance(handle, "removeScope", scopeId) }
+        val compactScopeId = RpcScopeIdCompactor.compact(scopeId)
+        runCatching { UniFFIReflectionSupport.invokeInstance(handle, "removeScope", compactScopeId) }
     }
 
     override fun replaySubscriptionsForEnvironment(
@@ -214,7 +218,7 @@ internal class LiveHostRpcSessionCoordinator(
         val scopeId: String,
         val environmentId: String,
         val topic: String,
-        val paramsJson: String?,
+        var paramsJson: String?,
         var cursor: String?,
         var ffiSubscriptionId: String? = null,
         var bridgeSubscriptionId: String? = null,
@@ -322,6 +326,11 @@ internal class LiveHostRpcSessionCoordinator(
         val desired = DesiredSubscription(scopeId, environmentId, topic, paramsJson, cursor)
         val rustSub = runCatching {
             ffi?.subscribe(scopeId, environmentId, socketId, ownEpoch, topic, paramsJson, cursor)
+        }.onFailure { err ->
+            GoatCoreLog.w(
+                "RPC coordinator subscribe failed env=$environmentId topic=$topic scopeId=${RpcScopeIdCompactor.compact(scopeId)} epoch=$ownEpoch",
+                err,
+            )
         }.getOrNull()
         desired.ffiSubscriptionId = rustSub?.subscriptionId
         bucket[scopeId] = desired
@@ -342,7 +351,14 @@ internal class LiveHostRpcSessionCoordinator(
     }
 
     fun updateSubscriptionCursor(environmentId: String, scopeId: String, cursor: String) = synchronized(lock) {
-        desiredByEnv[environmentId]?.get(scopeId)?.cursor = cursor
+        val sub = desiredByEnv[environmentId]?.get(scopeId) ?: return@synchronized
+        sub.cursor = cursor
+        if (sub.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS && cursor.isNotBlank()) {
+            sub.paramsJson = LiveGoatCoreClientRuntimeRouting.buildSubscribeCardsParams(
+                cursor = cursor,
+                existingParamsJson = sub.paramsJson,
+            ).toString()
+        }
     }
 
     fun unregisterSubscription(environmentId: String, subscriptionId: String) = synchronized(lock) {

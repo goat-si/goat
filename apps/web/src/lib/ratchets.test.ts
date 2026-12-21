@@ -73,6 +73,10 @@ function emptyMeasured(): Record<RatchetId, RatchetFinding[]> {
     "core-imports-feature": [],
     "feature-imports-core-internal": [],
     "android-expoview-missing-layout": [],
+    "ios-swift-file-lines-over-800": [],
+    "android-kotlin-file-lines-over-800": [],
+    "android-prod-java-util-base64": [],
+    "android-prod-reflection": [],
     "recessed-precision-web-invariants": [],
     "regex-linear-allow-comments": [],
   };

@@ -171,12 +171,34 @@ struct PeerApp {
 }
 
 async fn require_peer_capability(
-    State((access, cap)): State<(Arc<PeerAccess>, PeerCapability)>,
+    State((access, cap, audit_dir)): State<(
+        Arc<PeerAccess>,
+        PeerCapability,
+        Option<std::path::PathBuf>,
+    )>,
     ConnectInfo(PeerAddr(peer)): ConnectInfo<PeerAddr>,
     mut request: Request,
     next: Next,
 ) -> Response {
+    let role = access.member_role(&peer.node_id);
     if !access.peer_may(&peer.node_id, cap) {
+        if cap == PeerCapability::ExecuteRemoteMcp
+            && let Some(data_dir) = audit_dir
+        {
+            goat2_host_kit::remote_audit::record_remote_audit_best_effort(
+                &data_dir,
+                goat2_host_kit::remote_audit::RemoteAuditInput {
+                    surface: goat2_host_kit::remote_audit::RemoteAuditSurface::PeerMcpProxy,
+                    caller_node_id: peer.node_id.clone(),
+                    caller_role: goat2_host_peer::audit::peer_role_label(role).to_owned(),
+                    action: "peer_mcp_proxy".to_owned(),
+                    target_thread_id: None,
+                    target_project_id: None,
+                    outcome: goat2_host_kit::remote_audit::RemoteAuditOutcome::Denied,
+                    error_code: Some("capability_denied".to_owned()),
+                },
+            );
+        }
         return axum::http::StatusCode::FORBIDDEN.into_response();
     }
     request
@@ -184,6 +206,9 @@ async fn require_peer_capability(
         .insert(crate::peer_mcp_proxy::AuthenticatedPeerNode(
             peer.node_id.clone(),
         ));
+    request
+        .extensions_mut()
+        .insert(crate::peer_mcp_proxy::AuthenticatedPeerRole(role));
     next.run(request).await
 }
 
@@ -214,12 +239,17 @@ pub fn peer_router(host: Arc<dyn WsHost>, access: Arc<PeerAccess>, options: WsOp
             options,
             search_gate: crate::search::ws::Gate::default(),
         });
+    let audit_dir = host.audit_data_dir();
     // Another machine's UI signs in to this machine's HTTP MCP servers: its home host relays the
     // sign-in here; this machine exchanges the code and keeps the tokens (mcp_oauth_relay).
     if let Some(api) = host.mcp_oauth_api() {
         router = router.merge(crate::mcp_oauth_relay::peer_router(api).layer(
             middleware::from_fn_with_state(
-                (access.clone(), PeerCapability::ManageSettings),
+                (
+                    access.clone(),
+                    PeerCapability::ManageSettings,
+                    audit_dir.clone(),
+                ),
                 require_peer_capability,
             ),
         ));
@@ -227,7 +257,11 @@ pub fn peer_router(host: Arc<dyn WsHost>, access: Arc<PeerAccess>, options: WsOp
     if host.connectors_service().is_some() {
         router = router.merge(crate::peer_mcp_proxy::peer_router(host.clone()).layer(
             middleware::from_fn_with_state(
-                (access.clone(), PeerCapability::ExecuteRemoteMcp),
+                (
+                    access.clone(),
+                    PeerCapability::ExecuteRemoteMcp,
+                    audit_dir.clone(),
+                ),
                 require_peer_capability,
             ),
         ));
@@ -235,7 +269,7 @@ pub fn peer_router(host: Arc<dyn WsHost>, access: Arc<PeerAccess>, options: WsOp
     if let Some(data_dir) = host.files_internal_dir() {
         let avatar_reads = crate::bot_avatar_http::peer_read_router(data_dir.clone()).layer(
             middleware::from_fn_with_state(
-                (access.clone(), PeerCapability::ReadCards),
+                (access.clone(), PeerCapability::ReadCards, audit_dir.clone()),
                 require_peer_capability,
             ),
         );
@@ -250,7 +284,7 @@ pub fn peer_router(host: Arc<dyn WsHost>, access: Arc<PeerAccess>, options: WsOp
             ))
             .merge(crate::chrome_bridge_http::peer_router(host, data_dir))
             .layer(middleware::from_fn_with_state(
-                (access, PeerCapability::ManageSettings),
+                (access, PeerCapability::ManageSettings, audit_dir),
                 require_peer_capability,
             ));
         router = router.merge(avatar_reads).merge(avatar_writes);

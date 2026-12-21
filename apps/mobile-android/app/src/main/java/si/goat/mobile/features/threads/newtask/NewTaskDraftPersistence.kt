@@ -80,7 +80,21 @@ class SharedPreferencesNewTaskDraftPersistence(private val prefs: SharedPreferen
         put("text", draft.text)
         put("runtimeMode", draft.runtimeMode.wire)
         put("interactionMode", draft.interactionMode.wire)
-        put("attachments", JSONArray(draft.attachments.map { JSONObject().put("id", it.id).put("name", it.name).put("kind", it.kind.name).put("size", it.sizeLabel) }))
+        put(
+            "attachments",
+            JSONArray(
+                draft.attachments.map {
+                    JSONObject()
+                        .put("id", it.id)
+                        .put("name", it.name)
+                        .put("kind", it.kind.name)
+                        .put("size", it.sizeLabel)
+                        .putOpt("uriString", it.uriString)
+                        .putOpt("mimeType", it.mimeType)
+                        .apply { it.sizeBytes?.let { bytes -> put("sizeBytes", bytes) } }
+                },
+            ),
+        )
         put("nextAttachmentSeq", draft.nextAttachmentSeq)
         draft.pendingNotice?.let {
             put(
@@ -117,7 +131,15 @@ class SharedPreferencesNewTaskDraftPersistence(private val prefs: SharedPreferen
             attachments = json.getJSONArray("attachments").let { array ->
                 (0 until array.length()).map { index ->
                     val item = array.getJSONObject(index)
-                    ComposerAttachment(item.getString("id"), item.getString("name"), AttachmentKind.valueOf(item.getString("kind")), item.getString("size"))
+                    ComposerAttachment(
+                        id = item.getString("id"),
+                        name = item.getString("name"),
+                        kind = AttachmentKind.valueOf(item.getString("kind")),
+                        sizeLabel = item.getString("size"),
+                        uriString = item.optText("uriString"),
+                        mimeType = item.optText("mimeType"),
+                        sizeBytes = if (item.has("sizeBytes") && !item.isNull("sizeBytes")) item.getLong("sizeBytes") else null,
+                    )
                 }
             },
             nextAttachmentSeq = json.getInt("nextAttachmentSeq"),

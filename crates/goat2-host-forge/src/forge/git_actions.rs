@@ -259,6 +259,8 @@ pub struct GitTextOptions {
     pub thread_context: Option<String>,
     pub provider_kind: GitTemplateProvider,
     pub claude_writer: bool,
+    /// Optional cooperative cancellation token wired into `git push` and pre-push remote fetches.
+    pub cancel: Option<goat2_host_kit::cancel::CancellationToken>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -280,6 +282,7 @@ impl Default for GitTextOptions {
             thread_context: None,
             provider_kind: GitTemplateProvider::Github,
             claude_writer: false,
+            cancel: None,
         }
     }
 }
@@ -320,6 +323,8 @@ pub enum GitActionError {
     Unavailable(String),
     #[error("{0}")]
     GitFailed(String),
+    #[error("{0}")]
+    Cancelled(String),
     #[error("{0}")]
     LockedFile(LockedFileError),
     #[error("{0}")]
@@ -420,7 +425,11 @@ fn is_unborn_head_stderr(stderr: &str) -> bool {
 }
 
 fn map_git_error(err: GitCommandError) -> GitActionError {
-    GitActionError::GitFailed(err.detail)
+    if err.reason == crate::worktree::git::GitFailureReason::Cancelled {
+        GitActionError::Cancelled(err.detail)
+    } else {
+        GitActionError::GitFailed(err.detail)
+    }
 }
 
 fn validate_ref_name(name: &str, label: &str) -> Result<(), GitActionError> {

@@ -5,6 +5,7 @@ import SwiftUI
 public struct SettingsScheduledTasksPage: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.locale) private var locale
     @Bindable var model: SettingsScheduledTasksModel
     @State private var now = Date()
     @State private var visible = false
@@ -12,6 +13,10 @@ public struct SettingsScheduledTasksPage: View {
     private let clock = Timer.publish(every: 60, on: .main, in: .common).autoconnect()
 
     public init(model: SettingsScheduledTasksModel) { self.model = model }
+
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+    }
 
     public var body: some View {
         List {
@@ -36,7 +41,7 @@ public struct SettingsScheduledTasksPage: View {
         #if os(iOS)
         .listStyle(.insetGrouped)
         #endif
-        .navigationTitle("Scheduled Tasks")
+        .navigationTitle(SettingsRouteName.settingsScheduledTasks.localizedTitle(locale: effectiveLocale))
         // Neutral ink for buttons and switches, as the other Settings pages (RN ThemedSwitch, mobileTheme.ts:447).
         .tint(palette.primary.color)
         .toolbar {
@@ -59,7 +64,7 @@ public struct SettingsScheduledTasksPage: View {
             get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }
         ), presenting: confirmation) { pending in
             Button(pending.confirm) { Task { await model.runNow(target: pending.target, task: pending.task) } }
-            Button("Cancel", role: .cancel) { confirmation = nil }
+            Button(GoatL10n.string(.actionCancel, locale: effectiveLocale), role: .cancel) { confirmation = nil }
         } message: { pending in Text(pending.message) }
         .alert(model.pendingDelete?.title ?? "", isPresented: Binding(
             get: { model.pendingDelete != nil }, set: { if !$0 { model.cancelDelete() } }
@@ -77,13 +82,15 @@ public struct SettingsScheduledTasksPage: View {
     @ViewBuilder private func contents(_ target: SettingsScheduledTasksTarget) -> some View {
         switch model.states[target.id] ?? .loading {
         case .loading:
-            Text("Loading routines…")
+            Text(GoatL10n.string(.commonLoading, locale: effectiveLocale) + "…")
+                .goatFont(.body)
                 .foregroundStyle(palette.foregroundMuted.color)
         case let .failed(detail):
             VStack(alignment: .leading, spacing: 4) {
-                Text("Could not load routines.")
-                Text(detail).font(.footnote).foregroundStyle(palette.foregroundMuted.color)
-                Button("Try again") { Task { await model.refresh(target) } }
+                Text(GoatL10n.string(.fleetLoadTasksFailed, locale: effectiveLocale))
+                    .goatFont(.body)
+                Text(detail).goatFont(.caption).foregroundStyle(palette.foregroundMuted.color)
+                Button(GoatL10n.string(.actionRetry, locale: effectiveLocale)) { Task { await model.refresh(target) } }
             }.buttonStyle(.settingsRowAction)
         case let .loaded(result):
             let tasks = model.visibleTasks(target)
@@ -173,11 +180,16 @@ private struct PendingRun {
 /// SwiftUI `List` keeps their hit areas separate and a tap on row text opens Edit only.
 struct SettingsScheduledTaskCrudRow: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable var model: SettingsScheduledTasksModel
     let task: GoatScheduledTask
     let target: SettingsScheduledTasksTarget
     let result: GoatScheduledTasksResult
     let now: Date
+
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+    }
 
     var body: some View {
         let canEdit = model.canEditRow(target)
@@ -209,24 +221,24 @@ struct SettingsScheduledTaskCrudRow: View {
             .accessibilityLabel("Edit \(task.title)")
 
             Menu {
-                Button("Edit") {
+                Button(GoatL10n.string(.actionEdit, locale: effectiveLocale)) {
                     model.startEditTask(target: target, task: task)
                 }
                 .disabled(!canEdit)
 
-                Button(task.enabled ? "Pause" : "Resume") {
+                Button(task.enabled ? GoatL10n.string(.fleetPause, locale: effectiveLocale) : GoatL10n.string(.fleetResume, locale: effectiveLocale)) {
                     Task { await model.setEnabled(!task.enabled, target: target, task: task) }
                 }
                 .disabled(!result.canToggle || model.isToggling(target, task))
 
                 if task.schedule != .webhook {
-                    Button("Run now") {
+                    Button(GoatL10n.string(.fleetRunNow, locale: effectiveLocale)) {
                         Task { await model.runNow(target: target, task: task) }
                     }
                     .disabled(!result.canRunNow || model.isRunning(target, task))
                 }
 
-                Button("Delete", role: .destructive) {
+                Button(GoatL10n.string(.actionDelete, locale: effectiveLocale), role: .destructive) {
                     model.requestDelete(target: target, task: task)
                 }
                 .disabled(!canDelete || model.isDeleting(target, task))

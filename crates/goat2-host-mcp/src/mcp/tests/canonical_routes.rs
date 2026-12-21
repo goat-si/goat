@@ -346,6 +346,7 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "worktree.restore"
                 | "project.clone"
                 | "project.delete"
+                | "thread.delete"
                 | "thread.diff"
                 | "thread.set_model"
                 | "queue.promote_to_steer" => {

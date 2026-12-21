@@ -8,11 +8,13 @@ pub mod appearance_sanitizer;
 pub mod appearance_layout;
 pub mod appearance_review;
 pub mod appearance_theme_set;
+pub mod archive_teardown;
 pub mod armed_timer;
 pub mod auth;
 pub mod background_text;
 pub mod backoff;
 pub mod build_info;
+pub mod cancel;
 pub mod channel_ssrf;
 pub mod chromium;
 pub mod data_dir;
@@ -36,6 +38,7 @@ pub mod low_memory_watchdog;
 pub mod media_turn;
 pub mod net;
 pub mod owner_log;
+pub mod remote_audit;
 // Moved to goat2-engine-api (layer 0) so engine drivers share it; re-exported at its old path.
 #[cfg(windows)]
 pub use goat2_engine_api::owner_acl;

@@ -460,10 +460,9 @@ class NewTaskDraftController(
             }
         }
         // RN buildFleetThreadStart (use-new-task-fleet.ts:194-197): every attachment must have uploaded, so none is
-        // silently dropped; an attachment-only start (blank text) is allowed.
+        // silently dropped; surface an explicit refusal instead of silently returning Ignored.
         if (uploaded.size != state.attachments.size) {
-            store.update(requestId) { it.copy(submitting = false) }
-            return NewTaskStartOutcome.Ignored
+            return failure("Not all attachments could be uploaded. Check your attachments and try again.")
         }
         val localWorktreePath = state.worktreePath.takeIf { state.workspaceMode == NewTaskWorkspaceMode.LOCAL }
         val result = coreClient.startFleetThread(

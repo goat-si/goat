@@ -61,6 +61,26 @@ public enum RustRichMarkdownBridge {
         inlineCache.clear()
     }
 
+    /// Primes the document LRU cache (e.g. from a finalized `RustStreamingMarkdownBridge` session)
+    /// so settled message views hit the cached Rust AST immediately without reparsing.
+    public static func storeCachedDocument(
+        _ document: RustRichMarkdownParsedDocument,
+        for markdown: String,
+        preserveSoftBreaks: Bool = true
+    ) {
+        guard !markdown.isEmpty else { return }
+        let key = DocCacheKey(markdown: markdown, preserveSoftBreaks: preserveSoftBreaks)
+        documentCache.set(key, value: document)
+    }
+
+    internal static func cachedDocumentForTesting(
+        _ markdown: String,
+        preserveSoftBreaks: Bool = true
+    ) -> RustRichMarkdownParsedDocument? {
+        guard !markdown.isEmpty else { return nil }
+        return documentCache.get(DocCacheKey(markdown: markdown, preserveSoftBreaks: preserveSoftBreaks))
+    }
+
     public static func parseDocumentCached(
         _ markdown: String,
         preserveSoftBreaks: Bool = true

@@ -5,7 +5,8 @@ import {
   openEnvironmentUrlExternally,
   urlNeedsEnvironmentRoute,
 } from "~/browser/openEnvironmentUrl";
-import { isElectron } from "~/electronEnv";
+import { isWebUrl } from "~/browser/webUrl";
+import { isElectronRenderer } from "~/electronEnv";
 import { readLocalApi } from "~/localApi";
 import { isLocalEditorFileHref } from "~/markdown-links";
 
@@ -17,9 +18,9 @@ export function openMarkdownLinkExternally(
   environmentId: EnvironmentId | null,
   target: string,
 ): Promise<void> {
-  if (environmentId !== null)
-    return openEnvironmentUrlExternally(environmentId, absoluteLinkUrl(target));
-  return readLocalApi()?.shell.openExternal(target) ?? Promise.resolve();
+  const normalized = absoluteLinkUrl(target);
+  if (environmentId !== null) return openEnvironmentUrlExternally(environmentId, normalized);
+  return readLocalApi()?.shell.openExternal(normalized) ?? Promise.resolve();
 }
 
 export function reportMarkdownExternalOpenFailure(target: string, cause: unknown): void {
@@ -43,9 +44,15 @@ export function openMarkdownLinkInSystemBrowser(environmentId: EnvironmentId | n
   );
 }
 
-// Protocol-relative links (//localhost:5173) navigate with this page's scheme.
+// Protocol-relative links (//example.com) keep http(s) on web pages and default to https: on custom desktop schemes.
 function absoluteLinkUrl(href: string): string {
-  return href.startsWith("//") ? `${window.location.protocol}${href}` : href;
+  if (!href.startsWith("//")) return href;
+  const protocol =
+    typeof window !== "undefined" &&
+    (window.location.protocol === "http:" || window.location.protocol === "https:")
+      ? window.location.protocol
+      : "https:";
+  return `${protocol}${href}`;
 }
 
 export function markdownLinkNeedsExternalBridge(
@@ -53,14 +60,16 @@ export function markdownLinkNeedsExternalBridge(
   href: string,
   altKey: boolean,
 ): boolean {
-  // Editor links also go over IPC: the desktop popup handler only passes web links.
+  const normalized = absoluteLinkUrl(href);
+  // Desktop routes http(s) web links, Alt-clicks, and editor links over the authenticated openExternal bridge
+  // instead of relying on target="_blank" -> window.open.
   return (
-    (isElectron && (altKey || isLocalEditorFileHref(href))) ||
+    (isElectronRenderer() && (altKey || isLocalEditorFileHref(href) || isWebUrl(normalized))) ||
     markdownLinkNeedsEnvironmentRoute(environmentId, href)
   );
 }
 
-/** Middle clicks skip onClick, so loopback and desktop editor links open over the bridge here. */
+/** Middle clicks skip onClick, so desktop web/editor links and loopback links open over the bridge here. */
 export function handleMarkdownLinkAuxClick(
   event: { readonly button: number; preventDefault(): void },
   environmentId: EnvironmentId | null,
@@ -70,7 +79,7 @@ export function handleMarkdownLinkAuxClick(
     event.button !== 1 ||
     !href ||
     !(
-      (isElectron && isLocalEditorFileHref(href)) ||
+      (isElectronRenderer() && (isLocalEditorFileHref(href) || isWebUrl(absoluteLinkUrl(href)))) ||
       markdownLinkNeedsEnvironmentRoute(environmentId, href)
     )
   )

@@ -362,7 +362,8 @@ internal class LiveGoatCoreClientRpc(
                 if (isBackpressureText(className) || isBackpressureText(msg)) {
                     return localizedBackpressureMessage(locale)
                 }
-                cursor = (cursor as? java.lang.reflect.InvocationTargetException)?.targetException ?: cursor.cause
+                // InvocationTargetException.cause already returns targetException since JDK 1.4.
+                cursor = cursor.cause
                 depth++
             }
             return when (locale.language.lowercase(java.util.Locale.US)) {

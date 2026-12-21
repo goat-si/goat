@@ -342,7 +342,14 @@ async fn a_worktree_child_from_a_folder_outside_git_is_refused_before_anything_i
             .prefix("goat2-test-5893-")
             .tempdir_in(&cache)
             .unwrap();
-        std::fs::create_dir(repo.path().join(".git")).unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .args(["init", "-q"])
+                .arg(repo.path())
+                .status()
+                .unwrap()
+                .success()
+        );
         let relative = repo
             .path()
             .strip_prefix(&home)

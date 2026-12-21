@@ -109,8 +109,7 @@ class M3IntAndroidRound4FixesTest {
             val closeLatch = CountDownLatch(1)
             val syncDuringCallback = AtomicBoolean(false)
 
-            val proxy = UniFFIPenSocketProxy.build(
-                listenerInterface = SimulatedPenSocketListener::class.java,
+            val dispatcher = UniFFIPenSocketProxy.Dispatcher(
                 environmentId = "env-mac",
                 callbackExecutor = executor,
                 onAttach = { socketId, _ ->
@@ -135,7 +134,17 @@ class M3IntAndroidRound4FixesTest {
                     threads.add(Thread.currentThread().name)
                     events.add("inbound:$socketId:$text")
                 },
-            ) as SimulatedPenSocketListener
+            )
+            val proxy = object : SimulatedPenSocketListener {
+                override fun onOpen(socketId: String, generation: Long, path: String) =
+                    dispatcher.onOpen(socketId, path)
+                override fun onTextFrame(socketId: String, generation: Long, text: String) =
+                    dispatcher.onTextFrame(socketId, text)
+                override fun onBinaryFrame(socketId: String, generation: Long, data: ByteArray) =
+                    dispatcher.onBinaryFrame(socketId, data)
+                override fun onClose(event: SimulatedCloseEvent) =
+                    dispatcher.onClose(event.socketId, event.code, event.reason, event.clean, event.refusalReason, event.error)
+            }
 
             val jnaDone = CountDownLatch(1)
             val simulatedTokioThread = Thread({

@@ -313,7 +313,7 @@ fun ConnectionEnvironmentRow(
                                 text = "Hub",
                                 style = PairingText.xs.copy(
                                     fontSize = 12.sp,
-                                    lineHeight = 14.sp,
+                                    lineHeight = 18.sp,
                                     fontWeight = FontWeight.SemiBold,
                                 ),
                                 color = colors.screen,

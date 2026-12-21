@@ -1,5 +1,6 @@
 package si.goat.mobile.core.auth
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -11,6 +12,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
+import si.goat.mobile.core.media.LiveAttachmentUpload
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.models.NewTaskBranch
 import si.goat.mobile.core.models.NewTaskBranchPage
@@ -35,6 +37,7 @@ import si.goat.mobile.core.rpc.LiveGoatCoreClientActions
 import si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser
 import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
+import si.goat.mobile.core.rpc.optNonNullString
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.devtools.LiveGoatCoreClientDevSurfaces
 import si.goat.mobile.features.git.LiveGitHostCalls
@@ -63,6 +66,7 @@ import java.util.concurrent.ConcurrentHashMap
 internal class LiveNewTaskAndHistoryCalls(
     private val runtime: LiveGoatCoreClientRuntime,
     private val actions: LiveGoatCoreClientActions,
+    private val uploader: ((String) -> LiveAttachmentUpload)? = null,
 ) {
     private val lastProjectFlow = MutableStateFlow<NewTaskProjectRef?>(null)
     private val oldestLoadedSeqByThread = ConcurrentHashMap<String, Long>()
@@ -248,6 +252,40 @@ internal class LiveNewTaskAndHistoryCalls(
         }
     }
 
+    private suspend fun uploadOrEncodeAttachments(
+        transportEnvironmentId: String?,
+        attachments: List<ComposerAttachment>,
+    ): CoreValueResult<List<JSONObject>> {
+        if (attachments.isEmpty()) return CoreValueResult.Success(emptyList())
+        val wireObjects = ArrayList<JSONObject>(attachments.size)
+        for (attachment in attachments) {
+            if (attachment.uriString != null) {
+                val socket = runtime.resolveAttachedSocket(transportEnvironmentId)
+                    ?: return CoreValueResult.Failure("Connect this computer before sending attachments.", isUnavailable = true)
+                val uploadFactory = uploader
+                    ?: return CoreValueResult.Failure("Attachment upload is unavailable.", isUnavailable = true)
+                val uploaded = try {
+                    uploadFactory(socket.socketId).upload(
+                        environmentId = socket.environmentId,
+                        threadId = "",
+                        attachment = attachment,
+                        remoteMachine = null,
+                    )
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    return CoreValueResult.Failure("Attachment upload failed. Try again.", isUnavailable = false)
+                }
+                wireObjects.add(uploaded)
+            } else {
+                val encoded = LiveGoatCoreClientUsageAndCatalog.encodeAttachmentWire(attachment)
+                    ?: return CoreValueResult.Failure("Attachment is missing uploaded metadata.", isUnavailable = false)
+                wireObjects.add(encoded)
+            }
+        }
+        return CoreValueResult.Success(wireObjects)
+    }
+
     suspend fun startNewTask(request: NewTaskStartRequest): CoreValueResult<NewTaskStarted> {
         val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(request.environmentId)
         val baseText = request.text.trim()
@@ -259,7 +297,10 @@ internal class LiveNewTaskAndHistoryCalls(
             val ref = request.pullRequestReference.trim()
             if (baseText.isEmpty()) ref else "$baseText\n\nPR: $ref"
         } else baseText
-        val encoded = request.attachments.mapNotNull { LiveGoatCoreClientUsageAndCatalog.encodeAttachmentWire(it) }
+        val encoded = when (val uploaded = uploadOrEncodeAttachments(transportEnv, request.attachments)) {
+            is CoreValueResult.Failure -> return uploaded
+            is CoreValueResult.Success -> uploaded.value
+        }
         val params = buildStartThreadParams(
             environmentId = request.environmentId,
             fallbackEnvId = transportEnv,
@@ -279,9 +320,15 @@ internal class LiveNewTaskAndHistoryCalls(
         return when (val res = runtime.performCanonicalRpc(transportEnv, LiveGoatCoreClient.METHOD_START_THREAD, params, request.requestId)) {
             is CoreValueResult.Failure -> res
             is CoreValueResult.Success -> {
-                val tid = runCatching { JSONObject(res.value).optString("threadId") }.getOrDefault("")
+                val tid = runCatching { JSONObject(res.value).optNonNullString("threadId") }.getOrDefault("")
                 if (tid.isBlank()) CoreValueResult.Failure("Host returned no thread ID.")
-                else CoreValueResult.Success(NewTaskStarted(request.environmentId, tid))
+                else {
+                    encoded.forEach { att ->
+                        val attId = att.optNonNullString("id").trim()
+                        if (attId.isNotEmpty()) runtime.frames.recordAttachmentThread(request.environmentId, tid, attId)
+                    }
+                    CoreValueResult.Success(NewTaskStarted(request.environmentId, tid))
+                }
             }
         }
     }
@@ -336,18 +383,23 @@ internal class LiveNewTaskAndHistoryCalls(
         }
     }
 
-    fun prepareFleetStartAttachments(attachments: List<ComposerAttachment>): CoreValueResult<List<NewTaskUploadedAttachment>> {
+    suspend fun prepareFleetStartAttachments(
+        transportEnvironmentId: String,
+        requestId: String,
+        attachments: List<ComposerAttachment>,
+    ): CoreValueResult<List<NewTaskUploadedAttachment>> {
         if (attachments.isEmpty()) return CoreValueResult.Success(emptyList())
-        val uploaded = attachments.mapNotNull { att ->
-            val id = att.id.trim()
-            val name = att.name.trim()
-            val mime = att.mimeType?.trim().orEmpty()
-            if (id.isNotEmpty() && name.isNotEmpty() && mime.isNotEmpty() && (att.sizeBytes ?: 0L) > 0L) {
-                NewTaskUploadedAttachment(id, LiveGoatCoreClientUsageAndCatalog.encodeAttachmentWire(att)?.toString() ?: "")
-            } else null
+        return when (val uploaded = uploadOrEncodeAttachments(transportEnvironmentId, attachments)) {
+            is CoreValueResult.Failure -> uploaded
+            is CoreValueResult.Success -> {
+                val mapped = uploaded.value.mapNotNull { wire ->
+                    val id = wire.optNonNullString("id").trim()
+                    if (id.isNotEmpty()) NewTaskUploadedAttachment(id, wire.toString()) else null
+                }
+                if (mapped.size == attachments.size) CoreValueResult.Success(mapped)
+                else CoreValueResult.Failure("Attachment upload returned missing attachment identifier.", isUnavailable = false)
+            }
         }
-        return if (uploaded.size == attachments.size) CoreValueResult.Success(uploaded)
-        else CoreValueResult.Failure("Uploading uncached attachments for remote fleet thread starts requires an uploaded attachment reference.", isUnavailable = false)
     }
 
     suspend fun startFleetThread(request: NewTaskFleetStartRequest): NewTaskFleetStartResult {
