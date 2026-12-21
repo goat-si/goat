@@ -43,6 +43,8 @@ final class LivePreviewRelayBroker: @unchecked Sendable {
     private var cachedDevicesByEnv: [String: [String: DeviceSummaryRecord]] = [:]
     private var touchSynthesizer = DeviceTouchGestureSynthesizer()
     private var orientationByEnvDevice: [String: String] = [:]
+    private var hubSessionsByEnvDevice: [String: DeviceHubActiveSession] = [:]
+    private var customHubSocketOpener: (@Sendable (_ environmentID: String, _ wsPath: String) async throws -> any DeviceHubSocketChannel)?
 
     func store(for environmentID: String) -> RustLiveViewStoreBridge {
         lock.withLock {
@@ -208,10 +210,11 @@ final class LivePreviewRelayBroker: @unchecked Sendable {
 
     func handleDisconnected(environmentID: String) {
         let prefix = "\(environmentID)::"
-        let (sessionSubs, frameSubs, controlSubs): (
+        let (sessionSubs, frameSubs, controlSubs, hubSessions): (
             [AsyncStream<RemoteBrowserSessionState>.Continuation],
             [AsyncStream<RemoteBrowserFrameEvent>.Continuation],
-            [AsyncStream<RemoteBrowserControlState?>.Continuation]
+            [AsyncStream<RemoteBrowserControlState?>.Continuation],
+            [DeviceHubActiveSession]
         ) = lock.withLock {
             var st = envStates[environmentID] ?? EnvState()
             st.isConnected = false
@@ -219,14 +222,24 @@ final class LivePreviewRelayBroker: @unchecked Sendable {
             for key in Array(browserTabsByEnvThread.keys) where key.hasPrefix(prefix) {
                 browserTabsByEnvThread.removeValue(forKey: key)
             }
+            var detachedHubs: [DeviceHubActiveSession] = []
+            for key in Array(hubSessionsByEnvDevice.keys) where key.hasPrefix(prefix) {
+                if let removed = hubSessionsByEnvDevice.removeValue(forKey: key) {
+                    removed.markClosed()
+                    detachedHubs.append(removed)
+                }
+            }
             let sSubs = Array((sessionSubscribers[environmentID] ?? [:]).values)
             let fSubs = frameSubscribersBySubID.values.filter { $0.environmentID == environmentID }.map(\.continuation)
             let cSubs = controlSubscribersByKey.filter { $0.key.hasPrefix(prefix) }.flatMap { $0.value.values.map(\.continuation) }
-            return (sSubs, fSubs, cSubs)
+            return (sSubs, fSubs, cSubs, detachedHubs)
         }
         for sub in sessionSubs { sub.yield(.disconnected) }
         for sub in frameSubs { sub.yield(.unavailable(reason: "disconnected")) }
         for sub in controlSubs { sub.yield(nil) }
+        for hub in hubSessions {
+            Task { await hub.close(reason: "environment_disconnected") }
+        }
     }
 
     func clearEnvironment(_ environmentID: String) {
@@ -259,6 +272,42 @@ final class LivePreviewRelayBroker: @unchecked Sendable {
 
     func recordDeviceOrientation(environmentID: String, deviceKey: String, orientation: String) {
         lock.withLock { orientationByEnvDevice["\(environmentID)::\(deviceKey)"] = orientation }
+    }
+
+    func setDeviceHubSocketOpener(
+        _ opener: (@Sendable (_ environmentID: String, _ wsPath: String) async throws -> any DeviceHubSocketChannel)?
+    ) {
+        lock.withLock { customHubSocketOpener = opener }
+    }
+
+    func deviceHubSocketOpener() -> (@Sendable (_ environmentID: String, _ wsPath: String) async throws -> any DeviceHubSocketChannel)? {
+        lock.withLock { customHubSocketOpener }
+    }
+
+    @discardableResult
+    func registerHubSession(
+        environmentID: String,
+        deviceKey: String,
+        session: DeviceHubActiveSession
+    ) -> DeviceHubActiveSession? {
+        lock.withLock {
+            let key = "\(environmentID)::\(deviceKey)"
+            let previous = hubSessionsByEnvDevice[key]
+            hubSessionsByEnvDevice[key] = session
+            return previous
+        }
+    }
+
+    func activeHubSession(environmentID: String, deviceKey: String) -> DeviceHubActiveSession? {
+        lock.withLock { hubSessionsByEnvDevice["\(environmentID)::\(deviceKey)"] }
+    }
+
+    func unregisterHubSession(environmentID: String, deviceKey: String, sessionID: UUID? = nil) {
+        lock.withLock {
+            let key = "\(environmentID)::\(deviceKey)"
+            if let sessionID, hubSessionsByEnvDevice[key]?.id != sessionID { return }
+            hubSessionsByEnvDevice.removeValue(forKey: key)
+        }
     }
 
     // MARK: - Queries & Subscriptions
