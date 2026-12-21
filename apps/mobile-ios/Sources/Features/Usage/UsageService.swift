@@ -10,7 +10,7 @@ public protocol UsageServiceProtocol: Sendable {
     /// Usage for the selected range window with explicit cache-reuse vs forced refresh control.
     func loadUsage(window: UsageWindow, forceRefresh: Bool) async throws -> UsageSnapshot
     /// On-demand scoped ledger query for a single remote fleet peer (`query_usage { machine }`).
-    func loadPeerUsage(peer: UsagePeer, window: UsageWindow, forceRefresh: Bool) async -> UsageEnvironmentRecord?
+    func loadPeerUsage(peer: UsagePeer, window: UsageWindow, forceRefresh: Bool) async -> UsagePeerLedgerQueryResult
     func consumeResetCredit(accountID: String) async throws -> UsageResetCreditOutcome
 }
 
@@ -19,9 +19,9 @@ public extension UsageServiceProtocol {
         try await loadUsage(window: window)
     }
 
-    func loadPeerUsage(peer: UsagePeer, window: UsageWindow, forceRefresh: Bool) async -> UsageEnvironmentRecord? {
+    func loadPeerUsage(peer: UsagePeer, window: UsageWindow, forceRefresh: Bool) async -> UsagePeerLedgerQueryResult {
         _ = (peer, window, forceRefresh)
-        return nil
+        return .failed
     }
 }
 
@@ -140,12 +140,12 @@ public final class ClientUsageService: UsageServiceProtocol, @unchecked Sendable
         let liveInbox = inboxLiveItems(snapshot.inboxItems, machines: machines)
         var attentionByMachine: [String: Int] = [:]
         for item in liveInbox where !item.routedToParent {
-            let ownerID = InboxRelayOriginRegistry.canonicalOwnerID(for: item.machineID)
-            attentionByMachine[ownerID, default: 0] += 1
+            attentionByMachine[item.machineID, default: 0] += 1
         }
 
-        // Query real scoped fleet ledger when a connected hub exposes remote peers (`query_usage { fleet: true }`);
-        // when only directly paired environments exist (>1), aggregate in-memory without extra RPCs.
+        // P1-7: Query real scoped fleet ledger across ALL connected hubs hosting remote peers
+        // (`query_usage { fleet: true }`); when only directly paired environments exist (>1),
+        // aggregate in-memory without extra RPCs.
         var fleetLedgerStatus: UsageFleetLedgerStatus?
         var fleetLedgerHost: String?
         var fleetLedgerMachines: [UsageMachineLedgerRow] = []
@@ -156,29 +156,79 @@ public final class ClientUsageService: UsageServiceProtocol, @unchecked Sendable
         var peerLedgers: [String: UsageEnvironmentRecord] = [:]
 
         if !peers.isEmpty, let liveClient {
-            let hubEnvID = peers.first(where: { $0.online })?.viaEnvironmentID
-                ?? peers.first?.viaEnvironmentID
-                ?? environments.first(where: { $0.connected })?.id
-            if let hubEnvID {
-                let hubLabel = environments.first(where: { $0.id == hubEnvID })?.label ?? hubEnvID
-                fleetLedgerHost = hubLabel
-                let fleetResult = await liveClient.queryFleetUsageLedger(
-                    environmentID: hubEnvID,
-                    hostLabel: hubLabel,
-                    window: window,
-                    forceRefresh: forceRefresh
-                )
-                switch fleetResult {
-                case .ready(let record, let scopeMachines):
+            let connectedEnvIDs = Set(environments.filter(\.connected).map(\.id))
+            var hubIDs: [String] = []
+            var seenHubIDs = Set<String>()
+            for peer in peers where !peer.viaEnvironmentID.isEmpty && connectedEnvIDs.contains(peer.viaEnvironmentID) {
+                if seenHubIDs.insert(peer.viaEnvironmentID).inserted {
+                    hubIDs.append(peer.viaEnvironmentID)
+                }
+            }
+            if hubIDs.isEmpty, let fallbackHub = environments.first(where: { $0.connected })?.id {
+                hubIDs.append(fallbackHub)
+            }
+            if !hubIDs.isEmpty {
+                let firstLabel = environments.first(where: { $0.id == hubIDs[0] })?.label ?? hubIDs[0]
+                fleetLedgerHost = firstLabel
+                var readyRecords: [UsageEnvironmentRecord] = []
+                var mergedMachinesByID: [String: UsageMachineLedgerRow] = [:]
+                var machineOrder: [String] = []
+                var sawUnsupported = false
+                var sawFailed = false
+
+                await withTaskGroup(of: UsageFleetLedgerQueryResult.self) { group in
+                    for hubID in hubIDs.prefix(Self.maxConcurrentHostQueries) {
+                        let label = environments.first(where: { $0.id == hubID })?.label ?? hubID
+                        group.addTask {
+                            await liveClient.queryFleetUsageLedger(
+                                environmentID: hubID,
+                                hostLabel: label,
+                                window: window,
+                                forceRefresh: forceRefresh
+                            )
+                        }
+                    }
+                    for await result in group {
+                        switch result {
+                        case .ready(let record, let scopeMachines):
+                            readyRecords.append(record)
+                            for row in scopeMachines {
+                                if let existing = mergedMachinesByID[row.id] {
+                                    if Self.fleetRowRank(row.status) > Self.fleetRowRank(existing.status)
+                                        || (row.status == existing.status && row.totals != nil && existing.totals == nil) {
+                                        mergedMachinesByID[row.id] = row
+                                    }
+                                } else {
+                                    machineOrder.append(row.id)
+                                    mergedMachinesByID[row.id] = row
+                                }
+                            }
+                        case .unsupported:
+                            sawUnsupported = true
+                        case .failed:
+                            sawFailed = true
+                        }
+                    }
+                }
+
+                if !readyRecords.isEmpty {
                     fleetLedgerStatus = .ready
-                    fleetLedgerMachines = scopeMachines
-                    fleetTotals = record.totals
-                    fleetProviders = record.providers
-                    fleetDaily = record.daily
-                    fleetHourly = record.hourly
-                case .unsupported:
+                    fleetLedgerMachines = machineOrder.compactMap { mergedMachinesByID[$0] }
+                    if readyRecords.count == 1, let single = readyRecords.first {
+                        fleetTotals = single.totals
+                        fleetProviders = single.providers
+                        fleetDaily = single.daily
+                        fleetHourly = single.hourly
+                    } else {
+                        let merged = mergeUsage(readyRecords)
+                        fleetTotals = merged.totals
+                        fleetProviders = merged.providers
+                        fleetDaily = merged.daily
+                        fleetHourly = merged.hourly
+                    }
+                } else if sawUnsupported && !sawFailed {
                     fleetLedgerStatus = .unsupported
-                case .failed:
+                } else {
                     fleetLedgerStatus = .failed
                 }
             }
@@ -214,6 +264,8 @@ public final class ClientUsageService: UsageServiceProtocol, @unchecked Sendable
             }
         }
 
+        let connectedLabel = GoatL10n.string(.libraryConnected)
+        let offlineLabel = GoatL10n.string(.commonOffline)
         var fleetMachines: [UsageFleetMachine] = machines.map { machine in
             let online = machine.status == .online || machine.status == .degraded
             return UsageFleetMachine(
@@ -222,7 +274,7 @@ public final class ClientUsageService: UsageServiceProtocol, @unchecked Sendable
                 online: online,
                 runningCount: machine.activeThreadCount,
                 needsAttention: attentionByMachine[machine.id] ?? 0,
-                statusLabel: online ? "Connected" : "Offline"
+                statusLabel: online ? connectedLabel : offlineLabel
             )
         }
         var seenFleetIDs = Set(fleetMachines.map(\.id))
@@ -233,7 +285,7 @@ public final class ClientUsageService: UsageServiceProtocol, @unchecked Sendable
                 online: peer.online,
                 runningCount: 0,
                 needsAttention: attentionByMachine[peer.id] ?? 0,
-                statusLabel: peer.online ? "Connected via hub" : "Offline"
+                statusLabel: peer.online ? connectedLabel : offlineLabel
             ))
         }
 
@@ -252,12 +304,20 @@ public final class ClientUsageService: UsageServiceProtocol, @unchecked Sendable
         )
     }
 
+    private static func fleetRowRank(_ status: UsageMachineLedgerStatus) -> Int {
+        switch status {
+        case .reporting: return 2
+        case .unsupported: return 1
+        case .offline: return 0
+        }
+    }
+
     public func loadPeerUsage(
         peer: UsagePeer,
         window: UsageWindow,
         forceRefresh: Bool
-    ) async -> UsageEnvironmentRecord? {
-        guard let liveClient = try? await mobileLiveClient(client) else { return nil }
+    ) async -> UsagePeerLedgerQueryResult {
+        guard let liveClient = try? await mobileLiveClient(client) else { return .failed }
         return await liveClient.queryPeerUsageLedger(
             viaEnvironmentID: peer.viaEnvironmentID,
             peer: peer,

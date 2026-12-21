@@ -13,18 +13,39 @@ extension LiveGoatCoreClient {
 
     func resolveInboxRPCTarget(decisionID: String) throws -> InboxRPCTarget {
         let meta = frames.inboxResolutionMeta(for: decisionID)
-        let origin = InboxRelayOriginRegistry.preferredOrigin(for: decisionID)
+        let connectedEnvs = Set(connectedEnvironmentIDs())
+        let origin = InboxRelayOriginRegistry.preferredLiveOrigin(
+            for: decisionID,
+            on: frames,
+            connectedTransports: connectedEnvs.isEmpty ? nil : connectedEnvs
+        )
+        let liveItem = frames.liveInboxItems().first(where: { $0.id == decisionID })
+
         let effectiveRequestID = (meta?.requestID.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
             ?? (origin?.requestID.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
-        let isSynthesizedRemote = (origin?.isSynthesizedRemote == true)
+
+        // P0-4 / RN `decisionMethod.ts:563-569`: refuse ALL non-operable items (synthesized `:remote-`,
+        // `truncated`, `clamped`, `codex-hooks`, or missing authoritative `requestId` on remote items).
+        let isNonOperable = (liveItem?.canOperate == false)
+            || (origin?.canOperate == false)
+            || (origin?.isSynthesizedRemote == true)
             || (decisionID.contains(":remote-") && effectiveRequestID == nil)
-        if isSynthesizedRemote {
+        if isNonOperable {
             throw GoatCoreError.rpcFailure(
-                message: "Open this thread on its host to respond to this forwarded request."
+                message: "Open this thread on its host to respond to this request."
             )
         }
 
-        let resolvedPair = try resolveDecisionTarget(decisionID: decisionID)
+        // P0-4: If `inboxMetaByID` was wiped by a colliding hub refresh/disconnect, fall back cleanly
+        // to the surviving live `origin` instead of failing unconditionally.
+        let resolvedPair: (environmentID: String, threadID: String)
+        if let pair = try? resolveDecisionTarget(decisionID: decisionID) {
+            resolvedPair = pair
+        } else if let origin, !origin.rawThreadID.isEmpty {
+            resolvedPair = (origin.transportEnvironmentID, origin.rawThreadID)
+        } else {
+            resolvedPair = try resolveDecisionTarget(decisionID: decisionID)
+        }
         var envID = resolvedPair.environmentID
         let rawThreadID: String = {
             if let originThread = origin?.rawThreadID.trimmingCharacters(in: .whitespacesAndNewlines),

@@ -82,9 +82,15 @@ extension PreviewGoatCoreClient {
         if let forcedError { throw forcedError }
         return notesBacking.lock.withLock {
             var map = notesBacking.ensureSeeded(environmentID: environmentID)
-            if let existing = map[path], let expected = baseRevision,
-               let currentRev = existing.revision, currentRev != expected {
-                return .conflict(current: existing)
+            if let existing = map[path] {
+                if baseRevision == nil {
+                    // P2-2 (`NotesWriteInput`): `baseRevision == nil` creates only and refuses if path exists.
+                    return .conflict(current: existing)
+                }
+                if let expected = baseRevision,
+                   let currentRev = existing.revision, currentRev != expected {
+                    return .conflict(current: existing)
+                }
             }
             let rev = "rev-\(notesBacking.nextRev)"
             notesBacking.nextRev += 1

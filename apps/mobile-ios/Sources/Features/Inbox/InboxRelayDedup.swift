@@ -12,6 +12,7 @@ public struct InboxRelayOriginRecord: Sendable, Equatable {
     public let requestID: String
     public let isDirectToOwner: Bool
     public let isSynthesizedRemote: Bool
+    public let canOperate: Bool
 
     public init(
         itemID: String,
@@ -22,7 +23,8 @@ public struct InboxRelayOriginRecord: Sendable, Equatable {
         rawThreadID: String,
         requestID: String,
         isDirectToOwner: Bool,
-        isSynthesizedRemote: Bool
+        isSynthesizedRemote: Bool,
+        canOperate: Bool = true
     ) {
         self.itemID = itemID
         self.transportEnvironmentID = transportEnvironmentID
@@ -33,129 +35,158 @@ public struct InboxRelayOriginRecord: Sendable, Equatable {
         self.requestID = requestID
         self.isDirectToOwner = isDirectToOwner
         self.isSynthesizedRemote = isSynthesizedRemote
+        self.canOperate = canOperate
     }
 }
 
-/// Thread-safe bounded registry recording wire-level `from.host` / `machine.nodeId` origin
-/// metadata and `nodeId -> environmentId` canonical aliases observed on `HostFrame::Inbox`.
-public enum InboxRelayOriginRegistry {
-    private final class Store: @unchecked Sendable {
+/// Per-`LiveGoatCoreClientFrames` weak-keyed origin store recording wire-level `from.host` /
+/// `machine.nodeId` origin metadata without leaking across client lifetimes or unpair/re-pair cycles.
+enum InboxRelayOriginRegistry {
+    private final class FramesBox: NSObject {
         private static let maxItems = 1_024
-        private static let maxAliases = 256
-        private let lock = NSLock()
-        /// Keyed by `itemID`, storing per-transport observations so direct-owner beats hub-relay
-        /// and multi-hub relays choose one deterministic transport by sorted `transportEnvironmentID`.
-        private var originsByItemID: [String: [String: InboxRelayOriginRecord]] = [:]
-        private var itemOrder: [String] = []
-        private var nodeToEnv: [String: String] = [:]
-        private var aliasOrder: [String] = []
-
-        func registerAlias(nodeID: String, environmentID: String) {
-            let trimmedNode = nodeID.trimmingCharacters(in: .whitespacesAndNewlines)
-            let trimmedEnv = environmentID.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmedNode.isEmpty, !trimmedEnv.isEmpty, trimmedNode != trimmedEnv else { return }
-            lock.withLock {
-                if nodeToEnv[trimmedNode] == nil {
-                    aliasOrder.append(trimmedNode)
-                }
-                nodeToEnv[trimmedNode] = trimmedEnv
-                if aliasOrder.count > Self.maxAliases {
-                    let evicted = aliasOrder.removeFirst()
-                    nodeToEnv.removeValue(forKey: evicted)
-                }
-            }
-        }
-
-        func canonicalOwnerID(for rawID: String) -> String {
-            let trimmed = rawID.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { return rawID }
-            return lock.withLock { nodeToEnv[trimmed] ?? trimmed }
-        }
+        /// Keyed by `itemID`, then `transportEnvironmentID`.
+        var originsByItemID: [String: [String: InboxRelayOriginRecord]] = [:]
+        var itemOrder: [String] = []
 
         func record(_ origin: InboxRelayOriginRecord) {
-            lock.withLock {
-                if originsByItemID[origin.itemID] == nil {
-                    itemOrder.append(origin.itemID)
-                }
-                var byTransport = originsByItemID[origin.itemID] ?? [:]
-                byTransport[origin.transportEnvironmentID] = origin
-                originsByItemID[origin.itemID] = byTransport
-                if itemOrder.count > Self.maxItems {
-                    let evicted = itemOrder.removeFirst()
-                    originsByItemID.removeValue(forKey: evicted)
-                }
+            if originsByItemID[origin.itemID] == nil {
+                itemOrder.append(origin.itemID)
             }
+            var byTransport = originsByItemID[origin.itemID] ?? [:]
+            byTransport[origin.transportEnvironmentID] = origin
+            originsByItemID[origin.itemID] = byTransport
+            if itemOrder.count > Self.maxItems {
+                let evicted = itemOrder.removeFirst()
+                originsByItemID.removeValue(forKey: evicted)
+            }
+        }
+
+        func origins(for itemID: String) -> [InboxRelayOriginRecord] {
+            Array(originsByItemID[itemID]?.values ?? Dictionary<String, InboxRelayOriginRecord>().values)
         }
 
         func clearTransport(_ environmentID: String) {
-            lock.withLock {
-                for itemID in Array(originsByItemID.keys) {
-                    originsByItemID[itemID]?.removeValue(forKey: environmentID)
-                    if originsByItemID[itemID]?.isEmpty == true {
-                        originsByItemID.removeValue(forKey: itemID)
-                        itemOrder.removeAll { $0 == itemID }
-                    }
+            for itemID in Array(originsByItemID.keys) {
+                originsByItemID[itemID]?.removeValue(forKey: environmentID)
+                if originsByItemID[itemID]?.isEmpty == true {
+                    originsByItemID.removeValue(forKey: itemID)
+                    itemOrder.removeAll { $0 == itemID }
                 }
             }
         }
 
-        func preferredOrigin(for itemID: String) -> InboxRelayOriginRecord? {
+        func prune(itemID: String, keepingTransports activeTransports: Set<String>) {
+            guard var byTransport = originsByItemID[itemID] else { return }
+            byTransport = byTransport.filter { activeTransports.contains($0.key) }
+            if byTransport.isEmpty {
+                originsByItemID.removeValue(forKey: itemID)
+                itemOrder.removeAll { $0 == itemID }
+            } else {
+                originsByItemID[itemID] = byTransport
+            }
+        }
+    }
+
+    private final class Store: @unchecked Sendable {
+        private let lock = NSLock()
+        private let boxes = NSMapTable<LiveGoatCoreClientFrames, FramesBox>.weakToStrongObjects()
+
+        func record(_ origin: InboxRelayOriginRecord, on frames: LiveGoatCoreClientFrames) {
             lock.withLock {
-                guard let candidates = originsByItemID[itemID], !candidates.isEmpty else {
-                    return nil
-                }
-                return candidates.values.min { lhs, rhs in
-                    if lhs.isDirectToOwner != rhs.isDirectToOwner {
-                        return lhs.isDirectToOwner
-                    }
-                    if lhs.isSynthesizedRemote != rhs.isSynthesizedRemote {
-                        return !lhs.isSynthesizedRemote
-                    }
-                    return lhs.transportEnvironmentID < rhs.transportEnvironmentID
-                }
+                let box = boxes.object(forKey: frames) ?? {
+                    let created = FramesBox()
+                    boxes.setObject(created, forKey: frames)
+                    return created
+                }()
+                box.record(origin)
             }
         }
 
-        func reset() {
+        func clearTransport(_ environmentID: String, on frames: LiveGoatCoreClientFrames) {
             lock.withLock {
-                originsByItemID.removeAll()
-                itemOrder.removeAll()
-                nodeToEnv.removeAll()
-                aliasOrder.removeAll()
+                boxes.object(forKey: frames)?.clearTransport(environmentID)
+            }
+        }
+
+        func origins(for itemID: String, on frames: LiveGoatCoreClientFrames) -> [InboxRelayOriginRecord] {
+            lock.withLock {
+                boxes.object(forKey: frames)?.origins(for: itemID) ?? []
+            }
+        }
+
+        func prune(itemID: String, keepingTransports active: Set<String>, on frames: LiveGoatCoreClientFrames) {
+            lock.withLock {
+                boxes.object(forKey: frames)?.prune(itemID: itemID, keepingTransports: active)
             }
         }
     }
 
     private static let store = Store()
 
-    public static func registerNodeAlias(nodeID: String, environmentID: String) {
-        store.registerAlias(nodeID: nodeID, environmentID: environmentID)
+    static func record(_ origin: InboxRelayOriginRecord, on frames: LiveGoatCoreClientFrames) {
+        store.record(origin, on: frames)
     }
 
-    public static func canonicalOwnerID(for rawID: String) -> String {
-        store.canonicalOwnerID(for: rawID)
+    static func clearTransport(_ environmentID: String, on frames: LiveGoatCoreClientFrames) {
+        store.clearTransport(environmentID, on: frames)
     }
 
-    public static func record(_ origin: InboxRelayOriginRecord) {
-        store.record(origin)
+    static func origins(for itemID: String, on frames: LiveGoatCoreClientFrames) -> [InboxRelayOriginRecord] {
+        store.origins(for: itemID, on: frames)
     }
 
-    public static func clearTransport(_ environmentID: String) {
-        store.clearTransport(environmentID)
-    }
+    /// Selects the preferred live origin for `itemID` among transports that currently still carry
+    /// `itemID` in `frames.liveInboxItems(environmentID:)` and (when `connectedTransports` is non-nil)
+    /// are currently connected.
+    static func preferredLiveOrigin(
+        for itemID: String,
+        on frames: LiveGoatCoreClientFrames,
+        connectedTransports: Set<String>? = nil
+    ) -> InboxRelayOriginRecord? {
+        let all = store.origins(for: itemID, on: frames)
+        guard !all.isEmpty else { return nil }
 
-    public static func preferredOrigin(for itemID: String) -> InboxRelayOriginRecord? {
-        store.preferredOrigin(for: itemID)
-    }
+        // Reconcile against live `inboxByEnv` so removed items / disconnected transports never linger.
+        var activeTransports = Set<String>()
+        var liveCandidates: [InboxRelayOriginRecord] = []
+        for candidate in all {
+            let stillInFeed = frames.liveInboxItems(environmentID: candidate.transportEnvironmentID)
+                .contains(where: { $0.id == itemID })
+            if stillInFeed {
+                activeTransports.insert(candidate.transportEnvironmentID)
+                if let connectedTransports, !connectedTransports.contains(candidate.transportEnvironmentID) {
+                    continue
+                }
+                liveCandidates.append(candidate)
+            }
+        }
+        store.prune(itemID: itemID, keepingTransports: activeTransports, on: frames)
 
-    public static func resetForTesting() {
-        store.reset()
+        let pool = liveCandidates.isEmpty
+            ? all.filter { candidate in
+                guard activeTransports.contains(candidate.transportEnvironmentID) else { return false }
+                return connectedTransports?.contains(candidate.transportEnvironmentID) ?? true
+            }
+            : liveCandidates
+
+        return pool.min { lhs, rhs in
+            if lhs.isDirectToOwner != rhs.isDirectToOwner {
+                return lhs.isDirectToOwner
+            }
+            if lhs.canOperate != rhs.canOperate {
+                return lhs.canOperate
+            }
+            if lhs.isSynthesizedRemote != rhs.isSynthesizedRemote {
+                return !lhs.isSynthesizedRemote
+            }
+            return lhs.transportEnvironmentID < rhs.transportEnvironmentID
+        }
     }
 }
 
 /// Extracts remote origin host and display label from `HostFrame::Inbox` item fields,
-/// honoring both `machine.nodeId` (Hub card projection) and `from.host` (RN `#6417` durable/forwarded
-/// decision attribution).
+/// honoring ONLY `machine.nodeId` (Hub card projection) and `from.host` (RN `#6417` durable/forwarded
+/// decision attribution). Never treats `from.environmentId` as a remote host (`decisionInbox.ts:212-217`).
 func inboxExtractRemoteHost(
     fromObj: [String: Any]?,
     machineObj: [String: Any]?,
@@ -170,14 +201,11 @@ func inboxExtractRemoteHost(
     let fromHost = (fromObj?["host"] as? String)?
         .trimmingCharacters(in: .whitespacesAndNewlines)
         .nilIfEmptyRelay
-    let fromEnv = (fromObj?["environmentId"] as? String)?
-        .trimmingCharacters(in: .whitespacesAndNewlines)
-        .nilIfEmptyRelay
     let fromHostLabel = (fromObj?["hostLabel"] as? String)?
         .trimmingCharacters(in: .whitespacesAndNewlines)
         .nilIfEmptyRelay
 
-    let candidate = machineNode ?? fromHost ?? fromEnv
+    let candidate = machineNode ?? fromHost
     guard let candidate, candidate != environmentID else {
         return (nil, machineName)
     }
@@ -185,15 +213,57 @@ func inboxExtractRemoteHost(
     return (candidate, name)
 }
 
+/// Encodes a hub-scoped `goat2-remote:<encodedNode>:<rawThreadId>` thread identifier matching
+/// RN `encodeRemoteMachineThreadId` (`packages/shared/src/threadIdentity.ts:11`) and iOS
+/// `parseRemoteThreadPrefix` (`LiveGoatCoreClient+ThreadHistoryPagination.swift:32`).
+public func inboxEncodeRemoteMachineThreadID(nodeID: String, rawThreadID: String) -> String {
+    let encodedNode = nodeID.replacingOccurrences(of: "%", with: "%25")
+        .replacingOccurrences(of: ":", with: "%3A")
+    return "goat2-remote:\(encodedNode):\(rawThreadID)"
+}
+
+/// Decodes `goat2-remote:<encodedNode>:<rawThreadId>`, `remote:<node>:<raw>`, or `machine:<node>:<raw>`
+/// from a raw or host-scoped thread ID.
+public func inboxDecodeRemoteThreadComponents(from threadID: String) -> (nodeID: String, rawThreadID: String)? {
+    let raw = HostScopedThreadID.rawThreadID(from: threadID)
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+    if raw.hasPrefix("goat2-remote:") {
+        let rest = raw.dropFirst("goat2-remote:".count)
+        if let sep = rest.firstIndex(of: ":"), rest.index(after: sep) < rest.endIndex {
+            let encodedNode = String(rest[..<sep])
+            let decodedNode = (encodedNode.removingPercentEncoding ?? encodedNode)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let inner = String(rest[rest.index(after: sep)...])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !decodedNode.isEmpty, !inner.isEmpty {
+                return (decodedNode, inner)
+            }
+        }
+    }
+    for prefix in ["remote:", "machine:"] where raw.hasPrefix(prefix) {
+        let rest = raw.dropFirst(prefix.count)
+        if let sep = rest.firstIndex(of: ":"), rest.index(after: sep) < rest.endIndex {
+            let node = String(rest[..<sep]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let inner = String(rest[rest.index(after: sep)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !node.isEmpty, !inner.isEmpty {
+                return (node, inner)
+            }
+        }
+    }
+    return nil
+}
+
 /// Canonical `#6417` Inbox fan-in deduplication (`packages/client-runtime/src/state/decisionInbox.ts`):
 /// - Direct canonical-owner live requests beat Hub-forwarded synthesized (`:remote-`) card projections
 ///   for the same `(canonicalOwner, rawThreadId)`, while preserving multiple distinct live requests
-///   on the same thread.
+///   on the same thread AND preserving synthesized remote pending requests alongside Hub-relayed
+///   durable decisions on remote-only threads.
 /// - Multi-Hub relays for the same `(canonicalOwner, rawThreadId)` or durable `(canonicalOwner, id)`
 ///   deterministically select one canonical entry regardless of arrival order.
 public func inboxDeduplicateRelayedItems(
     _ items: [InboxDecisionItem],
-    machines: [MachineSummary] = []
+    machines: [MachineSummary] = [],
+    nodeAliases: [String: String] = [:]
 ) -> [InboxDecisionItem] {
     guard items.count > 1 else { return items }
 
@@ -224,13 +294,20 @@ public func inboxDeduplicateRelayedItems(
     }
 
     let entries: [CanonEntry] = items.enumerated().map { index, item in
-        let origin = InboxRelayOriginRegistry.preferredOrigin(for: item.id)
-        let ownerSource = origin?.canonicalOwnerID.nilIfEmptyRelay ?? item.machineID
-        let canonicalOwner = InboxRelayOriginRegistry.canonicalOwnerID(for: ownerSource)
-        let rawThread = canonicalRawThreadID(from: origin?.rawThreadID.nilIfEmptyRelay ?? item.threadID)
-        let synthesized = item.id.contains(":remote-") || (origin?.isSynthesizedRemote == true)
-        let direct = origin?.isDirectToOwner ?? (!synthesized && item.canOperate)
-        let transport = origin?.transportEnvironmentID ?? item.machineID
+        let decodedRemote = inboxDecodeRemoteThreadComponents(from: item.threadID)
+        let scopedEnv = HostScopedThreadID.environmentID(from: item.threadID)
+        let rawOwner = decodedRemote?.nodeID ?? item.machineID
+        let canonicalOwner = nodeAliases[rawOwner] ?? rawOwner
+        let rawThread = decodedRemote?.rawThreadID
+            ?? HostScopedThreadID.rawThreadID(from: item.threadID).trimmingCharacters(in: .whitespacesAndNewlines)
+        let synthesized = item.id.contains(":remote-")
+        // An item is Hub-relayed (non-direct) when its threadID carries a `goat2-remote:`/`remote:`/`machine:`
+        // prefix, or when its scoped transport environment differs from its canonical owner, or when synthesized.
+        let isHubRelayed = synthesized
+            || decodedRemote != nil
+            || (scopedEnv != nil && scopedEnv != canonicalOwner && scopedEnv != rawOwner)
+        let direct = !isHubRelayed && item.canOperate
+        let transport = scopedEnv ?? item.machineID
         return CanonEntry(
             item: item,
             index: index,
@@ -242,17 +319,19 @@ public func inboxDeduplicateRelayedItems(
         )
     }
 
-    // Pass 1: threads that already have authoritative live items from the canonical owner.
-    var liveOwnerThreads: Set<String> = []
-    for entry in entries where !entry.isSynthesized && entry.item.canOperate && !entry.rawThreadID.isEmpty {
-        liveOwnerThreads.insert("\(entry.ownerID)\u{1F}\(entry.rawThreadID)")
+    // Pass 1: threads that have authoritative DIRECT-owner live items (RN `decisionInbox.ts:682-691, 777-805`).
+    // Requiring `entry.isDirect` ensures a Hub-relayed durable decision on a remote-only thread never
+    // drops a synthesized pending approval on that same remote thread.
+    var directLiveOwnerThreads: Set<String> = []
+    for entry in entries where entry.isDirect && !entry.isSynthesized && entry.item.canOperate && !entry.rawThreadID.isEmpty {
+        directLiveOwnerThreads.insert("\(entry.ownerID)\u{1F}\(entry.rawThreadID)")
     }
 
     // Pass 2: deduplicate by canonical key with deterministic precedence.
     var bestByKey: [String: CanonEntry] = [:]
     for entry in entries {
         let threadKey = "\(entry.ownerID)\u{1F}\(entry.rawThreadID)"
-        if entry.isSynthesized && liveOwnerThreads.contains(threadKey) {
+        if entry.isSynthesized && directLiveOwnerThreads.contains(threadKey) {
             // Direct owner's live items supersede Hub-forwarded synthesized card projections.
             continue
         }
@@ -280,19 +359,6 @@ public func inboxDeduplicateRelayedItems(
         .map(\.item)
 }
 
-private func canonicalRawThreadID(from threadID: String) -> String {
-    let raw = HostScopedThreadID.rawThreadID(from: threadID)
-        .trimmingCharacters(in: .whitespacesAndNewlines)
-    // Decode RN `encodeRemoteMachineThreadId` prefix forms (`remote:<nodeId>:<threadId>` / `machine:<nodeId>:<threadId>`).
-    for prefix in ["remote:", "machine:"] where raw.hasPrefix(prefix) {
-        let rest = raw.dropFirst(prefix.count)
-        if let sep = rest.firstIndex(of: ":"), rest.index(after: sep) < rest.endIndex {
-            return String(rest[rest.index(after: sep)...])
-        }
-    }
-    return raw
-}
-
 private func canonicalDedupKey(
     item: InboxDecisionItem,
     ownerID: String,
@@ -305,14 +371,18 @@ private func canonicalDedupKey(
     if item.kind == .decision {
         return "decision\u{1F}\(ownerID)\u{1F}\(item.id)"
     }
-    let requestKey = canonicalRequestSuffix(from: item.id)
+    let requestKey = canonicalRequestSuffix(from: item.id, rawThreadID: rawThreadID)
     return "req\u{1F}\(inboxKindID(item.kind))\u{1F}\(ownerID)\u{1F}\(rawThreadID)\u{1F}\(requestKey)"
 }
 
-private func canonicalRequestSuffix(from itemID: String) -> String {
+private func canonicalRequestSuffix(from itemID: String, rawThreadID: String) -> String {
     for prefix in ["pending:", "decision:"] where itemID.hasPrefix(prefix) {
+        let fullPrefix = "\(prefix)\(rawThreadID):"
+        if !rawThreadID.isEmpty, itemID.hasPrefix(fullPrefix), itemID.count > fullPrefix.count {
+            return String(itemID.dropFirst(fullPrefix.count))
+        }
         let rest = itemID.dropFirst(prefix.count)
-        if let sep = rest.firstIndex(of: ":"), rest.index(after: sep) < rest.endIndex {
+        if let sep = rest.lastIndex(of: ":"), rest.index(after: sep) < rest.endIndex {
             return String(rest[rest.index(after: sep)...])
         }
     }

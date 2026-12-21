@@ -65,15 +65,19 @@ struct UsageFleetPane: View {
                 } else {
                     HStack {
                         stat(GoatL10n.string(.botsStatusRunning, locale: effectiveLocale), running)
-                        stat("Need you", attention)
+                        stat(GoatL10n.string(.inboxNeedsYou, locale: effectiveLocale), attention)
                         stat(GoatL10n.string(.machinesTitle, locale: effectiveLocale), machines.count)
                     }
                     .padding(16)
                     .background(palette.card.color)
                     .clipShape(RoundedRectangle(cornerRadius: GoatTokens.Radius.pairingCard, style: .continuous))
                     .accessibilityElement(children: .combine)
-                    .accessibilityLabel("\(running) threads running, \(attention) need you, on \(machines.count) machines")
+                    .accessibilityLabel("\(running) \(GoatL10n.string(.botsStatusRunning, locale: effectiveLocale)), \(attention) \(GoatL10n.string(.inboxNeedsYou, locale: effectiveLocale)), \(machines.count) \(GoatL10n.string(.machinesTitle, locale: effectiveLocale))")
 
+                    let runningLabel = GoatL10n.string(.botsStatusRunning, locale: effectiveLocale)
+                    let idleLabel = GoatL10n.string(.botsStatusIdle, locale: effectiveLocale)
+                    let needsYouLabel = GoatL10n.string(.inboxNeedsYou, locale: effectiveLocale)
+                    let tokensLabel = GoatL10n.string(.usageTokens, locale: effectiveLocale)
                     LazyVStack(spacing: 12) {
                         ForEach(machines) { machine in
                             let ledgerTotals = machineLedgerTotals(for: machine.id)
@@ -84,14 +88,14 @@ struct UsageFleetPane: View {
                                         .foregroundStyle(palette.foreground.color)
                                     Spacer(minLength: 8)
                                     if machine.needsAttention > 0 {
-                                        Text("\(machine.needsAttention) need you")
+                                        Text("\(machine.needsAttention) \(needsYouLabel)")
                                             .font(GoatTokens.Typography.caption)
                                             .foregroundStyle(palette.attention.color)
                                             .monospacedDigit()
                                     }
                                 }
                                 HStack(spacing: 8) {
-                                    Text(machine.runningCount > 0 ? "\(machine.runningCount) running" : "Idle")
+                                    Text(machine.runningCount > 0 ? "\(machine.runningCount) \(runningLabel)" : idleLabel)
                                         .font(GoatTokens.Typography.caption)
                                         .foregroundStyle(palette.foregroundMuted.color)
                                         .monospacedDigit()
@@ -103,7 +107,7 @@ struct UsageFleetPane: View {
                                         .foregroundStyle(palette.foregroundMuted.color)
                                 }
                                 if let ledgerTotals, ledgerTotals.totalTokens > 0 || ledgerTotals.costUsd > 0 {
-                                    Text("\(UsageFormatting.formatTokens(ledgerTotals.totalTokens)) tokens · \(UsageFormatting.formatUsd(ledgerTotals.costUsd))")
+                                    Text("\(UsageFormatting.formatTokens(ledgerTotals.totalTokens)) \(tokensLabel) · \(UsageFormatting.formatUsd(ledgerTotals.costUsd))")
                                         .font(GoatTokens.Typography.caption)
                                         .foregroundStyle(palette.foregroundMuted.color)
                                         .monospacedDigit()

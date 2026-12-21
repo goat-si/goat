@@ -24,15 +24,32 @@ struct GitOverviewLinkedPullRequestsSection: View {
                 .foregroundStyle(palette.foregroundMuted.color)
                 .padding(.horizontal, 8)
 
-            let lastID = links.last?.id
+            let uniqueLinks = Self.deduplicatedLinks(links)
+            let firstID = uniqueLinks.first?.id
+            let lastID = uniqueLinks.last?.id
             LazyVStack(spacing: 0) {
-                ForEach(links) { link in
-                    rowView(link, showSeparator: link.id != lastID)
+                ForEach(uniqueLinks) { link in
+                    let isFirst = link.id == firstID
+                    let isLast = link.id == lastID
+                    rowView(link, showSeparator: !isLast)
+                        .background(
+                            palette.card.color,
+                            in: UnevenRoundedRectangle(
+                                topLeadingRadius: isFirst ? 24 : 0,
+                                bottomLeadingRadius: isLast ? 24 : 0,
+                                bottomTrailingRadius: isLast ? 24 : 0,
+                                topTrailingRadius: isFirst ? 24 : 0,
+                                style: .continuous
+                            )
+                        )
                 }
             }
-            .background(palette.card.color)
-            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
         }
+    }
+
+    private static func deduplicatedLinks(_ links: [ThreadGitLinkedPullRequest]) -> [ThreadGitLinkedPullRequest] {
+        var seen = Set<String>()
+        return links.filter { seen.insert($0.id).inserted }
     }
 
     private func rowView(_ link: ThreadGitLinkedPullRequest, showSeparator: Bool) -> some View {

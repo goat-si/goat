@@ -92,9 +92,7 @@ public func inboxLiveItems(
         }
     }
     return deduplicated.filter { item in
-        let canonicalID = InboxRelayOriginRegistry.canonicalOwnerID(for: item.machineID)
-        let status = statusByID[canonicalID] ?? statusByID[item.machineID]
-        guard let status else { return true }
+        guard let status = statusByID[item.machineID] else { return true }
         return !inboxMachineIsOffline(status)
     }
 }

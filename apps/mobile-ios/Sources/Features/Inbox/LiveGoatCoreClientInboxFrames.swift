@@ -198,13 +198,7 @@ extension LiveGoatCoreClientFrames {
         )
         let remoteMachineNodeID = extractedRemote.remoteHost
         let remoteMachineName = extractedRemote.remoteName
-        let canonicalPairedEnv = remoteMachineNodeID.flatMap { candidate -> String? in
-            if let paired = catalog.transportEnvironmentID(forLocalNodeID: candidate) {
-                InboxRelayOriginRegistry.registerNodeAlias(nodeID: candidate, environmentID: paired)
-                return paired
-            }
-            return nil
-        }
+        let canonicalPairedEnv = remoteMachineNodeID.flatMap { catalog.transportEnvironmentID(forLocalNodeID: $0) }
         let resolvedMachineID = canonicalPairedEnv ?? remoteMachineNodeID ?? environmentID
         let isDirectPairedHost = (resolvedMachineID == environmentID)
         let resolvedMachineName = isDirectPairedHost
@@ -237,10 +231,20 @@ extension LiveGoatCoreClientFrames {
             ?? "Action required on \(resolvedMachineName)"
         let createdRaw = (obj["createdAt"] as? String)?.nilIfEmpty ?? (obj["updatedAt"] as? String)
         let createdAt = Self.parseRFC3339Ms(createdRaw).map { Date(timeIntervalSince1970: Double($0) / 1000.0) }
-        let scopedThreadID = HostScopedThreadID.format(
-            environmentID: resolvedMachineID,
-            threadID: rawThreadID.isEmpty ? itemID : rawThreadID
-        )
+        let effectiveRawThreadID = rawThreadID.isEmpty ? itemID : rawThreadID
+        // P1-3: For non-directly-paired remote items relayed by a Hub, encode a hub-scoped
+        // `goat2-remote:<encodedNode>:<rawThreadId>` thread ID so `openThread` routes cleanly
+        // through the relaying Hub even if the peer is absent from `fleetPeer` catalog.
+        let scopedThreadID: String = {
+            if !isDirectPairedHost,
+               canonicalPairedEnv == nil,
+               let remoteNode = remoteMachineNodeID,
+               !remoteNode.isEmpty {
+                let encodedThread = inboxEncodeRemoteMachineThreadID(nodeID: remoteNode, rawThreadID: effectiveRawThreadID)
+                return HostScopedThreadID.format(environmentID: environmentID, threadID: encodedThread)
+            }
+            return HostScopedThreadID.format(environmentID: resolvedMachineID, threadID: effectiveRawThreadID)
+        }()
 
         let approvalRequest: InboxApprovalRequest? = kind == .approval
             ? Self.parseInboxApprovalRequest(
@@ -314,11 +318,12 @@ extension LiveGoatCoreClientFrames {
             canonicalOwnerID: resolvedMachineID,
             fromHost: isDirectPairedHost ? nil : remoteMachineNodeID,
             remoteMachineName: isDirectPairedHost ? nil : resolvedMachineName,
-            rawThreadID: rawThreadID.isEmpty ? itemID : rawThreadID,
+            rawThreadID: effectiveRawThreadID,
             requestID: requestID,
             isDirectToOwner: isDirectPairedHost,
-            isSynthesizedRemote: isSynthesizedRemote
-        ))
+            isSynthesizedRemote: isSynthesizedRemote,
+            canOperate: canOperate
+        ), on: self)
         return (item, meta)
     }
 

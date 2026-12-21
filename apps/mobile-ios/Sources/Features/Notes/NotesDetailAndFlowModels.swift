@@ -134,10 +134,10 @@ public final class NoteDetailViewModel {
         self.client = client
         let resolvedOutbox = outbox ?? GoatNotesOutboxStore.forClient(client)
         self.outbox = resolvedOutbox
-        self.canEdit = client.canEditNotes
+        self.canEdit = client.canEditNotes(environmentID: environmentID)
         let last = path.split(separator: "/").last.map(String.init) ?? path
         self.title = last.hasSuffix(".md") ? String(last.dropLast(3)) : last
-        self.isEditing = startEditing && client.canEditNotes
+        self.isEditing = startEditing && self.canEdit
         if let draft = resolvedOutbox.entry(environmentID: environmentID, path: path) {
             if let draftTitle = draft.title, !draftTitle.isEmpty { self.title = draftTitle }
             self.body = draft.body
@@ -177,7 +177,8 @@ public final class NoteDetailViewModel {
         }
         do {
             let doc = try await client.readNote(environmentID: environmentID, path: path)
-            canEdit = client.canEditNotes
+            canEdit = client.canEditNotes(environmentID: environmentID)
+            if !canEdit { isEditing = false }
             title = doc.title
             body = doc.body
             status = doc.status
@@ -187,7 +188,8 @@ public final class NoteDetailViewModel {
             conflictCurrent = nil
             hasLoaded = true
         } catch {
-            canEdit = client.canEditNotes
+            canEdit = client.canEditNotes(environmentID: environmentID)
+            if !canEdit { isEditing = false }
             // If this is a brand-new note being drafted, let the user author it cleanly;
             // otherwise surface the real host error honestly.
             if !isEditing {

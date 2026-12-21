@@ -96,15 +96,18 @@ public struct PullRequestFilesSheetContentView: View {
     }
 
     /// Pure flattened row builder for `LazyVStack` so every directory header and file row
-    /// materializes independently without eager nested `ForEach` allocation (`B18-THR-03`).
+    /// materializes independently without eager nested `ForEach` allocation (`B18-THR-03`),
+    /// deduplicating duplicate file paths defensively (`P1-5`).
     public static func buildLazyRows(
         files: [DiffFileDetail],
         hideTestFiles: Bool,
         collapsedDirectories: Set<String>
     ) -> [PullRequestFilesSheetRow] {
+        var seenPaths = Set<String>()
+        let uniqueFiles = files.filter { seenPaths.insert($0.summary.path).inserted }
         let visible = hideTestFiles
-            ? files.filter { !PullRequestFilterRules.isTestOrMockFile($0.summary.path) }
-            : files
+            ? uniqueFiles.filter { !PullRequestFilterRules.isTestOrMockFile($0.summary.path) }
+            : uniqueFiles
         let groups = PullRequestFilterRules.groupFilesByDirectory(visible)
         var rows: [PullRequestFilesSheetRow] = []
         rows.reserveCapacity(groups.count + visible.count)
@@ -477,7 +480,8 @@ public struct PullRequestFilesSheetView: View {
                 commit: params.commit,
                 cursor: nil
             )
-            files = page.files
+            var seenInitial = Set<String>()
+            files = page.files.filter { seenInitial.insert($0.summary.path).inserted }
             nextCursor = page.nextCursor
             truncationNotice = page.truncationNotice
         } catch {

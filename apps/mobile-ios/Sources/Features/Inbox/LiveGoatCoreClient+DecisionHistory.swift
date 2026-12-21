@@ -351,8 +351,15 @@ extension LiveGoatCoreClient: DecisionHistoryRPCClientCalls {
             ) else {
                 continue
             }
-            let owner = InboxRelayOriginRegistry.canonicalOwnerID(for: item.environmentID ?? environmentID)
-            let canonicalKey = "\(owner)\u{1F}\(item.id)"
+            let fromObj = obj["from"] as? [String: Any]
+            let machineObj = obj["machine"] as? [String: Any]
+            // P1-2: dedup by remote owner (`from.host` / `machine.nodeId`) first so distinct peers
+            // relayed by one hub never collide under `from.environmentId`.
+            let ownerKey = (fromObj?["host"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+                ?? (machineObj?["nodeId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+                ?? item.environmentID?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+                ?? environmentID
+            let canonicalKey = "\(ownerKey)\u{1F}\(item.id)"
             guard seenCanonicalKeys.insert(canonicalKey).inserted else { continue }
             decoded.append(item)
         }

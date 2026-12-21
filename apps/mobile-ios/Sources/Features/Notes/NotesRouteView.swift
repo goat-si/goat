@@ -453,9 +453,9 @@ public struct NotesRouteScreen: View {
     }
 
     static func makeHubs(from machines: [MachineSummary], client: any GoatCoreClientProtocol) -> [NotesHubOption] {
-        let canEdit = client.canEditNotes
-        return machines.map { machine in
+        machines.map { machine in
             let connected = LibraryTabModel.isConnected(machine)
+            let canEdit = client.canEditNotes(environmentID: machine.id)
             return NotesHubOption(
                 id: machine.id,
                 label: machine.name,

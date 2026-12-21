@@ -181,6 +181,28 @@ extension LiveGoatCoreClient {
         return GoatNoteWorkTargetsSnapshot(hosts: hosts, projectsByHost: projectsByHost, modelsByHost: modelsByHost)
     }
 
+    static func parseNotesWorkTargetProjects(
+        rawJSON: String?,
+        hostID: String
+    ) -> [GoatNoteWorkProject]? {
+        guard let root = LiveGoatCoreClientProjections.parseJSONObject(rawJSON) else { return nil }
+        let container = (root["result"] as? [String: Any]) ?? root
+        guard let rawProjects = container["projects"] as? [[String: Any]] else { return nil }
+        return rawProjects.compactMap { entry in
+            let path = (entry["path"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                ?? (entry["workspaceRoot"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                ?? ""
+            guard !path.isEmpty else { return nil }
+            let id = (entry["projectId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                ?? (entry["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                ?? path
+            let title = (entry["title"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                ?? path.split(separator: "/").last.map(String.init)
+                ?? path
+            return GoatNoteWorkProject(id: id, environmentID: hostID, title: title, workspaceRoot: path)
+        }
+    }
+
     static func isNoteConflictPayload(_ obj: [String: Any]) -> Bool {
         if (obj["_tag"] as? String) == "NoteConflictError" { return true }
         if (obj["error"] as? String) == "NoteConflictError" { return true }
@@ -208,6 +230,15 @@ extension LiveGoatCoreClient {
                 || reason == "unknown_method"
                 || reason == "method_not_found"
                 || reason == "not_implemented" {
+                return true
+            }
+            if (reason == "invalid_request" || reason == "invalid_params")
+                && (msg.contains("not a valid client frame")
+                    || msg.contains("unknown variant")
+                    || msg.contains("unknown method")
+                    || msg.contains("method not found")
+                    || msg.contains("not supported")
+                    || msg.contains("missing field `botid`")) {
                 return true
             }
             return msg.contains("not a valid client frame")
