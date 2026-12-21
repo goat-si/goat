@@ -2017,6 +2017,7 @@ async fn wait_for_dream_outcome(
             tokio::time::Instant::now() < deadline,
             "no dream outcome for {run_id}"
         );
+        // discipline-allow: test-fixed-sleep bounded 10 s poll of in-process dream outcomes, no child process
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }

@@ -51,8 +51,15 @@ async fn dismissing_a_proposal_waits_for_a_busy_lock_instead_of_conflicting() {
             .reject_pending_l1_approval(Some("run-pending".to_owned()))
             .await
     });
-    // Let the dismiss reach the lock while it is held; it must queue behind it, not fail.
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    // On this current-thread runtime the dismiss runs until it waits on the lock; it must queue
+    // behind the holder, not fail.
+    for _ in 0..16 {
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        !dismiss.is_finished(),
+        "dismiss must wait while the lock is held"
+    );
     drop(busy);
     let result = dismiss
         .await
@@ -151,6 +158,7 @@ async fn wait_for_outcome(svc: &MemoryService, run_id: &str) -> MemoryDreamRunOu
             tokio::time::Instant::now() < deadline,
             "no outcome for {run_id}"
         );
+        // discipline-allow: test-fixed-sleep bounded 10 s poll of in-process dream outcomes, no child process
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }

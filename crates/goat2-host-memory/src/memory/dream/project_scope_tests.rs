@@ -560,6 +560,7 @@ async fn unavailable_agentic_dream_leaves_pending_recovery_and_history_untouched
             tokio::time::Instant::now() < deadline,
             "the dream never settled"
         );
+        // discipline-allow: test-fixed-sleep bounded 10 s poll of in-process dream outcomes, no child process
         tokio::time::sleep(Duration::from_millis(20)).await;
     };
     assert_eq!(outcome.status, MemoryDreamStatus::Failed);
