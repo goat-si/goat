@@ -248,11 +248,9 @@ pub(super) fn capture(
             }
             for a in attachments(&mut line.event) {
                 let reference = a.blob.as_mut().ok_or("attachment bytes missing")?;
-                if a.size_bytes != reference.size_bytes {
-                    return Err("attachment size mismatch".into());
-                }
                 // The bytes are read and checked after the rest of the copy is built (attach.rs).
-                deferred.defer(id, reference);
+                // A record whose size disagrees with its blob is left out there.
+                deferred.defer(id, reference, a.size_bytes);
             }
             *remaining = remaining
                 .checked_sub(canonical(&line)?.len())

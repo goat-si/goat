@@ -160,16 +160,30 @@ fn scoped(root: &Path, path: &Path) -> ResultOf<Option<Vec<u8>>> {
 /// approval cannot be copied yet. Reads only in-memory state, so a caller can retry it freely and
 /// keep its backoff for exports that failed after reading history.
 pub(super) fn ready(host: &Host, roster: &Roster) -> ResultOf<()> {
+    let cards = host.store().cards();
     for id in roster.values() {
         let bot = host.bot(&BotId::new(id)).ok_or("missing Hub bot")?;
-        let tabs = bot.chat_tabs.iter().map(|t| &t.thread_id);
-        for thread in std::iter::once(&bot.session_thread_id).chain(tabs) {
-            if let Some((_, fold)) = host.store().card_and_fold(thread) {
+        for thread in conversations(host, &bot, &cards)?.1 {
+            if let Some((_, fold)) = host.store().card_and_fold(&thread) {
                 history::pending(&fold)?;
             }
         }
     }
     Ok(())
+}
+
+/// The conversations a bot's copy carries: its session, its channel threads and its chat tabs.
+fn conversations(
+    host: &Host,
+    bot: &BotProfile,
+    cards: &[goat2_contracts::ThreadCard],
+) -> ResultOf<(channels::Bindings, Vec<ThreadId>)> {
+    let channels = channels::for_export(host, bot, cards)?;
+    let mut ids = vec![bot.session_thread_id.clone()];
+    ids.extend(channels.keys().cloned());
+    ids.extend(bot.chat_tabs.iter().map(|t| t.thread_id.clone()));
+    ids.sort();
+    Ok((channels, ids))
 }
 
 fn capture(host: &Host, roster: &Roster) -> ResultOf<(Vec<u8>, bool)> {
@@ -243,11 +257,7 @@ fn capture(host: &Host, roster: &Roster) -> ResultOf<(Vec<u8>, bool)> {
         } else {
             None
         };
-        let channels = channels::for_export(host, &bot, &cards)?;
-        let mut ids = vec![bot.session_thread_id.clone()];
-        ids.extend(channels.keys().cloned());
-        ids.extend(bot.chat_tabs.iter().map(|t| t.thread_id.clone()));
-        ids.sort();
+        let (channels, ids) = conversations(host, &bot, &cards)?;
         let mut chats = Vec::new();
         for thread in ids {
             if !threads.insert(thread.clone()) || threads.len() > MAX_CHATS {

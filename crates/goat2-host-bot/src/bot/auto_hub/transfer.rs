@@ -233,6 +233,8 @@ struct Gates {
     copying: tokio::sync::Mutex<()>,
     /// A failed export of the roster waits before reading every conversation again.
     export: retry::Backoff<Roster>,
+    /// The same for a late solo's own export (adoption.rs).
+    solo: retry::Backoff<Roster>,
     /// A failed background replication waits while the Hub, its leader and its online members
     /// stay as they were; any change retries at once.
     background: retry::Backoff<(HubState, String, u64, BTreeSet<String>)>,

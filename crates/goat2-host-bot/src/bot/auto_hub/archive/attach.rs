@@ -1,9 +1,10 @@
 //! Chat attachments join a Hub copy last, after every other part of it is built, so they can only
 //! use the room the rest leaves under [MAX_BYTES]. Each conversation is walked newest first. An
 //! attachment that cannot travel (secret-like bytes, over [MAX_BLOB], a length that does not match
-//! its record, or no room left) is left out of its message, and the message still travels. One
-//! such attachment used to fail the whole copy, which kept the Hub dirty and re-read every
-//! attachment on each retry (devlog 2026-12-21-host-cpu-autohub-livelock).
+//! its record, a missing blob file, or no room left) is left out of its message, and the message
+//! still travels. One such attachment used to fail the whole copy, which kept the Hub dirty and
+//! re-read every attachment on each retry (devlog 2026-12-21-host-cpu-autohub-livelock). Other
+//! store errors still fail the copy: they can clear on their own and the export backs off.
 use super::*;
 use goat2_contracts::BlobRef;
 
@@ -14,13 +15,14 @@ const REFERENCE: usize = 64;
 /// What a new blob entry adds besides its hex body: its 64-character key and JSON punctuation.
 const ENTRY: usize = 64 + 8;
 
-/// The original blob references of the attachments history capture saw, in order.
+/// The original blob references of the attachments history capture saw, in order, with whether
+/// the attachment record's size matched its blob reference.
 #[derive(Default)]
-pub(super) struct Deferred(Vec<(ThreadId, BlobRef)>);
+pub(super) struct Deferred(Vec<(ThreadId, BlobRef, bool)>);
 
 impl Deferred {
     /// Remember where the bytes are and leave a placeholder that [attach] replaces or removes.
-    pub(super) fn defer(&mut self, thread: &ThreadId, reference: &mut BlobRef) {
+    pub(super) fn defer(&mut self, thread: &ThreadId, reference: &mut BlobRef, size: u64) {
         let placeholder = format!("{PLACEHOLDER}{}", self.0.len());
         let path = std::mem::replace(&mut reference.path, placeholder);
         self.0.push((
@@ -29,6 +31,7 @@ impl Deferred {
                 path,
                 size_bytes: reference.size_bytes,
             },
+            size == reference.size_bytes,
         ));
     }
 }
@@ -52,7 +55,7 @@ pub(super) fn attach(
             let mut kept = Vec::with_capacity(list.len());
             for mut attachment in std::mem::take(list) {
                 let reference = attachment.blob.as_mut().ok_or("attachment bytes missing")?;
-                let (thread, original) = reference
+                let (thread, original, sized) = reference
                     .path
                     .strip_prefix(PLACEHOLDER)
                     .and_then(|index| index.parse::<usize>().ok())
@@ -61,6 +64,7 @@ pub(super) fn attach(
                 let source = (thread.clone(), original.path.clone());
                 let key = match decided.get(&source) {
                     Some(key) => key.clone(),
+                    None if !sized => None,
                     None => {
                         let key = place(host, blobs, thread, original, &mut room)?;
                         decided.insert(source, key.clone());
@@ -96,7 +100,15 @@ fn place(
     }
     let data = match host.store().read_blob_bounded(thread, reference, MAX_BLOB) {
         Ok(data) => data,
-        Err(goat2_thread_store::StoreError::PayloadTooLarge(_)) => return Ok(None),
+        Err(
+            goat2_thread_store::StoreError::PayloadTooLarge(_)
+            | goat2_thread_store::StoreError::InvalidBlobPath(_),
+        ) => return Ok(None),
+        Err(goat2_thread_store::StoreError::Io(error))
+            if error.kind() == std::io::ErrorKind::NotFound =>
+        {
+            return Ok(None);
+        }
         Err(_) => return Err("invalid or missing Hub blob".into()),
     };
     if data.len() as u64 != reference.size_bytes {

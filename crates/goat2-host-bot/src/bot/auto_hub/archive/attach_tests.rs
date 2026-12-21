@@ -7,11 +7,16 @@ use goat2_contracts::{InputAccepted, LogEvent};
 const SECRET: &str = "OPENAI_API_KEY=sk-proj-ABCDEFGHIJKLMNOP1234567890abcdef";
 
 fn input(key: &str, attachments: &[(&str, &BlobRef)]) -> LogEvent {
+    sized_input(key, attachments, None)
+}
+
+/// `size` overrides the attachment record's size, so it disagrees with its blob reference.
+fn sized_input(key: &str, attachments: &[(&str, &BlobRef)], size: Option<u64>) -> LogEvent {
     let attachments: Vec<_> = attachments
         .iter()
         .map(|(name, blob)| {
             serde_json::json!({"type":"file","id":name,"name":name,"mimeType":"application/octet-stream",
-                "sizeBytes":blob.size_bytes,"blob":blob})
+                "sizeBytes":size.unwrap_or(blob.size_bytes),"blob":blob})
         })
         .collect();
     LogEvent::InputAccepted(
@@ -61,12 +66,24 @@ async fn nonportable_attachments_are_left_out_and_the_copy_still_installs() {
         .store()
         .put_blob(&id, "huge.bin", &vec![b'x'; MAX_BLOB + 1])
         .unwrap();
+    let gone = a
+        .store()
+        .put_blob(&id, "gone.txt", b"deleted later")
+        .unwrap();
+    let thread_dir = a.options().data_dir.join("threads").join(id.as_str());
+    std::fs::remove_file(thread_dir.join(&gone.path)).unwrap();
+    let odd = a
+        .store()
+        .put_blob(&id, "odd.txt", b"size disagrees")
+        .unwrap();
     a.store()
         .append(
             &id,
             vec![
                 input("secret", &[("env.txt", &secret), ("shot.png", &png)]),
                 input("huge", &[("huge.bin", &huge)]),
+                input("gone", &[("gone.txt", &gone)]),
+                sized_input("odd", &[("odd.txt", &odd)], Some(odd.size_bytes + 1)),
                 input("plain", &[("shot.png", &png)]),
             ],
         )
@@ -88,6 +105,11 @@ async fn nonportable_attachments_are_left_out_and_the_copy_still_installs() {
     let inputs = received(&b, &moved);
     assert_eq!(inputs["secret"], ["shot.png"]);
     assert!(inputs["huge"].is_empty());
+    assert!(inputs["gone"].is_empty(), "a missing blob file is left out");
+    assert!(
+        inputs["odd"].is_empty(),
+        "a record that disagrees with its blob is left out"
+    );
     assert_eq!(inputs["plain"], ["shot.png"]);
     let fold = b.store().fold(&moved).unwrap();
     let blob = fold

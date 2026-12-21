@@ -1,6 +1,20 @@
 use super::*;
 use goat2_control::state::HubInventory;
 
+/// [archive::export_solo] behind the same backoff as a Hub copy's export: a failing solo export
+/// must not re-read every conversation on each coordinator pass. A conversation mid-turn is a
+/// cheap refusal that does not extend the wait.
+async fn export_solo(host: &Host, roster: &Roster, inventory: &HubInventory) -> Outcome<Vec<u8>> {
+    archive::ready(host, roster)?;
+    let gates = gates(host)?;
+    if let Some(error) = gates.solo.wait(roster) {
+        return Err(error);
+    }
+    let exported = archive::export_solo(host, roster, inventory).await;
+    gates.solo.record(roster.clone(), &exported);
+    exported
+}
+
 /// Small enough for one authenticated formation RPC. Quorum storage uses
 /// bounded ImportBatch entries verified by the state machine instead.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -165,7 +179,7 @@ pub(in crate::bot::auto_hub) async fn seal(
     live(&v, fence).await?;
     let inventory = v.node.read(|s| s.export_hub_inventory()).await?;
     portable_inventory(host, &inventory)?;
-    let body = archive::export_solo(host, &v.hub.roster, &inventory).await?;
+    let body = export_solo(host, &v.hub.roster, &inventory).await?;
     capacity(host, body.len())?;
     live(&v, fence).await?;
     let applied = host
@@ -215,7 +229,7 @@ pub(in crate::bot::auto_hub) async fn verify_grant(host: &Host, grant: &Adoption
             && v.hub.revision == s.revision
             && v.hub.roster_revision == s.roster_revision
             && inventory == v.node.read(|s| s.export_hub_inventory()).await?
-            && archive::export_solo(host, &s.roster, &inventory).await? == body
+            && export_solo(host, &s.roster, &inventory).await? == body
             && &s.grant(inventory)? == grant,
         "Hub grant does not match frozen solo",
     )?;
