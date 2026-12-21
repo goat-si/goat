@@ -98,6 +98,9 @@ internal class RustLiveVoiceV2WsConnection(
             onEnvelopeCallback?.invoke(envelope)
             val parsed = runCatching { JSONObject(envelope.payloadJson) }.getOrNull()
             if (parsed != null && parsed.optInt("v", 0) == 2) {
+                parsed.optLong("seq", 0L).takeIf { it > 0L }?.let { seq ->
+                    projectedSeq.updateAndGet { cur -> maxOf(cur, seq) }
+                }
                 incomingChannel.trySend(QueuedFrame(LiveVoiceWsFrame.Text(envelope.payloadJson)))
                 return
             }
@@ -134,11 +137,11 @@ internal class RustLiveVoiceV2WsConnection(
         val sid = bObj?.optStringOrNull("sessionId") ?: initialBinding?.sessionId ?: return emptyList()
         val epoch = bObj?.optStringOrNull("epoch") ?: initialBinding?.epoch ?: return emptyList()
         val scopeRev = bObj?.optLong("scopeRevision", initialBinding?.scopeRevision ?: 0L) ?: initialBinding?.scopeRevision ?: 0L
-        val lastSeq = snap?.optLong("lastSeq", 0L)?.coerceAtLeast(0L) ?: 0L
-        fun nextSeq(): Long = projectedSeq.updateAndGet { cur -> maxOf(cur + 1L, lastSeq, 1L) }
-        fun wrap(payload: JSONObject): String = JSONObject()
+        fun nextSeq(): Long = projectedSeq.incrementAndGet()
+        fun wrapWithSeq(seq: Long, payload: JSONObject): String = JSONObject()
             .put("v", 2).put("sessionId", sid).put("epoch", epoch)
-            .put("seq", nextSeq()).put("scopeRevision", scopeRev).put("payload", payload).toString()
+            .put("seq", seq).put("scopeRevision", scopeRev).put("payload", payload).toString()
+        fun wrap(payload: JSONObject): String = wrapWithSeq(nextSeq(), payload)
 
         if (envelope.state == RustLiveVoiceState.ENDED) {
             val code = LiveV2ErrorCode.fromWire(snap?.optStringOrNull("endReason")) ?: LiveV2ErrorCode.USER_END
@@ -158,20 +161,32 @@ internal class RustLiveVoiceV2WsConnection(
                 val t = turns.optJSONObject(i) ?: continue
                 val role = LiveV2Role.fromWire(t.optStringOrNull("role"))?.wireValue ?: continue
                 val text = t.optStringOrNull("text") ?: continue
-                val isFinal = t.optBoolean("isFinal", false)
+                val turnId = t.optStringOrNull("turnId")?.ifBlank { null } ?: "turn-${i + 1}"
+                val segId = t.optStringOrNull("segmentId")?.ifBlank { null } ?: "seg-${i + 1}"
+                val utteranceId = t.optStringOrNull("utteranceId")?.ifBlank { null } ?: segId
+                val isFinal = t.optBoolean("finalized", t.optBoolean("isFinal", false))
+                val interrupted = t.optBoolean("interrupted", false)
+                val op = when {
+                    interrupted && role == LiveV2Role.ASSISTANT.wireValue -> LiveV2CaptionOp.INTERRUPT.wireValue
+                    isFinal || interrupted -> LiveV2CaptionOp.FINAL.wireValue
+                    else -> LiveV2CaptionOp.REPLACE.wireValue
+                }
+                val rev = (t.optLong("rev", 0L).takeIf { it > 0L } ?: maxOf(1L, envelope.revision)).coerceAtMost(0xFFFFFFFFL)
                 val cap = JSONObject()
-                    .put("turnId", t.optStringOrNull("turnId")?.ifBlank { null } ?: "turn-${i + 1}")
-                    .put("segmentId", t.optStringOrNull("segmentId")?.ifBlank { null } ?: "seg-${i + 1}")
-                    .put("utteranceId", t.optStringOrNull("segmentId")?.ifBlank { null } ?: "utt-${i + 1}")
-                    .put("role", role).put("op", if (isFinal) "final" else "replace")
-                    .put("rev", maxOf(1L, envelope.revision)).put("text", text)
+                    .put("turnId", turnId).put("segmentId", segId).put("utteranceId", utteranceId)
+                    .put("role", role).put("op", op).put("rev", rev).put("text", text)
+                t.optStringOrNull("outputGeneration")?.ifBlank { null }?.let { cap.put("outputGeneration", it) }
                 val seg = JSONObject().put("firstSeq", i + 1).put("caption", cap)
-                if (isFinal) finals.put(seg) else active.put(seg)
+                if (isFinal || interrupted) finals.put(seg) else active.put(seg)
             }
             if (activeGen != null) {
                 gens.put(JSONObject().put("turnId", "turn-${maxOf(1L, snap.optLong("activeTurnId", 1L))}").put("outputGeneration", activeGen).put("cut", snap.optBoolean("cutActive", false)))
             }
-            frames += wrap(JSONObject().put("kind", "snapshot").put("throughSeq", maxOf(lastSeq, 1L)).put("activeSegments", active).put("recentFinals", finals).put("generations", gens))
+            val snapSeq = nextSeq()
+            frames += wrapWithSeq(
+                snapSeq,
+                JSONObject().put("kind", "snapshot").put("throughSeq", snapSeq).put("activeSegments", active).put("recentFinals", finals).put("generations", gens),
+            )
         }
         val muted = snap?.optBoolean("muted", false) == true
         val inputPhase = if (muted) "muted" else "listening"

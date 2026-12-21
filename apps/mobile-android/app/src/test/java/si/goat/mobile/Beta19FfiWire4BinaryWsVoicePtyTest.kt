@@ -181,7 +181,10 @@ class Beta19FfiWire4BinaryWsVoicePtyTest {
               "cutActive": false, "activeTurnId": 2, "activeOutputGeneration": "gen-42",
               "lastSeq": 7, "needsResync": false, "reconnectAttempt": 0, "maxReconnectAttempts": 3,
               "bargeInCount": 0, "openApprovalIds": [],
-              "transcriptTurns": [{"turnId":"t-2","segmentId":"s-2","role":"assistant","text":"Hello from Rust","isFinal":false}],
+              "transcriptTurns": [
+                {"turnId":"t-1","segmentId":"s-1","utteranceId":"u-1","role":"user","text":"Hi GOAT","rev":3,"finalized":true,"interrupted":false,"updatedAtMs":1000},
+                {"turnId":"t-2","segmentId":"s-2","utteranceId":"u-2","role":"assistant","text":"Hello from Rust","rev":5,"outputGeneration":"gen-42","finalized":false,"interrupted":false,"updatedAtMs":1001}
+              ],
               "consumerOauthProxyingAllowed": false
             }
         """.trimIndent()
@@ -419,21 +422,88 @@ class Beta19FfiWire4BinaryWsVoicePtyTest {
         fakeBinding.listener!!.onOpen("DIRECT")
         val conn = connectDeferred.await() as RustLiveVoiceV2WsConnection
 
-        // P0 #2: Rust LiveVoiceTransitionResult envelope projects to canonical LiveV2ServerFrame JSON decodable by LiveVoiceV2Codec!
+        // P0 #2 + R2 P1 #1/#2: Rust LiveVoiceTransitionResult envelopes project to strictly contiguous
+        // LiveV2ServerFrame sequences with exact LiveVoiceTranscriptTurn fields (finalized, interrupted, utteranceId, rev)!
         val v2Binding = LiveV2Binding("sess_r19d", "ep-1", 1L)
         fakeBinding.listener!!.onEvent(
             FfiLiveVoiceEnvelope(1, 2L, RustLiveVoiceState.SPEAKING, """{"schemaVersion":1,"revision":2,"state":"speaking","actions":[]}"""),
         )
-        val projectedFrames = conn.incomingFrames.take(2).toList().filterIsInstance<LiveVoiceWsFrame.Text>()
-        assertEquals(2, projectedFrames.size)
-        val decodedSnapshot = LiveVoiceV2Codec.decodeServerFrame(projectedFrames[0].payload, v2Binding)
-        assertNotNull("Projected snapshot frame must decode cleanly", decodedSnapshot)
-        assertTrue(decodedSnapshot!!.payload is LiveV2ServerPayload.Snapshot)
-        val decodedPhase = LiveVoiceV2Codec.decodeServerFrame(projectedFrames[1].payload, v2Binding)
-        assertNotNull("Projected phase frame must decode cleanly", decodedPhase)
-        val phasePayload = (decodedPhase!!.payload as LiveV2ServerPayload.Phase).phase
-        assertEquals(LiveV2OutputPhase.PLAYING, phasePayload.output)
-        assertEquals("gen-42", phasePayload.outputGeneration)
+        // Second event: Rust lastSeq jumps to 12, assistant turn becomes interrupted, plus a third event with no turns and lastSeq jump to 25.
+        fakeBinding.snapshotPayloadJson = """
+            {
+              "schemaVersion": 1, "environmentId": "env-relay", "revision": 3, "state": "interrupted",
+              "binding": { "sessionId": "sess_r19d", "epoch": "ep-1", "scopeRevision": 1 },
+              "canType": true, "micActive": true, "muted": false, "audioPlaybackActive": false,
+              "cutActive": true, "activeTurnId": 2, "activeOutputGeneration": "gen-42",
+              "lastSeq": 12, "needsResync": false, "reconnectAttempt": 0, "maxReconnectAttempts": 3,
+              "bargeInCount": 1, "openApprovalIds": [],
+              "transcriptTurns": [
+                {"turnId":"t-1","segmentId":"s-1","utteranceId":"u-1","role":"user","text":"Hi GOAT","rev":3,"finalized":true,"interrupted":false,"updatedAtMs":1000},
+                {"turnId":"t-2","segmentId":"s-2","utteranceId":"u-2","role":"assistant","text":"Hello from","rev":6,"outputGeneration":"gen-42","finalized":true,"interrupted":true,"updatedAtMs":1002}
+              ],
+              "consumerOauthProxyingAllowed": false
+            }
+        """.trimIndent()
+        fakeBinding.listener!!.onEvent(
+            FfiLiveVoiceEnvelope(1, 3L, RustLiveVoiceState.INTERRUPTED, """{"schemaVersion":1,"revision":3,"state":"interrupted","actions":[]}"""),
+        )
+        fakeBinding.snapshotPayloadJson = """
+            {
+              "schemaVersion": 1, "environmentId": "env-relay", "revision": 4, "state": "listening",
+              "binding": { "sessionId": "sess_r19d", "epoch": "ep-1", "scopeRevision": 1 },
+              "canType": true, "micActive": true, "muted": false, "audioPlaybackActive": false,
+              "cutActive": false, "activeTurnId": 3, "activeOutputGeneration": null,
+              "lastSeq": 25, "needsResync": false, "reconnectAttempt": 0, "maxReconnectAttempts": 3,
+              "bargeInCount": 1, "openApprovalIds": [], "transcriptTurns": [],
+              "consumerOauthProxyingAllowed": false
+            }
+        """.trimIndent()
+        fakeBinding.listener!!.onEvent(
+            FfiLiveVoiceEnvelope(1, 4L, RustLiveVoiceState.LISTENING, """{"schemaVersion":1,"revision":4,"state":"listening","actions":[]}"""),
+        )
+
+        val projectedFrames = conn.incomingFrames.take(5).toList().filterIsInstance<LiveVoiceWsFrame.Text>()
+        assertEquals(5, projectedFrames.size)
+        val decoded = projectedFrames.map { frame ->
+            LiveVoiceV2Codec.decodeServerFrame(frame.payload, v2Binding).also {
+                assertNotNull("Projected frame must decode cleanly: ${frame.payload}", it)
+            }!!
+        }
+        // Strictly contiguous sequence numbers 1..5 regardless of Rust lastSeq jumps (7 -> 12 -> 25)
+        assertEquals(listOf(1L, 2L, 3L, 4L, 5L), decoded.map { it.seq })
+
+        val snap1 = (decoded[0].payload as LiveV2ServerPayload.Snapshot).snapshot
+        assertEquals(1L, snap1.throughSeq)
+        assertEquals(1, snap1.recentFinals.size)
+        assertEquals("u-1", snap1.recentFinals[0].caption.utteranceId)
+        assertEquals(LiveV2CaptionOp.FINAL, snap1.recentFinals[0].caption.op)
+        assertEquals(3L, snap1.recentFinals[0].caption.rev)
+        assertEquals(1, snap1.activeSegments.size)
+        assertEquals("u-2", snap1.activeSegments[0].caption.utteranceId)
+        assertEquals(LiveV2CaptionOp.REPLACE, snap1.activeSegments[0].caption.op)
+        assertEquals(5L, snap1.activeSegments[0].caption.rev)
+        assertEquals("gen-42", snap1.activeSegments[0].caption.outputGeneration)
+
+        val phase1 = (decoded[1].payload as LiveV2ServerPayload.Phase).phase
+        assertEquals(LiveV2OutputPhase.PLAYING, phase1.output)
+        assertEquals("gen-42", phase1.outputGeneration)
+
+        // Second snapshot throughSeq (3) is strictly > StateHolder.lastSeq after phase1 (2), so it is NOT dropped!
+        val snap2 = (decoded[2].payload as LiveV2ServerPayload.Snapshot).snapshot
+        assertEquals(3L, snap2.throughSeq)
+        assertTrue("Second snapshot throughSeq must strictly exceed prior phase seq", snap2.throughSeq > decoded[1].seq)
+        assertEquals(0, snap2.activeSegments.size)
+        assertEquals(2, snap2.recentFinals.size)
+        val interruptedCap = snap2.recentFinals[1].caption
+        assertEquals("u-2", interruptedCap.utteranceId)
+        assertEquals(LiveV2CaptionOp.INTERRUPT, interruptedCap.op)
+        assertEquals(6L, interruptedCap.rev)
+        assertEquals("gen-42", interruptedCap.outputGeneration)
+
+        val phase2 = (decoded[3].payload as LiveV2ServerPayload.Phase).phase
+        assertEquals(LiveV2OutputPhase.CUT, phase2.output)
+        val phase3 = (decoded[4].payload as LiveV2ServerPayload.Phase).phase
+        assertEquals(LiveV2OutputPhase.IDLE, phase3.output)
 
         // P2 #9: Barge-in bumps audioEpoch so stale queued audio is dropped while fresh audio emits & pendingAudio stays accurate!
         repeat(10) { idx ->
