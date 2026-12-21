@@ -293,6 +293,9 @@ public struct ThreadDetailView: View {
         .onChange(of: viewModel.messages) { _, messages in
             chrome.updateFindEntries(messages)
         }
+        .onChange(of: viewModel.loadState, initial: true) { _, state in
+            chrome.sync(loadState: state)
+        }
         .task(id: viewModel.loadTaskKey) {
             // Uncovering this screen (Back from Files, a file, a sheet's push) runs the task again. A loaded thread is not
             // loaded again: RN keeps the thread screen mounted under the pushed page and loads it once. The focus effects
@@ -329,7 +332,7 @@ public struct ThreadDetailView: View {
 
     /// The thread the Git bridge records header actions under (`ThreadChromeDestinations.routed(thread:)`).
     private var gitActionThread: GoatThreadRef {
-        resolvedDestinations.gitFeedbackThread(resolvedMachineID: viewModel.machineID, threadID: viewModel.threadID)
+        destinations.gitFeedbackThread(resolvedMachineID: viewModel.machineID, threadID: viewModel.threadID)
     }
 
     private var floatingTaskKey: String {
@@ -531,14 +534,37 @@ public struct ThreadDetailView: View {
         }
     }
 
-    /// The shell's destinations for this thread's project (View PR needs it, RN `useOpenPullRequest`).
+    /// The shell's destinations for this thread's project (View PR needs it, RN `useOpenPullRequest`),
+    /// enriched with live side-chat parent ID, error alerts, merge-back target, and built-in history search.
     private var resolvedDestinations: ThreadChromeDestinations {
         let threadProjectID: String
         if case .loaded(let detail) = viewModel.loadState { threadProjectID = detail.summary.projectID } else { threadProjectID = "" }
-        return destinations.resolved(
+        var resolved = destinations.resolved(
             projectId: ThreadHeaderLogic.pullRequestProjectID(snapshot: chrome.snapshot, threadProjectID: threadProjectID),
             openExternalURL: openChangeRequestOutsideApp
         )
+        if let threadRef = destinations.gitActionsThread, let navigator {
+            let sideChatEnv = threadRef.environmentId.isEmpty ? floatingThread.environmentId : threadRef.environmentId
+            let sideChatRef = GoatThreadRef(environmentId: sideChatEnv, threadId: threadRef.threadId)
+            let side = ThreadChromeDestinations.routedSideChatActions(
+                through: navigator, thread: sideChatRef, client: viewModel.client,
+                sideChatParentThreadID: chrome.sideChatParentThreadID,
+                onAlert: { chrome.alert = $0 }
+            )
+            resolved.openSideChat = side.openSideChat
+            resolved.backToMainThread = side.backToMainThread
+            resolved.archiveSideChat = side.archiveSideChat
+            if resolved.mergeBack == nil, let target = chrome.snapshot.mergeBackTarget {
+                resolved.mergeBack = ThreadChromeDestinations.routedMergeBack(
+                    through: navigator, thread: threadRef, client: viewModel.client, target: target
+                )
+            }
+        }
+        if resolved.openHistorySearch == nil, !chrome.snapshot.isRemoteMachineThread,
+           let searchClient = ThreadHistorySearchClientResolver.resolve(viewModel.client) {
+            resolved.openHistorySearch = { query in openBuiltInHistorySearch(initialQuery: query, searchClient: searchClient) }
+        }
+        return resolved
     }
 
     /// View PR outside the app (RN `tryOpenWebLink`, `useOpenPullRequest.ts:31-36`); a URL the system refuses shows
@@ -587,12 +613,14 @@ public struct ThreadDetailView: View {
     }
 
     private var navigationTitle: String {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         if case .loaded(let detail) = viewModel.loadState {
             return ThreadHeaderLogic.title(
                 snapshot: chrome.snapshot,
                 threadTitle: detail.summary.title,
                 threadID: viewModel.threadID,
-                firstPrompt: ThreadHeaderLogic.firstPrompt(in: viewModel.messages)
+                firstPrompt: ThreadHeaderLogic.firstPrompt(in: viewModel.messages),
+                locale: effectiveLocale
             )
         }
         return "Thread"
@@ -651,7 +679,12 @@ public struct ThreadDetailView: View {
             items: items,
             gitEntries: ThreadGitMenuLogic.menuEntries(snapshot: snapshot, available: available),
             terminalEntries: ThreadHeaderLogic.terminalMenuEntries(snapshot: snapshot, available: available),
-            threadActionEntries: ThreadHeaderLogic.threadActionEntries(snapshot: snapshot, layout: layout, available: available),
+            threadActionEntries: ThreadHeaderLogic.threadActionEntries(
+                snapshot: snapshot,
+                layout: layout,
+                available: available,
+                locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+            ),
             tint: palette.foreground.color,
             showsNewTask: ThreadHeaderLogic.showsNewTask(snapshot: snapshot, layout: layout, available: available),
             usesSplitView: layout.usesSplitView,
@@ -678,12 +711,10 @@ public struct ThreadDetailView: View {
     @ViewBuilder
     private var findBar: some View {
         if let find = chrome.findViewModel {
-            let available = chrome.available(with: resolvedDestinations)
+            let resolved = resolvedDestinations
+            let available = chrome.available(with: resolved)
             let searchHistoryAction: ((String) -> Void)? = if ThreadHeaderLogic.showsSearchHistory(snapshot: chrome.snapshot, available: available) {
-                destinations.openHistorySearch
-            } else if !chrome.snapshot.isRemoteMachineThread,
-                      let searchClient = ThreadHistorySearchClientResolver.resolve(viewModel.client) {
-                { query in openBuiltInHistorySearch(initialQuery: query, searchClient: searchClient) }
+                resolved.openHistorySearch
             } else {
                 nil
             }
