@@ -50,6 +50,8 @@ public enum MermaidNodeShape: Sendable, Equatable, Hashable {
     case diamond
     case circle
     case stadium
+    case cylinder
+    case hexagon
 }
 
 public struct MermaidNode: Identifiable, Sendable, Equatable, Hashable {
@@ -70,13 +72,25 @@ public struct MermaidEdge: Identifiable, Sendable, Equatable, Hashable {
     public let toID: String
     public let label: String?
     public let isDashed: Bool
+    public let hasArrowhead: Bool
+    public let isThick: Bool
 
-    public init(id: String, fromID: String, toID: String, label: String? = nil, isDashed: Bool = false) {
+    public init(
+        id: String,
+        fromID: String,
+        toID: String,
+        label: String? = nil,
+        isDashed: Bool = false,
+        hasArrowhead: Bool = true,
+        isThick: Bool = false
+    ) {
         self.id = id
         self.fromID = fromID
         self.toID = toID
         self.label = label
         self.isDashed = isDashed
+        self.hasArrowhead = hasArrowhead
+        self.isThick = isThick
     }
 }
 

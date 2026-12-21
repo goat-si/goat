@@ -10,9 +10,11 @@ import AppKit
 
 /// Native SwiftUI Mermaid diagram renderer matching RN `MermaidCodeBlock.tsx`:
 /// - Supports flowchart, sequence, state, class, ER, and xychart diagrams.
-/// - Diagram / Source toggle, Copy source button, Fullscreen expand callback.
+/// - Renders real 2D layered vector diagrams via `MermaidGraphLayoutEngine` + `MermaidGraphCanvasView`
+///   and `MermaidSequenceCanvasView`, wrapped in horizontal scroll for wide graphs.
+/// - Diagram / Source toggle, Copy source button, tap-to-fullscreen PNG export, and optional expand callback.
 /// - Renders pre-rendered SVG through hardened `LiveHtmlWebView(mode: .svg, chromeStyle: .embedded, fullscreen: false)`
-///   so inline SVGs still obey `GoatWebViewLRUPolicy` (`2/1/0`), or crisp offline vector preview with graceful fallback.
+///   so inline SVGs still obey `GoatWebViewLRUPolicy` (`2/1/0`).
 public struct MermaidDiagramView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.colorScheme) private var colorScheme
@@ -65,25 +67,17 @@ public struct MermaidDiagramView: View {
                         fullscreen: false
                     )
                 } else if !parsed.isFallback {
-                    // RN opens the diagram full screen on tap (MermaidCodeBlock.tsx:153-198).
-                    Button {
-                        haptics?.selectionTick()
-                        expandedDiagram = MermaidDiagramExport.png(offlineDiagramPreview(parsed: parsed), palette: palette, colorScheme: colorScheme)
-                    } label: {
-                        offlineDiagramPreview(parsed: parsed).contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Mermaid diagram")
-                    .accessibilityHint("Opens the diagram full screen")
-                    .threadMediaViewer(
-                        isPresented: Binding(get: { expandedDiagram != nil }, set: {
-                            guard !$0 else { return }
-                            if let expandedDiagram { MermaidDiagramExport.discard(expandedDiagram) }
-                            expandedDiagram = nil
-                        }),
-                        items: expandedDiagram.map { [MermaidDiagramExport.viewerItem($0)] } ?? [], index: 0,
-                        loader: ThreadMediaLoader(loadWorkspace: nil)
-                    )
+                    interactiveDiagramPreview(parsed: parsed)
+                        .threadMediaViewer(
+                            isPresented: Binding(get: { expandedDiagram != nil }, set: {
+                                guard !$0 else { return }
+                                if let expandedDiagram { MermaidDiagramExport.discard(expandedDiagram) }
+                                expandedDiagram = nil
+                            }),
+                            items: expandedDiagram.map { [MermaidDiagramExport.viewerItem($0)] } ?? [],
+                            index: 0,
+                            loader: ThreadMediaLoader(loadWorkspace: nil)
+                        )
                 } else {
                     fallbackPreview(parsed: parsed)
                 }
@@ -155,178 +149,114 @@ public struct MermaidDiagramView: View {
         .frame(minHeight: GoatTokens.Layout.minTouchTarget)
     }
 
-    // MARK: - Offline Native Vector Previews
+    // MARK: - Interactive & Exportable Native Vector Previews
 
     @ViewBuilder
-    private func offlineDiagramPreview(parsed: ParsedMermaidDiagram) -> some View {
+    private func interactiveDiagramPreview(parsed: ParsedMermaidDiagram) -> some View {
         switch parsed.diagramType {
-        case .sequence:
-            sequencePreview(parsed: parsed)
-        case .xyChart:
-            xyChartPreview(parsed: parsed)
         case .flowchart, .state, .classDiagram, .erDiagram:
-            graphFlowPreview(parsed: parsed)
+            let layout = MermaidGraphLayoutEngine.layoutGraph(parsed)
+            if staticRendering {
+                MermaidGraphCanvasView(
+                    layout: layout,
+                    palette: palette,
+                    colorScheme: colorScheme,
+                    fitToContainer: true
+                )
+                .padding(8)
+            } else {
+                // Wide LR diagrams scroll smoothly without squishing Korean labels; tapping opens 3x fullscreen PNG.
+                ScrollView(.horizontal, showsIndicators: true) {
+                    Button {
+                        haptics?.selectionTick()
+                        expandedDiagram = MermaidDiagramExport.png(
+                            MermaidGraphCanvasView(
+                                layout: layout,
+                                palette: palette,
+                                colorScheme: colorScheme,
+                                fitToContainer: true
+                            ),
+                            palette: palette,
+                            colorScheme: colorScheme,
+                            width: Self.exportWidth(for: CGSize(width: layout.width, height: layout.height))
+                        )
+                    } label: {
+                        MermaidGraphCanvasView(
+                            layout: layout,
+                            palette: palette,
+                            colorScheme: colorScheme,
+                            fitToContainer: false
+                        )
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Mermaid diagram")
+                    .accessibilityHint("Opens the diagram full screen")
+                    .padding(8)
+                }
+                .frame(height: layout.height + 16)
+            }
+
+        case .sequence:
+            let layout = MermaidGraphLayoutEngine.layoutSequence(parsed)
+            if staticRendering {
+                MermaidSequenceCanvasView(
+                    layout: layout,
+                    palette: palette,
+                    colorScheme: colorScheme,
+                    fitToContainer: true
+                )
+                .padding(8)
+            } else {
+                ScrollView(.horizontal, showsIndicators: true) {
+                    Button {
+                        haptics?.selectionTick()
+                        expandedDiagram = MermaidDiagramExport.png(
+                            MermaidSequenceCanvasView(
+                                layout: layout,
+                                palette: palette,
+                                colorScheme: colorScheme,
+                                fitToContainer: true
+                            ),
+                            palette: palette,
+                            colorScheme: colorScheme,
+                            width: Self.exportWidth(for: CGSize(width: layout.width, height: layout.height))
+                        )
+                    } label: {
+                        MermaidSequenceCanvasView(
+                            layout: layout,
+                            palette: palette,
+                            colorScheme: colorScheme,
+                            fitToContainer: false
+                        )
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Mermaid diagram")
+                    .accessibilityHint("Opens the diagram full screen")
+                    .padding(8)
+                }
+                .frame(height: layout.height + 16)
+            }
+
+        case .xyChart:
+            Button {
+                haptics?.selectionTick()
+                expandedDiagram = MermaidDiagramExport.png(
+                    xyChartPreview(parsed: parsed),
+                    palette: palette,
+                    colorScheme: colorScheme
+                )
+            } label: {
+                xyChartPreview(parsed: parsed).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Mermaid diagram")
+            .accessibilityHint("Opens the diagram full screen")
+
         case .unknown:
             fallbackPreview(parsed: parsed)
         }
-    }
-
-    private func graphFlowPreview(parsed: ParsedMermaidDiagram) -> some View {
-        let nodeLookup = Dictionary(uniqueKeysWithValues: parsed.nodes.map { ($0.id, $0) })
-        let isHorizontal = parsed.direction.isHorizontal
-        let isReversed = (parsed.direction == .rightLeft || parsed.direction == .bottomTop)
-
-        return ScrollView(.horizontal, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 10) {
-                if !parsed.edges.isEmpty {
-                    ForEach(parsed.edges) { edge in
-                        let fromNode = nodeLookup[edge.fromID] ?? MermaidNode(id: edge.fromID, label: edge.fromID)
-                        let toNode = nodeLookup[edge.toID] ?? MermaidNode(id: edge.toID, label: edge.toID)
-                        let firstNode = isReversed ? toNode : fromNode
-                        let secondNode = isReversed ? fromNode : toNode
-
-                        if isHorizontal {
-                            HStack(spacing: 8) {
-                                nodeBadge(firstNode)
-                                horizontalConnector(label: edge.label, isDashed: edge.isDashed, reversed: isReversed)
-                                nodeBadge(secondNode)
-                            }
-                        } else {
-                            VStack(alignment: .leading, spacing: 4) {
-                                nodeBadge(firstNode)
-                                verticalConnector(label: edge.label, isDashed: edge.isDashed, reversed: isReversed)
-                                    .padding(.leading, 12)
-                                nodeBadge(secondNode)
-                            }
-                        }
-                    }
-                } else {
-                    HStack(spacing: 8) {
-                        ForEach(parsed.nodes) { node in
-                            nodeBadge(node)
-                        }
-                    }
-                }
-            }
-            .padding(14)
-        }
-    }
-
-    private func nodeBadge(_ node: MermaidNode) -> some View {
-        let cornerRadius: CGFloat
-        switch node.shape {
-        case .rectangle: cornerRadius = 6
-        case .rounded: cornerRadius = 12
-        case .stadium, .circle: cornerRadius = 999
-        case .diamond: cornerRadius = 8
-        }
-
-        return Text(node.label)
-            .font(.system(size: 13, weight: .medium))
-            .foregroundStyle(palette.foreground.color)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(palette.groupedCard.color)
-            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-            )
-    }
-
-    private func horizontalConnector(label: String?, isDashed: Bool, reversed: Bool) -> some View {
-        VStack(spacing: 2) {
-            if let label, !label.isEmpty {
-                Text(label)
-                    .font(.system(size: 12, weight: .regular))
-                    .foregroundStyle(palette.foregroundMuted.color)
-                    .lineLimit(1)
-            }
-            HStack(spacing: 2) {
-                if reversed {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(palette.iconMuted.color)
-                }
-                Rectangle()
-                    .fill(palette.iconMuted.color.opacity(isDashed ? 0.55 : 0.85))
-                    .frame(width: 24, height: 1.5)
-                if !reversed {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(palette.iconMuted.color)
-                }
-            }
-        }
-    }
-
-    private func verticalConnector(label: String?, isDashed: Bool, reversed: Bool) -> some View {
-        HStack(spacing: 6) {
-            VStack(spacing: 2) {
-                if reversed {
-                    Image(systemName: "chevron.up")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(palette.iconMuted.color)
-                }
-                Rectangle()
-                    .fill(palette.iconMuted.color.opacity(isDashed ? 0.55 : 0.85))
-                    .frame(width: 1.5, height: 14)
-                if !reversed {
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(palette.iconMuted.color)
-                }
-            }
-            if let label, !label.isEmpty {
-                Text(label)
-                    .font(.system(size: 12, weight: .regular))
-                    .foregroundStyle(palette.foregroundMuted.color)
-                    .lineLimit(1)
-            }
-        }
-    }
-
-    private func sequencePreview(parsed: ParsedMermaidDiagram) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if !parsed.participants.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(parsed.participants, id: \.self) { participant in
-                            Text(participant)
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(palette.foreground.color)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(palette.groupedCard.color)
-                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        }
-                    }
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 8) {
-                ForEach(parsed.sequenceMessages) { msg in
-                    HStack(spacing: 8) {
-                        Text(msg.sender)
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(palette.foreground.color)
-                        Image(systemName: msg.isDashed ? "arrow.right.to.line" : "arrow.right")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(palette.iconMuted.color)
-                        Text(msg.receiver)
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(palette.foreground.color)
-                        Text(msg.label)
-                            .font(.system(size: 12, weight: .regular))
-                            .foregroundStyle(palette.foregroundMuted.color)
-                            .lineLimit(2)
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.vertical, 4)
-                }
-            }
-        }
-        .padding(14)
     }
 
     private func xyChartPreview(parsed: ParsedMermaidDiagram) -> some View {
@@ -351,7 +281,6 @@ public struct MermaidDiagramView: View {
 
                 ZStack(alignment: .topLeading) {
                     Canvas { context, _ in
-                        // Draw bar series
                         let barGroupCount = max(barSeries.count, 1)
                         let singleBarWidth = max(6, min(28, (stepX * 0.62) / CGFloat(barGroupCount)))
                         let zeroY = plotHeight * (1 - CGFloat((0 - minVal) / span))
@@ -368,7 +297,6 @@ public struct MermaidDiagramView: View {
                             }
                         }
 
-                        // Draw line series overlaid
                         for pair in lineSeries {
                             let color = GoatChartSeriesPalette.color(for: pair.offset, explicitHex: nil, colorScheme: colorScheme)
                             var path = Path()
@@ -441,6 +369,17 @@ public struct MermaidDiagramView: View {
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
         .padding(12)
+    }
+
+    /// Bounds the longest exported PNG side to `<= 3072 px` (`<= 1024 pt` at 3x), matching RN/Android
+    /// so tall vertical `TD` or wide `LR` diagrams never exceed Metal's texture limits.
+    nonisolated static func exportWidth(for layoutSize: CGSize) -> CGFloat {
+        let safeW = max(layoutSize.width, 1)
+        let safeH = max(layoutSize.height, 1)
+        let longest = max(safeW, safeH)
+        let targetLongest = min(max(longest, 320), 1_024)
+        let scale = targetLongest / longest
+        return max(48, floor(safeW * scale))
     }
 
     private func themedSVG(_ rawSVG: String) -> String {
