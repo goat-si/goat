@@ -55,4 +55,9 @@
     <string name="w11f_board_stop">Stop</string>
     <string name="w11f_board_force_stop">Force stop</string>
     <string name="w11f_board_dismiss">Dismiss</string>
+    <string name="w11f_board_show_more_members">Show %1$d more (%2$d left)</string>
+    <string name="w11f_board_show_all_members">Show all</string>
+    <string name="w11f_board_show_fewer_members">Show fewer</string>
+    <string name="w11f_board_load_earlier">Load earlier (%1$d)</string>
+    <string name="w11f_board_load_more_recipients">Load more (+%1$d)</string>
 </resources>

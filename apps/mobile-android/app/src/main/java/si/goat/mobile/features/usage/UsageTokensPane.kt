@@ -518,7 +518,7 @@ private fun MachinesBreakdownSection(
         }
         if (omittedMachines > 0) {
             Text(
-                text = "Machines not asked: ${UsageFormatting.formatCount(omittedMachines)}",
+                text = UsageFormatting.omittedMachinesNotice(omittedMachines),
                 style = MaterialTheme.typography.bodySmall.tabular(),
                 color = colors.foregroundMuted,
                 modifier = Modifier.padding(horizontal = 4.dp),

@@ -24,6 +24,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -34,6 +36,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -88,9 +94,10 @@ fun UsageLimitsPane(
         for (group in state.limitGroups) getOrPut(group.provider) { mutableListOf() }.add(group)
     }
     val orderedProviders = UsageProviderKind.displayOrder.filter { it in groupsByProvider }
-    val peers = state.visiblePeers
-    val hasContent = orderedProviders.isNotEmpty() || peers.isNotEmpty() || notices.isNotEmpty() ||
-        failedLabels.isNotEmpty() || cursorEnvs.isNotEmpty() || externalLinks.isNotEmpty()
+    val peers = state.visibleLimitPeers
+    val collapsedPeers = state.collapsedEmptyLimitPeers
+    val hasContent = orderedProviders.isNotEmpty() || peers.isNotEmpty() || collapsedPeers.isNotEmpty() ||
+        notices.isNotEmpty() || failedLabels.isNotEmpty() || cursorEnvs.isNotEmpty() || externalLinks.isNotEmpty()
 
     if (!hasContent) {
         val emptyCopy = if (state.environments.isEmpty() || state.selectedEnvironmentIds?.isEmpty() == true) {
@@ -140,6 +147,11 @@ fun UsageLimitsPane(
         }
         items(items = peers, key = { "peer-${it.nodeId}" }) { peer ->
             PeerLimitsSection(peer = peer, nowEpochMs = state.nowEpochMs)
+        }
+        if (collapsedPeers.isNotEmpty()) {
+            item(key = "peers-empty-summary") {
+                EmptyLimitPeersSummaryCard(peers = collapsedPeers)
+            }
         }
     }
 }
@@ -470,6 +482,65 @@ private fun ExternalUsageLinkCard(link: UsageExternalLink, onOpenExternalUrl: (S
 }
 
 @Composable
+private fun EmptyLimitPeersSummaryCard(peers: List<UsagePeerMachine>) {
+    val colors = GoatTheme.colors
+    var expanded by remember { mutableStateOf(false) }
+    val summary = UsageFormatting.emptyLimitPeersSummary(peers)
+    val detail = UsageFormatting.emptyLimitPeersDetail(peers)
+    UsageInsetCard {
+        Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = GoatTokens.MinTouchTarget)
+                    .clickable(role = Role.Button) { expanded = !expanded }
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(summary, style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
+                    Text(detail, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = null,
+                    tint = colors.foregroundMuted,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            if (expanded) {
+                peers.forEach { peer ->
+                    HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = peer.name,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.foreground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = if (peer.online) UsageFormatting.noReadingLabel() else stringResource(R.string.common_offline),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.foregroundMuted,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun PeerLimitsSection(peer: UsagePeerMachine, nowEpochMs: Long) {
     val colors = GoatTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -481,7 +552,7 @@ private fun PeerLimitsSection(peer: UsagePeerMachine, nowEpochMs: Long) {
         )
         if (!peer.online || peer.limitGroups.isEmpty()) {
             Text(
-                text = if (peer.online) "No reading" else stringResource(R.string.common_offline),
+                text = if (peer.online) UsageFormatting.noReadingLabel() else stringResource(R.string.common_offline),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.foregroundMuted,
                 modifier = Modifier.padding(horizontal = 4.dp),
@@ -504,7 +575,7 @@ private fun PeerLimitsSection(peer: UsagePeerMachine, nowEpochMs: Long) {
                     if (windows.isEmpty() || peer.stale || !peer.online) {
                         Surface(color = colors.secondarySurface, shape = RoundedCornerShape(6.dp)) {
                             Text(
-                                text = if (windows.isNotEmpty()) "Last known limits" else "No reading",
+                                text = if (windows.isNotEmpty()) "Last known limits" else UsageFormatting.noReadingLabel(),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = colors.foregroundMuted,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),

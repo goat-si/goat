@@ -25,7 +25,7 @@ class ThreadBoardViewModel(
             threadId = threadId,
             loadState = initialLoadState,
             hasRescueClient = rescueClient != null,
-        ),
+        ).withRebuiltProjection(),
     )
     val uiState: StateFlow<ThreadBoardUiState> = _uiState.asStateFlow()
 
@@ -63,21 +63,130 @@ class ThreadBoardViewModel(
         forceStopAllowed: Boolean? = null,
         threadForceStopSupported: Boolean? = null,
     ) {
+        val dedupedEvents = deduplicateAndSortBoardEvents(events)
+        val dedupedMembers = deduplicateBoardMemberships(memberships)
+        val dedupedChannels = deduplicateBoardChannels(channels)
+        val dedupedPlan = plan.copy(outcomes = deduplicateBoardOutcomes(plan.outcomes))
+        val validChannelNames = boardChannels(dedupedChannels)
         _uiState.update { current ->
+            val nextChannel = if (current.channel != BOARD_CHANNEL_ALL && current.channel !in validChannelNames) {
+                BOARD_CHANNEL_ALL
+            } else {
+                current.channel
+            }
             val updated = current.copy(
                 loadState = ThreadBoardLoadState.Ready,
-                events = events,
+                events = dedupedEvents,
                 receipts = receipts,
-                memberships = memberships,
+                memberships = dedupedMembers,
                 activeCount = activeCount,
-                channelRecords = channels,
+                channel = nextChannel,
+                channelRecords = dedupedChannels,
                 threadTitles = threadTitles,
-                plan = plan,
+                plan = dedupedPlan,
                 activeRunIds = activeRunIds ?: current.activeRunIds,
                 forceStopAllowed = forceStopAllowed ?: current.forceStopAllowed,
                 threadForceStopSupported = threadForceStopSupported ?: current.threadForceStopSupported,
-            )
-            updated.copy(rescue = pruneStaleForceStopConfirmation(updated.rescue, updated.rescueRows))
+            ).withRebuiltProjection()
+            val prunedRescue = pruneStaleForceStopConfirmation(updated.rescue, updated.rescueRows)
+            if (prunedRescue == updated.rescue) updated else updated.copy(rescue = prunedRescue).withRebuiltProjection()
+        }
+    }
+
+    /**
+     * Incrementally inserts or replaces a single live [BoardEvent] using O(1) indexed lookup,
+     * refusing updates while [ThreadBoardUiState.loadState] is not [ThreadBoardLoadState.Ready]
+     * (matching iOS `d7e132d533` C-Gate P1 failed-refresh isolation).
+     */
+    fun upsertEvent(event: BoardEvent, isResolved: Boolean = false) {
+        _uiState.update { current ->
+            if (!current.isReady) return@update current
+            val proj = current.resolvedProjection
+            val existingIdx = proj.eventIndexById[event.eventId]
+            val nextEvents = when {
+                existingIdx != null -> {
+                    val existing = proj.sortedEvents[existingIdx]
+                    if (existing.seq == event.seq) {
+                        ArrayList(proj.sortedEvents).also { it[existingIdx] = event }
+                    } else {
+                        val copy = ArrayList<BoardEvent>(proj.sortedEvents.size)
+                        for (i in proj.sortedEvents.indices) if (i != existingIdx) copy.add(proj.sortedEvents[i])
+                        insertEventAscending(copy, event)
+                        copy
+                    }
+                }
+                proj.sortedEvents.isEmpty() || event.seq >= proj.sortedEvents.last().seq -> {
+                    ArrayList<BoardEvent>(proj.sortedEvents.size + 1).apply {
+                        addAll(proj.sortedEvents)
+                        add(event)
+                    }
+                }
+                else -> {
+                    ArrayList<BoardEvent>(proj.sortedEvents.size + 1).apply {
+                        addAll(proj.sortedEvents)
+                        insertEventAscending(this, event)
+                    }
+                }
+            }
+            val nextReceipts = if (isResolved) {
+                val adv = advanceBoardReceipt(current.receipts[event.eventId], BoardReceiptState.RESOLVED)
+                if (current.receipts[event.eventId] == adv) current.receipts else current.receipts + (event.eventId to adv)
+            } else {
+                current.receipts
+            }
+            current.copy(events = nextEvents, receipts = nextReceipts).withRebuiltProjection()
+        }
+    }
+
+    private fun insertEventAscending(target: MutableList<BoardEvent>, event: BoardEvent) {
+        var lo = 0
+        var hi = target.size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (target[mid].seq <= event.seq) lo = mid + 1 else hi = mid
+        }
+        target.add(lo, event)
+    }
+
+    fun showMoreMembers() {
+        _uiState.update { current ->
+            val next = (current.memberVisibleLimit + BOARD_MEMBER_PAGE_SIZE)
+                .coerceAtMost(current.activeMembers.size.coerceAtLeast(BOARD_DEFAULT_VISIBLE_MEMBERS))
+            if (next == current.memberVisibleLimit) current
+            else current.copy(memberVisibleLimit = next).withRebuiltProjection()
+        }
+    }
+
+    fun showAllMembers() {
+        _uiState.update { current ->
+            val total = current.activeMembers.size.coerceAtLeast(BOARD_DEFAULT_VISIBLE_MEMBERS)
+            if (current.memberVisibleLimit >= total) current
+            else current.copy(memberVisibleLimit = total).withRebuiltProjection()
+        }
+    }
+
+    fun showFewerMembers() {
+        _uiState.update { current ->
+            if (current.memberVisibleLimit == BOARD_DEFAULT_VISIBLE_MEMBERS) current
+            else current.copy(memberVisibleLimit = BOARD_DEFAULT_VISIBLE_MEMBERS).withRebuiltProjection()
+        }
+    }
+
+    fun showMoreRecipients() {
+        _uiState.update { current ->
+            val next = (current.recipientVisibleLimit + BOARD_RECIPIENT_PAGE_SIZE)
+                .coerceAtMost(current.activeMemberIds.size.coerceAtLeast(BOARD_DEFAULT_VISIBLE_RECIPIENTS))
+            if (next == current.recipientVisibleLimit) current
+            else current.copy(recipientVisibleLimit = next).withRebuiltProjection()
+        }
+    }
+
+    fun loadEarlierActivity() {
+        _uiState.update { current ->
+            val next = (current.activityVisibleLimit + BOARD_ACTIVITY_PAGE_SIZE)
+                .coerceAtMost(current.timeline.size.coerceAtLeast(BOARD_DEFAULT_VISIBLE_ACTIVITY))
+            if (next == current.activityVisibleLimit) current
+            else current.copy(activityVisibleLimit = next).withRebuiltProjection()
         }
     }
 
@@ -94,8 +203,9 @@ class ThreadBoardViewModel(
                 forceStopAllowed = forceStopAllowed,
                 threadForceStopSupported = threadForceStopSupported,
                 threadTitles = threadTitles,
-            )
-            updated.copy(rescue = pruneStaleForceStopConfirmation(updated.rescue, updated.rescueRows))
+            ).withRebuiltProjection()
+            val prunedRescue = pruneStaleForceStopConfirmation(updated.rescue, updated.rescueRows)
+            if (prunedRescue == updated.rescue) updated else updated.copy(rescue = prunedRescue).withRebuiltProjection()
         }
     }
 
@@ -105,17 +215,24 @@ class ThreadBoardViewModel(
             if (current.receipts[eventId] == advanced) {
                 current
             } else {
-                current.copy(receipts = current.receipts + (eventId to advanced))
+                current.copy(receipts = current.receipts + (eventId to advanced)).withRebuiltProjection()
             }
         }
     }
 
     /** RN MobileBoardHost.tsx:77-80: switching channels clears any active jump/highlight. */
     fun selectChannel(channel: String) {
-        _uiState.update { it.copy(channel = channel, jumpedEventSeq = null, highlightedEventSeq = null) }
+        _uiState.update {
+            it.copy(
+                channel = channel,
+                activityVisibleLimit = BOARD_DEFAULT_VISIBLE_ACTIVITY,
+                jumpedEventSeq = null,
+                highlightedEventSeq = null,
+            ).withRebuiltProjection()
+        }
     }
 
-    /** RN MobileBoardHost.tsx:81-85 & MobileBoardTimeline.tsx:28-47: switch channel if needed, arm scroll & highlight. */
+    /** RN MobileBoardHost.tsx:81-85 & MobileBoardTimeline.tsx:28-47: switch channel if needed, expand window, arm scroll & highlight. */
     fun jumpToEvent(
         seq: Long,
         reduceMotion: Boolean = false,
@@ -130,12 +247,22 @@ class ThreadBoardViewModel(
                 wide = wide,
                 hasChannels = current.channels.isNotEmpty(),
             )
+            val targetTimelineSize = if (resolved.channel == BOARD_CHANNEL_ALL) {
+                current.events.size
+            } else {
+                current.events.count { (it.channel?.takeIf(String::isNotEmpty) ?: BOARD_CHANNEL_MAIN) == resolved.channel }
+            }
+            val neededWindow = resolved.timelineIndex?.let { idx ->
+                val fromEnd = targetTimelineSize - idx
+                maxOf(current.activityVisibleLimit, fromEnd, BOARD_DEFAULT_VISIBLE_ACTIVITY)
+            } ?: current.activityVisibleLimit
             current.copy(
                 channel = resolved.channel,
+                activityVisibleLimit = neededWindow,
                 jumpedEventSeq = seq,
                 jumpNonce = current.jumpNonce + 1,
                 highlightedEventSeq = if (!reduceMotion && !resolved.isMissing) seq else null,
-            )
+            ).withRebuiltProjection()
         }
         return resolved
     }
@@ -175,14 +302,16 @@ class ThreadBoardViewModel(
     fun updateDraft(text: String) {
         _uiState.update { state ->
             val memberId = steerRecipientId(state.recipient) ?: return@update state
-            state.copy(steer = editSteerDraft(state.steer, memberId, text))
+            val nextSteer = editSteerDraft(state.steer, memberId, text)
+            val updated = state.copy(steer = nextSteer)
+            if (nextSteer.target != state.steer.target) updated.withRebuiltProjection() else updated
         }
     }
 
     fun selectMember(memberId: String) {
         _uiState.update { state ->
-            if (memberId !in state.activeMemberIds) return@update state
-            state.copy(steer = pickSteerTarget(state.steer, memberId, state.activeMemberIds))
+            if (memberId !in state.resolvedProjection.activeMemberIdSet) return@update state
+            state.copy(steer = pickSteerTarget(state.steer, memberId, state.activeMemberIds)).withRebuiltProjection()
         }
     }
 
@@ -351,13 +480,16 @@ class ThreadBoardViewModel(
                     inFlightActions = it.rescue.inFlightActions + (memberId to BoardRescueAction.STOP),
                     pendingForceStop = if (it.rescue.pendingForceStop?.memberId == memberId) null else it.rescue.pendingForceStop,
                 ),
-            )
+            ).withRebuiltProjection()
         }
         viewModelScope.launch {
             val result = try {
                 activeClient.stop(threadId, runId)
             } catch (cancelled: CancellationException) {
-                _uiState.update { it.copy(rescue = it.rescue.copy(inFlightActions = it.rescue.inFlightActions - memberId)) }
+                _uiState.update {
+                    it.copy(rescue = it.rescue.copy(inFlightActions = it.rescue.inFlightActions - memberId))
+                        .withRebuiltProjection()
+                }
                 throw cancelled
             } catch (error: Exception) {
                 BoardRescueResult.Failure(error.message?.takeIf { it.isNotEmpty() } ?: error.toString())
@@ -372,6 +504,7 @@ class ThreadBoardViewModel(
                     )
                 }
                 current.copy(rescue = current.rescue.copy(inFlightActions = nextInFlight, alert = nextAlert))
+                    .withRebuiltProjection()
             }
         }
     }
@@ -422,13 +555,16 @@ class ThreadBoardViewModel(
                     pendingForceStop = null,
                     inFlightActions = it.rescue.inFlightActions + (pending.memberId to BoardRescueAction.FORCE_STOP),
                 ),
-            )
+            ).withRebuiltProjection()
         }
         viewModelScope.launch {
             val result = try {
                 activeClient!!.forceStop(pending.threadId, pending.runId)
             } catch (cancelled: CancellationException) {
-                _uiState.update { it.copy(rescue = it.rescue.copy(inFlightActions = it.rescue.inFlightActions - pending.memberId)) }
+                _uiState.update {
+                    it.copy(rescue = it.rescue.copy(inFlightActions = it.rescue.inFlightActions - pending.memberId))
+                        .withRebuiltProjection()
+                }
                 throw cancelled
             } catch (error: Exception) {
                 BoardRescueResult.Failure(error.message?.takeIf { it.isNotEmpty() } ?: error.toString())
@@ -443,6 +579,7 @@ class ThreadBoardViewModel(
                     )
                 }
                 current.copy(rescue = current.rescue.copy(inFlightActions = nextInFlight, alert = nextAlert))
+                    .withRebuiltProjection()
             }
         }
     }

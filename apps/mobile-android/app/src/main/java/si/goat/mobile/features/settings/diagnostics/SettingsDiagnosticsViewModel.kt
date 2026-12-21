@@ -3,6 +3,7 @@ package si.goat.mobile.features.settings.diagnostics
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -56,43 +57,156 @@ fun interface SettingsStreamDiagnosticsSource {
     fun lines(): List<String>
 }
 
+/** Stream diagnostics source that emits live snapshots as thread stream frames arrive. */
+interface ObservableSettingsStreamDiagnosticsSource : SettingsStreamDiagnosticsSource {
+    val linesFlow: StateFlow<List<String>>
+}
+
 /**
- * In-process thread stream diagnostics registry so Settings > Diagnostics always renders the
- * Thread streams section and Copy stream report action (RN SettingsDiagnostics--default.png).
+ * In-process thread stream diagnostics registry so Settings > Diagnostics actively tracks live
+ * thread stream events (metadata-only: ids, counts, UTF-16 reply char counts, bounded transitions,
+ * timestamps — NEVER message text) with identifier redaction and bounded retention (20 threads /
+ * 12 transitions), matching iOS Build 19 `LiveStreamDiagnosticsStore.swift` (`seq 847`).
  */
-object SettingsThreadStreamDiagnosticsRegistry : SettingsStreamDiagnosticsSource {
+object SettingsThreadStreamDiagnosticsRegistry : ObservableSettingsStreamDiagnosticsSource {
+    private const val MAX_TRACKED_THREADS = 20
+    private const val MAX_TRANSITIONS_PER_THREAD = 12
+
+    private data class StreamTelemetry(
+        val env: String,
+        val state: String,
+        val events: Int,
+        val chars: Long,
+        val lastSeq: Long?,
+        val updatedMs: Long,
+        val transitions: ArrayDeque<String>,
+    )
+
     private val lock = Any()
     private val entries = LinkedHashMap<String, String>()
+    private val telemetryByThread = LinkedHashMap<String, StreamTelemetry>()
+    private val _linesFlow = MutableStateFlow<List<String>>(emptyList())
+    override val linesFlow: StateFlow<List<String>> = _linesFlow.asStateFlow()
 
     fun record(threadId: String, formattedBlock: String) {
         val scrubbed = RustWave2SettingsAdapter.redactDiagnosticsText(formattedBlock)
         synchronized(lock) {
             entries.remove(threadId)
             entries[threadId] = scrubbed
-            while (entries.size > 20) {
-                val oldest = entries.keys.firstOrNull() ?: break
-                entries.remove(oldest)
+            trimLocked()
+            _linesFlow.value = entries.values.toList().asReversed()
+        }
+    }
+
+    /** Records a live thread stream event using strictly metadata (NEVER message text). */
+    fun recordStreamEvent(
+        environmentId: String,
+        threadId: String,
+        eventKind: String,
+        deltaChars: Int = 0,
+        eventCountDelta: Int = 1,
+        isStreaming: Boolean? = null,
+        seq: Long? = null,
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
+        val cleanThread = threadId.trim()
+        if (cleanThread.isEmpty()) return
+        val cleanEnv = environmentId.trim().ifEmpty { "local" }
+        val safeDeltaChars = deltaChars.coerceAtLeast(0).toLong()
+        val safeEvents = eventCountDelta.coerceAtLeast(1)
+        synchronized(lock) {
+            val prev = telemetryByThread.remove(cleanThread)
+            val nextEvents = ((prev?.events ?: 0).toLong() + safeEvents.toLong()).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+            val prevChars = prev?.chars ?: 0L
+            val nextChars = if (Long.MAX_VALUE - prevChars < safeDeltaChars) Long.MAX_VALUE else prevChars + safeDeltaChars
+            val nextState = when (isStreaming) {
+                true -> "streaming"
+                false -> "idle"
+                null -> prev?.state ?: "live"
             }
+            val nextSeq = when {
+                seq == null -> prev?.lastSeq
+                prev?.lastSeq == null -> seq
+                else -> maxOf(prev.lastSeq, seq)
+            }
+            val transitions = prev?.transitions ?: ArrayDeque(MAX_TRANSITIONS_PER_THREAD)
+            if (transitions.size >= MAX_TRANSITIONS_PER_THREAD) transitions.removeFirst()
+            transitions.addLast(eventKind)
+            val next = StreamTelemetry(
+                env = cleanEnv,
+                state = nextState,
+                events = nextEvents,
+                chars = nextChars,
+                lastSeq = nextSeq,
+                updatedMs = nowMs,
+                transitions = transitions,
+            )
+            telemetryByThread[cleanThread] = next
+            val rawBlock = buildString {
+                append("thread=").append(cleanThread)
+                append(" env=").append(next.env)
+                append(" state=").append(next.state)
+                append(" events=").append(next.events)
+                append(" chars=").append(next.chars)
+                next.lastSeq?.let { append(" seq=").append(it) }
+                append(" updatedMs=").append(next.updatedMs)
+                if (next.transitions.isNotEmpty()) {
+                    append(" last=").append(next.transitions.joinToString(","))
+                }
+            }
+            val scrubbed = RustWave2SettingsAdapter.redactDiagnosticsText(rawBlock)
+            entries.remove(cleanThread)
+            entries[cleanThread] = scrubbed
+            trimLocked()
+            _linesFlow.value = entries.values.toList().asReversed()
         }
     }
 
     fun recordWorkspaceThreads(threads: List<ThreadSummary>) {
-        for (thread in threads.take(20)) {
-            val env = thread.environmentId.ifBlank { "local" }
-            val status = when {
-                thread.isRunning -> "running"
-                thread.isArchived -> "archived"
-                else -> "idle"
+        synchronized(lock) {
+            val passiveBudget = (MAX_TRACKED_THREADS - telemetryByThread.size).coerceAtLeast(0)
+            if (passiveBudget == 0) return
+            var added = 0
+            for (thread in threads) {
+                if (added >= passiveBudget) break
+                if (telemetryByThread.containsKey(thread.id)) continue
+                val env = thread.environmentId.ifBlank { "local" }
+                val status = when {
+                    thread.isRunning -> "running"
+                    thread.isArchived -> "archived"
+                    else -> "idle"
+                }
+                val scrubbed = RustWave2SettingsAdapter.redactDiagnosticsText(
+                    "thread=${thread.id} env=$env state=$status unread=${thread.unreadCount} updatedMs=${thread.updatedEpochMs}",
+                )
+                entries.remove(thread.id)
+                entries[thread.id] = scrubbed
+                added++
             }
-            record(
-                thread.id,
-                "thread=${thread.id} env=$env state=$status unread=${thread.unreadCount} updatedMs=${thread.updatedEpochMs}",
-            )
+            trimLocked()
+            _linesFlow.value = entries.values.toList().asReversed()
+        }
+    }
+
+    private fun trimLocked() {
+        while (entries.size > MAX_TRACKED_THREADS) {
+            val passiveOldest = entries.keys.firstOrNull { it !in telemetryByThread }
+            val oldest = passiveOldest ?: entries.keys.firstOrNull() ?: break
+            entries.remove(oldest)
+            telemetryByThread.remove(oldest)
+        }
+        while (telemetryByThread.size > MAX_TRACKED_THREADS) {
+            val oldest = telemetryByThread.keys.firstOrNull() ?: break
+            telemetryByThread.remove(oldest)
         }
     }
 
     fun clear() {
-        synchronized(lock) { entries.clear() }
+        synchronized(lock) {
+            entries.clear()
+            telemetryByThread.clear()
+            _linesFlow.value = emptyList()
+        }
     }
 
     override fun lines(): List<String> = synchronized(lock) {
@@ -188,6 +302,9 @@ data class SettingsDiagnosticsUiState(
     val crashCopied: Boolean = false,
     val streamCopied: Boolean = false,
 ) {
+    val streamCount: Int
+        get() = streamLines.size
+
     /** RN disables Copy crash report only while the log loads (SettingsDiagnosticsRouteScreen.tsx:160). */
     val canCopyCrashReport: Boolean
         get() = crashState !is SettingsDiagnosticsCrashState.Loading
@@ -225,10 +342,19 @@ class SettingsDiagnosticsViewModel(
     val uiState: StateFlow<SettingsDiagnosticsUiState> = state.asStateFlow()
     private var records: List<SettingsCrashRecord> = emptyList()
     private var loadGeneration = 0
+    private var streamObserverJob: Job? = null
 
     /** Each visit re-reads the log (RN crashLogAtom is not kept alive). */
     fun load() {
         refreshStreams()
+        val observable = streams as? ObservableSettingsStreamDiagnosticsSource
+        if (observable != null && streamObserverJob == null) {
+            streamObserverJob = viewModelScope.launch {
+                observable.linesFlow.collect { latest ->
+                    state.update { it.copy(streamLines = latest) }
+                }
+            }
+        }
         val source = crashes ?: return
         val generation = ++loadGeneration
         state.update { it.copy(crashState = SettingsDiagnosticsCrashState.Loading, crashCopied = false, streamCopied = false) }
@@ -271,6 +397,12 @@ class SettingsDiagnosticsViewModel(
         val copied = copyText(report)
         if (copied) state.update { it.copy(streamCopied = true) }
         return copied
+    }
+
+    override fun onCleared() {
+        streamObserverJob?.cancel()
+        streamObserverJob = null
+        super.onCleared()
     }
 
     private fun crashStateOf(snapshot: SettingsCrashLogSnapshot): SettingsDiagnosticsCrashState = when {

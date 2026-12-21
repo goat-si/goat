@@ -90,7 +90,12 @@ internal class LiveNotesHostCalls(
     override suspend fun loadNotesFeed(environmentId: String): CoreValueResult<NotesFeedSnapshot> =
         when (val res = performNotesRpc(environmentId, METHOD_NOTES_LIST, JSONObject())) {
             is CoreValueResult.Failure -> res
-            is CoreValueResult.Success -> CoreValueResult.Success(LiveNotesWireCodec.parseNotesFeed(res.value))
+            is CoreValueResult.Success -> {
+                LiveNotesWireCodec.parseNotesErrorEnvelope(res.value, "Could not load notes.")?.let { (msg, code) ->
+                    return CoreValueResult.Failure(msg, isUnavailable = false, errorCode = code)
+                }
+                CoreValueResult.Success(LiveNotesWireCodec.parseNotesFeed(res.value))
+            }
         }
 
     override suspend fun readNote(environmentId: String, path: String): CoreValueResult<NoteDocumentItem> {
@@ -99,7 +104,12 @@ internal class LiveNotesHostCalls(
         val params = JSONObject().put("path", canonicalPath)
         return when (val res = performNotesRpc(environmentId, METHOD_NOTES_READ, params)) {
             is CoreValueResult.Failure -> res
-            is CoreValueResult.Success -> CoreValueResult.Success(LiveNotesWireCodec.parseNoteDocument(canonicalPath, res.value))
+            is CoreValueResult.Success -> {
+                LiveNotesWireCodec.parseNotesErrorEnvelope(res.value, "Could not read note.")?.let { (msg, code) ->
+                    return CoreValueResult.Failure(msg, isUnavailable = false, errorCode = code)
+                }
+                CoreValueResult.Success(LiveNotesWireCodec.parseNoteDocument(canonicalPath, res.value))
+            }
         }
     }
 
@@ -120,7 +130,10 @@ internal class LiveNotesHostCalls(
             is CoreValueResult.Failure -> mapWriteFailure(canonicalPath, res)
             is CoreValueResult.Success -> {
                 val root = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
-                val payload = root.optJSONObject("note") ?: root.optJSONObject("value") ?: root
+                val payload = root.optJSONObject("note")
+                    ?: root.optJSONObject("result")
+                    ?: root.optJSONObject("value")
+                    ?: root
                 when {
                     payload.optBoolean("exists", false) ||
                         payload.optString("reason", "").equals("exists", ignoreCase = true) ->
@@ -131,6 +144,9 @@ internal class LiveNotesHostCalls(
                         CoreValueResult.Success(NoteWriteOutcome.Conflict(current))
                     }
                     else -> {
+                        LiveNotesWireCodec.parseNotesErrorEnvelope(res.value, "Could not save note.")?.let { (msg, code) ->
+                            return CoreValueResult.Failure(msg, isUnavailable = false, errorCode = code)
+                        }
                         val saved = LiveNotesWireCodec.parseNoteDocument(
                             path = canonicalPath,
                             raw = payload.toString(),
@@ -166,7 +182,12 @@ internal class LiveNotesHostCalls(
         }
         return when (val res = performNotesRpc(environmentId, METHOD_NOTES_UPDATE, params)) {
             is CoreValueResult.Failure -> res
-            is CoreValueResult.Success -> CoreValueResult.Success(LiveNotesWireCodec.parseNoteDocument(canonicalPath, res.value))
+            is CoreValueResult.Success -> {
+                LiveNotesWireCodec.parseNotesErrorEnvelope(res.value, "Could not update note.")?.let { (msg, code) ->
+                    return CoreValueResult.Failure(msg, isUnavailable = false, errorCode = code)
+                }
+                CoreValueResult.Success(LiveNotesWireCodec.parseNoteDocument(canonicalPath, res.value))
+            }
         }
     }
 
@@ -188,12 +209,15 @@ internal class LiveNotesHostCalls(
             is CoreValueResult.Failure -> mapDeleteFailure(canonicalPath, res)
             is CoreValueResult.Success -> {
                 val root = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
-                val payload = root.optJSONObject("value") ?: root
+                val payload = root.optJSONObject("result") ?: root.optJSONObject("value") ?: root
                 if (payload.optBoolean("conflict", false) || payload.optJSONObject("current") != null) {
                     val current = LiveNotesWireCodec.parseConflictCurrent(canonicalPath, res.value)
                         ?: LiveNotesWireCodec.parseNoteDocument(canonicalPath, payload.toString())
                     CoreValueResult.Success(NoteDeleteOutcome.Conflict(current))
                 } else {
+                    LiveNotesWireCodec.parseNotesErrorEnvelope(res.value, "Could not delete note.")?.let { (msg, code) ->
+                        return CoreValueResult.Failure(msg, isUnavailable = false, errorCode = code)
+                    }
                     val deletedPath = LiveNotesWireCodec.stripNotesPrefix(
                         if (payload.isNull("path")) canonicalPath else payload.optString("path", canonicalPath),
                     ).ifBlank { canonicalPath }
@@ -206,7 +230,12 @@ internal class LiveNotesHostCalls(
     override suspend fun loadNoteWorkTargets(environmentId: String): CoreValueResult<NoteWorkTargetsSnapshot> =
         when (val res = performNotesRpc(environmentId, METHOD_NOTES_WORK_TARGETS, JSONObject())) {
             is CoreValueResult.Failure -> res
-            is CoreValueResult.Success -> CoreValueResult.Success(LiveNotesWireCodec.parseWorkTargets(res.value))
+            is CoreValueResult.Success -> {
+                LiveNotesWireCodec.parseNotesErrorEnvelope(res.value, "Could not load work targets.")?.let { (msg, code) ->
+                    return CoreValueResult.Failure(msg, isUnavailable = false, errorCode = code)
+                }
+                CoreValueResult.Success(LiveNotesWireCodec.parseWorkTargets(res.value))
+            }
         }
 
     override suspend fun loadNoteWorkTargetProjects(
@@ -220,7 +249,12 @@ internal class LiveNotesHostCalls(
         val params = JSONObject().put("host", cleanHost)
         return when (val res = performNotesRpc(environmentId, METHOD_NOTES_WORK_TARGET_PROJECTS, params)) {
             is CoreValueResult.Failure -> res
-            is CoreValueResult.Success -> CoreValueResult.Success(LiveNotesWireCodec.parseWorkTargetProjects(res.value))
+            is CoreValueResult.Success -> {
+                LiveNotesWireCodec.parseNotesErrorEnvelope(res.value, "Could not load target projects.")?.let { (msg, code) ->
+                    return CoreValueResult.Failure(msg, isUnavailable = false, errorCode = code)
+                }
+                CoreValueResult.Success(LiveNotesWireCodec.parseWorkTargetProjects(res.value))
+            }
         }
     }
 
@@ -264,7 +298,7 @@ internal class LiveNotesHostCalls(
             }
             is CoreValueResult.Success -> {
                 val root = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
-                val payload = root.optJSONObject("value") ?: root
+                val payload = root.optJSONObject("result") ?: root.optJSONObject("value") ?: root
                 if (payload.optBoolean("ambiguous", false) ||
                     payload.optString("reason", "").equals("launch_ambiguous", ignoreCase = true)
                 ) {
@@ -272,6 +306,9 @@ internal class LiveNotesHostCalls(
                     return CoreValueResult.Success(
                         NoteStartWorkOutcome.Ambiguous(msg.ifBlank { "Remote launch outcome is unknown." }),
                     )
+                }
+                LiveNotesWireCodec.parseNotesErrorEnvelope(res.value, "Could not start work from note.")?.let { (msg, code) ->
+                    return CoreValueResult.Failure(msg, isUnavailable = false, errorCode = code)
                 }
                 val threadId = if (payload.isNull("threadId")) "" else payload.optString("threadId", "").trim()
                 val resolvedThreadId = threadId.ifEmpty { if (payload.isNull("id")) "" else payload.optString("id", "").trim() }

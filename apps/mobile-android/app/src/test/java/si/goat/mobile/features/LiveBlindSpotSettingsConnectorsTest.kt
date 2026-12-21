@@ -446,8 +446,10 @@ class LiveBlindSpotSettingsConnectorsTest {
         assertFalse("WorktreeCleanupPatch must NEVER be misplaced under storageCleanup", encodedWc.has("storageCleanup"))
         assertFalse(encodedWc.getJSONObject("worktreeCleanup").getBoolean("worktreeOnArchive"))
 
+        // Disable Host is a local device override (iOS seq 818 parity) and NEVER sends a Pen RPC.
+        assertTrue(service.setEnvironmentEnabled(envId, false) is M4CResult.Success)
+        assertTrue(service.setEnvironmentEnabled(envId, true) is M4CResult.Success)
         // All LocalUiOnly RPC methods must be gated and NEVER sent over Pen
-        assertTrue(service.setEnvironmentEnabled(envId, false) is M4CResult.Failure)
         assertTrue(service.updateWorktreeCleanup(envId, WorktreeCleanupPatch(worktreeOnArchive = false)) is M4CResult.Failure)
         assertTrue(service.respondWorktreeCleanupPreview(envId, "prev-1", "confirm") is M4CResult.Failure)
         assertTrue(service.updateEnvironmentServer(envId, "2.6.0") is M4CResult.Failure)

@@ -259,9 +259,49 @@ internal object LiveNotesWireCodec {
         }
     }
 
+    /**
+     * Extracts a structured `NoteError` / `NoteConflictError` / `{ "error": ... }` envelope returned
+     * inside a transport-success JSON payload (`packages/contracts/src/notes.ts:280-296`, iOS Build 19
+     * `aa0aa67d21` parity), returning `(message, errorCode)` or `null` for valid non-error payloads.
+     */
+    fun parseNotesErrorEnvelope(raw: String, defaultMessage: String): Pair<String, String?>? {
+        val root = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+        val candidates = listOfNotNull(
+            root,
+            root.optJSONObject("value"),
+            root.optJSONObject("result"),
+            root.optJSONObject("note"),
+            root.optJSONObject("notesList"),
+        )
+        for (obj in candidates) {
+            val tag = obj.optNonNullString("_tag")
+            val errStr = if (obj.opt("error") is String) obj.optNonNullString("error") else ""
+            val errObj = obj.optJSONObject("error")
+            val isNoteError = tag.equals("NoteError", ignoreCase = true) ||
+                tag.equals("NoteConflictError", ignoreCase = true) ||
+                errStr.equals("NoteError", ignoreCase = true) ||
+                errStr.equals("NoteConflictError", ignoreCase = true) ||
+                errObj != null
+            if (!isNoteError) continue
+            val source = errObj ?: obj
+            val code = source.optNonNullString("reason")
+                .ifBlank { source.optNonNullString("code") }
+                .ifBlank { tag.takeIf { it.isNotEmpty() } ?: errStr }
+                .takeIf { it.isNotBlank() }
+            val msg = source.optNonNullString("message")
+                .ifBlank { obj.optNonNullString("message") }
+                .ifBlank {
+                    if (!code.isNullOrBlank()) "$defaultMessage ($code)." else defaultMessage
+                }
+            return msg to code
+        }
+        return null
+    }
+
     fun parseConflictCurrent(path: String, raw: String): NoteDocumentItem? {
         val root = runCatching { JSONObject(raw) }.getOrNull() ?: return null
         val current = root.optJSONObject("current")
+            ?: root.optJSONObject("result")?.optJSONObject("current")
             ?: root.optJSONObject("value")?.optJSONObject("current")
             ?: root.optJSONObject("error")?.optJSONObject("current")
             ?: root.optJSONObject("details")?.optJSONObject("current")

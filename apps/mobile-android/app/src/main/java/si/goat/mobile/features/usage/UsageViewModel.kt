@@ -76,6 +76,18 @@ data class UsageScreenUiState(
             }
         }
 
+    /**
+     * Peers rendered as full cards on Limits: in all-environments scope, renders only peers with actual
+     * limit readings so 20 empty/offline fleet peers never flood the screen (iOS Build 19 `seq 847` parity);
+     * preserves single-machine inspection when [scope] is [UsageScope.Machine].
+     */
+    val visibleLimitPeers: List<UsagePeerMachine>
+        get() = if (scope is UsageScope.Machine) visiblePeers else visiblePeers.filter { it.hasLimitReadings }
+
+    /** Empty/offline peers folded into a single compact disclosure summary in all-environments scope. */
+    val collapsedEmptyLimitPeers: List<UsagePeerMachine>
+        get() = if (scope is UsageScope.Machine) emptyList() else visiblePeers.filterNot { it.hasLimitReadings }
+
     val showEnvironmentFilter: Boolean
         get() = environments.size > 1 || snapshot?.peers?.isNotEmpty() == true
 
@@ -195,8 +207,17 @@ data class UsageScreenUiState(
         get() {
             if (isNotAttached) return errorMessage ?: GoatCoreClient.USAGE_NOT_ATTACHED_REASON
             if (!errorMessage.isNullOrBlank() && snapshot == null) return errorMessage
-            if (snapshot == null) return null
-            if (limitGroups.isNotEmpty() || visiblePeers.any { it.limitGroups.isNotEmpty() }) return null
+            val snap = snapshot ?: return null
+            if (limitGroups.isNotEmpty() ||
+                visibleLimitPeers.isNotEmpty() ||
+                collapsedEmptyLimitPeers.isNotEmpty() ||
+                snap.limitNotices.isNotEmpty() ||
+                snap.limitRefreshFailedLabels.isNotEmpty() ||
+                mergedSeries?.cursorKeychainEnvs?.isNotEmpty() == true ||
+                mergedSeries?.externalUsageLinks?.isNotEmpty() == true
+            ) {
+                return null
+            }
             return if (selectedEnvironmentIds != null && selectedEnvironmentIds.isEmpty()) {
                 "Select an environment to see limits."
             } else {

@@ -34,7 +34,7 @@ import si.goat.mobile.features.settings.scheduledtasks.SettingsScheduledTaskBran
 import si.goat.mobile.features.settings.scheduledtasks.SettingsScheduledTaskEditScreen
 import si.goat.mobile.features.settings.scheduledtasks.SettingsScheduledTaskModelScreen
 import si.goat.mobile.features.settings.scheduledtasks.SettingsScheduledTaskNewScreen
-import si.goat.mobile.features.settings.diagnostics.SettingsStreamDiagnosticsSource
+import si.goat.mobile.features.settings.diagnostics.ObservableSettingsStreamDiagnosticsSource
 import si.goat.mobile.features.settings.pages.SettingsSubScreen
 import si.goat.mobile.features.settings.diagnostics.SettingsThreadStreamDiagnosticsRegistry
 import si.goat.mobile.features.settings.memory.SharedPreferencesMemoryUndoNoticeStore
@@ -72,9 +72,12 @@ fun GoatDestinationRegistry.registerSettingsSuite(coreClient: GoatCoreClient) {
     register(GoatRouteName.SettingsDiagnostics) {
         val context = LocalContext.current
         val liveStreams = remember(coreClient) {
-            SettingsStreamDiagnosticsSource {
-                SettingsThreadStreamDiagnosticsRegistry.recordWorkspaceThreads(coreClient.workspace.value.threads)
-                SettingsThreadStreamDiagnosticsRegistry.lines()
+            object : ObservableSettingsStreamDiagnosticsSource {
+                override val linesFlow = SettingsThreadStreamDiagnosticsRegistry.linesFlow
+                override fun lines(): List<String> {
+                    SettingsThreadStreamDiagnosticsRegistry.recordWorkspaceThreads(coreClient.workspace.value.threads)
+                    return SettingsThreadStreamDiagnosticsRegistry.lines()
+                }
             }
         }
         SettingsDiagnosticsScreen(

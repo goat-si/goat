@@ -3,7 +3,6 @@ package si.goat.mobile.features.threads.board
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -21,11 +20,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.CircularProgressIndicator
@@ -234,6 +232,7 @@ internal fun ThreadBoardBody(
     val edge = PaddingValues(horizontal = GoatTokens.HeaderEdgePadding, vertical = 12.dp)
     val reduceMotion = rememberSystemReduceMotionEnabled()
     val activityListState = rememberLazyListState()
+    var staleOpen by remember(state.boardId) { mutableStateOf(false) }
     val handleEventTap: (Long) -> Unit = { seq ->
         viewModel.jumpToEvent(seq = seq, reduceMotion = reduceMotion, wide = wide)
         onOpenEvent(seq)
@@ -241,15 +240,12 @@ internal fun ThreadBoardBody(
     // RN MobileBoardTimeline.tsx:38-41: scroll the activity list whenever jumpNonce advances.
     LaunchedEffect(state.jumpNonce) {
         val jumpSeq = state.jumpedEventSeq ?: return@LaunchedEffect
-        val resolution = resolveBoardEventJump(
-            events = state.events,
-            selectedChannel = state.channel,
+        val targetIndex = resolveBoardLazyListJumpIndex(
+            state = state,
             seq = jumpSeq,
             wide = wide,
-            hasChannels = state.channels.isNotEmpty(),
+            staleOpen = staleOpen,
         )
-        val targetIndex = resolution.listItemIndex
-            ?: boardActivityHeaderItemIndex(wide = wide, hasChannels = state.channels.isNotEmpty())
         activityListState.scrollToItem(targetIndex)
     }
     // RN MobileBoardTimeline.tsx:43-47: clear the temporary jump highlight after 200ms.
@@ -265,8 +261,8 @@ internal fun ThreadBoardBody(
         }
         if (wide) {
             Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(0.dp)) {
-                LazyColumn(Modifier.weight(1f), contentPadding = edge, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    overviewItems(state, viewModel, handleEventTap)
+                LazyColumn(Modifier.weight(1f), contentPadding = edge, verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                    overviewItems(state, viewModel, handleEventTap, staleOpen = staleOpen, onToggleStale = { staleOpen = !staleOpen }, spaced = true)
                 }
                 LazyColumn(Modifier.weight(1f), state = activityListState, contentPadding = edge, verticalArrangement = Arrangement.spacedBy(0.dp)) {
                     activityItems(state, viewModel, handleEventTap)
@@ -274,7 +270,7 @@ internal fun ThreadBoardBody(
             }
         } else {
             LazyColumn(Modifier.weight(1f), state = activityListState, contentPadding = edge) {
-                overviewItems(state, viewModel, handleEventTap, spaced = true)
+                overviewItems(state, viewModel, handleEventTap, staleOpen = staleOpen, onToggleStale = { staleOpen = !staleOpen }, spaced = true)
                 activityItems(state, viewModel, handleEventTap)
             }
         }
@@ -293,8 +289,7 @@ internal fun ThreadBoardBody(
                 onDismissAlert = viewModel::dismissRescueAlert,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 180.dp)
-                    .verticalScroll(rememberScrollState()),
+                    .heightIn(max = 180.dp),
             )
         }
     }
@@ -304,30 +299,34 @@ private fun LazyListScope.overviewItems(
     state: ThreadBoardUiState,
     viewModel: ThreadBoardViewModel,
     onOpenEvent: (Long) -> Unit,
+    staleOpen: Boolean,
+    onToggleStale: () -> Unit,
     spaced: Boolean = false,
 ) {
-    item(key = "overview") {
-        BoardOverviewCard(state, viewModel, onOpenEvent)
-        if (spaced) Spacer(Modifier.height(12.dp))
-    }
-    item(key = "needs-you") {
-        NeedsYouCard(state, onOpenEvent, viewModel::resolve, viewModel::clearAllStale)
-        if (spaced) Spacer(Modifier.height(12.dp))
-    }
+    boardOverviewItems(state, viewModel, onOpenEvent, spaced = spaced)
+    needsYouItems(
+        state = state,
+        staleOpen = staleOpen,
+        onToggleStale = onToggleStale,
+        onOpenEvent = onOpenEvent,
+        onResolve = viewModel::resolve,
+        onClearStale = viewModel::clearAllStale,
+        spaced = spaced,
+    )
 }
 
-/** ThreadBoardScreenView.swift:396-480: filter strip, then the activity feed as one flat card of hairline rows. */
+/** ThreadBoardScreenView.swift:396-480: LazyRow filter strip, then windowed activity feed as card slices. */
 private fun LazyListScope.activityItems(state: ThreadBoardUiState, viewModel: ThreadBoardViewModel, onOpenEvent: (Long) -> Unit) {
     if (state.channels.isNotEmpty()) {
         item(key = "channels") {
-            Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 12.dp),
+            val allLabel = stringResource(R.string.w11f_board_channel_all)
+            LazyRow(
+                Modifier.fillMaxWidth().padding(bottom = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                val allLabel = stringResource(R.string.w11f_board_channel_all)
-                state.channels.forEach { name ->
+                items(state.channels, key = { "ch:$it" }) { name ->
                     GoatFilterPill(
-                        label = if (name == BOARD_CHANNEL_ALL) allLabel else "#" + name,
+                        label = if (name == BOARD_CHANNEL_ALL) allLabel else "#$name",
                         selected = state.channel == name,
                         onClick = { viewModel.selectChannel(name) },
                     )
@@ -356,7 +355,21 @@ private fun LazyListScope.activityItems(state: ThreadBoardUiState, viewModel: Th
             }
         }
     }
-    items(state.timeline, key = { it.eventId }) { event ->
+    if (state.hasEarlierActivity) {
+        item(key = "activity-load-earlier") {
+            Column(Modifier.fillMaxWidth().background(GoatTheme.colors.card)) {
+                BoardHairline()
+                Box(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp)) {
+                    BoardTextButton(
+                        label = stringResource(R.string.w11f_board_load_earlier, state.earlierActivityCount),
+                        muted = true,
+                        onClick = viewModel::loadEarlierActivity,
+                    )
+                }
+            }
+        }
+    }
+    items(state.visibleTimeline, key = { it.eventId }) { event ->
         TimelineRow(
             event = event,
             highlighted = state.highlightedEventSeq == event.seq,
@@ -371,20 +384,23 @@ private fun LazyListScope.activityItems(state: ThreadBoardUiState, viewModel: Th
     }
 }
 
-/** ThreadBoardScreenView.swift:303-395: a flat 16dp card with the count and hairline rows; stale items fold below. */
-@Composable
-private fun NeedsYouCard(
+/** Virtualized Needs You card slices directly inside [LazyColumn] (zero eager loops over escalations). */
+private fun LazyListScope.needsYouItems(
     state: ThreadBoardUiState,
+    staleOpen: Boolean,
+    onToggleStale: () -> Unit,
     onOpenEvent: (Long) -> Unit,
     onResolve: (String) -> Unit,
     onClearStale: () -> Unit,
+    spaced: Boolean,
 ) {
-    val colors = GoatTheme.colors
-    var staleOpen by remember { mutableStateOf(false) }
-    val clearing = state.staleAttention.any { it.rootEventId in state.resolvingRoots }
-    BoardCard {
+    item(key = "needs-you-head") {
+        val colors = GoatTheme.colors
         Row(
-            Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp).heightIn(min = GoatTokens.MinTouchTarget),
+            Modifier.fillMaxWidth()
+                .background(colors.card, RoundedCornerShape(topStart = GoatTokens.CardRadius, topEnd = GoatTokens.CardRadius))
+                .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp)
+                .heightIn(min = GoatTokens.MinTouchTarget),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -393,50 +409,73 @@ private fun NeedsYouCard(
                 BoardText(state.liveAttention.size.toString(), BoardType.Badge, color = colors.attention)
             }
         }
-        if (state.liveAttention.isEmpty()) {
-            BoardHairline()
-            BoardCardSection { BoardText(stringResource(R.string.w11f_board_nothing_needs_attention), BoardType.Caption, muted = true) }
+    }
+    if (state.liveAttention.isEmpty()) {
+        item(key = "needs-you-empty") {
+            Column(Modifier.fillMaxWidth().background(GoatTheme.colors.card)) {
+                BoardHairline()
+                BoardCardSection { BoardText(stringResource(R.string.w11f_board_nothing_needs_attention), BoardType.Caption, muted = true) }
+            }
         }
-        state.liveAttention.forEach { item ->
-            BoardHairline()
-            val latestAuthor = item.entries.lastOrNull()?.author
-            val authorName = (latestAuthor as? BoardAuthor.Member)?.let { state.memberName(it.memberId) }
-            AttentionRow(item, authorName, null, state.writable, item.rootEventId in state.resolvingRoots, onOpenEvent) { onResolve(item.rootEventId) }
+    } else {
+        items(state.liveAttention, key = { "needs-you-live:${it.rootEventId}" }) { item ->
+            Column(Modifier.fillMaxWidth().background(GoatTheme.colors.card)) {
+                BoardHairline()
+                val latestAuthor = item.entries.lastOrNull()?.author
+                val authorName = (latestAuthor as? BoardAuthor.Member)?.let { state.memberName(it.memberId) }
+                AttentionRow(item, authorName, null, state.writable, item.rootEventId in state.resolvingRoots, onOpenEvent) { onResolve(item.rootEventId) }
+            }
         }
-        if (state.staleAttention.isNotEmpty()) {
-            BoardHairline()
-            val header = boardStaleHeader(state.staleAttention.size).resolve()
-            Row(Modifier.fillMaxWidth().padding(end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier.weight(1f).heightIn(min = GoatTokens.MinTouchTarget)
-                        .clickable(role = Role.Button) { staleOpen = !staleOpen }
-                        .semantics { contentDescription = header }
-                        .padding(horizontal = 14.dp),
-                    contentAlignment = Alignment.CenterStart,
-                ) { BoardText(header, BoardType.Caption, muted = true) }
-                if (state.writable) {
-                    BoardTextButton(
-                        stringResource(if (clearing) R.string.w11f_board_resolving else R.string.w11f_board_clear_all),
-                        enabled = !clearing,
-                        onClick = onClearStale,
-                    )
+    }
+    if (state.staleAttention.isNotEmpty()) {
+        item(key = "needs-you-stale-head") {
+            val clearing = state.staleAttention.any { it.rootEventId in state.resolvingRoots }
+            Column(Modifier.fillMaxWidth().background(GoatTheme.colors.card)) {
+                BoardHairline()
+                val header = boardStaleHeader(state.staleAttention.size).resolve()
+                Row(Modifier.fillMaxWidth().padding(end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier.weight(1f).heightIn(min = GoatTokens.MinTouchTarget)
+                            .clickable(role = Role.Button, onClick = onToggleStale)
+                            .semantics { contentDescription = header }
+                            .padding(horizontal = 14.dp),
+                        contentAlignment = Alignment.CenterStart,
+                    ) { BoardText(header, BoardType.Caption, muted = true) }
+                    if (state.writable) {
+                        BoardTextButton(
+                            stringResource(if (clearing) R.string.w11f_board_resolving else R.string.w11f_board_clear_all),
+                            enabled = !clearing,
+                            onClick = onClearStale,
+                        )
+                    }
                 }
             }
-            if (staleOpen) {
-                state.staleAttention.forEach { item ->
+        }
+        if (staleOpen) {
+            items(state.staleAttention, key = { "needs-you-stale:${it.rootEventId}" }) { item ->
+                Column(Modifier.fillMaxWidth().background(GoatTheme.colors.card)) {
                     BoardHairline()
                     val latestAuthor = item.entries.lastOrNull()?.author
                     val authorName = (latestAuthor as? BoardAuthor.Member)?.let { state.memberName(it.memberId) }
                     AttentionRow(
                         item,
                         authorName,
-                        boardStaleBadge(item, state.events, state.memberships)?.resolve(),
+                        state.staleBadgeFor(item.rootEventId)?.resolve(),
                         state.writable,
                         item.rootEventId in state.resolvingRoots,
                         onOpenEvent,
                     ) { onResolve(item.rootEventId) }
                 }
             }
+        }
+    }
+    item(key = "needs-you-foot") {
+        Column(Modifier.fillMaxWidth()) {
+            Box(
+                Modifier.fillMaxWidth().height(GoatTokens.CardRadius)
+                    .background(GoatTheme.colors.card, RoundedCornerShape(bottomStart = GoatTokens.CardRadius, bottomEnd = GoatTokens.CardRadius)),
+            )
+            if (spaced) Spacer(Modifier.height(12.dp))
         }
     }
 }

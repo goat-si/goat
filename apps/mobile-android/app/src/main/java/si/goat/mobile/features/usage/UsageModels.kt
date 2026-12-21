@@ -315,7 +315,13 @@ data class UsagePeerMachine(
     val online: Boolean,
     val stale: Boolean = false,
     val limitGroups: List<UsageLimitGroup> = emptyList(),
-)
+) {
+    /** True when this peer reports at least one actual subscription limit window reading (iOS seq 847 parity). */
+    val hasLimitReadings: Boolean
+        get() = limitGroups.any { group ->
+            group.accounts.any { it.windows.isNotEmpty() } || group.groupWindows.isNotEmpty()
+        }
+}
 
 data class UsageFleetThread(
     val threadId: String,

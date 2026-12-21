@@ -49,8 +49,9 @@ internal suspend fun LiveSettingsSuiteService.buildSnapshotImpl(tasks: List<Sett
     }
     val machines = ws.hosts.map { host ->
         val connected = host.isOnline || runtime.isConnected(host.id)
+        val enabled = pairedHostLookup(host.id)?.isEnabled ?: machineEnabledOverrides[host.id] ?: true
         val prRouting = choices[PR_ROUTING_CONTROL_PREFIX + host.id]?.let(SettingsPullRequestRouting.entries::getOrNull) ?: SettingsPullRequestRouting.OFF
-        SettingsMachine(host.id, host.name, host.isActive, connected, host.endpointSummary.ifBlank { null }, machineEnabledOverrides[host.id] ?: true, connectionState = if (connected) "connected" else "offline", pullRequestRouting = prRouting)
+        SettingsMachine(host.id, host.name, host.isActive, connected, host.endpointSummary.ifBlank { null }, enabled, connectionState = if (connected) "connected" else "offline", pullRequestRouting = prRouting)
     }
     val targetConnected = targetEnvId != null && (runtime.isConnected(targetEnvId) || ws.hosts.any { it.id == targetEnvId && it.isOnline })
     val account = cachedAccountState ?: SettingsAccountState(

@@ -95,12 +95,30 @@ internal class LiveGoatCoreClientReconnect(
 
     internal fun hasActiveKeepaliveMonitor(): Boolean = fleetTickerJob?.isActive == true
 
-    private fun syncCatalog(preferredHomeId: String? = null): List<SupervisorAction> {
+    internal fun currentHomeHostId(): String? = homeHostId
+
+    /** Explicitly promotes [environmentId] to Home Hub in the reconnect/supervisor governor (iOS seq 818 parity). */
+    internal fun setHomeHostId(environmentId: String?) {
+        val clean = environmentId?.trim()?.takeIf { it.isNotEmpty() }
+        homeHostId = clean
+        if (clean != null) {
+            directIdleDeadlineByEnv.remove(clean)
+        }
+        syncCatalog(preferredHomeId = clean, skipCloseForEnvId = clean)
+        if (clean != null && isConnected(clean)) {
+            supervisor.onSocketConnected(clean, nowMs())
+        }
+    }
+
+    private fun syncCatalog(
+        preferredHomeId: String? = null,
+        skipCloseForEnvId: String? = null,
+    ): List<SupervisorAction> {
         val hosts = allHostsProvider()
         val resolvedHome = homeHostId
             ?.takeIf { id -> hosts.isEmpty() || hosts.any { it.environmentId == id && it.isEnabled } }
-            ?: preferredHomeId?.takeIf { it.isNotBlank() }
-            ?: activeEnvironmentIdProvider()?.takeIf { it.isNotBlank() }
+            ?: preferredHomeId?.takeIf { id -> id.isNotBlank() && (hosts.isEmpty() || hosts.any { it.environmentId == id && it.isEnabled }) }
+            ?: activeEnvironmentIdProvider()?.takeIf { id -> id.isNotBlank() && (hosts.isEmpty() || hosts.any { it.environmentId == id && it.isEnabled }) }
             ?: hosts.firstOrNull { it.isEnabled }?.environmentId
         if (resolvedHome != homeHostId) {
             homeHostId = resolvedHome
@@ -116,7 +134,7 @@ internal class LiveGoatCoreClientReconnect(
             )
         }
         val actions = supervisor.syncCatalog(specs, homeHostId)
-        dispatchSupervisorActions(actions, nowMs())
+        dispatchSupervisorActions(actions, nowMs(), skipCloseForEnvId = skipCloseForEnvId)
         return actions
     }
 
@@ -124,13 +142,22 @@ internal class LiveGoatCoreClientReconnect(
      * Central fleet-wide action dispatcher (P0-2 + P1-4c): ensures NO emitted `SendKeepalivePing`,
      * `ProbeSocket`, or `CloseSocket` command for ANY environment is dropped or stolen across hosts.
      */
-    private fun dispatchSupervisorActions(actions: List<SupervisorAction>, nowMs: Long) {
+    private fun dispatchSupervisorActions(
+        actions: List<SupervisorAction>,
+        nowMs: Long,
+        skipCloseForEnvId: String? = null,
+    ) {
         for (action in actions) {
             when (action) {
                 is SupervisorAction.SendKeepalivePing -> handleKeepalivePrompt(action.environmentId, nowMs)
                 is SupervisorAction.ProbeSocket -> handleKeepalivePrompt(action.environmentId, nowMs)
                 is SupervisorAction.CloseSocket -> {
                     val envId = action.environmentId
+                    if (skipCloseForEnvId != null && envId == skipCloseForEnvId &&
+                        action.reason == SupervisorEvictionKind.REPLACED
+                    ) {
+                        continue
+                    }
                     activeProbeSubIdByEnv.remove(envId)
                     awaitingPongDeadlineByEnv.remove(envId)
                     directIdleDeadlineByEnv.remove(envId)
@@ -255,6 +282,9 @@ internal class LiveGoatCoreClientReconnect(
         isExplicitDemand: Boolean,
         nowMs: Long = nowMs(),
     ): DialSlotDecision {
+        if (hostLookup(environmentId)?.isEnabled == false) {
+            return DialSlotDecision(permitted = false)
+        }
         val hosts = allHostsProvider()
         syncCatalog(preferredHomeId = if (isExplicitDemand) environmentId else null)
         val home = homeHostId
