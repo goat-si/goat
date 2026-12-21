@@ -670,8 +670,12 @@ internal class LiveNewTaskAndHistoryCalls(
 
     suspend fun forkThreadFromMessage(threadId: String, messageId: String): Pair<CoreActionResult, String?> {
         val scoped = runtime.resolveScopedThreadId(threadId)
-        val params = JSONObject().put("threadId", scoped.threadId).apply { if (messageId.isNotBlank()) put("runId", messageId) }
-        return when (val res = runtime.performCanonicalRpc(scoped.environmentId.ifBlank { null }, "fork_thread", params, freshCid())) {
+        val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(scoped.environmentId.ifBlank { null })
+        val params = JSONObject().put("threadId", scoped.threadId).apply {
+            if (messageId.isNotBlank()) put("runId", messageId)
+            machineRef?.let { put("machine", it) }
+        }
+        return when (val res = runtime.performCanonicalRpc(transportEnv, "fork_thread", params, freshCid())) {
             is CoreValueResult.Failure -> CoreActionResult.Unavailable(res.message) to null
             is CoreValueResult.Success -> {
                 val created = runCatching { JSONObject(res.value).optString("threadId") }.getOrDefault("")

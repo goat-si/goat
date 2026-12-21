@@ -10,6 +10,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.media.HostCallResult
 import si.goat.mobile.core.media.LiveRichContentHost
+import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
 import si.goat.mobile.core.rpc.stateInWhileSubscribedOnDemand
 import si.goat.mobile.features.bots.BotLibraryContent
@@ -556,8 +558,9 @@ internal class LiveLibraryAndMemoryClients(
     }
 
     override suspend fun readBotLibraryFile(environmentId: String, relativePath: String): BotLibraryContent {
-        botArtifactsByKey[environmentId to relativePath]?.let { entry ->
-            return when (val textRes = richContent.readArtifactText(environmentId, entry.artifactId, entry.latestVersion)) {
+        val targetEnv = environmentId.trim()
+        (botArtifactsByKey[targetEnv to relativePath] ?: botArtifactsByKey[environmentId to relativePath])?.let { entry ->
+            return when (val textRes = richContent.readArtifactText(targetEnv, entry.artifactId, entry.latestVersion)) {
                 is HostCallResult.Success -> BotLibraryContent(
                     mimeType = mimeTypeForArtifactKind(textRes.value.artifact.kind.ifBlank { entry.kind }, relativePath),
                     bytes = textRes.value.text.toByteArray(Charsets.UTF_8),
@@ -565,12 +568,43 @@ internal class LiveLibraryAndMemoryClients(
                 is HostCallResult.Failure -> throw IllegalStateException(textRes.error.message ?: "Could not read artifact '$relativePath'.")
             }
         }
-        val absoluteRoot = runtime.frames.allProjects()
-            .firstOrNull { (envId, proj) -> envId == environmentId && !proj.archived && isAbsolutePath(proj.workspaceRoot) }
-            ?.second?.workspaceRoot?.takeIf(::isAbsolutePath)
-            ?: throw IllegalStateException("File '$relativePath' is not available on this host.")
-        val params = JSONObject().put("cwd", absoluteRoot).put("relativePath", relativePath)
-        return when (val res = runtime.performCanonicalRpc(environmentId, LiveGoatCoreClientDevSurfaces.METHOD_WORKSPACE_READ_FILE, params, freshCid())) {
+        val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(targetEnv.ifEmpty { null })
+        val activeProjects = runtime.frames.allProjects()
+            .filter { (envId, proj) -> envId == targetEnv && !proj.archived }
+            .mapNotNull { (_, proj) -> proj.workspaceRoot.trim().takeIf(::isAbsolutePath) }
+        val activeThreads = runtime.workspaceFlow.value.threads
+            .filter { thread -> thread.environmentId == targetEnv && !thread.isArchived }
+        val (absoluteRoot, remoteThreadId) = if (machineRef != null) {
+            // Remote `workspace_read_file` requires a matched `(cwd, threadId)` pair from the same
+            // workspace (`unary.rs:31-45`, `validate.rs:124-135`). Fail closed if no peer thread exists.
+            val matchedFromProject = activeProjects.firstNotNullOfOrNull { projRoot ->
+                val thread = activeThreads.firstOrNull { thread ->
+                    val rawTid = HostScopedThreadId.parse(thread.id, thread.environmentId).threadId.trim()
+                    rawTid.isNotEmpty() &&
+                        (thread.workspaceRoot?.trim() == projRoot || thread.threadCwd?.trim() == projRoot)
+                }
+                thread?.let { projRoot to HostScopedThreadId.parse(it.id, it.environmentId).threadId.trim() }
+            }
+            val matchedFromThread = matchedFromProject ?: activeThreads.firstNotNullOfOrNull { thread ->
+                val rawTid = HostScopedThreadId.parse(thread.id, thread.environmentId).threadId.trim()
+                val root = absoluteThreadRoot(thread)
+                if (rawTid.isNotEmpty() && root != null) root to rawTid else null
+            }
+            matchedFromThread
+                ?: throw IllegalStateException("File '$relativePath' requires an active thread workspace on this remote host.")
+        } else {
+            val localRoot = activeProjects.firstOrNull()
+                ?: activeThreads.firstNotNullOfOrNull(::absoluteThreadRoot)
+                ?: throw IllegalStateException("File '$relativePath' is not available on this host.")
+            localRoot to null
+        }
+        val params = JSONObject().put("cwd", absoluteRoot).put("relativePath", relativePath).apply {
+            if (machineRef != null) {
+                put("machine", machineRef)
+                remoteThreadId?.let { put("threadId", it) }
+            }
+        }
+        return when (val res = runtime.performCanonicalRpc(transportEnv, LiveGoatCoreClientDevSurfaces.METHOD_WORKSPACE_READ_FILE, params, freshCid())) {
             is CoreValueResult.Failure -> throw IllegalStateException(res.message)
             is CoreValueResult.Success -> {
                 val root = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
@@ -580,6 +614,10 @@ internal class LiveLibraryAndMemoryClients(
             }
         }
     }
+
+    private fun absoluteThreadRoot(thread: ThreadSummary): String? =
+        thread.workspaceRoot?.trim()?.takeIf(::isAbsolutePath)
+            ?: thread.threadCwd?.trim()?.takeIf(::isAbsolutePath)
 
     private fun isAbsolutePath(path: String?): Boolean {
         val t = path?.trim().orEmpty()
