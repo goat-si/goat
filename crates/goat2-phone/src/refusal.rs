@@ -453,7 +453,7 @@ pub fn recovery_next_step(code: &str) -> Option<&'static str> {
             "Headless background HID is unavailable for this iOS Simulator (CoreDevice UniversalHID failed closed without stealing macOS focus); nothing was sent. Verify simulator/Xcode CoreDevice readiness or restart the simulator, then retry phone.observe().",
         ),
         "partial_touch_injection_refused" => Some(
-            "A partial touch gesture was refused before dispatch to prevent a stuck contact; nothing was sent. Call phone.releaseHid() if needed, then phone.observe() before retrying.",
+            "A touch gesture failed partway through after initial contact (best-effort ACTION_CANCEL was sent; effect unknown). Call phone.observe() to verify screen state (and phone.releaseHid() if needed) before acting again.",
         ),
         "client_disconnected" => Some(
             "The phone sidecar or device client disconnected before completing the request. Check device.list / screen.discover() and call phone.observe() to verify connection state before retrying.",

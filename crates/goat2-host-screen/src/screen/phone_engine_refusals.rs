@@ -549,9 +549,9 @@ pub(super) fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str
         ),
         "partial_touch_injection_refused" => (
             "partial_touch_injection_refused",
-            "A partial touch gesture was refused before dispatch to prevent a stuck contact; nothing was sent.",
+            "A touch gesture failed partway through after initial contact (best-effort ACTION_CANCEL sent); check screen state before acting again.",
             goat2_phone::recovery_next_step("partial_touch_injection_refused")
-                .unwrap_or("Call phone.releaseHid() if needed, then phone.observe() before retrying."),
+                .unwrap_or("Call phone.observe() to verify screen state (and phone.releaseHid() if needed) before acting again."),
         ),
         "client_disconnected" => (
             "client_disconnected",

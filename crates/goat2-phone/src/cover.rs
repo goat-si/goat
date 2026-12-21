@@ -126,11 +126,7 @@ fn is_secure_element(el: &CoverElement) -> bool {
 }
 
 fn box_area(b: &BoundingBox) -> f64 {
-    if positive(b) {
-        b.width * b.height
-    } else {
-        0.0
-    }
+    if positive(b) { b.width * b.height } else { 0.0 }
 }
 
 fn overlap_area(a: &BoundingBox, b: &BoundingBox) -> f64 {
@@ -289,9 +285,7 @@ pub(crate) fn recheck_ref_tap_cover(elements: &[CoverElement], target_ref: &str)
             }
             let o_top = o.bounds.y;
             if o_top > min_y {
-                let ty = ((min_y + o_top) * 0.5)
-                    .min(o_top - OCCLUDER_PAD)
-                    .max(min_y);
+                let ty = ((min_y + o_top) * 0.5).min(o_top - OCCLUDER_PAD).max(min_y);
                 candidates.extend([(clamped_cx, ty), (q1_x, ty), (q3_x, ty)]);
             }
         }

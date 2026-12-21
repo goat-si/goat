@@ -648,7 +648,10 @@ async fn open_app_launch_rejected_surfaces_allowlisted_apple_domain_and_code_wit
         err.message
     );
     assert!(
-        !adapter.is_tainted("sim-launch-rej-domain").await.unwrap_or(true),
+        !adapter
+            .is_tainted("sim-launch-rej-domain")
+            .await
+            .unwrap_or(true),
         "launch_rejected with allowlisted domain must not taint session"
     );
 

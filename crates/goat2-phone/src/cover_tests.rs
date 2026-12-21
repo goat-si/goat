@@ -416,7 +416,9 @@ fn truncated_large_list_cover_recheck_requires_explicit_full_security_attestatio
 
     // 1) Unattested truncated trees (either `truncated` or `elementsTruncated`) fail closed.
     assert_eq!(
-        parse_cover_elements(&json!({ "elements": [wrapper.clone(), row.clone()], "truncated": true })),
+        parse_cover_elements(
+            &json!({ "elements": [wrapper.clone(), row.clone()], "truncated": true })
+        ),
         None
     );
     assert_eq!(

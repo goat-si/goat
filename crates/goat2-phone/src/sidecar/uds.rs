@@ -356,8 +356,8 @@ pub fn sanitize_launch_rejection_detail(message: &str) -> Option<String> {
         .copied()
         .find(|&cat| find_bounded_token(message, cat).is_some());
     let after_domain = &message[domain_idx + domain.len()..];
-    let code = extract_bounded_code(after_domain)
-        .or_else(|| extract_bounded_code(&message[..domain_idx]));
+    let code =
+        extract_bounded_code(after_domain).or_else(|| extract_bounded_code(&message[..domain_idx]));
 
     let parens = match code {
         Some(c) => format!("({domain}, code={c})"),
@@ -414,7 +414,6 @@ fn map_normalized_error(code: String, message: String) -> PhoneError {
         | "surface_metadata_invalid"
         | "operator_only"
         | "background_hid_unavailable"
-        | "partial_touch_injection_refused"
         | "secret_handle_required" => PhoneError::PolicyDenied {
             code,
             reason: message,

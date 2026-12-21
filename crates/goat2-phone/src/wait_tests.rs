@@ -1509,22 +1509,17 @@ async fn unattested_transient_transition_without_curtain_retries_while_bare_or_h
     let calls = Arc::new(AtomicUsize::new(0));
     let calls_c = Arc::clone(&calls);
     let (settled, _) = adapter
-        .observe_sidecar_with_transition_retries(
-            "sim-01",
-            6,
-            Duration::from_millis(250),
-            || {
-                let n = calls_c.fetch_add(1, Ordering::SeqCst);
-                let frame = if n < 2 {
-                    transition_unattested()
-                } else {
-                    let mut ok = observation(labelled("Settings"));
-                    ok.detail["surfaceAttested"] = json!(true);
-                    ok
-                };
-                async move { frame }
-            },
-        )
+        .observe_sidecar_with_transition_retries("sim-01", 6, Duration::from_millis(250), || {
+            let n = calls_c.fetch_add(1, Ordering::SeqCst);
+            let frame = if n < 2 {
+                transition_unattested()
+            } else {
+                let mut ok = observation(labelled("Settings"));
+                ok.detail["surfaceAttested"] = json!(true);
+                ok
+            };
+            async move { frame }
+        })
         .await;
     assert_eq!(settled.verdict, CommandVerdict::Confirmed);
     assert_eq!(settled.detail["surfaceAttested"], json!(true));

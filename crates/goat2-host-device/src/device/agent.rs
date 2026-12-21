@@ -109,7 +109,7 @@ pub fn physical_ios_recovery_hint(code: &str) -> Option<&'static str> {
             "Headless background HID is unavailable for this iOS Simulator (CoreDevice UniversalHID failed closed without stealing macOS focus): verify simulator/Xcode CoreDevice readiness or restart the simulator, then retry observe."
         }
         "partial_touch_injection_refused" => {
-            "A partial touch gesture was refused before dispatch to avoid a stuck contact: call releaseHid if needed, then observe again before retrying."
+            "A touch gesture failed partway through after initial contact (best-effort ACTION_CANCEL sent; effect unknown): observe to verify screen state (and call releaseHid if needed) before acting again."
         }
         "client_disconnected" => {
             "The sidecar or device client disconnected before finishing the request: check device.list / screen.discover() and observe again before retrying."
