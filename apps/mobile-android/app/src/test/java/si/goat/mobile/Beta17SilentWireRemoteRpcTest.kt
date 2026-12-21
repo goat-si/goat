@@ -37,9 +37,10 @@ import si.goat.mobile.features.devtools.PrState
 /**
  * Red-first regression suite for Android Beta .17 silent wire bugs (`AUDIT_B18_SILENT_WIRE_BUGS_DONE`):
  * - [P0-6] `fork_thread` (`LiveNewTaskAndHistoryCalls.forkThreadFromMessage`) remote peer routing + `machine`
- * - [P0-6] `workspace_read_file` (`LiveLibraryAndMemoryClients.readBotLibraryFile`) remote peer routing + `machine`
+ * - [P0-6] `workspace_read_file` (`LiveLibraryAndMemoryClients.readBotLibraryFile`) remote peer routing +
+ *          matched `(cwd, threadId)` confinement + fail-closed when threadless
  * - [P0-6] DevSurfaces PR RPCs (`pull_request_list`/`get`/`run_action`/`watch_thread_pull_request`)
- *          resolved `envId`/`cwd` + remote peer `machine`
+ *          resolved `envId`/`cwd` + remote peer `machine` + mandatory `threadId` & absolute remote `cwd`
  * - [P1-4] Project-only Files scope `createWorkspaceDirectory` never falls back to `create_directory`
  *          (which the Rust host rejects with `protected_location` inside Git repositories).
  */
@@ -69,8 +70,8 @@ class Beta17SilentWireRemoteRpcTest {
         bridge: FakeNativeClientBridge,
         dispatcher: kotlinx.coroutines.CoroutineDispatcher,
         seedHubProject: Boolean = true,
-        seedRemoteCardAndProject: Boolean = true,
-    ): LiveGoatCoreClient {
+        seedRemoteCard: Boolean = true,
+    ): Pair<LiveGoatCoreClient, String> {
         val store = InMemorySecretStore()
         CutoverPairedMachineStore(store).savePairedMachines(
             listOf(
@@ -110,7 +111,14 @@ class Beta17SilentWireRemoteRpcTest {
             socketId,
             JSONObject()
                 .put("type", "phone_hello")
-                .put("scopes", JSONArray().put("orchestration:operate").put("orchestration:read").put("filesystem:read").put("filesystem:write"))
+                .put(
+                    "scopes",
+                    JSONArray()
+                        .put("orchestration:operate")
+                        .put("orchestration:read")
+                        .put("filesystem:read")
+                        .put("filesystem:write"),
+                )
                 .toString(),
         )
         bridge.emitInboundFrame(
@@ -149,7 +157,8 @@ class Beta17SilentWireRemoteRpcTest {
                     .toString(),
             )
         }
-        if (seedRemoteCardAndProject) {
+        if (seedRemoteCard) {
+            // Card-only remote peer (real production frame flow: no synthetic remote `projects` frame).
             bridge.emitInboundFrame(
                 HUB_ENV,
                 socketId,
@@ -168,24 +177,8 @@ class Beta17SilentWireRemoteRpcTest {
                     )
                     .toString(),
             )
-            bridge.emitInboundFrame(
-                REMOTE_NODE,
-                socketId,
-                JSONObject()
-                    .put("type", "projects")
-                    .put(
-                        "projects",
-                        JSONArray().put(
-                            JSONObject()
-                                .put("id", "proj-linux")
-                                .put("title", "Linux Repo")
-                                .put("workspaceRoot", REMOTE_CWD),
-                        ),
-                    )
-                    .toString(),
-            )
         }
-        return client
+        return client to socketId
     }
 
     // -------------------------------------------------------------------------
@@ -202,7 +195,7 @@ class Beta17SilentWireRemoteRpcTest {
                 else -> "{}"
             }
         }
-        val live = attachHubWithRemotePeer(bridge, dispatcher)
+        val (live, _) = attachHubWithRemotePeer(bridge, dispatcher)
         runCurrent()
 
         // 1. Relayed remote fleet peer thread -> routes via hub with `machine` ref and raw `threadId`.
@@ -236,7 +229,7 @@ class Beta17SilentWireRemoteRpcTest {
     // -------------------------------------------------------------------------
 
     @Test
-    fun p0_6_readBotLibraryFileRoutesRemotePeerViaHubWithMachineAndPreservesLocalDirect() = runTest {
+    fun p0_6_readBotLibraryFileRoutesRemotePeerWithMatchedThreadCwdAndFailsClosedWhenThreadless() = runTest {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         val bridge = FakeNativeClientBridge()
         bridge.rpcResponder = { rpc ->
@@ -246,11 +239,11 @@ class Beta17SilentWireRemoteRpcTest {
                 else -> "{}"
             }
         }
-        val live = attachHubWithRemotePeer(bridge, dispatcher)
+        val (live, _) = attachHubWithRemotePeer(bridge, dispatcher)
         runCurrent()
         val botLib = live as GoatBotLibraryClient
 
-        // 1. Remote fleet peer -> routes over hub with `machine`, absolute `cwd`, and peer `threadId`.
+        // 1. Card-only remote fleet peer -> routes over hub with `machine`, absolute `cwd`, and matched peer `threadId`.
         val remoteContent = botLib.readBotLibraryFile(REMOTE_NODE, "docs/notes.md")
         assertEquals("text/markdown", remoteContent.mimeType)
         assertEquals("# Remote Notes", remoteContent.bytes.toString(Charsets.UTF_8))
@@ -259,13 +252,13 @@ class Beta17SilentWireRemoteRpcTest {
         val remoteParams = JSONObject(remoteRpc.paramsJson)
         assertEquals(REMOTE_CWD, remoteParams.getString("cwd"))
         assertEquals("docs/notes.md", remoteParams.getString("relativePath"))
-        assertEquals(REMOTE_THREAD_ID, remoteParams.optString("threadId"))
+        assertEquals(REMOTE_THREAD_ID, remoteParams.getString("threadId"))
         val machine = remoteParams.optJSONObject("machine")
         assertNotNull("Remote workspace_read_file must include machine wire field", machine)
         assertEquals(REMOTE_NODE, machine!!.getString("nodeId"))
         assertEquals(REMOTE_NAME, machine.getString("name"))
 
-        // 2. Direct hub -> routes directly to hub with NO `machine` field.
+        // 2. Direct hub -> routes directly to hub with NO `machine` and NO `threadId`.
         val localContent = botLib.readBotLibraryFile(HUB_ENV, "README.md")
         assertEquals("# Remote Notes", localContent.bytes.toString(Charsets.UTF_8))
         val localRpc = bridge.sentRpcs.last { it.method == LiveGoatCoreClientDevSurfaces.METHOD_WORKSPACE_READ_FILE }
@@ -274,64 +267,100 @@ class Beta17SilentWireRemoteRpcTest {
         assertEquals(HUB_CWD, localParams.getString("cwd"))
         assertEquals("README.md", localParams.getString("relativePath"))
         assertFalse("Direct hub workspace_read_file must omit machine", localParams.has("machine"))
+        assertFalse("Direct hub workspace_read_file must omit threadId", localParams.has("threadId"))
 
-        // 3. Remote peer with ONLY a remote card (no remote `projects` frame) still resolves cwd + machine + threadId,
-        //    and a peer with neither project nor card fails closed without sending cwd=".".
-        val cardOnlyBridge = FakeNativeClientBridge()
-        cardOnlyBridge.rpcResponder = { rpc ->
+        // 3. Threadless remote peer (has project, zero threads) -> MUST fail closed locally (no invalid threadless remote panel RPC).
+        val threadlessBridge = FakeNativeClientBridge()
+        val (threadlessLive, threadlessSock) = attachHubWithRemotePeer(
+            threadlessBridge,
+            dispatcher,
+            seedHubProject = false,
+            seedRemoteCard = false,
+        )
+        threadlessBridge.emitInboundFrame(
+            REMOTE_NODE,
+            threadlessSock,
+            JSONObject()
+                .put("type", "projects")
+                .put(
+                    "projects",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("id", "proj-a")
+                            .put("title", "Project A")
+                            .put("workspaceRoot", "/srv/project-a"),
+                    ),
+                )
+                .toString(),
+        )
+        runCurrent()
+        var threadlessFailed = false
+        try {
+            (threadlessLive as GoatBotLibraryClient).readBotLibraryFile(REMOTE_NODE, "notes.md")
+        } catch (_: IllegalStateException) {
+            threadlessFailed = true
+        }
+        assertTrue("Threadless remote peer readBotLibraryFile must fail closed", threadlessFailed)
+        assertTrue(
+            "Threadless remote peer must NOT send workspace_read_file without threadId",
+            threadlessBridge.sentRpcs.none { it.method == LiveGoatCoreClientDevSurfaces.METHOD_WORKSPACE_READ_FILE },
+        )
+
+        // 4. Multi-project remote peer (Project A has no thread, Project B has thread `thr-proj-b`):
+        //    MUST select matched pair (Project B cwd, thr-proj-b), NEVER Project A cwd + thr-proj-b!
+        val multiBridge = FakeNativeClientBridge()
+        multiBridge.rpcResponder = { rpc ->
             true to when (rpc.method) {
                 LiveGoatCoreClientDevSurfaces.METHOD_WORKSPACE_READ_FILE ->
-                    JSONObject().put("workspaceFile", JSONObject().put("contents", "# Card Only")).toString()
+                    JSONObject().put("workspaceFile", JSONObject().put("contents", "# Project B")).toString()
                 else -> "{}"
             }
         }
-        val cardOnlyLive = attachHubWithRemotePeer(
-            cardOnlyBridge,
+        val (multiLive, multiSock) = attachHubWithRemotePeer(
+            multiBridge,
             dispatcher,
             seedHubProject = false,
-            seedRemoteCardAndProject = false,
+            seedRemoteCard = false,
         )
-        val cardOnlySocket = cardOnlyBridge.openedManagedSockets.last { it.first == HUB_ENV }.second.socketId
-        cardOnlyBridge.emitInboundFrame(
+        multiBridge.emitInboundFrame(
+            REMOTE_NODE,
+            multiSock,
+            JSONObject()
+                .put("type", "projects")
+                .put(
+                    "projects",
+                    JSONArray()
+                        .put(JSONObject().put("id", "proj-a").put("title", "Project A").put("workspaceRoot", "/srv/project-a"))
+                        .put(JSONObject().put("id", "proj-b").put("title", "Project B").put("workspaceRoot", " /srv/project-b ")),
+                )
+                .toString(),
+        )
+        multiBridge.emitInboundFrame(
             HUB_ENV,
-            cardOnlySocket,
+            multiSock,
             JSONObject()
                 .put("type", "card_changed")
                 .put(
                     "card",
                     JSONObject()
-                        .put("id", REMOTE_THREAD_ID)
-                        .put("title", "Remote Only Card")
-                        .put("effectiveCwd", REMOTE_CWD)
+                        .put("id", "thr-proj-b")
+                        .put("title", "Project B Task")
+                        .put("workspaceRoot", ".")
+                        .put("effectiveCwd", "/srv/project-b")
                         .put("machine", JSONObject().put("nodeId", REMOTE_NODE).put("name", REMOTE_NAME))
                         .put("state", "idle"),
                 )
                 .toString(),
         )
         runCurrent()
-        val cardOnlyContent = (cardOnlyLive as GoatBotLibraryClient).readBotLibraryFile(REMOTE_NODE, "notes.md")
-        assertEquals("# Card Only", cardOnlyContent.bytes.toString(Charsets.UTF_8))
-        val cardOnlyRpc = cardOnlyBridge.sentRpcs.last { it.method == LiveGoatCoreClientDevSurfaces.METHOD_WORKSPACE_READ_FILE }
-        assertEquals(HUB_ENV, cardOnlyRpc.environmentId)
-        val cardOnlyParams = JSONObject(cardOnlyRpc.paramsJson)
-        assertEquals(REMOTE_CWD, cardOnlyParams.getString("cwd"))
-        assertEquals(REMOTE_THREAD_ID, cardOnlyParams.getString("threadId"))
-        assertEquals(REMOTE_NODE, cardOnlyParams.getJSONObject("machine").getString("nodeId"))
-
-        var missingRootFailed = false
-        try {
-            (cardOnlyLive as GoatBotLibraryClient).readBotLibraryFile(HUB_ENV, "missing.md")
-        } catch (_: IllegalStateException) {
-            missingRootFailed = true
-        }
-        assertTrue("Missing workspace root must fail closed", missingRootFailed)
-        assertTrue(
-            "Must never send cwd='.'",
-            cardOnlyBridge.sentRpcs.none {
-                it.method == LiveGoatCoreClientDevSurfaces.METHOD_WORKSPACE_READ_FILE &&
-                    JSONObject(it.paramsJson).optString("cwd") == "."
-            },
-        )
+        val multiContent = (multiLive as GoatBotLibraryClient).readBotLibraryFile(REMOTE_NODE, "README.md")
+        assertEquals("# Project B", multiContent.bytes.toString(Charsets.UTF_8))
+        val multiRpc = multiBridge.sentRpcs.last { it.method == LiveGoatCoreClientDevSurfaces.METHOD_WORKSPACE_READ_FILE }
+        assertEquals(HUB_ENV, multiRpc.environmentId)
+        val multiParams = JSONObject(multiRpc.paramsJson)
+        assertEquals("/srv/project-b", multiParams.getString("cwd"))
+        assertEquals("thr-proj-b", multiParams.getString("threadId"))
+        assertEquals(REMOTE_NODE, multiParams.getJSONObject("machine").getString("nodeId"))
     }
 
     // -------------------------------------------------------------------------
@@ -339,7 +368,7 @@ class Beta17SilentWireRemoteRpcTest {
     // -------------------------------------------------------------------------
 
     @Test
-    fun p0_6_devSurfacesPrRpcsResolveEnvCwdAndRemoteMachine() = runTest {
+    fun p0_6_devSurfacesPrRpcsResolveEnvCwdRemoteMachineAndEnforceThreadContract() = runTest {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         val bridge = FakeNativeClientBridge()
         bridge.rpcResponder = { rpc ->
@@ -392,110 +421,148 @@ class Beta17SilentWireRemoteRpcTest {
                 else -> "{}"
             }
         }
-        val live = attachHubWithRemotePeer(bridge, dispatcher)
+        val (live, socketId) = attachHubWithRemotePeer(bridge, dispatcher)
+        // Also seed a remote card without an absolute cwd to verify fail-closed guard against cwd=".".
+        bridge.emitInboundFrame(
+            HUB_ENV,
+            socketId,
+            JSONObject()
+                .put("type", "card_changed")
+                .put(
+                    "card",
+                    JSONObject()
+                        .put("id", "thr-remote-no-cwd")
+                        .put("title", "Remote No CWD")
+                        .put("machine", JSONObject().put("nodeId", REMOTE_NODE).put("name", REMOTE_NAME))
+                        .put("state", "idle"),
+                )
+                .toString(),
+        )
         runCurrent()
 
-        // 1. loadPullRequests on active hub resolves explicit hub env & hub project cwd (not ".").
+        // 1. Direct hub loadPullRequests / loadPullRequestDetail / performPullRequestAction resolve hub env & hub cwd.
         val listRes = live.loadPullRequests(PrFilter(state = PrState.OPEN, repo = "owner/repo"))
-        assertTrue("loadPullRequests must succeed: $listRes", listRes is CoreValueResult.Success)
+        assertTrue("Direct hub loadPullRequests must succeed: $listRes", listRes is CoreValueResult.Success)
         val listRpc = bridge.sentRpcs.last { it.method == LiveGoatCoreClientDevSurfaces.METHOD_PR_LIST }
         assertEquals(HUB_ENV, listRpc.environmentId)
         val listParams = JSONObject(listRpc.paramsJson)
         assertEquals(HUB_CWD, listParams.getString("cwd"))
         assertFalse("Direct hub pull_request_list must omit machine", listParams.has("machine"))
 
-        // 2. Host-scoped remote PR detail -> routes through hub with `machine`, remote `cwd`, clean `pullRequest`.
-        val detailRes = live.loadPullRequestDetail("$REMOTE_NODE::owner/repo#42")
-        assertTrue("Remote loadPullRequestDetail must succeed: $detailRes", detailRes is CoreValueResult.Success)
-        val getRpc = bridge.sentRpcs.last { it.method == LiveGoatCoreClientDevSurfaces.METHOD_PR_GET }
-        assertEquals(HUB_ENV, getRpc.environmentId)
-        val getParams = JSONObject(getRpc.paramsJson)
-        assertEquals(REMOTE_CWD, getParams.getString("cwd"))
-        assertEquals("owner/repo", getParams.getJSONObject("pullRequest").getString("repository"))
-        assertEquals(42L, getParams.getJSONObject("pullRequest").getLong("number"))
-        assertFalse("PR-ref pull_request_get without thread must omit threadId", getParams.has("threadId"))
-        val getMachine = getParams.optJSONObject("machine")
-        assertNotNull("Remote pull_request_get must include machine", getMachine)
-        assertEquals(REMOTE_NODE, getMachine!!.getString("nodeId"))
-        assertEquals(REMOTE_NAME, getMachine.getString("name"))
+        val hubDetailRes = live.loadPullRequestDetail("$HUB_ENV::owner/repo#42")
+        assertTrue("Direct hub loadPullRequestDetail must succeed: $hubDetailRes", hubDetailRes is CoreValueResult.Success)
+        val hubGetRpc = bridge.sentRpcs.last { it.method == LiveGoatCoreClientDevSurfaces.METHOD_PR_GET }
+        assertEquals(HUB_ENV, hubGetRpc.environmentId)
+        val hubGetParams = JSONObject(hubGetRpc.paramsJson)
+        assertEquals(HUB_CWD, hubGetParams.getString("cwd"))
+        assertEquals("owner/repo", hubGetParams.getJSONObject("pullRequest").getString("repository"))
+        assertFalse("Direct hub PR detail must omit machine", hubGetParams.has("machine"))
+        assertFalse("Direct hub PR detail without thread must omit threadId", hubGetParams.has("threadId"))
 
-        // 3. Host-scoped remote watch -> routes through hub with `machine`, clean `pullRequest`, stripped `threadId`.
-        val watchRes = live.setPullRequestWatched("$REMOTE_NODE::owner/repo#42", watched = true)
-        assertTrue("Remote setPullRequestWatched must succeed: $watchRes", watchRes is CoreValueResult.Success)
-        val watchRpc = bridge.sentRpcs.last { it.method == LiveGoatCoreClientDevSurfaces.METHOD_PR_WATCH }
-        assertEquals(HUB_ENV, watchRpc.environmentId)
-        val watchParams = JSONObject(watchRpc.paramsJson)
-        assertEquals("owner/repo#42", watchParams.getString("threadId"))
-        assertEquals("owner/repo", watchParams.getJSONObject("pullRequest").getString("repository"))
-        assertEquals(true, watchParams.getBoolean("watching"))
-        val watchMachine = watchParams.optJSONObject("machine")
-        assertNotNull("Remote watch_thread_pull_request must include machine", watchMachine)
-        assertEquals(REMOTE_NODE, watchMachine!!.getString("nodeId"))
+        // 2. Remote PR RPCs WITHOUT threadId MUST fail closed locally (unary.rs:31-45 rejects machine + null threadId),
+        //    and setPullRequestWatched WITHOUT threadId MUST fail closed (never fabricating "owner/repo#42" as threadId).
+        val countBeforeThreadless = bridge.sentRpcs.size
+        val threadlessRemoteGet = live.loadPullRequestDetail("$REMOTE_NODE::owner/repo#42")
+        assertTrue("Threadless remote pull_request_get must fail closed", threadlessRemoteGet is CoreValueResult.Failure)
+        assertEquals("invalid_request", (threadlessRemoteGet as CoreValueResult.Failure).errorCode)
 
-        // 4. Host-scoped remote PR action -> routes through hub with `machine`, remote `cwd`, clean `pullRequest`.
-        val actionRes = live.performPullRequestAction(
+        val threadlessRemoteAction = live.performPullRequestAction(
             "$REMOTE_NODE::owner/repo#42",
             PrActionKind.Merge(PrMergeMethod.SQUASH, "abc123"),
         )
-        assertTrue("Remote performPullRequestAction must succeed: $actionRes", actionRes is CoreValueResult.Success)
-        val actionRpc = bridge.sentRpcs.last { it.method == LiveGoatCoreClientDevSurfaces.METHOD_PR_RUN_ACTION }
-        assertEquals(HUB_ENV, actionRpc.environmentId)
-        val actionParams = JSONObject(actionRpc.paramsJson)
-        assertEquals(REMOTE_CWD, actionParams.getString("cwd"))
-        assertEquals("owner/repo", actionParams.getJSONObject("pullRequest").getString("repository"))
-        assertEquals("merge", actionParams.getJSONObject("input").getString("action"))
-        assertEquals("squash", actionParams.getJSONObject("input").getString("mergeMethod"))
-        val actionMachine = actionParams.optJSONObject("machine")
-        assertNotNull("Remote pull_request_run_action must include machine", actionMachine)
-        assertEquals(REMOTE_NODE, actionMachine!!.getString("nodeId"))
+        assertTrue("Threadless remote pull_request_run_action must fail closed", threadlessRemoteAction is CoreValueResult.Failure)
+        assertEquals("invalid_request", (threadlessRemoteAction as CoreValueResult.Failure).errorCode)
 
-        // 5. Direct DevSurfacesFilesAndPrs scoped pull_request_list & watch_thread_pull_request with threadId/env/cwd.
-        val recordedDirect = mutableListOf<Triple<String?, String, JSONObject>>()
-        val standaloneSurfaces = LiveGoatCoreClientDevSurfaces(
-            performRpc = { envId, method, params, _ ->
-                recordedDirect += Triple(envId, method, JSONObject(params.toString()))
-                when (method) {
-                    LiveGoatCoreClientDevSurfaces.METHOD_PR_WATCH ->
-                        CoreValueResult.Success("""{"threadPullRequest":{"pullRequest":{"id":"owner/repo#42","repository":"owner/repo","number":42,"title":"Remote PR","state":"open"}}}""")
-                    else -> CoreValueResult.Success("""{"pullRequestList":{"items":[]}}""")
-                }
-            },
+        val threadlessRemoteWatch = live.setPullRequestWatched("$REMOTE_NODE::owner/repo#42", watched = true)
+        assertTrue("Threadless remote watch must fail closed", threadlessRemoteWatch is CoreValueResult.Failure)
+        assertEquals("invalid_request", (threadlessRemoteWatch as CoreValueResult.Failure).errorCode)
+
+        val threadlessHubWatch = live.setPullRequestWatched("$HUB_ENV::owner/repo#42", watched = true)
+        assertTrue("Threadless local watch must fail closed instead of fabricating PR slug as threadId", threadlessHubWatch is CoreValueResult.Failure)
+        assertEquals("invalid_request", (threadlessHubWatch as CoreValueResult.Failure).errorCode)
+        assertEquals("Threadless PR calls must send zero RPCs", countBeforeThreadless, bridge.sentRpcs.size)
+
+        // 3. Card-only remote peer WITH real threadId routes all 4 PR RPCs through HUB_ENV with `machine`,
+        //    `threadId = REMOTE_THREAD_ID`, and absolute `cwd = REMOTE_CWD` resolved from the card (zero remote `projects` frame).
+        val realSurfaces = LiveGoatCoreClientDevSurfaces(
+            performRpc = { envId, method, params, cid -> live.runtime.performCanonicalRpc(envId, method, params, cid) },
             subscribeTopic = { _, _, _, _ -> true },
             sendFireAndForget = { _, _ -> true },
             terminalState = LiveTerminalFrameState(clockMs = { 1_000L }),
+            runtime = live.runtime,
         )
-        val filesAndPrs = LiveGoatCoreClientDevSurfacesFilesAndPrs(standaloneSurfaces)
-        val scopedList = filesAndPrs.loadPullRequests(
-            filter = PrFilter(state = PrState.OPEN),
-            environmentId = HUB_ENV,
-            threadId = "$HUB_ENV::thr-pr-1",
-            explicitCwd = HUB_CWD,
-        )
-        assertTrue("Scoped loadPullRequests must succeed", scopedList is CoreValueResult.Success)
-        val recordedListCall = recordedDirect.last()
-        assertEquals(HUB_ENV, recordedListCall.first)
-        assertEquals(LiveGoatCoreClientDevSurfaces.METHOD_PR_LIST, recordedListCall.second)
-        assertEquals(HUB_CWD, recordedListCall.third.getString("cwd"))
-        assertEquals("thr-pr-1", recordedListCall.third.getString("threadId"))
+        val filesAndPrs = LiveGoatCoreClientDevSurfacesFilesAndPrs(realSurfaces)
 
-        val scopedWatch = filesAndPrs.setPullRequestWatched(
+        val remoteList = filesAndPrs.loadPullRequests(
+            filter = PrFilter(state = PrState.OPEN, repo = "owner/repo"),
+            threadId = "$REMOTE_NODE::$REMOTE_THREAD_ID",
+        )
+        assertTrue("Remote thread-scoped pull_request_list must succeed: $remoteList", remoteList is CoreValueResult.Success)
+        val remoteListRpc = bridge.sentRpcs.last { it.method == LiveGoatCoreClientDevSurfaces.METHOD_PR_LIST }
+        assertEquals(HUB_ENV, remoteListRpc.environmentId)
+        val remoteListParams = JSONObject(remoteListRpc.paramsJson)
+        assertEquals(REMOTE_CWD, remoteListParams.getString("cwd"))
+        assertEquals(REMOTE_THREAD_ID, remoteListParams.getString("threadId"))
+        assertEquals(REMOTE_NODE, remoteListParams.getJSONObject("machine").getString("nodeId"))
+        assertEquals(REMOTE_NAME, remoteListParams.getJSONObject("machine").getString("name"))
+
+        val remoteGet = filesAndPrs.loadPullRequestDetail(
             prId = "owner/repo#42",
-            watched = false,
-            environmentId = HUB_ENV,
-            threadId = "$HUB_ENV::thr-pr-1",
+            threadId = "$REMOTE_NODE::$REMOTE_THREAD_ID",
         )
-        assertTrue("Scoped setPullRequestWatched must succeed", scopedWatch is CoreValueResult.Success)
-        val recordedWatchCall = recordedDirect.last()
-        assertEquals(HUB_ENV, recordedWatchCall.first)
-        assertEquals(LiveGoatCoreClientDevSurfaces.METHOD_PR_WATCH, recordedWatchCall.second)
-        assertEquals("thr-pr-1", recordedWatchCall.third.getString("threadId"))
-        assertEquals(false, recordedWatchCall.third.getBoolean("watching"))
+        assertTrue("Remote thread-scoped pull_request_get must succeed: $remoteGet", remoteGet is CoreValueResult.Success)
+        val remoteGetRpc = bridge.sentRpcs.last { it.method == LiveGoatCoreClientDevSurfaces.METHOD_PR_GET }
+        assertEquals(HUB_ENV, remoteGetRpc.environmentId)
+        val remoteGetParams = JSONObject(remoteGetRpc.paramsJson)
+        assertEquals(REMOTE_CWD, remoteGetParams.getString("cwd"))
+        assertEquals(REMOTE_THREAD_ID, remoteGetParams.getString("threadId"))
+        assertEquals("owner/repo", remoteGetParams.getJSONObject("pullRequest").getString("repository"))
+        assertEquals(42L, remoteGetParams.getJSONObject("pullRequest").getLong("number"))
+        assertEquals(REMOTE_NODE, remoteGetParams.getJSONObject("machine").getString("nodeId"))
 
-        // 6. Malformed host-scoped prId fails closed without sending any RPC.
-        val beforeCount = bridge.sentRpcs.size
+        val remoteWatch = filesAndPrs.setPullRequestWatched(
+            prId = "owner/repo#42",
+            watched = true,
+            threadId = "$REMOTE_NODE::$REMOTE_THREAD_ID",
+        )
+        assertTrue("Remote thread-scoped watch_thread_pull_request must succeed: $remoteWatch", remoteWatch is CoreValueResult.Success)
+        val remoteWatchRpc = bridge.sentRpcs.last { it.method == LiveGoatCoreClientDevSurfaces.METHOD_PR_WATCH }
+        assertEquals(HUB_ENV, remoteWatchRpc.environmentId)
+        val remoteWatchParams = JSONObject(remoteWatchRpc.paramsJson)
+        assertEquals(REMOTE_THREAD_ID, remoteWatchParams.getString("threadId"))
+        assertEquals("owner/repo", remoteWatchParams.getJSONObject("pullRequest").getString("repository"))
+        assertEquals(true, remoteWatchParams.getBoolean("watching"))
+        assertEquals(REMOTE_NODE, remoteWatchParams.getJSONObject("machine").getString("nodeId"))
+
+        val remoteAction = filesAndPrs.performPullRequestAction(
+            prId = "owner/repo#42",
+            action = PrActionKind.Merge(PrMergeMethod.SQUASH, "abc123"),
+            threadId = "$REMOTE_NODE::$REMOTE_THREAD_ID",
+        )
+        assertTrue("Remote thread-scoped pull_request_run_action must succeed: $remoteAction", remoteAction is CoreValueResult.Success)
+        val remoteActionRpc = bridge.sentRpcs.last { it.method == LiveGoatCoreClientDevSurfaces.METHOD_PR_RUN_ACTION }
+        assertEquals(HUB_ENV, remoteActionRpc.environmentId)
+        val remoteActionParams = JSONObject(remoteActionRpc.paramsJson)
+        assertEquals(REMOTE_CWD, remoteActionParams.getString("cwd"))
+        assertEquals(REMOTE_THREAD_ID, remoteActionParams.getString("threadId"))
+        assertEquals("merge", remoteActionParams.getJSONObject("input").getString("action"))
+        assertEquals("squash", remoteActionParams.getJSONObject("input").getString("mergeMethod"))
+        assertEquals(REMOTE_NODE, remoteActionParams.getJSONObject("machine").getString("nodeId"))
+
+        // 4. Remote peer thread with no absolute cwd fails closed locally instead of sending cwd="." (`validate.rs:124-129`).
+        val countBeforeMissingCwd = bridge.sentRpcs.size
+        val missingCwdRemoteGet = filesAndPrs.loadPullRequestDetail(
+            prId = "owner/repo#42",
+            threadId = "$REMOTE_NODE::thr-remote-no-cwd",
+        )
+        assertTrue("Remote PR get with relative '.' cwd must fail closed", missingCwdRemoteGet is CoreValueResult.Failure)
+        assertEquals("not_available", (missingCwdRemoteGet as CoreValueResult.Failure).errorCode)
+        assertEquals("Missing remote cwd must not send any RPC", countBeforeMissingCwd, bridge.sentRpcs.size)
+
+        // 5. Malformed host-scoped prId fails closed without sending any RPC.
         val badRes = live.loadPullRequestDetail("$REMOTE_NODE::not-a-valid-pr")
         assertTrue("Malformed PR ID must fail", badRes is CoreValueResult.Failure)
-        assertEquals("Malformed PR ID must not send any RPC", beforeCount, bridge.sentRpcs.size)
+        assertEquals("Malformed PR ID must not send any RPC", countBeforeMissingCwd, bridge.sentRpcs.size)
     }
 
     // -------------------------------------------------------------------------
@@ -504,19 +571,29 @@ class Beta17SilentWireRemoteRpcTest {
 
     @Test
     fun p1_4_projectOnlyCreateWorkspaceDirectoryRefusesCleanlyWithoutCallingCreateDirectory() = runTest {
-        val recorded = mutableListOf<Triple<String?, String, JSONObject>>()
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val bridge = FakeNativeClientBridge()
+        bridge.rpcResponder = { rpc ->
+            true to when (rpc.method) {
+                LiveGoatCoreClientDevSurfaces.METHOD_WORKSPACE_CREATE_DIRECTORY ->
+                    """{"workspaceDirectoryCreated":{"relativePath":"docs/specs"}}"""
+                else -> "{}"
+            }
+        }
+        val (live, _) = attachHubWithRemotePeer(bridge, dispatcher)
+        runCurrent()
+
         val surfaces = LiveGoatCoreClientDevSurfaces(
-            performRpc = { envId, method, params, _ ->
-                recorded += Triple(envId, method, JSONObject(params.toString()))
-                CoreValueResult.Success("""{"workspaceDirectoryCreated":{"relativePath":"docs/specs"}}""")
-            },
+            performRpc = { envId, method, params, cid -> live.runtime.performCanonicalRpc(envId, method, params, cid) },
             subscribeTopic = { _, _, _, _ -> true },
             sendFireAndForget = { _, _ -> true },
             terminalState = LiveTerminalFrameState(clockMs = { 1_000L }),
+            runtime = live.runtime,
         )
 
-        // 1. Project-only Files scope (`threadId = null`) must fail locally with `not_available`
+        // 1. Project-only Files scope (`threadId = null`, blank, or env-only) must fail locally with `not_available`
         //    and NEVER invoke `create_directory` (which fails with `protected_location` inside Git repos).
+        val countBefore = bridge.sentRpcs.size
         val nullThreadRes = surfaces.createWorkspaceDirectory(
             threadId = null,
             relativePath = "docs/specs",
@@ -528,12 +605,7 @@ class Beta17SilentWireRemoteRpcTest {
         val failure = nullThreadRes as CoreValueResult.Failure
         assertEquals("not_available", failure.errorCode)
         assertTrue(failure.isUnavailable)
-        assertTrue(
-            "Must NEVER call create_directory on project-only Files scope, got: $recorded",
-            recorded.isEmpty(),
-        )
 
-        // 2. Blank / whitespace-only threadId must also refuse locally with zero RPCs.
         val blankThreadRes = surfaces.createWorkspaceDirectory(
             threadId = "   ",
             relativePath = "docs/specs",
@@ -541,23 +613,25 @@ class Beta17SilentWireRemoteRpcTest {
             explicitCwd = HUB_CWD,
         )
         assertTrue("Blank threadId createWorkspaceDirectory must fail cleanly", blankThreadRes is CoreValueResult.Failure)
-        assertTrue("Blank threadId must send zero RPCs", recorded.isEmpty())
-
-        // 3. Thread-scoped Files scope succeeds via `workspace_create_directory`.
-        val threadRes = surfaces.createWorkspaceDirectory(
-            threadId = "$HUB_ENV::thr-1",
-            relativePath = "docs/specs",
-            environmentId = HUB_ENV,
-            explicitCwd = HUB_CWD,
+        assertEquals("Project-only createWorkspaceDirectory must send zero RPCs", countBefore, bridge.sentRpcs.size)
+        assertTrue(
+            "Must NEVER call create_directory",
+            bridge.sentRpcs.none { it.method == LiveGoatCoreClientDevSurfaces.METHOD_CREATE_DIRECTORY },
         )
-        assertEquals(CoreValueResult.Success("docs/specs"), threadRes)
-        assertEquals(1, recorded.size)
-        val call = recorded.single()
-        assertEquals(HUB_ENV, call.first)
-        assertEquals(LiveGoatCoreClientDevSurfaces.METHOD_WORKSPACE_CREATE_DIRECTORY, call.second)
-        assertEquals(HUB_CWD, call.third.getString("cwd"))
-        assertEquals("thr-1", call.third.getString("threadId"))
-        assertEquals("docs/specs", call.third.getString("relativePath"))
+
+        // 2. Thread-scoped remote peer Files scope succeeds via `workspace_create_directory` with `machine` + `threadId`.
+        val remoteThreadRes = surfaces.createWorkspaceDirectory(
+            threadId = "$REMOTE_NODE::$REMOTE_THREAD_ID",
+            relativePath = "docs/specs",
+        )
+        assertEquals(CoreValueResult.Success("docs/specs"), remoteThreadRes)
+        val mkdirRpc = bridge.sentRpcs.last { it.method == LiveGoatCoreClientDevSurfaces.METHOD_WORKSPACE_CREATE_DIRECTORY }
+        assertEquals(HUB_ENV, mkdirRpc.environmentId)
+        val mkdirParams = JSONObject(mkdirRpc.paramsJson)
+        assertEquals(REMOTE_CWD, mkdirParams.getString("cwd"))
+        assertEquals(REMOTE_THREAD_ID, mkdirParams.getString("threadId"))
+        assertEquals("docs/specs", mkdirParams.getString("relativePath"))
+        assertEquals(REMOTE_NODE, mkdirParams.getJSONObject("machine").getString("nodeId"))
     }
 
     companion object {

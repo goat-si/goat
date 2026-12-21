@@ -140,6 +140,12 @@ internal class LiveGoatCoreClientDevSurfacesFilesAndPrs(
         val cwd: String,
     )
 
+    private fun isAbsolutePath(path: String?): Boolean {
+        val p = path?.trim().orEmpty()
+        return p.isNotEmpty() && p != "." && p != "/" &&
+            (p.startsWith("/") || (p.length >= 3 && p[0].isLetter() && p[1] == ':' && (p[2] == '\\' || p[2] == '/')))
+    }
+
     private fun resolvePrRpcTarget(
         prId: String? = null,
         environmentId: String? = null,
@@ -147,6 +153,8 @@ internal class LiveGoatCoreClientDevSurfacesFilesAndPrs(
         projectId: String? = null,
         explicitCwd: String? = null,
         machineId: String? = null,
+        requireThread: Boolean = false,
+        requireAbsoluteRemoteCwd: Boolean = true,
     ): Pair<PrRpcTarget?, CoreValueResult.Failure?> {
         val parsedPr = prId?.trim()?.takeIf { it.isNotEmpty() }?.let { HostScopedThreadId.parse(it) }
         val rawPrId = parsedPr?.threadId?.trim()?.takeIf { it.isNotEmpty() }
@@ -169,12 +177,34 @@ internal class LiveGoatCoreClientDevSurfacesFilesAndPrs(
         val targetEnv = explicitEnv ?: owner.resolveRoute(null).first?.trim()?.takeIf { it.isNotEmpty() }
         val cleanMachineId = machineId?.trim()?.takeIf { it.isNotEmpty() }
         val (transportEnv, machineRef) = owner.resolveRoute(targetEnv, cleanMachineId)
+        // Rust `remote_panel` (`unary.rs:31-45`, `remote_panel.rs:97-99`) unconditionally rejects
+        // remote panel frames (`machine != null`) without a real `threadId`, and `watch_thread_pull_request`
+        // (`forge_panel.rs:192-194`) always requires an actual thread ID (never a PR slug).
+        if ((requireThread || machineRef != null) && rawThreadId == null) {
+            return null to CoreValueResult.Failure(
+                message = if (machineRef != null) {
+                    "Remote pull request operations require a thread context on the target machine."
+                } else {
+                    "Watching a pull request requires a thread context."
+                },
+                isUnavailable = true,
+                errorCode = "invalid_request",
+            )
+        }
         val cwdEnv = cleanMachineId ?: targetEnv
         val resolvedCwd = owner.resolveWorkspaceCwd(cwdEnv, rawThreadId, projectId = projectId, explicitCwd = explicitCwd)
         val cwd = if (resolvedCwd == "." && cwdEnv != targetEnv && targetEnv != null) {
             owner.resolveWorkspaceCwd(targetEnv, rawThreadId, projectId = projectId, explicitCwd = explicitCwd)
         } else {
             resolvedCwd
+        }
+        // `validate_peer_thread_cwd` (`validate.rs:124-129`) rejects non-absolute `cwd` on remote peers.
+        if (machineRef != null && requireAbsoluteRemoteCwd && !isAbsolutePath(cwd)) {
+            return null to CoreValueResult.Failure(
+                message = "Remote pull request workspace path is unavailable.",
+                isUnavailable = true,
+                errorCode = "not_available",
+            )
         }
         return PrRpcTarget(
             prRef = prRef,
@@ -194,13 +224,14 @@ internal class LiveGoatCoreClientDevSurfacesFilesAndPrs(
         explicitCwd: String? = null,
         machineId: String? = null,
     ): CoreValueResult<PrSnapshot> {
-        val (target, _) = resolvePrRpcTarget(
+        val (target, err) = resolvePrRpcTarget(
             environmentId = environmentId,
             threadId = threadId,
             projectId = projectId,
             explicitCwd = explicitCwd,
             machineId = machineId,
         )
+        if (err != null) return err
         val resolved = target!!
         val wireState = when (filter.state) {
             PrState.OPEN, PrState.DRAFT -> "open"
@@ -266,11 +297,13 @@ internal class LiveGoatCoreClientDevSurfacesFilesAndPrs(
             environmentId = environmentId,
             threadId = threadId,
             machineId = machineId,
+            requireThread = true,
+            requireAbsoluteRemoteCwd = false,
         )
         if (err != null) return err
         val resolved = target!!
         val params = JSONObject().apply {
-            put("threadId", resolved.rawThreadId ?: resolved.rawPrId!!)
+            put("threadId", resolved.rawThreadId!!)
             put("pullRequest", resolved.prRef!!)
             put("watching", watched)
             resolved.machineRef?.let { put("machine", it) }
