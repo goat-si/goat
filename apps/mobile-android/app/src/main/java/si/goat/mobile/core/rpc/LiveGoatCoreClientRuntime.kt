@@ -54,6 +54,7 @@ internal class LiveGoatCoreClientRuntime(
     val ioDispatcher: CoroutineDispatcher,
     val clockMs: () -> Long,
     reconnectBaseDelayMs: Long = LiveGoatCoreClientReconnect.DEFAULT_BASE_DELAY_MS,
+    private val cardsCursorStore: si.goat.mobile.core.transport.FleetKeyValueStore? = null,
 ) {
     internal data class AttachedSocket(
         val environmentId: String,
@@ -165,6 +166,7 @@ internal class LiveGoatCoreClientRuntime(
     init {
         frames.onCardsCursorUpdated = { envId, cursorJson ->
             rpcCoordinator.updateSubscriptionCursor(envId, "ws:cards:$envId", cursorJson)
+            persistCardsCursor(envId, cursorJson)
         }
         frames.onThreadCursorUpdated = { transportEnvId, scopedId, cursorJson ->
             rpcCoordinator.updateSubscriptionCursor(transportEnvId, "thread:$scopedId", cursorJson)
@@ -496,6 +498,50 @@ internal class LiveGoatCoreClientRuntime(
 
     fun paintHotShellFromCache() = outboxSync.paintHotShellFromCache()
     fun refreshInboxItems() = outboxSync.refreshInboxItems()
+
+    internal fun ensureCardsBaselineHydratedForCursor(environmentId: String) {
+        if (environmentId.isBlank() || frames.cardsCursorFor(environmentId) != null) return
+        val persisted = cardsCursorStore?.get(cardsBaselineKey(environmentId))?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return
+        val restoredCursor = frames.restorePersistedCardsBaseline(environmentId, persisted) ?: return
+        rpcCoordinator.updateSubscriptionCursor(environmentId, "ws:cards:$environmentId", restoredCursor)
+    }
+
+    /**
+     * In-place Bots/Cards refresh on an already-connected host (Beta .12 P1-3): resets
+     * `botRoster.subscription` & error state, unsubscribes any prior `ws:cards:$environmentId`,
+     * and re-subscribes `ws:cards:$environmentId` cleanly without mutating socket epochs or
+     * replaying unrelated topics/outbox.
+     */
+    internal fun refreshCardsAndBotsInPlace(environmentId: String): Boolean {
+        val attached = attachedSockets[environmentId] ?: return false
+        val scopeId = "ws:cards:$environmentId"
+        frames.botRoster.prepareInPlaceRefresh(environmentId, attached.socketId)
+        rpcCoordinator.subscriptionIdForScope(environmentId, scopeId)?.let { prevSubId ->
+            unsubscribeOnHost(environmentId, prevSubId)
+        }
+        val savedCursor = frames.cardsCursorFor(environmentId)
+        return subscribeOnHost(
+            scopeId = scopeId,
+            environmentId = environmentId,
+            topic = LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS,
+            params = LiveGoatCoreClientRuntimeRouting.buildSubscribeCardsParams(
+                cursor = savedCursor,
+                includeRemote = true,
+            ),
+            cursor = savedCursor,
+        )
+    }
+
+    private fun persistCardsCursor(environmentId: String, cursorJson: String?) {
+        if (environmentId.isBlank()) return
+        val baseline = if (cursorJson.isNullOrBlank()) null else frames.persistableCardsBaselineJson(environmentId)
+        runCatching {
+            cardsCursorStore?.put(cardsBaselineKey(environmentId), baseline.orEmpty())
+        }
+    }
+
+    private fun cardsBaselineKey(environmentId: String): String = "baseline:$environmentId"
 
     fun subscribeOnHost(
         scopeId: String,

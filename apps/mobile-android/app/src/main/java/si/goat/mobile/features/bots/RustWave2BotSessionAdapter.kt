@@ -42,6 +42,61 @@ interface RustWave2BotSessionAdapter {
         }
         fun create(): RustWave2BotSessionAdapter = factory()
 
+        /**
+         * Fast allocation-free filter that skips non-bot coding thread `card_changed` / `cards_changed`
+         * frames before crossing JNI or allocating a [JSONObject], forwarding only bot lifecycle
+         * frames (`bot_*`, `phone_hello`, `cards_reset`, `cards_caught_up`) and bot-related cards.
+         */
+        internal fun shouldForwardFrameToBotSession(rawFrameJson: String): Boolean {
+            val topType = si.goat.mobile.core.ffi.UniFFIPenSocketProxy.extractTopLevelFrameType(rawFrameJson)
+                ?: return true
+            return when (topType) {
+                "bot_roster",
+                "bot_changed",
+                "bot_removed",
+                "bots_changed",
+                "bots_reset",
+                "bot_profiles",
+                "list_bots_result",
+                "phone_hello",
+                "cards_reset",
+                "cards_caught_up",
+                "card_removed",
+                "thread_reset",
+                "thread_event",
+                "thread_event_batch",
+                "request.opened",
+                "request_opened",
+                "request.resolved",
+                "request_resolved",
+                "error",
+                -> true
+                "card_changed",
+                "cards_changed",
+                -> rawFrameJson.contains("\"botSession\"") ||
+                    rawFrameJson.contains("\"botId\"") ||
+                    rawFrameJson.contains("\"bot_id\"") ||
+                    rawFrameJson.contains("\"botWorkKind\"") ||
+                    rawFrameJson.contains("goat-bot-session:") ||
+                    rawFrameJson.contains("channel-bot:") ||
+                    rawFrameJson.contains("channel-member-bot:")
+                else -> false
+            }
+        }
+
+        internal fun skippedFrameEnvelope(rawFrameJson: String): FfiBotSessionEnvelope {
+            val topType = si.goat.mobile.core.ffi.UniFFIPenSocketProxy.extractTopLevelFrameType(rawFrameJson)
+                .orEmpty()
+            return FfiBotSessionEnvelope(
+                SCHEMA_VERSION,
+                JSONObject()
+                    .put("schemaVersion", SCHEMA_VERSION)
+                    .put("type", topType)
+                    .put("skipped", true)
+                    .toString(),
+            )
+        }
+
         internal fun decodeRoutinesEnvelope(envelope: FfiBotSessionEnvelope): List<GoatBotRoutine> {
             val arr = runCatching { JSONObject(envelope.payloadJson).optJSONArray("routines") }.getOrNull() ?: return emptyList()
             return buildList(arr.length()) {
@@ -157,6 +212,9 @@ private class LocalWave2BotSessionAdapter : RustWave2BotSessionAdapter {
     }
 
     override fun ingestHostFrameJson(environmentId: String, rawFrameJson: String, nowMs: Long): FfiBotSessionEnvelope {
+        if (!RustWave2BotSessionAdapter.shouldForwardFrameToBotSession(rawFrameJson)) {
+            return RustWave2BotSessionAdapter.skippedFrameEnvelope(rawFrameJson)
+        }
         val frame = JSONObject(rawFrameJson)
         val type = frame.optString("type").lowercase(Locale.ROOT)
         synchronized(lock) {

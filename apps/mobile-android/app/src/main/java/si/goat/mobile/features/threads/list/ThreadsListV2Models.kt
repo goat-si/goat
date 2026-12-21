@@ -151,6 +151,20 @@ fun resolveThreadPrControl(
 sealed interface ThreadListV2Entry {
     val key: String
 
+    data class BotsFoldHeader(
+        val count: Int,
+        val runningThreadKeys: List<String>,
+        val expanded: Boolean,
+        override val key: String = "v2-bots-fold-header",
+    ) : ThreadListV2Entry
+
+    data class BotsFoldRow(
+        val thread: ThreadSummary,
+        val botName: String,
+        val machineLabel: String?,
+        override val key: String = "v2-bots-fold-row:${thread.environmentId}:${thread.id}",
+    ) : ThreadListV2Entry
+
     data class PriorityHeader(
         val count: Int,
         val rowThreadIds: List<String>,
