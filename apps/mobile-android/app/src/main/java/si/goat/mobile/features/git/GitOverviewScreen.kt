@@ -33,6 +33,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -70,6 +71,57 @@ class GitOverviewController(
 ) {
     private val _uiState = MutableStateFlow(GitOverviewUiState())
     val uiState: StateFlow<GitOverviewUiState> = _uiState.asStateFlow()
+    private var liveSubscriptionJob: Job? = null
+    private var liveBaselineSeeded = false
+    private var activeWorkspaceSubId: String? = null
+    private var lastAppliedBranchesByCwd: Map<String, VcsBranchChangedEvent> = emptyMap()
+    private var lastAppliedWorkspaceEvents: Map<String, WorkspaceChangedEvent> = emptyMap()
+
+    fun setActiveWorkspaceSubId(subId: String?) {
+        activeWorkspaceSubId = subId?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    fun startLiveSubscriptions() {
+        if (liveSubscriptionJob?.isActive == true) return
+        if (!liveBaselineSeeded) {
+            lastAppliedBranchesByCwd = GitLiveSubscriptionStore.branchesByCwd.value
+            lastAppliedWorkspaceEvents = GitLiveSubscriptionStore.workspaceChangesBySubId.value
+            liveBaselineSeeded = true
+        }
+        liveSubscriptionJob = scope.launch {
+            launch {
+                GitLiveSubscriptionStore.branchesByCwd.collect { byCwd ->
+                    val previous = lastAppliedBranchesByCwd
+                    lastAppliedBranchesByCwd = byCwd
+                    val current = _uiState.value.status ?: return@collect
+                    val cwd = current.cwd?.trim().takeUnless { it.isNullOrEmpty() } ?: return@collect
+                    val event = byCwd[cwd] ?: return@collect
+                    if (event == previous[cwd]) return@collect
+                    _uiState.update { state ->
+                        val st = state.status ?: return@update state
+                        state.copy(status = st.copy(refName = event.refName, isRepo = event.isRepo))
+                    }
+                }
+            }
+            launch {
+                GitLiveSubscriptionStore.workspaceChangesBySubId.collect { bySub ->
+                    val previous = lastAppliedWorkspaceEvents
+                    lastAppliedWorkspaceEvents = bySub
+                    val subId = activeWorkspaceSubId ?: return@collect
+                    val event = bySub[subId] ?: return@collect
+                    if (event == previous[subId]) return@collect
+                    if ((event.overflow || event.directories.isNotEmpty()) && !_uiState.value.isRefreshing) {
+                        load(refresh = true)
+                    }
+                }
+            }
+        }
+    }
+
+    fun stopLiveSubscriptions() {
+        liveSubscriptionJob?.cancel()
+        liveSubscriptionJob = null
+    }
 
     fun load(refresh: Boolean = false) {
         scope.launch {
@@ -156,6 +208,16 @@ fun GitOverviewDestination(
     }
 
     val status = uiState.status
+    BindGitLiveSubscriptions(
+        coreClient = coreClient,
+        environmentId = route.ref.environmentId,
+        cwd = status?.cwd,
+        threadId = route.ref.threadId,
+        onActiveChanged = { active ->
+            if (active) controller.startLiveSubscriptions() else controller.stopLiveSubscriptions()
+        },
+        onWorkspaceSubIdChanged = controller::setActiveWorkspaceSubId,
+    )
     val showLocalWorkspace = status?.showLocalWorkspace ?: true
     LaunchedEffect(showLocalWorkspace) {
         if (!showLocalWorkspace) navigator.goBack()

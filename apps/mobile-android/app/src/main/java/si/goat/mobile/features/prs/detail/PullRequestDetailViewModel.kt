@@ -1,6 +1,10 @@
 package si.goat.mobile.features.prs.detail
 
+import si.goat.mobile.features.prs.data.PullRequestChangedEvent
+import si.goat.mobile.features.prs.data.PullRequestLiveSubscriptionStore
 import si.goat.mobile.features.prs.data.PullRequestRefreshSignals
+import si.goat.mobile.features.prs.data.applyLivePrChangeToDetail
+import si.goat.mobile.features.prs.data.findMatchingLivePrChange
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -51,6 +55,9 @@ class PullRequestDetailViewModel(
     private var draftStore: ThreadDraftStore = draftStore
     private val previousPrompts = mutableMapOf<String, String>()
     private var liveChecksJob: Job? = null
+    private var liveSubscriptionJob: Job? = null
+    private var liveBaselineSeeded = false
+    private var lastAppliedLiveChange: PullRequestChangedEvent? = null
 
     // Each read takes a number; a response applies only while its read is the newest, so a slow older read
     // never replaces a newer one (initial load, pull to refresh and post-write reloads can overlap).
@@ -65,7 +72,30 @@ class PullRequestDetailViewModel(
                 _state.update { it.copy(refreshGeneration = it.refreshGeneration + 1) }
             }
         }
+        startLiveSubscriptions()
     }
+
+    fun startLiveSubscriptions() {
+        if (liveSubscriptionJob?.isActive == true) return
+        if (!liveBaselineSeeded) {
+            lastAppliedLiveChange = findMatchingLivePrChange(PullRequestLiveSubscriptionStore.changesByKey.value, _state.value.detail?.url, target)
+            liveBaselineSeeded = true
+        }
+        liveSubscriptionJob = scope.launch(dispatcher) {
+            PullRequestLiveSubscriptionStore.changesByKey.collect { byKey ->
+                val ev = findMatchingLivePrChange(byKey, _state.value.detail?.url, target) ?: return@collect
+                if (ev == lastAppliedLiveChange) return@collect
+                lastAppliedLiveChange = ev
+                _state.update { cur ->
+                    val existing = cur.detail ?: return@update cur
+                    cur.copy(detail = applyLivePrChangeToDetail(existing, ev), refreshGeneration = cur.refreshGeneration + 1)
+                }
+                fetchAll(isRefresh = true)
+            }
+        }
+    }
+
+    fun stopLiveSubscriptions() { liveSubscriptionJob?.cancel(); liveSubscriptionJob = null }
 
     /** The thread composer drafts agent prompts go into; the shell replaces it when the activity is recreated. */
     fun attachDraftStore(store: ThreadDraftStore) {

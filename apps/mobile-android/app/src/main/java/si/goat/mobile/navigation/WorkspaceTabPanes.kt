@@ -28,6 +28,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import si.goat.mobile.features.richcontent.livehtml.ProvideThreadWidgetVisibility
 
 /**
  * False inside a tab pane that is retained but hidden. Tab bodies gate their own dialogs, sheets and effects on
@@ -81,7 +82,9 @@ fun WorkspaceTabPanes(
                         LocalLifecycleOwner provides owner,
                         LocalOnBackPressedDispatcherOwner provides backRouter.paneOwner(tab, owner),
                     ) {
-                        pane(tab)
+                        ProvideThreadWidgetVisibility(hostVisible = shown) {
+                            pane(tab)
+                        }
                     }
                 }
             }

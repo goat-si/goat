@@ -2,7 +2,9 @@ package si.goat.mobile.features.richcontent.livehtml
 
 import android.os.Handler
 import android.os.Looper
+import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
@@ -10,9 +12,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.findRootCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.ceil
 import kotlin.math.max
@@ -49,10 +58,122 @@ fun quantizeMobileWidgetVisibilityBucket(
 }
 
 /**
- * Provided by virtualized feed rows. `null` means rendered outside a virtualized feed
- * (e.g. artifact viewer or standalone preview), where callers treat visibility as true.
+ * Provided by virtualized feed rows and thread/tab host containers. `null` means rendered outside
+ * a virtualized feed (e.g. artifact viewer or standalone preview), where callers treat visibility as true.
  */
 val LocalThreadWidgetVisibility = compositionLocalOf<MobileWidgetVisibility?> { null }
+
+/**
+ * Pure visibility policy combining host/tab/lifecycle state, optional parent [LocalThreadWidgetVisibility],
+ * and quantized viewport visibility bucket (`0` = offscreen, `1` = partial, `2` = >=50% visible).
+ */
+fun computeThreadWidgetVisibility(
+    hostVisible: Boolean,
+    sizeVisiblePx: Float = 120f,
+    itemSizePx: Float? = null,
+    parent: MobileWidgetVisibility? = null,
+): MobileWidgetVisibility {
+    if (!hostVisible || parent?.visible == false) {
+        return MobileWidgetVisibility(visible = false, sizeVisible = 0f)
+    }
+    val bucket = quantizeMobileWidgetVisibilityBucket(sizeVisiblePx, itemSizePx)
+    return MobileWidgetVisibility(
+        visible = bucket > 0,
+        sizeVisible = bucket.toFloat(),
+    )
+}
+
+/** Computes visible vertical overlap in pixels between `[itemTopPx, itemBottomPx]` and `[0, viewportHeightPx]`. */
+fun computeViewportVisibleHeightPx(
+    itemTopPx: Float,
+    itemBottomPx: Float,
+    viewportHeightPx: Float,
+): Float {
+    if (!itemTopPx.isFinite() || !itemBottomPx.isFinite() || !viewportHeightPx.isFinite() || viewportHeightPx <= 0f) {
+        return 0f
+    }
+    val clippedTop = max(0f, itemTopPx)
+    val clippedBottom = min(viewportHeightPx, itemBottomPx)
+    return max(0f, clippedBottom - clippedTop)
+}
+
+/**
+ * Provides [LocalThreadWidgetVisibility] from a thread/tab container's focus and lifecycle state.
+ * Pauses all descendant [LiveVisualCard] and [ThreadMcpAppInline] WebViews whenever [hostVisible] is
+ * false, any parent visibility scope is hidden, or the host [LifecycleOwner] drops below STARTED.
+ */
+@Composable
+fun ProvideThreadWidgetVisibility(
+    hostVisible: Boolean,
+    content: @Composable () -> Unit,
+) {
+    val parent = LocalThreadWidgetVisibility.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var lifecycleStarted by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { owner, _ ->
+            lifecycleStarted = owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val effectiveHostVisible = hostVisible && lifecycleStarted
+    val visibility = if (!effectiveHostVisible || parent?.visible == false) {
+        MobileWidgetVisibility(visible = false, sizeVisible = 0f)
+    } else {
+        MobileWidgetVisibility(
+            visible = true,
+            sizeVisible = parent?.sizeVisible?.takeIf { it > 0f } ?: 2f,
+        )
+    }
+    CompositionLocalProvider(LocalThreadWidgetVisibility provides visibility, content = content)
+}
+
+/**
+ * Refines an outer [LocalThreadWidgetVisibility] with coarse (`0`/`1`/`2`) viewport scroll visibility
+ * so offscreen widgets inside tall feed rows pause immediately without per-pixel recomposition churn.
+ * Outside a feed container (`LocalThreadWidgetVisibility.current == null`), passes `null` through unchanged.
+ */
+@Composable
+fun ProvideViewportWidgetVisibility(
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    val outer = LocalThreadWidgetVisibility.current
+    if (outer == null) {
+        Box(modifier = modifier) { content() }
+        return
+    }
+    var viewportBucket by remember { mutableStateOf<Int?>(null) }
+    val effective = when {
+        !outer.visible -> MobileWidgetVisibility(visible = false, sizeVisible = 0f)
+        viewportBucket != null -> MobileWidgetVisibility(
+            visible = viewportBucket!! > 0,
+            sizeVisible = viewportBucket!!.toFloat(),
+        )
+        else -> outer
+    }
+    Box(
+        modifier = modifier.onGloballyPositioned { coords ->
+            if (!coords.isAttached) {
+                if (viewportBucket != 0) viewportBucket = 0
+                return@onGloballyPositioned
+            }
+            val itemHeightPx = coords.size.height.toFloat()
+            val rootHeightPx = coords.findRootCoordinates().size.height.toFloat()
+            if (itemHeightPx > 0f && rootHeightPx > 0f) {
+                val bounds = coords.boundsInRoot()
+                val visiblePx = computeViewportVisibleHeightPx(bounds.top, bounds.bottom, rootHeightPx)
+                val nextBucket = quantizeMobileWidgetVisibilityBucket(visiblePx, itemHeightPx)
+                if (viewportBucket != nextBucket) viewportBucket = nextBucket
+            }
+        },
+    ) {
+        CompositionLocalProvider(LocalThreadWidgetVisibility provides effective, content = content)
+    }
+}
 
 data class WidgetWebViewSlotRegistration(
     val visible: Boolean,

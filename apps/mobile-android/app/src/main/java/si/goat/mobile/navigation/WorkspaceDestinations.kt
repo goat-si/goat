@@ -18,6 +18,7 @@ import si.goat.mobile.features.threads.newtask.registerNewTaskDestinations
 import si.goat.mobile.features.prs.registerPullRequestDestinations
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserDestination
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserSource
+import si.goat.mobile.features.richcontent.livehtml.ProvideThreadWidgetVisibility
 import si.goat.mobile.features.richcontent.registerRichContentDestinations
 import si.goat.mobile.features.settings.registerSettingsSuite
 import si.goat.mobile.features.usage.registerUsageDestinations
@@ -55,20 +56,26 @@ internal fun GoatDestinationRegistry.registerWorkspaceDestinations(
             return@register
         }
         val navigator = LocalGoatNavigator.current
+        val entryKey = LocalGoatEntryKey.current
+        val paneVisible = LocalWorkspacePaneVisible.current
         val ref = checkNotNull(route.threadRef)
-        ThreadDetailScreen(
-            threadId = ref.threadId,
-            threadRef = ref,
-            coreClient = coreClient,
-            onNavigateBack = { navigator.goBack() },
-            onOpenThread = threadLinkOpener(
-                navigator = navigator,
-                environment = ref.environmentId,
-                workspaceProvider = { coreClient.workspace.value },
-            ),
-            draftStore = draftStore,
-            isPreviewDemoActive = isPreviewDemoActive,
-        )
+        ProvideThreadWidgetVisibility(
+            hostVisible = paneVisible && isGoatEntryOnTop(navigator.stack, entryKey),
+        ) {
+            ThreadDetailScreen(
+                threadId = ref.threadId,
+                threadRef = ref,
+                coreClient = coreClient,
+                onNavigateBack = { navigator.goBack() },
+                onOpenThread = threadLinkOpener(
+                    navigator = navigator,
+                    environment = ref.environmentId,
+                    workspaceProvider = { coreClient.workspace.value },
+                ),
+                draftStore = draftStore,
+                isPreviewDemoActive = isPreviewDemoActive,
+            )
+        }
     }
     registerNewTaskDestinations(coreClient, draftStore)
     registerPairingDestinations(coreClient)

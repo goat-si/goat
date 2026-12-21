@@ -44,6 +44,7 @@ import si.goat.mobile.features.prs.activity.PullRequestActivityTab
 import si.goat.mobile.features.prs.activity.PullRequestGuideTab
 import si.goat.mobile.features.prs.files.PullRequestFilesStateHolder
 import si.goat.mobile.features.prs.files.rememberPullRequestFilesSection
+import si.goat.mobile.features.prs.data.BindPullRequestDetailSubscription
 import si.goat.mobile.features.prs.data.PullRequestAction
 import si.goat.mobile.features.prs.data.PullRequestDetail
 import si.goat.mobile.features.prs.data.PullRequestEditField
@@ -116,10 +117,6 @@ fun PullRequestDetailRouteScreen(
         )
     }
     SideEffect { viewModel.attachDraftStore(draftStore) }
-    DisposableEffect(viewModel) {
-        viewModel.startLiveChecksPolling()
-        onDispose { viewModel.stopLiveChecksPolling() }
-    }
     val state by viewModel.state.collectAsStateWithLifecycle()
     val catalog by coreClient.newTaskCatalog.collectAsStateWithLifecycle()
     val activeTarget = state.target
@@ -140,6 +137,24 @@ fun PullRequestDetailRouteScreen(
             if (navigator.canDraw(replacement)) navigator.replace(replacement)
         }
     }
+    val detailHost = remember(state.detail?.url) {
+        state.detail?.url?.let { runCatching { java.net.URI(it).host }.getOrNull() }
+    }
+    BindPullRequestDetailSubscription(
+        coreClient = coreClient,
+        target = activeTarget,
+        cwd = state.detail?.workspaceRoot,
+        host = detailHost,
+        onActiveChanged = { active ->
+            if (active) {
+                viewModel.startLiveChecksPolling()
+                viewModel.startLiveSubscriptions()
+            } else {
+                viewModel.stopLiveChecksPolling()
+                viewModel.stopLiveSubscriptions()
+            }
+        },
+    )
     val draftState = reviewDrafts?.state?.collectAsStateWithLifecycle()?.value
     val pendingReviewCount = draftState?.drafts?.get(PullRequestReviewDraftStore.key(activeTarget))?.comments?.size ?: 0
 

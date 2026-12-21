@@ -12,6 +12,7 @@ import si.goat.mobile.features.richcontent.code.codeFenceRenderer
 import si.goat.mobile.features.richcontent.genui.card.GenUiCardHost
 import si.goat.mobile.features.richcontent.livehtml.LiveVisualCard
 import si.goat.mobile.features.richcontent.livehtml.LiveVisualFenceMeta
+import si.goat.mobile.features.richcontent.livehtml.ProvideViewportWidgetVisibility
 import si.goat.mobile.features.richcontent.livehtml.parseFenceMetaLinear
 import si.goat.mobile.features.richcontent.livehtml.parseLiveVisualFenceMeta
 import si.goat.mobile.features.richcontent.math.NativeMathBlock
@@ -70,17 +71,19 @@ fun RichFenceBlock(
     val isFinal = fence.closed || !streaming
     val (route, meta) = resolveRichFenceRouteAndMeta(fence, isFinal, mathRenderingEnabled)
     when (route) {
-        Wave2RichFenceRoute.LIVE_HTML -> LiveVisualCard(
-            id = if (visualScopeId != null) "$visualScopeId:live-html:${fence.sourceOffset}" else "live-html:${fence.sourceOffset}",
-            html = fence.code,
-            isFinal = isFinal,
-            modifier = modifier,
-            mode = meta.mode,
-            compact = meta.compact,
-            title = meta.title,
-            onRequestFix = scope?.onRequestVisualFix,
-            onFollowUp = scope?.onVisualFollowUp,
-        )
+        Wave2RichFenceRoute.LIVE_HTML -> ProvideViewportWidgetVisibility(modifier = modifier) {
+            LiveVisualCard(
+                id = if (visualScopeId != null) "$visualScopeId:live-html:${fence.sourceOffset}" else "live-html:${fence.sourceOffset}",
+                html = fence.code,
+                isFinal = isFinal,
+                modifier = Modifier,
+                mode = meta.mode,
+                compact = meta.compact,
+                title = meta.title,
+                onRequestFix = scope?.onRequestVisualFix,
+                onFollowUp = scope?.onVisualFollowUp,
+            )
+        }
         Wave2RichFenceRoute.CHART -> NativeChartCard(
             rawJson = fence.code,
             isFinal = isFinal,

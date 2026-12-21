@@ -1,15 +1,30 @@
 package si.goat.mobile.features.settings
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
+import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.settings.account.account
 import si.goat.mobile.features.settings.scheduledtasks.delta
 import si.goat.mobile.features.settings.account.machines
 import si.goat.mobile.features.settings.pages.providers
+import si.goat.mobile.navigation.LocalWorkspacePaneVisible
 
 // ---- PAR-11: Fleet Usage & Project Clones live push models ----
 
@@ -270,5 +285,144 @@ object SettingsLiveSubscriptionStore {
     internal fun resetForTesting() {
         _fleetUsageByEnv.value = emptyMap()
         _clonesByEnv.value = emptyMap()
+    }
+}
+
+/** Snapshot of live Settings subscription state collected by active Settings screens. */
+data class SettingsLiveSubscriptionSnapshot(
+    val fleetUsageByEnv: Map<String, Map<String, FleetUsageMachineSnapshot>> = emptyMap(),
+    val clonesByEnv: Map<String, List<ProjectCloneRecord>> = emptyMap(),
+) {
+    val activeClones: List<ProjectCloneRecord>
+        get() = clonesByEnv.values.flatten().filter { clone ->
+            val phase = clone.phase.trim().lowercase()
+            phase != "completed" && phase != "cancelled" && phase != "canceled"
+        }
+
+    val liveMachineCount: Int
+        get() = fleetUsageByEnv.values.sumOf { it.size }
+}
+
+/**
+ * Lifecycle-bound host subscription controller for `subscribe_fleet_usage` and
+ * `subscribe_project_clones`. Unsubscribes cleanly on [stop] so hidden Settings screens never spin CPU.
+ */
+internal class SettingsLiveSubscriptionController {
+    private var activeRpc: LiveViewHostRpc? = null
+    private val subsByEnv = LinkedHashMap<String, Pair<String?, String?>>()
+
+    val isRunning: Boolean get() = subsByEnv.isNotEmpty()
+    val activeEnvironmentIds: Set<String> get() = subsByEnv.keys.toSet()
+    val activeSubIds: Set<String>
+        get() = buildSet {
+            for ((fleetSub, cloneSub) in subsByEnv.values) {
+                fleetSub?.let(::add)
+                cloneSub?.let(::add)
+            }
+        }
+
+    fun start(liveRpc: LiveViewHostRpc?, environmentIds: Collection<String>) {
+        val normalized = environmentIds.mapNotNull { it.trim().takeIf { id -> id.isNotEmpty() } }.toSet()
+        if (liveRpc == null || normalized.isEmpty()) {
+            stop()
+            return
+        }
+        if (activeRpc != null && activeRpc !== liveRpc) stop()
+        activeRpc = liveRpc
+        val removed = subsByEnv.keys - normalized
+        for (envId in removed) {
+            subsByEnv.remove(envId)?.let { (fleetSub, cloneSub) ->
+                fleetSub?.let { runCatching { liveRpc.unsubscribeLiveViewTopic(envId, it) } }
+                cloneSub?.let { runCatching { liveRpc.unsubscribeLiveViewTopic(envId, it) } }
+            }
+        }
+        for (envId in normalized) {
+            if (envId !in subsByEnv) {
+                val fleetSub = liveRpc.subscribeLiveViewTopicWithId(
+                    scopeId = "fleet-usage:$envId",
+                    environmentId = envId,
+                    topic = TOPIC_SUBSCRIBE_FLEET_USAGE,
+                    params = null,
+                )
+                val cloneSub = liveRpc.subscribeLiveViewTopicWithId(
+                    scopeId = "project-clones:$envId",
+                    environmentId = envId,
+                    topic = TOPIC_SUBSCRIBE_PROJECT_CLONES,
+                    params = null,
+                )
+                if (fleetSub != null || cloneSub != null) {
+                    subsByEnv[envId] = fleetSub to cloneSub
+                }
+            }
+        }
+    }
+
+    fun stop() {
+        val rpc = activeRpc
+        if (rpc != null) {
+            for ((envId, subs) in subsByEnv) {
+                subs.first?.let { runCatching { rpc.unsubscribeLiveViewTopic(envId, it) } }
+                subs.second?.let { runCatching { rpc.unsubscribeLiveViewTopic(envId, it) } }
+            }
+        }
+        subsByEnv.clear()
+        activeRpc = null
+    }
+
+    companion object {
+        const val TOPIC_SUBSCRIBE_FLEET_USAGE = "subscribe_fleet_usage"
+        const val TOPIC_SUBSCRIBE_PROJECT_CLONES = "subscribe_project_clones"
+    }
+}
+
+/**
+ * Starts/stops Settings live fleet-usage & project-clone subscriptions strictly while the Settings
+ * screen is visible and [Lifecycle.State.STARTED].
+ */
+@Composable
+internal fun BindSettingsLiveSubscriptions(
+    environmentIds: List<String>,
+    active: Boolean = true,
+    liveRpc: LiveViewHostRpc? = LiveSettingsSuiteRuntimeBindings.liveViewHttp,
+) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val paneVisible = LocalWorkspacePaneVisible.current
+    var lifecycleStarted by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { owner, _ ->
+            lifecycleStarted = owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val effectiveActive = active && paneVisible && lifecycleStarted
+    val controller = remember { SettingsLiveSubscriptionController() }
+
+    LaunchedEffect(controller, liveRpc, environmentIds, effectiveActive) {
+        if (effectiveActive && environmentIds.isNotEmpty()) {
+            controller.start(liveRpc, environmentIds)
+        } else {
+            controller.stop()
+        }
+    }
+    DisposableEffect(controller) {
+        onDispose { controller.stop() }
+    }
+}
+
+/** Lifecycle-aware observer of [SettingsLiveSubscriptionStore] that pauses automatically when stopped. */
+@Composable
+fun rememberSettingsLiveSubscriptionSnapshot(): State<SettingsLiveSubscriptionSnapshot> {
+    val fleetUsage by SettingsLiveSubscriptionStore.fleetUsageByEnv.collectAsStateWithLifecycle()
+    val clones by SettingsLiveSubscriptionStore.clonesByEnv.collectAsStateWithLifecycle()
+    return remember {
+        derivedStateOf {
+            SettingsLiveSubscriptionSnapshot(
+                fleetUsageByEnv = fleetUsage,
+                clonesByEnv = clones,
+            )
+        }
     }
 }

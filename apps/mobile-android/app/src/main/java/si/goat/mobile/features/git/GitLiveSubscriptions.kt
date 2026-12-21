@@ -1,11 +1,27 @@
 package si.goat.mobile.features.git
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.transport.FleetHubClient
+import si.goat.mobile.features.library.GoatRemoteMachinesSource
+import si.goat.mobile.features.liveview.LiveViewHostRpc
+import si.goat.mobile.navigation.LocalWorkspacePaneVisible
 
 /** Live push event for `subscribe_vcs_branch` (`host_frame/vcs_branch_changed.json`). */
 data class VcsBranchChangedEvent(
@@ -97,4 +113,175 @@ object GitLiveSubscriptionStore {
         _branchesByCwd.value = emptyMap()
         _workspaceChangesBySubId.value = emptyMap()
     }
+}
+
+/**
+ * Lifecycle-bound host subscription controller for `subscribe_vcs_branch` and `subscribe_workspace`.
+ * Calling [stop] immediately unsubscribes both topics so hidden or backgrounded Git sheets never spin CPU.
+ */
+internal class GitLiveSubscriptionController {
+    private data class BindingKey(val environmentId: String, val cwd: String, val threadId: String?)
+
+    private var activeKey: BindingKey? = null
+    private var activeRpc: LiveViewHostRpc? = null
+    private val activeSubs = mutableListOf<Pair<String, String>>()
+    private var workspaceSubId: String? = null
+
+    val isRunning: Boolean get() = activeKey != null && activeSubs.isNotEmpty()
+    val activeSubIds: Set<String> get() = activeSubs.mapTo(LinkedHashSet()) { it.second }
+    val activeWorkspaceSubId: String? get() = workspaceSubId
+
+    fun start(
+        liveRpc: LiveViewHostRpc?,
+        environmentId: String,
+        cwd: String?,
+        threadId: String?,
+        machineRef: JSONObject? = null,
+    ) {
+        val cleanEnv = environmentId.trim()
+        val cleanCwd = cwd?.trim().orEmpty()
+        val cleanThread = threadId?.trim()?.takeIf { it.isNotEmpty() }
+        if (liveRpc == null || cleanEnv.isEmpty() || cleanCwd.isEmpty()) {
+            stop()
+            return
+        }
+        val machineKey = machineRef?.optString("nodeId").orEmpty()
+        val nextKey = BindingKey("$cleanEnv::$machineKey", cleanCwd, cleanThread)
+        if (activeKey == nextKey && activeRpc === liveRpc) return
+        stop()
+
+        val hash = cleanCwd.hashCode().toUInt().toString(16)
+        val branchParams = JSONObject().put("cwd", cleanCwd).apply {
+            cleanThread?.let { put("threadId", it) }
+            machineRef?.let { put("machine", JSONObject(it.toString())) }
+        }
+        val workspaceParams = JSONObject()
+            .put("cwd", cleanCwd)
+            .put("directories", JSONArray().put(""))
+            .apply {
+                cleanThread?.let { put("threadId", it) }
+                machineRef?.let { put("machine", JSONObject(it.toString())) }
+            }
+
+        liveRpc.subscribeLiveViewTopicWithId(
+            scopeId = "vcs-branch:${machineKey.ifBlank { cleanEnv }}:$hash",
+            environmentId = cleanEnv,
+            topic = TOPIC_SUBSCRIBE_VCS_BRANCH,
+            params = branchParams,
+        )?.let { subId -> activeSubs += cleanEnv to subId }
+
+        liveRpc.subscribeLiveViewTopicWithId(
+            scopeId = "workspace:${machineKey.ifBlank { cleanEnv }}:$hash",
+            environmentId = cleanEnv,
+            topic = TOPIC_SUBSCRIBE_WORKSPACE,
+            params = workspaceParams,
+        )?.let { subId ->
+            activeSubs += cleanEnv to subId
+            workspaceSubId = subId
+        }
+
+        if (activeSubs.isNotEmpty()) {
+            activeRpc = liveRpc
+            activeKey = nextKey
+        }
+    }
+
+    fun stop() {
+        val rpc = activeRpc
+        if (rpc != null) {
+            for ((envId, subId) in activeSubs) {
+                runCatching { rpc.unsubscribeLiveViewTopic(envId, subId) }
+            }
+        }
+        activeSubs.clear()
+        workspaceSubId = null
+        activeRpc = null
+        activeKey = null
+    }
+
+    companion object {
+        const val TOPIC_SUBSCRIBE_VCS_BRANCH = "subscribe_vcs_branch"
+        const val TOPIC_SUBSCRIBE_WORKSPACE = "subscribe_workspace"
+    }
+}
+
+/**
+ * Binds [GitLiveSubscriptionController] and notifies [onActiveChanged] strictly while the screen is
+ * both in a visible pane and at least [Lifecycle.State.STARTED].
+ */
+@Composable
+internal fun BindGitLiveSubscriptions(
+    coreClient: GoatCoreClient,
+    environmentId: String,
+    cwd: String?,
+    threadId: String?,
+    active: Boolean = true,
+    onActiveChanged: (Boolean) -> Unit = {},
+    onWorkspaceSubIdChanged: (String?) -> Unit = {},
+) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val paneVisible = LocalWorkspacePaneVisible.current
+    var lifecycleStarted by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { owner, _ ->
+            lifecycleStarted = owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val effectiveActive = active && paneVisible && lifecycleStarted
+    val controller = remember { GitLiveSubscriptionController() }
+    val latestOnActiveChanged by rememberUpdatedState(onActiveChanged)
+    val latestOnWorkspaceSubIdChanged by rememberUpdatedState(onWorkspaceSubIdChanged)
+    val liveRpc = coreClient as? LiveViewHostRpc
+
+    LaunchedEffect(controller, coreClient, liveRpc, environmentId, cwd, threadId, effectiveActive) {
+        if (effectiveActive && !cwd.isNullOrBlank()) {
+            val (transportEnv, machineRef) = resolveGitSubscriptionRoute(coreClient, environmentId)
+            controller.start(liveRpc, transportEnv, cwd, threadId, machineRef)
+            latestOnWorkspaceSubIdChanged(controller.activeWorkspaceSubId)
+        } else {
+            controller.stop()
+            latestOnWorkspaceSubIdChanged(null)
+        }
+        latestOnActiveChanged(effectiveActive)
+    }
+
+    DisposableEffect(controller) {
+        onDispose {
+            controller.stop()
+            latestOnWorkspaceSubIdChanged(null)
+            latestOnActiveChanged(false)
+        }
+    }
+}
+
+internal fun resolveGitSubscriptionRoute(
+    coreClient: GoatCoreClient,
+    targetEnvId: String,
+): Pair<String, JSONObject?> {
+    val target = targetEnvId.trim()
+    if (target.isEmpty()) return "" to null
+    val catalogEnv = coreClient.newTaskCatalog.value.environments.firstOrNull { it.environmentId == target }
+    val fleet = catalogEnv?.fleet
+    if (fleet != null && fleet.transportEnvironmentId.isNotBlank() && fleet.transportEnvironmentId != target) {
+        return fleet.transportEnvironmentId to JSONObject()
+            .put("nodeId", target)
+            .put("name", catalogEnv.label.ifBlank { target })
+    }
+    val remoteMachines = (coreClient as? GoatRemoteMachinesSource)?.remoteMachines?.value.orEmpty()
+    val peerName = remoteMachines[target]
+    if (!peerName.isNullOrBlank()) {
+        val hub = (coreClient as? FleetHubClient)?.fleetHubId?.value
+            ?.takeIf { it.isNotBlank() && it != target && it !in remoteMachines }
+            ?: coreClient.workspace.value.hosts.firstOrNull { it.isActive && it.id != target && it.id !in remoteMachines }?.id
+            ?: coreClient.workspace.value.hosts.firstOrNull { it.isOnline && it.id != target && it.id !in remoteMachines }?.id
+        if (!hub.isNullOrBlank()) {
+            return hub to JSONObject().put("nodeId", target).put("name", peerName)
+        }
+    }
+    return target to null
 }
