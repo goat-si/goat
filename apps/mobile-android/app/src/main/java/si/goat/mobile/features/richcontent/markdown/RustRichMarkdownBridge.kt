@@ -447,8 +447,31 @@ internal object RustRichMarkdownBridge {
 
             if (openableLink) {
                 val targetLinkIndex = run.linkIndex
+                val parsedFile = if (allowFileLinks) {
+                    parseMarkdownFileLink(link.href)?.takeIf { resolveFileLinkPath(it.path) != null }
+                } else {
+                    null
+                }
+                if (parsedFile != null) {
+                    val labelBuilder = StringBuilder()
+                    var next = idx
+                    while (next < runs.size && runs[next].linkIndex == targetLinkIndex) {
+                        val r = runs[next]
+                        if (r.kind == RustRichMarkdownRunKind.SOFT_BREAK || r.kind == RustRichMarkdownRunKind.HARD_BREAK) {
+                            labelBuilder.append(' ')
+                        } else {
+                            val s = r.displayUtf16Start.coerceIn(0, textLen)
+                            labelBuilder.append(richText.text, s, r.displayUtf16End.coerceIn(s, textLen))
+                        }
+                        next++
+                    }
+                    appendFileLinkChip(builder, link.href, parsedFile, labelBuilder.toString().trim())
+                    idx = next
+                    continue
+                }
                 builder.pushStringAnnotation(LINK_TAG, link.href)
                 builder.pushStyle(SpanStyle(color = colors.link))
+                appendSourceControlLinkIcon(builder, link.href)
                 var next = idx
                 while (next < runs.size && runs[next].linkIndex == targetLinkIndex) {
                     appendSingleStyledRun(builder, richText.text, textLen, runs[next], colors)
@@ -458,6 +481,20 @@ internal object RustRichMarkdownBridge {
                 builder.pop()
                 idx = next
                 continue
+            }
+
+            if (allowFileLinks && run.linkIndex == null &&
+                (run.kind == RustRichMarkdownRunKind.CODE || (run.styleMask and STYLE_CODE) != 0)
+            ) {
+                val start = run.displayUtf16Start.coerceIn(0, textLen)
+                val segment = richText.text.substring(start, run.displayUtf16End.coerceIn(start, textLen))
+                val candidate = inlineCodeFilePathCandidate(segment)
+                val parsedFile = candidate?.let(::parseMarkdownFileLink)?.takeIf { resolveFileLinkPath(it.path) != null }
+                if (candidate != null && parsedFile != null) {
+                    appendFileLinkChip(builder, candidate, parsedFile, segment)
+                    idx++
+                    continue
+                }
             }
 
             appendSingleStyledRun(builder, richText.text, textLen, run, colors)
