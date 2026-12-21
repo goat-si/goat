@@ -30,7 +30,7 @@ extension GoatBotPageProjection {
     #if !canImport(GoatClientCore)
     private static let standaloneRoleHeaders: Set<String> = ["user", "assistant", "model", "system"]
     private static let noReplyFirstLineRegex = try? NSRegularExpression(pattern: #"^[\s`"'()*\[\]<>*_.\-—–]*NO_REPLY[\s`"'()*\[\]<>*_.!…\-—–。]*$"#)
-    private static let silentFirstLineRegex = try? NSRegularExpression(pattern: #"^[\s`"'()*]*\[SILENT\](?:\s|$)"#, options: [.caseInsensitive])
+    private static let silentFirstLineRegex = try? NSRegularExpression(pattern: #"^[\s`"'()*]*\[SILENT\](?:\s|$)"#)
     private static let internalTailLineRegex = try? NSRegularExpression(
         pattern: #"^(?:(?:user|assistant|model|system)$|<USER_REQUEST\b|</USER_REQUEST>|<ADDITIONAL_METADATA\b|</ADDITIONAL_METADATA>|<remote_reports\b|</remote_reports>|\[GOAT watchdog:|\[GOAT work ledger:|\[GOAT work queue\]|\[GOAT runtime note:|\[GOAT: (?:the agent in GOAT thread|this message came through GOAT's tools))"#,
         options: [.caseInsensitive]
@@ -63,7 +63,7 @@ extension GoatBotPageProjection {
 
     /// Canonical Bot Chat D3 clean-view evaluator delegating directly to Rust R-19C
     /// `evaluate_bot_chat_clean_view` when `GoatClientCore` is linked, with 1:1 SwiftPM fallback.
-    public static func evaluateCleanView(
+    static func evaluateCleanView(
         isBotChat: Bool,
         itemKind: BotChatCleanViewItemKind,
         text: String,
@@ -105,7 +105,8 @@ extension GoatBotPageProjection {
             let isMem = toolName.map { memoryToolNames.contains($0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) } == true || isRecalledMemorySummary(text)
             return BotChatCleanViewDecision(hidden: true, reason: isMem ? .botChatRecalledMemoryHidden : .botChatWorkTraceHidden, sanitizedText: nil)
         case .assistantMessage:
-            if !hasAttachments && (!streaming || isBotChat) && (streaming ? isSuppressedStreamingBotText(text) : isPlaceholder(text)) {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !hasAttachments && !trimmed.isEmpty && (!streaming || isBotChat) && (streaming ? isSuppressedStreamingBotText(text) : isPlaceholder(text)) {
                 return BotChatCleanViewDecision(hidden: true, reason: .silentOrNoReply, sanitizedText: nil)
             }
             let sanitized = sanitizeBotReplyText(text)
@@ -117,9 +118,24 @@ extension GoatBotPageProjection {
             if itemKind == .systemRow && isBotChat && isRecalledMemorySummary(text) {
                 return BotChatCleanViewDecision(hidden: true, reason: .botChatRecalledMemoryHidden, sanitizedText: nil)
             }
-            let isSys = itemKind == .systemRow || ["system", "agent", "t3code", "automation"].contains((createdBy ?? "").lowercased())
-                || senderThreadID != nil || creationSource == "mcp"
-            guard !hasGuest, let classified = ThreadInternalDeliveryClassifier.classify(rawText: text, isSystemRole: isSys) else {
+            guard !hasGuest else { return BotChatCleanViewDecision(hidden: false, reason: nil, sanitizedText: nil) }
+            let createdNorm = createdBy?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let sourceNorm = creationSource?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let hasScheduledTask = !(scheduledTaskID?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            let hasLegacyAutomationMsgID = messageID.map { isLegacyAutomationMessageID($0) } == true
+            if hasScheduledTask || (text.hasPrefix("[Triggered by schedule task: ") && (hasLegacyAutomationMsgID || createdNorm == "agent")) {
+                return BotChatCleanViewDecision(hidden: isBotChat, reason: isBotChat ? .internalDelivery : nil, sanitizedText: nil)
+            }
+            let isSys = itemKind == .systemRow || createdNorm.map { ["system", "agent", "t3code", "automation"].contains($0) } == true
+                || !(senderThreadID?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) || sourceNorm == "mcp"
+            let humanTyped = createdNorm == "user" && sourceNorm != "provider"
+            if humanTyped && !text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("<remote_reports>") {
+                return BotChatCleanViewDecision(hidden: false, reason: nil, sanitizedText: nil)
+            }
+            if ThreadInternalDeliveryClassifier.parseGateScriptOutput(text) != nil {
+                return BotChatCleanViewDecision(hidden: isBotChat, reason: isBotChat ? .internalDelivery : nil, sanitizedText: nil)
+            }
+            guard let classified = ThreadInternalDeliveryClassifier.classify(rawText: text, isSystemRole: isSys) else {
                 return BotChatCleanViewDecision(hidden: false, reason: nil, sanitizedText: nil)
             }
             if isBotChat {
@@ -329,6 +345,17 @@ extension GoatBotPageProjection {
     }
 
     #if !canImport(GoatClientCore)
+    private static func isLegacyAutomationMessageID(_ messageID: String) -> Bool {
+        guard let rest = messageID.hasPrefix("scheduled-task-message:") ? String(messageID.dropFirst("scheduled-task-message:".count)) : nil,
+              let lastColon = rest.lastIndex(of: ":") else { return false }
+        let kind = rest[rest.index(after: lastColon)...]
+        guard kind == "scheduled" || kind == "manual" else { return false }
+        let beforeKind = rest[..<lastColon]
+        guard let tsColon = beforeKind.lastIndex(of: ":") else { return false }
+        let ts = beforeKind[beforeKind.index(after: tsColon)...]
+        return !beforeKind[..<tsColon].isEmpty && !ts.isEmpty && ts.allSatisfy { $0.isASCII && $0.isNumber }
+    }
+
     private static func isRecalledMemorySummary(_ text: String) -> Bool {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if ["recalled memories", "recalling memories", "recalling memories…", "recalling memories..."].contains(t) { return true }

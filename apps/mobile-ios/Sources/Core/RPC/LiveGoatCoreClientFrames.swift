@@ -89,13 +89,26 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     var seenPhoneAlertKeys: Set<String> = [], seenPhoneAlertOrder: [String] = []
     var seenTempWebAlertKeys: Set<String> = [], seenTempWebAlertOrder: [String] = []
     static let maxAlertDedupEntries = 256
-    // Retained U-P1-5 live HostFrame state (cleared on `clearEnvironment`).
-    var threadUsageByEnvAndThread: [String: [String: HostThreadUsageEvent]] = [:]
-    var threadGroupsByEnv: [String: HostThreadGroupsEvent] = [:]
-    var attentionByEnv: [String: HostAttentionEvent] = [:]
-    var agentCursorByEnvAndThread: [String: [String: HostAgentCursorEvent]] = [:]
-    var appearanceByEnv: [String: HostAppearanceUpdatedEvent] = [:]
-    var storageCleanupByEnv: [String: HostStorageCleanupEvent] = [:]
+    // Retained bounded U-P1-5 live HostFrame state (cleared on `clearEnvironment`).
+    var threadUsageByEnvAndThread = BoundedFIFOCache<String, BoundedFIFOCache<String, HostThreadUsageEvent>>(capacity: maxTrackedLiveEnvs)
+    var threadGroupsByEnv = BoundedFIFOCache<String, HostThreadGroupsEvent>(capacity: maxTrackedLiveEnvs)
+    var attentionByEnv = BoundedFIFOCache<String, HostAttentionEvent>(capacity: maxTrackedLiveEnvs)
+    var agentCursorByEnvAndThread = BoundedFIFOCache<String, BoundedFIFOCache<String, HostAgentCursorEvent>>(capacity: maxTrackedLiveEnvs)
+    var appearanceByEnv = BoundedFIFOCache<String, HostAppearanceUpdatedEvent>(capacity: maxTrackedLiveEnvs)
+    var storageCleanupByEnv = BoundedFIFOCache<String, HostStorageCleanupEvent>(capacity: maxTrackedLiveEnvs)
+    // Lock-guarded R-19C / U-P1-5 callback backing stores.
+    var _onHostFrameRouted: (@Sendable (_ event: NormalizedHostFrameEvent) -> Void)?
+    var _onThreadUsageUpdated: (@Sendable (_ event: HostThreadUsageEvent) -> Void)?
+    var _onPromptSuggestionUpdated: (@Sendable (_ environmentID: String, _ threadID: String, _ suggestion: ThreadPromptSuggestion?) -> Void)?
+    var _onThreadGroupsUpdated: (@Sendable (_ event: HostThreadGroupsEvent) -> Void)?
+    var _onAttentionUpdated: (@Sendable (_ event: HostAttentionEvent) -> Void)?
+    var _onHistoryBackfillReceived: (@Sendable (_ event: HostHistoryBackfillEvent) -> Void)?
+    var _onAgentCursorUpdated: (@Sendable (_ event: HostAgentCursorEvent) -> Void)?
+    var _onAppearanceUpdated: (@Sendable (_ event: HostAppearanceUpdatedEvent) -> Void)?
+    var _onKeybindingsUpdated: (@Sendable (_ event: HostKeybindingsUpdatedEvent) -> Void)?
+    var _onSignInChanged: (@Sendable (_ event: HostSignInChangedEvent) -> Void)?
+    var _onLiveViewRemoteChanged: (@Sendable (_ event: HostLiveViewRemoteChangedEvent) -> Void)?
+    var _onStorageCleanupUpdated: (@Sendable (_ event: HostStorageCleanupEvent) -> Void)?
     private var parsedBotProfilesByEnv: [String: [String: (rawJSON: String, parsed: ParsedBotProfile?)]] = [:]
     private var parsedBotBundlesByKey: [String: (rawJSON: String, parsed: [ParsedBotProfile])] = [:]
 
@@ -155,19 +168,55 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     var onProvidersUpdated: (@Sendable (_ targetEnvironmentID: String) -> Void)?
     var onPushTargetUpdated: (@Sendable (_ environmentID: String, _ target: HostPushTarget) -> Void)?
     var onNotificationDismissed: (@Sendable (_ environmentID: String, _ socketID: String, _ event: HostNotificationDismissEvent) -> Void)?
-    // R-19C exhaustive 85-HostFrame + U-P1-5 typed live HostFrame callbacks.
-    var onHostFrameRouted: (@Sendable (_ event: NormalizedHostFrameEvent) -> Void)?
-    var onThreadUsageUpdated: (@Sendable (_ event: HostThreadUsageEvent) -> Void)?
-    var onPromptSuggestionUpdated: (@Sendable (_ environmentID: String, _ threadID: String, _ suggestion: ThreadPromptSuggestion?) -> Void)?
-    var onThreadGroupsUpdated: (@Sendable (_ event: HostThreadGroupsEvent) -> Void)?
-    var onAttentionUpdated: (@Sendable (_ event: HostAttentionEvent) -> Void)?
-    var onHistoryBackfillReceived: (@Sendable (_ event: HostHistoryBackfillEvent) -> Void)?
-    var onAgentCursorUpdated: (@Sendable (_ event: HostAgentCursorEvent) -> Void)?
-    var onAppearanceUpdated: (@Sendable (_ event: HostAppearanceUpdatedEvent) -> Void)?
-    var onKeybindingsUpdated: (@Sendable (_ event: HostKeybindingsUpdatedEvent) -> Void)?
-    var onSignInChanged: (@Sendable (_ event: HostSignInChangedEvent) -> Void)?
-    var onLiveViewRemoteChanged: (@Sendable (_ event: HostLiveViewRemoteChangedEvent) -> Void)?
-    var onStorageCleanupUpdated: (@Sendable (_ event: HostStorageCleanupEvent) -> Void)?
+    // Lock-guarded R-19C exhaustive 85-HostFrame + U-P1-5 typed live HostFrame callbacks.
+    var onHostFrameRouted: (@Sendable (_ event: NormalizedHostFrameEvent) -> Void)? {
+        get { lock.withLock { _onHostFrameRouted } }
+        set { lock.withLock { _onHostFrameRouted = newValue } }
+    }
+    var onThreadUsageUpdated: (@Sendable (_ event: HostThreadUsageEvent) -> Void)? {
+        get { lock.withLock { _onThreadUsageUpdated } }
+        set { lock.withLock { _onThreadUsageUpdated = newValue } }
+    }
+    var onPromptSuggestionUpdated: (@Sendable (_ environmentID: String, _ threadID: String, _ suggestion: ThreadPromptSuggestion?) -> Void)? {
+        get { lock.withLock { _onPromptSuggestionUpdated } }
+        set { lock.withLock { _onPromptSuggestionUpdated = newValue } }
+    }
+    var onThreadGroupsUpdated: (@Sendable (_ event: HostThreadGroupsEvent) -> Void)? {
+        get { lock.withLock { _onThreadGroupsUpdated } }
+        set { lock.withLock { _onThreadGroupsUpdated = newValue } }
+    }
+    var onAttentionUpdated: (@Sendable (_ event: HostAttentionEvent) -> Void)? {
+        get { lock.withLock { _onAttentionUpdated } }
+        set { lock.withLock { _onAttentionUpdated = newValue } }
+    }
+    var onHistoryBackfillReceived: (@Sendable (_ event: HostHistoryBackfillEvent) -> Void)? {
+        get { lock.withLock { _onHistoryBackfillReceived } }
+        set { lock.withLock { _onHistoryBackfillReceived = newValue } }
+    }
+    var onAgentCursorUpdated: (@Sendable (_ event: HostAgentCursorEvent) -> Void)? {
+        get { lock.withLock { _onAgentCursorUpdated } }
+        set { lock.withLock { _onAgentCursorUpdated = newValue } }
+    }
+    var onAppearanceUpdated: (@Sendable (_ event: HostAppearanceUpdatedEvent) -> Void)? {
+        get { lock.withLock { _onAppearanceUpdated } }
+        set { lock.withLock { _onAppearanceUpdated = newValue } }
+    }
+    var onKeybindingsUpdated: (@Sendable (_ event: HostKeybindingsUpdatedEvent) -> Void)? {
+        get { lock.withLock { _onKeybindingsUpdated } }
+        set { lock.withLock { _onKeybindingsUpdated = newValue } }
+    }
+    var onSignInChanged: (@Sendable (_ event: HostSignInChangedEvent) -> Void)? {
+        get { lock.withLock { _onSignInChanged } }
+        set { lock.withLock { _onSignInChanged = newValue } }
+    }
+    var onLiveViewRemoteChanged: (@Sendable (_ event: HostLiveViewRemoteChangedEvent) -> Void)? {
+        get { lock.withLock { _onLiveViewRemoteChanged } }
+        set { lock.withLock { _onLiveViewRemoteChanged = newValue } }
+    }
+    var onStorageCleanupUpdated: (@Sendable (_ event: HostStorageCleanupEvent) -> Void)? {
+        get { lock.withLock { _onStorageCleanupUpdated } }
+        set { lock.withLock { _onStorageCleanupUpdated = newValue } }
+    }
 
     var onPhoneAlert: (@Sendable (_ environmentID: String, _ socketID: String, _ event: HostPhoneAlertEvent) -> Void)? {
         get { lock.withLock { _onPhoneAlert } }
@@ -521,16 +570,20 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
             threadRequestTargetsByID = threadRequestTargetsByID.filter { $0.value.environmentID != environmentID }
             threadRequestTargetOrder.removeAll { threadRequestTargetsByID[$0] == nil }
             threadUsageByEnvAndThread.removeValue(forKey: environmentID)
-            for key in Array(threadUsageByEnvAndThread.keys) {
-                let filtered = (threadUsageByEnvAndThread[key] ?? [:]).filter { $0.value.environmentID != environmentID }
-                if filtered.isEmpty { threadUsageByEnvAndThread.removeValue(forKey: key) } else { threadUsageByEnvAndThread[key] = filtered }
+            for key in threadUsageByEnvAndThread.keys {
+                if var map = threadUsageByEnvAndThread[key] {
+                    map.removeAll { _, ev in ev.environmentID == environmentID }
+                    threadUsageByEnvAndThread[key] = map.isEmpty ? nil : map
+                }
             }
             threadGroupsByEnv.removeValue(forKey: environmentID)
             attentionByEnv.removeValue(forKey: environmentID)
             agentCursorByEnvAndThread.removeValue(forKey: environmentID)
-            for key in Array(agentCursorByEnvAndThread.keys) {
-                let filtered = (agentCursorByEnvAndThread[key] ?? [:]).filter { $0.value.environmentID != environmentID }
-                if filtered.isEmpty { agentCursorByEnvAndThread.removeValue(forKey: key) } else { agentCursorByEnvAndThread[key] = filtered }
+            for key in agentCursorByEnvAndThread.keys {
+                if var map = agentCursorByEnvAndThread[key] {
+                    map.removeAll { _, ev in ev.environmentID == environmentID }
+                    agentCursorByEnvAndThread[key] = map.isEmpty ? nil : map
+                }
             }
             appearanceByEnv.removeValue(forKey: environmentID)
             storageCleanupByEnv.removeValue(forKey: environmentID)

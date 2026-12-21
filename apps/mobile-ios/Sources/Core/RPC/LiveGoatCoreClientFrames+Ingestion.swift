@@ -17,12 +17,12 @@ extension LiveGoatCoreClientFrames {
             root = parsed
         }
         guard let frameType = root["type"] as? String else { return }
-        let routed = HostFrameRouter.route(rawJSON: rawJSON, preParsedRoot: root, environmentID: environmentID, socketID: socketID)
         onInboundActivity?(environmentID)
         if let stale = fleetPages.checkStaleCardsSubID(frameType: frameType, root: root, environmentID: environmentID), stale.shouldIgnore {
             if let subToUnsub = stale.subIDToUnsubscribe { onFleetPageOneShotCompleted?(environmentID, socketID, subToUnsub) }
             return
         }
+        let routed = HostFrameRouter.route(rawJSON: rawJSON, preParsedRoot: root, environmentID: environmentID, socketID: socketID)
         if frameType != "phone_hello" {
             memory.handle(frameType, root: root, environmentID: environmentID, socketID: socketID)
             livePreview.handleFrame(frameType, root: root, environmentID: environmentID)
@@ -131,14 +131,15 @@ extension LiveGoatCoreClientFrames {
         case "temporary_web_session_alert":
             handleTemporaryWebSessionAlertFrame(root, environmentID: environmentID)
         case "prompt_suggestion":
-            handlePromptSuggestionFrame(root, environmentID: environmentID)
             if let (targetEnv, rawThreadID) = Self.extractThreadFrameTarget(from: root, environmentID: environmentID) {
-                let rawSuggestion = root["suggestion"]
-                if rawSuggestion == nil || rawSuggestion is NSNull {
-                    onPromptSuggestionUpdated?(targetEnv, rawThreadID, nil)
-                } else if let dict = rawSuggestion as? [String: Any], let parsed = ThreadPromptSuggestion.parse(from: dict) {
-                    onPromptSuggestionUpdated?(targetEnv, rawThreadID, parsed)
+                let before = promptSuggestionStore.suggestion(environmentID: targetEnv, threadID: rawThreadID)
+                handlePromptSuggestionFrame(root, environmentID: environmentID)
+                let after = promptSuggestionStore.suggestion(environmentID: targetEnv, threadID: rawThreadID)
+                if after != before {
+                    onPromptSuggestionUpdated?(targetEnv, rawThreadID, after)
                 }
+            } else {
+                handlePromptSuggestionFrame(root, environmentID: environmentID)
             }
         case "error":
             let code = (root["code"] as? String) ?? "unknown", msg = (root["message"] as? String) ?? ""
