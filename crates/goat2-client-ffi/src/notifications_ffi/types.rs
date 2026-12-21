@@ -1,10 +1,11 @@
 use std::fmt;
 
 use goat2_client_core::notifications::{
-    DismissDirective, IncomingNotification, LiveActivityInput, NotificationActionKind,
-    NotificationCategory, NotificationDecision, NotificationDecisionReason, NotificationError,
-    NotificationSource, NotificationTap, ProjectedLiveActivity, ProjectedNotification,
-    PushPlatform, PushRegistrationKey, PushRegistrationRecord, RegisterPushInput, TapRouteOutcome,
+    CanonicalPushRoute, DismissDirective, IncomingNotification, LiveActivityInput,
+    NormalizedPushNotification, NotificationActionKind, NotificationCategory, NotificationDecision,
+    NotificationDecisionReason, NotificationError, NotificationSource, NotificationTap,
+    ProjectedLiveActivity, ProjectedNotification, PushPlatform, PushRegistrationKey,
+    PushRegistrationRecord, RegisterPushInput, TapRouteOutcome,
 };
 
 use crate::core_platform_ffi::{FfiDeepLinkTarget, FfiNotificationPrivacyMode};
@@ -449,6 +450,216 @@ impl From<FfiNotificationTap> for NotificationTap {
             thread_id: value.thread_id,
             bot_id: value.bot_id,
             request_id: value.request_id,
+        }
+    }
+}
+
+/// Canonical push notification & deep-link route exported across UniFFI for iOS & Android.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiCanonicalPushRoute {
+    Thread {
+        environment_id: Option<String>,
+        machine_id: Option<String>,
+        thread_id: String,
+        message_id: Option<String>,
+    },
+    Bot {
+        environment_id: Option<String>,
+        machine_id: Option<String>,
+        bot_id: Option<String>,
+        thread_id: Option<String>,
+    },
+    Decision {
+        environment_id: Option<String>,
+        machine_id: Option<String>,
+        decision_id: Option<String>,
+        request_id: Option<String>,
+        thread_id: Option<String>,
+    },
+    Handoff {
+        environment_id: Option<String>,
+        machine_id: Option<String>,
+        handoff_id: Option<String>,
+        thread_id: Option<String>,
+    },
+    PullRequest {
+        environment_id: Option<String>,
+        machine_id: Option<String>,
+        repository: Option<String>,
+        number: Option<u64>,
+        host: Option<String>,
+        thread_id: Option<String>,
+    },
+    Artifact {
+        environment_id: Option<String>,
+        machine_id: Option<String>,
+        artifact_id: String,
+        thread_id: Option<String>,
+    },
+    Inbox {
+        environment_id: Option<String>,
+        machine_id: Option<String>,
+        filter: Option<String>,
+    },
+    Pairing {
+        invite_code: Option<String>,
+        relay_hint: Option<String>,
+    },
+    Settings {
+        section: Option<String>,
+    },
+    SilentDismiss {
+        environment_id: Option<String>,
+        machine_id: Option<String>,
+        thread_id: Option<String>,
+        request_id: Option<String>,
+        badge_count: Option<u32>,
+    },
+    Ignore {
+        reason: String,
+    },
+}
+
+/// Complete normalized push notification metadata + canonical route across UniFFI.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiNormalizedPushNotification {
+    pub platform: Option<FfiPushPlatform>,
+    pub event_id: Option<String>,
+    pub kind: Option<String>,
+    pub environment_id: Option<String>,
+    pub machine_id: Option<String>,
+    pub thread_id: Option<String>,
+    pub bot_id: Option<String>,
+    pub request_id: Option<String>,
+    pub badge_count: Option<u32>,
+    pub route: FfiCanonicalPushRoute,
+    pub canonical_path: Option<String>,
+}
+
+impl From<CanonicalPushRoute> for FfiCanonicalPushRoute {
+    fn from(value: CanonicalPushRoute) -> Self {
+        match value {
+            CanonicalPushRoute::Thread {
+                environment_id,
+                machine_id,
+                thread_id,
+                message_id,
+            } => Self::Thread {
+                environment_id,
+                machine_id,
+                thread_id,
+                message_id,
+            },
+            CanonicalPushRoute::Bot {
+                environment_id,
+                machine_id,
+                bot_id,
+                thread_id,
+            } => Self::Bot {
+                environment_id,
+                machine_id,
+                bot_id,
+                thread_id,
+            },
+            CanonicalPushRoute::Decision {
+                environment_id,
+                machine_id,
+                decision_id,
+                request_id,
+                thread_id,
+            } => Self::Decision {
+                environment_id,
+                machine_id,
+                decision_id,
+                request_id,
+                thread_id,
+            },
+            CanonicalPushRoute::Handoff {
+                environment_id,
+                machine_id,
+                handoff_id,
+                thread_id,
+            } => Self::Handoff {
+                environment_id,
+                machine_id,
+                handoff_id,
+                thread_id,
+            },
+            CanonicalPushRoute::PullRequest {
+                environment_id,
+                machine_id,
+                repository,
+                number,
+                host,
+                thread_id,
+            } => Self::PullRequest {
+                environment_id,
+                machine_id,
+                repository,
+                number,
+                host,
+                thread_id,
+            },
+            CanonicalPushRoute::Artifact {
+                environment_id,
+                machine_id,
+                artifact_id,
+                thread_id,
+            } => Self::Artifact {
+                environment_id,
+                machine_id,
+                artifact_id,
+                thread_id,
+            },
+            CanonicalPushRoute::Inbox {
+                environment_id,
+                machine_id,
+                filter,
+            } => Self::Inbox {
+                environment_id,
+                machine_id,
+                filter,
+            },
+            CanonicalPushRoute::Pairing {
+                invite_code,
+                relay_hint,
+            } => Self::Pairing {
+                invite_code,
+                relay_hint,
+            },
+            CanonicalPushRoute::Settings { section } => Self::Settings { section },
+            CanonicalPushRoute::SilentDismiss {
+                environment_id,
+                machine_id,
+                thread_id,
+                request_id,
+                badge_count,
+            } => Self::SilentDismiss {
+                environment_id,
+                machine_id,
+                thread_id,
+                request_id,
+                badge_count,
+            },
+            CanonicalPushRoute::Ignore { reason } => Self::Ignore { reason },
+        }
+    }
+}
+
+impl From<NormalizedPushNotification> for FfiNormalizedPushNotification {
+    fn from(value: NormalizedPushNotification) -> Self {
+        Self {
+            platform: value.platform.map(Into::into),
+            event_id: value.event_id,
+            kind: value.kind,
+            environment_id: value.environment_id,
+            machine_id: value.machine_id,
+            thread_id: value.thread_id,
+            bot_id: value.bot_id,
+            request_id: value.request_id,
+            badge_count: value.badge_count,
+            route: value.route.into(),
+            canonical_path: value.canonical_path,
         }
     }
 }

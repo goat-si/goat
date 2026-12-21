@@ -5,6 +5,11 @@ use serde::{Deserialize, Serialize};
 use crate::links::{DeepLinkTarget, validate_target};
 use crate::preferences::NotificationPrivacyMode;
 
+pub use super::push_normalizer::{
+    CanonicalPushRoute, MAX_PUSH_PAYLOAD_BYTES, NormalizedPushNotification,
+    normalize_push_payload_json, normalize_push_payload_map,
+};
+
 use super::{
     DismissDirective, IncomingNotification, LiveActivityInput, NotificationActionKind,
     NotificationCategory, NotificationDecision, NotificationDecisionReason, NotificationError,
@@ -492,7 +497,7 @@ impl NotificationCoordinator {
     }
 }
 
-fn canonicalize_id(field: &str, raw: &str) -> Result<String, NotificationError> {
+pub(super) fn canonicalize_id(field: &str, raw: &str) -> Result<String, NotificationError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 256 {
         return Err(NotificationError::InvalidPayload {
@@ -504,10 +509,16 @@ fn canonicalize_id(field: &str, raw: &str) -> Result<String, NotificationError> 
         || trimmed.contains('\\')
         || trimmed == "."
         || trimmed == ".."
+        || has_residual_path_escape(trimmed)
     {
         return Err(NotificationError::InvalidPayload {
             reason: format!("`{field}` contains forbidden characters"),
         });
     }
     Ok(trimmed.to_owned())
+}
+
+pub(super) fn has_residual_path_escape(raw: &str) -> bool {
+    let lower = raw.to_ascii_lowercase();
+    lower.contains("%2e") || lower.contains("%2f") || lower.contains("%5c")
 }

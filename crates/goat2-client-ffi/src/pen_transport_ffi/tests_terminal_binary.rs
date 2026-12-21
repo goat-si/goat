@@ -369,6 +369,7 @@ fn terminal_binary_grant_enforces_schema_binary_mutual_exclusion_and_malformed_c
         &term3,
         "s",
         false,
+        false,
         b"T1\x01\x00short",
         &PassThroughBinaryProcessor,
     );
@@ -397,6 +398,7 @@ fn terminal_binary_grant_enforces_schema_binary_mutual_exclusion_and_malformed_c
         &term3,
         "s",
         false,
+        false,
         &bad_utf8,
         &PassThroughBinaryProcessor,
     );
@@ -414,6 +416,7 @@ fn terminal_binary_grant_enforces_schema_binary_mutual_exclusion_and_malformed_c
         &term3,
         "s",
         false,
+        false,
         b"XX1234",
         &PassThroughBinaryProcessor,
     );
@@ -430,6 +433,7 @@ fn terminal_binary_grant_enforces_schema_binary_mutual_exclusion_and_malformed_c
         &mut neg3,
         &term3,
         "s",
+        false,
         false,
         b"Z1\x00\x00test",
         &PassThroughBinaryProcessor,

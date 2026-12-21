@@ -1,18 +1,20 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use goat2_client_core::notifications::{
-    NotificationCoordinator, project_live_activity, project_notification_prepared,
+    NotificationCoordinator, normalize_push_payload_json as core_normalize_push_payload_json,
+    normalize_push_payload_map as core_normalize_push_payload_map, project_live_activity,
+    project_notification_prepared,
 };
 
 use crate::core_platform_ffi::{FfiDeepLinkTarget, FfiNotificationPrivacyMode};
 
 use super::types::{
     FfiDismissDirective, FfiIncomingNotification, FfiLiveActivityDecision, FfiLiveActivityInput,
-    FfiNotificationActionKind, FfiNotificationDecision, FfiNotificationError, FfiNotificationTap,
-    FfiPushRegistrationOutcome, FfiPushRegistrationRecord, FfiRegisterPushInput,
-    FfiTapRouteOutcome,
+    FfiNormalizedPushNotification, FfiNotificationActionKind, FfiNotificationDecision,
+    FfiNotificationError, FfiNotificationTap, FfiPushPlatform, FfiPushRegistrationOutcome,
+    FfiPushRegistrationRecord, FfiRegisterPushInput, FfiTapRouteOutcome,
 };
 
 fn lock_guard<T>(mutex: &Mutex<T>) -> Result<MutexGuard<'_, T>, FfiNotificationError> {
@@ -222,4 +224,50 @@ impl NotificationCoordinatorHandle {
             Ok(())
         })
     }
+
+    pub fn normalize_push_payload_json(
+        &self,
+        platform: Option<FfiPushPlatform>,
+        payload_json: String,
+    ) -> Result<FfiNormalizedPushNotification, FfiNotificationError> {
+        normalize_push_payload_json(platform, payload_json)
+    }
+
+    pub fn normalize_push_payload_map(
+        &self,
+        platform: Option<FfiPushPlatform>,
+        entries: HashMap<String, String>,
+    ) -> Result<FfiNormalizedPushNotification, FfiNotificationError> {
+        normalize_push_payload_map(platform, entries)
+    }
+}
+
+/// Normalizes a raw APNs or FCM JSON push payload into one canonical route enum.
+#[uniffi::export]
+pub fn normalize_push_payload_json(
+    platform: Option<FfiPushPlatform>,
+    payload_json: String,
+) -> Result<FfiNormalizedPushNotification, FfiNotificationError> {
+    run_contained(|| {
+        core_normalize_push_payload_json(platform.map(Into::into), &payload_json)
+            .map(Into::into)
+            .map_err(Into::into)
+    })
+}
+
+/// Normalizes a flat string key-value push payload (e.g. FCM `RemoteMessage.data`) into one
+/// canonical route enum.
+#[uniffi::export]
+pub fn normalize_push_payload_map(
+    platform: Option<FfiPushPlatform>,
+    entries: HashMap<String, String>,
+) -> Result<FfiNormalizedPushNotification, FfiNotificationError> {
+    run_contained(|| {
+        core_normalize_push_payload_map(
+            platform.map(Into::into),
+            entries.iter().map(|(k, v)| (k.as_str(), v.as_str())),
+        )
+        .map(Into::into)
+        .map_err(Into::into)
+    })
 }

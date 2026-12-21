@@ -18,12 +18,14 @@ mod tests;
 
 pub use goat2_client_core::notifications::NotificationError;
 
-pub use handle::NotificationCoordinatorHandle;
+pub use handle::{
+    NotificationCoordinatorHandle, normalize_push_payload_json, normalize_push_payload_map,
+};
 pub use types::{
-    FfiDismissDirective, FfiIncomingNotification, FfiLiveActivityDecision, FfiLiveActivityInput,
-    FfiNotificationActionKind, FfiNotificationCategory, FfiNotificationDecision,
-    FfiNotificationDecisionReason, FfiNotificationError, FfiNotificationSource, FfiNotificationTap,
-    FfiProjectedLiveActivity, FfiProjectedNotification, FfiPushPlatform, FfiPushRegistrationKey,
-    FfiPushRegistrationOutcome, FfiPushRegistrationRecord, FfiRegisterPushInput,
-    FfiTapRouteOutcome,
+    FfiCanonicalPushRoute, FfiDismissDirective, FfiIncomingNotification, FfiLiveActivityDecision,
+    FfiLiveActivityInput, FfiNormalizedPushNotification, FfiNotificationActionKind,
+    FfiNotificationCategory, FfiNotificationDecision, FfiNotificationDecisionReason,
+    FfiNotificationError, FfiNotificationSource, FfiNotificationTap, FfiProjectedLiveActivity,
+    FfiProjectedNotification, FfiPushPlatform, FfiPushRegistrationKey, FfiPushRegistrationOutcome,
+    FfiPushRegistrationRecord, FfiRegisterPushInput, FfiTapRouteOutcome,
 };

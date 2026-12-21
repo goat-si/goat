@@ -28,6 +28,7 @@ fn make_active_slot(
         socket_id: id.into(),
         generation: 1,
         is_speech: false,
+        is_device_stream: false,
         listener,
         phase: Mutex::new(SlotPhase::Active),
         path_kind: Mutex::new(PenPathKind::Direct),

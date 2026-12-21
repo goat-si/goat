@@ -14,11 +14,8 @@ use super::{
     PenTransportConfig, PenTransportError,
 };
 
-/// Whether `ws_path` is a speech route, read as Go reads it (`socket.go:335-352`: the request path, percent-decoded,
-/// without its query or fragment): only there may the app send raw PCM16, and inbound binary passes to the app.
-pub fn is_speech_route(ws_path: &str) -> bool {
+fn percent_decode_route_path(ws_path: &str) -> Option<Vec<u8>> {
     let path = ws_path.split(['?', '#']).next().unwrap_or_default();
-    // A malformed escape makes Go's parse fail (no socket at all); here it is simply no speech route.
     let mut decoded = Vec::with_capacity(path.len());
     let mut bytes = path.bytes();
     while let Some(b) = bytes.next() {
@@ -29,10 +26,59 @@ pub fn is_speech_route(ws_path: &str) -> bool {
         let hex = |c: Option<u8>| c.and_then(|c| (c as char).to_digit(16));
         match (hex(bytes.next()), hex(bytes.next())) {
             (Some(h), Some(l)) => decoded.push((h * 16 + l) as u8),
-            _ => return false,
+            _ => return None,
         }
     }
+    Some(decoded)
+}
+
+/// Whether `ws_path` is a speech route, read as Go reads it (`socket.go:335-352`: the request path, percent-decoded,
+/// without its query or fragment): only there may the app send raw PCM16, and inbound binary passes to the app.
+pub fn is_speech_route(ws_path: &str) -> bool {
+    let Some(decoded) = percent_decode_route_path(ws_path) else {
+        return false;
+    };
     decoded.starts_with(b"/ws/speech/")
+}
+
+/// Whether `ws_path` is a strict Live Voice v2 route (`/ws/speech/live/v2/<session_id>`),
+/// rejecting query/fragment, percent escapes, path traversal, or invalid session identifiers.
+pub fn is_live_voice_v2_route(ws_path: &str) -> bool {
+    if ws_path.contains('?') || ws_path.contains('#') || ws_path.contains('%') {
+        return false;
+    }
+    let Some(session_id) = ws_path.strip_prefix("/ws/speech/live/v2/") else {
+        return false;
+    };
+    !session_id.is_empty()
+        && session_id.len() <= 128
+        && session_id != "."
+        && session_id != ".."
+        && session_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+}
+
+/// Whether `ws_path` is a `/ws/device-stream` route (exact `/ws/device-stream` or
+/// `/ws/device-stream/...`, percent-decoded without query/fragment, rejecting traversal or control
+/// bytes): only there may binary device-preview frames pass through and device inputs be sent.
+pub fn is_device_stream_route(ws_path: &str) -> bool {
+    let Some(decoded) = percent_decode_route_path(ws_path) else {
+        return false;
+    };
+    if decoded
+        .iter()
+        .any(|&b| b <= 0x20 || b == 0x7f || b == b'\\')
+    {
+        return false;
+    }
+    let Ok(path_str) = std::str::from_utf8(&decoded) else {
+        return false;
+    };
+    if path_str.split('/').any(|seg| seg == ".." || seg == ".") {
+        return false;
+    }
+    path_str == "/ws/device-stream" || path_str.starts_with("/ws/device-stream/")
 }
 
 /// The production `client_ws.zstd/1` decoder of Rust Pen sockets ([crate::zstd_bridge::decode_z1]): a granted `Z1`
