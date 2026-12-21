@@ -7,10 +7,11 @@ use super::coordinator::{
     ConnectionSupervisor, candidates_from_catalog, validate_route_candidates,
 };
 use super::events::{
-    RouteCandidate, SocketEventDisposition, SocketEvictionReason, SupervisorCommand,
+    RouteCandidate, SocketEventDisposition, SocketEvictionReason, SocketRole, SupervisorCommand,
     SupervisorEvent,
 };
 use super::governor::{DialReservation, GovernorEffects};
+use super::hub_failover::HubHealth;
 use super::route_race::{PlannedRaceLeg, RaceWinOutcome};
 use super::types::{CatalogHostEntry, PEN_OVER_CAP_CLOSE_CODE, RoutePreference, SupervisorError};
 
@@ -62,9 +63,12 @@ impl ConnectionSupervisor {
         self.absorb_effects(effects);
 
         if !can_dial {
+            self.sync_hub_failover_host_state(environment_id, now_ms);
             return Ok(Vec::new());
         }
-        self.launch_race_for_host(environment_id, resolved, now_ms)
+        let ids = self.launch_race_for_host(environment_id, resolved, now_ms)?;
+        self.sync_hub_failover_host_state(environment_id, now_ms);
+        Ok(ids)
     }
 
     /// Explicitly disconnect `environment_id` and cancel/close all fenced sockets.
@@ -85,6 +89,7 @@ impl ConnectionSupervisor {
         self.governor
             .on_disconnect_requested(environment_id, &mut effects);
         self.absorb_effects(effects);
+        self.sync_hub_failover_host_state(environment_id, self.last_now_ms);
         Ok(())
     }
 
@@ -105,6 +110,8 @@ impl ConnectionSupervisor {
         }
         self.governor.on_host_revoked(environment_id, &mut effects);
         self.absorb_effects(effects);
+        self.interest_folder.on_host_removed(environment_id);
+        self.sync_hub_failover_catalog(self.last_now_ms);
         Ok(())
     }
 
@@ -233,6 +240,9 @@ impl ConnectionSupervisor {
                     route_kind: candidate.route_kind,
                     rtt_ms: measured_rtt_ms.or(candidate.rtt_estimate_ms),
                 });
+                if self.hub_failover_enabled {
+                    let _ = self.report_hub_health(environment_id, HubHealth::Healthy, now_ms);
+                }
                 SocketEventDisposition::Applied
             }
         }
@@ -251,6 +261,9 @@ impl ConnectionSupervisor {
             return SocketEventDisposition::StaleDropped;
         }
         self.governor.on_activity(environment_id, socket_id, now_ms);
+        let route_kind = self.effective_route_kind_for(environment_id);
+        self.interest_folder
+            .on_direct_activity(environment_id, route_kind, now_ms);
         SocketEventDisposition::Applied
     }
 
@@ -318,6 +331,7 @@ impl ConnectionSupervisor {
                     .record_fast_failover_drop(environment_id, now_ms);
                 self.failovers_triggered = self.failovers_triggered.saturating_add(1);
                 self.emit_dial_legs(environment_id, vec![leg], false, now_ms);
+                self.sync_hub_failover_host_state(environment_id, now_ms);
                 return SocketEventDisposition::Applied;
             }
         }
@@ -331,6 +345,7 @@ impl ConnectionSupervisor {
             &mut effects,
         );
         self.absorb_effects(effects);
+        self.sync_hub_failover_host_state(environment_id, now_ms);
         SocketEventDisposition::Applied
     }
 
@@ -342,6 +357,7 @@ impl ConnectionSupervisor {
         let due_redials = self.governor.tick(now_ms, &mut effects);
         self.absorb_effects(effects);
         self.schedule_ranked_eligible_hosts(due_redials, now_ms);
+        self.tick_hub_failover_and_interest(now_ms);
     }
 
     /// Walk ranked eligible hosts and launch races only into currently free slots, so an
@@ -579,6 +595,16 @@ impl ConnectionSupervisor {
             }
         }
         for event in effects.events {
+            if let SupervisorEvent::SocketEvicted {
+                ref environment_id,
+                role: SocketRole::Direct,
+                reason,
+                ..
+            } = event
+                && !matches!(reason, SocketEvictionReason::Replaced)
+            {
+                self.interest_folder.on_peer_evicted(environment_id);
+            }
             self.events.push(event);
         }
     }
