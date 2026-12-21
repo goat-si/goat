@@ -175,14 +175,23 @@ pub trait SchemaHook: Send + Sync {
 
     /// Applies DDL inside an already-open `BEGIN IMMEDIATE` transaction when `user_version == 0`.
     fn apply_schema(&self, conn: &Connection) -> Result<(), CacheError>;
+
+    /// Migrates an existing sibling database from `from_version` (`1 <= from_version < schema_version()`)
+    /// to `schema_version()` inside an already-open `BEGIN IMMEDIATE` transaction.
+    ///
+    /// Default implementation fails closed with `CacheError::UnsupportedSchema(from_version)`.
+    fn migrate_schema(&self, _conn: &Connection, from_version: i64) -> Result<(), CacheError> {
+        Err(CacheError::UnsupportedSchema(from_version))
+    }
 }
 
 /// Ensures a sibling SQLite connection is initialized to `hook.schema_version()`.
 ///
 /// Matches `store::ensure_schema` locking semantics: an already-initialized database only runs a
 /// read `PRAGMA user_version` check and takes no write lock; a fresh database (`user_version == 0`)
-/// initializes inside a single `BEGIN IMMEDIATE` transaction with double-checked version validation
-/// and read-back verification against SQLite's signed 32-bit `user_version` slot (`1..=i32::MAX`).
+/// or an older supported schema (`1 <= user_version < target`) initializes/migrates inside a single
+/// `BEGIN IMMEDIATE` transaction with double-checked version validation and read-back verification
+/// against SQLite's signed 32-bit `user_version` slot (`1..=i32::MAX`).
 pub fn ensure_sibling_schema(conn: &Connection, hook: &dyn SchemaHook) -> Result<i64, CacheError> {
     let target = hook.schema_version();
     if !(1..=MAX_SIBLING_SCHEMA_VERSION).contains(&target) {
@@ -193,12 +202,23 @@ pub fn ensure_sibling_schema(conn: &Connection, hook: &dyn SchemaHook) -> Result
     let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     match version {
         v if v == target => Ok(v),
-        0 => {
+        v if v == 0 || (1..target).contains(&v) => {
             let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
             let current: i64 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
             match current {
                 0 => {
                     hook.apply_schema(&tx)?;
+                    tx.pragma_update(None, "user_version", target)?;
+                    let persisted: i64 =
+                        tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+                    if persisted != target {
+                        return Err(CacheError::UnsupportedSchema(persisted));
+                    }
+                    tx.commit()?;
+                    Ok(persisted)
+                }
+                v if (1..target).contains(&v) => {
+                    hook.migrate_schema(&tx, v)?;
                     tx.pragma_update(None, "user_version", target)?;
                     let persisted: i64 =
                         tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
