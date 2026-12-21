@@ -38,6 +38,10 @@ public struct ThreadLaunchPageTarget: Sendable, Equatable, Hashable {
     /// Monotonic pager instance / reconnect generation so auto-read re-arms cleanly on reconnect/reset.
     public let pagerGeneration: UInt64
     public let parentID: String
+    /// Optional machine/environment ID owning `parentID` (used when dispatching remote `children` fetches).
+    public let machineID: String?
+    /// Opaque `before` cursor returned by the host's last `card_page` for this launcher (nil for page 1).
+    public let beforeCursor: String?
     /// Remaining children held back by the host for this launcher.
     public let unsent: Int
     /// Authoritative host total for this launcher (`page.totalCount`), nil when legacy host omits it.
@@ -50,6 +54,8 @@ public struct ThreadLaunchPageTarget: Sendable, Equatable, Hashable {
     public init(
         pagerGeneration: UInt64 = 0,
         parentID: String,
+        machineID: String? = nil,
+        beforeCursor: String? = nil,
         unsent: Int,
         hostTotal: Int? = nil,
         crossMachineLaunchChildren: Bool = false,
@@ -58,11 +64,27 @@ public struct ThreadLaunchPageTarget: Sendable, Equatable, Hashable {
     ) {
         self.pagerGeneration = pagerGeneration
         self.parentID = parentID
+        self.machineID = machineID
+        self.beforeCursor = beforeCursor
         self.unsent = max(0, unsent)
         self.hostTotal = hostTotal.map { max(0, $0) }
         self.crossMachineLaunchChildren = crossMachineLaunchChildren
         self.loading = loading
         self.failed = failed
+    }
+
+    public func withStatus(loading: Bool, failed: Bool) -> ThreadLaunchPageTarget {
+        ThreadLaunchPageTarget(
+            pagerGeneration: pagerGeneration,
+            parentID: parentID,
+            machineID: machineID,
+            beforeCursor: beforeCursor,
+            unsent: unsent,
+            hostTotal: hostTotal,
+            crossMachineLaunchChildren: crossMachineLaunchChildren,
+            loading: loading,
+            failed: failed
+        )
     }
 }
 

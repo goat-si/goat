@@ -85,9 +85,12 @@ public enum ThreadListPartition {
         let live = input.threads.filter {
             !$0.isArchived
                 && $0.sideChatOfThreadID == nil
-                && !(query.isEmpty && $0.isHiddenLineageChild)
+                && !(query.isEmpty && $0.isHiddenLineageChild && !isActiveLocalSubagent($0, lifecycle: lifecycle))
                 && !hiddenBotIDs.contains($0.id)
         }
+        let hiddenSubagentOwners = query.isEmpty
+            ? hiddenSubagentOwnerMap(from: input.threads, visibleIDs: Set(live.map(\.id)))
+            : [:]
         let scoped = live.filter { thread in
             if let machineID = input.machineID, thread.machineID != machineID { return false }
             if let project = input.projectName {
@@ -135,7 +138,7 @@ public enum ThreadListPartition {
             return .active
         }
 
-        let hasAnyThreads = !live.isEmpty || !runningBotThreads.isEmpty
+        let hasAnyThreads = live.contains { !$0.isHiddenLineageChild } || !runningBotThreads.isEmpty
 
         if !query.isEmpty {
             return searchLayout(scoped: scoped, query: query, input: input, section: { section($0, lift: nil) }, hasAny: hasAnyThreads)
@@ -147,12 +150,23 @@ public enum ThreadListPartition {
         let (listed, launchedJoins) = joinFoldableDescendants(
             scoped: scoped,
             allLive: live,
-            hasScopeFilter: input.machineID != nil || input.projectName != nil
+            hasScopeFilter: input.machineID != nil || input.projectName != nil,
+            hiddenSubagentOwners: hiddenSubagentOwners
         )
-        let fold = foldChildren(listed: listed, state: state, lifecycle: lifecycle)
-        let roots = launchedJoins.isEmpty
-            ? fold.roots
-            : fold.roots.filter { !launchedJoins.contains($0.id) }
+        let fold = foldChildren(
+            listed: listed,
+            state: state,
+            lifecycle: lifecycle,
+            hiddenSubagentOwners: hiddenSubagentOwners
+        )
+        let roots = fold.roots.filter { root in
+            if !launchedJoins.isEmpty && launchedJoins.contains(root.id) {
+                return false
+            }
+            // Active local subagents participate in folding under their parent, but an orphaned
+            // subagent whose parent is not listed must never leak into top-level browse roots.
+            return !root.isHiddenLineageChild
+        }
 
         func effectiveLift(for parentID: String) -> LaunchLift? {
             let loadedLift = fold.liftByID[parentID]
@@ -297,14 +311,19 @@ public enum ThreadListPartition {
             guard hasGroup else { return }
 
             let expanded = isGroupExpanded(thread.id)
+            let isLoading = input.loadingLaunchGroupParentIDs.contains(thread.id) || (launchPage?.loading == true)
+            let isFailed = !isLoading && (input.failedLaunchGroupParentIDs.contains(thread.id) || (launchPage?.failed == true))
             items.append(.launchGroup(ThreadListLaunchGroupModel(
                 parentID: thread.id,
+                machineID: thread.machineID,
                 depth: depth,
                 summary: resolved.summary,
                 expanded: expanded,
                 loadedCount: children.count,
                 unsentCount: resolved.resolvedUnsent,
-                onRoute: routeAncestorSet.contains(thread.id)
+                onRoute: routeAncestorSet.contains(thread.id),
+                isLoading: isLoading,
+                isFailed: isFailed
             )))
             guard expanded else { return }
 
@@ -331,8 +350,22 @@ public enum ThreadListPartition {
                     into: &items
                 )
             }
-            if groupLayout.hiddenCount > 0 {
-                items.append(.launchMore(parentID: thread.id, depth: depth, hidden: groupLayout.hiddenCount))
+            if groupLayout.shown.isEmpty {
+                if isLoading {
+                    items.append(.launchStatus(parentID: thread.id, machineID: thread.machineID, depth: depth, state: .loading))
+                } else if isFailed {
+                    items.append(.launchStatus(parentID: thread.id, machineID: thread.machineID, depth: depth, state: .failed))
+                } else if groupLayout.hiddenCount > 0 {
+                    items.append(.launchMore(parentID: thread.id, depth: depth, hidden: groupLayout.hiddenCount))
+                } else if resolved.summary.count > 0 {
+                    items.append(.launchStatus(parentID: thread.id, machineID: thread.machineID, depth: depth, state: .syncing))
+                }
+            } else if groupLayout.hiddenCount > 0 {
+                if isLoading {
+                    items.append(.launchStatus(parentID: thread.id, machineID: thread.machineID, depth: depth, state: .loading))
+                } else {
+                    items.append(.launchMore(parentID: thread.id, depth: depth, hidden: groupLayout.hiddenCount))
+                }
             }
         }
 

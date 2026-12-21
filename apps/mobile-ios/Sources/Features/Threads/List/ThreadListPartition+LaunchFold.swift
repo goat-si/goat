@@ -4,13 +4,67 @@ extension ThreadListPartition {
 
     // MARK: - O(N) Single-Pass Parent-Child Folding
 
+    /// True when a local `parent.threadId` subagent (`task.create` / `thread.start`) is actively
+    /// running, waiting, requesting user attention, or hosting an active nested child, so it folds
+    /// cleanly under its parent row instead of leaving an empty void under `v 1 thread · 1 running`.
+    /// Idle/finished local subagents stay hidden so they never fabricate phantom groups or inflate
+    /// launched-child totals (Build 17 C-Gate R1 P0-1).
+    static func isActiveLocalSubagent(
+        _ thread: ThreadSummary,
+        lifecycle: ThreadListLifecycleSnapshot = .empty
+    ) -> Bool {
+        guard thread.sideChatOfThreadID == nil,
+              let directParent = thread.parentThreadID,
+              !directParent.isEmpty,
+              thread.lineageRelationship?.lowercased() == "subagent" else {
+            return false
+        }
+        if [.approval, .input, .working, .waiting].contains(thread.status)
+            || thread.childCounts.running > 0
+            || thread.childCounts.needsYou > 0 {
+            return true
+        }
+        let life = lifecycle.lifecycle(for: thread.id)
+        return life.isWorking
+            || (life.isWaiting && thread.status == .ready)
+            || life.needsInput
+            || life.hasChildAttention
+    }
+
+    /// Maps each hidden idle local subagent (`"machineID\0rawID"`) to its parent (`"machineID\0rawParentID"`)
+    /// so threads launched by a hidden subagent fold under that subagent's first visible owner row
+    /// (RN `launchFold.ts:116-143` `resolveRow` parity).
+    static func hiddenSubagentOwnerMap(
+        from allThreads: [ThreadSummary],
+        visibleIDs: Set<String>
+    ) -> [String: String] {
+        var owners: [String: String] = [:]
+        for thread in allThreads where !thread.isArchived && thread.sideChatOfThreadID == nil {
+            guard !visibleIDs.contains(thread.id),
+                  thread.lineageRelationship?.lowercased() == "subagent" else { continue }
+            let rawParent = thread.parentThreadID ?? thread.lineageParentThreadID
+            guard let rawParent, !rawParent.isEmpty else { continue }
+            let ownKey = "\(thread.machineID)\u{0000}\(HostScopedThreadID.rawThreadID(from: thread.id))"
+            let parentEnv = HostScopedThreadID.environmentID(from: rawParent) ?? thread.machineID
+            let parentKey = "\(parentEnv)\u{0000}\(HostScopedThreadID.rawThreadID(from: rawParent))"
+            if ownKey != parentKey {
+                owners[ownKey] = parentKey
+            }
+        }
+        return owners
+    }
+
     struct ThreadLookupIndex {
         let byID: [String: ThreadSummary]
         let byMachineAndRaw: [String: String]
         /// Maps raw thread ID -> unique scoped thread ID, or `nil` when ambiguous across machines.
         let uniqueIDByRaw: [String: String?]
+        /// Maps hidden subagent `"machineID\0rawID"` -> parent `"machineID\0rawParentID"`.
+        let hiddenSubagentOwners: [String: String]
+        /// Maps raw hidden subagent ID -> unique `"machineID\0rawID"` key, or `nil` when ambiguous.
+        let uniqueHiddenKeyByRaw: [String: String?]
 
-        init(_ threads: [ThreadSummary]) {
+        init(_ threads: [ThreadSummary], hiddenSubagentOwners: [String: String] = [:]) {
             var idMap: [String: ThreadSummary] = [:]
             idMap.reserveCapacity(threads.count)
             var machineRawMap: [String: String] = [:]
@@ -32,9 +86,26 @@ extension ThreadListPartition {
                     rawMap[raw] = .some(thread.id)
                 }
             }
+            var hiddenRawMap: [String: String?] = [:]
+            if !hiddenSubagentOwners.isEmpty {
+                hiddenRawMap.reserveCapacity(hiddenSubagentOwners.count)
+                for hiddenKey in hiddenSubagentOwners.keys {
+                    guard let sep = hiddenKey.firstIndex(of: "\u{0000}") else { continue }
+                    let raw = String(hiddenKey[hiddenKey.index(after: sep)...])
+                    if let existing = hiddenRawMap[raw] {
+                        if existing != hiddenKey {
+                            hiddenRawMap[raw] = .some(nil)
+                        }
+                    } else {
+                        hiddenRawMap[raw] = .some(hiddenKey)
+                    }
+                }
+            }
             self.byID = idMap
             self.byMachineAndRaw = machineRawMap
             self.uniqueIDByRaw = rawMap
+            self.hiddenSubagentOwners = hiddenSubagentOwners
+            self.uniqueHiddenKeyByRaw = hiddenRawMap
         }
 
         func resolveCandidateParentID(for thread: ThreadSummary) -> String? {
@@ -43,11 +114,23 @@ extension ThreadListPartition {
             case .detached:
                 return nil
             case .parent(let targetRaw):
-                return resolveSameMachine(machineID: thread.machineID, rawID: targetRaw, excluding: thread.id)
+                let normalizedRaw = HostScopedThreadID.rawThreadID(from: targetRaw)
+                return resolveSameMachine(machineID: thread.machineID, rawID: normalizedRaw, excluding: thread.id)
             case .unspecified:
                 break
             }
+            return resolveNaturalLauncherParentID(for: thread, respectPinned: true)
+        }
 
+        /// Resolves the natural launcher parent ignoring `isPinned` and `.detached` so unfolded children
+        /// (pinned, detached, or escaped from snoozed/settled parents) can be subtracted from rollups
+        /// and `launch_pages` totals without double-counting (RN `unfoldedSummary`, PR #6838).
+        func resolveNaturalLauncherParentID(for thread: ThreadSummary) -> String? {
+            resolveNaturalLauncherParentID(for: thread, respectPinned: false)
+        }
+
+        private func resolveNaturalLauncherParentID(for thread: ThreadSummary, respectPinned: Bool) -> String? {
+            let pinnedFlag = respectPinned ? thread.isPinned : false
             if let origin = thread.launchOrigin {
                 let isSubagent = thread.parentThreadID != nil
                 if foldsUnderLauncherRow(
@@ -55,27 +138,17 @@ extension ThreadListPartition {
                     via: origin.via,
                     launcherEnvironmentID: origin.environmentID,
                     isSubagentLineage: isSubagent,
-                    pinned: thread.isPinned
+                    pinned: pinnedFlag
                 ) {
                     let rawOriginID = HostScopedThreadID.rawThreadID(from: origin.threadID)
-                    if let targetEnv = origin.environmentID, !targetEnv.isEmpty {
-                        if let exact = resolveSameMachine(machineID: targetEnv, rawID: rawOriginID, excluding: thread.id) {
-                            return exact
-                        }
-                        if let unique = uniqueIDByRaw[rawOriginID] ?? nil, unique != thread.id {
-                            return unique
-                        }
-                        return nil
-                    }
-                    if let local = resolveSameMachine(machineID: thread.machineID, rawID: rawOriginID, excluding: thread.id) {
-                        return local
-                    }
-                    // Cross-host `launchedBy` may omit `environmentId` (null); match unambiguous
-                    // parent thread ID across the fleet so launched children fold under their parent.
-                    if let unique = uniqueIDByRaw[rawOriginID] ?? nil, unique != thread.id {
-                        return unique
-                    }
-                    return nil
+                    let targetEnv = nonEmpty(origin.environmentID) ?? HostScopedThreadID.environmentID(from: origin.threadID)
+                    return resolveLauncherTarget(
+                        preferredMachineID: targetEnv,
+                        fallbackMachineID: thread.machineID,
+                        rawID: rawOriginID,
+                        excluding: thread.id,
+                        walkHiddenOwners: true
+                    )
                 }
             } else if let launchedBy = thread.launchedBy,
                       let parentRaw = thread.lineageParentThreadID,
@@ -85,18 +158,17 @@ extension ThreadListPartition {
                           via: thread.launchedByVia,
                           launcherEnvironmentID: thread.launchedByEnvironmentID,
                           isSubagentLineage: thread.parentThreadID != nil || thread.lineageRelationship?.lowercased() == "subagent",
-                          pinned: thread.isPinned
+                          pinned: pinnedFlag
                       ) {
-                if let targetEnv = thread.launchedByEnvironmentID, !targetEnv.isEmpty {
-                    if let exact = resolveSameMachine(machineID: targetEnv, rawID: parentRaw, excluding: thread.id) {
-                        return exact
-                    }
-                    if let unique = uniqueIDByRaw[parentRaw] ?? nil, unique != thread.id {
-                        return unique
-                    }
-                    return nil
-                }
-                return resolveSameMachine(machineID: thread.machineID, rawID: parentRaw, excluding: thread.id)
+                let rawParentID = HostScopedThreadID.rawThreadID(from: parentRaw)
+                let targetEnv = nonEmpty(thread.launchedByEnvironmentID) ?? HostScopedThreadID.environmentID(from: parentRaw)
+                return resolveLauncherTarget(
+                    preferredMachineID: targetEnv,
+                    fallbackMachineID: thread.machineID,
+                    rawID: rawParentID,
+                    excluding: thread.id,
+                    walkHiddenOwners: true
+                )
             }
 
             // Local `parent.threadId` child threads (`task.create` / `thread.start`) collapse cleanly
@@ -104,76 +176,63 @@ extension ThreadListPartition {
             // `parentThreadID == nil`) never fold.
             if let directParent = thread.parentThreadID, !directParent.isEmpty {
                 let rawParentID = HostScopedThreadID.rawThreadID(from: directParent)
-                if let local = resolveSameMachine(machineID: thread.machineID, rawID: rawParentID, excluding: thread.id) {
-                    return local
-                }
-                if let unique = uniqueIDByRaw[rawParentID] ?? nil, unique != thread.id {
-                    return unique
-                }
+                let targetEnv = HostScopedThreadID.environmentID(from: directParent)
+                return resolveLauncherTarget(
+                    preferredMachineID: targetEnv,
+                    fallbackMachineID: thread.machineID,
+                    rawID: rawParentID,
+                    excluding: thread.id,
+                    walkHiddenOwners: true
+                )
             }
             return nil
         }
 
-        /// Resolves the natural launcher parent ignoring `isPinned` and `.detached` so unfolded children
-        /// (pinned, detached, or escaped from snoozed/settled parents) can be subtracted from rollups
-        /// and `launch_pages` totals without double-counting (RN `unfoldedSummary`, PR #6838).
-        func resolveNaturalLauncherParentID(for thread: ThreadSummary) -> String? {
-            if let origin = thread.launchOrigin {
-                let isSubagent = thread.parentThreadID != nil
-                if foldsUnderLauncherRow(
-                    launchedByKind: origin.kind,
-                    via: origin.via,
-                    launcherEnvironmentID: origin.environmentID,
-                    isSubagentLineage: isSubagent,
-                    pinned: false
-                ) {
-                    let rawOriginID = HostScopedThreadID.rawThreadID(from: origin.threadID)
-                    if let targetEnv = origin.environmentID, !targetEnv.isEmpty {
-                        if let exact = resolveSameMachine(machineID: targetEnv, rawID: rawOriginID, excluding: thread.id) {
-                            return exact
-                        }
-                        if let unique = uniqueIDByRaw[rawOriginID] ?? nil, unique != thread.id {
-                            return unique
-                        }
-                        return nil
-                    }
-                    if let local = resolveSameMachine(machineID: thread.machineID, rawID: rawOriginID, excluding: thread.id) {
-                        return local
-                    }
-                    if let unique = uniqueIDByRaw[rawOriginID] ?? nil, unique != thread.id {
-                        return unique
-                    }
-                    return nil
-                }
-            } else if let launchedBy = thread.launchedBy,
-                      let parentRaw = thread.lineageParentThreadID,
-                      !parentRaw.isEmpty,
-                      foldsUnderLauncherRow(
-                          launchedByKind: launchedBy,
-                          via: thread.launchedByVia,
-                          launcherEnvironmentID: thread.launchedByEnvironmentID,
-                          isSubagentLineage: thread.parentThreadID != nil || thread.lineageRelationship?.lowercased() == "subagent",
-                          pinned: false
-                      ) {
-                if let targetEnv = thread.launchedByEnvironmentID, !targetEnv.isEmpty {
-                    if let exact = resolveSameMachine(machineID: targetEnv, rawID: parentRaw, excluding: thread.id) {
-                        return exact
-                    }
-                    if let unique = uniqueIDByRaw[parentRaw] ?? nil, unique != thread.id {
-                        return unique
-                    }
-                    return nil
-                }
-                return resolveSameMachine(machineID: thread.machineID, rawID: parentRaw, excluding: thread.id)
+        private func nonEmpty(_ value: String?) -> String? {
+            guard let value, !value.isEmpty else { return nil }
+            return value
+        }
+
+        private func resolveLauncherTarget(
+            preferredMachineID: String?,
+            fallbackMachineID: String,
+            rawID: String,
+            excluding selfID: String,
+            walkHiddenOwners: Bool
+        ) -> String? {
+            let primaryMachine = preferredMachineID ?? fallbackMachineID
+            if let exact = resolveSameMachine(machineID: primaryMachine, rawID: rawID, excluding: selfID) {
+                return exact
             }
-            if let directParent = thread.parentThreadID, !directParent.isEmpty {
-                let rawParentID = HostScopedThreadID.rawThreadID(from: directParent)
-                if let local = resolveSameMachine(machineID: thread.machineID, rawID: rawParentID, excluding: thread.id) {
-                    return local
+            if preferredMachineID != nil,
+               let local = resolveSameMachine(machineID: fallbackMachineID, rawID: rawID, excluding: selfID) {
+                return local
+            }
+            // Cross-host `launchedBy` may omit `environmentId` (null) or carry a local nodeId that differs
+            // from the transport environmentId; match unambiguous parent thread ID across the fleet.
+            if let unique = uniqueIDByRaw[rawID] ?? nil, unique != selfID {
+                return unique
+            }
+            guard walkHiddenOwners, !hiddenSubagentOwners.isEmpty else { return nil }
+            let startKey: String?
+            let preferredHiddenKey = "\(primaryMachine)\u{0000}\(rawID)"
+            if hiddenSubagentOwners[preferredHiddenKey] != nil {
+                startKey = preferredHiddenKey
+            } else if preferredMachineID != nil,
+                      hiddenSubagentOwners["\(fallbackMachineID)\u{0000}\(rawID)"] != nil {
+                startKey = "\(fallbackMachineID)\u{0000}\(rawID)"
+            } else {
+                startKey = uniqueHiddenKeyByRaw[rawID] ?? nil
+            }
+            guard let initial = startKey else { return nil }
+            var visited = Set<String>([initial])
+            var cursor = hiddenSubagentOwners[initial]
+            while let key = cursor {
+                if let match = byMachineAndRaw[key], match != selfID {
+                    return match
                 }
-                if let unique = uniqueIDByRaw[rawParentID] ?? nil, unique != thread.id {
-                    return unique
-                }
+                guard visited.insert(key).inserted else { return nil }
+                cursor = hiddenSubagentOwners[key]
             }
             return nil
         }
@@ -192,12 +251,13 @@ extension ThreadListPartition {
     static func joinFoldableDescendants(
         scoped: [ThreadSummary],
         allLive: [ThreadSummary],
-        hasScopeFilter: Bool
+        hasScopeFilter: Bool,
+        hiddenSubagentOwners: [String: String] = [:]
     ) -> (listed: [ThreadSummary], joinedIDs: Set<String>) {
         guard hasScopeFilter, !scoped.isEmpty, allLive.count > scoped.count else {
             return (scoped, [])
         }
-        let allIndex = ThreadLookupIndex(allLive)
+        let allIndex = ThreadLookupIndex(allLive, hiddenSubagentOwners: hiddenSubagentOwners)
         var childrenByParent: [String: [ThreadSummary]] = [:]
         for thread in allLive {
             if let parentID = allIndex.resolveCandidateParentID(for: thread) {
@@ -227,7 +287,8 @@ extension ThreadListPartition {
     static func foldChildren(
         listed: [ThreadSummary],
         state: (ThreadSummary) -> (snoozed: Bool, settled: Bool, caps: ThreadListCapabilities),
-        lifecycle: ThreadListLifecycleSnapshot
+        lifecycle: ThreadListLifecycleSnapshot,
+        hiddenSubagentOwners: [String: String] = [:]
     ) -> FoldResult {
         guard !listed.isEmpty else {
             return FoldResult(
@@ -241,7 +302,7 @@ extension ThreadListPartition {
                 unfoldedEscapedByParentID: [:]
             )
         }
-        let index = ThreadLookupIndex(listed)
+        let index = ThreadLookupIndex(listed, hiddenSubagentOwners: hiddenSubagentOwners)
         var positionByID: [String: Int] = [:]
         positionByID.reserveCapacity(listed.count)
         for (offset, thread) in listed.enumerated() {
@@ -487,7 +548,11 @@ extension ThreadListPartition {
 
     /// Resolves foldable descendants in `candidates` whose ancestor is already present in `roots` via O(N) BFS
     /// (used by `ThreadsViewModel.listedThreads` so orphaned/detached children never bypass host pagination).
-    static func collectFoldableDescendants(of roots: [ThreadSummary], from candidates: [ThreadSummary]) -> [ThreadSummary] {
+    static func collectFoldableDescendants(
+        of roots: [ThreadSummary],
+        from candidates: [ThreadSummary],
+        lifecycle: ThreadListLifecycleSnapshot = .empty
+    ) -> [ThreadSummary] {
         guard !roots.isEmpty, !candidates.isEmpty else { return [] }
         let liveCandidates = candidates.filter { !$0.isArchived && $0.sideChatOfThreadID == nil }
         var combined: [ThreadSummary] = roots
@@ -495,7 +560,9 @@ extension ThreadListPartition {
         for thread in liveCandidates where seenCombined.insert(thread.id).inserted {
             combined.append(thread)
         }
-        let index = ThreadLookupIndex(combined)
+        let visibleCombined = combined.filter { !$0.isHiddenLineageChild || isActiveLocalSubagent($0, lifecycle: lifecycle) }
+        let hiddenOwners = hiddenSubagentOwnerMap(from: combined, visibleIDs: Set(visibleCombined.map(\.id)))
+        let index = ThreadLookupIndex(visibleCombined, hiddenSubagentOwners: hiddenOwners)
         var childrenByParent: [String: [ThreadSummary]] = [:]
         for thread in liveCandidates {
             if let parentID = index.resolveCandidateParentID(for: thread) {
@@ -533,7 +600,9 @@ extension ThreadListPartition {
         for thread in liveCandidates where seenCombined.insert(thread.id).inserted {
             combined.append(thread)
         }
-        let index = ThreadLookupIndex(combined)
+        let visibleCombined = combined.filter { !$0.isHiddenLineageChild || isActiveLocalSubagent($0) }
+        let hiddenOwners = hiddenSubagentOwnerMap(from: combined, visibleIDs: Set(visibleCombined.map(\.id)))
+        let index = ThreadLookupIndex(visibleCombined, hiddenSubagentOwners: hiddenOwners)
         var known = Set(listed.map(\.id))
         var result: [ThreadSummary] = []
         var queue = listed
