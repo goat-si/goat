@@ -28,11 +28,11 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip.
 import type { SidebarSection } from "../components/Sidebar.logic.ts";
 import { showContextMenuFallback } from "../contextMenuFallback.ts";
 import type { SidebarProjectSnapshot } from "../sidebarProjectGrouping.ts";
-import type { ProjectGroupingSettings } from "../logicalProject.ts";
-import { useClientSettings } from "../hooks/useSettings.ts";
-import { newThreadDraftSession, targetNewThread } from "../newThreadDraft.ts";
+import { derivePhysicalProjectKeyFromPath, deriveProjectGroupingOverrideKey, type ProjectGroupingSettings } from "../logicalProject.ts";
+import { updateClientSettings, useClientSettings } from "../hooks/useSettings.ts";
+import { beginNewThreadDraft, newThreadDraftSession, targetNewThread, targetNewThreadRemoteGroup } from "../newThreadDraft.ts";
 import { currentPalettePort } from "../palette/palettePort.ts";
-import { cardFolderOf, folderPlacementOf } from "@goat2/contracts-rs";
+import { cardFolderOf, folderPlacementOf, trimFolder } from "@goat2/contracts-rs";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import type { Goat2SidebarCard } from "./cardShell.ts";
 import { localCardGroupOf, remoteCardGroupOf, sortSettledSidebarThreads } from "./sidebarProjects.ts";
@@ -51,12 +51,18 @@ import type { SectionCommandPort } from "../orchestration/sectionMenu.ts";
 import {
   bucketArtifacts,
   bucketCollapsed,
+  cardGroupingResolutionOf,
   cardPhysicalPathsOf,
   expandBucket,
   folderBucketsOf,
   type FolderMember,
   type ProjectFolderBucket,
 } from "./projectFolderBuckets.ts";
+import {
+  bucketPhysicalOverrideKeys,
+  buildGroupingOverridePatch,
+  resolveGroupNewThreadTarget,
+} from "./groupTargetMemory.ts";
 
 const COLLAPSED_PROJECTS_STORAGE_KEY = "goat2:sidebar:collapsed-projects";
 
@@ -91,7 +97,14 @@ function wakeMsOf(thread: Pick<EnvironmentThreadShell, "snoozedUntil">): number 
   return Number.isFinite(parsed) ? parsed : Number.POSITIVE_INFINITY;
 }
 
-type ProjectOverflowActionId = "new-thread" | "toggle-filter" | "project-settings" | "copy-path";
+type ProjectOverflowActionId =
+  | "new-thread"
+  | "toggle-filter"
+  | "project-settings"
+  | "copy-path"
+  | "keep-separate"
+  | "group-by-repo"
+  | "reset-grouping";
 
 function isUrgentProjectThread(
   key: string,
@@ -186,6 +199,7 @@ export function ThreadSidebarProjectsView({
   // below the composer), and the thread it starts joins the section.
   const startNewThreadInSection = (section: { id: string; title: string }) => {
     setPendingTopSection(section);
+    beginNewThreadDraft({ intent: "default" });
     if (!onNewThreadInProject) return currentPalettePort()?.openNewThread();
     const draft = newThreadDraftSession();
     onNewThreadInProject(draft.projectId, draft.logicalProjectKey);
@@ -226,8 +240,42 @@ export function ThreadSidebarProjectsView({
     else openCommandPalette({ open: "add-project" });
   };
 
+  const projectGroupByKey = new Map(projectGroups.map((group) => [group.projectKey, group]));
+
   const startNewThreadInBucket = (bucket: ProjectFolderBucket) => {
     setPendingTopSection(null);
+    const resolved = resolveGroupNewThreadTarget(
+      bucket,
+      projectGroupByKey.get(bucket.key),
+      cardByKey,
+      keyOf,
+    );
+    if (resolved?.kind === "local") {
+      beginNewThreadDraft(resolved.remembered ? { intent: "explicit", machine: null } : { intent: "default" });
+      targetNewThread(resolved.projectRef, bucket.key);
+      if (onNewThreadInProject) {
+        onNewThreadInProject(resolved.projectId, bucket.key);
+      } else {
+        currentPalettePort()?.openNewThread();
+      }
+      return;
+    }
+    if (resolved?.kind === "remote") {
+      targetNewThreadRemoteGroup(resolved.machine, {
+        logicalProjectKey: bucket.key,
+        repositoryKey: resolved.repositoryKey,
+        folder: resolved.folder,
+        preferredProjectId: resolved.preferredProjectId,
+        preferredWorkspaceRoot: resolved.preferredWorkspaceRoot,
+      });
+      if (onNewThreadInProject) {
+        onNewThreadInProject(null, bucket.key);
+      } else {
+        currentPalettePort()?.openNewThread();
+      }
+      return;
+    }
+    beginNewThreadDraft({ intent: "default" });
     if (bucket.primaryProjectRef !== null) {
       targetNewThread(bucket.primaryProjectRef, bucket.key);
     }
@@ -240,19 +288,47 @@ export function ThreadSidebarProjectsView({
 
   const openProjectOverflow = (bucket: ProjectFolderBucket, event: MouseEvent<HTMLButtonElement>) => {
     const isFiltered = activeScopeKeys.includes(bucket.key);
+    const projectGroup = projectGroupByKey.get(bucket.key);
+    const currentOverrides = grouping?.sidebarProjectGroupingOverrides ?? {};
+    const physicalKeys = bucketPhysicalOverrideKeys(bucket, projectGroup);
+    const supportsGrouping =
+      physicalKeys.length > 0 &&
+      (bucket.hasRepositoryIdentity === true || projectGroup?.repositoryIdentity != null);
+    const hasExplicitOverride = physicalKeys.some((key) => currentOverrides[key] !== undefined);
+    const isCurrentlySeparated =
+      bucket.isSeparatedOverride === true ||
+      (supportsGrouping &&
+        physicalKeys.every((key) => (currentOverrides[key] ?? groupingMode) === "separate"));
     const items: ContextMenuItem<ProjectOverflowActionId>[] = [
-      { id: "new-thread", label: webT("sidebar.projects.menuNewThread") },
-      {
-        id: "toggle-filter",
-        label: isFiltered
-          ? webT("sidebar.projects.menuClearFilter")
-          : webT("sidebar.projects.menuFilterByProject"),
-      },
-      { id: "project-settings", label: webT("sidebar.projects.menuProjectSettings") },
+      ...(bucket.key !== "folder:none"
+        ? [{ id: "new-thread" as const, label: webT("sidebar.projects.menuNewThread") }]
+        : []),
+      ...(bucket.primaryProjectRef !== null
+        ? [
+            {
+              id: "toggle-filter" as const,
+              label: isFiltered
+                ? webT("sidebar.projects.menuClearFilter")
+                : webT("sidebar.projects.menuFilterByProject"),
+            },
+            { id: "project-settings" as const, label: webT("sidebar.projects.menuProjectSettings") },
+          ]
+        : []),
+      ...(supportsGrouping
+        ? [
+            isCurrentlySeparated
+              ? { id: "group-by-repo" as const, label: webT("sidebar.projects.menuGroupByRepo") }
+              : { id: "keep-separate" as const, label: webT("sidebar.projects.menuKeepSeparate") },
+            ...(hasExplicitOverride
+              ? [{ id: "reset-grouping" as const, label: webT("sidebar.projects.menuResetGrouping") }]
+              : []),
+          ]
+        : []),
       ...(bucket.workspaceRoot
         ? [{ id: "copy-path" as const, label: webT("sidebar.projects.menuCopyPath") }]
         : []),
     ];
+    if (items.length === 0) return;
     const rect = event.currentTarget.getBoundingClientRect();
     const position = {
       x: rect.right || event.clientX,
@@ -266,6 +342,33 @@ export function ThreadSidebarProjectsView({
         setScopeKeys(isFiltered ? [] : [bucket.key]);
       } else if (picked === "project-settings") {
         onOpenProjectSettings?.(bucket.primaryProjectId);
+      } else if (picked === "keep-separate") {
+        void updateClientSettings({
+          sidebarProjectGroupingOverrides: buildGroupingOverridePatch(
+            physicalKeys,
+            groupingMode,
+            currentOverrides,
+            "separate",
+          ),
+        });
+      } else if (picked === "group-by-repo") {
+        void updateClientSettings({
+          sidebarProjectGroupingOverrides: buildGroupingOverridePatch(
+            physicalKeys,
+            groupingMode,
+            currentOverrides,
+            "repository",
+          ),
+        });
+      } else if (picked === "reset-grouping") {
+        void updateClientSettings({
+          sidebarProjectGroupingOverrides: buildGroupingOverridePatch(
+            physicalKeys,
+            groupingMode,
+            currentOverrides,
+            "reset",
+          ),
+        });
       } else if (picked === "copy-path" && bucket.workspaceRoot) {
         copySidebarText(bucket.workspaceRoot, "path", onError ?? (() => {}));
       }
@@ -297,7 +400,9 @@ export function ThreadSidebarProjectsView({
   const derivedSnoozed: EnvironmentThreadShell[] = [];
 
   const groupKeyByMemberRef = new Map<string, string>();
+  const memberRootByRef = new Map<string, string>();
   const bucketsByKey = new Map<string, ProjectFolderBucket>();
+  const bucketOverrideKeySets = new Map<string, Set<string>>();
 
   for (const group of projectGroups) {
     const inScope =
@@ -307,6 +412,17 @@ export function ThreadSidebarProjectsView({
     const primaryRef = group.memberProjectRefs[0] ?? null;
     const primaryProjectId = primaryRef ? String(primaryRef.projectId) : String(group.id);
     const workspaceRoot = group.workspaceRoot?.trim() ? group.workspaceRoot : null;
+    const overrides = grouping?.sidebarProjectGroupingOverrides ?? {};
+    const groupOverrideKeys = new Set(
+      [group, ...group.memberProjects]
+        .filter((member) => member.workspaceRoot.trim().length > 0)
+        .map((member) => deriveProjectGroupingOverrideKey(member)),
+    );
+    bucketOverrideKeySets.set(group.projectKey, groupOverrideKeys);
+    const isSeparatedOverride =
+      group.repositoryIdentity != null &&
+      groupOverrideKeys.size > 0 &&
+      [...groupOverrideKeys].every((key) => overrides[key] === "separate");
     bucketsByKey.set(group.projectKey, {
       key: group.projectKey,
       displayName: group.displayName,
@@ -317,9 +433,17 @@ export function ThreadSidebarProjectsView({
       project: group,
       threads: [],
       localProjectIds: group.memberProjectRefs.filter((ref) => ref.environmentId === GOAT2_ENVIRONMENT_ID).map((ref) => String(ref.projectId)),
+      overrideKeys: [...groupOverrideKeys],
+      hasRepositoryIdentity: group.repositoryIdentity != null,
+      isSeparatedOverride,
     });
     for (const ref of group.memberProjectRefs) {
       groupKeyByMemberRef.set(`${ref.environmentId}:${ref.projectId}`, group.projectKey);
+    }
+    for (const member of [group, ...group.memberProjects]) {
+      if (member.workspaceRoot.trim().length > 0) {
+        memberRootByRef.set(`${member.environmentId}:${member.id}`, trimFolder(member.workspaceRoot));
+      }
     }
   }
 
@@ -347,16 +471,48 @@ export function ThreadSidebarProjectsView({
     if (pinnedKeySet.has(key) || thread.pinnedAt != null || card?.pinnedAt != null) continue;
     // A thread on another machine shows under the project here it works in (remoteCardGroupOf), and a local
     // project-less thread joins via workspace containment or confirmed repositoryKey (localCardGroupOf).
-    const matchedGroupKey = card?.machine
-      ? remoteCardGroupOf(card, projectGroups, grouping)?.projectKey
-      : card?.projectId != null
-        ? groupKeyByMemberRef.get(`${thread.environmentId}:${card.projectId}`)
-        : card
-          ? localCardGroupOf(card, projectGroups, allLocalGroupRoots, grouping)
-          : undefined;
+    // A local card with `projectId` whose distinct linked worktree has an explicit `separate` override splits
+    // out into its own physical folder bucket instead of staying attached to the registered project bucket.
+    const matchedGroupKey = (() => {
+      if (card?.machine) return remoteCardGroupOf(card, projectGroups, grouping)?.projectKey;
+      if (card?.projectId != null) {
+        const refKey = `${thread.environmentId}:${card.projectId}`;
+        const primaryPhysical = cardPhysicalPathsOf(card)[0];
+        const registeredRoot = memberRootByRef.get(refKey);
+        if (primaryPhysical && registeredRoot && primaryPhysical !== registeredRoot) {
+          const res = cardGroupingResolutionOf(GOAT2_ENVIRONMENT_ID, [primaryPhysical], grouping);
+          if (res.overridden && res.mode === "separate") return undefined;
+        }
+        return groupKeyByMemberRef.get(refKey);
+      }
+      return card ? localCardGroupOf(card, projectGroups, allLocalGroupRoots, grouping) : undefined;
+    })();
     if (matchedGroupKey !== undefined) {
       const matchedBucket = bucketsByKey.get(matchedGroupKey);
-      if (matchedBucket !== undefined) matchedBucket.threads.push(thread);
+      if (matchedBucket !== undefined) {
+        matchedBucket.threads.push(thread);
+        if (card) {
+          const overrideSet = bucketOverrideKeySets.get(matchedGroupKey);
+          const primaryPhysical = cardPhysicalPathsOf(card)[0];
+          if (overrideSet && primaryPhysical) {
+            const envId = card.machine?.nodeId.trim() || GOAT2_ENVIRONMENT_ID;
+            const physicalKey = derivePhysicalProjectKeyFromPath(envId, trimFolder(primaryPhysical));
+            if (!overrideSet.has(physicalKey)) {
+              overrideSet.add(physicalKey);
+              const overrides = grouping?.sidebarProjectGroupingOverrides ?? {};
+              const overrideKeys = [...overrideSet];
+              bucketsByKey.set(matchedGroupKey, {
+                ...matchedBucket,
+                overrideKeys,
+                isSeparatedOverride:
+                  matchedBucket.hasRepositoryIdentity === true &&
+                  overrideKeys.length > 0 &&
+                  overrideKeys.every((overrideKey) => overrides[overrideKey] === "separate"),
+              });
+            }
+          }
+        }
+      }
       continue;
     }
     // A thread without a project here: under its repository across machines (when grouped by repository) or its
@@ -626,6 +782,14 @@ export function ThreadSidebarProjectsView({
                     {webT("sidebar.projects.groupedCount", { count: bucket.groupedProjectCount })}
                   </span>
                 ) : null}
+                {bucket.isSeparatedOverride ? (
+                  <span
+                    data-project-grouping-override="separate"
+                    className="min-w-0 shrink-[100] truncate text-3xs text-secondary-label"
+                  >
+                    {webT("sidebar.projects.separatedTag")}
+                  </span>
+                ) : null}
                 {bucket.threads.length + unseen > 0 ? (
                   <span className="shrink-0 text-xs font-normal tabular-nums text-sidebar-muted-foreground">
                     {bucket.threads.length + unseen}
@@ -660,7 +824,7 @@ export function ThreadSidebarProjectsView({
                 })() : null}
               </button>
 
-              {bucket.primaryProjectRef !== null ? (
+              {bucket.primaryProjectRef !== null || (bucket.key !== "folder:none" && (bucket.hasRepositoryIdentity || bucket.threads.some((t) => cardByKey.get(keyOf(t))?.machine != null))) ? (
                 <div className="flex shrink-0 items-center gap-0.5">
                   <button
                     type="button"

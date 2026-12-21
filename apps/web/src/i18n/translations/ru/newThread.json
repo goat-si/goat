@@ -11,6 +11,7 @@
   "newThread.addProject.remoteOutdated": "На {name} установлена старая версия GOAT 2, которая не может добавлять проекты с другой машины. Обновите её в разделе «Парк машин» или откройте GOAT на {name}, чтобы добавить проект там.",
   "newThread.addProject.remoteUnknown": "{name} ещё не ответила, поэтому добавить туда проект отсюда нельзя. Дождитесь подключения и повторите попытку.",
   "newThread.addProject.sourcesOn": "Добавить проект на {name}",
+  "newThread.checkouts": "Рабочие копии",
   "newThread.currentWorkspace": "Текущая рабочая область",
   "newThread.folders.absolute": "Введите абсолютный путь к папке",
   "newThread.folders.list": "Дополнительные папки",

@@ -28,7 +28,9 @@ import { machineSample } from "./hostLoad.ts";
 import { useClient } from "./host/HostProvider.tsx";
 import { useWebT, type WebTranslationKey, type WebTranslationVars } from "./i18n/index.ts";
 import { useResolvedKeybindings } from "./keybindingsStore";
-import { clearRemoteNewThreadOptions, GOAT2_SCRATCH_PROJECT_ID, newThreadProject, projectMatchesActiveDraft, readLocalHostProjects, readNewThreadDraft, setRemoteNewThreadOptions, targetNewThreadMachine, useListedProjects, useNewThreadDraft } from "./newThreadDraft";
+import { repositoryGroupingKeyOf } from "@goat2/contracts";
+import { clearRemoteNewThreadOptions, GOAT2_SCRATCH_PROJECT_ID, newThreadProject, projectMatchesActiveDraft, readLocalHostProjects, readNewThreadDraft, setRemoteNewThreadOptions, targetNewThread, targetNewThreadMachine, useListedProjects, useNewThreadDraft } from "./newThreadDraft";
+import { GOAT2_ENVIRONMENT_ID } from "./environment";
 import {
   loadMachineProjects,
   newThreadMachineGroups,
@@ -121,7 +123,8 @@ export function NewThreadMachinePicker() {
   const menuProps = useComposerMenuProps();
   const shortcut = shortcutLabelForCommand(useResolvedKeybindings(), "composer.host");
   const projectsByMachine = useSyncExternalStore(subscribeMachineProjects, readMachineProjects, readMachineProjects);
-  const localTitles = useListedProjects().filter((p) => p.id !== GOAT2_SCRATCH_PROJECT_ID).map((p) => p.title);
+  const listedProjectsAll = useListedProjects();
+  const localTitles = listedProjectsAll.filter((p) => p.id !== GOAT2_SCRATCH_PROJECT_ID).map((p) => p.title);
   const dispatchHighlight = useMachineDispatchHighlight();
   const machine = draft.machine;
   // ratchet-allow react-effect-hooks -- synchronize options with the selected remote host, hold focus interest (#5517), and discard stale replies
@@ -213,10 +216,21 @@ export function NewThreadMachinePicker() {
     document.addEventListener("goat2:cycle-composer-host", cycle);
     return () => document.removeEventListener("goat2:cycle-composer-host", cycle);
   });
-  // GOAT 1 shows no machine control while this is the only machine (shouldShowEnvironmentIndicator).
-  if (listed.length <= 1 && !draft.blocked) return null;
   const activeProject = newThreadProject(draft);
   const activeRealProject = activeProject.id === GOAT2_SCRATCH_PROJECT_ID ? null : activeProject;
+  const activeRepoKey = activeRealProject?.repositoryIdentity ? repositoryGroupingKeyOf(activeRealProject.repositoryIdentity) : null;
+  const siblingLocalCheckouts =
+    !machine && activeRepoKey !== null
+      ? listedProjectsAll.filter(
+          (p) =>
+            p.id !== GOAT2_SCRATCH_PROJECT_ID &&
+            p.repositoryIdentity != null &&
+            repositoryGroupingKeyOf(p.repositoryIdentity) === activeRepoKey,
+        )
+      : [];
+  // GOAT 1 shows no machine control while this is the only machine (shouldShowEnvironmentIndicator),
+  // unless the active grouped repository has multiple local checkouts to switch between.
+  if (listed.length <= 1 && siblingLocalCheckouts.length < 2 && !draft.blocked) return null;
   const entryOf = (row: NewThreadMachineRow): MachineProjectsEntry | null => (row.machine ? (projectsByMachine.get(row.machine.nodeId) ?? null) : null);
   const titlesOf = (row: NewThreadMachineRow): ReadonlyArray<string> | null => {
     if (row.key === THIS_MACHINE_KEY) return localTitles;
@@ -260,7 +274,19 @@ export function NewThreadMachinePicker() {
     setQuery("");
     clearMachineDispatchHighlight();
     setRecent(recordRecentNewThreadMachine(row.key));
+    // Remote group target memory is updated only once remote options resolve or a checkout is chosen,
+    // so a failed/timed-out machine fetch never destroys the last working remembered target.
     targetNewThreadMachine(row.machine as MachineRef | null);
+  };
+  const selectLocalCheckout = (project: (typeof siblingLocalCheckouts)[number], closePopup: boolean) => {
+    if (closePopup) {
+      setOpen(false);
+      setQuery("");
+    }
+    targetNewThread(
+      { environmentId: GOAT2_ENVIRONMENT_ID, projectId: project.id },
+      draft.logicalProjectKey ?? activeRepoKey,
+    );
   };
   const selectedVolumeWarning = machineSample(snapshot, live, machine?.nodeId ?? null)?.foldersNotResponding?.[0] ?? null;
   const selectedVolumeWarningText = selectedVolumeWarning
@@ -312,6 +338,58 @@ export function NewThreadMachinePicker() {
         <TooltipPopup side="top">{tooltip}</TooltipPopup>
       </Tooltip>
       <ComboboxPopup side="top" align="start" className="w-80 overflow-hidden !bg-[var(--surface-popover)]" {...menuProps}>
+        {siblingLocalCheckouts.length >= 2 ? (
+          <div
+            className="border-b border-border/60 p-1"
+            role="radiogroup"
+            aria-label={t("newThread.checkouts")}
+            data-group-checkout-switcher=""
+          >
+            <div className="px-2 py-1 font-medium text-muted-foreground text-xs">{t("newThread.checkouts")}</div>
+            {siblingLocalCheckouts.map((checkout, idx) => {
+              const selected = checkout.id === activeRealProject?.id;
+              const isTabStop = selected || (!siblingLocalCheckouts.some((c) => c.id === activeRealProject?.id) && idx === 0);
+              return (
+                <button
+                  key={checkout.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  tabIndex={isTabStop ? 0 : -1}
+                  data-group-checkout-option={checkout.id}
+                  onMouseDown={(event) => { event.preventDefault(); }}
+                  onKeyDown={(event) => {
+                    if (event.key !== "ArrowDown" && event.key !== "ArrowUp" && event.key !== "Home" && event.key !== "End") return;
+                    event.preventDefault();
+                    const container = event.currentTarget.parentElement;
+                    const buttons = container ? Array.from(container.querySelectorAll<HTMLButtonElement>('[role="radio"]')) : [];
+                    if (buttons.length === 0) return;
+                    const nextIdx =
+                      event.key === "Home"
+                        ? 0
+                        : event.key === "End"
+                          ? buttons.length - 1
+                          : event.key === "ArrowDown"
+                            ? (idx + 1) % buttons.length
+                            : (idx - 1 + buttons.length) % buttons.length;
+                    const nextCheckout = siblingLocalCheckouts[nextIdx];
+                    if (nextCheckout) selectLocalCheckout(nextCheckout, false);
+                    buttons[nextIdx]?.focus();
+                  }}
+                  onClick={() => selectLocalCheckout(checkout, true)}
+                  className="flex w-full cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
+                >
+                  <FolderIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+                  <span className="flex min-w-0 flex-1 flex-col">
+                    <span className="truncate font-medium">{checkout.title}</span>
+                    <span className="truncate text-muted-foreground text-xs">{checkout.workspaceRoot}</span>
+                  </span>
+                  {selected ? <CheckIcon aria-hidden="true" className="size-3.5 shrink-0" /> : null}
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
         <ComboboxSearchInput
           aria-label={t("newThread.machine.search")}
           placeholder={t("newThread.machine.search")}

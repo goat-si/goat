@@ -12,6 +12,7 @@ import { updateProjectOnHost } from "./state/projects";
 import { useHandleNewThread } from "./hooks/useHandleNewThread";
 import type { HostClient } from "./host/client";
 import { setGoat2RefsClient } from "./state/vcs";
+import { readGroupTarget } from "./sidebar/groupTargetMemory";
 import { GOAT2_ENVIRONMENT_ID } from "./environment";
 import { __resetNewThreadDraftForTests, chooseNewThreadEnvMode, LAST_USED_PROJECT_STORAGE_KEY, listedProjects, newThreadCwd, newThreadProject, newThreadWorkspaceStrategy, readNewThreadDraft, setGoat2HostProjects, setNewThreadWorkspace, targetNewThread, targetNewThreadMachine } from "./newThreadDraft";
 
@@ -283,5 +284,96 @@ describe("remote new-thread machine options", () => {
     expect(warning?.textContent).toContain("/Volumes/T7/codex-state");
     expect(warning?.textContent).toContain("Removable Volumes or Full Disk Access");
     expect(warning?.className).toContain("text-warning");
+  });
+
+  it("renders accessible Checkouts radiogroup for multi-checkout local repo, supports keyboard navigation, and records selection", async () => {
+    const repoIdentity = {
+      canonicalKey: "github.com/goat-si/goat",
+      locator: { source: "git-remote", remoteName: "origin", remoteUrl: "https://github.com/goat-si/goat.git" },
+    };
+    setGoat2HostProjects([
+      { ...project("goat-main", "/Users/dev/goat"), title: "goat", repositoryIdentity: repoIdentity } as unknown as Project,
+      { ...project("goat-review", "/Users/dev/goat2_review"), title: "goat2_review", repositoryIdentity: repoIdentity } as unknown as Project,
+    ]);
+    targetNewThread(
+      { environmentId: GOAT2_ENVIRONMENT_ID, projectId: ProjectId.make("goat-main") },
+      "github.com/goat-si/goat",
+    );
+    await act(async () => root.render(<NewThreadMachinePicker />));
+    const trigger = container.querySelector<HTMLButtonElement>('button[aria-label="Run on"]');
+    expect(trigger).not.toBeNull();
+    await act(async () => { trigger!.click(); });
+
+    const radiogroup = document.body.querySelector<HTMLElement>('[role="radiogroup"][data-group-checkout-switcher]');
+    expect(radiogroup).not.toBeNull();
+    const radios = Array.from(radiogroup!.querySelectorAll<HTMLButtonElement>('[role="radio"]'));
+    expect(radios).toHaveLength(2);
+    expect(radios[0]!.getAttribute("aria-checked")).toBe("true");
+    expect(radios[0]!.tabIndex).toBe(0);
+    expect(radios[1]!.getAttribute("aria-checked")).toBe("false");
+    expect(radios[1]!.tabIndex).toBe(-1);
+
+    // ArrowDown follows WAI-ARIA radiogroup semantics: moves focus AND updates checked selection & memory.
+    radios[0]!.focus();
+    await act(async () => {
+      radios[0]!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    });
+    expect(document.activeElement).toBe(radios[1]);
+    expect(radios[1]!.getAttribute("aria-checked")).toBe("true");
+    expect(radios[1]!.tabIndex).toBe(0);
+    expect(radios[0]!.tabIndex).toBe(-1);
+    expect(readNewThreadDraft().projectId).toBe("goat-review");
+    expect(readGroupTarget("github.com/goat-si/goat")).toMatchObject({
+      machineNodeId: null,
+      projectId: "goat-review",
+      workspaceRoot: "/Users/dev/goat2_review",
+    });
+
+    // Clicking option 0 selects and closes cleanly.
+    await act(async () => { radios[0]!.click(); });
+    expect(readNewThreadDraft().projectId).toBe("goat-main");
+    expect(readGroupTarget("github.com/goat-si/goat")).toMatchObject({
+      machineNodeId: null,
+      projectId: "goat-main",
+      workspaceRoot: "/Users/dev/goat",
+    });
+  });
+
+  it("preserves remembered local target when remote options fetch fails and records remote only once fetch succeeds", async () => {
+    const repoIdentity = {
+      canonicalKey: "github.com/goat-si/goat",
+      locator: { source: "git-remote", remoteName: "origin", remoteUrl: "https://github.com/goat-si/goat.git" },
+    };
+    const remoteGoat = { ...project("studio-goat", "/srv/studio/goat"), title: "goat", repositoryIdentity: repoIdentity } as unknown as Project;
+    command
+      .mockResolvedValueOnce({ ok: false, error: { message: "Studio offline" } })
+      .mockResolvedValueOnce({ ok: true, value: { machineNewThreadOptions: { projects: [remoteGoat], providers, worktreeProjectIds: ["studio-goat"] } } });
+    setGoat2HostProjects([
+      { ...project("goat-main", "/Users/dev/goat"), title: "goat", repositoryIdentity: repoIdentity } as unknown as Project,
+    ]);
+    targetNewThread(
+      { environmentId: GOAT2_ENVIRONMENT_ID, projectId: ProjectId.make("goat-main") },
+      "github.com/goat-si/goat",
+    );
+    await act(async () => root.render(<NewThreadMachinePicker />));
+
+    // Switch to Studio whose options RPC fails — remembered local target must stay intact!
+    await act(async () => targetNewThreadMachine({ nodeId: "remote", name: "Studio" }));
+    expect(container.textContent).toContain("Studio offline");
+    expect(readGroupTarget("github.com/goat-si/goat")).toMatchObject({
+      machineNodeId: null,
+      projectId: "goat-main",
+      workspaceRoot: "/Users/dev/goat",
+    });
+
+    // Once Retry succeeds and matches `studio-goat`, group memory updates to the confirmed remote checkout.
+    await act(async () => Array.from(container.querySelectorAll("button")).find((b) => b.textContent === "Retry")!.click());
+    expect(readNewThreadDraft().projectId).toBe("studio-goat");
+    expect(readGroupTarget("github.com/goat-si/goat")).toMatchObject({
+      machineNodeId: "remote",
+      machineName: "Studio",
+      projectId: "studio-goat",
+      workspaceRoot: "/srv/studio/goat",
+    });
   });
 });

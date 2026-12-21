@@ -11,6 +11,7 @@
   "newThread.addProject.remoteOutdated": "{name} runs an older GOAT 2 that cannot add projects from another machine. Update it from Fleet, or open GOAT on {name} to add the project there.",
   "newThread.addProject.remoteUnknown": "{name} has not answered yet, so a project cannot be added there from here. Wait until it is connected, then try again.",
   "newThread.addProject.sourcesOn": "Add project on {name}",
+  "newThread.checkouts": "Checkouts",
   "newThread.currentWorkspace": "Current workspace",
   "newThread.folders.absolute": "Enter an absolute folder path",
   "newThread.folders.list": "Additional folders",

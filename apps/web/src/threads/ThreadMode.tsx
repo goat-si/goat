@@ -599,7 +599,6 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
             if (sidebarOverlay) onDismissOverlay?.();
           }}
           onNewThreadInProject={() => {
-            beginNewThreadDraft({ intent: "default" });
             setUi({ threadId: null });
             if (sidebarOverlay) onDismissOverlay?.();
           }}

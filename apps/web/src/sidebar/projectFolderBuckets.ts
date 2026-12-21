@@ -28,6 +28,12 @@ export interface ProjectFolderBucket {
   readonly threads: EnvironmentThreadShell[];
   /** This machine's member project ids (GOAT Artifacts P1-D: the group's artifacts). */
   readonly localProjectIds?: readonly string[];
+  /** Physical checkout override keys (`envId:normalizedPath`) for reversible group/ungroup menu actions. */
+  readonly overrideKeys?: readonly string[] | undefined;
+  /** True when the bucket carries a confirmed Git repository identity that supports grouping overrides. */
+  readonly hasRepositoryIdentity?: boolean | undefined;
+  /** True when this bucket is currently separated via an explicit per-checkout override. */
+  readonly isSeparatedOverride?: boolean | undefined;
 }
 
 /** A project-less card's place among the folder buckets: its machine ("" here), repository key and folder. */
@@ -470,12 +476,22 @@ export function folderBucketsOf(
           ? `folder:root:${rootSha}`
           : `folder:${scopePrefix(namedNode.member.scope)}${namedNode.bucketRoot}`;
     const aliasSet = new Set<string>();
+    const overrideKeySet = new Set<string>();
+    let hasRepoId = false;
+    let allSeparatedOverride = true;
     for (const node of groupNodes) {
       const prefix = scopePrefix(node.member.scope);
       aliasSet.add(`folder:${prefix}${node.bucketRoot}`);
       if (repoKey !== null) aliasSet.add(`folder:${prefix}repo:${repoKey}`);
       if (node.memberRootSha !== null && !conflictedShas.has(node.memberRootSha)) {
         aliasSet.add(`folder:root:${node.memberRootSha}`);
+      }
+      if (node.member.repositoryKey !== null || node.memberRootSha !== null) hasRepoId = true;
+      if (!node.separatedOverride) allSeparatedOverride = false;
+      const envId = node.member.scope || GOAT2_ENVIRONMENT_ID;
+      const phys = node.member.physicalPaths?.[0] ?? node.member.cardFolder ?? node.bucketRoot;
+      if (phys.trim().length > 0) {
+        overrideKeySet.add(derivePhysicalProjectKeyFromPath(envId, trimFolder(phys)));
       }
     }
     aliasSet.delete(key);
@@ -495,6 +511,9 @@ export function folderBucketsOf(
       primaryProjectId: null,
       workspaceRoot: null,
       threads: groupNodes.map((node) => node.member.thread),
+      overrideKeys: [...overrideKeySet],
+      hasRepositoryIdentity: hasRepoId,
+      isSeparatedOverride: hasRepoId && allSeparatedOverride,
     }];
   });
 

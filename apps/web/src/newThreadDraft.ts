@@ -21,6 +21,8 @@ import { useRightPanelStore } from "./rightPanelStore";
 import { normalizeWireProject } from "./wireProject";
 import { readSavedWorkspace, saveWorkspace } from "./newThreadWorkspaceStorage";
 import { folderNameOf } from "./remoteProject";
+import { isAuxiliaryCheckoutRoot, readGroupTarget, recordGroupTarget, type GroupTargetMemoryEntry } from "./sidebar/groupTargetMemory.ts";
+import { trimFolder } from "@goat2/contracts-rs";
 import { isStartableProviderEntry } from "./providers/defaultSelection.ts";
 // #6109: a new thread can also join a top section (its + opened this draft); that pick lives beside the draft, which
 // the entry holds, so the thread view reading it adds no chunk.
@@ -315,23 +317,172 @@ export function targetNewThreadMachine(machine: MachineRef | null) {
   switchMachine(machine, { intent: "explicit", generation: state.generation, blocked: null });
 }
 
+export interface RemoteGroupTargetOptions {
+  readonly logicalProjectKey: string | null;
+  readonly repositoryKey?: string | null;
+  readonly folder?: string | null;
+  readonly preferredProjectId?: string | null;
+  readonly preferredWorkspaceRoot?: string | null;
+}
+
+/**
+ * Atomically targets New Chat at a remote machine for a clicked repository/folder group.
+ * Arms `carriedProject` strictly from the clicked group (never the previous unrelated draft project)
+ * and preserves `logicalProjectKey` so remote checkout selection updates group target memory.
+ */
+export function targetNewThreadRemoteGroup(machine: MachineRef, options: RemoteGroupTargetOptions) {
+  pinnedRemoteProject = null;
+  workspaceExplicit = false;
+  if (!state.machine) localDraftTarget = { projectId: state.projectId, logicalProjectKey: state.logicalProjectKey };
+  const sameMachine = state.machine?.nodeId === machine.nodeId;
+  const groupCarry: CarriedProject = {
+    repositoryKey: options.repositoryKey?.trim() || null,
+    folder: options.folder?.trim() || "",
+    preferredProjectId: options.preferredProjectId?.trim() || null,
+    preferredWorkspaceRoot: options.preferredWorkspaceRoot?.trim() || null,
+    logicalProjectKey: options.logicalProjectKey,
+    envMode: "local",
+    startFromOrigin: false,
+    explicit: false,
+  };
+  if (sameMachine && state.remoteProviders !== null) {
+    carriedProject = null;
+    const matched = matchCarriedProject(groupCarry, state.hostProjects);
+    const next: NewThreadDraftState = {
+      ...state,
+      intent: "explicit",
+      generation: state.generation + 1,
+      blocked: null,
+      machine,
+      projectId: matched ? (matched.id as ProjectId) : GOAT2_SCRATCH_PROJECT_ID,
+      logicalProjectKey: options.logicalProjectKey,
+      workspace: LOCAL_WORKSPACE,
+    };
+    if (matched && options.logicalProjectKey) {
+      recordGroupTarget(options.logicalProjectKey, {
+        machineNodeId: machine.nodeId,
+        machineName: machine.name,
+        projectId: matched.id,
+        workspaceRoot: matched.workspaceRoot,
+      });
+    }
+    set({
+      ...next,
+      workspace: matched && state.worktreeProjectIds.includes(matched.id)
+        ? defaultWorkspaceForProject(newThreadProject(next))
+        : LOCAL_WORKSPACE,
+    });
+    return;
+  }
+  carriedProject = groupCarry;
+  set({
+    ...state,
+    intent: "explicit",
+    generation: state.generation + 1,
+    blocked: null,
+    machine,
+    machineRevision: sameMachine ? state.machineRevision : state.machineRevision + 1,
+    hostProjects: sameMachine ? state.hostProjects : [],
+    remoteProviders: null,
+    worktreeProjectIds: [],
+    remoteAddProject: null,
+    projectsUnavailable: null,
+    projectId: GOAT2_SCRATCH_PROJECT_ID,
+    logicalProjectKey: options.logicalProjectKey,
+    workspace: LOCAL_WORKSPACE,
+  });
+}
+
+function normalizedGroupRepoKey(groupKey: string | null | undefined): string | null {
+  if (!groupKey) return null;
+  const trimmed = groupKey.trim();
+  if (!trimmed) return null;
+  const stripped = trimmed.startsWith("folder:repo:")
+    ? trimmed.slice("folder:repo:".length)
+    : trimmed.startsWith("repo:")
+      ? trimmed.slice("repo:".length)
+      : trimmed;
+  return stripped.split("::")[0]?.trim() || null;
+}
+
+function projectBelongsToGroupKey(
+  project: Pick<EnvironmentProject, "id" | "repositoryIdentity">,
+  groupKey: string | null,
+): boolean {
+  if (!groupKey || project.id === GOAT2_SCRATCH_PROJECT_ID) return false;
+  const repoKey = repositoryKeyOf(project.repositoryIdentity);
+  const groupRepo = normalizedGroupRepoKey(groupKey);
+  return repoKey !== null && groupRepo !== null && repoKey === groupRepo;
+}
+
 function switchMachine(machine: MachineRef | null, routing: Routing) {
   if (state.machine?.nodeId === machine?.nodeId) {
     set({ ...state, ...routing, machine });
     return;
   }
   pinnedRemoteProject = null;
+  const activeGroupKey = state.logicalProjectKey;
+  const remembered = activeGroupKey ? readGroupTarget(activeGroupKey) : null;
+  const targetNodeId = machine?.nodeId ?? null;
+  const matchingRemembered =
+    remembered && remembered.machineNodeId === targetNodeId ? remembered : null;
   // A carry still waiting for the previous machine's answer goes on to the next machine (the person switched again
   // before it answered); a project chosen by hand, or an answer without the project, has cleared it already.
   const pending = state.machine !== null && state.remoteProviders === null ? carriedProject : null;
-  carriedProject = carryOf(newThreadProject(state)) ?? pending;
+  const baseCarry = carryOf(newThreadProject(state), activeGroupKey, matchingRemembered) ?? pending;
+  carriedProject = baseCarry
+    ? {
+        ...baseCarry,
+        preferredProjectId: matchingRemembered?.projectId ?? baseCarry.preferredProjectId ?? null,
+        preferredWorkspaceRoot: matchingRemembered?.workspaceRoot ?? baseCarry.preferredWorkspaceRoot ?? null,
+        logicalProjectKey: activeGroupKey ?? baseCarry.logicalProjectKey ?? null,
+      }
+    : activeGroupKey && normalizedGroupRepoKey(activeGroupKey)
+      ? {
+          repositoryKey: normalizedGroupRepoKey(activeGroupKey),
+          folder: "",
+          preferredProjectId: matchingRemembered?.projectId ?? null,
+          preferredWorkspaceRoot: matchingRemembered?.workspaceRoot ?? null,
+          logicalProjectKey: activeGroupKey,
+          envMode: "local",
+          startFromOrigin: false,
+          explicit: false,
+        }
+      : null;
   workspaceExplicit = false;
   if (!state.machine && machine) localDraftTarget = { projectId: state.projectId, logicalProjectKey: state.logicalProjectKey };
   // Back on this machine, the same project here wins over the one chosen before leaving (GOAT 1 keeps the logical project).
   const localMatch = machine ? null : matchCarriedProject(carriedProject, localProjects);
-  const next = { ...state, ...routing, machine, machineRevision: state.machineRevision + 1, hostProjects: machine ? [] : localProjects, remoteProviders: null, worktreeProjectIds: [], remoteAddProject: null, projectsUnavailable: machine ? null : localUnavailable, projectId: machine ? GOAT2_SCRATCH_PROJECT_ID : (localMatch?.id as ProjectId | undefined) ?? localDraftTarget?.projectId ?? null, logicalProjectKey: machine ? null : localMatch ? null : localDraftTarget?.logicalProjectKey ?? null, workspace: LOCAL_WORKSPACE };
+  const nextLogicalProjectKey = machine
+    ? activeGroupKey
+    : localMatch
+      ? (activeGroupKey ?? localDraftTarget?.logicalProjectKey ?? null)
+      : (localDraftTarget?.logicalProjectKey ?? null);
+  const next = {
+    ...state,
+    ...routing,
+    machine,
+    machineRevision: state.machineRevision + 1,
+    hostProjects: machine ? [] : localProjects,
+    remoteProviders: null,
+    worktreeProjectIds: [],
+    remoteAddProject: null,
+    projectsUnavailable: machine ? null : localUnavailable,
+    projectId: machine ? GOAT2_SCRATCH_PROJECT_ID : (localMatch?.id as ProjectId | undefined) ?? localDraftTarget?.projectId ?? null,
+    logicalProjectKey: nextLogicalProjectKey,
+    workspace: LOCAL_WORKSPACE,
+  };
   if (machine) { set(next); return; }
-  set({ ...next, workspace: localMatch ? carriedWorkspace(carriedProject, newThreadProject(next), true) : defaultWorkspaceForProject(newThreadProject(next)) });
+  const after = newThreadProject(next);
+  if (routing.intent === "explicit" && nextLogicalProjectKey) {
+    recordGroupTarget(nextLogicalProjectKey, {
+      machineNodeId: null,
+      machineName: null,
+      projectId: after.id === GOAT2_SCRATCH_PROJECT_ID ? null : String(after.id),
+      workspaceRoot: after.id === GOAT2_SCRATCH_PROJECT_ID ? null : after.workspaceRoot,
+    });
+  }
+  set({ ...next, workspace: localMatch ? carriedWorkspace(carriedProject, after, true) : defaultWorkspaceForProject(after) });
   carriedProject = null;
   localDraftTarget = null;
 }
@@ -344,10 +495,28 @@ export function setRemoteNewThreadOptions(machine: MachineRef, projects: WirePro
   const mergedProjects = pinned && !projects.some((p) => p.id === pinned.id) ? [...projects, pinned] : projects;
   // The project the draft had before the switch, if this machine has it and no project was chosen here since.
   const carry = carriedProject;
+  const nextLogicalProjectKey = carry?.logicalProjectKey ?? state.logicalProjectKey;
   const match = state.projectId === GOAT2_SCRATCH_PROJECT_ID ? matchCarriedProject(carry, mergedProjects) : null;
   carriedProject = null;
   if (match) {
-    const next = { ...state, hostProjects: mergedProjects, remoteProviders: providers, worktreeProjectIds, remoteAddProject, projectsUnavailable: null, projectId: match.id as ProjectId, logicalProjectKey: null };
+    const next = {
+      ...state,
+      hostProjects: mergedProjects,
+      remoteProviders: providers,
+      worktreeProjectIds,
+      remoteAddProject,
+      projectsUnavailable: null,
+      projectId: match.id as ProjectId,
+      logicalProjectKey: nextLogicalProjectKey,
+    };
+    if (state.intent === "explicit" && nextLogicalProjectKey) {
+      recordGroupTarget(nextLogicalProjectKey, {
+        machineNodeId: machine.nodeId,
+        machineName: machine.name,
+        projectId: match.id,
+        workspaceRoot: match.workspaceRoot,
+      });
+    }
     set({ ...next, workspace: carriedWorkspace(carry, newThreadProject(next), worktreeProjectIds.includes(match.id)) });
     return;
   }
@@ -366,13 +535,21 @@ export function targetNewThreadOnMachine(machine: MachineRef, project: WireProje
   const hostProjects = sameMachine
     ? [...state.hostProjects.filter((p) => p.id !== project.id), project]
     : [project];
+  const keptLogicalKey =
+    state.logicalProjectKey &&
+    projectBelongsToGroupKey(
+      { id: project.id as ProjectId, repositoryIdentity: (project.repositoryIdentity as RepositoryIdentity | null | undefined) ?? null },
+      state.logicalProjectKey,
+    )
+      ? state.logicalProjectKey
+      : null;
   const next: NewThreadDraftState = {
     ...state,
     intent: "explicit", generation: state.generation + 1, blocked: null,
     machine,
     machineRevision: sameMachine ? state.machineRevision : state.machineRevision + 1,
     projectId: project.id as ProjectId,
-    logicalProjectKey: null,
+    logicalProjectKey: keptLogicalKey,
     hostProjects,
     remoteProviders: sameMachine ? state.remoteProviders : null,
     worktreeProjectIds: sameMachine ? state.worktreeProjectIds : [],
@@ -380,6 +557,14 @@ export function targetNewThreadOnMachine(machine: MachineRef, project: WireProje
     projectsUnavailable: null,
     workspace: LOCAL_WORKSPACE,
   };
+  if (keptLogicalKey) {
+    recordGroupTarget(keptLogicalKey, {
+      machineNodeId: machine.nodeId,
+      machineName: machine.name,
+      projectId: project.id,
+      workspaceRoot: project.workspaceRoot,
+    });
+  }
   set({
     ...next,
     workspace: sameMachine && state.worktreeProjectIds.includes(project.id)
@@ -406,6 +591,9 @@ export function addRemoteNewThreadProject(machine: MachineRef, project: WireProj
 interface CarriedProject {
   readonly repositoryKey: string | null;
   readonly folder: string;
+  readonly preferredProjectId?: string | null;
+  readonly preferredWorkspaceRoot?: string | null;
+  readonly logicalProjectKey?: string | null;
   readonly envMode: NewThreadWorkspace["envMode"];
   readonly startFromOrigin: boolean;
   readonly explicit: boolean;
@@ -416,20 +604,65 @@ function repositoryKeyOf(identity: RepositoryIdentity | WireProject["repositoryI
   return identity ? repositoryGroupingKeyOf(identity as RepositoryIdentity) : null;
 }
 
-function carryOf(project: EnvironmentProject): CarriedProject | null {
+function carryOf(
+  project: EnvironmentProject,
+  logicalProjectKey: string | null = null,
+  remembered: GroupTargetMemoryEntry | null = null,
+): CarriedProject | null {
   if (project.id === GOAT2_SCRATCH_PROJECT_ID) return null;
-  return { repositoryKey: repositoryKeyOf(project.repositoryIdentity), folder: folderNameOf(project.workspaceRoot), envMode: state.workspace.envMode, startFromOrigin: state.workspace.startFromOrigin, explicit: workspaceExplicit };
+  return {
+    repositoryKey: repositoryKeyOf(project.repositoryIdentity),
+    folder: folderNameOf(project.workspaceRoot),
+    preferredProjectId: remembered?.projectId ?? null,
+    preferredWorkspaceRoot: remembered?.workspaceRoot ?? null,
+    logicalProjectKey,
+    envMode: state.workspace.envMode,
+    startFromOrigin: state.workspace.startFromOrigin,
+    explicit: workspaceExplicit,
+  };
 }
 
 /** The one active project on the target machine that is the carried project, else null (none, or two equally good). */
 export function matchCarriedProject(carry: CarriedProject | null, projects: ReadonlyArray<WireProject>): WireProject | null {
   if (!carry) return null;
   const active = projects.filter((p) => !p.archivedAt && !p.deletedAt);
+  const compatibleRepo = (p: WireProject) => {
+    if (carry.repositoryKey === null) return true;
+    const key = repositoryKeyOf(p.repositoryIdentity);
+    return key === null || key === carry.repositoryKey;
+  };
+  if (carry.preferredProjectId) {
+    const byId = active.find((p) => p.id === carry.preferredProjectId && compatibleRepo(p));
+    if (byId) return byId;
+  }
+  if (carry.preferredWorkspaceRoot) {
+    const normWanted = trimFolder(carry.preferredWorkspaceRoot);
+    const byRoot = active.find((p) => trimFolder(p.workspaceRoot) === normWanted && compatibleRepo(p));
+    if (byRoot) return byRoot;
+  }
   const sameFolder = (p: WireProject) => carry.folder !== "" && folderNameOf(p.workspaceRoot) === carry.folder;
   if (carry.repositoryKey !== null) {
     const byKey = active.filter((p) => repositoryKeyOf(p.repositoryIdentity) === carry.repositoryKey);
     if (byKey.length === 1) return byKey[0] ?? null;
-    if (byKey.length > 1) { const byFolder = byKey.filter(sameFolder); return byFolder.length === 1 ? (byFolder[0] ?? null) : null; }
+    if (byKey.length > 1) {
+      const byFolder = byKey.filter(sameFolder);
+      if (byFolder.length === 1) return byFolder[0] ?? null;
+      const slug = carry.repositoryKey.split("/").filter(Boolean).at(-1)?.toLowerCase() ?? "";
+      const [preferred] = byKey.toSorted((a, b) => {
+        const aClean = !isAuxiliaryCheckoutRoot(a.workspaceRoot);
+        const bClean = !isAuxiliaryCheckoutRoot(b.workspaceRoot);
+        const aSlug = slug.length > 0 && folderNameOf(a.workspaceRoot).toLowerCase() === slug;
+        const bSlug = slug.length > 0 && folderNameOf(b.workspaceRoot).toLowerCase() === slug;
+        return (
+          Number(bClean && bSlug) - Number(aClean && aSlug) ||
+          Number(bClean) - Number(aClean) ||
+          Number(bSlug) - Number(aSlug) ||
+          a.workspaceRoot.length - b.workspaceRoot.length ||
+          a.workspaceRoot.localeCompare(b.workspaceRoot)
+        );
+      });
+      return preferred ?? null;
+    }
   }
   // No identity on one side: the folder name, among projects that do not name another repository.
   const byFolder = active.filter((p) => sameFolder(p) && (carry.repositoryKey === null || repositoryKeyOf(p.repositoryIdentity) === null));
@@ -561,8 +794,22 @@ export function targetNewThread(projectRef: ScopedProjectRef, logicalProjectKey:
   carriedProject = null;
   const keep = keepMachine || (state.machine !== null && projectRef.environmentId === state.machine.nodeId);
   if (!state.machine || !keep) writePersistedLastUsedProjectId(projectRef.projectId);
-  const next = { ...state, namedWorkspace: null, ...(!keep && state.machine ? { machine: null, machineRevision: state.machineRevision + 1, hostProjects: localProjects, remoteProviders: null, worktreeProjectIds: [], remoteAddProject: null, projectsUnavailable: localUnavailable } : {}), projectId: projectRef.projectId, logicalProjectKey };
-  const after = newThreadProject(next);
+  const nextBase = { ...state, namedWorkspace: null, ...(!keep && state.machine ? { machine: null, machineRevision: state.machineRevision + 1, hostProjects: localProjects, remoteProviders: null, worktreeProjectIds: [], remoteAddProject: null, projectsUnavailable: localUnavailable } : {}), projectId: projectRef.projectId, logicalProjectKey };
+  const after = newThreadProject(nextBase);
+  const effectiveLogicalKey =
+    logicalProjectKey ??
+    (state.logicalProjectKey && projectBelongsToGroupKey(after, state.logicalProjectKey)
+      ? state.logicalProjectKey
+      : null);
+  const next = { ...nextBase, logicalProjectKey: effectiveLogicalKey };
+  if (effectiveLogicalKey) {
+    recordGroupTarget(effectiveLogicalKey, {
+      machineNodeId: next.machine?.nodeId ?? null,
+      machineName: next.machine?.name ?? null,
+      projectId: after.id === GOAT2_SCRATCH_PROJECT_ID ? null : String(after.id),
+      workspaceRoot: after.id === GOAT2_SCRATCH_PROJECT_ID ? null : after.workspaceRoot,
+    });
+  }
   if (!state.namedWorkspace && after.id === before && next.machine?.nodeId === state.machine?.nodeId) {
     set(next);
   } else {

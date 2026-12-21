@@ -11,6 +11,7 @@
   "newThread.addProject.remoteOutdated": "{name} exécute une ancienne version de GOAT 2 qui ne peut pas ajouter de projets depuis une autre machine. Mettez-la à jour depuis Parc de machines, ou ouvrez GOAT sur {name} pour y ajouter le projet.",
   "newThread.addProject.remoteUnknown": "{name} n’a pas encore répondu : impossible d’y ajouter un projet depuis ici. Attendez qu’elle soit connectée, puis réessayez.",
   "newThread.addProject.sourcesOn": "Ajouter un projet sur {name}",
+  "newThread.checkouts": "Checkouts",
   "newThread.currentWorkspace": "Espace de travail actuel",
   "newThread.folders.absolute": "Saisissez un chemin de dossier absolu",
   "newThread.folders.list": "Dossiers supplémentaires",
