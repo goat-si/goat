@@ -64,11 +64,18 @@ public struct NativeRootCardsPageQuery: Sendable, Equatable {
 
 public struct NativeShellCardsPageV3: Sendable, Equatable {
     public let cards: [NativeShellCardRecord]
+    public let rawPayloadJSONs: [String]
     public let nextCursor: NativeCardQueryCursor?
     public let hasMore: Bool
 
-    public init(cards: [NativeShellCardRecord], nextCursor: NativeCardQueryCursor? = nil, hasMore: Bool = false) {
+    public init(
+        cards: [NativeShellCardRecord],
+        rawPayloadJSONs: [String] = [],
+        nextCursor: NativeCardQueryCursor? = nil,
+        hasMore: Bool = false
+    ) {
         self.cards = cards
+        self.rawPayloadJSONs = rawPayloadJSONs
         self.nextCursor = nextCursor
         self.hasMore = hasMore
     }
@@ -309,9 +316,26 @@ public struct NativeFoldedMachineInterestPlan: Sendable, Equatable {
     }
 }
 
+public struct NativeSupervisorHostSpec: Sendable, Equatable {
+    public let environmentID: String
+    public let displayName: String
+    public let isHub: Bool
+    public let enabled: Bool
+    public let isDirectLAN: Bool
+
+    public init(environmentID: String, displayName: String, isHub: Bool, enabled: Bool, isDirectLAN: Bool) {
+        self.environmentID = environmentID
+        self.displayName = displayName
+        self.isHub = isHub
+        self.enabled = enabled
+        self.isDirectLAN = isDirectLAN
+    }
+}
+
 /// Complete R-17D `SupervisorHandle` seam implemented by `UniFFINativeClientBridge` when
 /// `GoatClientCore` is linked and by test doubles in SwiftPM tests.
 public protocol NativeSupervisorBridgeProtocol: AnyObject, Sendable {
+    func syncSupervisorCatalog(_ hosts: [NativeSupervisorHostSpec]) throws
     func configureHubFailover(_ config: NativeHubFailoverConfig) throws
     func setPreferredHub(_ preferredHubID: String?, nowMs: UInt64) throws -> NativeHubFailoverState
     func setHubFailoverCandidates(preferredHubID: String?, candidates: [NativeHubCandidate], nowMs: UInt64) throws -> NativeHubFailoverState
@@ -363,8 +387,10 @@ extension UniFFINativeClientBridge: NativeCardSyncCursorBridge, NativeShellStore
         }
         ffi.limit = query.limit
         let page = try handle.queryRootCardsPage(query: ffi)
+        let rawPayloads = page.cards.compactMap { String(data: $0.payload, encoding: .utf8) }
         return NativeShellCardsPageV3(
             cards: page.cards.map(Self.mapShellCardRecordV3),
+            rawPayloadJSONs: rawPayloads,
             nextCursor: page.nextCursor.map {
                 NativeCardQueryCursor(updatedAtMs: $0.updatedAtMs, threadID: $0.threadId, machineID: $0.machineId, sortRank: $0.sortRank)
             },
@@ -397,6 +423,26 @@ extension UniFFINativeClientBridge: NativeCardSyncCursorBridge, NativeShellStore
             error: info.error,
             includeSchemaBinary: info.includeSchemaBinary
         )
+    }
+
+    public func syncSupervisorCatalog(_ hosts: [NativeSupervisorHostSpec]) throws {
+        let ffiHosts = hosts.map { h in
+            FfiSupervisorHostInput(
+                environmentId: h.environmentID,
+                displayName: h.displayName.isEmpty ? h.environmentID : h.displayName,
+                role: h.isHub ? .primary : .linked,
+                connectionKind: h.isDirectLAN ? .directLan : .pen,
+                isHub: h.isHub,
+                enabled: h.enabled,
+                reachability: .unknown,
+                serverVersion: nil,
+                drainState: .active,
+                routePreference: .auto,
+                directAddresses: [],
+                lastSeenMs: nil
+            )
+        }
+        _ = try handle.supervisor().applyCatalogSnapshot(hosts: ffiHosts)
     }
 
     public func configureHubFailover(_ config: NativeHubFailoverConfig) throws {
@@ -473,19 +519,23 @@ extension UniFFINativeClientBridge: NativeCardSyncCursorBridge, NativeShellStore
         case .background: .background
         case .foregrounding: .foregrounding
         }
-        _ = try? handle.supervisor().setLifecyclePhase(phase: ffiPhase, nowMs: nowMs)
+        do { try handle.supervisor().setLifecyclePhase(phase: ffiPhase, nowMs: nowMs) }
+        catch { GoatCoreLog.warning("SupervisorHandle.setLifecyclePhase(\(phase.rawValue)) failed: \(error)") }
     }
 
     public func syncSupervisorNetworkPathChanged(nowMs: UInt64) {
-        _ = try? handle.supervisor().onNetworkPathChanged(nowMs: nowMs)
+        do { try handle.supervisor().onNetworkPathChanged(nowMs: nowMs) }
+        catch { GoatCoreLog.warning("SupervisorHandle.onNetworkPathChanged failed: \(error)") }
     }
 
     public func syncSupervisorBackgroundQuiesce(nowMs: UInt64) {
-        _ = try? handle.supervisor().onBackgroundQuiesce(nowMs: nowMs)
+        do { try handle.supervisor().onBackgroundQuiesce(nowMs: nowMs) }
+        catch { GoatCoreLog.warning("SupervisorHandle.onBackgroundQuiesce failed: \(error)") }
     }
 
     public func syncSupervisorRevokeHost(_ environmentID: String) {
-        _ = try? handle.supervisor().revokeHost(environmentId: environmentID)
+        do { try handle.supervisor().revokeHost(environmentId: environmentID) }
+        catch { GoatCoreLog.warning("SupervisorHandle.revokeHost(\(environmentID)) failed: \(error)") }
     }
 
     private static func toFfiHealth(_ h: NativeHubHealth) -> FfiHubHealth {
@@ -557,6 +607,7 @@ extension UniFFINativeClientBridge: NativeCardSyncCursorBridge, NativeShellStore
     public func shellSummaryV3() throws -> NativeShellSummaryRecord { throw GoatCoreError.coreBindingNotAttached(operation: "shellSummaryCounts") }
     public func hydrateCardIndexes() throws -> UInt64 { throw GoatCoreError.coreBindingNotAttached(operation: "hydrateCardIndexes") }
     public func managedSocketInfo(socketID: String) throws -> NativeManagedSocketInfo? { throw GoatCoreError.coreBindingNotAttached(operation: "managedSocketInfo") }
+    public func syncSupervisorCatalog(_ hosts: [NativeSupervisorHostSpec]) throws { throw GoatCoreError.coreBindingNotAttached(operation: "applyCatalogSnapshot") }
     public func configureHubFailover(_ config: NativeHubFailoverConfig) throws { throw GoatCoreError.coreBindingNotAttached(operation: "configureHubFailover") }
     public func setPreferredHub(_ preferredHubID: String?, nowMs: UInt64) throws -> NativeHubFailoverState { throw GoatCoreError.coreBindingNotAttached(operation: "setPreferredHub") }
     public func setHubFailoverCandidates(preferredHubID: String?, candidates: [NativeHubCandidate], nowMs: UInt64) throws -> NativeHubFailoverState { throw GoatCoreError.coreBindingNotAttached(operation: "setHubFailoverCandidates") }

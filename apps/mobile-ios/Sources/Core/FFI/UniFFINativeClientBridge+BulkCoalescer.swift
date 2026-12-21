@@ -60,7 +60,7 @@ extension UniFFINativeClientBridge {
 
     static func isTransportNegotiationFrame(frameType: String?, reqID: String?) -> Bool {
         frameType == "transport_negotiated"
-            || (frameType == "error" && (reqID?.hasPrefix(clientWsZstdOfferReqIDPrefix) == true))
+            || (frameType == "error" && (reqID?.hasPrefix(clientWsZstdOfferReqIDPrefix) == true || reqID?.hasPrefix("zstd-") == true))
     }
 
     static func formatTransportNegotiatedLog(environmentID: String, socketID: String, rawJSON: String) -> String {

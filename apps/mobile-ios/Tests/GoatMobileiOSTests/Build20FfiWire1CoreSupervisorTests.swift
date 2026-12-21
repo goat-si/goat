@@ -38,8 +38,10 @@ final class Build20FfiWire1CoreSupervisorTests: XCTestCase {
             totalRoots: 95
         )
         private var _managedSocketInfoByID: [String: NativeManagedSocketInfo] = [:]
+        private var _v3PayloadsByEnv: [String: [(card: NativeShellCardRecord, rawJSON: String)]] = [:]
 
         // R-17D supervisor state double
+        private var _syncedCatalogHosts: [NativeSupervisorHostSpec] = []
         private var _failoverConfig: NativeHubFailoverConfig?
         private var _failoverState = NativeHubFailoverState()
         private var _standbyPromotionMap: [String: String] = [:]
@@ -51,6 +53,7 @@ final class Build20FfiWire1CoreSupervisorTests: XCTestCase {
         private var _backgroundQuiesceCount = 0
         private var _revokedHosts: [String] = []
         private var _lastFoldInput: NativeMachineInterestInput?
+        private var _nextDeadlineOffsetMs: UInt64? = 15_000
         private var _openWaiters: [(targetCount: Int, cont: CheckedContinuation<Void, Never>)] = []
 
         var openedSocketIDs: [String] { lock.withLock { _openedSocketIDs } }
@@ -61,6 +64,7 @@ final class Build20FfiWire1CoreSupervisorTests: XCTestCase {
         var noteNetworkChangedCount: Int { lock.withLock { _noteNetworkChangedCount } }
         var setCursorCalls: [(env: String, bytes: Int)] { lock.withLock { _setCursorCalls } }
         var clearCursorCalls: [String] { lock.withLock { _clearCursorCalls } }
+        var syncedCatalogHosts: [NativeSupervisorHostSpec] { lock.withLock { _syncedCatalogHosts } }
         var healthReports: [(env: String, health: NativeHubHealth)] { lock.withLock { _healthReports } }
         var failbackProbeAllowedHistory: [Bool] { lock.withLock { _failbackProbeAllowedHistory } }
         var resetFailuresCount: Int { lock.withLock { _resetFailuresCount } }
@@ -72,6 +76,17 @@ final class Build20FfiWire1CoreSupervisorTests: XCTestCase {
         var failoverConfig: NativeHubFailoverConfig? { lock.withLock { _failoverConfig } }
 
         func setAutoConnectFromAttempt(_ attempt: Int) { lock.withLock { _autoConnectFromAttempt = attempt } }
+        func setNextDeadlineOffsetMs(_ ms: UInt64?) { lock.withLock { _nextDeadlineOffsetMs = ms } }
+        func seedV3Card(environmentID: String, threadID: String, title: String) {
+            let rec = NativeShellCardRecord(
+                environmentID: environmentID, threadID: threadID, title: title, projectName: "goat",
+                previewText: "ok", status: "idle", running: false, needsYou: false, archived: false,
+                pinned: false, ownedAgent: false, unreadCount: 0, updatedAtMs: 1_700_000_000_000
+            )
+            let raw = #"{"id":"\#(threadID)","title":"\#(title)","status":"idle","updatedAt":"2026-12-21T00:00:00Z","machine":{"nodeId":"\#(environmentID)","name":"\#(environmentID)"}}"#
+            lock.withLock { _v3PayloadsByEnv[environmentID, default: []].append((rec, raw)) }
+        }
+        func clearV3Cards() { lock.withLock { _v3PayloadsByEnv.removeAll() } }
         func configureAutoFailover(from primary: String, to standby: String) {
             lock.withLock { _standbyPromotionMap[primary] = standby }
         }
@@ -112,15 +127,29 @@ final class Build20FfiWire1CoreSupervisorTests: XCTestCase {
 
         // MARK: NativeShellStoreR18ABridge (R-18A SQLite v3 Core Store)
         func queryRootCardsPageV3(_ query: NativeRootCardsPageQuery) throws -> NativeShellCardsPageV3 {
+            let seededAll: [(card: NativeShellCardRecord, rawJSON: String)] = lock.withLock {
+                if let env = query.environmentID { return _v3PayloadsByEnv[env] ?? [] }
+                return _v3PayloadsByEnv.values.flatMap { $0 }
+            }
+            if !seededAll.isEmpty {
+                let slice = Array(seededAll.prefix(Int(query.limit)))
+                return NativeShellCardsPageV3(
+                    cards: slice.map(\.card),
+                    rawPayloadJSONs: slice.map(\.rawJSON),
+                    nextCursor: nil,
+                    hasMore: false
+                )
+            }
             let cards = try inner.queryShellCards(environmentID: query.environmentID, limit: query.limit)
             let filtered = query.rootOnly == true ? cards.filter { !$0.archived && $0.isTopLevelRoot } : cards
-            return NativeShellCardsPageV3(cards: Array(filtered.prefix(Int(query.limit))), nextCursor: nil, hasMore: false)
+            return NativeShellCardsPageV3(cards: Array(filtered.prefix(Int(query.limit))), rawPayloadJSONs: [], nextCursor: nil, hasMore: false)
         }
         func shellSummaryV3() throws -> NativeShellSummaryRecord { lock.withLock { _v3Summary } }
         func hydrateCardIndexes() throws -> UInt64 { lock.withLock { _hydratedCount } }
         func managedSocketInfo(socketID: String) throws -> NativeManagedSocketInfo? { lock.withLock { _managedSocketInfoByID[socketID] } }
 
         // MARK: NativeSupervisorBridgeProtocol (R-17D Hub Failover & Interest Folding)
+        func syncSupervisorCatalog(_ hosts: [NativeSupervisorHostSpec]) throws { lock.withLock { _syncedCatalogHosts = hosts } }
         func configureHubFailover(_ config: NativeHubFailoverConfig) throws { lock.withLock { _failoverConfig = config } }
         func setPreferredHub(_ preferredHubID: String?, nowMs: UInt64) throws -> NativeHubFailoverState {
             lock.withLock {
@@ -176,7 +205,12 @@ final class Build20FfiWire1CoreSupervisorTests: XCTestCase {
             }
         }
         func hubFailoverState() throws -> NativeHubFailoverState { lock.withLock { _failoverState } }
-        func hubFailoverNextDeadlineMs(nowMs: UInt64) throws -> UInt64? { lock.withLock { _failoverState.failedOver ? nowMs + 15_000 : nil } }
+        func hubFailoverNextDeadlineMs(nowMs: UInt64) throws -> UInt64? {
+            lock.withLock {
+                guard _failoverState.failedOver, let offset = _nextDeadlineOffsetMs else { return nil }
+                return nowMs + offset
+            }
+        }
         func hubFailoverWatchedIDs() throws -> [String] {
             lock.withLock {
                 [_failoverState.activeHubID, _failoverState.failedOver ? _failoverState.preferredHubID : nil]
@@ -361,17 +395,18 @@ final class Build20FfiWire1CoreSupervisorTests: XCTestCase {
     func testSeq920P0_ForegroundWatchdogEvictsWedgedPendingDialRecoversAndDisarmsOnConnectOrBackground() async throws {
         let bridge = Wire1SpyBridge()
         bridge.inner.openSocketHandler = { _, _, _ in NativeChangeBatch(changes: [], hasMore: false) }
-        let client = makeClient(bridge: bridge, machineIDs: ["env-hub-1"], reconnectBase: 5.0, reconnectMax: 10.0)
+        // Fast initial backoff lets retry #2 start quickly and wedge forever in pendingSocketIDByEnv (no onOpen/onClose).
+        let client = makeClient(bridge: bridge, machineIDs: ["env-hub-1"], reconnectBase: 0.02, reconnectMax: 0.04)
         client.setForegroundWatchdogIntervalsForTesting(interval: 0.04, pendingDialTimeout: 0.05)
 
-        // Initial dial connects cleanly, then host restarts and retry #1 wedges forever in pendingSocketIDByEnv (no onOpen / no onClose).
+        // Initial dial connects cleanly, then host restarts and retry #2 wedges forever in pendingSocketIDByEnv.
         _ = try await client.loadWorkspaceSnapshot()
         let firstSock = try XCTUnwrap(bridge.openedSocketIDs.first)
         bridge.inner.triggerWake(with: NativeChangeBatch(changes: [.socketStateChanged(environmentID: "env-hub-1", socketID: firstSock, state: "connected", detail: nil)], hasMore: false))
         await client.waitForDrainIdle()
         XCTAssertFalse(client.hasActiveForegroundWatchdogForTesting)
 
-        // Disconnect triggers 0/1 online -> watchdog arms -> re-dial #2 wedges -> watchdog cancels #2, purges Pen paths, dials #3 which connects!
+        // Disconnect triggers 0/1 online -> backoff starts #2 (wedges) -> watchdog cancels #2, purges Pen paths, dials #3 which connects!
         bridge.setAutoConnectFromAttempt(3)
         bridge.inner.triggerWake(with: NativeChangeBatch(changes: [.socketStateChanged(environmentID: "env-hub-1", socketID: firstSock, state: "disconnected", detail: "closeCode=1006")], hasMore: false))
         await client.waitForDrainIdle()
@@ -399,6 +434,34 @@ final class Build20FfiWire1CoreSupervisorTests: XCTestCase {
         XCTAssertEqual(bridge.openedSocketIDs.count, opensWhenBackgrounded, "Zero dials while backgrounded")
     }
 
+    func testCGateR1_P1_3_WatchdogRespectsHealthyExponentialBackoffWithoutClobbering() async throws {
+        let bridge = Wire1SpyBridge()
+        bridge.inner.openSocketHandler = { _, _, _ in NativeChangeBatch(changes: [], hasMore: false) }
+        let client = makeClient(bridge: bridge, machineIDs: ["env-hub-1"], reconnectBase: 5.0, reconnectMax: 10.0)
+        client.setForegroundWatchdogIntervalsForTesting(interval: 0.03, pendingDialTimeout: 0.05)
+
+        _ = try await client.loadWorkspaceSnapshot()
+        let firstSock = try XCTUnwrap(bridge.openedSocketIDs.first)
+        bridge.inner.triggerWake(with: NativeChangeBatch(changes: [.socketStateChanged(environmentID: "env-hub-1", socketID: firstSock, state: "connected", detail: nil)], hasMore: false))
+        await client.waitForDrainIdle()
+
+        // Disconnect schedules a healthy 5.0s backoff timer (no wedged pending dial).
+        bridge.inner.triggerWake(with: NativeChangeBatch(changes: [.socketStateChanged(environmentID: "env-hub-1", socketID: firstSock, state: "disconnected", detail: "closeCode=1006")], hasMore: false))
+        await client.waitForDrainIdle()
+        XCTAssertTrue(client.hasPendingReconnectTimerForTesting)
+        XCTAssertTrue(client.hasActiveForegroundWatchdogForTesting)
+
+        // Let >3 watchdog intervals elapse via DispatchQueue expectation (no Task.sleep).
+        let exp = expectation(description: "watchdog ticks pass without clobbering backoff")
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.12) { exp.fulfill() }
+        await fulfillment(of: [exp], timeout: 2.0)
+
+        XCTAssertEqual(bridge.openedSocketIDs.count, 1, "Watchdog must NOT defeat healthy exponential backoff")
+        XCTAssertEqual(bridge.retireTunnelsCount, 0, "Watchdog must NOT spam penRetireTunnels while healthy backoff timer is pending")
+        XCTAssertEqual(bridge.resetFailuresCount, 0, "Watchdog must NOT reset failover failures on every tick")
+        XCTAssertTrue(client.hasPendingReconnectTimerForTesting, "Healthy backoff timer must remain intact")
+    }
+
     // MARK: - R-18A Unbounded SQLite Cursor KV (> 512 KiB) & Core Store Contracts
 
     func testR18A_UnboundedSQLiteCursorKVPersistsOver512KiBAndResumesColdStartAndClearsOn4401() async throws {
@@ -421,11 +484,18 @@ final class Build20FfiWire1CoreSupervisorTests: XCTestCase {
         XCTAssertEqual(bridge.setCursorCalls.last?.env, "env-hub-1")
         XCTAssertEqual(bridge.setCursorCalls.last?.bytes, cursorJSON.utf8.count)
 
-        // Simulate cold start (fresh LiveCardCursorStore with empty in-memory map, same Rust SQLite KV bridge):
+        // Simulate cold start with EMPTY SQLite v3 -> MUST return nil so previously synced threads never vanish (C-Gate R1 P0 #1)!
+        let emptyColdStore = LiveCardCursorStore.inMemory(rustCursorBridge: bridge)
+        let emptyColdClient = makeClient(bridge: bridge, machineIDs: ["env-hub-1"], cursorStore: emptyColdStore)
+        XCTAssertNil(emptyColdClient.resolvedColdStartCardsCursor(for: "env-hub-1"), "Must NOT send cursor when SQLite v3 cannot losslessly hydrate frames.cardsByEnv")
+
+        // Now seed SQLite v3 card payloads for env-hub-1 -> cold start losslessly hydrates frames.cardsByEnv AND resumes > 512 KiB cursor!
+        bridge.seedV3Card(environmentID: "env-hub-1", threadID: "thr-hydrated-1", title: "Restored Thread")
         let coldCursorStore = LiveCardCursorStore.inMemory(rustCursorBridge: bridge)
         let coldClient = makeClient(bridge: bridge, machineIDs: ["env-hub-1"], cursorStore: coldCursorStore)
         let resumed = coldClient.resolvedColdStartCardsCursor(for: "env-hub-1")
-        XCTAssertEqual(resumed, cursorJSON, "Cold start must resume > 512 KiB cursor directly from R-18A SQLite KV")
+        XCTAssertEqual(resumed, cursorJSON, "Cold start must resume > 512 KiB cursor after lossless SQLite v3 hydration")
+        XCTAssertTrue(coldClient.frames.hasLiveCards(environmentID: "env-hub-1"), "frames.cardsByEnv must be populated before sending delta cursor")
 
         // removeRemote updates Rust SQLite KV cleanly.
         let afterRemove = coldCursorStore.removeRemote(environmentID: "env-hub-1", remoteNodeID: "peer-0000")
@@ -438,6 +508,51 @@ final class Build20FfiWire1CoreSupervisorTests: XCTestCase {
         XCTAssertEqual(bridge.clearCursorCalls, ["env-hub-1"])
         XCTAssertNil(coldCursorStore.cursor(for: "env-hub-1"))
         _ = client
+    }
+
+    func testCGateR1_P1AndP2_RevokedHubExcludedCatalogSyncedFailbackProbeDialedAndZstdPrefixMatched() async throws {
+        // P2 #6: Both legacy "transport-zstd-*" and R-18A Rust "zstd-*" declined error frames route to .transportControl.
+        let rustDecline = UniFFINativeClientBridge.InboundFrameLaneClassifier.classifyEnvelope(
+            rawJSON: #"{"type":"error","reqId":"zstd-1-42","code":"unsupported"}"#
+        )
+        XCTAssertEqual(rustDecline.lane, .transportControl)
+        let legacyDecline = UniFFINativeClientBridge.InboundFrameLaneClassifier.classifyEnvelope(
+            rawJSON: #"{"type":"error","reqId":"transport-zstd-sock1-1","code":"unsupported"}"#
+        )
+        XCTAssertEqual(legacyDecline.lane, .transportControl)
+
+        // P1 #3 + P1 #4: Catalog sync (`applyCatalogSnapshot`), preferredHub anchoring, 4401 revoked hub exclusion, and failback probe dial.
+        let bridge = Wire1SpyBridge()
+        bridge.inner.openSocketHandler = { _, _, _ in NativeChangeBatch(changes: [], hasMore: false) }
+        bridge.configureAutoFailover(from: "env-hub-1", to: "env-standby-2")
+        bridge.setNextDeadlineOffsetMs(20)
+        let client = makeClient(bridge: bridge, machineIDs: ["env-hub-1", "env-standby-2"], reconnectBase: 5.0, reconnectMax: 10.0)
+
+        _ = try await client.loadWorkspaceSnapshot()
+        XCTAssertEqual(bridge.syncedCatalogHosts.map(\.environmentID), ["env-hub-1", "env-standby-2"], "Must sync paired hosts via applyCatalogSnapshot")
+        let primarySock = try XCTUnwrap(bridge.openedSocketIDs.first)
+
+        // Disconnect primary -> fails over to standby-2, sets activeMachineID = env-standby-2, AND preserves preferredHubID = env-hub-1!
+        bridge.inner.triggerWake(with: NativeChangeBatch(changes: [.socketStateChanged(environmentID: "env-hub-1", socketID: primarySock, state: "connected", detail: nil)], hasMore: false))
+        await client.waitForDrainIdle()
+        bridge.inner.triggerWake(with: NativeChangeBatch(changes: [.socketStateChanged(environmentID: "env-hub-1", socketID: primarySock, state: "disconnected", detail: "closeCode=1006")], hasMore: false))
+        await client.waitForDrainIdle()
+        XCTAssertEqual(client.socketGovernor.currentHomeEnvironmentID, "env-standby-2")
+        client.syncHubFailoverCatalog()
+        XCTAssertEqual(client.socketGovernor.hubFailoverState().preferredHubID, "env-hub-1", "Standby promotion must NOT clobber preferredHubID")
+
+        // Failover deadline timer dials failbackProbeID ("env-hub-1") on free Socket #2!
+        await bridge.waitForOpenedCount(3)
+        XCTAssertEqual(bridge.openedEnvIDs.last, "env-hub-1", "Failover deadline timer must dial preferredHub failback probe")
+
+        // 4401 revoke on env-standby-2 excludes it from governedHomeMachineForAutoConnect.
+        bridge.setNextDeadlineOffsetMs(nil)
+        let standbySock = bridge.openedSocketIDs[1]
+        bridge.inner.triggerWake(with: NativeChangeBatch(changes: [.socketStateChanged(environmentID: "env-standby-2", socketID: standbySock, state: "disconnected", detail: "closeCode=4401")], hasMore: false))
+        await client.waitForDrainIdle()
+        XCTAssertTrue(bridge.revokedHosts.contains("env-standby-2"))
+        let autoHome = client.governedHomeMachineForAutoConnect()
+        XCTAssertFalse(autoHome.contains(where: { $0.environmentID == "env-standby-2" }), "4401-revoked hub must be excluded from auto-connect")
     }
 
     func testR18A_BridgeSourceContractsAndSQLiteV3AndAutoGSB1() throws {

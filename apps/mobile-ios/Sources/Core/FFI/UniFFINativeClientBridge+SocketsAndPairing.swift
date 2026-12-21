@@ -306,10 +306,22 @@ extension UniFFINativeClientBridge {
     }
 
     public func pairClose(handleID: String) { pairingService.pairClose(pairingId: handleID) }
-    public func syncSupervisorHomeHost(_ environmentID: String?) { _ = try? handle.supervisor().setHomeHost(environmentId: environmentID) }
-    public func syncSupervisorFocusHost(_ environmentID: String?, nowMs: UInt64) { _ = try? handle.supervisor().focusHost(environmentId: environmentID, nowMs: nowMs) }
-    public func syncSupervisorDisconnectHost(_ environmentID: String) { _ = try? handle.supervisor().requestDisconnect(environmentId: environmentID) }
-    public func syncSupervisorTick(nowMs: UInt64) { _ = try? handle.supervisor().tick(nowMs: nowMs) }
+    public func syncSupervisorHomeHost(_ environmentID: String?) {
+        do { try handle.supervisor().setHomeHost(environmentId: environmentID) }
+        catch { GoatCoreLog.warning("SupervisorHandle.setHomeHost failed: \(error)") }
+    }
+    public func syncSupervisorFocusHost(_ environmentID: String?, nowMs: UInt64) {
+        do { try handle.supervisor().focusHost(environmentId: environmentID, nowMs: nowMs) }
+        catch { GoatCoreLog.warning("SupervisorHandle.focusHost failed: \(error)") }
+    }
+    public func syncSupervisorDisconnectHost(_ environmentID: String) {
+        do { try handle.supervisor().requestDisconnect(environmentId: environmentID) }
+        catch { GoatCoreLog.warning("SupervisorHandle.requestDisconnect(\(environmentID)) failed: \(error)") }
+    }
+    public func syncSupervisorTick(nowMs: UInt64) {
+        do { try handle.supervisor().tick(nowMs: nowMs) }
+        catch { GoatCoreLog.warning("SupervisorHandle.tick failed: \(error)") }
+    }
 }
 
 extension UniFFINativeClientBridge: PenRoamingBridgeProtocol {

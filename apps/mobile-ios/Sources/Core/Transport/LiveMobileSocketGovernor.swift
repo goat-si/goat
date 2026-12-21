@@ -55,6 +55,7 @@ final class LiveMobileSocketGovernor: @unchecked Sendable {
     let relayIdleCloseMs: UInt64, lanIdleCloseMs: UInt64, switchGraceMs: UInt64, backgroundCloseMs: UInt64
 
     private var supervisorBridge: (any NativeSupervisorBridgeProtocol)?
+    private var lastSyncedCatalogKey: String = ""
     private var lastSyncedFailoverKey: String = ""
     private var lastFailoverState = NativeHubFailoverState()
     private var homeEnvironmentID: String?, focusedEnvironmentID: String?
@@ -90,7 +91,7 @@ final class LiveMobileSocketGovernor: @unchecked Sendable {
     }
 
     func attachSupervisorBridge(_ bridge: (any NativeSupervisorBridgeProtocol)?) {
-        lock.withLock { supervisorBridge = bridge }
+        lock.withLock { supervisorBridge = bridge; lastSyncedCatalogKey = ""; lastSyncedFailoverKey = "" }
     }
 
     var hasSupervisorBridge: Bool { lock.withLock { supervisorBridge != nil } }
@@ -124,82 +125,137 @@ final class LiveMobileSocketGovernor: @unchecked Sendable {
     }
 
     @discardableResult
+    func syncCatalogAndFailoverCandidates(
+        hosts: [NativeSupervisorHostSpec],
+        preferredHubID: String?,
+        candidates: [NativeHubCandidate],
+        nowMs: UInt64? = nil
+    ) -> NativeHubFailoverState? {
+        guard let sup = lock.withLock({ supervisorBridge }) else { return nil }
+        let catKey = hosts.map { "\($0.environmentID):\($0.displayName):\($0.isHub ? 1 : 0):\($0.enabled ? 1 : 0):\($0.isDirectLAN ? 1 : 0)" }.joined(separator: "|")
+        if lock.withLock({ lastSyncedCatalogKey != catKey }) {
+            do {
+                try sup.syncSupervisorCatalog(hosts)
+                lock.withLock { lastSyncedCatalogKey = catKey }
+            } catch {
+                GoatCoreLog.warning("SupervisorHandle.applyCatalogSnapshot failed: \(error)")
+            }
+        }
+        return syncHubFailoverCandidates(preferredHubID: preferredHubID, candidates: candidates, nowMs: nowMs)
+    }
+
+    @discardableResult
     func syncHubFailoverCandidates(preferredHubID: String?, candidates: [NativeHubCandidate], nowMs: UInt64? = nil) -> NativeHubFailoverState? {
         guard let sup = lock.withLock({ supervisorBridge }) else { return nil }
         let key = "\(preferredHubID ?? "")|\(candidates.map { "\($0.environmentID):\($0.desktopClass ? 1 : 0):\($0.standby ? 1 : 0)" }.joined(separator: ","))"
         if lock.withLock({ lastSyncedFailoverKey == key }) { return lock.withLock { lastFailoverState } }
-        guard let state = try? sup.setHubFailoverCandidates(preferredHubID: preferredHubID, candidates: candidates, nowMs: nowMs ?? nowMsProvider()) else { return nil }
-        lock.withLock { lastSyncedFailoverKey = key; lastFailoverState = state }
-        return state
+        do {
+            let state = try sup.setHubFailoverCandidates(preferredHubID: preferredHubID, candidates: candidates, nowMs: nowMs ?? nowMsProvider())
+            lock.withLock { lastSyncedFailoverKey = key; lastFailoverState = state }
+            return state
+        } catch {
+            GoatCoreLog.warning("SupervisorHandle.setHubFailoverCandidates failed: \(error)")
+            return nil
+        }
     }
 
     @discardableResult
     func promoteStandbyHub(environmentID: String, nowMs: UInt64? = nil) -> (state: NativeHubFailoverState?, evicted: [EvictedSocket]) {
         let evicted = setHomeEnvironmentID(environmentID)
-        guard let sup = lock.withLock({ supervisorBridge }),
-              let state = try? sup.promoteStandbyHub(environmentID: environmentID, nowMs: nowMs ?? nowMsProvider()) else {
+        guard let sup = lock.withLock({ supervisorBridge }) else { return (nil, evicted) }
+        do {
+            let state = try sup.promoteStandbyHub(environmentID: environmentID, nowMs: nowMs ?? nowMsProvider())
+            lock.withLock { lastFailoverState = state }
+            return (state, evicted)
+        } catch {
+            GoatCoreLog.warning("SupervisorHandle.promoteStandbyHub(\(environmentID)) failed: \(error)")
             return (nil, evicted)
         }
-        lock.withLock { lastFailoverState = state }
-        return (state, evicted)
     }
 
     @discardableResult
     func reportHubHealth(environmentID: String, health: NativeHubHealth, nowMs: UInt64? = nil) -> (state: NativeHubFailoverState?, evicted: [EvictedSocket]) {
-        guard let sup = lock.withLock({ supervisorBridge }),
-              let state = try? sup.reportHubHealth(environmentID: environmentID, health: health, nowMs: nowMs ?? nowMsProvider()) else {
+        guard let sup = lock.withLock({ supervisorBridge }) else { return (nil, []) }
+        do {
+            let state = try sup.reportHubHealth(environmentID: environmentID, health: health, nowMs: nowMs ?? nowMsProvider())
+            lock.withLock { lastFailoverState = state }
+            if let activeHub = state.activeHubID, activeHub != currentHomeEnvironmentID, !isDisabled(activeHub) {
+                return (state, setHomeEnvironmentID(activeHub))
+            }
+            return (state, [])
+        } catch {
+            GoatCoreLog.warning("SupervisorHandle.reportHubHealth(\(environmentID), \(health.rawValue)) failed: \(error)")
             return (nil, [])
         }
-        lock.withLock { lastFailoverState = state }
-        if let activeHub = state.activeHubID, activeHub != currentHomeEnvironmentID, !isDisabled(activeHub) {
-            return (state, setHomeEnvironmentID(activeHub))
-        }
-        return (state, [])
     }
 
     @discardableResult
     func resetHubFailoverFailures(nowMs: UInt64? = nil) -> NativeHubFailoverState? {
-        guard let sup = lock.withLock({ supervisorBridge }),
-              let state = try? sup.resetHubFailoverFailures(nowMs: nowMs ?? nowMsProvider()) else { return nil }
-        lock.withLock { lastFailoverState = state }
-        return state
+        guard let sup = lock.withLock({ supervisorBridge }) else { return nil }
+        do {
+            let state = try sup.resetHubFailoverFailures(nowMs: nowMs ?? nowMsProvider())
+            lock.withLock { lastFailoverState = state }
+            return state
+        } catch {
+            GoatCoreLog.warning("SupervisorHandle.resetHubFailoverFailures failed: \(error)")
+            return nil
+        }
     }
 
     @discardableResult
     func setHubFailbackProbeAllowed(_ allowed: Bool, nowMs: UInt64? = nil) -> NativeHubFailoverState? {
-        guard let sup = lock.withLock({ supervisorBridge }),
-              let state = try? sup.setHubFailbackProbeAllowed(allowed, nowMs: nowMs ?? nowMsProvider()) else { return nil }
-        lock.withLock { lastFailoverState = state }
-        return state
+        guard let sup = lock.withLock({ supervisorBridge }) else { return nil }
+        do {
+            let state = try sup.setHubFailbackProbeAllowed(allowed, nowMs: nowMs ?? nowMsProvider())
+            lock.withLock { lastFailoverState = state }
+            return state
+        } catch {
+            GoatCoreLog.warning("SupervisorHandle.setHubFailbackProbeAllowed(\(allowed)) failed: \(error)")
+            return nil
+        }
     }
 
     func hubFailoverState() -> NativeHubFailoverState {
-        if let sup = lock.withLock({ supervisorBridge }), let s = try? sup.hubFailoverState() {
-            lock.withLock { lastFailoverState = s }
-            return s
+        if let sup = lock.withLock({ supervisorBridge }) {
+            do {
+                let s = try sup.hubFailoverState()
+                lock.withLock { lastFailoverState = s }
+                return s
+            } catch {
+                GoatCoreLog.warning("SupervisorHandle.hubFailoverState failed: \(error)")
+            }
         }
-        return lock.withLock {
-            NativeHubFailoverState(preferredHubID: homeEnvironmentID, activeHubID: homeEnvironmentID)
-        }
+        return lock.withLock { NativeHubFailoverState(preferredHubID: homeEnvironmentID, activeHubID: homeEnvironmentID) }
     }
 
     func hubFailoverNextDeadlineMs(nowMs: UInt64? = nil) -> UInt64? {
         guard let sup = lock.withLock({ supervisorBridge }) else { return nil }
-        return (try? sup.hubFailoverNextDeadlineMs(nowMs: nowMs ?? nowMsProvider())) ?? nil
+        do { return try sup.hubFailoverNextDeadlineMs(nowMs: nowMs ?? nowMsProvider()) }
+        catch {
+            GoatCoreLog.warning("SupervisorHandle.hubFailoverNextDeadlineMs failed: \(error)")
+            return nil
+        }
     }
 
     func hubFailoverWatchedIDs() -> [String] {
-        if let sup = lock.withLock({ supervisorBridge }), let ids = try? sup.hubFailoverWatchedIDs() { return ids }
+        if let sup = lock.withLock({ supervisorBridge }) {
+            do { return try sup.hubFailoverWatchedIDs() }
+            catch { GoatCoreLog.warning("SupervisorHandle.hubFailoverWatchedIds failed: \(error)") }
+        }
         return lock.withLock { homeEnvironmentID.map { [$0] } ?? [] }
     }
 
     func foldMachineInterest(_ input: NativeMachineInterestInput, nowMs: UInt64? = nil) -> NativeFoldedMachineInterestPlan {
         let now = nowMs ?? nowMsProvider()
-        if let sup = lock.withLock({ supervisorBridge }), let plan = try? sup.foldMachineInterest(input, nowMs: now) {
-            lock.withLock { lastFailoverState = plan.hubFailover }
-            return plan
+        if let sup = lock.withLock({ supervisorBridge }) {
+            do {
+                let plan = try sup.foldMachineInterest(input, nowMs: now)
+                lock.withLock { lastFailoverState = plan.hubFailover }
+                return plan
+            } catch {
+                GoatCoreLog.warning("SupervisorHandle.foldMachineInterest failed: \(error)")
+            }
         }
-        // Deterministic 1:1 SwiftPM fallback matching `machine_interest.rs` when `GoatClientCore` is unlinked.
         let homeID = currentHomeEnvironmentID
         let candidatePeer = input.clearDirectPeer ? nil : (input.explicitPeerID ?? (input.explicitPeersOnly ? nil : input.routeEnvironmentID))
         let directID = (candidatePeer != nil && candidatePeer != homeID) ? candidatePeer : nil
@@ -222,11 +278,11 @@ final class LiveMobileSocketGovernor: @unchecked Sendable {
     }
 
     func foldInterestLevels(_ levels: [NativeMachineInterestLevel], hidden: Bool) -> NativeMachineInterestLevel {
-        if let sup = lock.withLock({ supervisorBridge }), let folded = try? sup.foldInterestLevels(levels, hidden: hidden) {
-            return folded
+        if let sup = lock.withLock({ supervisorBridge }) {
+            do { return try sup.foldInterestLevels(levels, hidden: hidden) }
+            catch { GoatCoreLog.warning("SupervisorHandle.foldInterestLevels failed: \(error)") }
         }
-        guard !hidden else { return .summary }
-        return levels.max() ?? .summary
+        return hidden ? .summary : (levels.max() ?? .summary)
     }
 
     // MARK: - Slot Reservation & Lifecycle
@@ -235,8 +291,7 @@ final class LiveMobileSocketGovernor: @unchecked Sendable {
     func syncDisabledEnvironments(_ disabledIDs: Set<String>) -> [EvictedSocket] {
         let (evicted, cancelledWork) = lock.withLock { () -> ([EvictedSocket], DispatchWorkItem?) in
             disabledEnvironmentIDs = disabledIDs
-            var out: [EvictedSocket] = []
-            var cancelled: DispatchWorkItem?
+            var out: [EvictedSocket] = [], cancelled: DispatchWorkItem?
             if let h = homeSlot, disabledIDs.contains(h.environmentID) {
                 homeSlot = nil
                 out.append(EvictedSocket(role: .home, environmentID: h.environmentID, socketID: h.socketID, reason: .hostDisabled))
@@ -450,19 +505,69 @@ extension LiveGoatCoreClient {
         }
     }
 
+    /// Synchronizes paired machines into Rust `SupervisorHandle.applyCatalogSnapshot` and updates
+    /// R-17D Hub failover candidates, anchoring `preferredHubID` to user preference (never clobbered
+    /// by a temporary standby `activeMachineID` during failover).
     func syncHubFailoverCatalog(overrides: MachineDeviceOverridesSnapshot? = nil) {
         ensureRustFFIBridgesAttached()
         guard socketGovernor.hasSupervisorBridge else { return }
         let ov = overrides ?? machineStore.currentOverrides()
-        let (preferred, candidates): (String?, [NativeHubCandidate]) = lock.withLock {
-            let pref = machineStore.resolvePreferredHubID(among: machineOrder, activeMachineID: activeMachineID, overrides: ov)
-            let list = machineOrder.compactMap { envID -> NativeHubCandidate? in
-                guard pairedMachines[envID] != nil, !ov.isDisabled(envID), !revokedEnvIDs.contains(envID) else { return nil }
-                return NativeHubCandidate(environmentID: envID, desktopClass: true, standby: true)
+        let currentFailover = socketGovernor.hubFailoverState()
+        let (hosts, preferred, candidates): ([NativeSupervisorHostSpec], String?, [NativeHubCandidate]) = lock.withLock {
+            let eligibleOrder = machineOrder.filter { pairedMachines[$0] != nil && !ov.isDisabled($0) && !revokedEnvIDs.contains($0) }
+            let pref: String? = {
+                if let sel = ov.selectedHubID, eligibleOrder.contains(sel) { return sel }
+                if currentFailover.failedOver, let priorPref = currentFailover.preferredHubID, eligibleOrder.contains(priorPref) { return priorPref }
+                return machineStore.resolvePreferredHubID(among: eligibleOrder, activeMachineID: activeMachineID, overrides: ov)
+            }()
+            let specs = machineOrder.compactMap { envID -> NativeSupervisorHostSpec? in
+                guard let rec = pairedMachines[envID] else { return nil }
+                let enabled = !ov.isDisabled(envID) && !revokedEnvIDs.contains(envID)
+                let route = ConnectionRouteKind(rawValue: rec.routeKindRaw) ?? .penRelay
+                return NativeSupervisorHostSpec(
+                    environmentID: envID, displayName: rec.displayName, isHub: envID == pref,
+                    enabled: enabled, isDirectLAN: route == .directLAN || route == .tailscaleDirect
+                )
             }
-            return (pref, list)
+            let cands = eligibleOrder.map { NativeHubCandidate(environmentID: $0, desktopClass: true, standby: true) }
+            return (specs, pref, cands)
         }
-        _ = socketGovernor.syncHubFailoverCandidates(preferredHubID: preferred, candidates: candidates)
+        _ = socketGovernor.syncCatalogAndFailoverCandidates(hosts: hosts, preferredHubID: preferred, candidates: candidates)
+    }
+
+    /// Applies an R-17D Hub failover or failback active-hub transition consistently across
+    /// `socketGovernor`, `activeMachineID`, `bridge.syncSupervisorHomeHost`, and dialing.
+    @discardableResult
+    func promoteFailoverActiveHubIfNeeded(
+        _ state: NativeHubFailoverState?,
+        dialIfDisconnected: Bool = true,
+        excludingDisconnectedEnvID: String? = nil
+    ) -> Bool {
+        guard let nextHub = state?.activeHubID else { return false }
+        let overrides = machineStore.currentOverrides()
+        let recordToDial: PersistedPairedMachineRecord? = lock.withLock {
+            guard let rec = pairedMachines[nextHub], !overrides.isDisabled(nextHub), !revokedEnvIDs.contains(nextHub) else { return nil }
+            return rec
+        }
+        guard let recordToDial else { return false }
+        var changed = false
+        if socketGovernor.currentHomeEnvironmentID != nextHub {
+            applyGovernorEvictions(socketGovernor.setHomeEnvironmentID(nextHub))
+            changed = true
+        }
+        let activeChanged = lock.withLock { () -> Bool in
+            guard activeMachineID != nextHub else { return false }
+            activeMachineID = nextHub
+            workspaceStateGeneration &+= 1
+            return true
+        }
+        let switchedHub = changed || activeChanged
+        if switchedHub { bridge.syncSupervisorHomeHost(nextHub) }
+        if dialIfDisconnected && switchedHub && nextHub != excludingDisconnectedEnvID && !isEffectivelyBackgrounded() {
+            let needsDial = lock.withLock { socketIDByEnv[nextHub] == nil && pendingSocketIDByEnv[nextHub] == nil }
+            if needsDial { _ = try? connectMachineSocket(recordToDial, demand: .homeOrExisting) }
+        }
+        return switchedHub
     }
 
     func governedHomeMachineForAutoConnect() -> [PersistedPairedMachineRecord] {
@@ -471,9 +576,10 @@ extension LiveGoatCoreClient {
         enforceDisabledOverrides(overrides.disabledEnvironmentIDs)
         syncHubFailoverCatalog(overrides: overrides)
         let resolvedHomeID: String? = lock.withLock {
-            if let selected = overrides.selectedHubID, pairedMachines[selected] != nil, !overrides.isDisabled(selected) { return selected }
-            if let current = socketGovernor.currentHomeEnvironmentID, pairedMachines[current] != nil, !overrides.isDisabled(current) { return current }
-            return machineStore.resolvePreferredHubID(among: machineOrder, activeMachineID: activeMachineID, overrides: overrides)
+            let eligible = machineOrder.filter { pairedMachines[$0] != nil && !overrides.isDisabled($0) && !revokedEnvIDs.contains($0) }
+            if let selected = overrides.selectedHubID, eligible.contains(selected) { return selected }
+            if let current = socketGovernor.currentHomeEnvironmentID, eligible.contains(current) { return current }
+            return machineStore.resolvePreferredHubID(among: eligible, activeMachineID: activeMachineID, overrides: overrides)
         }
         updateHomeSelection(resolvedHomeID, overrides: overrides)
         guard let homeID = resolvedHomeID, let candidate: PersistedPairedMachineRecord = lock.withLock({
@@ -492,7 +598,9 @@ extension LiveGoatCoreClient {
             if let nextHomeID { bridge.syncSupervisorHomeHost(nextHomeID) }
         } else if nextHomeID == nil {
             lock.withLock {
-                if let active = activeMachineID, overrides.isDisabled(active) { activeMachineID = nil; workspaceStateGeneration &+= 1 }
+                if let active = activeMachineID, overrides.isDisabled(active) || revokedEnvIDs.contains(active) {
+                    activeMachineID = nil; workspaceStateGeneration &+= 1
+                }
             }
         }
     }
@@ -506,7 +614,10 @@ extension LiveGoatCoreClient {
         let overrides = explicitOverrides ?? machineStore.currentOverrides()
         enforceDisabledOverrides(overrides.disabledEnvironmentIDs)
         syncHubFailoverCatalog(overrides: overrides)
-        let nextHomeID: String? = lock.withLock { machineStore.resolvePreferredHubID(among: machineOrder, activeMachineID: activeMachineID, overrides: overrides) }
+        let nextHomeID: String? = lock.withLock {
+            let eligible = machineOrder.filter { pairedMachines[$0] != nil && !overrides.isDisabled($0) && !revokedEnvIDs.contains($0) }
+            return machineStore.resolvePreferredHubID(among: eligible, activeMachineID: activeMachineID, overrides: overrides)
+        }
         updateHomeSelection(nextHomeID, overrides: overrides)
         if changeKind == .directAddresses, let targetEnv = affectedEnvironmentID, !overrides.isDisabled(targetEnv) {
             let redial: (PersistedPairedMachineRecord, [(String, Bool)], LiveMobileSocketGovernor.Demand)? = lock.withLock {

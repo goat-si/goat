@@ -230,9 +230,9 @@ extension LiveGoatCoreClient {
     @discardableResult
     private func promoteConnectedSocket(environmentID: String, socketID: String) -> Bool {
         ensureRustFFIBridgesAttached()
-        let resolvedSocket: String? = lock.withLock {
+        let (resolvedSocket, cancelledWatchdog): (String?, DispatchWorkItem?) = lock.withLock {
             let candidate = socketID.isEmpty ? (socketIDByEnv[environmentID] ?? pendingSocketIDByEnv[environmentID]) : socketID
-            guard let candidate, !candidate.isEmpty else { connectionStatusByEnv[environmentID] = .online; return nil }
+            guard let candidate, !candidate.isEmpty else { connectionStatusByEnv[environmentID] = .online; return (nil, disarmForegroundReconnectWatchdogLocked()) }
             if pendingSocketIDByEnv[environmentID] == candidate { pendingSocketIDByEnv.removeValue(forKey: environmentID) }
             let previous = socketIDByEnv[environmentID]
             socketIDByEnv[environmentID] = candidate
@@ -241,16 +241,19 @@ extension LiveGoatCoreClient {
             reconnectWorkItemByEnv.removeValue(forKey: environmentID)?.cancel()
             reconnectTokenByEnv.removeValue(forKey: environmentID); reconnectAttemptByEnv.removeValue(forKey: environmentID)
             revokedEnvIDs.remove(environmentID)
-            guard previous != candidate else { return nil }
+            let wd = disarmForegroundReconnectWatchdogLocked()
+            guard previous != candidate else { return (nil, wd) }
             subscribedThreadsByEnv.removeValue(forKey: environmentID)
-            return candidate
+            return (candidate, wd)
         }
+        cancelledWatchdog?.cancel()
         clearPendingDialTimestamp(environmentID: environmentID)
-        disarmForegroundReconnectWatchdog()
         guard let sock = resolvedSocket else { return false }
         socketGovernor.confirmConnected(environmentID: environmentID, socketID: sock)
         let failover = socketGovernor.reportHubHealth(environmentID: environmentID, health: .healthy)
         applyGovernorEvictions(failover.evicted)
+        _ = promoteFailoverActiveHubIfNeeded(failover.state, dialIfDisconnected: false)
+        scheduleFailoverDeadlineTimerIfNeeded()
         _ = try? frames.rpcSession.attachSocket(environmentID: environmentID, socketID: sock)
         emitInitialHostSubscriptions(environmentID: environmentID, socketID: sock)
         resubscribeFocusedThreadIfNeeded(environmentID: environmentID)
@@ -398,13 +401,12 @@ extension LiveGoatCoreClient {
         guard wasActive || wasPending else { return }
         if isRevoked {
             (bridge as? any NativeSupervisorBridgeProtocol)?.syncSupervisorRevokeHost(envID)
+            syncHubFailoverCatalog()
         } else {
             let failover = socketGovernor.reportHubHealth(environmentID: envID, health: .down)
             applyGovernorEvictions(failover.evicted)
-            if let standbyID = failover.state?.activeHubID, standbyID != envID,
-               let standbyRec = lock.withLock({ pairedMachines[standbyID] }) {
-                _ = try? connectMachineSocket(standbyRec, demand: .homeOrExisting)
-            }
+            _ = promoteFailoverActiveHubIfNeeded(failover.state, dialIfDisconnected: true, excludingDisconnectedEnvID: envID)
+            scheduleFailoverDeadlineTimerIfNeeded()
         }
         performSocketClosedTeardown(environmentID: envID, socketID: socketID, wasActive: wasActive, closeCode: closeCode, isRevoked: isRevoked)
         notifyWorkspaceChangedCoalesced(urgent: true)

@@ -36,8 +36,10 @@ extension DeferredLiveGoatCoreClient {
     }
 }
 
-/// Per-client roaming, background suppression, foreground zombie-probe, and `0/N` foreground
-/// stalled-reconnect watchdog state stored via associated object (auto-released on `deinit`).
+/// Per-client roaming, background suppression, foreground zombie-probe, `0/N` foreground
+/// stalled-reconnect watchdog, and R-17D Hub failover deadline timer state.
+///
+/// Strict lock order: `LiveGoatCoreClient.lock` -> `LiveReconnectRoamingState.lock` (never reverse).
 private final class LiveReconnectRoamingState: @unchecked Sendable {
     static let defaultForegroundProbeTimeoutSeconds: TimeInterval = 3.0
     static let shortBackgroundProbeThresholdSeconds: TimeInterval = 30.0
@@ -64,16 +66,22 @@ private final class LiveReconnectRoamingState: @unchecked Sendable {
     private var watchdogWorkItem: DispatchWorkItem?
     private var watchdogGeneration: UInt64 = 0
 
+    // R-17D Hub failover grace & failback probe single-shot deadline timer.
+    private var failoverTimerWorkItem: DispatchWorkItem?
+    private var failoverTimerGeneration: UInt64 = 0
+
     var foregroundProbeTimeoutSeconds: TimeInterval { lock.withLock { probeTimeoutSeconds } }
     var hasActiveProbes: Bool { lock.withLock { !activeProbesByEnv.isEmpty } }
     var hasActiveWatchdog: Bool { lock.withLock { watchdogWorkItem != nil } }
 
     func isEffectivelyBackgrounded(presenceVisible: Bool) -> Bool {
-        lock.withLock {
-            if isBackgrounded { return true }
-            if presenceVisible { ignoreStaleHiddenPresence = false; return false }
-            return !ignoreStaleHiddenPresence
-        }
+        lock.withLock { isEffectivelyBackgroundedLocked(presenceVisible: presenceVisible) }
+    }
+
+    private func isEffectivelyBackgroundedLocked(presenceVisible: Bool) -> Bool {
+        if isBackgrounded { return true }
+        if presenceVisible { ignoreStaleHiddenPresence = false; return false }
+        return !ignoreStaleHiddenPresence
     }
 
     func setForegroundProbeTimeout(_ seconds: TimeInterval) { lock.withLock { probeTimeoutSeconds = max(0.01, seconds) } }
@@ -101,39 +109,74 @@ private final class LiveReconnectRoamingState: @unchecked Sendable {
         }
     }
 
-    func armWatchdogIfNeeded(schedule: (_ generation: UInt64, _ delay: TimeInterval) -> DispatchWorkItem) {
+    /// Atomically checks `!isBackgrounded` under `roamingState.lock` before arming so concurrent
+    /// `markEnteredBackground` can never leave a live watchdog timer armed while backgrounded.
+    func armWatchdogIfNeeded(
+        presenceVisible: Bool,
+        schedule: (_ generation: UInt64, _ delay: TimeInterval) -> DispatchWorkItem
+    ) -> DispatchWorkItem? {
         lock.withLock {
-            guard watchdogWorkItem == nil else { return }
+            if isEffectivelyBackgroundedLocked(presenceVisible: presenceVisible) {
+                let prev = watchdogWorkItem; watchdogWorkItem = nil; watchdogGeneration &+= 1
+                return prev
+            }
+            guard watchdogWorkItem == nil else { return nil }
             watchdogGeneration &+= 1
             watchdogWorkItem = schedule(watchdogGeneration, watchdogIntervalSeconds)
+            return nil
         }
     }
 
     func disarmWatchdog() -> DispatchWorkItem? {
         lock.withLock {
-            let prev = watchdogWorkItem
-            watchdogWorkItem = nil
-            watchdogGeneration &+= 1
-            return prev
+            let prev = watchdogWorkItem; watchdogWorkItem = nil; watchdogGeneration &+= 1; return prev
         }
     }
 
     func consumeWatchdogTick(generation: UInt64) -> Bool {
         lock.withLock {
             guard watchdogGeneration == generation, watchdogWorkItem != nil else { return false }
-            watchdogWorkItem = nil
-            return true
+            watchdogWorkItem = nil; return true
         }
     }
 
-    func markEnteredBackground(now: Date = Date()) -> (probes: [ActiveProbe], watchdog: DispatchWorkItem?) {
+    func scheduleFailoverDeadline(
+        presenceVisible: Bool,
+        delay: TimeInterval,
+        schedule: (_ generation: UInt64, _ delay: TimeInterval) -> DispatchWorkItem
+    ) -> DispatchWorkItem? {
         lock.withLock {
-            isBackgrounded = true
-            ignoreStaleHiddenPresence = false
+            let prev = failoverTimerWorkItem
+            failoverTimerGeneration &+= 1
+            if isEffectivelyBackgroundedLocked(presenceVisible: presenceVisible) {
+                failoverTimerWorkItem = nil; return prev
+            }
+            failoverTimerWorkItem = schedule(failoverTimerGeneration, delay)
+            return prev
+        }
+    }
+
+    func disarmFailoverTimer() -> DispatchWorkItem? {
+        lock.withLock {
+            let prev = failoverTimerWorkItem; failoverTimerWorkItem = nil; failoverTimerGeneration &+= 1; return prev
+        }
+    }
+
+    func consumeFailoverTick(generation: UInt64) -> Bool {
+        lock.withLock {
+            guard failoverTimerGeneration == generation, failoverTimerWorkItem != nil else { return false }
+            failoverTimerWorkItem = nil; return true
+        }
+    }
+
+    func markEnteredBackground(now: Date = Date()) -> (probes: [ActiveProbe], watchdog: DispatchWorkItem?, failover: DispatchWorkItem?) {
+        lock.withLock {
+            isBackgrounded = true; ignoreStaleHiddenPresence = false
             if backgroundEnteredAt == nil { backgroundEnteredAt = now }
             let probes = Array(activeProbesByEnv.values); activeProbesByEnv.removeAll()
             let wd = watchdogWorkItem; watchdogWorkItem = nil; watchdogGeneration &+= 1
-            return (probes, wd)
+            let ft = failoverTimerWorkItem; failoverTimerWorkItem = nil; failoverTimerGeneration &+= 1
+            return (probes, wd, ft)
         }
     }
 
@@ -173,12 +216,16 @@ private final class LiveReconnectRoamingState: @unchecked Sendable {
 
 private enum LiveReconnectRoamingAssociation {
     nonisolated(unsafe) static var key: UInt8 = 0
+    /// Must be called ONLY while holding `client.lock`.
+    static func existingStateLocked(for client: LiveGoatCoreClient) -> LiveReconnectRoamingState? {
+        objc_getAssociatedObject(client, &key) as? LiveReconnectRoamingState
+    }
     static func existingState(for client: LiveGoatCoreClient) -> LiveReconnectRoamingState? {
-        client.lock.withLock { objc_getAssociatedObject(client, &key) as? LiveReconnectRoamingState }
+        client.lock.withLock { existingStateLocked(for: client) }
     }
     static func state(for client: LiveGoatCoreClient) -> LiveReconnectRoamingState {
         client.lock.withLock {
-            if let existing = objc_getAssociatedObject(client, &key) as? LiveReconnectRoamingState { return existing }
+            if let existing = existingStateLocked(for: client) { return existing }
             let created = LiveReconnectRoamingState()
             objc_setAssociatedObject(client, &key, created, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
             return created
@@ -188,7 +235,7 @@ private enum LiveReconnectRoamingAssociation {
 
 extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
     private var roamingState: LiveReconnectRoamingState { LiveReconnectRoamingAssociation.state(for: self) }
-    private func isEffectivelyBackgrounded() -> Bool { roamingState.isEffectivelyBackgrounded(presenceVisible: presenceAndPush.currentPresence().visible) }
+    func isEffectivelyBackgrounded() -> Bool { roamingState.isEffectivelyBackgrounded(presenceVisible: presenceAndPush.currentPresence().visible) }
 
     func setForegroundProbeTimeoutForTesting(_ seconds: TimeInterval) { roamingState.setForegroundProbeTimeout(seconds) }
     func setForegroundWatchdogIntervalsForTesting(interval: TimeInterval, pendingDialTimeout: TimeInterval) {
@@ -206,41 +253,86 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
         roamingState.clearPendingDial(environmentID: environmentID)
     }
 
-    /// Arms a bounded single-shot foreground watchdog whenever `0/N` sockets are connected so a
-    /// local host restart, wedged pending dial, or dead QUIC tunnel recovers deterministically
-    /// without app kill/relaunch (Board seq 920 P0) while keeping 0.0% idle CPU when connected/backgrounded.
-    func armForegroundReconnectWatchdogIfNeeded() {
-        guard !isEffectivelyBackgrounded() else { return }
-        let overrides = machineStore.currentOverrides()
-        let shouldArm = lock.withLock { () -> Bool in
-            guard socketIDByEnv.isEmpty else { return false }
-            return machineOrder.contains { pairedMachines[$0] != nil && !revokedEnvIDs.contains($0) && !overrides.isDisabled($0) }
-        }
-        guard shouldArm else { disarmForegroundReconnectWatchdog(); return }
-        roamingState.armWatchdogIfNeeded { [weak self] gen, delay in
-            let item = DispatchWorkItem { [weak self] in self?.runForegroundReconnectWatchdogTick(generation: gen) }
-            self?.reconnectQueue.asyncAfter(deadline: .now() + delay, execute: item)
-            return item
-        }
+    /// Must be called ONLY while holding `client.lock` (strict `client.lock` -> `roamingState.lock` order).
+    /// Returns any cancelled work item so the caller cancels it outside locks.
+    func disarmForegroundReconnectWatchdogLocked() -> DispatchWorkItem? {
+        LiveReconnectRoamingAssociation.existingStateLocked(for: self)?.disarmWatchdog()
     }
 
     func disarmForegroundReconnectWatchdog() {
-        roamingState.disarmWatchdog()?.cancel()
+        let cancelled = lock.withLock { disarmForegroundReconnectWatchdogLocked() }
+        cancelled?.cancel()
+    }
+
+    /// Atomically checks `socketIDByEnv.isEmpty`, enabled non-revoked machines, and foreground state
+    /// under `client.lock` -> `roamingState.lock` so concurrent `promoteConnectedSocket` or
+    /// `handleSceneDidEnterBackground` can NEVER leave a live watchdog armed while connected/backgrounded.
+    func armForegroundReconnectWatchdogIfNeeded() {
+        let overrides = machineStore.currentOverrides()
+        let presenceVisible = presenceAndPush.currentPresence().visible
+        let state = roamingState
+        let cancelled: DispatchWorkItem? = lock.withLock {
+            let hasEligible = socketIDByEnv.isEmpty && machineOrder.contains {
+                pairedMachines[$0] != nil && !revokedEnvIDs.contains($0) && !overrides.isDisabled($0)
+            }
+            guard hasEligible else { return state.disarmWatchdog() }
+            return state.armWatchdogIfNeeded(presenceVisible: presenceVisible) { [weak self] gen, delay in
+                let item = DispatchWorkItem { [weak self] in self?.runForegroundReconnectWatchdogTick(generation: gen) }
+                self?.reconnectQueue.asyncAfter(deadline: .now() + delay, execute: item)
+                return item
+            }
+        }
+        cancelled?.cancel()
+    }
+
+    /// Schedules a single-shot timer from R-17D `hubFailoverNextDeadlineMs` (0% CPU when `nil` or backgrounded)
+    /// to pump failover grace (10s), failback stability (15s), and preferred-hub failback probes (60s).
+    func scheduleFailoverDeadlineTimerIfNeeded() {
+        guard socketGovernor.hasSupervisorBridge else { return }
+        let nowMs = UInt64(max(0, Date().timeIntervalSince1970 * 1000.0))
+        let presenceVisible = presenceAndPush.currentPresence().visible
+        let state = roamingState
+        let nextDeadlineMs = socketGovernor.hubFailoverNextDeadlineMs(nowMs: nowMs)
+        let cancelled: DispatchWorkItem? = lock.withLock {
+            guard let deadlineMs = nextDeadlineMs else { return state.disarmFailoverTimer() }
+            let deltaSeconds = max(0.02, Double(deadlineMs > nowMs ? (deadlineMs - nowMs) : 0) / 1000.0)
+            return state.scheduleFailoverDeadline(presenceVisible: presenceVisible, delay: deltaSeconds) { [weak self] gen, delay in
+                let item = DispatchWorkItem { [weak self] in self?.runFailoverDeadlineTick(generation: gen) }
+                self?.reconnectQueue.asyncAfter(deadline: .now() + delay, execute: item)
+                return item
+            }
+        }
+        cancelled?.cancel()
+    }
+
+    private func runFailoverDeadlineTick(generation: UInt64) {
+        guard roamingState.consumeFailoverTick(generation: generation), !isEffectivelyBackgrounded() else { return }
+        let nowMs = UInt64(max(0, Date().timeIntervalSince1970 * 1000.0))
+        bridge.syncSupervisorTick(nowMs: nowMs)
+        let state = socketGovernor.hubFailoverState()
+        _ = promoteFailoverActiveHubIfNeeded(state, dialIfDisconnected: true)
+        // Dial failback probe on Socket #2 when SupervisorHandle schedules one and slot #2 is free.
+        if let probeID = state.failbackProbeID, !machineStore.currentOverrides().isDisabled(probeID) {
+            let probeRecord: PersistedPairedMachineRecord? = lock.withLock {
+                guard let rec = pairedMachines[probeID], !revokedEnvIDs.contains(probeID),
+                      socketIDByEnv[probeID] == nil, pendingSocketIDByEnv[probeID] == nil else { return nil }
+                return rec
+            }
+            if let probeRecord, socketGovernor.currentDirectEnvironmentID == nil {
+                _ = try? connectMachineSocket(probeRecord, demand: .explicitDirect)
+            }
+        }
+        scheduleFailoverDeadlineTimerIfNeeded()
     }
 
     private func runForegroundReconnectWatchdogTick(generation: UInt64) {
-        guard roamingState.consumeWatchdogTick(generation: generation) else { return }
-        guard !isEffectivelyBackgrounded() else { return }
-        let overrides = machineStore.currentOverrides()
+        guard roamingState.consumeWatchdogTick(generation: generation), !isEffectivelyBackgrounded() else { return }
         let nowMs = UInt64(max(0, Date().timeIntervalSince1970 * 1000.0))
+        guard lock.withLock({ socketIDByEnv.isEmpty }) else { return }
 
-        let hasLiveSocket = lock.withLock { !socketIDByEnv.isEmpty }
-        guard !hasLiveSocket else { return }
-
-        // 1. Evict any pending dial wedged past `pendingDialTimeout` (e.g. half-open QUIC dial after host restart).
-        let stalePending = roamingState.stalePendingDials()
+        // 1. Evict any pending dial wedged past `pendingDialTimeout` (half-open QUIC dial after host restart).
         var evictedAnyStale = false
-        for entry in stalePending {
+        for entry in roamingState.stalePendingDials() {
             let gen: UInt64? = lock.withLock {
                 guard pendingSocketIDByEnv[entry.environmentID] == entry.socketID else { return nil }
                 pendingSocketIDByEnv.removeValue(forKey: entry.environmentID)
@@ -259,33 +351,25 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
             GoatCoreLog.warning("Foreground watchdog cancelled stalled pending dial env=\(entry.environmentID) socketId=\(entry.socketID)")
         }
 
-        // 2. Pump R-17D supervisor tick & failover target promotion.
+        // 2. Pump R-17D supervisor tick & promote standby Hub if grace elapsed.
         bridge.syncSupervisorTick(nowMs: nowMs)
-        if socketGovernor.hasSupervisorBridge {
-            let state = socketGovernor.hubFailoverState()
-            if state.failedOver, let standbyID = state.activeHubID,
-               standbyID != socketGovernor.currentHomeEnvironmentID, !overrides.isDisabled(standbyID) {
-                applyGovernorEvictions(socketGovernor.setHomeEnvironmentID(standbyID))
-                lock.withLock { activeMachineID = standbyID; workspaceStateGeneration &+= 1 }
-                bridge.syncSupervisorHomeHost(standbyID)
-            }
-        }
+        let promotedStandby = socketGovernor.hasSupervisorBridge
+            && promoteFailoverActiveHubIfNeeded(socketGovernor.hubFailoverState(), dialIfDisconnected: false)
 
-        // 3. When 0/N connected and no fresh dial is in-flight, purge dead Pen paths/tunnels and re-dial Home/Standby Hub.
-        let idleOffline = lock.withLock { socketIDByEnv.isEmpty && pendingSocketIDByEnv.isEmpty }
-        if idleOffline || evictedAnyStale {
+        // 3. Only intervene when stranded (no live socket, no pending dial, AND no healthy backoff timer)
+        //    or after cancelling a wedged pending dial / promoting a standby Hub — preserving backoff!
+        let strandedOffline = lock.withLock {
+            socketIDByEnv.isEmpty && pendingSocketIDByEnv.isEmpty && reconnectWorkItemByEnv.isEmpty
+        }
+        if strandedOffline || evictedAnyStale || promotedStandby {
             resetPenPathsForRoaming(reason: "foreground-watchdog")
-            _ = socketGovernor.resetHubFailoverFailures(nowMs: nowMs)
             let targets = governedHomeMachineForAutoConnect()
-            if !targets.isEmpty {
-                for target in targets {
-                    resetReconnectBackoff(for: target.environmentID)
-                    _ = try? connectMachineSocket(target, demand: .homeOrExisting)
-                }
-            } else {
-                retryOfflineMachinesOnReconnectQueue(reason: "foreground-watchdog")
+            for target in targets {
+                resetReconnectBackoff(for: target.environmentID)
+                _ = try? connectMachineSocket(target, demand: .homeOrExisting)
             }
         }
+        scheduleFailoverDeadlineTimerIfNeeded()
         armForegroundReconnectWatchdogIfNeeded()
     }
 
@@ -308,14 +392,16 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
 
     public func handleSceneDidEnterBackground() {
         let nowMs = UInt64(max(0, Date().timeIntervalSince1970 * 1000.0))
-        let cancelled = roamingState.markEnteredBackground()
-        cancelled.watchdog?.cancel()
-        cancelProbeEntries(cancelled.probes)
-        let pendingTimers: [DispatchWorkItem] = lock.withLock {
+        let state = roamingState
+        let (cancelled, pendingTimers) = lock.withLock { () -> ((probes: [LiveReconnectRoamingState.ActiveProbe], watchdog: DispatchWorkItem?, failover: DispatchWorkItem?), [DispatchWorkItem]) in
+            let res = state.markEnteredBackground()
             let items = Array(reconnectWorkItemByEnv.values)
             reconnectWorkItemByEnv.removeAll(); reconnectTokenByEnv.removeAll()
-            return items
+            return (res, items)
         }
+        cancelled.watchdog?.cancel()
+        cancelled.failover?.cancel()
+        cancelProbeEntries(cancelled.probes)
         pendingTimers.forEach { $0.cancel() }
         if let sup = bridge as? any NativeSupervisorBridgeProtocol {
             sup.syncSupervisorLifecyclePhase(.background, nowMs: nowMs)
@@ -345,6 +431,7 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
                     ? "foreground-short" : "foreground"
                 self.probeConnectedSocketsOnReconnectQueue(reason: reason)
             }
+            self.scheduleFailoverDeadlineTimerIfNeeded()
             self.armForegroundReconnectWatchdogIfNeeded()
         }
     }
@@ -368,6 +455,7 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
             self.cancelAllPendingDialsForFreshRace(reason: "network-changed")
             if isExpensive == false { self.recycleRelaySocketsForDirectRace() }
             self.retryOfflineMachinesOnReconnectQueue(reason: "network-changed")
+            self.scheduleFailoverDeadlineTimerIfNeeded()
             self.armForegroundReconnectWatchdogIfNeeded()
         }
     }
@@ -536,11 +624,7 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
             return (pairedMachines[environmentID], socketIDByEnv.isEmpty)
         }
         guard let record else { return }
-        // Seq 920 P0: On host restart while foregrounded, stale QUIC tunnels/paths wedge reconnect;
-        // purge paths & retire dead tunnels on retry >= 2 (or whenever 0/N sockets are connected).
-        if attempt >= 2 || allSocketsDown {
-            resetPenPathsForRoaming(reason: "reconnect-backoff")
-        }
+        if attempt >= 2 || allSocketsDown { resetPenPathsForRoaming(reason: "reconnect-backoff") }
         _ = try? connectMachineSocket(record)
     }
 
@@ -620,6 +704,7 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
         if let state = LiveReconnectRoamingAssociation.existingState(for: self) {
             if let obs = state.setBackgroundObserver(nil) { NotificationCenter.default.removeObserver(obs) }
             state.disarmWatchdog()?.cancel()
+            state.disarmFailoverTimer()?.cancel()
             cancelProbeEntries(state.cancelAllProbes())
         }
         let (items, cancelMonitor) = lock.withLock { () -> ([DispatchWorkItem], (@Sendable () -> Void)?) in

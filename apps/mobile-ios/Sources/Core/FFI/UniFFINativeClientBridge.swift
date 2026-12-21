@@ -337,24 +337,46 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
         return try handle.queryRootCardsPage(query: query).cards.map(Self.mapShellCardRecordV3)
     }
 
-    /// R-18A single-call indexed SQLite v3 root-cards page query (replaces legacy 64-page cursor loop).
+    /// R-18A indexed SQLite v3 page query paginating `nextCursor` past Rust's 256-row page cap
+    /// and preserving `isVisibleBrowseRoot(inEnvironmentID:)` semantics for pinned/cross-machine cards.
     public func queryShellCardsPage(environmentID: String?, rootOnly: Bool, limit: UInt32) throws -> NativeShellCardPageResult {
-        var query = defaultRootCardsPageQuery()
-        query.environmentId = environmentID
-        query.rootOnly = rootOnly ? true : nil
-        query.archived = rootOnly ? false : nil
-        query.limit = max(1, limit)
-        let page = try handle.queryRootCardsPage(query: query)
-        let cards = page.cards.map(Self.mapShellCardRecordV3)
+        let target = max(1, Int(limit))
+        let maxPageRows: UInt32 = 256
+        let maxPages = 32
+        var cursor: FfiCardQueryCursor?
+        var collected: [NativeShellCardRecord] = []
+        collected.reserveCapacity(min(target, 256))
+        var hasMore = false
+        var reachedEnd = false
+        for _ in 0..<maxPages {
+            var query = defaultRootCardsPageQuery()
+            query.environmentId = environmentID
+            query.rootOnly = nil
+            query.archived = rootOnly ? false : nil
+            query.cursor = cursor
+            query.limit = rootOnly ? maxPageRows : UInt32(clamping: min(Int(maxPageRows), max(1, (target + 1) - collected.count)))
+            let page = try handle.queryRootCardsPage(query: query)
+            if page.cards.isEmpty { reachedEnd = true; break }
+            for raw in page.cards {
+                let mapped = Self.mapShellCardRecordV3(raw)
+                if rootOnly, mapped.archived || !mapped.isVisibleBrowseRoot(inEnvironmentID: environmentID) { continue }
+                if collected.count < target { collected.append(mapped) }
+                else { hasMore = true; break }
+            }
+            if hasMore { break }
+            guard page.hasMore, let next = page.nextCursor else { reachedEnd = true; break }
+            cursor = next
+        }
         let summaryRoots: Int? = rootOnly ? shellSummary().flatMap { summary in
             if let environmentID, !environmentID.isEmpty {
                 return summary.machines.first(where: { $0.machineID == environmentID })?.rootCards.map { Int(clamping: $0) }
             }
             return summary.totalRoots.map { Int(clamping: $0) }
         } : nil
-        let hasMore = page.hasMore || (summaryRoots.map { $0 > cards.count } ?? false)
-        let resolvedTotalRoots = rootOnly ? summaryRoots.map { max($0, cards.count) } : nil
-        return NativeShellCardPageResult(cards: cards, hasMore: hasMore, totalRoots: resolvedTotalRoots)
+        if !hasMore && !reachedEnd { hasMore = summaryRoots.map { $0 > collected.count } ?? true }
+        if !hasMore, rootOnly, let summaryRoots, summaryRoots > collected.count { hasMore = true }
+        let resolvedTotalRoots: Int? = (rootOnly && summaryRoots != nil) ? (!hasMore ? max(summaryRoots!, collected.count) : (summaryRoots! > collected.count ? summaryRoots : nil)) : nil
+        return NativeShellCardPageResult(cards: collected, hasMore: hasMore, totalRoots: resolvedTotalRoots)
     }
 
     public func listActivityItems(environmentID: String?) throws -> [NativeActivityItemRecord] {
