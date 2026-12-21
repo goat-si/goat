@@ -501,6 +501,7 @@ private fun ThreadFeedPane(
     val workspaceOffline by workspaceOfflineFlow.collectAsStateWithLifecycle(
         initialValue = coreClient.workspace.value.isOffline,
     )
+    val effectiveSubagentPill = rememberEffectiveAgentsCapsulePill(ref, coreClient, overlay.subagentPill)
     val framePacedStreamState = rememberFramePacedStreamingText(viewModel.streamingDelta)
     var pendingRevealSubagents by remember(coreClient, ref) { mutableStateOf(false) }
     LaunchedEffect(pendingRevealSubagents, feed.rows) {
@@ -553,7 +554,7 @@ private fun ThreadFeedPane(
     }
     ProvideRichContent(richScope) {
         val chips = visiblePreviewChips(wave11f)
-        val hasFloatingBottomControl = overlay.subagentPill != null || showJumpToBottom || chips.isNotEmpty()
+        val hasFloatingBottomControl = effectiveSubagentPill != null || showJumpToBottom || chips.isNotEmpty()
         Column(modifier = modifier) {
             ThreadWorktreeSetupSlot(feed = feed, controller = feedController, controlCoordinator = controlCoordinator)
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -566,7 +567,7 @@ private fun ThreadFeedPane(
                     actions = feedActions,
                 )
 
-                if (overlay.subagentPill != null || showJumpToBottom) {
+                if (effectiveSubagentPill != null || showJumpToBottom) {
                     Row(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
@@ -574,7 +575,7 @@ private fun ThreadFeedPane(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        val pill = overlay.subagentPill
+                        val pill = effectiveSubagentPill
                         if (pill != null) {
                             SubagentFloatingCapsule(
                                 pill = pill,

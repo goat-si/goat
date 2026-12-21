@@ -56,7 +56,8 @@ fun resolveThreadChildKind(
             isExplicitSubagent ||
             meta.isRemoteDelegatedChild ||
             launchedVia == "delegate_task" ||
-            (!meta.directParentThreadId.isNullOrBlank() && !isFork && launchedKind != "launch")
+            (!meta.directParentThreadId.isNullOrBlank() && !isFork && launchedKind != "launch") ||
+            (!thread.isOwnedByMe && !isFork && launchedKind != "launch")
         ) {
             return ThreadChildKind.SUBAGENT
         }

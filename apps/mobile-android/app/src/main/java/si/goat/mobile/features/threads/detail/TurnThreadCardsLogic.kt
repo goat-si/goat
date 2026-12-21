@@ -103,7 +103,12 @@ fun parseTurnThreadCardTargets(
     val (resolvedName, resolvedArgs) = unwrapGoatCall(rawToolName, rawInput)
     val toolKind = classifyGoatThreadTool(resolvedName) ?: return emptyList()
 
-    val resultObj = unwrapToolResult(item.opt("output")) as? JSONObject ?: return emptyList()
+    val outputOmitted = item.optBoolean("outputOmitted", false)
+    val directOutput = item.opt("output")?.takeUnless { it === JSONObject.NULL }
+    // Persisted logs omit `output` (`outputOmitted: true`) and carry compact thread/host metadata in `outputMeta`
+    // (`crates/goat2-contracts/src/tool_output_meta.rs:515-605`, `threadProjectionItems.ts:369`).
+    val effectiveOutput = directOutput ?: item.opt("outputMeta")?.takeUnless { it === JSONObject.NULL }
+    val resultObj = unwrapToolResult(effectiveOutput) as? JSONObject ?: return emptyList()
     val records = ArrayList<JSONObject>()
     val threadsArr = resultObj.optJSONArray("threads")
     if (threadsArr != null) {
@@ -113,45 +118,47 @@ fun parseTurnThreadCardTargets(
     } else {
         records.add(resultObj)
     }
-    val threadIds = records.mapNotNull { rec ->
-        rec.optNonNullTrimmed("threadId")
-            ?: rec.optJSONObject("thread")?.optNonNullTrimmed("threadId")
-    }
-    if (threadIds.isEmpty()) return emptyList()
-
-    val first = records.first()
-    val nodeId = first.optNonNullTrimmed("peerNodeId")
-    val host = if (toolKind == GoatThreadToolKind.SEND || nodeId != null) {
-        first.optNonNullTrimmed("host")
-    } else {
-        null
-    }
+    val topHost = resultObj.optNonNullTrimmed("host")
+    val topNodeId = resultObj.optNonNullTrimmed("peerNodeId")
     val argsTitle = resolvedArgs?.optNonNullTrimmed("title")
-    val resultTitle = first.optNonNullTrimmed("title")
-    val sharedTitle = if (toolKind == GoatThreadToolKind.SEND || threadIds.size > 1) {
-        null
-    } else {
-        argsTitle ?: resultTitle
-    }
     val via = if (toolKind == GoatThreadToolKind.SEND) TurnThreadCardVia.SEND else TurnThreadCardVia.LAUNCH
     val childKind = if (toolKind == GoatThreadToolKind.TASK) {
         ThreadChildKind.SUBAGENT
     } else {
         ThreadChildKind.SUBTHREAD
     }
-    val placed = !item.optBoolean("outputOmitted", false)
 
-    return threadIds.map { tid ->
-        TurnThreadCardTarget(
-            threadId = tid,
-            title = sharedTitle,
-            via = via,
-            childKind = childKind,
-            host = host,
-            nodeId = nodeId,
-            placed = placed,
+    val targets = ArrayList<TurnThreadCardTarget>(records.size)
+    for (rec in records) {
+        val tid = rec.optNonNullTrimmed("threadId")
+            ?: rec.optJSONObject("thread")?.optNonNullTrimmed("threadId")
+            ?: rec.optNonNullTrimmed("childThreadId")
+            ?: if (toolKind == GoatThreadToolKind.TASK) rec.optNonNullTrimmed("taskId") else null
+        if (tid == null) continue
+        val nodeId = rec.optNonNullTrimmed("peerNodeId") ?: topNodeId
+        val host = if (toolKind == GoatThreadToolKind.SEND || nodeId != null) {
+            rec.optNonNullTrimmed("host") ?: topHost
+        } else {
+            null
+        }
+        val title = when {
+            toolKind == GoatThreadToolKind.SEND -> null
+            records.size > 1 -> rec.optNonNullTrimmed("title")
+            else -> argsTitle ?: rec.optNonNullTrimmed("title")
+        }
+        targets.add(
+            TurnThreadCardTarget(
+                threadId = tid,
+                title = title,
+                via = via,
+                childKind = childKind,
+                host = host,
+                nodeId = nodeId,
+                placed = !outputOmitted || nodeId != null,
+            ),
         )
     }
+    return targets
 }
 
 /**
@@ -237,20 +244,26 @@ fun resolveTurnThreadCardPresentation(
 ): TurnThreadCardPresentation {
     val curEnv = currentEnvironmentId?.trim().orEmpty()
     val hosts = workspace?.hosts.orEmpty()
+    val namedHostMatches = target.host?.trim()?.takeIf { it.isNotEmpty() }?.let { hostName ->
+        hosts.filter { it.name.equals(hostName, ignoreCase = true) }
+    }.orEmpty()
+    val isAmbiguousHost = target.nodeId == null && namedHostMatches.size > 1
     val matchedHost = target.nodeId?.let { node -> hosts.firstOrNull { it.id == node } }
-        ?: target.host?.trim()?.takeIf { it.isNotEmpty() }?.let { hostName ->
-            hosts.filter { it.name.equals(hostName, ignoreCase = true) }.singleOrNull()
-        }
-    val resolvedEnvId = matchedHost?.id ?: target.nodeId ?: curEnv
+        ?: namedHostMatches.singleOrNull()
+    val resolvedEnvId = if (isAmbiguousHost) "" else (matchedHost?.id ?: target.nodeId ?: curEnv)
     val rawTid = HostScopedThreadId.parse(target.threadId, resolvedEnvId).threadId
 
-    val matchedSummary: ThreadSummary? = workspace?.threads.orEmpty().firstOrNull { summary ->
-        val parsed = HostScopedThreadId.parse(summary.id, summary.environmentId)
-        parsed.threadId == rawTid &&
-            (resolvedEnvId.isBlank() || parsed.environmentId.isBlank() || parsed.environmentId == resolvedEnvId)
-    } ?: workspace?.threads.orEmpty().filter { summary ->
-        HostScopedThreadId.parse(summary.id, summary.environmentId).threadId == rawTid
-    }.singleOrNull()
+    val matchedSummary: ThreadSummary? = if (isAmbiguousHost) {
+        null
+    } else {
+        workspace?.threads.orEmpty().firstOrNull { summary ->
+            val parsed = HostScopedThreadId.parse(summary.id, summary.environmentId)
+            parsed.threadId == rawTid &&
+                (resolvedEnvId.isBlank() || parsed.environmentId.isBlank() || parsed.environmentId == resolvedEnvId)
+        } ?: workspace?.threads.orEmpty().filter { summary ->
+            HostScopedThreadId.parse(summary.id, summary.environmentId).threadId == rawTid
+        }.singleOrNull()
+    }
 
     val meta = matchedSummary?.let { metadata[it.id] }
         ?: metadata[HostScopedThreadId.format(resolvedEnvId, rawTid)]
@@ -283,6 +296,7 @@ fun resolveTurnThreadCardPresentation(
     val openEnv = matchedSummary?.environmentId?.takeIf { it.isNotBlank() }
         ?: resolvedEnvId.takeIf { it.isNotBlank() }
     val openTargetId = when {
+        isAmbiguousHost -> null
         matchedSummary?.isArchived == true -> null
         openEnv != null -> HostScopedThreadId.format(openEnv, rawTid)
         else -> rawTid

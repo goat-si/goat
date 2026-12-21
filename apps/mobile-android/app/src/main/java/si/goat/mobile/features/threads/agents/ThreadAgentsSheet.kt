@@ -337,7 +337,7 @@ internal fun ThreadAgentsSheetContent(
                                 subagent = subagent,
                                 presentation = presentation,
                                 onOpen = openActionFor(subagent, presentation),
-                                onStop = if (subagent.status.isActive && onStopSubagent != null) {
+                                onStop = if (canStopAgentSheetEntry(subagent) && onStopSubagent != null) {
                                     { onStopSubagent(subagent) }
                                 } else null,
                             )
@@ -359,7 +359,7 @@ internal fun ThreadAgentsSheetContent(
                                 subagent = subthread,
                                 presentation = presentation,
                                 onOpen = openActionFor(subthread, presentation),
-                                onStop = if (subthread.status.isActive && onStopSubagent != null) {
+                                onStop = if (canStopAgentSheetEntry(subthread) && onStopSubagent != null) {
                                     { onStopSubagent(subthread) }
                                 } else null,
                             )

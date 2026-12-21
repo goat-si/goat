@@ -27,7 +27,21 @@ object ThreadFeedPresenter {
     fun rows(source: ThreadFeedSource, disclosure: ThreadFeedDisclosure): List<ThreadFeedRow> {
         val grouped = groupAdjacentActivities(source.entries)
         val turnThreadTargetsByRun = collectTurnThreadTargetsByRun(source.entries)
+        val coveredTargetIdsByRun = turnThreadTargetsByRun.mapValues { (_, list) ->
+            list.mapTo(HashSet(list.size)) { it.threadId }
+        }
         val emittedTurnCardRuns = HashSet<String>()
+        val lastGroupedIndexByRun = HashMap<String, Int>()
+        grouped.forEachIndexed { idx, entry ->
+            val run = when (entry) {
+                is ThreadFeedGroupedEntry.Message -> entry.message.runId
+                is ThreadFeedGroupedEntry.Group -> entry.group.runId
+            }
+            val isUserPrompt = entry is ThreadFeedGroupedEntry.Message && entry.message.item.kind == ThreadMessageKind.USER
+            if (!isUserPrompt) {
+                lastGroupedIndexByRun[run ?: "__runless__"] = idx
+            }
+        }
         val folds = deriveRunFolds(grouped, source.latestRun, source.runlessWorkActive, source.timingKnown, source.runBoundaries)
         val hidden = folds.values.filter { it.runId !in disclosure.folds }.flatMap { it.hiddenEntryIds }.toSet()
         val lastReplies = mutableMapOf<String, String>()
@@ -54,7 +68,7 @@ object ThreadFeedPresenter {
             entry is ThreadFeedGroupedEntry.Message && entry.message.runId == activeRun &&
                 entry.message.item.kind == ThreadMessageKind.USER
         }
-        grouped.forEach { entry ->
+        grouped.forEachIndexed { entryIndex, entry ->
             val id = when (entry) {
                 is ThreadFeedGroupedEntry.Message -> entry.message.item.id
                 is ThreadFeedGroupedEntry.Group -> entry.group.id
@@ -63,6 +77,7 @@ object ThreadFeedPresenter {
                 is ThreadFeedGroupedEntry.Message -> entry.message.runId
                 is ThreadFeedGroupedEntry.Group -> entry.group.runId
             }
+            val runKey = run ?: "__runless__"
             val isPrompt = entry is ThreadFeedGroupedEntry.Message &&
                 entry.message.item.kind == ThreadMessageKind.USER
             val matchesRun = run == activeRun && (activeRun != null || source.runlessWorkActive)
@@ -103,7 +118,13 @@ object ThreadFeedPresenter {
             if (id in hidden) {
                 if (htmlRenderRows.isNotEmpty()) result.addAll(htmlRenderRows)
                 if (appRow != null) result.add(appRow)
-                return@forEach
+                if (!isPrompt && lastGroupedIndexByRun[runKey] == entryIndex) {
+                    val targets = turnThreadTargetsByRun[runKey]
+                    if (!targets.isNullOrEmpty() && emittedTurnCardRuns.add(runKey)) {
+                        result.add(ThreadFeedRow.TurnThreadCards("thread-cards:run:$runKey", runKey, targets))
+                    }
+                }
+                return@forEachIndexed
             }
             when (entry) {
                 is ThreadFeedGroupedEntry.Message -> {
@@ -118,7 +139,6 @@ object ThreadFeedPresenter {
                     // Desktop attachTurnThreadCards (turnThreadTargets.ts:127-170) & RN TurnThreadCards:
                     // Attach inline child/launch cards right after each turn's closing assistant answer.
                     if (settled) {
-                        val runKey = message.runId ?: "__runless__"
                         val targets = turnThreadTargetsByRun[runKey]
                         if (!targets.isNullOrEmpty() && emittedTurnCardRuns.add(runKey)) {
                             result.add(
@@ -132,23 +152,44 @@ object ThreadFeedPresenter {
                     }
                 }
                 is ThreadFeedGroupedEntry.Group -> {
-                    if (entry.group.runId in failedRuns || entry.group.activities.any { it.isSevereProviderError }) {
-                        entry.group.activities.forEach { activity ->
-                            if (activity.isSevereProviderError) {
-                                result.add(ThreadFeedRow.ErrorRow(
-                                    "error:${activity.id}", activity.detail ?: activity.label, activity.isUsageLimit,
-                                ))
-                            } else {
-                                result.add(ThreadFeedRow.WorkRow("work-row:${activity.id}", activity, expanded = activity.id in disclosure.rows))
-                            }
+                    val coveredIds = coveredTargetIdsByRun[runKey].orEmpty()
+                    val filteredActivities = entry.group.activities.filterNot { act ->
+                        act.kind == ThreadFeedItemKind.THREAD_CREATED &&
+                            act.threadCardTargets.isNotEmpty() &&
+                            act.threadCardTargets.all { it.threadId in coveredIds }
+                    }
+                    if (filteredActivities.isNotEmpty()) {
+                        val filteredGroup = if (filteredActivities.size == entry.group.activities.size) {
+                            entry.group
+                        } else {
+                            entry.group.copy(activities = filteredActivities)
                         }
-                    } else {
-                        appendGroup(result, entry.group, disclosure, activeRun, working)
+                        if (filteredGroup.runId in failedRuns || filteredGroup.activities.any { it.isSevereProviderError }) {
+                            filteredGroup.activities.forEach { activity ->
+                                if (activity.isSevereProviderError) {
+                                    result.add(ThreadFeedRow.ErrorRow(
+                                        "error:${activity.id}", activity.detail ?: activity.label, activity.isUsageLimit,
+                                    ))
+                                } else {
+                                    result.add(ThreadFeedRow.WorkRow("work-row:${activity.id}", activity, expanded = activity.id in disclosure.rows))
+                                }
+                            }
+                        } else {
+                            appendGroup(result, filteredGroup, disclosure, activeRun, working)
+                        }
                     }
                 }
             }
             if (htmlRenderRows.isNotEmpty()) result.addAll(htmlRenderRows)
             if (appRow != null) result.add(appRow)
+            // If this run has no closing assistant answer (live, failed, or tool-only), attach its
+            // TurnThreadCards chronologically at the run's last entry.
+            if (!isPrompt && lastGroupedIndexByRun[runKey] == entryIndex) {
+                val targets = turnThreadTargetsByRun[runKey]
+                if (!targets.isNullOrEmpty() && emittedTurnCardRuns.add(runKey)) {
+                    result.add(ThreadFeedRow.TurnThreadCards("thread-cards:run:$runKey", runKey, targets))
+                }
+            }
         }
         if (working && !workingInserted) {
             result.add(ThreadFeedRow.Working("working:${activeRun ?: "runless"}", source.activeWorkStartedAt))

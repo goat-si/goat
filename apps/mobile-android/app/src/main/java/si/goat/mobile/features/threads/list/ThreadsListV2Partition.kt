@@ -440,10 +440,15 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
                 else -> loadedSubthreadCount++
             }
         }
+        val unloadedChildren = (totalCount - children.size).coerceAtLeast(0)
+        val unloadedAreSubagents = unloadedChildren > 0 &&
+            loadedSubagentCount > 0 &&
+            loadedSubthreadCount == 0 &&
+            input.launchPages.totalFor(thread) == null
         val kindCounts = LaunchGroupKindCounts(
             totalCount = totalCount,
-            subthreadCount = loadedSubthreadCount + (totalCount - children.size).coerceAtLeast(0),
-            subagentCount = loadedSubagentCount,
+            subthreadCount = loadedSubthreadCount + if (unloadedAreSubagents) 0 else unloadedChildren,
+            subagentCount = loadedSubagentCount + if (unloadedAreSubagents) unloadedChildren else 0,
             attentionCount = maxOf(loadedAttentionCount, thread.childrenNeedsYou),
             workingCount = maxOf(loadedWorkingCount, thread.childrenRunning),
         )
