@@ -13,9 +13,72 @@ extension LiveGoatCoreClient {
 
     func resolveInboxRPCTarget(decisionID: String) throws -> InboxRPCTarget {
         let meta = frames.inboxResolutionMeta(for: decisionID)
-        let (envID, rawThreadID) = try resolveDecisionTarget(decisionID: decisionID)
-        let requestID = meta?.requestID ?? decisionID
+        let origin = InboxRelayOriginRegistry.preferredOrigin(for: decisionID)
+        let effectiveRequestID = (meta?.requestID.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+            ?? (origin?.requestID.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+        let isSynthesizedRemote = (origin?.isSynthesizedRemote == true)
+            || (decisionID.contains(":remote-") && effectiveRequestID == nil)
+        if isSynthesizedRemote {
+            throw GoatCoreError.rpcFailure(
+                message: "Open this thread on its host to respond to this forwarded request."
+            )
+        }
+
+        let resolvedPair = try resolveDecisionTarget(decisionID: decisionID)
+        var envID = resolvedPair.environmentID
+        let rawThreadID: String = {
+            if let originThread = origin?.rawThreadID.trimmingCharacters(in: .whitespacesAndNewlines),
+               !originThread.isEmpty {
+                return originThread
+            }
+            return resolvedPair.threadID
+        }()
+        let requestID = effectiveRequestID ?? decisionID
+
+        // `#6417` owning-host routing: when the canonical owning host is directly connected,
+        // dispatch directly to the owning host without a Hub relay `machine` wrapper.
+        let canonicalOwnerID: String? = {
+            if let owner = origin?.canonicalOwnerID.trimmingCharacters(in: .whitespacesAndNewlines), !owner.isEmpty {
+                if let mapped = lock.withLock({ pairedMachines.values.first(where: { $0.nodeID == owner })?.environmentID }) {
+                    return mapped
+                }
+                return owner
+            }
+            if let remoteNode = meta?.remoteMachineNodeID?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !remoteNode.isEmpty {
+                return frames.catalog.transportEnvironmentID(forLocalNodeID: remoteNode)
+                    ?? lock.withLock({ pairedMachines.values.first(where: { $0.nodeID == remoteNode })?.environmentID })
+            }
+            return nil
+        }()
+        if let ownerEnv = canonicalOwnerID,
+           lock.withLock({ socketIDByEnv[ownerEnv] != nil }) {
+            return InboxRPCTarget(
+                environmentID: ownerEnv,
+                rawThreadID: rawThreadID,
+                requestID: requestID,
+                meta: meta,
+                remoteMachineWire: nil
+            )
+        }
+
+        if let originTransport = origin?.transportEnvironmentID.trimmingCharacters(in: .whitespacesAndNewlines),
+           !originTransport.isEmpty,
+           lock.withLock({ socketIDByEnv[originTransport] != nil }) {
+            envID = originTransport
+        }
+
         var remoteMachineWire = meta?.remoteMachineWire
+        if remoteMachineWire == nil,
+           let fromHost = origin?.fromHost?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !fromHost.isEmpty,
+           fromHost != envID {
+            let remoteName = origin?.remoteMachineName?.trimmingCharacters(in: .whitespacesAndNewlines)
+            remoteMachineWire = [
+                "nodeId": fromHost,
+                "name": (remoteName?.isEmpty == false ? remoteName! : fromHost),
+            ]
+        }
         if remoteMachineWire == nil {
             let scoped = HostScopedThreadID.format(environmentID: envID, threadID: rawThreadID)
             if let rec = frames.threadList.lifecycleRecord(forScopedID: scoped),

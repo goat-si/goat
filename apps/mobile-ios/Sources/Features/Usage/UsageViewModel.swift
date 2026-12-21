@@ -26,6 +26,7 @@ public final class UsageViewModel {
     private var scopeIsFleet = false
     private var reloadGeneration = 0
     @ObservationIgnored private var rangeReloadTask: Task<Void, Never>?
+    @ObservationIgnored private var peerReloadTask: Task<Void, Never>?
     @ObservationIgnored private var activeRangeReloadToken: UInt64?
     @ObservationIgnored private var nextRangeReloadToken: UInt64 = 0
     /// The time the current window was chosen. A range change or refresh reads the clock again, like RN's
@@ -213,6 +214,23 @@ public final class UsageViewModel {
         selectedEnvironmentIDs = nil
         scopeIsFleet = false
         selectedPeer = peer
+        peerReloadTask?.cancel()
+        peerReloadTask = nil
+        guard let service, peer.online else { return }
+        let existing = snapshot.peerLedgers[peer.id]
+        let needsDetail = existing == nil || (existing?.daily.isEmpty == true && existing?.providers.isEmpty == true)
+        guard needsDetail else { return }
+        let targetWindow = window
+        peerReloadTask = Task { [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            if let record = await service.loadPeerUsage(peer: peer, window: targetWindow, forceRefresh: false),
+               !Task.isCancelled,
+               self.selectedPeer?.id == peer.id {
+                var next = self.snapshot
+                next.peerLedgers[peer.id] = record
+                self.snapshot = next
+            }
+        }
     }
 
     /// Selecting a range loads that window, like RN's windowSelection feeding useUsage. Cancels any superseded
@@ -243,10 +261,12 @@ public final class UsageViewModel {
         return task
     }
 
-    /// Cancels any in-flight range reload task (e.g. when the Usage screen disappears).
+    /// Cancels any in-flight range or peer reload task (e.g. when the Usage screen disappears).
     public func cancelPendingLoad() {
         rangeReloadTask?.cancel()
         rangeReloadTask = nil
+        peerReloadTask?.cancel()
+        peerReloadTask = nil
         activeRangeReloadToken = nil
     }
 

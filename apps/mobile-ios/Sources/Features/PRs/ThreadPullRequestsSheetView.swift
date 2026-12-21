@@ -56,11 +56,12 @@ public struct ThreadPullRequestsContentView: View {
                     .padding(.top, 8)
                     .padding(.bottom, 6)
 
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(links.enumerated()), id: \.element.id) { index, link in
+                let lastLinkID = links.last?.id
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(links) { link in
                         ThreadLinkedPullRequestRowView(
                             link: link,
-                            showSeparator: index < links.count - 1,
+                            showSeparator: link.id != lastLinkID,
                             onSelect: { onSelectLink(link) },
                             onCopyLink: { PullRequestClipboardHelper.copy(link.url) },
                             onOpenInBrowser: {

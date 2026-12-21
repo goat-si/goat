@@ -24,9 +24,10 @@ struct GitOverviewLinkedPullRequestsSection: View {
                 .foregroundStyle(palette.foregroundMuted.color)
                 .padding(.horizontal, 8)
 
-            VStack(spacing: 0) {
-                ForEach(Array(links.enumerated()), id: \.element.id) { index, link in
-                    rowView(link, showSeparator: index < links.count - 1)
+            let lastID = links.last?.id
+            LazyVStack(spacing: 0) {
+                ForEach(links) { link in
+                    rowView(link, showSeparator: link.id != lastID)
                 }
             }
             .background(palette.card.color)

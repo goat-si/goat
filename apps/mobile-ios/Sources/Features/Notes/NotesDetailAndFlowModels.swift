@@ -103,7 +103,7 @@ public struct NoteConflictDiff: Sendable, Equatable {
 public final class NoteDetailViewModel {
     public let environmentID: String
     public let path: String
-    public let canEdit: Bool
+    public private(set) var canEdit: Bool
     private let client: any GoatCoreClientProtocol
     private let outbox: GoatNotesOutboxStore
 
@@ -177,6 +177,7 @@ public final class NoteDetailViewModel {
         }
         do {
             let doc = try await client.readNote(environmentID: environmentID, path: path)
+            canEdit = client.canEditNotes
             title = doc.title
             body = doc.body
             status = doc.status
@@ -186,6 +187,7 @@ public final class NoteDetailViewModel {
             conflictCurrent = nil
             hasLoaded = true
         } catch {
+            canEdit = client.canEditNotes
             // If this is a brand-new note being drafted, let the user author it cleanly;
             // otherwise surface the real host error honestly.
             if !isEditing {

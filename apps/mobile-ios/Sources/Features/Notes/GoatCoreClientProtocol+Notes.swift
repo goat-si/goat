@@ -213,6 +213,7 @@ public protocol GoatCoreNotesCalling: Sendable {
         status: GoatNoteStatus,
         baseRevision: String?
     ) async throws -> GoatNoteWriteOutcome
+    func updateNote(environmentID: String, path: String, pinned: Bool?) async throws -> GoatNoteDocument
     func deleteNote(environmentID: String, path: String, baseRevision: String?) async throws
     func loadNoteWorkTargets(environmentID: String) async throws -> GoatNoteWorkTargetsSnapshot
     func startWorkFromNote(
@@ -255,6 +256,10 @@ public extension GoatCoreNotesCalling {
         baseRevision: String?
     ) async throws -> GoatNoteWriteOutcome {
         throw GoatCoreError.coreBindingNotAttached(operation: "writeNote(\(environmentID), \(path))")
+    }
+
+    func updateNote(environmentID: String, path: String, pinned: Bool?) async throws -> GoatNoteDocument {
+        throw GoatCoreError.coreBindingNotAttached(operation: "updateNote(\(environmentID), \(path))")
     }
 
     func deleteNote(environmentID: String, path: String, baseRevision: String?) async throws {
@@ -314,6 +319,14 @@ extension GoatCoreClientForwarding {
             body: body,
             status: status,
             baseRevision: baseRevision
+        )
+    }
+
+    public func updateNote(environmentID: String, path: String, pinned: Bool?) async throws -> GoatNoteDocument {
+        try await forwardingTarget(operation: "updating note").updateNote(
+            environmentID: environmentID,
+            path: path,
+            pinned: pinned
         )
     }
 

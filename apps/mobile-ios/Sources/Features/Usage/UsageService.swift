@@ -9,12 +9,19 @@ public protocol UsageServiceProtocol: Sendable {
     func loadUsage(window: UsageWindow) async throws -> UsageSnapshot
     /// Usage for the selected range window with explicit cache-reuse vs forced refresh control.
     func loadUsage(window: UsageWindow, forceRefresh: Bool) async throws -> UsageSnapshot
+    /// On-demand scoped ledger query for a single remote fleet peer (`query_usage { machine }`).
+    func loadPeerUsage(peer: UsagePeer, window: UsageWindow, forceRefresh: Bool) async -> UsageEnvironmentRecord?
     func consumeResetCredit(accountID: String) async throws -> UsageResetCreditOutcome
 }
 
 public extension UsageServiceProtocol {
     func loadUsage(window: UsageWindow, forceRefresh: Bool) async throws -> UsageSnapshot {
         try await loadUsage(window: window)
+    }
+
+    func loadPeerUsage(peer: UsagePeer, window: UsageWindow, forceRefresh: Bool) async -> UsageEnvironmentRecord? {
+        _ = (peer, window, forceRefresh)
+        return nil
     }
 }
 
@@ -53,14 +60,18 @@ public final class ClientUsageService: UsageServiceProtocol, @unchecked Sendable
 
         let liveClient = try? await mobileLiveClient(client)
         let machines = snapshot.machines
-        var orderedRecords = Array<UsageEnvironmentRecord?>(repeating: nil, count: machines.count)
+        let pairedEnvIDs: Set<String> = liveClient?.pairedEnvironmentIDsSnapshot() ?? Set(machines.map(\.id))
+        let directMachines = liveClient != nil
+            ? machines.filter { pairedEnvIDs.contains($0.id) }
+            : machines
+        var orderedRecords = Array<UsageEnvironmentRecord?>(repeating: nil, count: directMachines.count)
 
         try await withThrowingTaskGroup(of: (Int, UsageEnvironmentRecord).self) { group in
             var nextIdx = 0
             func enqueue() {
-                guard nextIdx < machines.count else { return }
+                guard nextIdx < directMachines.count else { return }
                 let idx = nextIdx
-                let machine = machines[idx]
+                let machine = directMachines[idx]
                 nextIdx += 1
                 group.addTask {
                     let online = machine.status == .online || machine.status == .degraded
@@ -115,7 +126,7 @@ public final class ClientUsageService: UsageServiceProtocol, @unchecked Sendable
                     }
                 }
             }
-            for _ in 0..<min(Self.maxConcurrentHostQueries, machines.count) { enqueue() }
+            for _ in 0..<min(Self.maxConcurrentHostQueries, directMachines.count) { enqueue() }
             for try await (idx, record) in group {
                 orderedRecords[idx] = record
                 enqueue()
@@ -123,19 +134,135 @@ public final class ClientUsageService: UsageServiceProtocol, @unchecked Sendable
         }
 
         let environments = orderedRecords.compactMap { $0 }
-        let fleetMachines: [UsageFleetMachine] = machines.map { machine in
+        let peers = liveClient?.liveUsageFleetPeers(excludingMachineIDs: pairedEnvIDs) ?? []
+
+        // Count live person-routed inbox items per canonical machine for Fleet overview `needsAttention`.
+        let liveInbox = inboxLiveItems(snapshot.inboxItems, machines: machines)
+        var attentionByMachine: [String: Int] = [:]
+        for item in liveInbox where !item.routedToParent {
+            let ownerID = InboxRelayOriginRegistry.canonicalOwnerID(for: item.machineID)
+            attentionByMachine[ownerID, default: 0] += 1
+        }
+
+        // Query real scoped fleet ledger when a connected hub exposes remote peers (`query_usage { fleet: true }`);
+        // when only directly paired environments exist (>1), aggregate in-memory without extra RPCs.
+        var fleetLedgerStatus: UsageFleetLedgerStatus?
+        var fleetLedgerHost: String?
+        var fleetLedgerMachines: [UsageMachineLedgerRow] = []
+        var fleetTotals: UsageTotals?
+        var fleetProviders: [UsageProviderAmount] = []
+        var fleetDaily: [UsageBucket] = []
+        var fleetHourly: [UsageBucket] = []
+        var peerLedgers: [String: UsageEnvironmentRecord] = [:]
+
+        if !peers.isEmpty, let liveClient {
+            let hubEnvID = peers.first(where: { $0.online })?.viaEnvironmentID
+                ?? peers.first?.viaEnvironmentID
+                ?? environments.first(where: { $0.connected })?.id
+            if let hubEnvID {
+                let hubLabel = environments.first(where: { $0.id == hubEnvID })?.label ?? hubEnvID
+                fleetLedgerHost = hubLabel
+                let fleetResult = await liveClient.queryFleetUsageLedger(
+                    environmentID: hubEnvID,
+                    hostLabel: hubLabel,
+                    window: window,
+                    forceRefresh: forceRefresh
+                )
+                switch fleetResult {
+                case .ready(let record, let scopeMachines):
+                    fleetLedgerStatus = .ready
+                    fleetLedgerMachines = scopeMachines
+                    fleetTotals = record.totals
+                    fleetProviders = record.providers
+                    fleetDaily = record.daily
+                    fleetHourly = record.hourly
+                case .unsupported:
+                    fleetLedgerStatus = .unsupported
+                case .failed:
+                    fleetLedgerStatus = .failed
+                }
+            }
+        } else if environments.count > 1 {
+            let merged = mergeUsage(environments)
+            fleetLedgerStatus = .ready
+            fleetTotals = merged.totals
+            fleetProviders = merged.providers
+            fleetDaily = merged.daily
+            fleetHourly = merged.hourly
+            fleetLedgerMachines = environments.map { env in
+                UsageMachineLedgerRow(
+                    id: env.id,
+                    name: env.label,
+                    status: env.connected ? .reporting : .offline,
+                    totals: env.connected && env.hasSummary ? env.totals : nil
+                )
+            }
+        }
+
+        // Build peer summaries from reporting scope entries when full per-peer ledgers haven't been queried yet.
+        let scopeByID = Dictionary(uniqueKeysWithValues: fleetLedgerMachines.map { ($0.id, $0) })
+        for peer in peers {
+            if let row = scopeByID[peer.id], row.status == .reporting, let totals = row.totals {
+                peerLedgers[peer.id] = UsageEnvironmentRecord(
+                    id: peer.id,
+                    label: peer.name,
+                    enabled: true,
+                    connected: peer.online,
+                    hasSummary: totals.totalTokens > 0 || totals.costUsd > 0,
+                    totals: totals
+                )
+            }
+        }
+
+        var fleetMachines: [UsageFleetMachine] = machines.map { machine in
             let online = machine.status == .online || machine.status == .degraded
             return UsageFleetMachine(
                 id: machine.id,
                 name: machine.name,
                 online: online,
                 runningCount: machine.activeThreadCount,
+                needsAttention: attentionByMachine[machine.id] ?? 0,
                 statusLabel: online ? "Connected" : "Offline"
             )
         }
+        var seenFleetIDs = Set(fleetMachines.map(\.id))
+        for peer in peers where seenFleetIDs.insert(peer.id).inserted {
+            fleetMachines.append(UsageFleetMachine(
+                id: peer.id,
+                name: peer.name,
+                online: peer.online,
+                runningCount: 0,
+                needsAttention: attentionByMachine[peer.id] ?? 0,
+                statusLabel: peer.online ? "Connected via hub" : "Offline"
+            ))
+        }
+
         return UsageSnapshot(
             environments: environments,
-            fleetMachines: fleetMachines
+            peers: peers,
+            fleetMachines: fleetMachines,
+            fleetLedgerStatus: fleetLedgerStatus,
+            fleetLedgerHost: fleetLedgerHost,
+            fleetLedgerMachines: fleetLedgerMachines,
+            fleetTotals: fleetTotals,
+            fleetProviders: fleetProviders,
+            fleetDaily: fleetDaily,
+            fleetHourly: fleetHourly,
+            peerLedgers: peerLedgers
+        )
+    }
+
+    public func loadPeerUsage(
+        peer: UsagePeer,
+        window: UsageWindow,
+        forceRefresh: Bool
+    ) async -> UsageEnvironmentRecord? {
+        guard let liveClient = try? await mobileLiveClient(client) else { return nil }
+        return await liveClient.queryPeerUsageLedger(
+            viaEnvironmentID: peer.viaEnvironmentID,
+            peer: peer,
+            window: window,
+            forceRefresh: forceRefresh
         )
     }
 

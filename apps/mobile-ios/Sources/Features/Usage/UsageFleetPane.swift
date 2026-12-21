@@ -74,18 +74,40 @@ struct UsageFleetPane: View {
                     .accessibilityElement(children: .combine)
                     .accessibilityLabel("\(running) threads running, \(attention) need you, on \(machines.count) machines")
 
-                    VStack(spacing: 12) {
+                    LazyVStack(spacing: 12) {
                         ForEach(machines) { machine in
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(machine.name)
-                                    .font(.headline)
-                                    .foregroundStyle(palette.foreground.color)
-                                Text(machine.runningCount > 0 ? "\(machine.runningCount) running" : "Idle")
-                                    .font(GoatTokens.Typography.caption)
-                                    .foregroundStyle(palette.foregroundMuted.color)
-                                Text(machine.statusLabel)
-                                    .font(GoatTokens.Typography.caption)
-                                    .foregroundStyle(palette.foregroundMuted.color)
+                            let ledgerTotals = machineLedgerTotals(for: machine.id)
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                    Text(machine.name)
+                                        .font(.headline)
+                                        .foregroundStyle(palette.foreground.color)
+                                    Spacer(minLength: 8)
+                                    if machine.needsAttention > 0 {
+                                        Text("\(machine.needsAttention) need you")
+                                            .font(GoatTokens.Typography.caption)
+                                            .foregroundStyle(palette.attention.color)
+                                            .monospacedDigit()
+                                    }
+                                }
+                                HStack(spacing: 8) {
+                                    Text(machine.runningCount > 0 ? "\(machine.runningCount) running" : "Idle")
+                                        .font(GoatTokens.Typography.caption)
+                                        .foregroundStyle(palette.foregroundMuted.color)
+                                        .monospacedDigit()
+                                    Text("·")
+                                        .font(GoatTokens.Typography.caption)
+                                        .foregroundStyle(palette.foregroundMuted.color)
+                                    Text(machine.statusLabel)
+                                        .font(GoatTokens.Typography.caption)
+                                        .foregroundStyle(palette.foregroundMuted.color)
+                                }
+                                if let ledgerTotals, ledgerTotals.totalTokens > 0 || ledgerTotals.costUsd > 0 {
+                                    Text("\(UsageFormatting.formatTokens(ledgerTotals.totalTokens)) tokens · \(UsageFormatting.formatUsd(ledgerTotals.costUsd))")
+                                        .font(GoatTokens.Typography.caption)
+                                        .foregroundStyle(palette.foregroundMuted.color)
+                                        .monospacedDigit()
+                                }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(16)
@@ -101,6 +123,20 @@ struct UsageFleetPane: View {
         }
         .background(palette.screen.color)
         .refreshable { await viewModel.refresh() }
+    }
+
+    private func machineLedgerTotals(for machineID: String) -> UsageTotals? {
+        if let env = viewModel.snapshot.environments.first(where: { $0.id == machineID }), env.hasSavedTotals {
+            return env.totals
+        }
+        if let row = viewModel.snapshot.fleetLedgerMachines.first(where: { $0.id == machineID }),
+           row.status == .reporting {
+            return row.totals
+        }
+        if let peerLedger = viewModel.snapshot.peerLedgers[machineID], peerLedger.hasSavedTotals {
+            return peerLedger.totals
+        }
+        return nil
     }
 
     private func stat(_ label: String, _ value: Int) -> some View {

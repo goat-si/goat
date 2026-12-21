@@ -104,6 +104,29 @@ extension PreviewGoatCoreClient {
         }
     }
 
+    public func updateNote(environmentID: String, path: String, pinned: Bool?) async throws -> GoatNoteDocument {
+        if let forcedError { throw forcedError }
+        return try notesBacking.lock.withLock {
+            var map = notesBacking.ensureSeeded(environmentID: environmentID)
+            guard let existing = map[path] else {
+                throw GoatCoreError.rpcFailure(message: "Note '\(path)' was not found.")
+            }
+            let updated = GoatNoteDocument(
+                environmentID: existing.environmentID,
+                path: existing.path,
+                title: existing.title,
+                body: existing.body,
+                status: existing.status,
+                pinned: pinned ?? existing.pinned,
+                revision: existing.revision,
+                updatedAt: existing.updatedAt
+            )
+            map[path] = updated
+            notesBacking.notesByEnv[environmentID] = map
+            return updated
+        }
+    }
+
     public func deleteNote(environmentID: String, path: String, baseRevision: String?) async throws {
         if let forcedError { throw forcedError }
         _ = baseRevision

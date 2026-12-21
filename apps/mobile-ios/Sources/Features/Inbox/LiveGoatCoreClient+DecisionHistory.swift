@@ -340,6 +340,7 @@ extension LiveGoatCoreClient: DecisionHistoryRPCClientCalls {
         }
 
         var decoded: [DecisionHistoryItem] = []
+        var seenCanonicalKeys = Set<String>()
         decoded.reserveCapacity(min(rawItems.count, limit))
         for obj in rawItems {
             guard let item = parseDecisionHistoryItem(
@@ -350,6 +351,9 @@ extension LiveGoatCoreClient: DecisionHistoryRPCClientCalls {
             ) else {
                 continue
             }
+            let owner = InboxRelayOriginRegistry.canonicalOwnerID(for: item.environmentID ?? environmentID)
+            let canonicalKey = "\(owner)\u{1F}\(item.id)"
+            guard seenCanonicalKeys.insert(canonicalKey).inserted else { continue }
             decoded.append(item)
         }
 
