@@ -664,12 +664,14 @@ class Beta19FfiWire4BinaryWsVoicePtyTest {
     fun hostSocketLifecycleOffersCombinedZ1AndT1AndRoutesInboundBinaryFramesToTerminalsStore() = runTest {
         val bridge = FakeNativeClientBridge()
         val host = PersistedPairedHost(
-            environmentId = "env-z1t1", label = "Hub", penNodeId = "node-z1t1", remoteNoisePubB64 = "pub",
-            relays = listOf("wss://relay.pen.goat.si"), directUrls = emptyList(), isEnabled = true, pairedAtMs = 1L,
+            environmentId = "env-z1t1", label = "Hub", nodeId = "node-z1t1",
+            remoteNoisePubB64 = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            deviceId = "dev-z1t1", relays = listOf("wss://relay.pen.goat.si"), direct = emptyList(),
+            routeKind = ConnectionRouteKind.PEN_RELAY,
         )
         val rt = LiveGoatCoreClientRuntime(
             penChannel = PenChannel.RELEASE, bridge = bridge,
-            workspaceFlow = MutableStateFlow(WorkspaceSnapshot(CoreConnectionState.Connected, "Hub", "G", 0, emptyList(), emptyList(), emptyList(), emptyList(), emptyList())),
+            workspaceFlow = MutableStateFlow(WorkspaceSnapshot(CoreConnectionState.Connected("env-z1t1", "Hub", "Pen Relay"), "Hub", "G", 0, emptyList(), emptyList(), emptyList(), emptyList(), emptyList())),
             pairingFlow = MutableStateFlow(PairingState.Ready), threadFlows = ConcurrentHashMap(),
             streamingDeltaFlows = ConcurrentHashMap(), hostLookup = { if (it == "env-z1t1") host else null },
             allHostsProvider = { listOf(host) }, ioDispatcher = UnconfinedTestDispatcher(testScheduler), clockMs = { 20_000L },

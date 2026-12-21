@@ -374,9 +374,9 @@ class Beta18iOSParityBoardLiveQaNestedTest {
             val lastListRpc = bridge.sentRpcs.last()
             assertEquals("notes.list", lastListRpc.method)
             assertEquals("env-hub", lastListRpc.environmentId)
-            assertNull(
+            assertTrue(
                 "Direct Hub notes.list must omit machine routing, got: ${lastListRpc.paramsJson}",
-                JSONObject(lastListRpc.paramsJson).optJSONObject("machine"),
+                JSONObject(lastListRpc.paramsJson).optJSONObject("machine") == null,
             )
             assertTrue("Structured NoteError on notes.list must fail honestly: $listRes", listRes is CoreValueResult.Failure)
             val listMsg = (listRes as CoreValueResult.Failure).message
