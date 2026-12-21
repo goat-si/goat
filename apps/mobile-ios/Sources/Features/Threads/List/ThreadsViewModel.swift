@@ -141,14 +141,30 @@ public final class ThreadsViewModel {
     @ObservationIgnored internal var perfListedThreadsComputeCount: Int = 0
     @ObservationIgnored internal var perfLiveLookupIndexBuildCount: Int = 0
     @ObservationIgnored internal var perfBotSessionIDsComputeCount: Int = 0
-    @ObservationIgnored private var cachedProjectOptions: (threads: [ThreadSummary], options: [ThreadProjectOption])?
-    @ObservationIgnored private var cachedLayouts: [CachedLayoutEntry] = []
+    @ObservationIgnored internal var perfBackgroundProjectionCount: Int = 0
+    @ObservationIgnored internal var perfBackgroundProjectionOffMainCount: Int = 0
+    @ObservationIgnored internal var cachedProjectOptions: (threads: [ThreadSummary], options: [ThreadProjectOption])?
+    @ObservationIgnored internal var cachedLayouts: [CachedLayoutEntry] = []
     @ObservationIgnored internal var cachedListedThreads: ListedThreadsCacheEntry?
     @ObservationIgnored internal var cachedLiveLookupIndex: LiveThreadsLookupIndex?
     @ObservationIgnored internal var cachedBotSessionIDs: BotSessionIDsCacheEntry?
     @ObservationIgnored internal var lastActiveRenderSnapshot: ActiveRenderSnapshot?
+    internal var projectedRenderSnapshot: ActiveRenderSnapshot?
+    @ObservationIgnored internal var lastPublishedProjectionKey: ThreadsBackgroundProjectionKey?
+    @ObservationIgnored internal var lastScheduledProjectionKey: ThreadsBackgroundProjectionKey?
+    @ObservationIgnored internal var backgroundProjector = ThreadsListBackgroundProjector()
+    @ObservationIgnored internal var backgroundProjectionTask: Task<Void, Never>?
+    @ObservationIgnored internal var backgroundProjectionGeneration: UInt64 = 0
+    @ObservationIgnored internal var isResumingFromInactive: Bool = false
+    @ObservationIgnored internal var backReturnSettleDelayNanoseconds: UInt64 = ThreadsViewModel.defaultBackReturnSettleDelayNanoseconds
+    @ObservationIgnored internal var resumeSettleTask: Task<Void, Never>?
+    @ObservationIgnored internal var pendingProjectionRequestAfterSettle: ThreadsListBackgroundProjector.Request?
+    @ObservationIgnored internal var pageReloadCheckTask: Task<Void, Never>?
+    @ObservationIgnored internal var pageReloadCheckGeneration: UInt64 = 0
+    @ObservationIgnored internal var lifecycleRevision: UInt64 = 0
+    @ObservationIgnored internal var lastLoadedPageRequestKey: String?
 
-    private struct LayoutCacheKey: Equatable {
+    struct LayoutCacheKey: Equatable {
         let threads: [ThreadSummary]
         /// Only layout-relevant lifecycle fields (`lifecycles` + `capabilities`); ephemeral
         /// `snoozePresets` minute rollovers must never bust `cachedLayouts`.
@@ -170,7 +186,7 @@ public final class ThreadsViewModel {
         let searchMinuteBucket: Int64?
     }
 
-    private struct CachedLayoutEntry {
+    struct CachedLayoutEntry {
         let key: LayoutCacheKey
         let lowerSnoozeBound: Date?
         let upperSnoozeBound: Date?
@@ -250,11 +266,7 @@ public final class ThreadsViewModel {
     /// Distinct projects of the listed threads, most recent first (RN `homeProjectFilterOptions`), keyed by project
     /// id and shown by folder label; a project with no label (an id only) is not offered. Scratch / no-project
     /// threads surface RN's `"No project"` option at the end (`ThreadListFilters.tsx:321-322`).
-    public func projectOptions(from threads: [ThreadSummary]) -> [ThreadProjectOption] {
-        if let cached = cachedProjectOptions, cached.threads == threads {
-            return cached.options
-        }
-        perfProjectOptionsComputeCount &+= 1
+    nonisolated static func computeProjectOptions(from threads: [ThreadSummary]) -> [ThreadProjectOption] {
         var seen = Set<String>()
         var options = threads.filter { !$0.isArchived && !$0.isScratchProject && !$0.projectKey.isEmpty }
             .compactMap { thread in thread.projectLabel.map { ThreadProjectOption(key: thread.projectKey, label: $0) } }
@@ -262,6 +274,15 @@ public final class ThreadsViewModel {
         if threads.contains(where: { !$0.isArchived && $0.isScratchProject }) {
             options.append(ThreadProjectOption(key: ThreadProjectOption.noProjectKey, label: "No project"))
         }
+        return options
+    }
+
+    public func projectOptions(from threads: [ThreadSummary]) -> [ThreadProjectOption] {
+        if let cached = cachedProjectOptions, cached.threads == threads {
+            return cached.options
+        }
+        perfProjectOptionsComputeCount &+= 1
+        let options = Self.computeProjectOptions(from: threads)
         cachedProjectOptions = (threads: threads, options: options)
         return options
     }
@@ -437,17 +458,53 @@ public final class ThreadsViewModel {
     }
 
     /// Updates whether the Threads tab is currently visible; releases pinned full-list caches while
-    /// hidden and flushes coalesced background updates on return.
+    /// hidden and defers pending refresh/projection flushes until the `< Back` pop animation settles.
     public func setTabActive(_ active: Bool) {
         let wasActive = isTabActive
         isTabActive = active
         if !active {
+            isResumingFromInactive = false
+            resumeSettleTask?.cancel()
+            resumeSettleTask = nil
+            pendingProjectionRequestAfterSettle = nil
+            backgroundProjectionTask?.cancel()
+            backgroundProjectionTask = nil
+            pageReloadCheckTask?.cancel()
+            pageReloadCheckTask = nil
             cachedLiveLookupIndex = nil
             cachedListedThreads = nil
             cachedBotSessionIDs = nil
+            backgroundProjector.trimCache()
             return
         }
         guard !wasActive else { return }
+        let shouldDeferBackSettle = backReturnSettleDelayNanoseconds > 0
+            && (
+                (workspaceThreads?.count ?? 0) > Self.asyncProjectionThreadThreshold
+                    || (lastActiveRenderSnapshot?.threads.count ?? 0) > Self.asyncProjectionThreadThreshold
+            )
+        guard shouldDeferBackSettle else {
+            isResumingFromInactive = false
+            resumeSettleTask?.cancel()
+            resumeSettleTask = nil
+            flushDeferredActiveSignals()
+            return
+        }
+        isResumingFromInactive = true
+        resumeSettleTask?.cancel()
+        let delayNs = backReturnSettleDelayNanoseconds
+        resumeSettleTask = Task { @MainActor [weak self] in
+            if delayNs > 0 {
+                try? await Task.sleep(nanoseconds: delayNs)
+            }
+            guard let self, !Task.isCancelled, self.isTabActive else { return }
+            self.isResumingFromInactive = false
+            self.resumeSettleTask = nil
+            self.flushDeferredActiveSignals()
+        }
+    }
+
+    private func flushDeferredActiveSignals() {
         if pendingWorkspaceRefreshOnActivate {
             pendingWorkspaceRefreshOnActivate = false
             hostRevision &+= 1
@@ -461,6 +518,15 @@ public final class ThreadsViewModel {
             pendingTerminalsRefreshOnActivate = false
             terminalsRevision &+= 1
         }
+        if let deferred = pendingProjectionRequestAfterSettle {
+            pendingProjectionRequestAfterSettle = nil
+            scheduleBackgroundProjection(deferred)
+        }
+    }
+
+    func waitForBackTransitionSettleIfNeeded() async {
+        guard isResumingFromInactive, let settle = resumeSettleTask else { return }
+        await settle.value
     }
 
     public func noteLiveWorkspaceSignal() {
@@ -656,7 +722,10 @@ public final class ThreadsViewModel {
         lifecycleGeneration &+= 1
         let generation = lifecycleGeneration
         guard let listClient = ThreadListClientResolver.resolve(client) else {
-            if lifecycle != .empty { lifecycle = .empty }
+            if lifecycle != .empty {
+                lifecycle = .empty
+                lifecycleRevision &+= 1
+            }
             return
         }
         do {
@@ -664,6 +733,7 @@ public final class ThreadsViewModel {
             guard generation == lifecycleGeneration else { return }
             if lifecycle != snapshot {
                 lifecycle = snapshot
+                lifecycleRevision &+= 1
                 perfLifecycleMutationCount &+= 1
             }
         } catch {

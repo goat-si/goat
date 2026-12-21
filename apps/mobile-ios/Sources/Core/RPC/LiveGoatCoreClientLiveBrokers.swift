@@ -364,6 +364,19 @@ final class LiveLoopbackAssetServer: @unchecked Sendable {
         }
     }
 
+    func trimExpired(now: Date = Date()) -> (entries: UInt64, bytes: UInt64) {
+        lock.withLock {
+            var evictedEntries: UInt64 = 0
+            var evictedBytes: UInt64 = 0
+            for (path, entry) in entriesByPath where entry.expiresAt <= now {
+                evictedEntries &+= 1
+                evictedBytes &+= UInt64(entry.data.count)
+                entriesByPath.removeValue(forKey: path)
+            }
+            return (evictedEntries, evictedBytes)
+        }
+    }
+
     private func ensureStarted() throws -> UInt16 {
         lock.lock()
         if listenerFD >= 0, port > 0 {

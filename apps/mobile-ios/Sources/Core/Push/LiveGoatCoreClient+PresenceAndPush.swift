@@ -11,6 +11,7 @@ public extension Notification.Name {
     static let goatBackgroundQuiesceMarkDidFire = Notification.Name("si.goat.native.backgroundQuiesceMarkDidFire")
     static let goatLowPowerModeDidChange = Notification.Name("si.goat.native.lowPowerModeDidChange")
     static let goatCloudAuthSessionDidUpdate = Notification.Name("si.goat.native.cloudAuthSessionDidUpdate")
+    static let goatVolatileCachesShouldTrim = Notification.Name("si.goat.native.volatileCachesShouldTrim")
 }
 
 /// Client surface presence sent via `ClientFrame::SetClientPresence` (`crates/goat2-contracts/src/notifications.rs`).
@@ -190,8 +191,14 @@ extension DeferredLiveGoatCoreClient: LivePresenceAndPushClient {
 extension LiveGoatCoreClient: LiveMemoryTrimClient, LiveBackgroundQuiesceClient {
     @discardableResult
     public func trimMemoryForSystemWarning() -> NativeTrimReport {
-        trimVolatileCaches()
-        return bridge.trimMemory()
+        let volatile = trimVolatileCachesWithReport()
+        let bridgeReport = bridge.trimMemory()
+        let resolvedFreedBytes = bridgeReport.freedBytes > 0 ? bridgeReport.freedBytes : volatile.estimatedBytes
+        return NativeTrimReport(
+            freedBytes: resolvedFreedBytes,
+            trimmedCacheEntries: bridgeReport.trimmedCacheEntries &+ volatile.evictedEntries,
+            reclaimedVolatileBytes: volatile.estimatedBytes
+        )
     }
 
     public func quiesceBackgroundSockets(keepActiveMachine: Bool, reason: String) {

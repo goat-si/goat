@@ -149,6 +149,8 @@ extension LiveGoatCoreClientFrames {
                     baselineRawCardJSONByEnv.removeValue(forKey: environmentID)
                     baselineRawCardBytesByEnv.removeValue(forKey: environmentID)
                     baselineOverflowedEnvs.remove(environmentID)
+                    cardsCaughtUpEnvs.remove(environmentID)
+                    pendingCardMutationEnvs.remove(environmentID)
                 } else {
                     if let current = cardsByEnv[environmentID] {
                         removed = current.compactMap { ($0.value.summary.machineID == canonicalRemote || $0.value.summary.machineID == rawRemoteNode) ? $0.key : nil }
@@ -212,14 +214,20 @@ extension LiveGoatCoreClientFrames {
             if let card = root["card"] as? [String: Any] {
                 let outcome = upsertCardsWithChangeStatus([card], environmentID: environmentID, machineNameLookup: machineNameLookup)
                 changedThreadsToNotify = outcome.changedThreads
-                if outcome.didMutateWorkspace { workspaceChanged = true }
+                if outcome.didMutateWorkspace {
+                    workspaceChanged = true
+                    lock.withLock { _ = pendingCardMutationEnvs.insert(environmentID) }
+                }
             }
 
         case "cards_changed":
             if let cards = root["cards"] as? [[String: Any]], !cards.isEmpty {
                 let outcome = upsertCardsWithChangeStatus(cards, environmentID: environmentID, machineNameLookup: machineNameLookup)
                 changedThreadsToNotify = outcome.changedThreads
-                if outcome.didMutateWorkspace { workspaceChanged = true }
+                if outcome.didMutateWorkspace {
+                    workspaceChanged = true
+                    lock.withLock { _ = pendingCardMutationEnvs.insert(environmentID) }
+                }
             }
 
         case "card_removed":
@@ -266,13 +274,14 @@ extension LiveGoatCoreClientFrames {
             }
 
         case "cards_caught_up":
-            let (count, rawBaselineCards): (Int, [String]?) = lock.withLock {
-                cardsCaughtUpEnvs.insert(environmentID)
+            let (count, rawBaselineCards, wasAlreadyCaughtUp): (Int, [String]?, Bool) = lock.withLock {
+                let inserted = cardsCaughtUpEnvs.insert(environmentID).inserted
+                pendingCardMutationEnvs.remove(environmentID)
                 let cardCount = cardsByEnv[environmentID]?.count ?? 0
                 let rawCards: [String]? = baselineOverflowedEnvs.contains(environmentID)
                     ? nil
                     : Array((baselineRawCardJSONByEnv[environmentID] ?? [:]).values)
-                return (cardCount, rawCards)
+                return (cardCount, rawCards, !inserted)
             }
             if let cursorObj = root["cursor"] as? [String: Any] {
                 let isDelta = (root["delta"] as? Bool) == true
@@ -289,11 +298,19 @@ extension LiveGoatCoreClientFrames {
                     )
                 }
             }
-            GoatCoreLog.info("Cards caught up env=\(environmentID) count=\(count)")
-            onOfflineSummaryInvalidated?()
-            workspaceChanged = true
-            workspaceUrgent = true
-            cardsCaughtUpEnv = environmentID
+            // RN `shellMethod.ts:1076-1091` parity: under `push/1` (`set_push`), the host emits an
+            // incremental `cards_caught_up(delta: true)` after EVERY coalesced live batch (every 6-15s
+            // on 21-host traffic). Only the initial catch-up (or first catch-up after full `cards_reset`)
+            // logs, invalidates offline shell summary, and triggers an urgent workspace refresh;
+            // steady-state incremental catch-ups only advance the cursor so 0-change ticks never
+            // spam logs, bust `workspaceDataRevision`, or trigger 9,630-card rebuild storms.
+            if !wasAlreadyCaughtUp {
+                GoatCoreLog.info("Cards caught up env=\(environmentID) count=\(count)")
+                onOfflineSummaryInvalidated?()
+                workspaceChanged = true
+                workspaceUrgent = true
+                cardsCaughtUpEnv = environmentID
+            }
 
         case "inbox":
             if handleInboxFrame(root, environmentID: environmentID, machineNameLookup: machineNameLookup) {
