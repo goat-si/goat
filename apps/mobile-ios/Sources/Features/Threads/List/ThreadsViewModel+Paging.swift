@@ -19,151 +19,6 @@ extension ThreadsViewModel {
         let ids: Set<String>
     }
 
-    /// Cached O(1) lookup & parent-child folding index built in ONE pass per `workspaceThreads`
-    /// snapshot, storing integer indices instead of duplicating `ThreadSummary` structs and
-    /// precomputing `parentByChildID`, `byScopedKey`, `nonRootActiveChildIndices`, and
-    /// `botSessionThreadIDs` so `listedThreads` never rebuilds secondary 9,630-entry hash maps.
-    struct LiveThreadsLookupIndex: Sendable {
-        let sourceThreads: [ThreadSummary]
-        let indexByID: [String: Int]
-        let byScopedKey: [String: Int]
-        let activeNonArchivedIndices: [Int]
-        let nonRootActiveChildIndices: [Int]
-        let botSessionThreadIDs: Set<String>
-        let liveCandidateIDs: Set<String>
-        let parentByChildID: [String: String]
-        let childrenByParentID: [String: [Int]]
-
-        init(threads: [ThreadSummary]) {
-            self.sourceThreads = threads
-            var idxMap: [String: Int] = [:]
-            idxMap.reserveCapacity(threads.count)
-            var scopedMap: [String: Int] = [:]
-            scopedMap.reserveCapacity(threads.count)
-            var activeIndices: [Int] = []
-            var nonRootChildren: [Int] = []
-            var botIDs = Set<String>()
-            var liveCandidates: [ThreadSummary] = []
-            liveCandidates.reserveCapacity(threads.count)
-            var candidateIDs = Set<String>()
-            candidateIDs.reserveCapacity(threads.count)
-
-            for (offset, thread) in threads.enumerated() {
-                if idxMap[thread.id] == nil {
-                    idxMap[thread.id] = offset
-                }
-                if thread.botSession == true {
-                    botIDs.insert(thread.id)
-                }
-                if !thread.isArchived {
-                    let rawID = HostScopedThreadID.rawThreadID(from: thread.id)
-                    let scopedKey = HostScopedThreadID.format(environmentID: thread.machineID, threadID: rawID)
-                    if scopedMap[scopedKey] == nil {
-                        scopedMap[scopedKey] = offset
-                    }
-                    if [.approval, .input, .working, .waiting].contains(thread.status) {
-                        activeIndices.append(offset)
-                    }
-                    if !thread.isTopLevelRoot && (thread.runState == .running || thread.runState == .needsApproval) {
-                        nonRootChildren.append(offset)
-                    }
-                    if thread.sideChatOfThreadID == nil {
-                        liveCandidates.append(thread)
-                        candidateIDs.insert(thread.id)
-                    }
-                }
-            }
-            self.indexByID = idxMap
-            self.byScopedKey = scopedMap
-            self.activeNonArchivedIndices = activeIndices
-            self.nonRootActiveChildIndices = nonRootChildren
-            self.botSessionThreadIDs = botIDs
-            self.liveCandidateIDs = candidateIDs
-
-            // Single-pass parent -> foldable children + child -> parent adjacency using ThreadLookupIndex.
-            let lookup = ThreadListPartition.ThreadLookupIndex(liveCandidates)
-            var childrenMap: [String: [Int]] = [:]
-            var parentMap: [String: String] = [:]
-            for thread in liveCandidates {
-                if let parentID = lookup.resolveCandidateParentID(for: thread),
-                   let childOffset = idxMap[thread.id] {
-                    parentMap[thread.id] = parentID
-                    childrenMap[parentID, default: []].append(childOffset)
-                }
-            }
-            self.parentByChildID = parentMap
-            self.childrenByParentID = childrenMap
-        }
-
-        func thread(for id: String) -> ThreadSummary? {
-            indexByID[id].map { sourceThreads[$0] }
-        }
-
-        func rootLauncher(for child: ThreadSummary) -> ThreadSummary? {
-            ThreadSummary.rootLauncher(
-                for: child,
-                lookupByID: { id in
-                    guard let offset = indexByID[id] else { return nil }
-                    let candidate = sourceThreads[offset]
-                    return candidate.isArchived ? nil : candidate
-                },
-                lookupByScopedKey: { scoped in
-                    byScopedKey[scoped].map { sourceThreads[$0] }
-                }
-            )
-        }
-
-        func foldableAncestors(of listed: [ThreadSummary], allowedMachineID: String?) -> [ThreadSummary] {
-            guard !listed.isEmpty, !parentByChildID.isEmpty else { return [] }
-            var known = Set<String>()
-            known.reserveCapacity(listed.count)
-            var queue: [String] = []
-            queue.reserveCapacity(listed.count)
-            for row in listed where known.insert(row.id).inserted {
-                queue.append(row.id)
-            }
-            var result: [ThreadSummary] = []
-            var cursor = 0
-            while cursor < queue.count {
-                let childID = queue[cursor]
-                cursor += 1
-                guard let parentID = parentByChildID[childID],
-                      let parent = thread(for: parentID) else { continue }
-                if let allowedMachineID, parent.machineID != allowedMachineID { continue }
-                if known.insert(parent.id).inserted {
-                    result.append(parent)
-                    queue.append(parent.id)
-                }
-            }
-            return result
-        }
-
-        func foldableDescendants(of roots: [ThreadSummary]) -> [ThreadSummary] {
-            guard !roots.isEmpty, !childrenByParentID.isEmpty else { return [] }
-            var known = Set<String>()
-            known.reserveCapacity(roots.count)
-            var queue: [String] = []
-            queue.reserveCapacity(roots.count)
-            for root in roots where known.insert(root.id).inserted {
-                queue.append(root.id)
-            }
-            var result: [ThreadSummary] = []
-            var cursor = 0
-            while cursor < queue.count {
-                let parentID = queue[cursor]
-                cursor += 1
-                for childOffset in childrenByParentID[parentID] ?? [] {
-                    let child = sourceThreads[childOffset]
-                    if known.insert(child.id).inserted {
-                        result.append(child)
-                        queue.append(child.id)
-                    }
-                }
-            }
-            return result
-        }
-    }
-
     struct ListedThreadsCacheEntry {
         let pagerThreads: [ThreadSummary]
         let workspaceThreads: [ThreadSummary]?
@@ -172,9 +27,14 @@ extension ThreadsViewModel {
         let selectedMachineID: String?
         let selectedThreadID: String?
         let priorityHolds: [String: Bool]
-        let queuedSendIDs: Set<String>
-        let needsInputIDs: Set<String>
+        let lifecycleRevision: UInt64
+        let hidesGoatBotThreads: Bool
+        let knownBotSessionThreadIDs: Set<String>
+        let expandedLaunchGroups: [String: Bool]
+        let launchGroupLimits: [String: Int]
+        let routeCollapsed: Set<String>
         let result: [ThreadSummary]
+        let launcherRollups: [String: ThreadLauncherCountRollup]
     }
 
     /// O(1) CoW-buffer-identity fast path for retained Swift arrays (safe because the cache retains
@@ -350,37 +210,47 @@ extension ThreadsViewModel {
     /// without waiting for an async pager round-trip), plus browsing exemptions (held Priority rows, selected
     /// thread, queued sends, live active work, and foldable child threads of listed parents).
     public func listedThreads(snapshot: WorkspaceSnapshot?, selectedThreadID: String? = nil) -> [ThreadSummary] {
-        listedThreads(workspaceThreads: snapshot?.threads, selectedThreadID: selectedThreadID)
+        let botIDs = snapshot.map { knownBotSessionThreadIDs(bots: $0.bots, threads: $0.threads) } ?? []
+        return listedThreads(
+            workspaceThreads: snapshot?.threads,
+            selectedThreadID: selectedThreadID,
+            knownBotSessionThreadIDs: botIDs
+        )
     }
 
     /// Domain-sliced variant taking `workspace.threads` directly so `ThreadsTabView` never observes
     /// monolithic `workspace.snapshot`. Preserves FTS match snippets (`previewText`) while searching,
     /// defensively deduplicates relayed-vs-direct rows by canonical `(machineID, rawThreadID)`, and
     /// memoizes both the derived list and the live lookup index so repeated SwiftUI body reads are O(1).
-    public func listedThreads(workspaceThreads: [ThreadSummary]?, selectedThreadID: String? = nil) -> [ThreadSummary] {
+    public func listedThreads(
+        workspaceThreads: [ThreadSummary]?,
+        selectedThreadID: String? = nil,
+        knownBotSessionThreadIDs: Set<String> = []
+    ) -> [ThreadSummary] {
         guard !pageIsStale, !pager.failed else { return [] }
         let isBrowsing = browsing
         let pagerThreads = pager.threads
         let pagerPending = pager.isPending
         let machineFilter = selectedMachineID
-        var queuedSendIDs = Set<String>()
-        var needsInputIDs = Set<String>()
-        if isBrowsing {
-            for (id, life) in lifecycle.lifecycles {
-                if life.hasQueuedSend { queuedSendIDs.insert(id) }
-                if life.needsInput { needsInputIDs.insert(id) }
-            }
-        }
+        let hidesBots = !appPreferences.document.resolvedShowGoatBotThreads
+        let expandedGroups = preferences.expandedLaunchGroups
+        let groupLimits = launchGroupLimits
+        let routeCollapsed = selectedThreadID.flatMap { routeCollapsedLaunchGroupsBySelection[$0] } ?? []
         if let cached = cachedListedThreads,
            cached.pagerIsPending == pagerPending,
            cached.browsing == isBrowsing,
            cached.selectedMachineID == machineFilter,
            cached.selectedThreadID == selectedThreadID,
            cached.priorityHolds == priorityHolds,
-           cached.queuedSendIDs == queuedSendIDs,
-           cached.needsInputIDs == needsInputIDs,
+           cached.lifecycleRevision == lifecycleRevision,
+           cached.hidesGoatBotThreads == hidesBots,
+           cached.knownBotSessionThreadIDs == knownBotSessionThreadIDs,
+           cached.expandedLaunchGroups == expandedGroups,
+           cached.launchGroupLimits == groupLimits,
+           cached.routeCollapsed == routeCollapsed,
            Self.sameArray(cached.pagerThreads, pagerThreads),
            Self.sameOptionalThreads(cached.workspaceThreads, workspaceThreads) {
+            computedLauncherRollups = cached.launcherRollups
             return cached.result
         }
         perfListedThreadsComputeCount &+= 1
@@ -395,6 +265,7 @@ extension ThreadsViewModel {
             listed.append(row)
         }
         guard let liveThreads = workspaceThreads else {
+            computedLauncherRollups = [:]
             cachedListedThreads = ListedThreadsCacheEntry(
                 pagerThreads: pagerThreads,
                 workspaceThreads: nil,
@@ -403,14 +274,19 @@ extension ThreadsViewModel {
                 selectedMachineID: machineFilter,
                 selectedThreadID: selectedThreadID,
                 priorityHolds: priorityHolds,
-                queuedSendIDs: queuedSendIDs,
-                needsInputIDs: needsInputIDs,
-                result: listed
+                lifecycleRevision: lifecycleRevision,
+                hidesGoatBotThreads: hidesBots,
+                knownBotSessionThreadIDs: knownBotSessionThreadIDs,
+                expandedLaunchGroups: expandedGroups,
+                launchGroupLimits: groupLimits,
+                routeCollapsed: routeCollapsed,
+                result: listed,
+                launcherRollups: [:]
             )
             return listed
         }
         let liveIndex = liveLookupIndex(for: liveThreads)
-        let projectedListed = Self.computeListedThreads(
+        let projected = Self.computeListedThreadsWithRollups(
             pagerThreads: pagerThreads,
             workspaceThreads: liveThreads,
             liveIndex: liveIndex,
@@ -421,8 +297,14 @@ extension ThreadsViewModel {
             machineFilter: machineFilter,
             selectedThreadID: selectedThreadID,
             priorityHolds: priorityHolds,
-            lifecycle: lifecycle
+            lifecycle: lifecycle,
+            hidesGoatBotThreads: hidesBots,
+            knownBotSessionThreadIDs: knownBotSessionThreadIDs,
+            expandedLaunchGroups: expandedGroups,
+            launchGroupLimits: groupLimits,
+            routeCollapsedLaunchGroups: routeCollapsed
         )
+        computedLauncherRollups = projected.launcherRollups
         cachedListedThreads = ListedThreadsCacheEntry(
             pagerThreads: pagerThreads,
             workspaceThreads: liveThreads,
@@ -431,14 +313,19 @@ extension ThreadsViewModel {
             selectedMachineID: machineFilter,
             selectedThreadID: selectedThreadID,
             priorityHolds: priorityHolds,
-            queuedSendIDs: queuedSendIDs,
-            needsInputIDs: needsInputIDs,
-            result: projectedListed
+            lifecycleRevision: lifecycleRevision,
+            hidesGoatBotThreads: hidesBots,
+            knownBotSessionThreadIDs: knownBotSessionThreadIDs,
+            expandedLaunchGroups: expandedGroups,
+            launchGroupLimits: groupLimits,
+            routeCollapsed: routeCollapsed,
+            result: projected.threads,
+            launcherRollups: projected.launcherRollups
         )
-        return projectedListed
+        return projected.threads
     }
 
-    nonisolated static func computeListedThreads(
+    nonisolated static func computeListedThreadsWithRollups(
         pagerThreads: [ThreadSummary],
         workspaceThreads: [ThreadSummary]?,
         liveIndex: LiveThreadsLookupIndex?,
@@ -449,9 +336,14 @@ extension ThreadsViewModel {
         machineFilter: String?,
         selectedThreadID: String?,
         priorityHolds: [String: Bool],
-        lifecycle: ThreadListLifecycleSnapshot
-    ) -> [ThreadSummary] {
-        guard !pageIsStale, !pagerFailed else { return [] }
+        lifecycle: ThreadListLifecycleSnapshot,
+        hidesGoatBotThreads: Bool = false,
+        knownBotSessionThreadIDs: Set<String> = [],
+        expandedLaunchGroups: [String: Bool] = [:],
+        launchGroupLimits: [String: Int] = [:],
+        routeCollapsedLaunchGroups: Set<String> = []
+    ) -> (threads: [ThreadSummary], launcherRollups: [String: ThreadLauncherCountRollup]) {
+        guard !pageIsStale, !pagerFailed else { return ([], [:]) }
         func canonicalDedupKey(_ t: ThreadSummary) -> String {
             "\(t.machineID)\u{0000}\(HostScopedThreadID.rawThreadID(from: t.id))"
         }
@@ -462,8 +354,9 @@ extension ThreadsViewModel {
             listed.append(row)
         }
         guard let liveThreads = workspaceThreads, let liveIndex else {
-            return listed
+            return (listed, [:])
         }
+        var launcherRollups: [String: ThreadLauncherCountRollup] = [:]
         var queuedSendIDs = Set<String>()
         var needsInputIDs = Set<String>()
         if isBrowsing {
@@ -598,17 +491,49 @@ extension ThreadsViewModel {
                     where seen.insert(parent.id).inserted && seenCanonical.insert(canonicalDedupKey(parent)).inserted {
                     listed.append(parent)
                 }
-                let allRootsIndexed = listed.allSatisfy { liveIndex.liveCandidateIDs.contains($0.id) }
-                let descendants = allRootsIndexed
-                    ? liveIndex.foldableDescendants(of: listed)
-                    : ThreadListPartition.collectFoldableDescendants(of: listed, from: liveThreads)
+                // C-Gate R1 P0-1 + P2-3: Exclude hidden GOAT Bot threads from rollups/lazy materialization
+                // AND always run `lazyFoldableDescendants` for indexed roots so a single unindexed page-2 row
+                // never disables lazy 8/25 caps for the entire list!
+                let effectiveBotSessionIDs = knownBotSessionThreadIDs.union(liveIndex.botSessionThreadIDs)
+                let runningBotIDs = Set(ThreadGoatBotVisibility.runningBotCodingThreads(
+                    in: liveThreads,
+                    lifecycle: lifecycle,
+                    machineID: machineFilter
+                ).map(\.id))
+                let hiddenBotIDs = ThreadGoatBotVisibility.hiddenBotThreadIDs(
+                    in: liveThreads,
+                    knownBotSessionThreadIDs: effectiveBotSessionIDs,
+                    hidesObservationThreads: hidesGoatBotThreads,
+                    foldedBotThreadIDs: runningBotIDs
+                )
+                let indexedRoots = listed.filter { liveIndex.liveCandidateIDs.contains($0.id) }
+                let unindexedRoots = listed.filter { !liveIndex.liveCandidateIDs.contains($0.id) }
+                var descendants: [ThreadSummary] = []
+                if !indexedRoots.isEmpty {
+                    let lazy = liveIndex.lazyFoldableDescendants(
+                        of: indexedRoots,
+                        expandedLaunchGroups: expandedLaunchGroups,
+                        launchGroupLimits: launchGroupLimits,
+                        routeCollapsedLaunchGroups: routeCollapsedLaunchGroups,
+                        selectedThreadID: selectedThreadID,
+                        lifecycle: lifecycle,
+                        hiddenThreadIDs: hiddenBotIDs
+                    )
+                    descendants = lazy.descendants
+                    launcherRollups = lazy.rollups
+                }
+                if !unindexedRoots.isEmpty {
+                    let fallback = ThreadListPartition.collectFoldableDescendants(of: unindexedRoots, from: liveThreads)
+                        .filter { !$0.isHiddenLineageChild && !hiddenBotIDs.contains($0.id) }
+                    descendants.append(contentsOf: fallback)
+                }
                 for child in descendants
                     where seen.insert(child.id).inserted && seenCanonical.insert(canonicalDedupKey(child)).inserted {
                     listed.append(child)
                 }
             }
         }
-        return listed
+        return (listed, launcherRollups)
     }
 
     private var trimmedSearch: String { searchQuery.trimmingCharacters(in: .whitespacesAndNewlines) }

@@ -4,18 +4,36 @@ import Foundation
 /// wins, else the folder; a managed checkout (`worktrees/<repository>/<lane>`) shows its repository; a UUID, a bare
 /// drive or an unknown project shows nothing.
 public enum ThreadProjectLabel {
+    private static let managedBareRepoSuffixRegex = try! NSRegularExpression(
+        pattern: "--[0-9a-f]{12}(?:\\.git)?$",
+        options: [.caseInsensitive]
+    )
+
+    /// PR #6936 (`packages/contracts-rs/src/folderPlacement.ts:56-63`): strips GOAT's internal
+    /// bare-repository cache suffix (`<repo>--<sha256_12>.git` or `<repo>--<sha256_12>`) for display.
+    public static func stripManagedBareRepoSuffix(_ segment: String) -> String {
+        let ns = segment as NSString
+        let range = NSRange(location: 0, length: ns.length)
+        guard let match = managedBareRepoSuffixRegex.firstMatch(in: segment, options: [], range: range),
+              match.range.location > 0 else {
+            return segment
+        }
+        return ns.substring(to: match.range.location)
+    }
+
     public static func folderLabel(_ path: String?, _ title: String?) -> String? {
         let parts = (path?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
             .split(whereSeparator: { $0 == "/" || $0 == "\\" }).map(String.init)
         let leaf = parts.last
         if let name = title?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty, name != leaf, !isUUID(name) {
-            return name
+            return stripManagedBareRepoSuffix(name)
         }
         guard let leaf, !isDrive(leaf) else { return nil }
         let managed = parts.count >= 3 && parts[parts.count - 3].lowercased() == "worktrees"
             && (isUUID(leaf) || isGeneratedLane(leaf) || parts.dropLast(3).contains(where: isGoatDataFolder))
         let folder = managed ? parts[parts.count - 2] : leaf
-        return isUUID(folder) ? nil : folder
+        guard !isUUID(folder) else { return nil }
+        return stripManagedBareRepoSuffix(folder)
     }
 
     static func isUUID(_ text: String) -> Bool {
@@ -42,10 +60,21 @@ public struct ThreadProjectOption: Hashable, Sendable {
 
     public let key: String
     public let label: String
+    /// All per-machine project keys (`"<env>:<projectID>"`) unified under this option (PR #6936).
+    public let memberProjectKeys: Set<String>
+    /// Canonical lowercase `repositoryIdentity` when this option unifies checkouts across machines.
+    public let repositoryIdentity: String?
 
-    public init(key: String, label: String) {
+    public init(
+        key: String,
+        label: String,
+        memberProjectKeys: Set<String> = [],
+        repositoryIdentity: String? = nil
+    ) {
         self.key = key
         self.label = label
+        self.memberProjectKeys = memberProjectKeys.isEmpty ? [key] : memberProjectKeys
+        self.repositoryIdentity = repositoryIdentity
     }
 }
 

@@ -22,6 +22,9 @@ struct ThreadsBackgroundProjectionKey: Equatable, Sendable {
     let expandedLaunchGroups: [String: Bool]
     let launchGroupLimits: [String: Int]
     let routeCollapsed: Set<String>
+    let launchPages: [String: ThreadLaunchPageTarget]
+    let explicitLauncherRollups: [String: ThreadLauncherCountRollup]
+    let projectRepositoryCatalog: ThreadProjectRepositoryCatalog
     let clockTick: UInt64
     let lifecycleRevision: UInt64
 }
@@ -53,12 +56,16 @@ final class ThreadsListBackgroundProjector: @unchecked Sendable {
         let expandedLaunchGroups: [String: Bool]
         let launchGroupLimits: [String: Int]
         let routeCollapsed: Set<String>
+        let launchPages: [String: ThreadLaunchPageTarget]
+        let explicitLauncherRollups: [String: ThreadLauncherCountRollup]
+        let projectRepositoryCatalog: ThreadProjectRepositoryCatalog
         let now: Date
     }
 
     struct Output: Sendable {
         let key: ThreadsBackgroundProjectionKey
         let snapshot: ThreadsViewModel.ActiveRenderSnapshot
+        let launcherRollups: [String: ThreadLauncherCountRollup]
         let ranOffMainThread: Bool
     }
 
@@ -86,7 +93,16 @@ final class ThreadsListBackgroundProjector: @unchecked Sendable {
                         return built
                     }()
 
-                    let listed = ThreadsViewModel.computeListedThreads(
+                    var botSessionIDs = Set(request.bots.compactMap(\.activeThreadID))
+                    if let liveIndex {
+                        botSessionIDs.formUnion(liveIndex.botSessionThreadIDs)
+                    } else if let liveThreads = request.workspaceThreads {
+                        for thread in liveThreads where thread.botSession == true {
+                            botSessionIDs.insert(thread.id)
+                        }
+                    }
+
+                    let projectedListed = ThreadsViewModel.computeListedThreadsWithRollups(
                         pagerThreads: request.pagerThreads,
                         workspaceThreads: request.workspaceThreads,
                         liveIndex: liveIndex,
@@ -97,24 +113,29 @@ final class ThreadsListBackgroundProjector: @unchecked Sendable {
                         machineFilter: request.selectedMachineID,
                         selectedThreadID: request.selectedThreadID,
                         priorityHolds: request.priorityHolds,
-                        lifecycle: request.lifecycle
+                        lifecycle: request.lifecycle,
+                        hidesGoatBotThreads: request.hidesGoatBotThreads,
+                        knownBotSessionThreadIDs: botSessionIDs,
+                        expandedLaunchGroups: request.expandedLaunchGroups,
+                        launchGroupLimits: request.launchGroupLimits,
+                        routeCollapsedLaunchGroups: request.routeCollapsed
+                    )
+                    let listed = projectedListed.threads
+                    let mergedRollups = ThreadsViewModel.mergeLauncherRollups(
+                        computed: projectedListed.launcherRollups,
+                        explicit: request.explicitLauncherRollups
                     )
 
-                    var botSessionIDs = Set(request.bots.compactMap(\.activeThreadID))
-                    if let liveIndex {
-                        botSessionIDs.formUnion(liveIndex.botSessionThreadIDs)
-                    } else if let liveThreads = request.workspaceThreads {
-                        for thread in liveThreads where thread.botSession == true {
-                            botSessionIDs.insert(thread.id)
-                        }
-                    }
-
-                    let projectOptions = ThreadsViewModel.computeProjectOptions(from: listed)
+                    let projectOptions = ThreadsViewModel.computeProjectOptions(
+                        from: listed,
+                        catalog: request.projectRepositoryCatalog
+                    )
                     let resolvedProject: String? = request.showsTerminals
                         ? nil
-                        : request.selectedProjectName.flatMap { key in
-                            projectOptions.contains(where: { $0.key == key }) ? key : nil
-                        }
+                        : ThreadProjectRepositoryCatalog.resolveScopedProjectKey(
+                            request.selectedProjectName,
+                            in: projectOptions
+                        )
                     var input = ThreadListPartitionInput(threads: listed)
                     input.lifecycle = request.lifecycle
                     input.searchQuery = request.searchQuery
@@ -129,6 +150,9 @@ final class ThreadsListBackgroundProjector: @unchecked Sendable {
                     input.expandedLaunchGroups = request.expandedLaunchGroups
                     input.launchGroupLimits = request.launchGroupLimits
                     input.routeCollapsedLaunchGroups = request.routeCollapsed
+                    input.launchPages = request.launchPages
+                    input.launcherRollups = mergedRollups
+                    input.projectRepositoryCatalog = request.projectRepositoryCatalog
                     input.now = request.now
                     let layout = ThreadListPartition.build(input)
 
@@ -140,7 +164,12 @@ final class ThreadsListBackgroundProjector: @unchecked Sendable {
                         projectOptions: projectOptions,
                         layout: layout
                     )
-                    return Output(key: request.key, snapshot: snapshot, ranOffMainThread: ranOffMain)
+                    return Output(
+                        key: request.key,
+                        snapshot: snapshot,
+                        launcherRollups: projectedListed.launcherRollups,
+                        ranOffMainThread: ranOffMain
+                    )
                 }
                 continuation.resume(returning: output)
             }
@@ -316,7 +345,7 @@ extension ThreadsViewModel {
             // without touching the 9,630-element `workspaceThreads` array on `@MainActor`.
             let quickThreads = (pager.scope != pagerScope || pager.failed) ? [] : pager.threads
             let quickBotIDs = Set(bots.compactMap(\.activeThreadID))
-            let quickProjects = Self.computeProjectOptions(from: quickThreads)
+            let quickProjects = Self.computeProjectOptions(from: quickThreads, catalog: projectRepositoryCatalog)
             let quickLayout = layout(
                 threads: quickThreads,
                 selectedThreadID: selectedThreadID,
@@ -345,11 +374,12 @@ extension ThreadsViewModel {
             lastScheduledProjectionKey = nil
         }
 
+        let botSessionIDs = knownBotSessionThreadIDs(bots: bots, threads: liveThreads ?? [])
         let resolvedThreads = listedThreads(
             workspaceThreads: liveThreads,
-            selectedThreadID: selectedThreadID
+            selectedThreadID: selectedThreadID,
+            knownBotSessionThreadIDs: botSessionIDs
         )
-        let botSessionIDs = knownBotSessionThreadIDs(bots: bots, threads: liveThreads ?? [])
         let projectOptions = projectOptions(from: resolvedThreads)
         let builtLayout = layout(
             threads: resolvedThreads,
@@ -398,6 +428,9 @@ extension ThreadsViewModel {
             expandedLaunchGroups: preferences.expandedLaunchGroups,
             launchGroupLimits: launchGroupLimits,
             routeCollapsed: routeCollapsed,
+            launchPages: launchPages,
+            explicitLauncherRollups: explicitLauncherRollups,
+            projectRepositoryCatalog: projectRepositoryCatalog,
             clockTick: clockTick,
             lifecycleRevision: lifecycleRevision
         )
@@ -437,6 +470,9 @@ extension ThreadsViewModel {
             expandedLaunchGroups: preferences.expandedLaunchGroups,
             launchGroupLimits: launchGroupLimits,
             routeCollapsed: routeCollapsed,
+            launchPages: launchPages,
+            explicitLauncherRollups: explicitLauncherRollups,
+            projectRepositoryCatalog: projectRepositoryCatalog,
             now: now()
         )
     }
@@ -465,6 +501,7 @@ extension ThreadsViewModel {
             if output.ranOffMainThread {
                 self.perfBackgroundProjectionOffMainCount &+= 1
             }
+            self.computedLauncherRollups = output.launcherRollups
             self.lastActiveRenderSnapshot = output.snapshot
             self.projectedRenderEntry = (key: output.key, snapshot: output.snapshot)
         }

@@ -68,10 +68,27 @@ struct ThreadRowView: View, Equatable {
     @Environment(\.goatPalette) private var palette
     @Environment(\.workspaceTabActive) private var isTabActive
     @Environment(\.scenePhase) private var scenePhase
+    @State private var visibilityState = ThreadRowVisibilityState()
     let row: ThreadListRowModel
 
-    static func shouldAnimateRelativeTime(isTabActive: Bool, scenePhase: ScenePhase) -> Bool {
-        isTabActive && scenePhase == .active
+    static func shouldAnimateRelativeTime(
+        isTabActive: Bool,
+        scenePhase: ScenePhase,
+        isRowVisible: Bool = true
+    ) -> Bool {
+        ThreadRowTickGate.shouldTick(
+            isTabActive: isTabActive,
+            scenePhase: scenePhase,
+            isRowVisible: isRowVisible
+        )
+    }
+
+    private var shouldTick: Bool {
+        Self.shouldAnimateRelativeTime(
+            isTabActive: isTabActive,
+            scenePhase: scenePhase,
+            isRowVisible: visibilityState.isVisible
+        )
     }
     let swipe: ThreadRowSwipe
     let menu: [ThreadRowMenuEntry]
@@ -92,11 +109,15 @@ struct ThreadRowView: View, Equatable {
     let onAction: (ThreadRowAction) -> Void
 
     nonisolated static func == (lhs: ThreadRowView, rhs: ThreadRowView) -> Bool {
-        lhs.row == rhs.row
+        // OPT-19 P2 (`threadListV2ListItems.ts:145-149`): expanded launch child rows (depth > 0) own
+        // their visibility-gated snooze wake clock, so minute-only snoozeWakeLabel drift never forces
+        // offscreen child re-renders.
+        let snoozeLabelMatches = (lhs.row.depth > 0 && rhs.row.depth > 0) || lhs.snoozeWakeLabel == rhs.snoozeWakeLabel
+        return lhs.row == rhs.row
             && lhs.swipe == rhs.swipe
             && lhs.menu == rhs.menu
             && lhs.showsPreview == rhs.showsPreview
-            && lhs.snoozeWakeLabel == rhs.snoozeWakeLabel
+            && snoozeLabelMatches
             && lhs.pullRequest?.badge == rhs.pullRequest?.badge
             && lhs.pullRequest?.route == rhs.pullRequest?.route
             && lhs.showsMachineLabel == rhs.showsMachineLabel
@@ -183,6 +204,10 @@ struct ThreadRowView: View, Equatable {
             }
         }
         .contentShape(Rectangle())
+        .background {
+            ThreadRowVisibilityProbe(rowKey: row.id, state: $visibilityState)
+                .id(row.id)
+        }
         .onTapGesture(perform: onOpen)
         // RN keeps the row one accessible element and offers the badge as the row's openPullRequests action, because
         // VoiceOver cannot focus buttons inside the accessible row (thread-list-v2-items.tsx:588-595,1286-1297).
@@ -256,19 +281,28 @@ struct ThreadRowView: View, Equatable {
                     .foregroundStyle(palette.iconMuted.color)
                     .accessibilityLabel("Pinned")
             }
-            switch ThreadRowTrailing.resolve(row, snoozeWakeLabel: snoozeWakeLabel, canDismissWoke: canDismissWoke) {
+            switch ThreadRowTrailing.resolve(row, snoozeWakeLabel: resolvedSnoozeWakeLabel, canDismissWoke: canDismissWoke) {
             case .wake(let label):
-                Text(label)
-                    .font(.footnote)
-                    .foregroundStyle(palette.foregroundMuted.color)
-                    .goatTabularDigits()
+                if let until = row.lifecycle.snoozedUntil, shouldTick {
+                    TimelineView(ThreadSnoozeWakeSchedule(until: until)) { context in
+                        Text(GoatMobileiOSCore.snoozeWakeLabel(until: until, now: context.date, calendar: .current))
+                            .font(.footnote)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                            .goatTabularDigits()
+                    }
+                } else {
+                    Text(label)
+                        .font(.footnote)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .goatTabularDigits()
+                }
             case .woke(let dismissible):
                 wokeLabel(dismissible: dismissible)
             case .status(let status):
                 HStack(spacing: 4) {
                     Text(status.label)
                         .font(.footnote.weight(.bold))
-                    if status.showsSpinner && Self.shouldAnimateRelativeTime(isTabActive: isTabActive, scenePhase: scenePhase) {
+                    if status.showsSpinner && shouldTick {
                         // RN scales the 20 pt indicator to the 13 pt status icons (`thread-list-v2-row-meta.tsx:68-70`).
                         // The hidden icon keeps the row's baseline; the spinner draws over it.
                         Image(systemName: status.systemImage)
@@ -289,8 +323,8 @@ struct ThreadRowView: View, Equatable {
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(status.label)
             case .time:
-                // RN redraws the label when it next changes (`lib/time.ts:32-44`), paused while tab is hidden or backgrounded.
-                if Self.shouldAnimateRelativeTime(isTabActive: isTabActive, scenePhase: scenePhase) {
+                // RN redraws the label when it next changes (`lib/time.ts:32-44`), paused while row is offscreen, tab hidden, or backgrounded (OPT-19).
+                if shouldTick {
                     TimelineView(ThreadRelativeTimeSchedule(since: thread.updatedAt)) { context in
                         Text(ThreadRelativeTime.label(since: thread.updatedAt, now: context.date))
                             .font(.footnote)
@@ -367,9 +401,18 @@ struct ThreadRowView: View, Equatable {
         .accessibilityLabel(badge.actionAccessibilityLabel)
     }
 
+    private var resolvedSnoozeWakeLabel: String? {
+        if let snoozeWakeLabel, row.depth == 0 {
+            return snoozeWakeLabel
+        }
+        return row.lifecycle.snoozedUntil.map {
+            GoatMobileiOSCore.snoozeWakeLabel(until: $0, now: Date(), calendar: .current)
+        }
+    }
+
     private var accessibilityLabel: String {
         ThreadRowVoiceOver.label(row, timeLabel: ThreadRelativeTime.label(since: thread.updatedAt, now: Date()),
-                                 snoozeWakeLabel: snoozeWakeLabel)
+                                 snoozeWakeLabel: resolvedSnoozeWakeLabel)
     }
 
     /// RN `swipeAccessibilityHint` (`thread-list-v2-items.tsx:970-977`).

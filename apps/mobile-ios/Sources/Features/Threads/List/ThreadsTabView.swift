@@ -49,7 +49,7 @@ public struct ThreadsTabView: View {
     /// RN: enabled and connected environments (`ThreadsTerminalsView.tsx:30-40`).
     var connectedMachineIDs: Set<String> { Set(machines.filter { $0.status.countsAsOnline }.map(\.id)) }
 
-    /// RN's Unsent drafts, under the list's machine, project and search filters (`useThreadListV2.ts:350-367`).
+    /// RN's Unsent drafts, under the list's machine, project (including PR #6936 unified repo grouping) and search filters.
     private func pendingDrafts(projectOptions: [ThreadProjectOption]) -> [NewTaskPendingDraft] {
         let projectScope = viewModel.showsTerminals
             ? nil
@@ -58,30 +58,22 @@ public struct ThreadsTabView: View {
             workspace.pendingNewTaskDrafts?.drafts ?? [],
             machineID: viewModel.selectedMachineID,
             scopedProjectKey: projectScope,
-            searchQuery: viewModel.isSearchPresented ? viewModel.searchQuery : ""
+            searchQuery: viewModel.isSearchPresented ? viewModel.searchQuery : "",
+            catalog: viewModel.projectRepositoryCatalog
         )
     }
 
-    /// Filters unsent drafts under the resolved Threads filter scope, translating `ThreadProjectOption.noProjectKey`
-    /// to scratch drafts (`newTaskNoProjectStartLocationID`) and falling back cleanly when a stale key resolves to nil.
     static func filteredPendingDrafts(
         _ drafts: [NewTaskPendingDraft],
         machineID: String?,
         scopedProjectKey: String?,
-        searchQuery: String
+        searchQuery: String,
+        catalog: ThreadProjectRepositoryCatalog = .empty
     ) -> [NewTaskPendingDraft] {
-        if scopedProjectKey == ThreadProjectOption.noProjectKey {
-            return NewTaskPendingDrafts.filtered(
-                drafts,
-                machineID: machineID,
-                projectKey: nil,
-                searchQuery: searchQuery
-            ).filter { $0.projectId == newTaskNoProjectStartLocationID }
-        }
-        return NewTaskPendingDrafts.filtered(
+        catalog.filteredPendingDrafts(
             drafts,
             machineID: machineID,
-            projectKey: scopedProjectKey,
+            scopedProjectKey: scopedProjectKey,
             searchQuery: searchQuery
         )
     }
@@ -482,7 +474,11 @@ public struct ThreadsTabView: View {
             canOpenArrangement: destinations.arrangeThreads != nil,
             canStartThreadOnBranch: destinations.newThreadOnBranch != nil
         )
-        let wake = row.lifecycle.snoozedUntil.map { snoozeWakeLabel(until: $0, now: Date(), calendar: .current) }
+        // OPT-19 P2: expanded launch children (`depth > 0`) derive snoozeWakeLabel inside `ThreadRowView`
+        // under their own visibility-gated minute clock so offscreen rows skip minute-tick re-renders.
+        let wake = row.depth == 0
+            ? row.lifecycle.snoozedUntil.map { snoozeWakeLabel(until: $0, now: Date(), calendar: .current) }
+            : nil
         return ThreadRowView(
             row: row,
             swipe: ThreadRowActionResolver.swipe(context),
@@ -689,6 +685,7 @@ private struct ThreadsLiveObservers: ViewModifier {
                 guard isTabActive else { return }
                 await viewModel.waitForBackTransitionSettleIfNeeded()
                 guard !Task.isCancelled else { return }
+                await viewModel.loadProjectRepositoryCatalog(client: workspace.client)
                 await viewModel.loadLifecycle(threads: threads, client: workspace.client)
             }
             .task(id: isTabActive ? viewModel.pullRequestsDataKey(threads: threads) : "inactive") {
