@@ -166,7 +166,10 @@ import { PullRequestLinkPreview } from "./pullRequest/PullRequestLinkPreview";
 import { IssueLinkPreview, resolveIssuePreviewTarget } from "./issue/IssueLinkPreview";
 import { MarkdownCodeBlock, SuspenseShikiCodeBlock } from "./chat/MarkdownCodeBlock";
 import { createMarkdownRenderer } from "./chat/markdownRenderer";
-import { splitMarkdownBlocks } from "./chat/markdownStreamBlocks";
+import {
+  EMPTY_FINISHED_MARKDOWN_BLOCKS,
+  splitStreamingMarkdownBlocks,
+} from "./chat/markdownStreamBlocks";
 import {
   sameMarkdownSource,
   withExtraPlugins,
@@ -214,7 +217,7 @@ import { MarkdownExternalLinkContent } from "./chat/MarkdownExternalLink";
 import { MarkdownFileLink } from "./chat/MarkdownFileLink";
 import { canUseMarkdownFileShellActions } from "./chat/MarkdownFileLink.logic";
 import { handleMarkdownFragmentClick, rehypeHeadingIds } from "./chat/markdownFragments";
-import { rehypeTextDirection } from "./chat/markdownTextDirection";
+import { rehypeInProgressTaskList, rehypeTextDirection } from "./chat/markdownTextDirection";
 import {
   hastHasImage,
   hastHasText,
@@ -328,11 +331,13 @@ function rehypeLiveHtmlOrdinals() {
 
 const CHAT_MARKDOWN_RENDER_REHYPE_PLUGINS = [
   ...CHAT_MARKDOWN_REHYPE_PLUGINS,
+  rehypeInProgressTaskList,
   rehypeHeadingIds,
   rehypeTextDirection,
   rehypeLiveHtmlOrdinals,
 ] satisfies NonNullable<ReactMarkdownOptions["rehypePlugins"]>;
 const CHAT_MARKDOWN_LITERAL_HTML_REHYPE_PLUGINS = [
+  rehypeInProgressTaskList,
   rehypeHeadingIds,
   rehypeTextDirection,
   rehypeLiveHtmlOrdinals,
@@ -1047,6 +1052,33 @@ const CHAT_MARKDOWN_COMPONENTS = {
     );
   },
   input: function MarkdownInput({ node: _node, type, checked, disabled: _disabled, ...props }) {
+    const taskState = (props as Record<string, unknown>)["data-task-state"];
+    if (type === "checkbox" && taskState === "in-progress") {
+      return (
+        <span
+          role="checkbox"
+          aria-checked="mixed"
+          aria-disabled="true"
+          aria-label="In progress"
+          data-markdown-task-in-progress=""
+          className="chat-markdown-task-in-progress"
+        >
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 14 14"
+            fill="none"
+            className="size-3.5"
+          >
+            <path
+              d="M3.5 7h7"
+              stroke="currentColor"
+              strokeWidth="1.75"
+              strokeLinecap="round"
+            />
+          </svg>
+        </span>
+      );
+    }
     const { onTaskListChange } = use(ChatMarkdownRendererContext);
     const text = use(ChatMarkdownTextContext);
     const blockIndex = use(ChatMarkdownBlockIndexContext);
@@ -1868,41 +1900,53 @@ function ChatMarkdown({
   const hasInsights = renderInsights && text.includes("★ Insight");
   const shouldFadeStreaming = useShouldFadeStreaming(text, props.isStreaming, props.streamingId);
   // RENDER-STABILITY-01: keep split MarkdownSource blocks mounted with stable keys across
-  // stream completion (isStreaming true -> false) so completed messages never collapse N -> 1
-  // and flash/remount.
+  // stream completion (isStreaming true -> false) and non-retroactive tail syntax so messages
+  // never collapse N -> 1 and flash/remount.
   const [streamSession, setStreamSession] = useState<{
     readonly streamingId: string | undefined;
     readonly active: boolean;
+    readonly finishedBlocks: readonly string[];
   }>(() => ({
     streamingId: props.streamingId,
     // H2-#10: a reply that streamed earlier in this session mounts again (thread switch, scroll back) with the
     // blocks its stream parsed and cached, instead of parsing its whole text again.
     active: props.isStreaming === true || streamedThisSession(props.streamingId),
+    finishedBlocks: EMPTY_FINISHED_MARKDOWN_BLOCKS,
   }));
   const sameStreamSession = streamSession.streamingId === props.streamingId;
-  if (!sameStreamSession) {
-    setStreamSession({
-      streamingId: props.streamingId,
-      active: props.isStreaming === true || streamedThisSession(props.streamingId),
-    });
-  } else if (props.isStreaming === true && !streamSession.active) {
-    setStreamSession({ streamingId: props.streamingId, active: true });
-  }
   const keepSplitBlocks = props.isStreaming === true || (sameStreamSession && streamSession.active);
+  const priorFinishedBlocks = sameStreamSession
+    ? streamSession.finishedBlocks
+    : EMPTY_FINISHED_MARKDOWN_BLOCKS;
   // Streaming re-renders only the last block; offsets for task edits need the whole text.
-  const streamingBlocks =
+  const splitResult =
     keepSplitBlocks &&
     !inline &&
     extraRemarkPlugins.length === 0 &&
     !props.onTaskListChange
-      ? splitMarkdownBlocks(text)
+      ? splitStreamingMarkdownBlocks(text, priorFinishedBlocks)
       : null;
+  const streamingBlocks = splitResult?.blocks ?? null;
+  const nextFinishedBlocks = splitResult?.finishedBlocks ?? EMPTY_FINISHED_MARKDOWN_BLOCKS;
+  const nextSessionActive = sameStreamSession
+    ? streamSession.active || props.isStreaming === true
+    : props.isStreaming === true || streamedThisSession(props.streamingId);
+  if (
+    !sameStreamSession ||
+    streamSession.active !== nextSessionActive ||
+    streamSession.finishedBlocks !== nextFinishedBlocks
+  ) {
+    setStreamSession({
+      streamingId: props.streamingId,
+      active: nextSessionActive,
+      finishedBlocks: nextFinishedBlocks,
+    });
+  }
   const incrementalParsing =
     props.isStreaming === true &&
     !hasInsights &&
     streamingBlocks === null &&
-    extraRemarkPlugins.length === 0 &&
-    /(?:^|\n) {0,3}(?:`{3}|~{3})/.test(text);
+    extraRemarkPlugins.length === 0;
   const Root = inline ? "span" : "div";
   const bindMarkdownRef = (node: HTMLElement | null) => {
     markdownRef.current = node;

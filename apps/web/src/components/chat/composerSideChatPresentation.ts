@@ -15,7 +15,11 @@ export function composerSideChatIsLocal(
   available: boolean,
   draft: ComposerThreadDraftState,
   attachments: ComposerThreadDraftState,
-  options: { props: ChatComposerProps; selectedProvider: string },
+  options: {
+    props: ChatComposerProps;
+    selectedProvider: string;
+    hasPreparingImages?: boolean;
+  },
 ): boolean {
   const hasAttachmentsOrContext =
     attachments.images.length +
@@ -25,11 +29,20 @@ export function composerSideChatIsLocal(
       draft.reviewComments.length +
       attachments.threadContexts.length >
     0;
+  const hasPreparingImages =
+    options.hasPreparingImages === true || options.props.hasPreparingImages === true;
+  const draftHasAttachedContent =
+    hasAttachmentsOrContext ||
+    hasPreparingImages ||
+    composerDraftHasUserContent({ ...draft, prompt: "" }) ||
+    composerDraftHasUserContent({ ...attachments, prompt: "" });
   const props = options.props;
   return (
     composerTextCommandIsLocal(prompt, {
       hasAttachmentsOrContext,
-      usageHasContext: composerDraftHasUserContent({ ...draft, prompt: "" }),
+      hasPreparingImages,
+      usageHasContext: draftHasAttachedContent,
+      forkHasContext: draftHasAttachedContent,
       usageLimits: props.onUsageLimitsCommand !== undefined,
       codexFeedback: options.selectedProvider === "codex" && props.multipleModelSelections === null,
       fork:
@@ -49,13 +62,19 @@ export function composerTextCommandIsLocal(
   text: string,
   options: {
     hasAttachmentsOrContext: boolean;
+    hasPreparingImages?: boolean;
     usageHasContext?: boolean;
+    forkHasContext?: boolean;
     usageLimits: boolean;
     codexFeedback: boolean;
     fork: boolean;
   },
 ): boolean {
-  if (options.fork && isStandaloneForkCommand(text)) return true;
+  const forkHasDraftContent =
+    options.forkHasContext === true ||
+    options.hasAttachmentsOrContext ||
+    options.hasPreparingImages === true;
+  if (options.fork && !forkHasDraftContent && isStandaloneForkCommand(text)) return true;
   return (
     (options.usageLimits &&
       !(options.usageHasContext ?? options.hasAttachmentsOrContext) &&

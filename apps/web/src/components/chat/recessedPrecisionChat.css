@@ -79,3 +79,24 @@
   line-height: 1.65;
   letter-spacing: 0;
 }
+
+/* In-progress `- [~]` plan checklist marker aligned with GFM `[ ]`/`[x]` checkboxes. */
+.chat-markdown li.task-list-item[data-task-state="in-progress"] {
+  list-style-type: none;
+}
+
+.chat-markdown .chat-markdown-task-in-progress {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 0.875rem;
+  height: 0.875rem;
+  margin-block: 0 0.15em;
+  margin-inline: calc(-1 * var(--list-gutter, 1.25rem)) 0.35em;
+  vertical-align: middle;
+  border-radius: 3.5px;
+  border: 1px solid color-mix(in srgb, var(--fg-primary, currentColor) 48%, transparent);
+  background-color: var(--surface-code-well, color-mix(in srgb, currentColor 7%, transparent));
+  color: var(--fg-primary, currentColor);
+  user-select: none;
+}
