@@ -425,8 +425,10 @@ internal class LiveWave11FThreadServices(
                 }
                 val hits = res.value
                     .filter { match ->
-                        request.scope != HistorySearchScope.THREAD ||
-                            HostScopedThreadId.parse(match.threadId, match.environmentId).threadId == rawTarget
+                        if (request.scope != HistorySearchScope.THREAD) return@filter true
+                        val parsed = HostScopedThreadId.parse(match.threadId, match.environmentId)
+                        parsed.threadId == rawTarget &&
+                            (parsed.environmentId.isEmpty() || target.transportEnvironmentId == null || parsed.environmentId == target.transportEnvironmentId)
                     }
                     .map { match ->
                         val parsed = HostScopedThreadId.parse(match.threadId, match.environmentId)

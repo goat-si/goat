@@ -300,10 +300,19 @@ fun UsageScreenContent(
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp, vertical = 10.dp),
         ) {
+            val fleetLabel = stringResource(R.string.fleet_title)
+            val remainingLabel = stringResource(R.string.usage_tab_remaining)
+            val usageLabel = stringResource(R.string.usage_tab_tokens_and_cost)
             UsageSegmentedControl(
                 options = state.availableTabs,
                 selected = state.tab,
-                labelOf = { it.label },
+                labelOf = { tab ->
+                    when (tab) {
+                        UsageTab.FLEET -> fleetLabel
+                        UsageTab.LIMITS -> remainingLabel
+                        UsageTab.USAGE -> usageLabel
+                    }
+                },
                 onSelect = { tab ->
                     if (tab == state.tab && tab == UsageTab.LIMITS) {
                         limitsScrollToTopNonce += 1

@@ -48,4 +48,6 @@
     <string name="usage_account_reset_using">사용 중…</string>
     <string name="usage_account_reset_use">초기화 사용</string>
     <string name="usage_account_cannot_manage">이 연결에서는 제공자 계정을 관리할 수 없습니다.</string>
+    <string name="usage_tab_remaining">남은 한도</string>
+    <string name="usage_tab_tokens_and_cost">토큰 및 비용</string>
 </resources>

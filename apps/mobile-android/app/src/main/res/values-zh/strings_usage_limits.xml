@@ -48,4 +48,6 @@
     <string name="usage_account_reset_using">正在使用…</string>
     <string name="usage_account_reset_use">使用重置</string>
     <string name="usage_account_cannot_manage">此连接无法管理提供方账号。</string>
+    <string name="usage_tab_remaining">剩余额度</string>
+    <string name="usage_tab_tokens_and_cost">令牌与费用</string>
 </resources>

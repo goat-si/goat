@@ -48,4 +48,6 @@
     <string name="usage_account_reset_using">使用中…</string>
     <string name="usage_account_reset_use">リセットを使用</string>
     <string name="usage_account_cannot_manage">この接続ではプロバイダーアカウントを管理できません。</string>
+    <string name="usage_tab_remaining">残り</string>
+    <string name="usage_tab_tokens_and_cost">トークンと費用</string>
 </resources>

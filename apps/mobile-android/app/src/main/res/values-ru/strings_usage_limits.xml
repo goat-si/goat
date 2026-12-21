@@ -48,4 +48,6 @@
     <string name="usage_account_reset_using">Применение…</string>
     <string name="usage_account_reset_use">Сбросить</string>
     <string name="usage_account_cannot_manage">Это подключение не может управлять аккаунтами провайдеров.</string>
+    <string name="usage_tab_remaining">Остаток</string>
+    <string name="usage_tab_tokens_and_cost">Токены и расходы</string>
 </resources>

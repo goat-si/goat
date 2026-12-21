@@ -267,7 +267,7 @@ class MediaStudioController(
                     setCapabilitiesState(
                         MediaCapabilitiesState(
                             status = MediaCapabilitiesStatus.ERROR,
-                            data = null,
+                            data = current.data,
                             error = errorText(res.message, R.string.a8_media_err_load_capabilities),
                         ),
                     )

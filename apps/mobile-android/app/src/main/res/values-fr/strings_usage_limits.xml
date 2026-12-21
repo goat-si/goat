@@ -48,4 +48,6 @@
     <string name="usage_account_reset_using">Utilisation…</string>
     <string name="usage_account_reset_use">Réinitialiser</string>
     <string name="usage_account_cannot_manage">Cette connexion ne peut pas gérer les comptes de fournisseurs.</string>
+    <string name="usage_tab_remaining">Restant</string>
+    <string name="usage_tab_tokens_and_cost">Jetons et coût</string>
 </resources>

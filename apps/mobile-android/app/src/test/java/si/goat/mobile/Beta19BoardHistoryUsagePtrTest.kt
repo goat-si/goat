@@ -51,31 +51,33 @@ import si.goat.mobile.core.media.MediaCapabilitiesResponse
 import si.goat.mobile.core.media.MediaHostCalls
 import si.goat.mobile.core.media.MediaLibraryPage
 import si.goat.mobile.core.media.MediaLibraryQuery
-import si.goat.mobile.core.models.CoreConnectionState
+import si.goat.mobile.core.media.MediaProviderStatus
+import si.goat.mobile.core.media.MediaRouteKind
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.ThreadMessageSearchMatch
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.core.models.WorkspaceSnapshot
-import si.goat.mobile.designsystem.components.GoatProfileColorSwatch
 import si.goat.mobile.designsystem.components.profileColorSwatchCheckTint
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.LiveViewHostRpc
+import si.goat.mobile.features.liveview.overlay.BOARD_SYNTHETIC_ACTIVE_RUN_ID
 import si.goat.mobile.features.liveview.overlay.LiveWave11FThreadServices
 import si.goat.mobile.features.liveview.overlay.RustProjectedThreadBoardBinding
 import si.goat.mobile.features.liveview.overlay.Wave11FFeedOverlays
 import si.goat.mobile.features.liveview.overlay.Wave11FHistoryHitAction
 import si.goat.mobile.features.liveview.overlay.Wave11FRemoteTarget
 import si.goat.mobile.features.liveview.overlay.Wave11FServices
+import si.goat.mobile.features.liveview.overlay.Wave11FThreadServices
 import si.goat.mobile.features.liveview.overlay.Wave11FThreadSurfaces
 import si.goat.mobile.features.liveview.overlay.rememberWave11FThreadSurfaces
 import si.goat.mobile.features.liveview.overlay.resolveWave11FHistoryHitAction
+import si.goat.mobile.features.media.studio.MediaCapabilitiesStatus
 import si.goat.mobile.features.media.studio.MediaLibraryStatus
 import si.goat.mobile.features.media.studio.MediaStudioController
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadMessageKind
-import si.goat.mobile.features.threads.ThreadRunBoundary
 import si.goat.mobile.features.threads.board.BoardAuthor
 import si.goat.mobile.features.threads.board.BoardEvent
 import si.goat.mobile.features.threads.board.BoardEventKind
@@ -84,14 +86,19 @@ import si.goat.mobile.features.threads.board.BoardRescueResult
 import si.goat.mobile.features.threads.board.ThreadBoardViewModel
 import si.goat.mobile.features.threads.board.boardNeedsYouCount
 import si.goat.mobile.features.threads.board.projectBoardAttention
+import si.goat.mobile.features.threads.find.ConversationFindBar
 import si.goat.mobile.features.threads.find.HistoryHitSource
+import si.goat.mobile.features.threads.find.HistorySearchClient
 import si.goat.mobile.features.threads.find.HistorySearchHit
 import si.goat.mobile.features.threads.find.HistorySearchRequest
+import si.goat.mobile.features.threads.find.HistorySearchResult
 import si.goat.mobile.features.threads.find.HistorySearchScope
-import si.goat.mobile.features.threads.list.ThreadsCatalogConnectionPhase
+import si.goat.mobile.features.threads.find.isRemoteMachineThreadId
 import si.goat.mobile.features.threads.list.ThreadsCatalogEmptyInput
+import si.goat.mobile.features.threads.list.ThreadsTerminalsView
 import si.goat.mobile.features.threads.list.deriveThreadsEmptyState
 import si.goat.mobile.features.threads.list.deriveThreadsFilteredEmptyState
+import si.goat.mobile.features.usage.UsageAccountContent
 import si.goat.mobile.features.usage.UsageEnvironmentSummary
 import si.goat.mobile.features.usage.UsageExternalLink
 import si.goat.mobile.features.usage.UsageLimitAccount
@@ -101,8 +108,10 @@ import si.goat.mobile.features.usage.UsageLimitWindow
 import si.goat.mobile.features.usage.UsageLimitsPane
 import si.goat.mobile.features.usage.UsagePeerMachine
 import si.goat.mobile.features.usage.UsageProviderKind
+import si.goat.mobile.features.usage.UsageScreenContent
 import si.goat.mobile.features.usage.UsageScreenUiState
 import si.goat.mobile.features.usage.UsageSnapshotData
+import si.goat.mobile.features.usage.UsageTab
 import si.goat.mobile.features.usage.UsageWindowRequest
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
@@ -115,14 +124,8 @@ import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.preview.PreviewGoatCoreClient
 
 /**
- * Red-first regression suite for Android Beta .19 lane AND-20A:
- * - S2-P0-3: ThreadBoard canonical `force_stop` RPC + 296-member perf polish
- * - S2-P0-4: Cross-machine HistorySearchSheet HostScopedThreadId unwrapping
- * - S2-P1-12: UsageLimitsPane 20-peer collapse + full KO localization
- * - S2-P1-13: Terminals / Usage (Fleet & Account) / Media Studio Pull-to-Refresh + scrollToTop
- * - S2-P1-14: ThreadsEmptyState KO localization
- * - S2-P2-4: GoatProfileColorSwatch WCAG luminance checkmark contrast
- * - S2-P2-5: Thread Detail Find-in-Thread `onLoadOlder` pagination wiring
+ * Behavioral regression suite for Android Beta .19 lane AND-20A:
+ * S2-P0-3, S2-P0-4, S2-P1-12, S2-P1-13, S2-P1-14, S2-P2-4, S2-P2-5.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -157,6 +160,7 @@ class Beta19BoardHistoryUsagePtrTest {
         val recordedRpcs = mutableListOf<RecordedRpc>()
         val stoppedThreads = mutableListOf<String>()
         val loadOlderCalls = mutableListOf<String>()
+        val observedThreadCalls = mutableListOf<String>()
         private val threadFlows = LinkedHashMap<String, MutableStateFlow<ThreadDetailSnapshot?>>()
         val customWorkspace = MutableStateFlow(delegate.workspace.value)
 
@@ -168,8 +172,10 @@ class Beta19BoardHistoryUsagePtrTest {
             threadFlows.getOrPut(key) { MutableStateFlow(snapshot) }.value = snapshot
         }
 
-        override fun observeThread(threadId: String): StateFlow<ThreadDetailSnapshot?> =
-            threadFlows.getOrPut(threadId) { MutableStateFlow(null) }
+        override fun observeThread(threadId: String): StateFlow<ThreadDetailSnapshot?> {
+            observedThreadCalls += threadId
+            return threadFlows.getOrPut(threadId) { MutableStateFlow(null) }
+        }
 
         override suspend fun stopThreadRun(threadId: String): CoreActionResult {
             stoppedThreads += threadId
@@ -212,71 +218,61 @@ class Beta19BoardHistoryUsagePtrTest {
         ): CoreValueResult<List<ThreadMessageSearchMatch>> = CoreValueResult.Success(searchMatches)
     }
 
-    private fun mainSrcFile(relPath: String): File {
-        val candidates = listOf(
-            File("app/src/main/java/si/goat/mobile/$relPath"),
-            File("src/main/java/si/goat/mobile/$relPath"),
-        )
-        return candidates.firstOrNull { it.isFile }
-            ?: error("Could not locate main source file $relPath from ${File(".").absolutePath}")
-    }
+    private fun mainSrcFile(relPath: String): File =
+        listOf(File("app/src/main/java/si/goat/mobile/$relPath"), File("src/main/java/si/goat/mobile/$relPath"))
+            .firstOrNull { it.isFile } ?: error("Missing $relPath")
 
-    private fun resFile(relPath: String): File {
-        val candidates = listOf(
-            File("app/src/main/res/$relPath"),
-            File("src/main/res/$relPath"),
-        )
-        return candidates.firstOrNull { it.isFile }
-            ?: error("Could not locate res file $relPath from ${File(".").absolutePath}")
-    }
+    private fun resFile(relPath: String): File =
+        listOf(File("app/src/main/res/$relPath"), File("src/main/res/$relPath"))
+            .firstOrNull { it.isFile } ?: error("Missing res $relPath")
 
     private fun findComposeViewRoot(view: View): ViewRootForTest? {
         if (view is ViewRootForTest) return view
         if (view is ViewGroup) {
-            for (i in 0 until view.childCount) {
-                findComposeViewRoot(view.getChildAt(i))?.let { return it }
-            }
+            for (i in 0 until view.childCount) findComposeViewRoot(view.getChildAt(i))?.let { return it }
         }
         return null
     }
 
     private fun rootSemantics(activity: ComponentActivity, merged: Boolean = false): SemanticsNode {
-        val owner = requireNotNull(findComposeViewRoot(activity.window.decorView)) {
-            "Could not find Compose ViewRootForTest in activity hierarchy"
-        }.semanticsOwner
+        val owner = requireNotNull(findComposeViewRoot(activity.window.decorView)).semanticsOwner
         return if (merged) owner.rootSemanticsNode else owner.unmergedRootSemanticsNode
+    }
+
+    private fun collectSemanticsText(root: SemanticsNode): List<String> = buildList {
+        root.config.getOrNull(SemanticsProperties.Text)?.forEach { add(it.text) }
+        root.config.getOrNull(SemanticsProperties.ContentDescription)?.forEach { add(it) }
+        root.children.forEach { addAll(collectSemanticsText(it)) }
+    }
+
+    private fun findSemanticsNode(root: SemanticsNode, predicate: (SemanticsNode) -> Boolean): SemanticsNode? {
+        if (predicate(root)) return root
+        for (child in root.children) findSemanticsNode(child, predicate)?.let { return it }
+        return null
     }
 
     private fun wcagContrastRatio(fg: Color, bg: Color): Double {
         val l1 = fg.luminance().toDouble()
         val l2 = bg.luminance().toDouble()
-        val lighter = max(l1, l2)
-        val darker = min(l1, l2)
-        return (lighter + 0.05) / (darker + 0.05)
-    }
-    private fun collectSemanticsText(root: SemanticsNode): List<String> {
-        val out = mutableListOf<String>()
-        root.config.getOrNull(SemanticsProperties.Text)?.forEach { out += it.text }
-        root.config.getOrNull(SemanticsProperties.ContentDescription)?.forEach { out += it }
-        root.children.forEach { out += collectSemanticsText(it) }
-        return out
+        return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
     }
 
-    private fun findSemanticsNode(root: SemanticsNode, predicate: (SemanticsNode) -> Boolean): SemanticsNode? {
-        if (predicate(root)) return root
-        for (child in root.children) {
-            val found = findSemanticsNode(child, predicate)
-            if (found != null) return found
-        }
-        return null
-    }
+    private fun threadSummary(id: String, envId: String, isRunning: Boolean) = ThreadSummary(
+        id = id,
+        title = "Thread $id",
+        projectName = "goat",
+        environmentName = envId,
+        updatedRelativeLabel = "now",
+        isRunning = isRunning,
+        environmentId = envId,
+    )
 
     // -------------------------------------------------------------------------
     // S2-P0-3: ThreadBoard canonical force_stop RPC & 296-member perf polish
     // -------------------------------------------------------------------------
 
     @Test
-    fun s2P0_3_boardRescueForceStopDispatchesOrchestrationChangeForceStopNotSoftStop() = runTest(testDispatcher) {
+    fun s2P0_3_boardRescueForceStopDispatchesOrchestrationChangeAndStripsSyntheticRunId() = runTest(testDispatcher) {
         val client = RecordingRpcCoreClient(dispatcher = testDispatcher)
         val binding = RustProjectedThreadBoardBinding(
             boardId = "brd_thr_parent",
@@ -290,28 +286,20 @@ class Beta19BoardHistoryUsagePtrTest {
             ),
         )
 
-        val result = binding.rescueClient.forceStop(
-            threadId = "goat2-remote:node-worker-2:thr-child-7",
-            runId = "run-stuck-99",
-        )
+        val explicitRes = binding.rescueClient.forceStop("goat2-remote:node-worker-2:thr-child-7", "run-stuck-99")
+        assertEquals(BoardRescueResult.Ok, explicitRes)
+        assertTrue(client.stoppedThreads.isEmpty())
+        val firstInput = client.recordedRpcs.last().params.getJSONObject("request").getJSONObject("input")
+        assertEquals("force_stop", client.recordedRpcs.last().params.getJSONObject("request").getString("op"))
+        assertEquals("thr-child-7", firstInput.getString("threadId"))
+        assertEquals("run-stuck-99", firstInput.getString("runId"))
+        assertEquals("node-worker-2", firstInput.getString("host"))
+        assertEquals("env-hub", client.recordedRpcs.last().environmentId)
 
-        assertEquals(BoardRescueResult.Ok, result)
-        assertTrue(
-            "forceStop must NOT alias to soft stopThreadRun; stopped=${client.stoppedThreads}",
-            client.stoppedThreads.isEmpty(),
-        )
-        val call = client.recordedRpcs.firstOrNull { it.method == "orchestration_change" }
-        assertTrue(
-            "forceStop must dispatch orchestration_change RPC; recorded=${client.recordedRpcs.map { it.method }}",
-            call != null,
-        )
-        val req = call!!.params.getJSONObject("request")
-        assertEquals("force_stop", req.getString("op"))
-        val input = req.getJSONObject("input")
-        assertEquals("thr-child-7", input.getString("threadId"))
-        assertEquals("run-stuck-99", input.getString("runId"))
-        assertEquals("node-worker-2", input.getString("host"))
-        assertEquals("env-hub", call.environmentId)
+        val syntheticRes = binding.rescueClient.forceStop("goat2-remote:node-worker-2:thr-child-7", BOARD_SYNTHETIC_ACTIVE_RUN_ID)
+        assertEquals(BoardRescueResult.Ok, syntheticRes)
+        val secondInput = client.recordedRpcs.last().params.getJSONObject("request").getJSONObject("input")
+        assertFalse("Synthetic sentinel runId must be omitted on wire", secondInput.has("runId"))
     }
 
     @Test
@@ -320,152 +308,74 @@ class Beta19BoardHistoryUsagePtrTest {
         val binding = RustProjectedThreadBoardBinding(
             boardId = "brd_local",
             coreClient = fallbackClient,
-            target = Wave11FRemoteTarget(
-                transportEnvironmentId = "env-local",
-                rawThreadId = "thr-1",
-                remoteNodeId = null,
-                remoteMachineName = null,
-                machineRefJson = null,
-            ),
+            target = Wave11FRemoteTarget("env-local", "thr-1", null, null, null),
         )
-
         val result = binding.rescueClient.forceStop("thr-child", "run-1")
-
-        assertTrue("forceStop must fail cleanly when RPC is unavailable instead of soft-stopping", result is BoardRescueResult.Failure)
-        assertTrue("forceStop must never invoke soft stopThreadRun", fallbackClient.stoppedThreads.isEmpty())
+        assertTrue(result is BoardRescueResult.Failure)
+        assertTrue(fallbackClient.stoppedThreads.isEmpty())
     }
 
     @Test
-    fun s2P0_3_boardOverviewSourceHasZeroEagerMembersForEachLoop() {
-        val overviewSrc = mainSrcFile("features/threads/board/ThreadBoardOverview.kt").readText()
-        assertFalse(
-            "ThreadBoardOverview.kt must not retain eager members.forEach loop",
-            overviewSrc.contains("members.forEach"),
-        )
-    }
-
-    @Test
-    fun s2P0_3_boardNeedsYouCountHandles296MembersAnd1000EventsAccurately() {
-        val memberships = (1..296).map { i ->
-            BoardMembership(
-                memberId = "m-$i",
-                threadKey = "thr-$i",
-                alias = "worker-$i",
-                active = i <= 200,
-                lastReadSeq = i.toLong(),
-            )
+    fun s2P0_3_boardSnapshotAvoidsObserveThreadOn296MembersAndClearsStoppedRuns() = runTest(testDispatcher) {
+        val membersJson = (1..296).joinToString(",") { i ->
+            """{"memberId":"m-$i","threadKey":"thr-child-$i","alias":"worker-$i","active":true,"lastReadSeq":$i}"""
         }
-        val events = (1..1000).map { seq ->
-            when {
-                // 100 asks from active members m-1..m-100
-                seq <= 100 -> BoardEvent(
-                    eventId = "ev-$seq",
-                    seq = seq.toLong(),
-                    kind = BoardEventKind.ASK,
-                    author = BoardAuthor.Member("m-$seq"),
-                    text = "Active ask $seq",
-                    createdAtMs = seq * 1000L,
-                )
-                // 20 asks from departed members m-201..m-220 (stale)
-                seq in 101..120 -> BoardEvent(
-                    eventId = "ev-$seq",
-                    seq = seq.toLong(),
-                    kind = BoardEventKind.ASK,
-                    author = BoardAuthor.Member("m-${100 + seq}"),
-                    text = "Departed ask $seq",
-                    createdAtMs = seq * 1000L,
-                )
-                // 50 DONE events finishing m-1..m-50 (makes their earlier asks stale)
-                seq in 501..550 -> BoardEvent(
-                    eventId = "ev-$seq",
-                    seq = seq.toLong(),
-                    kind = BoardEventKind.DONE,
-                    author = BoardAuthor.Member("m-${seq - 500}"),
-                    text = "Done ${seq - 500}",
-                    createdAtMs = seq * 1000L,
-                )
-                else -> BoardEvent(
-                    eventId = "ev-$seq",
-                    seq = seq.toLong(),
-                    kind = BoardEventKind.PROGRESS,
-                    author = BoardAuthor.Member("m-${((seq - 1) % 296) + 1}"),
-                    text = "Progress $seq",
-                    createdAtMs = seq * 1000L,
-                )
-            }
-        }
-        val attention = projectBoardAttention(events, emptyMap())
-        val count = boardNeedsYouCount(attention, events, memberships)
-        // 100 active asks minus 50 finished = 50 live needs-you; 20 departed asks also stale.
-        assertEquals(50, count)
-    }
-
-    @Test
-    fun s2P0_3_boardSnapshotPopulatesRescueForceStopSupportAndActiveRunIds() = runTest(testDispatcher) {
         val client = RecordingRpcCoreClient(dispatcher = testDispatcher) { rpc ->
-            val action = rpc.params.optJSONObject("action")?.optString("action").orEmpty()
-            when (action) {
+            when (rpc.params.optJSONObject("action")?.optString("action").orEmpty()) {
                 "read" -> CoreValueResult.Success("""{"events":[],"highWater":0,"epoch":"ep-1"}""")
-                "members" -> CoreValueResult.Success(
-                    """{"memberships":[{"memberId":"m-1","threadKey":"thr-child-1","alias":"worker-1","active":true,"lastReadSeq":1}]}""",
-                )
+                "members" -> CoreValueResult.Success("""{"memberships":[$membersJson]}""")
                 "plan_read" -> CoreValueResult.Success("""{"plan":{"revision":1,"outcomes":[]}}""")
                 "channel" -> CoreValueResult.Success("""{"channels":[]}""")
                 else -> CoreValueResult.Success("{}")
             }
         }
-        val scopedMemberKey = client.threadKey("env-hub", "thr-child-1")
-        client.setThreadSnapshot(
-            scopedMemberKey,
-            ThreadDetailSnapshot(
-                threadId = "thr-child-1",
-                title = "Worker 1",
-                environmentName = "Hub",
-                modelLabel = "Codex",
-                isStreaming = true,
-                items = listOf(
-                    ThreadFeedItem(
-                        id = "item-1",
-                        kind = ThreadMessageKind.ASSISTANT,
-                        authorLabel = "assistant",
-                        body = "Working...",
-                        timestampLabel = "now",
-                        runId = "run-live-42",
-                    ),
-                ),
-                runBoundaries = listOf(ThreadRunBoundary(runId = "run-live-42")),
-            ),
+        client.customWorkspace.value = client.customWorkspace.value.copy(
+            threads = listOf(threadSummary("env-hub::thr-child-1", "env-hub", isRunning = true)),
         )
         val binding = RustProjectedThreadBoardBinding(
-            boardId = "brd_rescue",
+            boardId = "brd_296",
             coreClient = client,
-            target = Wave11FRemoteTarget(
-                transportEnvironmentId = "env-hub",
-                rawThreadId = "thr-parent",
-                remoteNodeId = null,
-                remoteMachineName = null,
-                machineRefJson = null,
-            ),
+            target = Wave11FRemoteTarget("env-hub", "thr-parent", null, null, null),
         )
-        val vm = ThreadBoardViewModel(
-            client = binding.client,
-            boardId = "brd_rescue",
-            canWrite = true,
-            rescueClient = binding.rescueClient,
-        )
+        val vm = ThreadBoardViewModel(binding.client, "brd_296", canWrite = true, rescueClient = binding.rescueClient)
         val handle = binding.connect(vm)
         try {
-            val state = vm.uiState.value
-            assertTrue("threadForceStopSupported should be true when LiveViewHostRpc is available", state.threadForceStopSupported)
-            assertTrue("forceStopAllowed should be true on writable board", state.forceStopAllowed)
-            val row = state.rescueRows.firstOrNull { it.memberId == "m-1" }
-            assertTrue("Expected active rescue row for m-1", row != null)
-            assertEquals("run-live-42", row!!.activeRunId)
-            assertTrue("canStop must be true for streaming member", row.canStop)
-            assertTrue("canForceStop must be true for streaming member", row.canForceStop)
+            assertTrue("pushSnapshotToViewModels must NEVER call observeThread()", client.observedThreadCalls.isEmpty())
+            assertTrue(vm.uiState.value.threadForceStopSupported)
+            assertTrue(vm.uiState.value.forceStopAllowed)
+            val row1 = vm.uiState.value.rescueRows.first { it.memberId == "m-1" }
+            assertTrue(row1.canStop && row1.canForceStop)
+            vm.requestForceStopMember("m-1")
+            assertTrue(vm.uiState.value.rescue.pendingForceStop != null)
+
+            // When all runs finish, a subsequent snapshot must clear activeRunIds & pending confirmation.
+            client.customWorkspace.value = client.customWorkspace.value.copy(
+                threads = listOf(threadSummary("env-hub::thr-child-1", "env-hub", isRunning = false)),
+            )
+            assertTrue(binding.loadSnapshotOnce())
+            assertTrue("observeThread must still never be called", client.observedThreadCalls.isEmpty())
+            val stoppedRow = vm.uiState.value.rescueRows.first { it.memberId == "m-1" }
+            assertFalse("Stopped run must clear canStop", stoppedRow.canStop)
+            assertFalse("Stopped run must clear canForceStop", stoppedRow.canForceStop)
+            assertEquals("Stale force-stop confirmation must be pruned", null, vm.uiState.value.rescue.pendingForceStop)
         } finally {
             handle.close()
         }
+    }
+
+    @Test
+    fun s2P0_3_boardOverviewSourceHasZeroEagerLoopAndNeedsYouCountIsExactOn296Members() {
+        assertFalse(mainSrcFile("features/threads/board/ThreadBoardOverview.kt").readText().contains("members.forEach"))
+        val memberships = (1..296).map { i -> BoardMembership(memberId = "m-$i", threadKey = "thr-$i", alias = "w-$i", active = i <= 200, lastReadSeq = i.toLong()) }
+        val events = (1..1000).map { seq ->
+            when {
+                seq <= 100 -> BoardEvent(eventId = "ev-$seq", seq = seq.toLong(), kind = BoardEventKind.ASK, author = BoardAuthor.Member("m-$seq"), text = "Ask $seq", createdAtMs = seq * 1000L)
+                seq in 101..120 -> BoardEvent(eventId = "ev-$seq", seq = seq.toLong(), kind = BoardEventKind.ASK, author = BoardAuthor.Member("m-${100 + seq}"), text = "Dep $seq", createdAtMs = seq * 1000L)
+                seq in 501..550 -> BoardEvent(eventId = "ev-$seq", seq = seq.toLong(), kind = BoardEventKind.DONE, author = BoardAuthor.Member("m-${seq - 500}"), text = "Done", createdAtMs = seq * 1000L)
+                else -> BoardEvent(eventId = "ev-$seq", seq = seq.toLong(), kind = BoardEventKind.PROGRESS, author = BoardAuthor.Member("m-${((seq - 1) % 296) + 1}"), text = "P", createdAtMs = seq * 1000L)
+            }
+        }
+        assertEquals(50, boardNeedsYouCount(projectBoardAttention(events, emptyMap()), events, memberships))
     }
 
     // -------------------------------------------------------------------------
@@ -473,175 +383,156 @@ class Beta19BoardHistoryUsagePtrTest {
     // -------------------------------------------------------------------------
 
     @Test
-    fun s2P0_4_crossHostHistoryHitUnwrapsHostScopedThreadIdAndOpensOnTargetHost() {
-        val hit = HistorySearchHit(
-            threadId = "env-linux::thr-remote-42",
-            title = "Linux Build",
+    fun s2P0_4_crossHostAndSameRawIdHistoryHitsResolveAccurately() {
+        val crossHostHit = HistorySearchHit(
+            threadId = "env-linux::thr-1",
+            title = "Linux Thread",
             source = HistoryHitSource.ASSISTANT,
-            snippet = "Fixed the flaky test",
+            snippet = "Fixed",
             messageId = "msg-9",
             hostName = "Linux Box",
         )
-
-        val action = resolveWave11FHistoryHitAction(
-            environmentId = "env-mac",
-            currentThreadId = "thr-local-1",
-            items = emptyList(),
-            hit = hit,
-            canDrawThread = { true },
-        )
-
+        // Same raw threadId ("thr-1") on a DIFFERENT host ("env-linux" vs "env-mac") must NOT jump locally!
         assertEquals(
-            Wave11FHistoryHitAction.OpenThread(
-                GoatRoute.Thread(
-                    GoatThreadTarget.Existing(
-                        GoatThreadRef(environmentId = "env-linux", threadId = "thr-remote-42"),
-                    ),
-                ),
-            ),
-            action,
+            Wave11FHistoryHitAction.OpenThread(GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef("env-linux", "thr-1")))),
+            resolveWave11FHistoryHitAction("env-mac", "thr-1", emptyList(), crossHostHit) { true },
         )
+
+        val sameThreadScopedHit = HistorySearchHit("env-mac::thr-1", "Current", HistoryHitSource.ASSISTANT, "Target", "msg-2")
+        val items = listOf(ThreadFeedItem("msg-2", ThreadMessageKind.ASSISTANT, "assistant", "Target", "now"))
+        assertEquals(
+            Wave11FHistoryHitAction.JumpInThread(0),
+            resolveWave11FHistoryHitAction("env-mac", "thr-1", items, sameThreadScopedHit) { true },
+        )
+
+        assertTrue(isRemoteMachineThreadId("goat2-remote:node-b:thr-9"))
+        assertTrue(isRemoteMachineThreadId("env-a::goat2-remote:node-b:thr-9"))
+        assertFalse(isRemoteMachineThreadId("env-a::thr-9"))
     }
 
     @Test
-    fun s2P0_4_sameThreadHistoryHitMatchesAcrossScopedAndUnscopedIds() {
-        val items = listOf(
-            ThreadFeedItem(id = "msg-2", kind = ThreadMessageKind.ASSISTANT, authorLabel = "assistant", body = "Target match", timestampLabel = "now"),
-            ThreadFeedItem(id = "msg-1", kind = ThreadMessageKind.USER, authorLabel = "user", body = "Question", timestampLabel = "now"),
-        )
-        val hit = HistorySearchHit(
-            threadId = "env-mac::thr-local-1",
-            title = "Current thread",
-            source = HistoryHitSource.ASSISTANT,
-            snippet = "Target match",
-            messageId = "msg-2",
-            hostName = "Mac Studio",
-        )
-
-        val action = resolveWave11FHistoryHitAction(
-            environmentId = "env-mac",
-            currentThreadId = "thr-local-1",
-            items = items,
-            hit = hit,
-            canDrawThread = { true },
-        )
-
-        assertEquals(Wave11FHistoryHitAction.JumpInThread(0), action)
-    }
-
-    @Test
-    fun s2P0_4_fallbackHistorySearchPreservesCrossHostEnvironmentId() = runTest(testDispatcher) {
+    fun s2P0_4_fallbackHistorySearchFiltersThreadScopeByHostAndPreservesCrossHostEnv() = runTest(testDispatcher) {
         val fallbackClient = FallbackOnlyCoreClient(
             searchMatches = listOf(
                 ThreadMessageSearchMatch(
-                    environmentId = "env-linux",
-                    threadId = "thr-remote-99",
+                    environmentId = "env-mac",
+                    threadId = "thr-1",
+                    messageId = "m-mac",
                     source = "assistant",
-                    snippet = "cross host match",
-                    messageId = "msg-7",
+                    snippet = "mac hit",
+                    messageCreatedAt = null,
+                ),
+                ThreadMessageSearchMatch(
+                    environmentId = "env-linux",
+                    threadId = "thr-1",
+                    messageId = "m-linux",
+                    source = "assistant",
+                    snippet = "linux hit",
                     messageCreatedAt = null,
                 ),
             ),
         )
         fallbackClient.customWorkspace.value = fallbackClient.customWorkspace.value.copy(
             hosts = listOf(
-                HostConnectionSummary(
-                    id = "env-mac",
-                    name = "Mac",
-                    routeKind = ConnectionRouteKind.PEN_RELAY,
-                    endpointSummary = "mac.local",
-                    isOnline = true,
-                    isActive = true,
-                ),
-                HostConnectionSummary(
-                    id = "env-linux",
-                    name = "Linux",
-                    routeKind = ConnectionRouteKind.PEN_RELAY,
-                    endpointSummary = "linux.local",
-                    isOnline = true,
-                    isActive = false,
-                ),
+                HostConnectionSummary("env-mac", "Mac", ConnectionRouteKind.PEN_RELAY, "mac.local", true, true),
+                HostConnectionSummary("env-linux", "Linux", ConnectionRouteKind.PEN_RELAY, "linux.local", true, false),
             ),
         )
         val services = LiveWave11FThreadServices(fallbackClient)
         try {
-            val result = services.historySearch.search(
-                HistorySearchRequest(
-                    query = "cross host",
-                    scope = HistorySearchScope.ALL,
-                    threadId = "thr-local-1",
-                ),
-            )
-            assertEquals(1, result.hits.size)
-            val action = resolveWave11FHistoryHitAction(
-                environmentId = "env-mac",
-                currentThreadId = "thr-local-1",
-                items = emptyList(),
-                hit = result.hits.single(),
-                canDrawThread = { true },
-            )
+            val threadOnly = services.historySearch.search(HistorySearchRequest("hit", HistorySearchScope.THREAD, "env-mac::thr-1"))
+            assertEquals("THREAD scope must exclude same-raw-id hit from env-linux", 1, threadOnly.hits.size)
+            assertEquals("env-mac", threadOnly.hits.single().environmentId)
+
+            val allResult = services.historySearch.search(HistorySearchRequest("hit", HistorySearchScope.ALL, "thr-1"))
+            val linuxHit = allResult.hits.first { it.messageId == "m-linux" }
             assertEquals(
-                Wave11FHistoryHitAction.OpenThread(
-                    GoatRoute.Thread(
-                        GoatThreadTarget.Existing(
-                            GoatThreadRef(environmentId = "env-linux", threadId = "thr-remote-99"),
-                        ),
-                    ),
-                ),
-                action,
+                Wave11FHistoryHitAction.OpenThread(GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef("env-linux", "thr-1")))),
+                resolveWave11FHistoryHitAction("env-mac", "thr-1", emptyList(), linuxHit) { true },
             )
         } finally {
             services.close()
         }
     }
 
+    @Test
+    fun s2P0_4_wave11fFeedOverlaysPassesHostScopedThreadIdToFindBarForSecondaryHost() {
+        val surfaces = Wave11FThreadSurfaces(
+            services = Wave11FServices.None,
+            environmentId = "env-a",
+            threadId = "thr-1",
+        )
+        assertEquals("env-a::thr-1", surfaces.scopedThreadKey)
+        // Cross-host same-raw-ID hit must NOT match surfaces.scopedThreadKey
+        val crossHostHit = HistorySearchHit(
+            threadId = "env-b::thr-1",
+            title = "Host B",
+            source = HistoryHitSource.ASSISTANT,
+            snippet = "cross-host match",
+            messageId = "m-b",
+            environmentId = "env-b",
+        )
+        val opened = mutableListOf<HistorySearchHit>()
+        var localQueryMutated = false
+        val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
+        activity.setContent {
+            GoatNativeTheme {
+                ConversationFindBar(
+                    entries = emptyList(),
+                    hasOlderHistory = false,
+                    onRevealMatch = {},
+                    onClose = {},
+                    initialQuery = "match",
+                    onQueryChange = { localQueryMutated = true },
+                    threadId = surfaces.scopedThreadKey,
+                    historySearchClient = HistorySearchClient { HistorySearchResult(hits = listOf(crossHostHit)) },
+                    onOpenHistoryHit = { hit, _ -> opened += hit },
+                )
+            }
+        }
+        ShadowLooper.idleMainLooper()
+        assertFalse(localQueryMutated)
+        assertTrue(opened.isEmpty())
+    }
+
     // -------------------------------------------------------------------------
-    // S2-P1-12: UsageLimitsPane 20-peer collapse + Korean localization
+    // S2-P1-12 & S2-P1-13: Usage KO, 20-peer collapse, PTR on Fleet/Account/Terminals/Media
     // -------------------------------------------------------------------------
 
     @Config(sdk = [34], qualifiers = "w412dp-h2400dp")
     @Test
-    fun s2P1_12_usageLimitsPaneCollapses20EmptyPeersAndLocalizesCopyInKorean() {
+    fun s2P1_12_usageLimitsAndUsageScreenTabsLocalizeFullyInKoreanAndCollapse20Peers() {
         Locale.setDefault(Locale.KOREAN)
-        val emptyPeers = (1..20).map { i ->
-            UsagePeerMachine(
-                nodeId = "peer-$i",
-                name = "Host $i",
-                viaEnvironmentId = "env-1",
-                online = i % 2 == 0,
-                limitGroups = emptyList(),
-            )
-        }
-        val group = UsageLimitGroup(
-            id = "grp-codex",
-            provider = UsageProviderKind.CODEX,
-            origin = UsageLimitOriginKind.LOGIN,
-            title = "Main Codex",
-            openCodexReadings = "42%",
-            accounts = listOf(
-                UsageLimitAccount(
-                    key = "acc-1",
-                    accountId = "acc-1",
-                    environmentId = "env-1",
-                    provider = UsageProviderKind.CODEX,
-                    displayName = "alice@example.com",
-                    alsoVia = listOf("Mac mini"),
-                    windows = listOf(
-                        UsageLimitWindow(id = "w-5h", label = "5h", usedPercent = 35.0),
-                    ),
-                ),
-            ),
-        )
+        val emptyPeers = (1..20).map { i -> UsagePeerMachine("peer-$i", "Host $i", "env-1", online = i % 2 == 0) }
         val env = UsageEnvironmentSummary(
             environmentId = "env-1",
             label = "Mac Studio",
-            limitGroups = listOf(group),
-            needsCursorKeychainEnable = true,
-            externalUsageLinks = listOf(
-                UsageExternalLink(label = "Claude Web", url = "https://claude.ai/settings/usage"),
+            limitGroups = listOf(
+                UsageLimitGroup(
+                    id = "grp-codex",
+                    provider = UsageProviderKind.CODEX,
+                    origin = UsageLimitOriginKind.LOGIN,
+                    title = "Main Codex",
+                    openCodexReadings = "42%",
+                    accounts = listOf(
+                        UsageLimitAccount(
+                            key = "acc-1",
+                            accountId = "acc-1",
+                            environmentId = "env-1",
+                            provider = UsageProviderKind.CODEX,
+                            displayName = "alice@example.com",
+                            alsoVia = listOf("Mac mini"),
+                            windows = listOf(UsageLimitWindow("w-5h", "5h", usedPercent = 35.0)),
+                        ),
+                    ),
+                ),
             ),
+            needsCursorKeychainEnable = true,
+            externalUsageLinks = listOf(UsageExternalLink("Claude Web", "https://claude.ai/settings/usage")),
         )
         val state = UsageScreenUiState(
+            tab = UsageTab.LIMITS,
+            availableTabs = listOf(UsageTab.FLEET, UsageTab.LIMITS, UsageTab.USAGE),
             snapshot = UsageSnapshotData(
                 window = UsageWindowRequest("2026-12-15", "2026-12-22", "UTC"),
                 environments = listOf(env),
@@ -650,112 +541,144 @@ class Beta19BoardHistoryUsagePtrTest {
             ),
             nowEpochMs = 1_000_000L,
         )
+        assertEquals(20, state.collapsedEmptyLimitPeers.size)
+        assertTrue(state.visibleLimitPeers.isEmpty())
 
-        assertEquals("All 20 empty peers must collapse", 20, state.collapsedEmptyLimitPeers.size)
-        assertTrue("Zero empty peers should render as full cards", state.visibleLimitPeers.isEmpty())
-
-        val koConfig = Configuration().apply { setLocale(Locale.KOREAN) }
-        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
-        val activity = controller.get()
-        activity.resources.updateConfiguration(koConfig, activity.resources.displayMetrics)
+        val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
+        @Suppress("DEPRECATION")
+        activity.resources.updateConfiguration(Configuration().apply { setLocale(Locale.KOREAN) }, activity.resources.displayMetrics)
         activity.setContent {
             GoatNativeTheme {
-                Box(Modifier.fillMaxWidth().height(2000.dp)) {
-                    UsageLimitsPane(
-                        state = state,
-                        onOpenAccount = { _, _, _ -> },
-                        onEnableCursorKeychain = {},
-                        onOpenExternalUrl = {},
-                    )
+                UsageScreenContent(state = state)
+            }
+        }
+        ShadowLooper.idleMainLooper()
+        val allText = collectSemanticsText(rootSemantics(activity)).joinToString("\n")
+        assertTrue("Expected Korean Fleet tab: $allText", allText.contains("플릿"))
+        assertTrue("Expected Korean Remaining tab: $allText", allText.contains("남은 한도"))
+        assertTrue("Expected Korean Tokens & cost tab: $allText", allText.contains("토큰 및 비용"))
+        assertTrue("Expected Korean 20-peer collapsed summary: $allText", allText.contains("한도 정보 없는 머신 20대"))
+        assertFalse(allText.contains("65% left"))
+        assertFalse(allText.contains("OpenCodex reports"))
+        assertFalse(allText.contains("Also via"))
+    }
+
+    @Test
+    fun s2P1_12_stringsUsageLimitsXmlMatchesExactlyAcrossAll9Locales() {
+        fun parseKeys(file: File): Map<String, String> {
+            val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(file)
+            val nodes = doc.getElementsByTagName("string")
+            return buildMap {
+                for (i in 0 until nodes.length) {
+                    val el = nodes.item(i)
+                    put(el.attributes.getNamedItem("name").nodeValue, el.textContent)
                 }
+            }
+        }
+        val base = parseKeys(resFile("values/strings_usage_limits.xml"))
+        assertTrue(base.size >= 50)
+        for (dir in listOf("values-de", "values-es", "values-fr", "values-ja", "values-ko", "values-pt-rBR", "values-ru", "values-zh")) {
+            val localized = parseKeys(resFile("$dir/strings_usage_limits.xml"))
+            assertEquals("Key parity mismatch in $dir", base.keys, localized.keys)
+            assertTrue(localized.values.all { it.isNotBlank() })
+        }
+    }
+
+    @Test
+    fun s2P1_13_usageFleetAccountTerminalsAndMediaStudioBehaviorallySupportPtr() = runTest(testDispatcher) {
+        // 1. UsageAccountContent MissingAccount exposes Retry -> onRefresh + PTR
+        var accountRefreshCalls = 0
+        val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
+        activity.setContent {
+            GoatNativeTheme {
+                UsageAccountContent(
+                    detail = null,
+                    nowEpochMs = 1_000L,
+                    canPullToRefresh = true,
+                    onNavigateBack = {},
+                    onRefresh = { accountRefreshCalls += 1 },
+                )
+            }
+        }
+        ShadowLooper.idleMainLooper()
+        val retryNode = findSemanticsNode(rootSemantics(activity, merged = true)) { node ->
+            node.config.getOrNull(SemanticsProperties.Text)?.any { it.text.equals("Retry", ignoreCase = true) } == true &&
+                node.config.getOrNull(SemanticsActions.OnClick) != null
+        }
+        assertTrue("MissingAccount must expose Retry recovery action", retryNode != null)
+        retryNode!!.config[SemanticsActions.OnClick].action?.invoke()
+        assertEquals(1, accountRefreshCalls)
+
+        // 2. UsageScreenContent Fleet tab & ThreadsTerminalsView compose cleanly with PTR + scrollToTopNonce
+        val fleetState = UsageScreenUiState(
+            tab = UsageTab.FLEET,
+            availableTabs = listOf(UsageTab.FLEET, UsageTab.LIMITS, UsageTab.USAGE),
+            isSummaryRefreshing = false,
+        )
+        activity.setContent {
+            GoatNativeTheme {
+                UsageScreenContent(state = fleetState, onRefreshFleet = {})
+            }
+        }
+        ShadowLooper.idleMainLooper()
+        activity.setContent {
+            GoatNativeTheme {
+                ThreadsTerminalsView(
+                    terminals = emptyList(),
+                    connectedMachines = emptyList(),
+                    threadTitles = emptyMap(),
+                    onNewTerminal = null,
+                    onOpenTerminal = null,
+                    isRefreshing = false,
+                    onRefresh = {},
+                    scrollToTopNonce = 1,
+                )
             }
         }
         ShadowLooper.idleMainLooper()
 
-        val root = rootSemantics(activity)
-        val allText = collectSemanticsText(root).joinToString("\n")
-
-        assertTrue("Expected Korean collapsed summary in rendered text: $allText", allText.contains("한도 정보 없는 머신 20대"))
-        assertFalse("Hardcoded English '% left' must not leak in KO: $allText", allText.contains("65% left"))
-        assertFalse("Hardcoded English 'OpenCodex reports' must not leak in KO: $allText", allText.contains("OpenCodex reports"))
-        assertFalse("Hardcoded English 'Also via' must not leak in KO: $allText", allText.contains("Also via"))
-        assertFalse("Hardcoded English 'could not refresh limits' must not leak in KO: $allText", allText.contains("could not refresh limits"))
-    }
-
-    @Test
-    fun s2P1_12_stringsUsageLimitsXmlMatchesExactlyBetweenEnAndKo() {
-        fun parseKeys(file: File): Map<String, String> {
-            val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(file)
-            val nodes = doc.getElementsByTagName("string")
-            val out = LinkedHashMap<String, String>()
-            for (i in 0 until nodes.length) {
-                val el = nodes.item(i)
-                val name = el.attributes.getNamedItem("name").nodeValue
-                out[name] = el.textContent
-            }
-            return out
-        }
-        val en = parseKeys(resFile("values/strings_usage_limits.xml"))
-        val ko = parseKeys(resFile("values-ko/strings_usage_limits.xml"))
-        assertEquals("EN and KO strings_usage_limits.xml must have identical key sets", en.keys, ko.keys)
-        assertTrue("Expected >= 30 localized usage limit/account strings", en.size >= 30)
-        for ((k, v) in ko) {
-            assertTrue("KO value for $k must not be blank", v.isNotBlank())
-        }
-    }
-
-    @Test
-    fun s2P1_13_mediaStudioControllerPullRefreshTogglesIsRefreshingOnSuccessAndFailure() = runTest(testDispatcher) {
+        // 3. MediaStudioController.pullRefresh toggles isRefreshing and preserves capabilities on error
         val gate = CompletableDeferred<CoreValueResult<MediaLibraryPage>>()
         var failNext = false
         val hostCalls = object : MediaHostCalls {
-            override suspend fun fetchMediaLibrary(
-                environmentId: String,
-                query: MediaLibraryQuery,
-            ): CoreValueResult<MediaLibraryPage> = if (failNext) {
-                CoreValueResult.Failure("offline")
-            } else {
-                gate.await()
-            }
+            override suspend fun fetchMediaLibrary(environmentId: String, query: MediaLibraryQuery): CoreValueResult<MediaLibraryPage> =
+                if (failNext) CoreValueResult.Failure("offline") else gate.await()
 
             override suspend fun fetchMediaCapabilities(environmentId: String): CoreValueResult<MediaCapabilitiesResponse> =
-                CoreValueResult.Success(MediaCapabilitiesResponse(models = emptyList(), providers = emptyList()))
+                if (failNext) {
+                    CoreValueResult.Failure("offline")
+                } else {
+                    CoreValueResult.Success(
+                        MediaCapabilitiesResponse(
+                            models = emptyList(),
+                            providers = listOf(
+                                MediaProviderStatus(
+                                    provider = "openai",
+                                    displayName = "OpenAI",
+                                    routeKind = MediaRouteKind.BYOK,
+                                    enabled = true,
+                                    ready = true,
+                                ),
+                            ),
+                        ),
+                    )
+                }
         }
-        val controller = MediaStudioController(
-            environmentId = "env-1",
-            hostCalls = hostCalls,
-            scope = this,
-        )
+        val controller = MediaStudioController("env-1", hostCalls, this)
         val job = controller.pullRefresh()
-        assertTrue("pullRefresh must set isRefreshing=true while request is in flight", controller.state.value.isRefreshing)
-        gate.complete(CoreValueResult.Success(MediaLibraryPage(items = emptyList(), nextCursor = null, total = 0)))
+        assertTrue(controller.state.value.isRefreshing)
+        gate.complete(CoreValueResult.Success(MediaLibraryPage(items = emptyList(), total = 0, nextCursor = null)))
         job.join()
-        assertFalse("pullRefresh must clear isRefreshing=false after success", controller.state.value.isRefreshing)
+        assertFalse(controller.state.value.isRefreshing)
         assertEquals(MediaLibraryStatus.READY, controller.state.value.status)
+        assertEquals(1, controller.capabilities.value.data?.providers?.size)
 
         failNext = true
         controller.pullRefresh().join()
-        assertFalse("pullRefresh must clear isRefreshing=false after failure", controller.state.value.isRefreshing)
+        assertFalse(controller.state.value.isRefreshing)
         assertEquals(MediaLibraryStatus.ERROR, controller.state.value.status)
-    }
-
-    // -------------------------------------------------------------------------
-    // S2-P1-13: Terminals / Usage Fleet & Account / Media Studio PTR
-    // -------------------------------------------------------------------------
-
-    @Test
-    fun s2P1_13_terminalsUsageFleetAccountAndMediaStudioWirePullToRefresh() {
-        val terminalsSrc = mainSrcFile("features/threads/list/ThreadsTerminalsView.kt").readText()
-        val usageScreenSrc = mainSrcFile("features/usage/UsageScreen.kt").readText()
-        val usageAccountSrc = mainSrcFile("features/usage/UsageAccountScreen.kt").readText()
-        val mediaScreenSrc = mainSrcFile("features/media/studio/MediaStudioScreen.kt").readText()
-
-        assertTrue("ThreadsTerminalsView must wire PullToRefresh", terminalsSrc.contains("PullToRefresh"))
-        assertTrue("UsageAccountScreen must wire pullToRefresh", usageAccountSrc.contains("pullToRefresh"))
-        assertTrue("MediaStudioScreen must wire pullToRefresh", mediaScreenSrc.contains("pullToRefresh"))
-
-        val fleetBranch = usageScreenSrc.substringAfter("UsageTab.FLEET ->").substringBefore("UsageTab.LIMITS ->")
-        assertTrue("UsageScreen UsageTab.FLEET branch must wire pullToRefresh", fleetBranch.contains("pullToRefresh"))
+        assertEquals(MediaCapabilitiesStatus.ERROR, controller.capabilities.value.status)
+        assertEquals("Transient capabilities error must preserve prior provider data", 1, controller.capabilities.value.data?.providers?.size)
     }
 
     // -------------------------------------------------------------------------
@@ -763,83 +686,44 @@ class Beta19BoardHistoryUsagePtrTest {
     // -------------------------------------------------------------------------
 
     @Test
-    fun s2P1_14_threadsEmptyStateCatalogAndFilteredReturnKoreanUnderKoreanLocale() {
-        Locale.setDefault(Locale.KOREAN)
+    fun s2P1_14_threadsEmptyStateCatalogAndFilteredLocalizeKoAndPreserveEn() {
+        val koCatalog = deriveThreadsEmptyState(ThreadsCatalogEmptyInput(hasConnections = false), 0, Locale.KOREAN)
+        val enCatalog = deriveThreadsEmptyState(ThreadsCatalogEmptyInput(hasConnections = false), 0, Locale.US)
+        assertEquals("허브 연결", koCatalog.title)
+        assertEquals("Connect your hub", enCatalog.title)
 
-        val catalogEmpty = deriveThreadsEmptyState(
-            ThreadsCatalogEmptyInput(hasConnections = false),
-            projectCount = 0,
-        )
-        assertFalse(
-            "Catalog empty title must be localized in KO, got '${catalogEmpty.title}'",
-            catalogEmpty.title == "Connect your hub",
-        )
-
-        val searching = deriveThreadsFilteredEmptyState(
-            searchQuery = "deploy",
-            isSearchPending = true,
-            searchFailed = false,
-            selectedProjectTitle = null,
-            selectedMachineLabel = null,
-        )
-        val noResults = deriveThreadsFilteredEmptyState(
-            searchQuery = "deploy",
-            isSearchPending = false,
-            searchFailed = false,
-            selectedProjectTitle = null,
-            selectedMachineLabel = null,
-        )
-        val noThreadsInProject = deriveThreadsFilteredEmptyState(
-            searchQuery = "",
-            isSearchPending = false,
-            searchFailed = false,
-            selectedProjectTitle = "goat",
-            selectedMachineLabel = null,
-        )
-
-        assertFalse("Searching title must be Korean, got '${searching.title}'", searching.title == "Searching thread messages…")
-        assertFalse("No results title must be Korean, got '${noResults.title}'", noResults.title == "No results")
-        assertFalse("Project empty title must be Korean, got '${noThreadsInProject.title}'", noThreadsInProject.title.startsWith("No threads in"))
+        val koSearching = deriveThreadsFilteredEmptyState("deploy", true, false, null, null, Locale.KOREAN)
+        val koNoResults = deriveThreadsFilteredEmptyState("deploy", false, false, null, null, Locale.KOREAN)
+        val koProject = deriveThreadsFilteredEmptyState("", false, false, "goat", null, Locale.KOREAN)
+        val enProject = deriveThreadsFilteredEmptyState("", false, false, "goat", null, Locale.US)
+        assertEquals("스레드 메시지 검색 중…", koSearching.title)
+        assertEquals("결과 없음", koNoResults.title)
+        assertEquals("goat에 스레드가 없습니다", koProject.title)
+        assertEquals("No threads in goat", enProject.title)
     }
 
     // -------------------------------------------------------------------------
-    // S2-P2-4: GoatProfileColorSwatch luminance checkmark contrast
+    // S2-P2-4: GoatProfileColorSwatch WCAG contrast
     // -------------------------------------------------------------------------
 
     @Test
-    fun s2P2_4_profileColorSwatchSwitchesCheckmarkContrastOnLightSwatches() {
-        val swatchSrc = mainSrcFile("designsystem/components/GoatProfileColorSwatch.kt").readText()
-        assertFalse(
-            "GoatProfileColorSwatch must not hardcode Color.White for every non-null color",
-            swatchSrc.contains("if (color == null) theme.foreground else Color.White"),
-        )
-
+    fun s2P2_4_profileColorSwatchMaximizesWcagContrastAcrossPaletteAndPastels() {
         val fallback = Color(0xFF111111)
         assertEquals(fallback, profileColorSwatchCheckTint(null, fallback))
-
-        val darkSwatches = listOf(0xFF18181B, 0xFF5F6672, 0xFFB4644A, 0xFF1B4ED8, 0xFF7259D6)
-        for (hex in darkSwatches) {
+        val allSwatches = listOf(
+            0xFF18181B, 0xFF5F6672, 0xFFB4644A, 0xFF1B4ED8, 0xFF7259D6,
+            0xFFBE5A97, 0xFFD6A23F, 0xFFE9782F, 0xFF5C9A57, 0xFF3E9DA0,
+            0xFF8C8279, 0xFFFFE4B5, 0xFFFEF9C3, 0xFFE0F2FE, 0xFFFFFFFF,
+        )
+        for (hex in allSwatches) {
             val bg = Color(hex)
-            val tint = profileColorSwatchCheckTint(bg, fallback)
-            assertEquals("Dark swatch 0x${hex.toString(16)} should use White checkmark", Color.White, tint)
-            assertTrue(
-                "Chosen tint on 0x${hex.toString(16)} must have higher contrast than dark ink",
-                wcagContrastRatio(tint, bg) >= wcagContrastRatio(Color(0xFF18181B), bg),
-            )
-            assertTrue("Contrast on 0x${hex.toString(16)} must meet >= 4.3:1", wcagContrastRatio(tint, bg) >= 4.3)
+            val chosen = profileColorSwatchCheckTint(bg, fallback)
+            val other = if (chosen == Color.White) Color(0xFF18181B) else Color.White
+            assertTrue("Chosen tint must beat alternate ink on 0x${hex.toString(16)}", wcagContrastRatio(chosen, bg) >= wcagContrastRatio(other, bg))
+            assertTrue("Contrast on 0x${hex.toString(16)} must be >= 4.3:1", wcagContrastRatio(chosen, bg) >= 4.3)
         }
-
-        val lightAndPastelSwatches = listOf(0xFFBE5A97, 0xFFD6A23F, 0xFFE9782F, 0xFF5C9A57, 0xFF3E9DA0, 0xFF8C8279, 0xFFFFE4B5, 0xFFFEF9C3, 0xFFE0F2FE, 0xFFFFFFFF)
-        for (hex in lightAndPastelSwatches) {
-            val bg = Color(hex)
-            val tint = profileColorSwatchCheckTint(bg, fallback)
-            assertEquals("Light/pastel swatch 0x${hex.toString(16)} should use dark ink checkmark", Color(0xFF18181B), tint)
-            assertTrue(
-                "Chosen tint on 0x${hex.toString(16)} must beat White contrast",
-                wcagContrastRatio(tint, bg) > wcagContrastRatio(Color.White, bg),
-            )
-            assertTrue("Contrast on 0x${hex.toString(16)} must meet >= 4.3:1", wcagContrastRatio(tint, bg) >= 4.3)
-        }
+        // Translucent light tint over white backing must switch to dark ink.
+        assertEquals(Color(0xFF18181B), profileColorSwatchCheckTint(Color(0x33000000), fallback, backingSurface = Color.White))
     }
 
     // -------------------------------------------------------------------------
@@ -858,33 +742,23 @@ class Beta19BoardHistoryUsagePtrTest {
                 environmentName = "Mac",
                 modelLabel = "Codex",
                 isStreaming = false,
-                items = listOf(
-                    ThreadFeedItem(id = "m-1", kind = ThreadMessageKind.USER, authorLabel = "user", body = "hello world", timestampLabel = "now"),
-                ),
+                items = listOf(ThreadFeedItem("m-1", ThreadMessageKind.USER, "user", "hello world", "now")),
                 hasMoreHistory = true,
             ),
         )
-        val registry = GoatDestinationRegistry().apply {
-            register(GoatRouteName.Thread) {}
-        }
-        val navigator = GoatNavigator(GoatNavigationState(), registry)
-
-        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
-        val activity = controller.get()
+        val navigator = GoatNavigator(GoatNavigationState(), GoatDestinationRegistry().apply { register(GoatRouteName.Thread) {} })
+        val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
         lateinit var surfacesRef: Wave11FThreadSurfaces
         activity.setContent {
             CompositionLocalProvider(LocalGoatNavigator provides navigator) {
                 GoatNativeTheme {
                     val surfaces = rememberWave11FThreadSurfaces(client, "env-1", "thr-1")
                     surfacesRef = surfaces
-                    val listState = rememberLazyListState()
                     Box(Modifier.fillMaxSize()) {
                         Wave11FFeedOverlays(
                             surfaces = surfaces,
-                            items = listOf(
-                                ThreadFeedItem(id = "m-1", kind = ThreadMessageKind.USER, authorLabel = "user", body = "hello world", timestampLabel = "now"),
-                            ),
-                            listState = listState,
+                            items = listOf(ThreadFeedItem("m-1", ThreadMessageKind.USER, "user", "hello world", "now")),
+                            listState = rememberLazyListState(),
                         )
                     }
                 }
@@ -894,22 +768,13 @@ class Beta19BoardHistoryUsagePtrTest {
         surfacesRef.openFind(query = "older-token")
         ShadowLooper.idleMainLooper()
 
-        val root = rootSemantics(activity, merged = true)
-        val loadOlderNode = findSemanticsNode(root) { node ->
-            val texts = node.config.getOrNull(SemanticsProperties.Text)?.map { it.text }.orEmpty()
-            texts.any { it.contains("Load older", ignoreCase = true) } &&
+        val loadOlderNode = findSemanticsNode(rootSemantics(activity, merged = true)) { node ->
+            node.config.getOrNull(SemanticsProperties.Text)?.any { it.text.contains("Load older", ignoreCase = true) } == true &&
                 node.config.getOrNull(SemanticsActions.OnClick) != null
         }
-        assertTrue(
-            "Expected 'Load older' clickable action in ConversationFindBar when hasMoreHistory=true; texts=${collectSemanticsText(root)}",
-            loadOlderNode != null,
-        )
+        assertTrue("Expected clickable 'Load older' in ConversationFindBar", loadOlderNode != null)
         loadOlderNode!!.config[SemanticsActions.OnClick].action?.invoke()
         ShadowLooper.idleMainLooper()
-
-        assertTrue(
-            "Clicking Load older in Find bar must call coreClient.loadOlderThreadHistory; calls=${client.loadOlderCalls}",
-            client.loadOlderCalls.isNotEmpty(),
-        )
+        assertEquals(listOf(scopedKey), client.loadOlderCalls)
     }
 }

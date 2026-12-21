@@ -48,4 +48,6 @@
     <string name="usage_account_reset_using">Using…</string>
     <string name="usage_account_reset_use">Use reset</string>
     <string name="usage_account_cannot_manage">This connection cannot manage provider accounts.</string>
+    <string name="usage_tab_remaining">Remaining</string>
+    <string name="usage_tab_tokens_and_cost">Tokens &amp; cost</string>
 </resources>

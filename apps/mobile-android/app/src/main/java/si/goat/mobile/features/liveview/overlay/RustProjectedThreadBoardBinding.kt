@@ -43,6 +43,7 @@ import si.goat.mobile.features.threads.board.projectBoardAttention
 import java.util.concurrent.ConcurrentHashMap
 
 private const val BOARD_RECONCILE_INTERVAL_MS = 4_000L
+internal const val BOARD_SYNTHETIC_ACTIVE_RUN_ID = "__board_active_run__"
 
 /**
  * Live `PAR-04` + `RS-9` [Wave11FBoardBinding] wired to `subscribe_board`, `unsubscribe_board`,
@@ -314,12 +315,13 @@ internal class RustProjectedThreadBoardBinding(
             )
             val remoteHostNodeId = decoded.remoteNodeId ?: target.remoteNodeId
             val transportEnv = decoded.transportEnvironmentId ?: target.transportEnvironmentId
+            val wireRunId = runId.trim().takeIf { it.isNotEmpty() && it != BOARD_SYNTHETIC_ACTIVE_RUN_ID }
             val rpc = liveRpc
             if (rpc != null) {
                 val cid = freshCid()
                 val params = si.goat.mobile.core.rpc.LiveGoatCoreClientActions.buildForceStopOrchestrationParams(
                     rawThreadId = decoded.rawThreadId,
-                    runId = runId.trim().ifEmpty { null },
+                    runId = wireRunId,
                     reason = null,
                     remoteHostNodeId = remoteHostNodeId,
                     clientRequestId = cid,
@@ -344,7 +346,7 @@ internal class RustProjectedThreadBoardBinding(
                 threadId
             }
             val scopedKey = transportEnv?.let { coreClient.threadKey(it, rawOrRemote) } ?: rawOrRemote
-            return when (val res = forceClient.forceStopThreadRun(scopedKey, runId = runId.trim().ifEmpty { null })) {
+            return when (val res = forceClient.forceStopThreadRun(scopedKey, runId = wireRunId)) {
                 si.goat.mobile.core.auth.CoreActionResult.Accepted -> BoardRescueResult.Ok
                 is si.goat.mobile.core.auth.CoreActionResult.QueuedOffline -> BoardRescueResult.Ok
                 is si.goat.mobile.core.auth.CoreActionResult.Unavailable -> BoardRescueResult.Failure(res.reason)
@@ -615,8 +617,24 @@ internal class RustProjectedThreadBoardBinding(
     private fun pushSnapshotToViewModels() {
         val snap = synchronized(lock) { snapshot }
         _summary.value = snap.summary()
-        val titles = coreClient.workspace.value.threads.associate { t ->
-            HostScopedThreadId.parse(t.id, t.environmentId).threadId to t.title
+        val workspaceThreads = coreClient.workspace.value.threads
+        val titles = HashMap<String, String>(workspaceThreads.size * 2)
+        val runningThreadKeys = HashSet<String>()
+        for (thread in workspaceThreads) {
+            val parsed = HostScopedThreadId.parse(thread.id, thread.environmentId)
+            titles[parsed.threadId] = thread.title
+            if (thread.isRunning) {
+                val envMatches = target.transportEnvironmentId == null ||
+                    parsed.environmentId.isBlank() ||
+                    parsed.environmentId == target.transportEnvironmentId
+                if (envMatches) {
+                    runningThreadKeys.add(parsed.threadId)
+                    val decoded = decodeWave11FRemoteTarget(thread.id, fallbackEnvironmentId = thread.environmentId)
+                    if (decoded.remoteNodeId == target.remoteNodeId) {
+                        runningThreadKeys.add(decoded.rawThreadId)
+                    }
+                }
+            }
         }
         val activeRunIds = buildMap {
             for (member in snap.memberships) {
@@ -625,15 +643,9 @@ internal class RustProjectedThreadBoardBinding(
                     member.threadKey,
                     target.remoteNodeId,
                 )
-                val scopedKey = target.transportEnvironmentId?.let { coreClient.threadKey(it, memberThreadId) }
-                    ?: memberThreadId
-                val detail = coreClient.observeThread(scopedKey).value
-                if (detail != null && detail.isStreaming) {
-                    val runId = detail.runBoundaries.lastOrNull()?.runId?.takeIf { it.isNotBlank() }
-                        ?: detail.items.firstOrNull { !it.runId.isNullOrBlank() }?.runId
-                        ?: "active"
-                    put(memberThreadId, runId)
-                    put(member.threadKey, runId)
+                if (memberThreadId in runningThreadKeys || member.threadKey in runningThreadKeys) {
+                    put(memberThreadId, BOARD_SYNTHETIC_ACTIVE_RUN_ID)
+                    put(member.threadKey, BOARD_SYNTHETIC_ACTIVE_RUN_ID)
                 }
             }
         }
@@ -648,7 +660,7 @@ internal class RustProjectedThreadBoardBinding(
                 channels = snap.channels,
                 threadTitles = titles,
                 plan = snap.plan,
-                activeRunIds = activeRunIds.ifEmpty { null },
+                activeRunIds = activeRunIds,
                 forceStopAllowed = canWrite,
                 threadForceStopSupported = supportsForceStop,
             )

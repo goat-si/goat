@@ -48,11 +48,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import si.goat.mobile.R
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.find.ConversationFindBar
 import si.goat.mobile.features.threads.find.ConversationFindSurface
@@ -100,12 +102,11 @@ class Wave11FThreadSurfaces(
 
     internal val scopedThreadKey: String
         get() {
-            val client = coreClient ?: return threadId
-            return if (environmentId.isNotBlank() && !threadId.contains("::")) {
-                client.threadKey(environmentId, threadId)
-            } else {
-                threadId
+            if (environmentId.isNotBlank() && !threadId.contains("::")) {
+                return coreClient?.threadKey(environmentId, threadId)
+                    ?: HostScopedThreadId.format(environmentId, threadId)
             }
+            return threadId
         }
 
     val browserTabs: StateFlow<List<Wave11FBrowserTab>> =
@@ -380,6 +381,10 @@ fun BoxScope.Wave11FFeedOverlays(
                     scrollScope.launch {
                         try {
                             client.loadOlderThreadHistory(surfaces.scopedThreadKey)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Throwable) {
+                            // Keep Find bar responsive if older-history fetch throws unexpectedly.
                         } finally {
                             loadingOlderLocally = false
                         }
@@ -405,7 +410,7 @@ fun BoxScope.Wave11FFeedOverlays(
             openId = surfaces.findOpenId,
             onQueryChange = surfaces::updateFindQuery,
             surface = ConversationFindSurface.THREAD,
-            threadId = surfaces.threadId,
+            threadId = surfaces.scopedThreadKey,
             historySearchClient = surfaces.services.thread?.historySearch,
             onOpenHistoryHit = { hit, query ->
                 if (isSameWave11FHistoryHitThread(surfaces.environmentId, surfaces.threadId, hit)) {

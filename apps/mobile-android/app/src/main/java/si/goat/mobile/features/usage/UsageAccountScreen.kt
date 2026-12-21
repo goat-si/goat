@@ -22,7 +22,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material3.AlertDialog
@@ -184,27 +186,71 @@ fun UsageAccountContent(
         }
         HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
 
+        val pullState = rememberPullToRefreshState()
+        val ptrEnabled = canPullToRefresh && onRefresh != null
         when (val displayState = resolveUsageAccountDisplayState(detail, isLoading, isNotAttached, errorMessage)) {
             UsageAccountDisplayState.Loading -> UsageCenteredMessage(stringResource(R.string.usage_account_loading), Modifier.fillMaxSize())
             is UsageAccountDisplayState.NotAttached -> UsageCenteredMessage(
                 message = displayState.message,
                 modifier = Modifier.fillMaxSize(),
             )
-            is UsageAccountDisplayState.Error -> UsageCenteredMessage(
-                message = displayState.message,
-                actionLabel = if (onRetry != null) stringResource(R.string.action_retry) else null,
-                onAction = onRetry,
-                modifier = Modifier.fillMaxSize(),
-            )
-            UsageAccountDisplayState.MissingAccount -> UsageCenteredMessage(
-                message = stringResource(R.string.usage_account_missing),
-                modifier = Modifier.fillMaxSize(),
-            )
+            is UsageAccountDisplayState.Error -> Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .pullToRefresh(
+                        isRefreshing = isRefreshing,
+                        state = pullState,
+                        enabled = ptrEnabled,
+                        onRefresh = { onRefresh?.invoke() },
+                    ),
+            ) {
+                Box(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()), contentAlignment = Alignment.Center) {
+                    UsageCenteredMessage(
+                        message = displayState.message,
+                        actionLabel = if (onRetry != null) stringResource(R.string.action_retry) else null,
+                        onAction = onRetry,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                if (ptrEnabled) {
+                    PullToRefreshDefaults.Indicator(
+                        state = pullState,
+                        isRefreshing = isRefreshing,
+                        modifier = Modifier.align(Alignment.TopCenter),
+                    )
+                }
+            }
+            UsageAccountDisplayState.MissingAccount -> Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .pullToRefresh(
+                        isRefreshing = isRefreshing,
+                        state = pullState,
+                        enabled = ptrEnabled,
+                        onRefresh = { onRefresh?.invoke() },
+                    ),
+            ) {
+                Box(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()), contentAlignment = Alignment.Center) {
+                    UsageCenteredMessage(
+                        message = stringResource(R.string.usage_account_missing),
+                        actionLabel = if (onRetry != null || onRefresh != null) stringResource(R.string.action_retry) else null,
+                        onAction = onRefresh ?: onRetry,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                if (ptrEnabled) {
+                    PullToRefreshDefaults.Indicator(
+                        state = pullState,
+                        isRefreshing = isRefreshing,
+                        modifier = Modifier.align(Alignment.TopCenter),
+                    )
+                }
+            }
             is UsageAccountDisplayState.Ready -> {
                 val account = displayState.detail.account
                 val selectedWindow = displayState.detail.selectedWindow
-                val pullState = rememberPullToRefreshState()
-                val ptrEnabled = canPullToRefresh && onRefresh != null
                 Box(
                     modifier = Modifier
                         .weight(1f)

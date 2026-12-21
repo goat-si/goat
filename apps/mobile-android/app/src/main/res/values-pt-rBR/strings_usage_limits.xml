@@ -48,4 +48,6 @@
     <string name="usage_account_reset_using">Usando…</string>
     <string name="usage_account_reset_use">Usar redefinição</string>
     <string name="usage_account_cannot_manage">Esta conexão não pode gerenciar contas de provedores.</string>
+    <string name="usage_tab_remaining">Restante</string>
+    <string name="usage_tab_tokens_and_cost">Tokens e custo</string>
 </resources>
