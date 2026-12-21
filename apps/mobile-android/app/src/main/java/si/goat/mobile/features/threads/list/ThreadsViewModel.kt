@@ -104,6 +104,7 @@ class ThreadsViewModel(
     private val draftsFlow: StateFlow<List<PendingThreadDraft>> =
         listClient?.pendingThreadDrafts ?: MutableStateFlow(emptyList())
     private val priorityReleaseSeq = AtomicLong(0L)
+    private val initialLaunchReadKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private var messageSearchJob: Job? = null
 
     @Volatile
@@ -150,6 +151,7 @@ class ThreadsViewModel(
             holdTracker = priorityHoldTracker,
         ).also { projected ->
             lastPartition = projected.partition
+            maybeTriggerSavedLaunchReads(projected.partition.entries)
         }
     }.flowOn(computeDispatcher)
 
@@ -234,7 +236,10 @@ class ThreadsViewModel(
                     )
                 }
                 .distinctUntilChanged()
-                .collectLatest { reloadClientSeams() }
+                .collectLatest {
+                    initialLaunchReadKeys.clear()
+                    reloadClientSeams()
+                }
         }
     }
 
@@ -502,39 +507,28 @@ class ThreadsViewModel(
         filterStore.toggleSettledShelf()
     }
 
-    /**
-     * Toggles a launch group (`PR #6838`, `PR #6404`):
-     * - Collapsing resets its bumped child limit back to the 25-row initial window (`saved-group 25-cap`).
-     * - Expanding triggers a lazy index read if fewer than one 25-row page is loaded locally.
-     */
     fun toggleLaunchGroup(parentKey: String, expanded: Boolean) {
         if (expanded) {
-            partitionLocal.update { state ->
-                if (parentKey in state.launchGroupLimits) {
-                    state.copy(launchGroupLimits = state.launchGroupLimits - parentKey)
-                } else {
-                    state
-                }
-            }
+            partitionLocal.update { s -> if (parentKey in s.launchGroupLimits) s.copy(launchGroupLimits = s.launchGroupLimits - parentKey) else s }
         } else {
-            val groupEntry = lastPartition.entries
-                .filterIsInstance<ThreadListV2Entry.LaunchGroupRow>()
-                .firstOrNull { it.parentKey == parentKey }
-            if (groupEntry != null && opensWithLaunchRead(groupEntry.loaded) && listClient != null) {
-                refreshIndexPageScope()
-            }
+            val g = lastPartition.entries.filterIsInstance<ThreadListV2Entry.LaunchGroupRow>().firstOrNull { it.parentKey == parentKey }
+            if (g != null && opensWithLaunchRead(g.loaded) && listClient != null) refreshIndexPageScope(THREAD_LIST_V2_LAUNCH_PAGE)
         }
         filterStore.toggleLaunchGroup(parentKey, expanded)
     }
 
-    fun toggleBotsFold() {
-        partitionLocal.update { it.copy(botsFoldExpanded = !it.botsFoldExpanded) }
-    }
+    fun toggleBotsFold() = partitionLocal.update { it.copy(botsFoldExpanded = !it.botsFoldExpanded) }
 
     fun showMoreLaunchChildren(parentKey: String) {
-        partitionLocal.update { state ->
-            val current = state.launchGroupLimits[parentKey] ?: THREAD_LIST_V2_LAUNCH_PAGE
-            state.copy(launchGroupLimits = state.launchGroupLimits + (parentKey to current + THREAD_LIST_V2_LAUNCH_PAGE))
+        val nextLimit = (partitionLocal.value.launchGroupLimits[parentKey] ?: THREAD_LIST_V2_LAUNCH_PAGE) + THREAD_LIST_V2_LAUNCH_PAGE
+        partitionLocal.update { it.copy(launchGroupLimits = it.launchGroupLimits + (parentKey to nextLimit)) }
+        val g = lastPartition.entries.filterIsInstance<ThreadListV2Entry.LaunchGroupRow>().firstOrNull { it.parentKey == parentKey }
+        if (g != null && g.loaded < nextLimit && listClient != null) refreshIndexPageScope(limit = nextLimit)
+    }
+
+    private fun maybeTriggerSavedLaunchReads(entries: List<ThreadListV2Entry>) {
+        if (listClient != null && hasSavedExpandedLaunchGroupNeedingRead(entries, initialLaunchReadKeys)) {
+            refreshIndexPageScope(limit = THREAD_LIST_V2_LAUNCH_PAGE)
         }
     }
 
@@ -652,14 +646,14 @@ class ThreadsViewModel(
         }
     }
 
-    private fun refreshIndexPageScope() {
+    private fun refreshIndexPageScope(limit: Int = THREAD_LIST_V2_SETTLED_INITIAL_COUNT) {
         val client = listClient ?: return
         scope.launch {
             val page = client.loadThreadsIndexPage(
                 ThreadsIndexPageRequest(
                     environmentId = fleetSelectionStore.state.selectedMachineId,
                     projectKey = filterStore.selectedProjectKey,
-                    limit = THREAD_LIST_V2_SETTLED_INITIAL_COUNT,
+                    limit = limit,
                 ),
             )
             if (page is CoreValueResult.Success) {

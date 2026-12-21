@@ -7,6 +7,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -74,11 +75,13 @@ internal fun rememberVisibleActiveTickState(
     entries: List<ThreadListV2Entry>,
     clockEpochMs: () -> Long,
 ): Pair<Set<String>, Long> {
-    val visibleActiveKeys by remember(listState, entries) {
+    val latestEntries by rememberUpdatedState(entries)
+    val latestClock by rememberUpdatedState(clockEpochMs)
+    val visibleActiveKeys by remember(listState) {
         derivedStateOf {
             val visibleKeys = listState.layoutInfo.visibleItemsInfo
                 .mapNotNullTo(HashSet()) { it.key as? String }
-            resolveVisibleActiveTickKeys(visibleKeys, entries)
+            resolveVisibleActiveTickKeys(visibleKeys, latestEntries)
         }
     }
     val shouldTick by remember(listState) {
@@ -86,13 +89,13 @@ internal fun rememberVisibleActiveTickState(
             shouldRunVisibleTickClock(visibleActiveKeys, listState.isScrollInProgress)
         }
     }
-    var tickNowMs by remember { mutableLongStateOf(clockEpochMs()) }
+    var tickNowMs by remember { mutableLongStateOf(latestClock()) }
     val lifecycleOwner = LocalLifecycleOwner.current
     LaunchedEffect(shouldTick, lifecycleOwner) {
         if (!shouldTick) return@LaunchedEffect
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
-                tickNowMs = clockEpochMs()
+                tickNowMs = latestClock()
                 delay(1_000L)
             }
         }

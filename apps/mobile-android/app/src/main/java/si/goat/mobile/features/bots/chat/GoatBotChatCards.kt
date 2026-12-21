@@ -15,15 +15,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,6 +33,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -97,6 +99,13 @@ internal fun GoatBotQuestionCard(
     val open = picked == null && customAnswered == null
     var freeformOpen by remember(entry.id) { mutableStateOf(false) }
     var freeformText by remember(entry.id) { mutableStateOf("") }
+    // Clear and close the freeform draft only after the answer actually lands (never on RPC error).
+    LaunchedEffect(open) {
+        if (!open) {
+            freeformText = ""
+            freeformOpen = false
+        }
+    }
 
     GoatBotInsetCard(
         modifier = if (open) {
@@ -206,13 +215,11 @@ internal fun GoatBotQuestionCard(
                 )
             }
             if (freeformOpen && onAnswerFreeform != null) {
-                val canSubmitCustom = canAnswer && freeformText.trim().isNotEmpty()
+                val canSubmitCustom = canAnswer && !isSending && freeformText.trim().isNotEmpty()
                 val submitCustom: () -> Unit = {
                     val trimmed = freeformText.trim()
-                    if (canAnswer && trimmed.isNotEmpty()) {
+                    if (canAnswer && !isSending && trimmed.isNotEmpty()) {
                         onAnswerFreeform(trimmed)
-                        freeformText = ""
-                        freeformOpen = false
                     }
                 }
                 Column(
@@ -221,24 +228,37 @@ internal fun GoatBotQuestionCard(
                         .padding(top = 4.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    OutlinedTextField(
-                        value = freeformText,
-                        onValueChange = { freeformText = it },
-                        enabled = canAnswer,
-                        singleLine = true,
-                        placeholder = {
+                    // INV-03: Flat tonal inner well without nested pill/field border inside bordered GoatBotInsetCard.
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = GoatTokens.MinTouchTarget)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(colors.card)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        if (freeformText.isEmpty()) {
                             Text(
                                 text = GoatBotQuestionCopy.SOMETHING_ELSE_HINT,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.foregroundMuted,
                             )
-                        },
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                        keyboardActions = KeyboardActions(onSend = { submitCustom() }),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .semantics { contentDescription = "Custom answer" },
-                    )
+                        }
+                        BasicTextField(
+                            value = freeformText,
+                            onValueChange = { freeformText = it },
+                            enabled = canAnswer && !isSending,
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.foreground),
+                            cursorBrush = SolidColor(colors.foreground),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                            keyboardActions = KeyboardActions(onSend = { submitCustom() }),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .semantics { contentDescription = "Custom answer" },
+                        )
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.End,
@@ -252,7 +272,10 @@ internal fun GoatBotQuestionCard(
                                 disabledContentColor = colors.foregroundMuted,
                             ),
                         ) {
-                            Text("Send answer", style = MaterialTheme.typography.labelLarge)
+                            Text(
+                                text = if (isSending) GoatBotQuestionCopy.SENDING else "Send answer",
+                                style = MaterialTheme.typography.labelLarge,
+                            )
                         }
                     }
                 }

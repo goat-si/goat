@@ -37,6 +37,7 @@ internal class BotRosterPersistence(
         val hasSession: Boolean,
         val sessionArchived: Boolean,
         val latestAnswer: String?,
+        val hidden: Boolean = false,
     )
 
     private data class PersistedRosterSignature(
@@ -60,6 +61,7 @@ internal class BotRosterPersistence(
                     hasSession = entry.hasSession,
                     sessionArchived = entry.sessionArchived,
                     latestAnswer = entry.latestAnswer,
+                    hidden = entry.hidden,
                 )
             },
         )
@@ -203,6 +205,7 @@ internal class BotRosterPersistence(
                         put("hasSession", entry.hasSession)
                         put("sessionArchived", entry.sessionArchived)
                         entry.latestAnswer?.let { put("latestAnswer", it) }
+                        put("hidden", entry.hidden)
                     },
                 )
             }
@@ -237,6 +240,7 @@ internal class BotRosterPersistence(
                             hasSession = obj.optBoolean("hasSession", true),
                             sessionArchived = obj.optBoolean("sessionArchived", false),
                             latestAnswer = obj.string("latestAnswer"),
+                            hidden = obj.optBoolean("hidden", false),
                         ),
                     )
                 }

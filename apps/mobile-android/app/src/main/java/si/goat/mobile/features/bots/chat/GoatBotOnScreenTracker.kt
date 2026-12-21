@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.core.push.ClientPresenceClient
 
 /**
  * Active GOAT Bot conversation currently visible to the user, matching RN
@@ -89,17 +90,9 @@ object GoatBotOnScreenTracker {
     }
 }
 
-/**
- * Keeps the active bot conversation registered in [GoatBotOnScreenTracker] strictly while the
- * screen is composed, foregrounded (`Lifecycle.State.RESUMED`), and uncovered (not behind Home sheet
- * or modal overlays).
- */
+/** Observes whether the current [LocalLifecycleOwner] is at least [Lifecycle.State.RESUMED]. */
 @Composable
-internal fun GoatBotOnScreenEffect(
-    visible: Boolean,
-    environmentId: String?,
-    threadId: String?,
-) {
+internal fun rememberGoatBotLifecycleResumed(): Boolean {
     val lifecycleOwner = LocalLifecycleOwner.current
     var resumed by remember(lifecycleOwner) {
         mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
@@ -115,12 +108,34 @@ internal fun GoatBotOnScreenEffect(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    DisposableEffect(visible, resumed, environmentId, threadId) {
+    return resumed
+}
+
+/**
+ * Keeps the active bot conversation registered in [GoatBotOnScreenTracker] and host
+ * [ClientPresenceClient] strictly while the screen is composed, foregrounded (`RESUMED`), and
+ * uncovered (not behind Home sheet or modal overlays).
+ */
+@Composable
+internal fun GoatBotOnScreenEffect(
+    visible: Boolean,
+    environmentId: String?,
+    threadId: String?,
+    presenceClient: ClientPresenceClient? = null,
+    resumed: Boolean = rememberGoatBotLifecycleResumed(),
+) {
+    DisposableEffect(visible, resumed, environmentId, threadId, presenceClient) {
         if (!visible || !resumed || environmentId.isNullOrBlank() || threadId.isNullOrBlank()) {
             onDispose {}
         } else {
-            val release = GoatBotOnScreenTracker.markOnScreen(environmentId, threadId)
-            onDispose { release() }
+            val env = environmentId.trim()
+            val rawTid = HostScopedThreadId.parse(threadId.trim(), env).threadId
+            val release = GoatBotOnScreenTracker.markOnScreen(env, rawTid)
+            presenceClient?.setActiveThreadPresence(env, rawTid)
+            onDispose {
+                release()
+                presenceClient?.clearActiveThreadPresence(env, rawTid)
+            }
         }
     }
 }

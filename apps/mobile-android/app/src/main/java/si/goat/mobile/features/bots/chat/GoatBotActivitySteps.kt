@@ -167,7 +167,6 @@ fun computeGoatBotActivityPlacement(
         when (entry) {
             is GoatBotEntry.WorkLog -> {
                 if (!entry.isDiff) {
-                    foldedIds.add(entry.id)
                     val state = when {
                         entry.isRunning -> GoatBotActivityStepState.RUNNING
                         entry.isFailed -> GoatBotActivityStepState.FAILED
@@ -188,6 +187,7 @@ fun computeGoatBotActivityPlacement(
             is GoatBotEntry.Bot -> {
                 val hasEarlier = entry.id in earlierBeforeEntryIds
                 if (pendingSteps.isNotEmpty() || hasEarlier) {
+                    pendingSteps.forEach { foldedIds.add(it.id) }
                     beforeRow[entry.id] = GoatBotActivityMark.Steps(
                         buildLine(pendingSteps.toList(), entry.id, live = false, earlier = hasEarlier),
                     )
@@ -197,7 +197,8 @@ fun computeGoatBotActivityPlacement(
                 }
             }
             is GoatBotEntry.User -> {
-                // User turns open a fresh stretch; any unanchored steps before a user message stay folded cleanly.
+                // User turns open a fresh stretch; unanchored logs before a user turn were never
+                // added to foldedIds so they remain visible in settledRows instead of vanishing.
                 pendingSteps.clear()
             }
             else -> Unit
@@ -206,16 +207,13 @@ fun computeGoatBotActivityPlacement(
 
     val trailing: GoatBotActivityMark? = when {
         pendingSteps.isNotEmpty() && (activeRunRunning || pendingSteps.any { it.state == GoatBotActivityStepState.RUNNING }) -> {
+            pendingSteps.forEach { foldedIds.add(it.id) }
             GoatBotActivityMark.Steps(
                 buildLine(pendingSteps.toList(), openingId = "end", live = activeRunRunning, earlier = false),
             )
         }
         trailingElsewhereHost != null -> GoatBotActivityMark.Elsewhere(trailingElsewhereHost)
         else -> null
-    }
-    // Only keep folded ids that actually landed in a rendered mark so finished non-trailing logs are never silently dropped.
-    if (trailing == null && pendingSteps.isNotEmpty()) {
-        pendingSteps.forEach { foldedIds.remove(it.id) }
     }
     return GoatBotActivityPlacement(
         beforeRow = beforeRow,

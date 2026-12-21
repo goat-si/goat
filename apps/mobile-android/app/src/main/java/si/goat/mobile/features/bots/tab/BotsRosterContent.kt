@@ -162,12 +162,15 @@ internal fun LazyListScope.botsRosterItems(
                             Modifier.padding(top = 10.dp),
                             color = colors.foreground,
                             fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium,
+                            fontWeight = if (bot.unread) FontWeight.SemiBold else FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             textAlign = TextAlign.Center,
                         )
                         if (allCount == 1) Text(status.subtitle, fontSize = 13.sp, color = colors.foregroundMuted, maxLines = 1)
+                        else if (bot.unread && !status.needsYou && !status.working) {
+                            Text("Unread", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = colors.foregroundMuted, maxLines = 1)
+                        }
                     }
                     if (!bot.isMain) GoatRosterPin(unpinLabel, stringResource(R.string.bot_roster_unpin), enabled) { onUnpin(bot) }
                 }
@@ -187,12 +190,13 @@ internal fun LazyListScope.botsRosterItems(
             contentType = { "bot-row" },
         ) { bot ->
             val status = localizedBotStatus(bot, computer, nowMs)
+            val displaySubtitle = if (bot.unread && !status.needsYou && !status.working) "Unread · ${status.subtitle}" else status.subtitle
             val pinLabel = stringResource(R.string.bot_roster_pin_name, bot.name)
-            val openLabel = stringResource(R.string.bot_roster_open_name_status, bot.name, status.subtitle)
+            val openLabel = stringResource(R.string.bot_roster_open_name_status, bot.name, displaySubtitle)
             Box(itemSemantics) {
                 GoatRosterRow(
                     name = bot.name,
-                    subtitle = status.subtitle,
+                    subtitle = displaySubtitle,
                     openLabel = openLabel,
                     needsYou = status.needsYou,
                     working = status.working,

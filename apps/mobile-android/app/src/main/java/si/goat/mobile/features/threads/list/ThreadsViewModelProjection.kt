@@ -354,6 +354,7 @@ internal fun computeThreadsHeavyProjection(
         else -> 0
     }
     val searching = localState.debouncedSearchQuery.trim().isNotEmpty()
+    val launchPages = deriveLaunchPagesIndex(workspace.threads, seamInputs.metadata)
     val partition = buildThreadListV2Partition(
         ThreadListV2Input(
             threads = workspace.threads,
@@ -388,6 +389,7 @@ internal fun computeThreadsHeavyProjection(
             isDisjointScope = isDisjointScope,
             bots = workspace.bots,
             botsFoldExpanded = localState.botsFoldExpanded,
+            launchPages = launchPages,
         ),
     )
     holdTracker.observeAfterPartition(
@@ -529,6 +531,7 @@ internal fun projectThreadsUiState(
         else -> 0
     }
     val effectiveQuery = localState.debouncedSearchQuery
+    val launchPages = deriveLaunchPagesIndex(workspace.threads, seamInputs.metadata)
     val partition = buildThreadListV2Partition(
         ThreadListV2Input(
             threads = workspace.threads,
@@ -563,6 +566,7 @@ internal fun projectThreadsUiState(
             isDisjointScope = isDisjointScope,
             bots = workspace.bots,
             botsFoldExpanded = localState.botsFoldExpanded,
+            launchPages = launchPages,
         ),
     )
 

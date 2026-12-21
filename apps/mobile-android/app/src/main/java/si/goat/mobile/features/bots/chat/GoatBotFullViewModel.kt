@@ -177,11 +177,14 @@ class GoatBotFullViewModel(
                     }
                     when (result) {
                         is M4CResult.Failure -> edit { it.copy(actionErrorMessage = result.error.message) }
-                        is M4CResult.Success -> applySnapshot(
-                            snapshot = result.value,
-                            submittedText = text,
-                            submittedAttachmentIds = staged.mapTo(HashSet()) { it.id },
-                        )
+                        is M4CResult.Success -> {
+                            applySnapshot(
+                                snapshot = result.value,
+                                submittedText = text,
+                                submittedAttachmentIds = staged.mapTo(HashSet()) { it.id },
+                            )
+                            edit { it.copy(sendGeneration = it.sendGeneration + 1) }
+                        }
                     }
                 }
             } finally {
@@ -503,7 +506,7 @@ class GoatBotFullViewModel(
         val trimmed = text.trim()
         val snap = _uiState.value.snapshot
         if (trimmed.isEmpty() || _uiState.value.isSending || snap?.isOnline != true) return
-        runMutating({ it.copy(isSending = true, actionErrorMessage = null) }, { it.copy(isSending = false) }, { service.sendMessage(trimmed) })
+        runMutating({ it.copy(isSending = true, actionErrorMessage = null) }, { it.copy(isSending = false, sendGeneration = it.sendGeneration + 1) }, { service.sendMessage(trimmed) })
     }
 
     /** Retries a failed/queued user message (`GoatBotUserBubble` Retry parity). */

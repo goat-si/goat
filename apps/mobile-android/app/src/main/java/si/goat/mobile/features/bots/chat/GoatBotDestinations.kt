@@ -1,5 +1,6 @@
 package si.goat.mobile.features.bots.chat
 
+import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
@@ -13,8 +14,10 @@ import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.media.GoatRichContentHost
 import si.goat.mobile.core.models.BotSummary
 import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.core.push.ClientPresenceClient
 import si.goat.mobile.core.storage.AndroidBiometricApprovalAuthorizer
 import si.goat.mobile.core.storage.BiometricAuthorizationResult
+import si.goat.mobile.core.transport.FleetPreferences
 import si.goat.mobile.features.liveview.overlay.wave11fDictationTranscriber
 import si.goat.mobile.features.liveview.overlay.wave11fServicesFor
 import si.goat.mobile.features.richcontent.RichContentScope
@@ -53,9 +56,22 @@ fun GoatDestinationRegistry.registerGoatBot(coreClient: GoatCoreClient) {
     register(GoatRouteName.GoatBot) { route ->
         val bot = route as GoatRoute.GoatBot
         val navigator = LocalGoatNavigator.current
+        val appContext = LocalContext.current.applicationContext
+        remember(appContext) {
+            GoatBotVisitStore.attachStore(
+                FleetPreferences(appContext.getSharedPreferences("goat2_bot_visits", Context.MODE_PRIVATE)),
+            )
+            true
+        }
         val viewModel = rememberGoatBotViewModel(coreClient, bot.botId, bot.rosterEnvironmentId)
         val snapshot = viewModel.uiState.collectAsStateWithLifecycle().value.snapshot
         val environmentId = snapshot?.environmentId
+        val liveVoiceController = rememberGoatBotLiveVoiceController(
+            coreClient = coreClient,
+            environmentId = environmentId,
+            threadId = snapshot?.activeThreadId,
+            botId = snapshot?.botId,
+        )
         val canOpenSettingsGoatBot = navigator.canOpen(GoatRouteName.SettingsGoatBot)
         val editTarget = GoatBotHomeTargets.editBotRoute(snapshot, canOpenSettingsGoatBot)
             ?.let { GoatBotHomeActionTarget.OpenSettingsGoatBot(it) }
@@ -135,6 +151,8 @@ fun GoatDestinationRegistry.registerGoatBot(coreClient: GoatCoreClient) {
             voiceTranscriber = remember(coreClient) {
                 wave11fDictationTranscriber(coreClient, wave11fServicesFor(coreClient))
             },
+            liveVoiceController = liveVoiceController,
+            presenceClient = coreClient as? ClientPresenceClient,
         )
     }
 }

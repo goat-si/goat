@@ -13,6 +13,7 @@ import si.goat.mobile.features.bots.BotRosterEntry
 import si.goat.mobile.features.bots.BotRosterPersistence
 import si.goat.mobile.features.bots.BotRosterSnapshot
 import si.goat.mobile.features.bots.BotTapAction
+import si.goat.mobile.features.bots.chat.GoatBotVisitStore
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.transport.FleetKeyValueStore
@@ -70,6 +71,7 @@ internal class BotsTabState(
 
     init {
         BotRosterPersistence.shared.attachStore(storage)
+        GoatBotVisitStore.attachStore(storage)
         synchronizeSelection(client.workspace.value)
     }
     suspend fun observeFleet() {

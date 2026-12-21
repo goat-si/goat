@@ -61,6 +61,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import si.goat.mobile.core.push.ClientPresenceClient
 import si.goat.mobile.features.richcontent.ProvideRichContent
 import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.features.voice.VoiceTranscriber
@@ -103,6 +104,8 @@ fun GoatBotChatScreen(
     voiceTranscriber: VoiceTranscriber? = null,
     /** Optional LiveVoiceV2 controller enabling empty-draft hands-free voice (`S1-04`). */
     liveVoiceController: GoatBotLiveVoiceController? = null,
+    /** Host presence client notified when this bot chat enters/leaves foreground (`S1-01`). */
+    presenceClient: ClientPresenceClient? = null,
 ) {
     val body: @Composable () -> Unit = {
         GoatBotChatScreenContent(
@@ -119,6 +122,7 @@ fun GoatBotChatScreen(
             onOpenThread = onOpenThread,
             voiceTranscriber = voiceTranscriber,
             liveVoiceController = liveVoiceController,
+            presenceClient = presenceClient,
         )
     }
     val wrappedBody: @Composable () -> Unit = {
@@ -153,6 +157,7 @@ private fun GoatBotChatScreenContent(
     onOpenThread: ((environmentId: String, threadId: String) -> Unit)?,
     voiceTranscriber: VoiceTranscriber?,
     liveVoiceController: GoatBotLiveVoiceController?,
+    presenceClient: ClientPresenceClient?,
 ) {
     val colors = GoatTheme.colors
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -189,10 +194,14 @@ private fun GoatBotChatScreenContent(
     val conversationKey = "${snapshot?.environmentId.orEmpty()}:${snapshot?.activeChatTabId ?: snapshot?.activeThreadId ?: "main"}"
 
     // S1-01: Suppress foreground pushes & unread badges while this bot chat is foreground & uncovered.
+    val lifecycleResumed = rememberGoatBotLifecycleResumed()
+    val isReadingOnScreen = lifecycleResumed && !state.homeSheetOpen && !liveVoiceOpen
     GoatBotOnScreenEffect(
         visible = !state.homeSheetOpen && !liveVoiceOpen,
         environmentId = snapshot?.environmentId,
         threadId = snapshot?.activeThreadId,
+        presenceClient = presenceClient,
+        resumed = lifecycleResumed,
     )
 
     val canDraftRoutine = snapshot?.isOnline == true &&
@@ -322,6 +331,8 @@ private fun GoatBotChatScreenContent(
                         onRecordVisit = viewModel::recordConversationVisit,
                         stepsOpenState = stepsOpenState,
                         conversationKey = conversationKey,
+                        isReadingOnScreen = isReadingOnScreen,
+                        sendGeneration = state.sendGeneration,
                     )
                 }
             }
